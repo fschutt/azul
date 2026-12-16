@@ -11,6 +11,8 @@ pub mod join_notice;
 pub mod settings;
 pub mod verbs;
 #[cfg(feature = "mesh")]
+pub mod listener;
+#[cfg(feature = "mesh")]
 pub mod net;
 
 /// `azci mesh ...` and `azci join <code>`: the mesh of the person's own machines.
@@ -21,6 +23,40 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     {
         let _ = (store, args);
         Err(format!("`azci {name}` is in the builds with the feature `mesh`; this one has none"))
+    }
+}
+
+/// `azci install` on this machine: the listener service.
+pub fn install_listener(store: &Store, args: &[String]) -> Result<u8, String> {
+    #[cfg(feature = "mesh")]
+    return listener::install_command(store, args);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (store, args);
+        Err("this build of azci has no mesh, so it has no listener to install".to_string())
+    }
+}
+
+/// `azci remove --service`: the listener service of this machine goes.
+pub fn remove_listener(store: &Store, json_out: bool) -> Result<u8, String> {
+    #[cfg(feature = "mesh")]
+    return listener::remove_command(store, json_out);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (store, json_out);
+        Err("this build of azci has no mesh, so it has no listener service".to_string())
+    }
+}
+
+/// The line `azci status` prints for the listener service; `None` in a build without the mesh, on a system without a service
+/// manager, and, with `quiet_if_absent`, when no listener is installed (a line an agent does not need to pay for).
+pub fn listener_status(store: &Store, quiet_if_absent: bool) -> Option<String> {
+    #[cfg(feature = "mesh")]
+    return listener::status_text(store, quiet_if_absent);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (store, quiet_if_absent);
+        None
     }
 }
 

@@ -13,8 +13,10 @@ fn the_file_is_read_with_its_ranges() {
 
 #[test]
 fn values_out_of_range_are_ignored_not_fatal() {
-    let settings = parse("[disk]\nmax_mb = -5\n[mesh]\nrelay = \"http://not-https\"\nrequest_minutes = 0\n", "ci.toml");
+    let settings = parse("[disk]\nmax_mb = -5\n[mesh]\nrelay = \"http://not-https\"\nrequest_minutes = 0\nport = 80\n", "ci.toml");
     assert_eq!(settings, Settings::default());
+    assert_eq!(parse("[mesh]\nport = 70000\n", "ci.toml").port, None);
+    assert_eq!(parse("[mesh]\nport = \"x\"\n", "ci.toml").port, None);
     assert_eq!(parse("this is [not toml", "ci.toml"), Settings::default());
     assert_eq!(parse("[mesh]\nrelay = \"\"\n", "ci.toml").relay, None, "an empty relay is how `set relay off` says no relay");
 }
@@ -68,4 +70,15 @@ fn the_notification_is_on_unless_the_file_says_no() {
     assert!(parse("[mesh]\nnotify = true\n", "ci.toml").notifications_on());
     assert!(!parse("[mesh]\nnotify = false\n", "ci.toml").notifications_on());
     assert!(parse("[mesh]\nnotify = \"no\"\n", "ci.toml").notifications_on(), "a value that is no boolean is ignored");
+}
+
+#[test]
+fn the_listener_port_is_the_setting_or_the_fixed_default() {
+    assert_eq!(Settings::default().listener_port(), LISTENER_PORT);
+    assert_eq!(parse("[mesh]\nport = 4000\n", "ci.toml").listener_port(), 4000);
+    assert_eq!(parse("[mesh]\nport = 1024\n", "ci.toml").port, Some(LEAST_PORT));
+    assert_eq!(parse("[mesh]\nport = 65535\n", "ci.toml").port, Some(65535));
+    assert_eq!(parse("[mesh]\nport = 1023\n", "ci.toml").port, None, "a port of the system is not taken");
+    let written = with_value("[mesh]\nrelay = \"\"\n", "mesh", "port", "4000");
+    assert_eq!(parse(&written, "ci.toml").port, Some(4000));
 }

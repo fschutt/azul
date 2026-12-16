@@ -3,11 +3,14 @@
 //! No public relay and no DNS or pkarr lookup (the preset `Minimal`, not iroh's `N0`): those hand the ids of the machines and
 //! when they talk to a third party. A relay is asked only when the person named one in `ci.toml` (`[mesh] relay`).
 
-use std::{net::SocketAddr, str::FromStr};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    str::FromStr,
+};
 
 use iroh::{
     address_lookup::UserData,
-    endpoint::{presets, Connection},
+    endpoint::{presets, BindOpts, Connection},
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
 };
 use iroh_mdns_address_lookup::MdnsAddressLookup;
@@ -38,9 +41,26 @@ pub struct Bound {
     pub lan_note: Option<String>,
 }
 
-/// Binds an endpoint with the key of `identity`.
+/// Binds an endpoint with the key of `identity`, on a port the system picks.
 pub async fn bind(identity: &Identity, relay: Option<&str>, lan: Lan) -> Result<Bound, String> {
+    bind_on(identity, relay, lan, None).await
+}
+
+/// Binds an endpoint on the UDP port `port` of every address of this machine (the listener service: the port stays the same from
+/// one start to the next). A machine without IPv6 binds IPv4 only.
+pub async fn bind_at(identity: &Identity, relay: Option<&str>, lan: Lan, port: u16) -> Result<Bound, String> {
+    bind_on(identity, relay, lan, Some(port)).await
+}
+
+async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Option<u16>) -> Result<Bound, String> {
     let mut builder = Endpoint::builder(presets::Minimal).secret_key(identity.secret.clone()).alpns(vec![ALPN.to_vec()]);
+    if let Some(port) = port {
+        builder = builder
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+            .map_err(|e| format!("the UDP port {port}: {e}"))?
+            .bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), BindOpts::default().set_is_required(false))
+            .map_err(|e| format!("the UDP port {port}: {e}"))?;
+    }
     builder = match relay {
         None => builder.relay_mode(RelayMode::Disabled),
         Some(url) => {
@@ -52,7 +72,10 @@ pub async fn bind(identity: &Identity, relay: Option<&str>, lan: Lan) -> Result<
         let tag = BOX_TAG.parse::<UserData>().map_err(|e| format!("the tag of a box: {e}"))?;
         builder = builder.user_data_for_address_lookup(tag);
     }
-    let endpoint = builder.bind().await.map_err(|e| format!("could not bind the endpoint: {e}"))?;
+    let endpoint = builder.bind().await.map_err(|e| match port {
+        Some(port) => format!("could not bind UDP port {port}: {e}\nNext: another program holds the port; `azci set port N` names another one"),
+        None => format!("could not bind the endpoint: {e}"),
+    })?;
     let mut lan_note = None;
     let mdns = if lan == Lan::Off {
         None
@@ -91,3 +114,7 @@ pub async fn connect(endpoint: &Endpoint, id: EndpointId, hints: &[SocketAddr]) 
         Err(_) => Err(format!("no answer within {} seconds", CONNECT_TIMEOUT.as_secs())),
     }
 }
+
+#[cfg(test)]
+#[path = "endpoint_test.rs"]
+mod tests;

@@ -22,6 +22,7 @@ pub static HELP: &str = "  azci install --ssh USER@HOST[:PORT] --key FILE [--nam
   azci remove NAME [--ssh|--mesh] [--json]
                                      take a machine out: an ssh machine is forgotten here (AzCI stays on it); a member of the mesh
                                      is revoked by the founder
+  azci remove --service [--json]     take the listener service of this machine away (what `azci install` put there)
   --server NAME, --runner NAME       other words for --node NAME";
 
 /// The line the old words say, on stderr, when the new word does the same: `node add` and `node ls`.
@@ -67,13 +68,32 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
     let mut add = vec![target];
     add.append(args);
     let node = node::add_node(store, &add)?;
+    // the listener service goes on the machine with the program: its own `azci install`, run there; a machine that cannot keep a
+    // service says why and stays an ssh machine
+    let listener = remote_listener(&node);
     let next = format!("azci run --node {} -- 'ls'", node.name);
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next}).to_string());
+        crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "listener": listener.as_ref().ok(), "listener_error": listener.as_ref().err()}).to_string());
     } else {
+        match &listener {
+            Ok(lines) => lines.lines().for_each(|line| crate::say(&format!("{}: {line}", node.name))),
+            Err(why) => eprintln!("AzCI: {}: the listener service was not installed: {why}", node.name),
+        }
         crate::say(&format!("Next: {next}"));
     }
     Ok(0)
+}
+
+/// `azci install` on the machine that was installed over ssh: the lines it printed, or why the service was not installed.
+fn remote_listener(node: &Node) -> Result<String, String> {
+    let out = node.azci(&["install".to_string()]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
+    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    if out.status.success() {
+        Ok(said(&out.stdout))
+    } else {
+        let why = if out.stderr.is_empty() { said(&out.stdout) } else { said(&out.stderr) };
+        Err(why.lines().next().unwrap_or("it failed").to_string())
+    }
 }
 
 /// `azci list` and `azci remove`.
@@ -212,6 +232,12 @@ fn pick(name: &str, is_ssh: bool, is_mesh: bool, only_ssh: bool, only_mesh: bool
 fn remove(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut args = args.to_vec();
     let json_out = take_flag(&mut args, "--json");
+    if take_flag(&mut args, "--service") {
+        if let Some(extra) = args.first() {
+            return Err(format!("`azci remove --service` takes --json only, not {extra:?}"));
+        }
+        return super::remove_listener(store, json_out);
+    }
     let (only_ssh, only_mesh) = (take_flag(&mut args, "--ssh"), take_flag(&mut args, "--mesh"));
     let [name] = args.as_slice() else { return Err("usage: azci remove NAME [--ssh|--mesh] [--json]".to_string()) };
     let is_ssh = node::names(store).contains(name);

@@ -511,6 +511,7 @@ A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without 
 AZCI_UPDATE_HINT=off: no line after the job code about nodes that run another azci (also `[update] hint = false` in ci.toml).
 AZCI_HOME: where the jobs are kept. The files of the node (the key and members of the mesh, the tools database, the runs, the compile cache) are in AZCI_HOME/node, and in ~/.azlin/ci when AZCI_HOME is not set. AZCI_WASMER: the wasmer program to use.
 AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.
+AZCI_SERVICE=off: `install`, `network create` and `join` make no service on this machine (a test bed, units written by hand).
 AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
 
 SECRETS of a job: --secret NAME, once for each one it needs. It gets those and no others,
@@ -594,7 +595,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
         "run" => return run(&store, rest, None),
-        "mesh" | "join" | "requests" | "accept" | "refuse" | "update" => return mesh::command(&store, name, rest),
+        "mesh" | "join" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => {
             if let Some(hint) = mesh::verbs::hint(rest) {
@@ -603,6 +604,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             node::command(&store, rest)?
         }
         "install" if rest.iter().any(|a| a == "--ssh") => return mesh::verbs::install(&store, rest),
+        "install" if !rest.first().is_some_and(|a| a == "claude") => return mesh::install_listener(&store, rest),
         "list" | "remove" => return mesh::verbs::command(&store, name, rest),
         "native" => native::command(&store, rest)?,
         "kvm" => return kvm::command(&store, rest),
@@ -1058,6 +1060,15 @@ fn short(command: &str) -> String {
 
 /// The table of the jobs, the newest first; with `node`, the jobs that run on that member of the mesh.
 fn list(store: &Store, caller: &agent::Caller, node: Option<&str>) {
+    list_jobs(store, caller, node);
+    if node.is_none() {
+        if let Some(line) = mesh::listener_status(store, caller.is_agent()) {
+            say(&line);
+        }
+    }
+}
+
+fn list_jobs(store: &Store, caller: &agent::Caller, node: Option<&str>) {
     let mut jobs = store.jobs();
     if let Some(node) = node {
         jobs.retain(|job| remote::node_of(job).as_deref() == Some(node));

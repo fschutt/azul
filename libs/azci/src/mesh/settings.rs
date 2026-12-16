@@ -7,6 +7,7 @@
 //! [mesh]
 //! relay = "https://..."   # a relay of your own; absent: none (no public relay is ever asked)
 //! request_minutes = 10    # how long a request to join stays open (1 to 60)
+//! port = 7477             # the UDP port the listener service uses (1024 to 65535)
 //! notify = true           # the window tells the system when a machine wants to join (false: the panel only)
 //! ```
 //!
@@ -29,6 +30,14 @@ pub const REQUEST_MINUTES: u64 = 10;
 #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub const REQUEST_MAX_MINUTES: u64 = 60;
 
+/// The UDP port the listener of a machine uses when `ci.toml` names none: the same number on every machine, so that a rule of a
+/// firewall and the line that `install` prints stay the same from one start to the next.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+pub const LISTENER_PORT: u16 = 7477;
+/// The lowest port a setting may name: the ports below it belong to the system.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+pub const LEAST_PORT: u16 = 1024;
+
 /// What the file says. `None`: not set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -37,6 +46,8 @@ pub struct Settings {
     pub request_minutes: Option<u64>,
     /// `[mesh] notify`: false keeps the window from posting a system notification when a machine wants to join.
     pub notify: Option<bool>,
+    /// `[mesh] port`: the UDP port of the listener service.
+    pub port: Option<u16>,
 }
 
 /// The file: `ci.toml` in the AzCI folder.
@@ -72,6 +83,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
             Some(None) => eprintln!("AzCI: {name}: [mesh] notify must be true or false, ignored"),
             None => {}
         }
+        match mesh.get("port").map(toml::Value::as_integer) {
+            Some(Some(port)) if (i64::from(LEAST_PORT)..=i64::from(u16::MAX)).contains(&port) => settings.port = Some(port as u16),
+            Some(_) => eprintln!("AzCI: {name}: [mesh] port must be a whole number from {LEAST_PORT} to {}, ignored", u16::MAX),
+            None => {}
+        }
         if let Some(relay) = mesh.get("relay").and_then(toml::Value::as_str) {
             if relay.is_empty() {
                 // `relay = ""` is how `azci mesh set relay off` says no relay
@@ -90,6 +106,12 @@ impl Settings {
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn notifications_on(&self) -> bool {
         self.notify.unwrap_or(true)
+    }
+
+    /// The UDP port of the listener service: the setting, else [`LISTENER_PORT`].
+    #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+    pub fn listener_port(&self) -> u16 {
+        self.port.unwrap_or(LISTENER_PORT)
     }
 
     /// How long a request to join stays open, in minutes: the setting brought into 1 to [`REQUEST_MAX_MINUTES`] (and said

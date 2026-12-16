@@ -2,7 +2,11 @@
 //! made inside a command that needs them.
 //!
 //! ```text
-//! azci mesh serve [--name N]            this machine serves: it founds a mesh if it has none, takes jobs, shows requests to join
+//! azci mesh serve [--name N] [--port P] this machine serves in this terminal: it founds a mesh if it has none, takes jobs, shows requests
+//!                                       to join
+//! azci network create [--name N]        this machine founds a network and installs its listener service (`azci install` alone installs
+//!                                       the service on a machine that joins one); the unit runs the hidden `azci __serve`
+//! azci set port N                       the UDP port of the listener service
 //! azci join [--name N] [--box ID --at IP:PORT]
 //!                                       this machine asks to join; prints its code and fingerprint, waits for a person
 //! azci node requests | accept N | refuse N | ask N      (the same words under `azci mesh`, and alone)
@@ -15,7 +19,10 @@ use std::{io::BufRead, sync::Arc, time::Duration};
 
 use serde_json::{json, Value};
 
-use crate::{job::Store, mesh::settings};
+use crate::{
+    job::Store,
+    mesh::{listener, settings},
+};
 
 use super::{
     blobs::{self, BlobStore},
@@ -23,7 +30,7 @@ use super::{
     devices::{self, clean_name},
     endpoint::{self, Lan},
     exec::{Executor, RunnerExecutor},
-    keys,
+    keys::{self, Identity, Owner},
     limits::*,
     pair, release,
     serve::{self, Config, Server},
@@ -31,8 +38,17 @@ use super::{
 };
 
 /// The lines `azci help` adds in a build with the mesh.
-pub static HELP: &str = "  azci mesh serve [--name NAME]     on a machine that runs jobs for you: founds a mesh if it has none, shows \"machine xyz wants
-                                     to join\", takes jobs. Nothing to configure; machines find each other on the local network
+pub static HELP: &str = "  azci network create [--name NAME] [--json]
+                                     on the first machine: founds the network, makes this machine its founder and installs the
+                                     listener service (one line: what, the UDP port, how to remove it). No other setup;
+                                     machines find each other on the local network
+  azci install [--print] [--json]    on this machine: installs the listener service (a systemd user unit, a launchd agent or a
+                                     scheduled task) on one fixed UDP port; `join` and `network create` do it too
+  azci remove --service              takes the listener service of this machine away
+  azci set port N                    the UDP port of the listener service (1024 to 65535, default 7477)
+  azci mesh serve [--name NAME] [--port N]
+                                     the listener in this terminal instead of the service: founds a mesh if it has none, shows
+                                     \"machine xyz wants to join\", takes jobs
   azci join [--name NAME] [--box ID --at IP:PORT]
                                      on a new machine: asks to join, prints its code and fingerprint, waits (10 minutes) until a
                                      person compares them with the screen of the machine it asked and accepts there
@@ -64,7 +80,7 @@ pub static HELP: &str = "  azci mesh serve [--name NAME]     on a machine that r
 
 /// `azci mesh ...`, `azci node requests|accept|refuse|ask ...` and `azci join|requests|accept|refuse ...`.
 pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String> {
-    let (sub, rest) = if matches!(name, "mesh" | "node") {
+    let (sub, rest) = if matches!(name, "mesh" | "node" | "network") {
         match args.split_first() {
             Some((sub, rest)) => (sub.as_str(), rest),
             None => {
@@ -75,10 +91,13 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     } else {
         (name, args)
     };
-    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "revoke" | "forget" | "ls" | "list" | "set" | "status" | "update");
+    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "revoke" | "forget" | "ls" | "list" | "set" | "status" | "update" | "create");
     let result = match sub {
         "serve" => serve_command(store, rest),
-        "join" => join_command(rest),
+        "__serve" => daemon_command(store, rest),
+        "create" if name == "network" => create_command(store, rest),
+        _ if name == "network" => Err(format!("usage: azci network create [--name NAME] [--json]; there is no `network {sub}`")),
+        "join" => join_command(store, rest),
         "requests" => requests_command(rest),
         "accept" | "refuse" | "ask" => decide_command(sub, rest),
         "revoke" => revoke_command(rest),
@@ -132,26 +151,87 @@ fn short(id: &str) -> &str {
 // ---------------------------------------------------------------------------------------------------------------
 // serve
 
+/// How one serving process differs from another.
+struct Serve {
+    /// The name of this machine when it founds a network.
+    name: Option<String>,
+    /// A fixed UDP port; `None`: the system picks one.
+    port: Option<u16>,
+    /// A machine in no network founds one (`mesh serve`); the listener service never does.
+    found: bool,
+    /// A person types at the console of the process (`mesh serve`); the service has none.
+    console: bool,
+    /// The process renews the file `listening` of the mesh folder (the service).
+    beat: bool,
+}
+
+/// The value of `--port`, in the range a setting may have.
+fn take_port(args: &mut Vec<String>) -> Result<Option<u16>, String> {
+    let Some(text) = take_value(args, "--port")? else { return Ok(None) };
+    port_in_range(&text).map(Some)
+}
+
+fn port_in_range(text: &str) -> Result<u16, String> {
+    match text.parse::<u16>() {
+        Ok(port) if port >= settings::LEAST_PORT => Ok(port),
+        _ => Err(format!("{text:?} is not a port: write a whole number from {} to {}", settings::LEAST_PORT, u16::MAX)),
+    }
+}
+
+/// `azci mesh serve [--name N] [--port P]`: the listener in this terminal.
 fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let name = take_value(&mut args, "--name")?;
+    let port = take_port(&mut args)?;
     if let Some(extra) = args.first() {
-        return Err(format!("`mesh serve` takes --name NAME only, not {extra:?}"));
+        return Err(format!("`mesh serve` takes --name NAME and --port N only, not {extra:?}"));
     }
+    let home = Home::open()?;
+    if let Some(port) = listener::running_port(&home, now_s()) {
+        return Err(format!("the listener service of this machine serves already, on UDP port {port}; `{}` stops it", listener::REMOVE_WORD));
+    }
+    serve_loop(store, Serve { name, port, found: true, console: true, beat: false })
+}
+
+/// The hidden word the unit of the listener runs: wait until the machine is in a network, then serve on the fixed port.
+fn daemon_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let port = take_port(&mut args)?;
+    if let Some(extra) = args.first() {
+        return Err(format!("`__serve` takes --port N only, not {extra:?}"));
+    }
+    let home = Home::open()?;
+    let port = port.unwrap_or_else(|| settings::load(store).listener_port());
+    let mut said = false;
+    while !listener::has_network(&home) {
+        if !said {
+            crate::say("waiting for a network: azci network create, or azci join");
+            said = true;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    serve_loop(store, Serve { name: None, port: Some(port), found: false, console: false, beat: true })
+}
+
+/// Makes the owner key and the list of members, with this machine as the founder.
+fn found_here(home: &Home, identity: &Identity, name: &str) -> Result<Owner, String> {
+    if home.owner_key_file().is_file() {
+        return Err(format!("{} exists, but this machine has no list of members; move the file away to found a new mesh", home.owner_key_file().display()));
+    }
+    let owner = keys::create_owner(home)?;
+    devices::found(home, &owner, identity, name)?;
+    Ok(owner)
+}
+
+fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
     let conf = settings::load(store);
-    let wanted_name = clean_name(&name.unwrap_or_else(client::hostname));
+    let wanted_name = clean_name(&how.name.clone().unwrap_or_else(client::hostname));
     let (owner, founded) = match devices::load(&home)? {
         Some(_) => (keys::load_owner(&home)?, false),
-        None => {
-            if home.owner_key_file().is_file() {
-                return Err(format!("{} exists, but this machine has no list of members; move the file away to found a new mesh", home.owner_key_file().display()));
-            }
-            let owner = keys::create_owner(&home)?;
-            devices::found(&home, &owner, &identity, &wanted_name)?;
-            (Some(owner), true)
-        }
+        None if !how.found => return Err("this machine is in no network: `azci network create` on the first machine, `azci join` on the others".to_string()),
+        None => (Some(found_here(&home, &identity, &wanted_name)?), true),
     };
     let signed = client::my_list(&home)?;
     let name = signed.list.find(&identity.id_hex()).map_or(wanted_name, |d| d.name.clone());
@@ -167,7 +247,10 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let for_bind = keys::load_or_create(&server.home)?;
     let rt = runtime()?;
     rt.block_on(async move {
-        let bound = endpoint::bind(&for_bind, conf.relay.as_deref(), Lan::Announce).await?;
+        let bound = match how.port {
+            Some(port) => endpoint::bind_at(&for_bind, conf.relay.as_deref(), Lan::Announce, port).await?,
+            None => endpoint::bind(&for_bind, conf.relay.as_deref(), Lan::Announce).await?,
+        };
         let port = endpoint::port_of(&bound.endpoint).unwrap_or(0);
         if let Some(note) = &bound.lan_note {
             server.say(&format!("NOTE: {note}"));
@@ -181,6 +264,15 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        let beating = how.beat.then(|| {
+            let home = server.home.clone();
+            tokio::spawn(async move {
+                loop {
+                    let _ = listener::write_beat(&home, port);
+                    tokio::time::sleep(Duration::from_secs(listener::BEAT_S)).await;
+                }
+            })
+        });
         if founded {
             server.say(&format!("founded a new mesh: this machine (\"{name}\") is its founder and holds the owner key ({}).", server.home.owner_key_file().display()));
         }
@@ -189,9 +281,9 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         server.say("  another machine on this network joins with:  azci join");
         server.say(&format!("  without multicast:                         azci join --box {id} --at {at}:{port}"));
         server.say(&format!("A request to join shows here and in `azci node requests`; it stays open {} minutes and is never accepted by itself.", lifetime.as_secs() / 60));
-        server.say("Here you can type: accept NAME, refuse NAME, ask NAME, requests, list, quit.");
         let stop = Arc::new(tokio::sync::Notify::new());
-        {
+        if how.console {
+            server.say("Here you can type: accept NAME, refuse NAME, ask NAME, requests, list, quit.");
             let server = server.clone();
             let stop = stop.clone();
             std::thread::spawn(move || {
@@ -211,6 +303,10 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             _ = stop.notified() => {}
         }
         watching.abort();
+        if let Some(beating) = beating {
+            beating.abort();
+            listener::clear_beat(&server.home);
+        }
         server.shutdown();
         bound.endpoint.close().await;
         Ok::<(), String>(())
@@ -219,9 +315,53 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// network create
+
+/// `azci network create [--name NAME] [--json]`: this machine founds a network and installs its listener service.
+fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    let name = take_value(&mut args, "--name")?;
+    if let Some(extra) = args.first() {
+        return Err(format!("usage: azci network create [--name NAME] [--json]; not {extra:?}"));
+    }
+    let home = Home::open()?;
+    if let Some(signed) = devices::load(&home)? {
+        return Err(format!("this machine is in the mesh of {} already: `azci list` shows it", signed.list.founder().map_or("?", |d| d.name.as_str())));
+    }
+    let identity = keys::load_or_create(&home)?;
+    let wanted = clean_name(&name.unwrap_or_else(client::hostname));
+    found_here(&home, &identity, &wanted)?;
+    let signed = client::my_list(&home)?;
+    let me = signed.list.find(&identity.id_hex()).map_or(wanted, |d| d.name.clone());
+    let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
+    let installed = listener::install_here(store);
+    if json_out {
+        let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
+        crate::say(&json!({"v": 1, "ok": true, "name": me, "founder": me, "epoch": signed.list.epoch, "owner_fingerprint": fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err()}).to_string());
+        return Ok(0);
+    }
+    crate::say(&format!("founded a new network: this machine (\"{me}\") is its founder and holds the owner key ({}); owner fingerprint {fingerprint}.", home.owner_key_file().display()));
+    match installed {
+        Ok((done, _, _)) => {
+            crate::say(&done.line);
+            for line in &done.next {
+                crate::say(line);
+            }
+            crate::say("Next: azci join   (on another machine of yours, on the same network)");
+        }
+        Err(why) => {
+            eprintln!("AzCI: the listener service was not installed: {why}");
+            crate::say("Next: azci mesh serve   (the listener in this terminal)");
+        }
+    }
+    Ok(0)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // join
 
-fn join_command(rest: &[String]) -> Result<u8, String> {
+fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
     let name = take_value(&mut args, "--name")?;
@@ -240,8 +380,7 @@ fn join_command(rest: &[String]) -> Result<u8, String> {
     };
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
-    let store = Store::open_default()?;
-    let conf = settings::load(&store);
+    let conf = settings::load(store);
     let wait = Duration::from_secs(conf.request_minutes() * 60);
     let rt = runtime()?;
     // with --json the waiting lines go to stderr and the one line of the result to stdout
@@ -255,16 +394,28 @@ fn join_command(rest: &[String]) -> Result<u8, String> {
     let signed = rt.block_on(client::join(&home, &identity, name.as_deref(), direct, conf.relay.as_deref(), wait, &mut say))?;
     let me = signed.list.find(&identity.id_hex()).map_or("this machine".to_string(), |d| d.name.clone());
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
+    // the machine that joined takes jobs, too: its listener service is installed in the same step
+    let installed = listener::install_here(store);
     if json_out {
         let members: Vec<Value> = signed.list.devices.iter().map(|d| json!({"name": d.name, "role": d.role, "id": d.id})).collect();
         let owner_fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
-        crate::say(&json!({"v": 1, "ok": true, "name": me, "founder": founder, "epoch": signed.list.epoch, "owner_fingerprint": owner_fingerprint, "members": members}).to_string());
+        let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
+        crate::say(&json!({"v": 1, "ok": true, "name": me, "founder": founder, "epoch": signed.list.epoch, "owner_fingerprint": owner_fingerprint, "members": members, "listener": listener_json, "listener_error": installed.as_ref().err()}).to_string());
         return Ok(0);
     }
     crate::say(&format!("Joined: \"{me}\" is a member of the mesh of {founder} (epoch {}, owner fingerprint {}).", signed.list.epoch, pair::owner_fingerprint(&signed.list.owner_keys)));
     crate::say("Members:");
     for d in &signed.list.devices {
         crate::say(&format!("  {:<20} {}", d.name, d.role));
+    }
+    match installed {
+        Ok((done, _, _)) => {
+            crate::say(&done.line);
+            for line in &done.next {
+                crate::say(line);
+            }
+        }
+        Err(why) => eprintln!("AzCI: the listener service was not installed: {why}\nNext: azci install, or azci mesh serve in a terminal"),
     }
     crate::say("Next: azci list");
     Ok(0)
@@ -470,10 +621,11 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
     let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
     let mut machines: Vec<Value> = Vec::new();
+    let listening = listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port}));
     for d in &signed.list.devices {
         if d.id == me {
             machines.push(json!({
-                "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true,
+                "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true, "listener": listening,
                 "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
                 "target": release::target(), "releases": release::summary(&home, &signed.list.owner_keys),
                 "epoch": signed.list.epoch, "why": Value::Null,
@@ -543,7 +695,13 @@ fn print_machines(machines: &[Value]) {
     for m in machines {
         let (name, role) = (text(m, "name"), text(m, "role"));
         if m.get("this_machine").and_then(Value::as_bool) == Some(true) {
-            crate::say(&format!("{name:<16} {role:<8} this machine ({})", short(&text(m, "id"))));
+            let listening = match m.get("listener").filter(|l| !l.is_null()) {
+                Some(l) if l.get("running_port").and_then(Value::as_u64).is_some() => format!(", listener on UDP port {}", l["running_port"]),
+                Some(l) if l.get("installed").and_then(Value::as_bool) == Some(true) => ", listener installed, not running".to_string(),
+                Some(_) => ", no listener: azci install".to_string(),
+                None => String::new(),
+            };
+            crate::say(&format!("{name:<16} {role:<8} this machine ({}){listening}", short(&text(m, "id"))));
         } else if m.get("online").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!(
                 "{name:<16} {role:<8} online   {} {}, {} cores, disk maximum {} MB, {} MB free, {} job(s) running, azci {}, epoch {}",
@@ -717,7 +875,19 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("usage: azci mesh set disk-max <size> | azci mesh set relay <https://...>|off  [--json]".to_string()),
+        [key, value] if key == "port" => {
+            let port = port_in_range(value)?;
+            settings::set(store, "mesh", "port", &port.to_string())?;
+            let restarted = listener::restart_if_installed(store);
+            if json_out {
+                crate::say(&json!({"v": 1, "ok": true, "key": "port", "port": port, "restarted": restarted, "file": settings::file(store).display().to_string()}).to_string());
+            } else {
+                crate::say(&format!("listener port: UDP {port} (written to {})", settings::file(store).display()));
+                crate::say(&restarted.unwrap_or_else(|| "the listener uses it when it starts: `azci install` installs it".to_string()));
+            }
+            Ok(0)
+        }
+        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535>  [--json]".to_string()),
     }
 }
 
@@ -745,7 +915,8 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         crate::say(&json!({
             "v": 1, "folder": home.dir.display().to_string(), "id": id, "mesh": mesh,
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
-            "relay": conf.relay, "request_minutes": conf.request_minutes(),
+            "relay": conf.relay, "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
+            "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port})),
         }).to_string());
         return Ok(0);
     }
@@ -770,6 +941,10 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     crate::say(&format!("disk maximum:        {} MB, from {source} (floor {} MB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));
     crate::say(&format!("requests stay open:  {} minutes", conf.request_minutes()));
+    crate::say(&format!("listener port:       UDP {}", conf.listener_port()));
+    if let Some(line) = listener::status_text(store, false) {
+        crate::say(&line);
+    }
     Ok(0)
 }
 
@@ -954,11 +1129,17 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
     let _ = release::keep(&home, &envelope, &found, Some(&blob));
     let _ = std::fs::remove_file(&blob);
+    // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
+    let restarted = if crate::update::running_here(store) == 0 { listener::restart_if_installed(store) } else { None };
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string()}).to_string());
+        crate::say(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}).to_string());
     } else {
         crate::say(&format!("updated azci {current} -> {} (from {from}): {}", found.version, exe.display()));
-        crate::say(&format!("the old file is {}; `azci update --rollback` puts it back. A running `azci mesh serve` keeps the old version until it is started again.", prev.display()));
+        crate::say(&format!("the old file is {}; `azci update --rollback` puts it back.", prev.display()));
+        match restarted {
+            Some(line) => crate::say(&line),
+            None => crate::say("A running listener keeps the old version until it is started again: `azci install` does that when no job runs here."),
+        }
         crate::say("Next: azci --version");
     }
     Ok(0)

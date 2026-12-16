@@ -95,6 +95,11 @@ impl Home {
         self.dir.join("releases")
     }
 
+    /// What the listener service renews while it serves: its UDP port, its process and the time.
+    pub fn listening_file(&self) -> PathBuf {
+        self.dir.join("listening")
+    }
+
     /// The nonces of the jobs a box has seen.
     pub fn nonces_file(&self) -> PathBuf {
         self.dir.join("nonces.log")

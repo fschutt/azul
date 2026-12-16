@@ -1,0 +1,344 @@
+//! The listener of a machine as a service: the part of azci that takes the jobs of the machines of the network and the requests to
+//! join, kept running by the system (a systemd user unit, a launchd agent or a scheduled task) so that a person never starts it.
+//!
+//! `azci install` writes the unit on this machine, `azci join` and `azci network create` do the same once the machine is in a
+//! network, and `azci remove --service` takes it away. The unit runs the hidden `azci __serve`, which waits until the machine has a
+//! network and then serves on the one fixed UDP port (`[mesh] port` of `ci.toml`, [`settings::LISTENER_PORT`] when it says none).
+//! While it serves it renews the file `listening` of the mesh folder every [`BEAT_S`] seconds; `azci status` and `azci list` read
+//! that file to say whether the listener runs and on which port.
+//!
+//! Every function takes the paths and the way to run commands as arguments, so a test reads the unit and the lines without
+//! installing anything.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::{
+    job::Store,
+    service::{self, Ask, Manager, Run, Unit},
+};
+
+use super::{
+    net::{
+        devices,
+        util::{now_s, read_capped, write_private, Home},
+    },
+    settings,
+};
+
+/// The name of the unit, the label of the agent and the name of the task.
+pub const UNIT_NAME: &str = "azci-listener";
+/// The command that takes the service away, as the lines of `install` and `status` print it.
+pub const REMOVE_WORD: &str = "azci remove --service";
+/// The listener renews its file this often, in seconds.
+pub const BEAT_S: u64 = 15;
+/// A file that was renewed within this many seconds says the listener runs.
+const FRESH_S: u64 = 3 * BEAT_S;
+const MOST_BEAT_BYTES: usize = 256;
+/// The hidden word the unit runs.
+pub const HIDDEN_WORD: &str = "__serve";
+
+/// What the listener writes into the file `listening`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Beat {
+    pub port: u16,
+    pub pid: u32,
+    pub at: u64,
+}
+
+impl Beat {
+    pub fn to_text(&self) -> String {
+        format!("port={}\npid={}\nat={}\n", self.port, self.pid, self.at)
+    }
+
+    pub fn parse(text: &str) -> Option<Beat> {
+        let (mut port, mut pid, mut at) = (None, None, None);
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("port", value)) => port = value.parse().ok(),
+                Some(("pid", value)) => pid = value.parse().ok(),
+                Some(("at", value)) => at = value.parse().ok(),
+                _ => {}
+            }
+        }
+        Some(Beat { port: port?, pid: pid?, at: at? })
+    }
+
+    /// Whether it was renewed within [`FRESH_S`] seconds of `now`.
+    pub fn fresh(&self, now: u64) -> bool {
+        now.abs_diff(self.at) <= FRESH_S
+    }
+}
+
+/// Renews the file of the listener: this process serves on `port`.
+pub fn write_beat(home: &Home, port: u16) -> Result<(), String> {
+    write_private(&home.listening_file(), Beat { port, pid: std::process::id(), at: now_s() }.to_text().as_bytes())
+}
+
+/// The listener stopped: its file goes.
+pub fn clear_beat(home: &Home) {
+    let _ = std::fs::remove_file(home.listening_file());
+}
+
+/// The port the listener serves on, when its file was renewed lately.
+pub fn running_port(home: &Home, now: u64) -> Option<u16> {
+    let bytes = read_capped(&home.listening_file(), MOST_BEAT_BYTES).ok()?;
+    let beat = Beat::parse(&String::from_utf8_lossy(&bytes))?;
+    beat.fresh(now).then_some(beat.port)
+}
+
+/// Whether this machine is in a network (it has a list of members).
+pub fn has_network(home: &Home) -> bool {
+    matches!(devices::load(home), Ok(Some(_)))
+}
+
+/// The unit of the listener: the program with the hidden word, in the folder of the jobs, with the folders the person's own
+/// commands use.
+pub fn unit_of(exe: &Path, store: &Store, node_dir: &Path) -> Unit {
+    Unit {
+        name: UNIT_NAME.to_string(),
+        program: exe.to_path_buf(),
+        args: vec![HIDDEN_WORD.to_string()],
+        folder: store.root.clone(),
+        env: service::env_for(store, node_dir),
+        about: "azci listener: takes the jobs of the machines of this network".to_string(),
+    }
+}
+
+/// Where the listener is installed and what is around it.
+pub struct Env<'a> {
+    pub manager: Manager,
+    /// The home folder of the user: the unit files are below it.
+    pub user_home: &'a Path,
+    pub store: &'a Store,
+    pub home: &'a Home,
+    /// The name of the user, for the command that starts the service at boot.
+    pub user: Option<&'a str>,
+}
+
+/// The one line `install` prints: what was installed, the port, and the command that removes it.
+pub fn installed_line(manager: Manager, unit: &Unit, port: u16) -> String {
+    let starts = match manager {
+        Manager::Systemd => "",
+        Manager::Launchd | Manager::Schtasks => ", and starts when you log in",
+    };
+    format!("installed the {} {}: this machine takes jobs from the machines of its network on UDP port {port}{starts}; remove it with: {REMOVE_WORD}", manager.word(), unit.name)
+}
+
+/// What `install` did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub line: String,
+    pub port: u16,
+    pub file: Option<PathBuf>,
+    /// The `Next:` lines: what is still to do for the listener to serve.
+    pub next: Vec<String>,
+}
+
+impl Installed {
+    pub fn json(&self, manager: Manager, unit: &Unit) -> String {
+        json!({
+            "v": 1, "ok": true, "kind": "listener", "manager": manager.word(), "unit": unit.name, "port": self.port,
+            "file": self.file.as_ref().map(|f| f.display().to_string()), "remove": REMOVE_WORD, "next": self.next,
+        })
+        .to_string()
+    }
+}
+
+/// Whether the user's units start at boot: `Some(false)` when systemd says the user does not linger.
+fn lingers(ask: Ask, user: &str) -> Option<bool> {
+    let said = ask(&["loginctl".to_string(), "show-user".to_string(), user.to_string(), "-p".to_string(), "Linger".to_string()]).ok()?;
+    match said.trim() {
+        "Linger=yes" => Some(true),
+        "Linger=no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Writes the unit and starts it. A rerun rewrites the file and restarts the service.
+pub fn install(env: &Env, unit: &Unit, run: Run, ask: Ask) -> Result<Installed, String> {
+    std::fs::create_dir_all(&env.store.root).map_err(|e| format!("{}: {e}", env.store.root.display()))?;
+    let file = service::install(env.manager, env.user_home, unit, run)?;
+    let port = settings::load(env.store).listener_port();
+    let mut next = Vec::new();
+    if !has_network(env.home) {
+        next.push("Next: azci network create (on the first machine of the network) or azci join (on a machine that joins one)".to_string());
+    }
+    if env.manager == Manager::Systemd {
+        if let Some(user) = env.user {
+            if lingers(ask, user) == Some(false) {
+                next.push(format!("Next: loginctl enable-linger {user}   (the service then starts at boot, before a login)"));
+            }
+        }
+    }
+    Ok(Installed { line: installed_line(env.manager, unit, port), port, file, next })
+}
+
+/// Stops the service and removes its file and the file `listening`. A machine with no listener service says so.
+pub fn remove(env: &Env, unit: &Unit, run: Run, ask: Ask) -> Result<String, String> {
+    if !service::is_installed(env.manager, env.user_home, unit, ask) {
+        clear_beat(env.home);
+        return Ok("no listener service is installed on this machine".to_string());
+    }
+    service::remove(env.manager, env.user_home, unit, run)?;
+    clear_beat(env.home);
+    Ok(format!("removed the {} {}; the machines of the network cannot send jobs here until `azci install` is run again", env.manager.word(), unit.name))
+}
+
+/// What the machine says about its listener.
+#[derive(Debug, PartialEq, Eq)]
+pub struct State {
+    pub installed: bool,
+    /// The port it serves on, when it runs.
+    pub running: Option<u16>,
+    /// Installed, and the machine is in no network yet.
+    pub waiting: bool,
+    /// The port of `ci.toml` (or the default).
+    pub port: u16,
+}
+
+pub fn state(env: &Env, unit: &Unit, ask: Ask, now: u64) -> State {
+    let installed = service::is_installed(env.manager, env.user_home, unit, ask);
+    let running = running_port(env.home, now);
+    State { installed, running, waiting: installed && running.is_none() && !has_network(env.home), port: settings::load(env.store).listener_port() }
+}
+
+/// The line `azci status` prints for the listener.
+pub fn status_line(manager: Manager, unit: &Unit, state: &State) -> String {
+    let what = format!("{} {}", manager.word(), unit.name);
+    match (state.installed, state.running) {
+        (_, Some(port)) => format!("listener: running on UDP port {port} ({what}); remove it with: {REMOVE_WORD}"),
+        (true, None) if state.waiting => format!("listener: installed ({what}), waiting for a network: azci network create, or azci join; it then serves on UDP port {}", state.port),
+        (true, None) => format!("listener: installed ({what}) but not running; `azci install` starts it again, UDP port {}; remove it with: {REMOVE_WORD}", state.port),
+        (false, None) => "listener: not installed; `azci install` makes this machine take the jobs of its network".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// this machine, for real
+
+fn user_home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| "no home folder".to_string())
+}
+
+fn user_name() -> Option<String> {
+    std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok().filter(|u| !u.is_empty())
+}
+
+/// The service manager of this machine; `None` on a system without one, and when `AZCI_SERVICE=off` says the person wants no service
+/// made (a test bed, a machine where units are written by hand).
+fn manager_here() -> Option<Manager> {
+    if std::env::var("AZCI_SERVICE").is_ok_and(|v| v == "off") {
+        return None;
+    }
+    service::manager_here()
+}
+
+/// The listener of this machine: what it is made of, and then what the caller does with it.
+fn with_here<T>(store: &Store, what: impl FnOnce(&Env, &Unit) -> Result<T, String>) -> Result<T, String> {
+    let manager = manager_here().ok_or("no service manager here, or AZCI_SERVICE=off")?;
+    let home = Home::open()?;
+    let user_home = user_home()?;
+    let user = user_name();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let node_dir = crate::nodehome::node_dir()?;
+    let unit = unit_of(&exe, store, &node_dir);
+    let env = Env { manager, user_home: &user_home, store, home: &home, user: user.as_deref() };
+    what(&env, &unit)
+}
+
+/// Installs and starts the listener of this machine.
+pub fn install_here(store: &Store) -> Result<(Installed, Manager, Unit), String> {
+    with_here(store, |env, unit| {
+        let done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
+        Ok((done, env.manager, unit.clone()))
+    })
+}
+
+/// `azci install [--print] [--json]` on this machine.
+pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
+    let (mut json_out, mut print) = (false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json_out = true,
+            "--print" => print = true,
+            other => return Err(format!("usage: azci install [--print] [--json] (on this machine); azci install --ssh USER@HOST --key FILE (on another); not {other:?}")),
+        }
+    }
+    if print {
+        return with_here(store, |env, unit| {
+            crate::say(service::unit_text(env.manager, unit).trim_end());
+            Ok(0)
+        });
+    }
+    let (done, manager, unit) = install_here(store).map_err(|why| format!("{why}\nNext: azci mesh serve runs the listener in this terminal"))?;
+    if json_out {
+        crate::say(&done.json(manager, &unit));
+    } else {
+        crate::say(&done.line);
+        for line in &done.next {
+            crate::say(line);
+        }
+    }
+    Ok(0)
+}
+
+/// `azci remove --service [--json]`.
+pub fn remove_command(store: &Store, json_out: bool) -> Result<u8, String> {
+    let line = with_here(store, |env, unit| remove(env, unit, &mut service::run_for_real, &mut service::ask_for_real))?;
+    if json_out {
+        crate::say(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME)}).to_string());
+    } else {
+        crate::say(&line);
+        crate::say("Next: azci install   (puts it back)");
+    }
+    Ok(0)
+}
+
+/// What the file `listening` says when no service manager is there to ask (or `AZCI_SERVICE=off`): a listener that a person started
+/// by hand with `__serve`.
+fn by_hand(store: &Store) -> Option<State> {
+    let home = Home::open().ok()?;
+    let port = running_port(&home, now_s())?;
+    Some(State { installed: false, running: Some(port), waiting: false, port: settings::load(store).listener_port() })
+}
+
+/// The line of `azci status` for the listener; `None` on a system without a service manager, and, with `quiet_if_absent`, when
+/// no listener is installed.
+pub fn status_text(store: &Store, quiet_if_absent: bool) -> Option<String> {
+    let line = with_here(store, |env, unit| {
+        let st = state(env, unit, &mut service::ask_for_real, now_s());
+        if quiet_if_absent && !st.installed && st.running.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(status_line(env.manager, unit, &st)))
+    });
+    match line {
+        Ok(line) => line,
+        Err(_) => by_hand(store).and_then(|st| st.running).map(|port| format!("listener: running on UDP port {port}, started by hand (no service installed)")),
+    }
+}
+
+/// Whether the listener of this machine is installed, and its port when it runs: what `azci list` shows beside this machine.
+pub fn listed(store: &Store) -> Option<State> {
+    with_here(store, |env, unit| Ok(state(env, unit, &mut service::ask_for_real, now_s()))).ok().or_else(|| by_hand(store))
+}
+
+/// Starts the listener again when it is installed, so that it reads the port of `ci.toml` or runs the program that was just
+/// replaced; the line to print, or `None` when no listener is installed.
+pub fn restart_if_installed(store: &Store) -> Option<String> {
+    manager_here()?;
+    with_here(store, |env, unit| {
+        if !service::is_installed(env.manager, env.user_home, unit, &mut service::ask_for_real) {
+            return Ok(None);
+        }
+        let done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
+        Ok(Some(format!("the listener was started again on UDP port {}", done.port)))
+    })
+    .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
+}
+
+#[cfg(test)]
+#[path = "listener_test.rs"]
+mod tests;
