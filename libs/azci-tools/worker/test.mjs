@@ -38,8 +38,8 @@ const env = {
   LIMITER: { limit: async () => ({ success: allowed }) },
 };
 const ctx = { waitUntil: () => {} };
-const get = (path, headers) =>
-  worker.fetch(new Request(`https://tools.azlin.io${path}`, { headers }), env, ctx);
+const get = (path, headers, init = {}) =>
+  worker.fetch(new Request(`https://tools.azlin.io${path}`, { headers, ...init }), env, ctx);
 
 const response = await get("/v1/index.json");
 assert.equal(response.status, 200);
@@ -120,11 +120,114 @@ if (process.env.INSTALL_KEY_FILE) {
 }
 
 await checkInstallFiles();
+await checkStore();
 
 allowed = false;
 assert.equal(await status("/v1/index.json"), 429);
 
 console.log(`ok: ${index.tools.length} tool(s), ${artifactRows.length} artifact(s); encodings ${[...pick.keys()].join(", ")}; each matches its digest`);
+
+// The front page and the list of the store host (tools.azlin.io): what the page says, that its list is the list of /v1/index.json, that
+// /tools.txt is the same list, that HEAD works, and that the page still shows its text when the store cannot be read.
+async function checkStore() {
+  const keyIds = Object.values((await import("./install-scripts.json", { with: { type: "json" } })).default).map((entry) => entry.keyId);
+  const toml = readFileSync(new URL("./wrangler.toml", import.meta.url), "utf8");
+  const limit = /limit\s*=\s*(\d+)/.exec(toml)[1];
+  const period = /period\s*=\s*(\d+)/.exec(toml)[1];
+
+  const front = await get("/", { "user-agent": "Mozilla/5.0", accept: "text/html" });
+  assert.equal(front.status, 200, "tools.azlin.io /: status");
+  assert.equal(front.headers.get("content-type"), "text/html; charset=utf-8", "tools.azlin.io /: content type");
+  assert.equal(front.headers.get("x-content-type-options"), "nosniff", "tools.azlin.io /: nosniff");
+  assert.match(front.headers.get("content-security-policy"), /^default-src 'none'/, "tools.azlin.io /: content security policy");
+  assert.equal(front.headers.get("cache-control"), "public, max-age=60", "tools.azlin.io /: cache-control");
+  assert.equal(front.headers.get("set-cookie"), null, "tools.azlin.io /: a cookie");
+  const page = await front.text();
+  // The commands of the page are the ones that were run against the store: they must stand on the page word for word.
+  const commands = [
+    "azci tool replicate --to ./my-tools",
+    "azci tool replicate --to ./my-tools azlin-verify",
+    "AZCI_TOOLS=./my-tools azci tool ls",
+    "AZCI_TOOLS=https://tools.example.org/v1 azci tool ls",
+    "curl -fsS https://tools.azlin.io/v1/index.json",
+  ];
+  for (const command of commands) assert.ok(page.includes(`<pre>${command}</pre>`), `tools.azlin.io /: the command "${command}" is missing`);
+  for (const text of [
+    "GET /v1/index.json", "GET /v1/blobs/sha384-&lt;hex&gt;", "1 MiB", "read-only", "no accounts", "AZCI_TOOLS", "AZCI_MASTER_URL", "AZLIN_INSTALL_SOURCE", "SHA-384",
+    "downloads a tool when a job or a command needs it", "does not download in the background", "waits as long as the host says",
+    "Use your own tool store like this:", "uses that store and no other",
+  ]) {
+    assert.ok(page.includes(text), `tools.azlin.io /: the page does not say "${text}"`);
+  }
+  assert.equal(period, "60", "wrangler.toml: the page says a minute");
+  assert.ok(page.includes(`at most ${limit} requests a minute for each address`), "tools.azlin.io /: the rate limit of the page is not the one of wrangler.toml");
+  assert.ok(!/cf-connecting-ip|request logs|observability|nothing (is|was) installed/i.test(page), "tools.azlin.io /: a sentence that must not be on the page");
+  // The size of the whole store: every digest once, the bytes as the store keeps them (stored_size, else size), tools and artifacts together.
+  const kept = new Map();
+  for (const row of [...index.tools, ...index.tables.artifacts.rows]) kept.set(row.digest, Number(row.stored_size ?? row.size));
+  const megabytes = Math.round([...kept.values()].reduce((a, b) => a + b, 0) / 1e6);
+  assert.ok(page.includes(`The whole store is about ${megabytes} MB as the store keeps it.`), `tools.azlin.io /: the size of the whole store is not ${megabytes} MB`);
+  for (const id of keyIds) assert.ok(page.includes(`<code>${id}</code>`), "tools.azlin.io /: the key id of the release is missing");
+  assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), "tools.azlin.io /: a script or a handler");
+  assert.ok(!/<(link|img|iframe|object|embed|form|style)\b/i.test(page) && !/url\(/i.test(page), "tools.azlin.io /: the page loads something");
+  assert.ok([...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((m) => m[1].startsWith("/")), "tools.azlin.io /: a link to another site");
+
+  // The list is the list of the index, row by row, sorted by name, version and platform.
+  const rows = [...index.tools].sort((a, b) => (a.name + "\0" + a.version + "\0" + (a.target || "-") < b.name + "\0" + b.version + "\0" + (b.target || "-") ? -1 : 1));
+  const listed = page.slice(page.indexOf("<pre>\n", page.indexOf("<h2>The tools in the store</h2>")) + 6, page.lastIndexOf("</pre>")).trimEnd().split("\n");
+  assert.equal(listed.length, rows.length, "tools.azlin.io /: the number of rows of the list");
+  rows.forEach((row, i) => {
+    const fields = listed[i].trim().split(/\s+/);
+    assert.deepEqual(fields, [row.name, row.version, row.target || "-", String(row.size), row.digest], `tools.azlin.io /: row ${i}`);
+  });
+  assert.ok(page.includes(`${rows.length} tools.`), "tools.azlin.io /: the count of tools");
+  assert.ok(page.includes(`holds ${index.tables.artifacts.rows.length} compiled artifacts`), "tools.azlin.io /: the count of artifacts");
+  assert.ok(page.includes('<a href="/tools.txt">'), "tools.azlin.io /: no link to tools.txt");
+
+  // tools.txt: the same rows as text, one line each, after the comment lines.
+  const text = await get("/tools.txt", { "user-agent": "curl/8.5.0" });
+  assert.equal(text.status, 200, "tools.txt: status");
+  assert.equal(text.headers.get("content-type"), "text/plain; charset=utf-8", "tools.txt: content type");
+  assert.equal(text.headers.get("x-content-type-options"), "nosniff", "tools.txt: nosniff");
+  const lines = (await text.text()).split("\n");
+  assert.equal(lines.pop(), "", "tools.txt: the last line ends with a newline");
+  const comments = lines.filter((line) => line.startsWith("#"));
+  assert.ok(comments.length >= 3 && lines.slice(0, comments.length).every((line) => line.startsWith("#")), "tools.txt: comment lines come first");
+  assert.ok(comments[0].includes(`${rows.length} tools`) && comments[0].includes(`${index.tables.artifacts.rows.length} compiled artifacts`), "tools.txt: the counts");
+  assert.ok(comments.some((line) => /^# Listed \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ /.test(line)), "tools.txt: the date");
+  const body = lines.slice(comments.length);
+  assert.equal(body.length, rows.length, "tools.txt: one line per tool");
+  body.forEach((line, i) => {
+    const row = rows[i];
+    assert.equal(line, [row.name, row.version, row.target || "-", row.size, row.digest].join(" "), `tools.txt: line ${i}`);
+    assert.match(line.split(" ")[4], /^sha384:[0-9a-f]{96}$/, `tools.txt: the digest of line ${i}`);
+  });
+
+  // HEAD of the two pages: the headers and no body. Another path answers 405.
+  for (const path of ["/", "/tools.txt"]) {
+    const answer = await get(path, {}, { method: "HEAD" });
+    assert.equal(answer.status, 200, `HEAD ${path}: status`);
+    assert.equal((await answer.arrayBuffer()).byteLength, 0, `HEAD ${path}: a body`);
+  }
+  assert.equal((await get("/v1/index.json", {}, { method: "HEAD" })).status, 405, "HEAD /v1/index.json");
+  assert.equal((await get("/", {}, { method: "POST", body: "<x>" })).status, 405, "POST /");
+
+  // The store cannot be read: the page still has its text and says where the list would be; tools.txt says that it cannot be loaded.
+  const saved = [...cache];
+  cache.clear();
+  const broken = { ...env, TOOL_STORE_URL: "http://127.0.0.1:1" };
+  const failing = await worker.fetch(new Request("https://tools.azlin.io/"), broken, ctx);
+  assert.equal(failing.status, 200, "unreadable store: the page status");
+  assert.equal(failing.headers.get("cache-control"), "no-store", "unreadable store: the page is not cached");
+  const soft = await failing.text();
+  assert.ok(soft.includes("The list cannot be loaded right now") && soft.includes("GET /v1/index.json") && soft.includes("azci tool replicate --to ./my-tools") && !soft.includes("<pre>\n"), "unreadable store: the page");
+  const noList = await worker.fetch(new Request("https://tools.azlin.io/tools.txt"), broken, ctx);
+  assert.equal(noList.status, 503, "unreadable store: tools.txt status");
+  assert.match(await noList.text(), /cannot be loaded right now/, "unreadable store: tools.txt text");
+  cache.clear();
+  for (const [key, value] of saved) cache.set(key, value);
+  console.log(`store page: ok, ${rows.length} tools listed on / and in /tools.txt, HEAD, unreadable store`);
+}
 
 // The install source on the store host (GET /install/...): every check tool of install/check-tools.json comes back as the pin says,
 // and for every program that has rows (<program>-install) the manifest of the highest serial, its signature, and the first bytes
@@ -305,7 +408,6 @@ async function checkInstall(keyFile, testKey) {
   for (const host of ["tools.azlin.io", "example.org", "ci.azlin.io.example.org", "azlin.io"]) {
     await one(await at(host, "/install.sh", agents.curl), 404, NOTHING, `${host}/install.sh`);
   }
-  await one(await at("tools.azlin.io", "/", agents.browser), 404, NOTHING, "tools.azlin.io/");
   await one(await at("tools.azlin.io", "/install.ps1", agents.curl), 404, NOTHING, "tools.azlin.io/install.ps1");
   await one(await at("ci.azlin.io", "/", agents.curl, { method: "POST", body: "<x>" }), 405, ONLY_GET, "POST /");
   await one(await worker.fetch(askedFor("<x>"), env, ctx), 404, NOTHING, "Host <x>");

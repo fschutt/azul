@@ -15,6 +15,10 @@
 // Run `upload.py --migrate` on the store before this Worker reads it: it needs the columns
 // encoding and stored_size and the table artifacts.
 //
+//   GET /                        the front page of the store: why a computer connects here, what this host does, how to
+//                                check it, and the list of the tools
+//   GET /tools.txt               the same list as plain text, one line per tool
+//
 // The same Worker answers on the install hosts of install/hosts.json (ci.azlin.io, proxy.azlin.io):
 //
 //   GET /                        the front page of the host: what the script does, the commands, what works today
@@ -64,7 +68,7 @@ export default {
     const host = hostOf(request);
     const onInstallHost = Object.hasOwn(scripts, host);
     // The front page of an install host is the one answer that HEAD may ask for.
-    const head = request.method === "HEAD" && onInstallHost && pathname === "/";
+    const head = request.method === "HEAD" && (onInstallHost ? pathname === "/" : pathname === "/" || pathname === "/tools.txt");
     if (request.method !== "GET" && !head) return plain(405, "Only GET is served here.", { allow: "GET" });
     const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
     if (!(await env.LIMITER.limit({ key: caller })).success) {
@@ -76,6 +80,8 @@ export default {
       if (pathname === "/install.ps1") return script(scripts[host].ps1);
       return plain(404, NOTHING);
     }
+    if (pathname === "/") return await storeFront(request, env, ctx);
+    if (pathname === "/tools.txt") return await storeList(request, env, ctx);
     try {
       if (pathname === "/v1/index.json") return await index(request, env, ctx);
       const blob = BLOB.exec(pathname);
@@ -117,6 +123,135 @@ function front(request, host, entry) {
       "referrer-policy": "no-referrer",
     },
   });
+}
+
+// The tools of the store as the page and tools.txt show them: the rows of /v1/index.json, from the same cache, sorted. Null when the
+// store cannot be read: the page still shows its text, and says so where the list would be.
+async function listing(request, env, ctx) {
+  try {
+    const answer = await index(new Request(new URL("/v1/index.json", request.url)), env, ctx);
+    if (!answer.ok) return null;
+    const { tools, tables } = await answer.json();
+    const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    const rows = tools
+      .map((row) => ({ name: row.name, version: row.version, target: row.target || "-", size: row.size, digest: row.digest }))
+      .sort((a, b) => order(a.name, b.name) || order(a.version, b.version) || order(a.target, b.target));
+    // The bytes of the whole store as it keeps them: every digest once, rows of tools and of artifacts.
+    const kept = new Map();
+    for (const row of [...tools, ...tables.artifacts.rows]) kept.set(row.digest, row.stored_size ?? row.size);
+    return { rows, artifacts: tables.artifacts.rows.length, bytes: [...kept.values()].reduce((sum, size) => sum + size, 0) };
+  } catch (error) {
+    console.error(error.message);
+    return null;
+  }
+}
+
+// The text of a field of the list on one line: a name from the database never breaks a line or a page.
+const oneLine = (value) => String(value).replace(/[\u0000-\u001f\u007f]+/g, " ");
+const escape = (value) => oneLine(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const STORE_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+
+// GET / on the store host.
+async function storeFront(request, env, ctx) {
+  const found = await listing(request, env, ctx);
+  const keyId = Object.values(scripts)[0]?.keyId;
+  return new Response(request.method === "HEAD" ? null : storePage(found, keyId), {
+    headers: {
+      ...STORE_HEADERS,
+      "cache-control": found ? "public, max-age=60" : "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    },
+  });
+}
+
+// GET /tools.txt on the store host.
+async function storeList(request, env, ctx) {
+  const found = await listing(request, env, ctx);
+  if (!found) return plain(503, "The list cannot be loaded right now. Try again in a minute.");
+  const lines = [
+    `# tools.azlin.io: the tool store of AzCI. ${found.rows.length} tools and ${found.artifacts} compiled artifacts.`,
+    `# Listed ${new Date().toISOString().slice(0, 19)}Z from the same data as /v1/index.json (it may be a minute old).`,
+    "# One line per tool: name version platform size-in-bytes sha384-of-the-plain-bytes",
+    "# A file: /v1/blobs/sha384-<hex of the last column>, in parts of 1 MiB at most (Range: bytes=<first>-<last>), as the store keeps it.",
+    ...found.rows.map((row) => [row.name, row.version, row.target, row.size, row.digest].map(oneLine).join(" ")),
+  ];
+  return new Response(request.method === "HEAD" ? null : `${lines.join("\n")}\n`, {
+    headers: { ...STORE_HEADERS, "cache-control": "public, max-age=60", "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
+// The page. All of its text is fixed here, except the list and the key id of the release (the table of the deploy).
+function storePage(found, keyId) {
+  let list;
+  if (found) {
+    const width = (field) => Math.max(...found.rows.map((row) => oneLine(row[field]).length));
+    const [wName, wVersion, wTarget, wSize] = ["name", "version", "target", "size"].map(width);
+    const rows = found.rows.map(
+      (row) =>
+        `${escape(row.name.padEnd(wName))}  ${escape(row.version.padEnd(wVersion))}  ${escape(row.target.padEnd(wTarget))}  ${String(row.size).padStart(wSize)}  ${escape(row.digest)}`,
+    );
+    list = `<p>${found.rows.length} tools. Each row is one tool for one platform: name, version, platform, size in bytes, and the SHA-384 of the plain bytes.</p>
+<pre>
+${rows.join("\n")}
+</pre>
+<p>The same list as plain text: <a href="/tools.txt">/tools.txt</a>.</p>
+<p>The store also holds ${found.artifacts} compiled artifacts. An artifact is the machine code that the Wasmer engine made from a WebAssembly module, for one engine, one compiler and one kind of CPU. A program takes it to skip that compile step. The artifacts are not listed here. They are in <code>/v1/index.json</code>, under <code>tables</code>.</p>`;
+  } else {
+    list = `<p>The list cannot be loaded right now. Try again in a minute. The text above is still right.</p>`;
+  }
+  const size = found
+    ? `The whole store is about ${Math.round(found.bytes / 1e6)} MB as the store keeps it.`
+    : "The list below says how large the whole store is when it can be loaded.";
+  const signed = keyId
+    ? `The install files are signed. The install script checks the signature with the release key before it trusts the manifest. The key id of the release key is <code>${escape(keyId)}</code>.`
+    : "The install files are signed. The install script checks the signature with the release key before it trusts the manifest.";
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tools.azlin.io: the tool store of AzCI</title>
+</head>
+<body>
+<h1>tools.azlin.io</h1>
+<p>This is the tool store of AzCI. It holds the files that our programs download: compilers, the WebAssembly engine, checkers, the small tools that a build job needs, and the signed files of the install scripts.</p>
+<h2>Why your computer connects here</h2>
+<p>azci downloads a tool when a job or a command needs it and the tool is not in its local cache yet. It keeps the file in the cache and does not download it again. It does not download in the background. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
+<p>The install scripts of azci and azproxy (ci.azlin.io/install.sh and proxy.azlin.io/install.sh) ask this host for a check tool, a signed manifest and the program: <code>GET /install/...</code>. They do that only when you run them.</p>
+<h2>What this host does</h2>
+<ul>
+<li>It is read-only. It answers GET requests (and HEAD for the two pages). A visitor uploads nothing, there are no accounts, and the Worker sets no cookie.</li>
+<li>The files are in a libsql (Turso) database that this Worker reads. A visitor never talks to the database.</li>
+</ul>
+<h2>How to check it yourself</h2>
+<p>Every file is named by the SHA-384 of its plain bytes. azci checks that digest after it has downloaded and unpacked a file, and it refuses a file that does not match. ${signed}</p>
+<p>Fetch the list:</p>
+<pre>curl -fsS https://tools.azlin.io/v1/index.json</pre>
+<p>Fetch a check tool and compare its SHA-384 with the list below:</p>
+<pre>curl -fsS https://tools.azlin.io/install/azlin-verify-x86_64-linux -o azlin-verify
+shasum -a 384 azlin-verify</pre>
+<h2>Replicate the tool store</h2>
+<p>This command copies the whole store into a folder. ${size} Only what is missing is copied, and each file is checked against its SHA-384.</p>
+<pre>azci tool replicate --to ./my-tools</pre>
+<p>This copies only the tools you name:</p>
+<pre>azci tool replicate --to ./my-tools azlin-verify</pre>
+<p>The folder has an <code>index.json</code> and one file <code>blobs/sha384-&lt;hex&gt;</code> for each tool, in the form the store keeps it: as it is, or packed. azci checks the digest after it unpacks a file.</p>
+<h2>Use your own tool store</h2>
+<p>Use your own tool store like this:</p>
+<pre>AZCI_TOOLS=./my-tools azci tool ls</pre>
+<p>With <code>AZCI_TOOLS</code> set, azci uses that store and no other. It does not ask this host. The setting can also be the address of a host that serves the folder. The host answers <code>/index.json</code> and <code>/blobs/sha384-&lt;hex&gt;</code> under that address, and answers a Range request with the part of the file, 1 MiB at most:</p>
+<pre>AZCI_TOOLS=https://tools.example.org/v1 azci tool ls</pre>
+<p><code>AZCI_MASTER_URL</code> names another master in place of this host. The install scripts read <code>AZLIN_INSTALL_SOURCE</code> as another place for their files.</p>
+<h2>The tools in the store</h2>
+${list}
+</body>
+</html>
+`;
 }
 
 // A file of the install source (see the header). The row decides what is sent; a name that no row has is 404.
