@@ -59,17 +59,19 @@ const answer = (rows) => {
   const cols = rows.length ? Object.keys(rows[0]).map((name) => ({ name })) : [];
   return { cols, rows: rows.map((row) => cols.map((c) => cell(row[c.name]))) };
 };
+const rowsFor = (sql) => {
+  if (/FROM tools ORDER BY/.test(sql)) return toolRows;
+  if (/FROM artifacts ORDER BY/.test(sql)) return Array.from({ length: 7 }, (_, i) => ({ module: `m${i}`, digest: `sha384:${hex(i, "cd")}`, size: 10, stored_size: 9 }));
+  if (/COUNT\(\*\) FROM entries/.test(sql)) return [{ entries: 1234, blobs: 5678, blob_bytes: 123456789, blob_plain_bytes: 456789012, evictions: 3, cutoff: "12", quorum: "1", epoch: "4", pool_serial: 9 }];
+  if (/GROUP BY crate/.test(sql)) return crateRows;
+  if (/FROM settings/.test(sql)) return [{ name: "used_bytes", value: "910" }, { name: "max_bytes", value: "1000" }];
+  return [];
+};
+// A pipeline request holds several statements (the Workers send the statements of one page in one request): each gets its own answer.
 globalThis.fetch = async (url, init) => {
   const { requests } = JSON.parse(init.body);
-  const sql = requests[0].stmt.sql;
-  let rows = [];
-  if (/FROM tools ORDER BY/.test(sql)) rows = toolRows;
-  else if (/FROM artifacts ORDER BY/.test(sql)) rows = Array.from({ length: 7 }, (_, i) => ({ module: `m${i}`, digest: `sha384:${hex(i, "cd")}`, size: 10, stored_size: 9 }));
-  else if (/COUNT\(\*\) FROM entries/.test(sql)) rows = [{ entries: 1234, blobs: 5678, blob_bytes: 123456789, blob_plain_bytes: 456789012, evictions: 3, cutoff: "12", quorum: "1", epoch: "4", pool_serial: 9 }];
-  else if (/GROUP BY crate/.test(sql)) rows = crateRows;
-  else if (/FROM settings/.test(sql)) rows = [{ name: "used_bytes", value: "910" }, { name: "max_bytes", value: "1000" }];
-  const body = { results: [{ type: "ok", response: { type: "execute", result: answer(rows) } }, { type: "ok", response: { type: "close" } }] };
-  return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  const results = requests.map((one) => ({ type: "ok", response: one.type === "execute" ? { type: "execute", result: answer(rowsFor(one.stmt.sql)) } : { type: one.type } }));
+  return new Response(JSON.stringify({ results }), { headers: { "content-type": "application/json" } });
 };
 const store = new Map();
 globalThis.caches = { default: { match: async (key) => store.get(key.url)?.clone(), put: async (key, response) => void store.set(key.url, response) } };
