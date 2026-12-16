@@ -1,0 +1,350 @@
+use super::*;
+use crate::{ci_run::{CacheUse, Fate}, dircache::DirCache};
+
+fn c(n: u64) -> Code {
+    Code::from_value(n).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-ci-cache-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn put(root: &Path, name: &str, text: &str) {
+    let file = root.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+fn entry(id: &str, needs: &[&str]) -> Entry {
+    Entry {
+        file: PathBuf::from("/r/.github/workflows/a.yml"),
+        key: id.to_string(),
+        id: id.to_string(),
+        needs: needs.iter().map(ToString::to_string).collect(),
+        always: false,
+        fate: Fate::Run,
+        tools: Vec::new(),
+        tool_marks: vec!["jq 1.7 patched".to_string()],
+        caches: Vec::new(),
+        cacheable: true,
+        print: None,
+    }
+}
+
+fn files(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn tree() -> Tree {
+    Tree::of(files(&[("src/main.rs", "b:1"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the print
+
+#[test]
+fn a_job_reads_its_own_workflow_file_and_not_the_others() {
+    let base = tree();
+    let other = Tree::of(files(&[("src/main.rs", "b:1"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:CHANGED")]));
+    assert_eq!(base.digest_for(".github/workflows/a.yml"), other.digest_for(".github/workflows/a.yml"));
+    assert_ne!(base.digest_for(".github/workflows/b.yml"), other.digest_for(".github/workflows/b.yml"));
+    let source = Tree::of(files(&[("src/main.rs", "b:CHANGED"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]));
+    assert_ne!(base.digest_for(".github/workflows/a.yml"), source.digest_for(".github/workflows/a.yml"));
+    assert_eq!(base.digest_for("x.yml").len(), 64);
+}
+
+#[test]
+fn a_workflow_name_is_the_path_below_the_checkout() {
+    assert_eq!(workflow_name(Path::new("/r/.github/workflows/a.yml"), Path::new("/r")), ".github/workflows/a.yml");
+    assert_eq!(workflow_name(Path::new("./.github/workflows/a.yml"), Path::new("/r")), ".github/workflows/a.yml");
+    assert_eq!(workflow_name(Path::new("/elsewhere/a.yml"), Path::new("/r")), "/elsewhere/a.yml");
+}
+
+fn print_of(entries: &[Entry], at: usize, tree: &Tree, engine: &str) -> Option<String> {
+    prints(entries, tree, Path::new("/r"), engine).remove(at)
+}
+
+#[test]
+fn the_print_changes_with_the_files_the_tools_the_engine_and_the_jobs_it_needs() {
+    let entries = vec![entry("build", &[]), entry("test", &["build"])];
+    let base = prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6");
+    assert!(base.iter().all(Option::is_some));
+    assert_eq!(base, prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6"), "the same input, the same print");
+    assert_ne!(base[0], base[1]);
+    // the engine
+    assert_ne!(print_of(&entries, 0, &tree(), "azci 2 wasmer 6"), base[0]);
+    // the files
+    let changed = Tree::of(files(&[("src/main.rs", "b:9"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3")]));
+    assert_ne!(print_of(&entries, 0, &changed, "azci 1 wasmer 6"), base[0]);
+    // a tool of another version or state
+    let mut tooled = entries.clone();
+    tooled[0].tool_marks = vec!["jq 1.8 patched".to_string()];
+    let after = prints(&tooled, &tree(), Path::new("/r"), "azci 1 wasmer 6");
+    assert_ne!(after[0], base[0]);
+    assert_ne!(after[1], base[1], "a job that needs a changed job is changed too");
+    // the jobs of the same file that are not needed do not matter
+    let mut more = entries.clone();
+    more.push(entry("lint", &[]));
+    assert_eq!(prints(&more, &tree(), Path::new("/r"), "azci 1 wasmer 6")[..2], base[..]);
+}
+
+#[test]
+fn a_job_that_may_not_be_left_out_has_no_print_and_neither_has_a_job_that_needs_it() {
+    let mut publish = entry("publish", &[]);
+    publish.cacheable = false;
+    let entries = vec![publish, entry("after", &["publish"]), entry("test", &[])];
+    let out = prints(&entries, &tree(), Path::new("/r"), "e");
+    assert_eq!((out[0].is_some(), out[1].is_some(), out[2].is_some()), (false, false, true));
+    // a job that does not run has none
+    let mut skipped = entry("s", &[]);
+    skipped.fate = Fate::Skip("it publishes".to_string());
+    assert!(prints(&[skipped], &tree(), Path::new("/r"), "e")[0].is_none());
+    // a job that needs one that is not in the run has none
+    assert!(prints(&[entry("t", &["missing"])], &tree(), Path::new("/r"), "e")[0].is_none());
+}
+
+#[test]
+fn a_job_that_only_calls_another_file_does_not_stop_the_jobs_after_it_from_having_a_print() {
+    let mut calls = entry("call", &[]);
+    calls.fate = Fate::Calls("it calls x.yml".to_string());
+    let entries = vec![calls, entry("after", &["call"])];
+    let out = prints(&entries, &tree(), Path::new("/r"), "e");
+    assert!(out[0].is_none() && out[1].is_some());
+}
+
+#[test]
+fn the_files_of_a_checkout_are_known_by_their_content() {
+    let root = scratch("tree");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    put(&root, "src/main.rs", "fn main() {}");
+    put(&root, ".github/workflows/a.yml", "jobs: {}");
+    put(&root, ".github/workflows/b.yml", "jobs: {}");
+    git(&["add", "-A"]);
+    let flow = ".github/workflows/a.yml";
+    let first = Tree::read(&root).unwrap();
+    assert_eq!(first, Tree::read(&root).unwrap());
+    // a file that is changed and not added
+    put(&root, "src/main.rs", "fn main() { 1; }");
+    let edited = Tree::read(&root).unwrap();
+    assert_ne!(edited.digest_for(flow), first.digest_for(flow));
+    // a file that is not tracked, and one that is ignored
+    put(&root, "src/new.rs", "x");
+    let added = Tree::read(&root).unwrap();
+    assert_ne!(added.digest_for(flow), edited.digest_for(flow));
+    put(&root, ".gitignore", "ignored.txt\n");
+    let with_ignore = Tree::read(&root).unwrap();
+    put(&root, "ignored.txt", "x");
+    assert_eq!(Tree::read(&root).unwrap(), with_ignore, "an ignored file is not read by a job");
+    // the other workflow file
+    put(&root, ".github/workflows/b.yml", "jobs: {x: 1}");
+    let other = Tree::read(&root).unwrap();
+    assert_eq!(other.digest_for(flow), with_ignore.digest_for(flow));
+    assert_ne!(other.digest_for(".github/workflows/b.yml"), with_ignore.digest_for(".github/workflows/b.yml"));
+    // a file that was removed from the folder
+    fs::remove_file(root.join("src/new.rs")).unwrap();
+    assert_ne!(Tree::read(&root).unwrap().digest_for(flow), other.digest_for(flow));
+}
+
+#[test]
+fn a_folder_that_is_not_a_checkout_says_so() {
+    let root = scratch("nogit");
+    let why = Tree::read(&root.join("missing")).unwrap_err();
+    assert!(why.starts_with("git ") || why.starts_with("git:"), "{why}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the memory on disk
+
+fn files_in(name: &str) -> (Files, PathBuf) {
+    let root = scratch(name);
+    let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string() };
+    (files, root)
+}
+
+fn passed(job: u64, art: Option<PathBuf>) -> Done {
+    Done { end: Final::Passed, seconds: 12, job: Some(c(job)), node: "here".to_string(), note: String::new(), cache: String::new(), art }
+}
+
+fn printed(id: &str) -> Entry {
+    Entry { print: Some(format!("print-of-{id}")), ..entry(id, &[]) }
+}
+
+#[test]
+fn a_job_that_passed_is_recalled_on_the_node_that_ran_it() {
+    let (memory, _) = files_in("recall");
+    let build = printed("build");
+    assert_eq!(memory.recall("here", &build), None);
+    memory.remember("here", &build, &passed(11, None));
+    let recalled = memory.recall("here", &build).unwrap();
+    assert_eq!((recalled.run, recalled.job, recalled.seconds, recalled.art.clone()), (c(10), Some(c(11)), 12, None));
+    assert_eq!(memory.recall("box", &build), None, "another node has not run it");
+    assert_eq!(memory.recall("here", &printed("test")), None, "another print is another job");
+    assert_eq!(memory.recall("here", &entry("build", &[])), None, "a job without a print is never recalled");
+}
+
+#[test]
+fn a_job_that_failed_or_has_no_print_is_not_remembered() {
+    let (memory, _) = files_in("forget");
+    let build = printed("build");
+    memory.remember("here", &build, &Done { end: Final::Failed("step 1".to_string()), ..passed(11, None) });
+    assert_eq!(memory.recall("here", &build), None);
+    memory.remember("here", &entry("lint", &[]), &passed(12, None));
+    assert_eq!(memory.last_node(&entry("lint", &[])), None);
+    let (none, _) = files_in("forget-plan");
+    let plan_only = Files { run: None, ..none };
+    plan_only.remember("here", &build, &passed(11, None));
+    assert_eq!(plan_only.recall("here", &build), None, "a plan that is only shown remembers no job");
+}
+
+#[test]
+fn what_a_job_uploaded_must_still_be_there_to_be_recalled_and_is_linked_into_the_run() {
+    let (memory, root) = files_in("art");
+    let art = root.join("old-run/art/build");
+    put(&art, "bin/tool", "program");
+    let build = printed("build");
+    memory.remember("here", &build, &passed(11, Some(art.clone())));
+    let recalled = memory.recall("here", &build).unwrap();
+    assert_eq!(recalled.art, Some(art.clone()));
+    memory.adopt(&build, &recalled).unwrap();
+    assert_eq!(fs::read_to_string(memory.run_dir.join("art/build/bin/tool")).unwrap(), "program");
+    memory.adopt(&build, &recalled).unwrap();
+    // a job that uploaded no file has no folder to link
+    let lint = printed("lint");
+    memory.remember("here", &lint, &passed(12, None));
+    let recalled = memory.recall("here", &lint).unwrap();
+    memory.adopt(&lint, &recalled).unwrap();
+    assert!(!memory.run_dir.join("art/lint").exists());
+    // the folder is gone: the job is run again
+    fs::remove_dir_all(&art).unwrap();
+    assert_eq!(memory.recall("here", &build), None);
+}
+
+#[test]
+fn the_node_that_ran_a_job_last_is_known_by_its_file_and_id() {
+    let (memory, _) = files_in("last");
+    let build = printed("build");
+    assert_eq!(memory.last_node(&build), None);
+    memory.remember("box", &build, &passed(11, None));
+    assert_eq!(memory.last_node(&build), Some("box".to_string()));
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    memory.remember("here", &build, &passed(12, None));
+    assert_eq!(memory.last_node(&build), Some("here".to_string()));
+    assert_eq!(memory.last_node(&printed("test")), None);
+    let mut other_file = build.clone();
+    other_file.file = PathBuf::from("/r/.github/workflows/b.yml");
+    assert_eq!(memory.last_node(&other_file), None, "the same id in another file is another job");
+}
+
+#[test]
+fn the_oldest_records_of_a_node_go_when_there_are_too_many() {
+    let (memory, _) = files_in("trim");
+    let dir = memory.of_node("here");
+    fs::create_dir_all(&dir).unwrap();
+    for n in 0..MOST_RECORDS + 3 {
+        fs::write(dir.join(format!("print-{n}")), "run=x\n").unwrap();
+    }
+    memory.remember("here", &printed("build"), &passed(11, None));
+    let left = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("print-")).count();
+    assert_eq!(left, MOST_RECORDS);
+    assert!(memory.recall("here", &printed("build")).is_some(), "the newest record stays");
+}
+
+#[test]
+fn the_directory_caches_of_a_job_are_looked_up_on_the_node_that_has_them() {
+    let (memory, root) = files_in("hits");
+    let work = root.join("work");
+    put(&work, "deps/a", "x");
+    let cache = DirCache { root: memory.dircache.clone() };
+    cache.save("deps-1", &["deps".to_string()], &work, 1 << 20).unwrap();
+    let mut build = printed("build");
+    build.caches = vec![
+        CacheUse { key: "deps-1".to_string(), restore_keys: Vec::new(), paths: vec!["deps".to_string()] },
+        CacheUse { key: "deps-2".to_string(), restore_keys: vec!["deps-".to_string()], paths: vec!["deps".to_string()] },
+        CacheUse { key: "other".to_string(), restore_keys: Vec::new(), paths: vec!["deps".to_string()] },
+    ];
+    let hits = memory.dir_hits("here", &build);
+    assert_eq!(hits, vec![("deps-1".to_string(), Hit::Exact), ("deps-2".to_string(), Hit::Prefix("deps-1".to_string())), ("other".to_string(), Hit::Miss)]);
+    assert!(memory.dir_hits("box", &build).is_empty(), "the directory cache of another node is not looked into");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// where a job goes
+
+#[derive(Default)]
+struct Fake {
+    last: Option<String>,
+    hits: BTreeMap<String, Vec<(String, Hit)>>,
+}
+
+impl Memory for Fake {
+    fn recall(&self, _: &str, _: &Entry) -> Option<Recalled> {
+        None
+    }
+
+    fn adopt(&self, _: &Entry, _: &Recalled) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn remember(&self, _: &str, _: &Entry, _: &Done) {}
+
+    fn last_node(&self, _: &Entry) -> Option<String> {
+        self.last.clone()
+    }
+
+    fn dir_hits(&self, node: &str, _: &Entry) -> Vec<(String, Hit)> {
+        self.hits.get(node).cloned().unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_job_goes_to_the_node_with_its_cache_then_to_the_one_that_ran_it_last_then_to_the_first() {
+    let build = entry("build", &[]);
+    let free = ["a", "b", "c"];
+    let mut memory = Fake::default();
+    assert_eq!(affinity(&memory, &build, &free), 0, "no knowledge: the first free node");
+    memory.last = Some("c".to_string());
+    assert_eq!(affinity(&memory, &build, &free), 2, "the node that ran it last");
+    memory.hits.insert("b".to_string(), vec![("k".to_string(), Hit::Prefix("k0".to_string()))]);
+    assert_eq!(affinity(&memory, &build, &free), 1, "a restore key beats the last run");
+    memory.hits.insert("a".to_string(), vec![("k".to_string(), Hit::Exact)]);
+    assert_eq!(affinity(&memory, &build, &free), 0, "an exact key beats a restore key");
+    memory.hits.insert("a".to_string(), vec![("k".to_string(), Hit::Miss)]);
+    assert_eq!(affinity(&memory, &build, &free), 1, "a miss is no cache");
+    // the node that is not free is not an answer
+    assert_eq!(affinity(&memory, &build, &["c"]), 0);
+}
+
+#[test]
+fn the_words_for_the_caches_a_job_would_find() {
+    assert_eq!(hits_word(&[]), "");
+    assert_eq!(hits_word(&[("a".to_string(), Hit::Exact)]), "dir cache hit");
+    assert_eq!(hits_word(&[("a".to_string(), Hit::Prefix("b".to_string()))]), "dir cache: restore key");
+    assert_eq!(hits_word(&[("a".to_string(), Hit::Miss), ("b".to_string(), Hit::Miss)]), "dir cache miss");
+    assert_eq!(hits_word(&[("a".to_string(), Hit::Exact), ("b".to_string(), Hit::Miss)]), "dir cache hit, dir cache miss");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what a job line says
+
+#[test]
+fn the_caches_of_a_job_are_told_from_its_log_and_its_report() {
+    let log = "tools: copied jq 1.7\ntools: this run uses jq 1.7\ntools: this run uses curl 8\n\
+               jq:main: the cache of Wasmer has it\ncurl:main: the compiled module for x86_64 (cpu) is in the cache of Wasmer\n\
+               curl:other: the store has no compiled module for x86_64: it is compiled here\nsomething else\n";
+    let report = serde_json::json!({"caches": [{"key": "deps-1", "what": "hit: 5 bytes restored"}, {"key": "t", "what": "miss; saved 7 bytes"}]});
+    assert_eq!(
+        cache_note(log, &report),
+        "tools 2, 1 fetched; modules 1 cached, 1 from the store, 1 compiled; dir cache deps-1: hit: 5 bytes restored; dir cache t: miss; saved 7 bytes"
+    );
+    let long = serde_json::json!({"caches": [{"key": "deps-0123456789abcdef0123456789abcdef", "what": "miss"}]});
+    assert_eq!(cache_note("", &long), "dir cache deps-0123456789abcdef012...: miss");
+    assert_eq!(cache_note("", &serde_json::Value::Null), "");
+    assert_eq!(cache_note("a line\n", &serde_json::json!({"caches": []})), "");
+}

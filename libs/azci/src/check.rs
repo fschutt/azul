@@ -1653,6 +1653,25 @@ fn deep_apt(
     Ok(apt_index::DeepSummary::of(&deep, &report.packages, image.name, &format!("Release {}", release.join("+"))))
 }
 
+/// A workflow file read for a run: the event, the branch of a push, and the called workflows when `called` says so. The folder of the
+/// checkout comes with it.
+pub fn read_for(file: &Path, event: Option<&Event>, branch: Option<&str>, called: bool) -> Result<(Workflow, Option<std::path::PathBuf>), String> {
+    let mut options = crate::workflow::options_with(file, event);
+    if let (Some(event), Some(branch)) = (event, branch) {
+        if event.name == "push" {
+            options.facts.set("github.ref", crate::expr::Value::Text(format!("refs/heads/{branch}")));
+            options.facts.set("github.ref_name", crate::expr::Value::Text(branch.to_string()));
+            options.facts.set("github.ref_type", crate::expr::Value::Text("branch".to_string()));
+        }
+    }
+    let root = options.root.clone();
+    let mut workflow = crate::workflow::read_file(file, &options)?;
+    if called {
+        workflow.include_called(&options);
+    }
+    Ok((workflow, root))
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -1690,19 +1709,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let (mut code, mut documents) = (0u8, Vec::new());
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for file in &files {
-        let mut workflow_options = crate::workflow::options_with(file, event.as_ref());
-        if let (Some(event), Some(branch)) = (&event, &branch) {
-            if event.name == "push" {
-                workflow_options.facts.set("github.ref", crate::expr::Value::Text(format!("refs/heads/{branch}")));
-                workflow_options.facts.set("github.ref_name", crate::expr::Value::Text(branch.clone()));
-                workflow_options.facts.set("github.ref_type", crate::expr::Value::Text("branch".to_string()));
-            }
-        }
-        let root = workflow_options.root.clone();
-        let mut workflow = crate::workflow::read_file(file, &workflow_options)?;
-        if options.called {
-            workflow.include_called(&workflow_options);
-        }
+        let (workflow, root) = read_for(file, event.as_ref(), branch.as_deref(), options.called)?;
         let report = check(&workflow, &catalogue, root.as_deref());
         code = code.max(report.exit_code());
         let mut document = report.json();

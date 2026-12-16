@@ -1,0 +1,1052 @@
+//! `azci ci run [ci:push | ci:pr | FILE...] [--ref REF] [--parallel N] [--dry] [--json]`: the CI files that an event starts,
+//! run as jobs.
+//!
+//! The plan comes from the files of the checkout (or of `--ref`) and from what `azci check` says of each job. A job that can run
+//! in the WASM lane is started as `azci job FILE JOB`, a job of its own with its own code. Every job whose `needs` are done
+//! starts at the same time, as many as there are free slots on the node. The jobs it waits for are real jobs of this run, so
+//! what they upload is given to it. A job that publishes, reads what only GitHub has, needs a store tool that is not there or a
+//! machine of another system is not run, and the summary says which and why.
+//!
+//! A job that is the same as one that passed on this node before (the same print: its workflow file, the files it reads, its tools
+//! and the engine) is not started again: the summary says "unchanged since run CODE". `--no-cache` starts every job. A job that
+//! publishes or deploys is never run and never left out for this reason. Each job line says what the caches gave it.
+//!
+//! The summary at the end has one line for each job: what became of it, the seconds, the job code and the reason. The exit
+//! code is 0 when every job passed, was unchanged or was left out on purpose, 1 when a job failed and 3 when a job could not run here.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+
+use crate::{
+    apt, check, ci_files,
+    event::Event,
+    export::Unknown,
+    expr::Tri,
+    ci_cache::{self, Memory},
+    dircache::Listing,
+    job::{Code, Status, Store},
+    job_run::{self, Act},
+    runner, system,
+    plan,
+    verdict::{self, JobVerdict, Lane},
+    workflow::{Job, Os, Workflow},
+};
+
+/// The most jobs of one run, and the most that start at one time.
+const MOST_JOBS: usize = 5000;
+const MOST_SLOTS: usize = 256;
+/// How long the driver sleeps when no job has changed its state.
+const PAUSE: Duration = Duration::from_millis(500);
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is decided before anything runs
+
+/// What becomes of a job, from the files alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fate {
+    Run,
+    /// The job only calls another workflow, whose jobs are in the run: it has no steps of its own.
+    Calls(String),
+    /// Left out on purpose, and why: its `if:` is false, it publishes, it reads what only GitHub has.
+    Skip(String),
+    /// It cannot run on this machine, and what it needs.
+    Block(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub file: PathBuf,
+    /// The name in the file, and the id after the matrix.
+    pub key: String,
+    pub id: String,
+    /// The ids it waits for.
+    pub needs: Vec<String>,
+    /// Its `if:` names a status function: it runs although a job it needs did not pass.
+    pub always: bool,
+    pub fate: Fate,
+    /// The store tools its programs come from.
+    pub tools: Vec<String>,
+    /// The name, version, state and patches of each of those tools, for the print.
+    pub tool_marks: Vec<String>,
+    /// The directory caches its steps use.
+    pub caches: Vec<CacheUse>,
+    /// It may be left out when it is unchanged: it does not publish or deploy.
+    pub cacheable: bool,
+    /// The print of the job: the same print on a node means the same job. Set before the run starts.
+    pub print: Option<String>,
+}
+
+/// One `actions/cache` step of a job, as planned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheUse {
+    pub key: String,
+    pub restore_keys: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+/// A job that publishes, deploys or releases is never left out for being unchanged.
+fn names_a_publisher(job: &Job) -> bool {
+    let name = format!("{} {}", job.id, job.key).to_ascii_lowercase();
+    ["publish", "deploy", "release"].iter().any(|w| name.contains(w))
+}
+
+fn os_word(job: &Job) -> String {
+    match job.platform.os {
+        Os::Linux => "Linux".to_string(),
+        Os::Mac => "macOS".to_string(),
+        Os::Windows => "Windows".to_string(),
+        Os::Unknown => format!("`{}`", job.runs_on),
+    }
+}
+
+/// The first blocker of a verdict, with the step and the command, as one sentence.
+pub fn first_blocker(verdict: &JobVerdict) -> String {
+    match verdict.blockers.first() {
+        Some(b) => {
+            let step = b.step.map_or("the job".to_string(), |s| format!("step {}", s + 1));
+            let more = verdict.blockers.len() + verdict.more - 1;
+            let tail = if more > 0 { format!(" (and {more} more: azci check shows each)") } else { String::new() };
+            format!("{step} `{}`: {}{tail}", b.what, b.why)
+        }
+        None => "no reason was given".to_string(),
+    }
+}
+
+/// What becomes of one job: left out, blocked, or run.
+pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
+    if matches!(job.condition, Tri::False) {
+        return Fate::Skip("its `if:` is false for this event".to_string());
+    }
+    if let Some(file) = &job.reusable {
+        return Fate::Calls(format!("it calls {file}; the jobs of that file are in the run"));
+    }
+    match job_run::plan_with(workflow, job, Unknown::Skip, listing) {
+        Ok(plan) => {
+            let publishes = plan.steps.iter().find_map(|s| match &s.act {
+                Act::Never(why) => {
+                    // a step with no name is called `step N`: the number says it
+                    let label = if s.label.starts_with("step ") { String::new() } else { format!(" {}", s.label) };
+                    Some(format!("step {}{label} publishes, and a run here never publishes: {why}", s.number))
+                }
+                _ => None,
+            });
+            if let Some(why) = publishes {
+                return Fate::Skip(why);
+            }
+        }
+        Err(why) => return Fate::Block(why),
+    }
+    if job.platform.os != Os::Linux {
+        return Fate::Block(format!("it runs on {}: that needs a node of that system", os_word(job)));
+    }
+    match verdict {
+        Some(v) if v.lane == Lane::Wasm => Fate::Run,
+        Some(v) if v.lane == Lane::GitHubOnly => Fate::Skip(format!("{}: {}", v.lane.phrase(), first_blocker(v))),
+        Some(v) => Fate::Block(format!("{}: {}", v.lane.phrase(), first_blocker(v))),
+        None => Fate::Run,
+    }
+}
+
+/// The entries of one file of the plan.
+pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verdicts: &verdict::Verdicts, catalogue: &crate::catalogue::Catalogue, listing: &Listing) -> Vec<Entry> {
+    workflow
+        .jobs
+        .iter()
+        .map(|job| {
+            let verdict = verdicts.jobs.iter().find(|v| v.job == job.key);
+            let mut tools: BTreeSet<String> = BTreeSet::new();
+            let mut tool_marks: BTreeSet<String> = BTreeSet::new();
+            for finding in report.findings.iter().filter(|f| f.cell == job.id && f.kind == check::Need::Program && f.verdict <= check::Verdict::Patched) {
+                if let Some(tool) = catalogue.tool_of(&finding.what) {
+                    tools.insert(tool.name.clone());
+                    tool_marks.insert(format!("{} {} {:?} {}", tool.name, tool.version, tool.state, tool.patches.join("|")));
+                }
+            }
+            let planned = job_run::plan_with(workflow, job, Unknown::Skip, listing).ok();
+            let caches: Vec<CacheUse> = planned
+                .iter()
+                .flat_map(|p| &p.steps)
+                .filter_map(|s| match &s.act {
+                    Act::Cache { key, restore_keys, paths, restore: true, .. } => Some(CacheUse { key: key.clone(), restore_keys: restore_keys.clone(), paths: paths.clone() }),
+                    _ => None,
+                })
+                .collect();
+            let cacheable = job.reusable.is_none()
+                && !names_a_publisher(job)
+                && planned.as_ref().is_some_and(|p| !p.steps.iter().any(|s| matches!(s.act, Act::Never(_))));
+            Entry {
+                file: file.to_path_buf(),
+                key: job.key.clone(),
+                id: job.id.clone(),
+                needs: job.needs.clone(),
+                always: job.status_check,
+                fate: fate_of(workflow, job, verdict, listing),
+                tools: tools.into_iter().collect(),
+                tool_marks: tool_marks.into_iter().collect(),
+                caches,
+                cacheable,
+                print: None,
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the driver: every job whose needs are done starts at once, up to the free slots
+
+/// How a job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Final {
+    Passed,
+    Failed(String),
+    Skipped(String),
+    Blocked(String),
+    /// The same job passed on this node in the run with this code: it was not started again.
+    Unchanged(Code),
+}
+
+impl Final {
+    pub fn word(&self) -> &'static str {
+        match self {
+            Final::Passed => "passed",
+            Final::Unchanged(_) => "unchanged",
+            Final::Failed(_) => "failed",
+            Final::Skipped(_) => "skipped",
+            Final::Blocked(_) => "blocked",
+        }
+    }
+
+    /// What happened, for a sentence about a job that another one needs.
+    pub fn past(&self) -> &'static str {
+        match self {
+            Final::Passed => "passed",
+            Final::Unchanged(_) => "was unchanged",
+            Final::Failed(_) => "failed",
+            Final::Skipped(_) => "was left out",
+            Final::Blocked(_) => "could not run",
+        }
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Final::Passed | Final::Unchanged(_) => "",
+            Final::Failed(why) | Final::Skipped(why) | Final::Blocked(why) => why,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    pub end: Final,
+    pub seconds: u64,
+    /// The code of the job that ran it.
+    pub job: Option<Code>,
+    pub node: String,
+    /// What else is worth a word on a passed job (the steps were approximated, ...).
+    pub note: String,
+    /// What the caches gave the job: tools, compiled modules, directory caches.
+    pub cache: String,
+    /// The folder of what the job uploaded.
+    pub art: Option<PathBuf>,
+}
+
+impl Done {
+    pub fn without_running(end: Final) -> Done {
+        Done { end, seconds: 0, job: None, node: String::new(), note: String::new(), cache: String::new(), art: None }
+    }
+}
+
+/// A job that has been started.
+pub trait Running {
+    /// `Some` once it has ended.
+    fn poll(&mut self) -> Option<Done>;
+}
+
+/// Something that starts jobs: the way to one node.
+pub trait Launcher {
+    /// `needed`: the ids of the jobs it waited for, all passed.
+    fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String>;
+}
+
+/// A node of the run and how many jobs it takes at once.
+pub struct Node<'a> {
+    pub name: String,
+    pub slots: usize,
+    pub launcher: &'a mut dyn Launcher,
+}
+
+enum State {
+    Waiting,
+    Running(usize, Box<dyn Running>),
+    Done(Done),
+}
+
+enum Wait {
+    Ready,
+    Pending,
+    Broken(String),
+}
+
+fn wait_of(entries: &[Entry], state: &[State], at: usize) -> Wait {
+    let entry = &entries[at];
+    let mut pending = false;
+    for need in &entry.needs {
+        let Some(index) = entries.iter().position(|e| e.id == *need) else {
+            return Wait::Broken(format!("it needs {need}, which is not in this run"));
+        };
+        match &state[index] {
+            State::Done(done) if matches!(done.end, Final::Passed | Final::Unchanged(_)) => {}
+            State::Done(done) if !entry.always => return Wait::Broken(format!("it needs {need}, which {}", done.end.past())),
+            State::Done(_) => {}
+            _ => pending = true,
+        }
+    }
+    if pending {
+        Wait::Pending
+    } else {
+        Wait::Ready
+    }
+}
+
+/// Runs the plan. `choose` picks the node for a job among the names of the nodes that have a free slot (an index into `free`).
+/// `memory` is asked first for a job with a print (when `use_memory`): one that passed unchanged is not started, and one that
+/// that passes is remembered. `pause` is called when no job has changed its state. The answers are in the order of `entries`.
+pub fn drive(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&str]) -> usize, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut()) -> Vec<Done> {
+    let mut state: Vec<State> = entries
+        .iter()
+        .map(|entry| match &entry.fate {
+            Fate::Run => State::Waiting,
+            Fate::Calls(note) => State::Done(Done { note: note.clone(), ..Done::without_running(Final::Passed) }),
+            Fate::Skip(why) => State::Done(Done::without_running(Final::Skipped(why.clone()))),
+            Fate::Block(why) => State::Done(Done::without_running(Final::Blocked(why.clone()))),
+        })
+        .collect();
+    let mut used = vec![0usize; nodes.len()];
+    loop {
+        let mut moved = false;
+        for at in 0..state.len() {
+            let ended = match &mut state[at] {
+                State::Running(node, run) => run.poll().map(|done| (*node, done)),
+                _ => None,
+            };
+            if let Some((node, mut done)) = ended {
+                done.node = nodes[node].name.clone();
+                used[node] = used[node].saturating_sub(1);
+                if use_memory && done.end == Final::Passed {
+                    memory.remember(&nodes[node].name, &entries[at], &done);
+                }
+                state[at] = State::Done(done);
+                moved = true;
+            }
+        }
+        for at in 0..entries.len() {
+            if !matches!(state[at], State::Waiting) {
+                continue;
+            }
+            match wait_of(entries, &state, at) {
+                Wait::Pending => continue,
+                Wait::Broken(why) => {
+                    state[at] = State::Done(Done::without_running(Final::Skipped(why)));
+                    moved = true;
+                    continue;
+                }
+                Wait::Ready => {}
+            }
+            // a job that is the same as one that passed needs no slot and is not started
+            if use_memory && entries[at].print.is_some() {
+                let taken = nodes.iter().find_map(|n| memory.recall(&n.name, &entries[at]).map(|r| (n.name.clone(), r)));
+                if let Some((name, recalled)) = taken {
+                    if memory.adopt(&entries[at], &recalled).is_ok() {
+                        let mut done = Done::without_running(Final::Unchanged(recalled.run));
+                        done.node = name;
+                        done.job = recalled.job;
+                        done.art = recalled.art;
+                        done.seconds = recalled.seconds;
+                        state[at] = State::Done(done);
+                        moved = true;
+                        continue;
+                    }
+                }
+            }
+            let free: Vec<usize> = (0..nodes.len()).filter(|k| used[*k] < nodes[*k].slots).collect();
+            if free.is_empty() {
+                break;
+            }
+            let names: Vec<&str> = free.iter().map(|k| nodes[*k].name.as_str()).collect();
+            let node = free[choose(&entries[at], &names).min(free.len() - 1)];
+            let needed: Vec<String> = entries[at].needs.clone();
+            match nodes[node].launcher.start(&entries[at], &needed) {
+                Ok(run) => {
+                    used[node] += 1;
+                    state[at] = State::Running(node, run);
+                }
+                Err(why) => {
+                    let mut done = Done::without_running(Final::Failed(format!("it did not start: {why}")));
+                    done.node = nodes[node].name.clone();
+                    state[at] = State::Done(done);
+                }
+            }
+            moved = true;
+        }
+        if state.iter().all(|s| matches!(s, State::Done(_))) {
+            break;
+        }
+        if !moved {
+            // jobs that wait for each other, and none that runs, never end
+            if !state.iter().any(|s| matches!(s, State::Running(..))) {
+                for s in state.iter_mut().filter(|s| matches!(s, State::Waiting)) {
+                    *s = State::Done(Done::without_running(Final::Blocked("the jobs wait for each other in a ring".to_string())));
+                }
+                break;
+            }
+            pause();
+        }
+    }
+    state
+        .into_iter()
+        .map(|s| match s {
+            State::Done(done) => done,
+            _ => Done::without_running(Final::Blocked("it did not end".to_string())),
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is said
+
+/// `41 s`, `3 m 05 s`.
+pub fn clock(seconds: u64) -> String {
+    if seconds < 100 {
+        format!("{seconds} s")
+    } else {
+        format!("{} m {:02} s", seconds / 60, seconds % 60)
+    }
+}
+
+/// The text of the summary: one line for each job, then the counts and the next step.
+pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: usize, wall_s: u64) -> String {
+    let width = entries.iter().map(|e| e.id.chars().count()).max().unwrap_or(4).min(48);
+    let mut lines = vec![format!("run {run}: {} jobs for {event}, {slots} at a time", entries.len())];
+    for (entry, done) in entries.iter().zip(done) {
+        let detail = match &done.end {
+            Final::Passed => {
+                let job = done.job.map_or(String::new(), |n| format!("job {n}"));
+                let node = if done.node.is_empty() { String::new() } else { format!(" on {}", done.node) };
+                let note = if done.note.is_empty() { String::new() } else { format!("  {}", done.note) };
+                let cache = if done.cache.is_empty() { String::new() } else { format!("  [{}]", done.cache) };
+                format!("{job}{node}{note}{cache}")
+            }
+            Final::Unchanged(since) => {
+                let node = if done.node.is_empty() { String::new() } else { format!(" on {}", done.node) };
+                format!("unchanged since run {since}{node}")
+            }
+            Final::Failed(why) => {
+                let log = done.job.map_or(String::new(), |n| format!("  (azci logs {n})"));
+                let cache = if done.cache.is_empty() { String::new() } else { format!("  [{}]", done.cache) };
+                format!("{why}{log}{cache}")
+            }
+            Final::Skipped(why) | Final::Blocked(why) => why.clone(),
+        };
+        let time = if matches!(done.end, Final::Unchanged(_)) || (done.job.is_none() && done.seconds == 0) { "-".to_string() } else { clock(done.seconds) };
+        lines.push(format!("  {:<width$}  {:<7}  {:>8}  {}", entry.id, done.end.word(), time, detail));
+    }
+    let count = |word: &str| done.iter().filter(|d| d.end.word() == word).count();
+    lines.push(format!(
+        "{} passed, {} unchanged, {} failed, {} skipped, {} blocked in {}",
+        count("passed"),
+        count("unchanged"),
+        count("failed"),
+        count("skipped"),
+        count("blocked"),
+        clock(wall_s)
+    ));
+    if let Some(code) = entries.iter().zip(done).find_map(|(_, d)| if matches!(d.end, Final::Failed(_)) { d.job } else { None }) {
+        lines.push(format!("Next: azci logs {code}"));
+    } else if count("blocked") > 0 {
+        lines.push("Next: azci check shows what each blocked job needs, and the fix".to_string());
+    }
+    lines.join("\n")
+}
+
+pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], wall_s: u64) -> Value {
+    json!({
+        "v": 1,
+        "run": run.to_string(),
+        "event": event,
+        "seconds": wall_s,
+        "jobs": entries.iter().zip(done).map(|(e, d)| json!({
+            "id": e.id, "key": e.key, "file": e.file.display().to_string(), "state": d.end.word(), "reason": d.end.reason(),
+            "seconds": d.seconds, "job": d.job.map(|c| c.to_string()), "node": d.node, "note": d.note, "cache": d.cache,
+            "unchanged_since": match &d.end { Final::Unchanged(since) => Some(since.to_string()), _ => None },
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// 0 when every job passed, was unchanged or was left out on purpose, 1 when one failed, 3 when one could not run here.
+pub fn exit_code(done: &[Done]) -> u8 {
+    if done.iter().any(|d| matches!(d.end, Final::Failed(_))) {
+        1
+    } else if done.iter().any(|d| matches!(d.end, Final::Blocked(_))) {
+        3
+    } else {
+        0
+    }
+}
+
+/// What becomes of each job once the jobs it needs are counted: a job that needs one that is left out or blocked is left out.
+pub fn effective(entries: &[Entry]) -> Vec<Fate> {
+    let mut fates: Vec<Fate> = entries.iter().map(|e| e.fate.clone()).collect();
+    loop {
+        let mut changed = false;
+        for at in 0..entries.len() {
+            if fates[at] != Fate::Run {
+                continue;
+            }
+            for need in &entries[at].needs {
+                let broken = match entries.iter().position(|e| e.id == *need) {
+                    None => Some(format!("it needs {need}, which is not in this run")),
+                    Some(i) => match &fates[i] {
+                        Fate::Run | Fate::Calls(_) => None,
+                        Fate::Skip(_) | Fate::Block(_) if entries[at].always => None,
+                        Fate::Skip(_) => Some(format!("it needs {need}, which was left out")),
+                        Fate::Block(_) => Some(format!("it needs {need}, which could not run")),
+                    },
+                };
+                if let Some(why) = broken {
+                    fates[at] = Fate::Skip(why);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            return fates;
+        }
+    }
+}
+
+/// The plan as it would run: the jobs that start together, in groups of the free slots, with the node and the slot of each and what
+/// the caches are expected to give; and what is left out. `use_memory` is false with `--no-cache`.
+pub fn dry_text(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Memory, use_memory: bool) -> String {
+    let fates = effective(entries);
+    let names = nodes.join(", ");
+    let mut lines = vec![format!("{} jobs for {event}; {slots} at a time on {names}", entries.len())];
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    let mut waiting: Vec<&Entry> = entries.iter().zip(&fates).filter(|(_, f)| **f == Fate::Run).map(|(e, _)| e).collect();
+    let mut start = 0;
+    while !waiting.is_empty() {
+        let is_done = |need: &str| placed.contains(need) || entries.iter().zip(&fates).any(|(e, f)| e.id == need && *f != Fate::Run);
+        let ready: Vec<&Entry> = waiting.iter().copied().filter(|e| e.needs.iter().all(|n| is_done(n))).collect();
+        if ready.is_empty() {
+            lines.push("  the remaining jobs wait for each other in a ring".to_string());
+            break;
+        }
+        // a job that is unchanged is not started: it takes no slot
+        let (same, to_run): (Vec<&Entry>, Vec<&Entry>) =
+            ready.iter().copied().partition(|e| use_memory && e.print.is_some() && nodes.iter().any(|n| memory.recall(n, e).is_some()));
+        for e in &same {
+            let since = nodes.iter().find_map(|n| memory.recall(n, e)).map(|r| r.run.to_string()).unwrap_or_default();
+            lines.push(format!("  unchanged  {}: since run {since}, not started", e.id));
+        }
+        for group in to_run.chunks(slots.max(1)) {
+            start += 1;
+            let parts: Vec<String> = group
+                .iter()
+                .enumerate()
+                .map(|(slot, e)| {
+                    let at = ci_cache::affinity(memory, e, nodes);
+                    let node = nodes.get(at).copied().unwrap_or("here");
+                    let expected = ci_cache::hits_word(&memory.dir_hits(node, e));
+                    let expected = if expected.is_empty() { "no directory cache".to_string() } else { expected };
+                    let always = if e.cacheable { "" } else { ", never left out as unchanged" };
+                    format!("{} (node {node}, slot {}, {expected}{always})", e.id, slot + 1)
+                })
+                .collect();
+            lines.push(format!("  start {start}: {}", parts.join(", ")));
+        }
+        for e in &ready {
+            placed.insert(e.id.as_str());
+        }
+        waiting.retain(|e| !placed.contains(e.id.as_str()));
+    }
+    for (entry, fate) in entries.iter().zip(&fates) {
+        match fate {
+            Fate::Skip(why) => lines.push(format!("  skipped  {}: {why}", entry.id)),
+            Fate::Block(why) => lines.push(format!("  blocked  {}: {why}", entry.id)),
+            Fate::Calls(why) => lines.push(format!("  calls another file  {}: {why}", entry.id)),
+            Fate::Run => {}
+        }
+    }
+    lines.join("\n")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the real launcher: one `azci job` for each job
+
+/// A name that is safe as a file name.
+pub fn slug(id: &str) -> String {
+    let text: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
+    text.chars().take(80).collect()
+}
+
+/// How a job ended, from the exit code of `azci job` and its JSON report.
+pub fn outcome_of(exit: Option<i32>, report: &str) -> (Final, String) {
+    let doc: Value = serde_json::from_str(report).unwrap_or(Value::Null);
+    let steps = doc["steps"].as_array().cloned().unwrap_or_default();
+    let step_with = |state: &str| steps.iter().find(|s| s["state"] == state).map(|s| {
+        let reason = s["reason"].as_str().filter(|r| !r.is_empty()).map_or(String::new(), |r| format!(": {r}"));
+        format!("step {} {}{reason}", s["n"], s["label"].as_str().unwrap_or(""))
+    });
+    match exit {
+        Some(0) => {
+            let note = doc["result"].as_str().filter(|r| *r != "passed").map_or(String::new(), |r| format!("({r})"));
+            (Final::Passed, note)
+        }
+        Some(1) => (Final::Failed(step_with("failed").unwrap_or_else(|| "a step failed".to_string())), String::new()),
+        Some(2) => {
+            let why = step_with("not run").unwrap_or_else(|| "a step could not run here".to_string());
+            (Final::Failed(format!("did not run completely: {why}")), String::new())
+        }
+        other => (Final::Failed(format!("azci job ended with {}: see the log", other.map_or("a signal".to_string(), |c| format!("exit {c}")))), String::new()),
+    }
+}
+
+/// Like [`outcome_of`], and a job that ended without a report names the last line of its log: that line says why.
+pub fn outcome_with_log(exit: Option<i32>, report: &str, log: &str) -> (Final, String) {
+    let (end, note) = outcome_of(exit, report);
+    if report.trim().is_empty() && matches!(end, Final::Failed(_)) {
+        if let Some(line) = log.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
+            let line: String = line.trim_start_matches("AzCI: ").chars().take(300).collect();
+            let how = exit.map_or("a signal".to_string(), |c| format!("exit {c}"));
+            return (Final::Failed(format!("azci job ended with {how}: {line}")), note);
+        }
+    }
+    (end, note)
+}
+
+/// Starts `azci job` for each job, in the folder of the checkout, with a log and a report of its own in the folder of the run.
+pub struct Spawner {
+    pub exe: PathBuf,
+    pub root: PathBuf,
+    pub dir: PathBuf,
+    /// Every directory cache restore is a miss (`--no-cache`).
+    pub no_cache: bool,
+}
+
+struct Child1 {
+    child: Child,
+    began: Instant,
+    report: PathBuf,
+    log: PathBuf,
+    code: PathBuf,
+    art: PathBuf,
+}
+
+impl Running for Child1 {
+    fn poll(&mut self) -> Option<Done> {
+        let status = self.child.try_wait().ok().flatten()?;
+        let report = fs::read_to_string(&self.report).unwrap_or_default();
+        let log = fs::read_to_string(&self.log).unwrap_or_default();
+        let (end, note) = outcome_with_log(status.code(), &report, &log);
+        let job = fs::read_to_string(&self.code).ok().and_then(|t| Code::parse(t.trim()));
+        let doc: Value = serde_json::from_str(&report).unwrap_or(Value::Null);
+        let cache = ci_cache::cache_note(&log, &doc);
+        let art = fs::read_dir(&self.art).is_ok_and(|mut d| d.next().is_some()).then(|| self.art.clone());
+        Some(Done { end, seconds: self.began.elapsed().as_secs(), job, node: String::new(), note, cache, art })
+    }
+}
+
+impl Spawner {
+    fn art(&self, id: &str) -> PathBuf {
+        self.dir.join("art").join(slug(id))
+    }
+}
+
+impl Launcher for Spawner {
+    fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
+        let name = slug(&entry.id);
+        let art = self.art(&entry.id);
+        fs::create_dir_all(&art).map_err(|e| format!("{}: {e}", art.display()))?;
+        let create = |suffix: &str| fs::File::create(self.dir.join(format!("{name}.{suffix}"))).map_err(|e| format!("{name}.{suffix}: {e}"));
+        let (log, report) = (create("log")?, create("json")?);
+        let code = self.dir.join(format!("{name}.code"));
+        let mut command = Command::new(&self.exe);
+        command.arg("job").arg(&entry.file).arg(&entry.key).arg("--cell").arg(&entry.id).arg("--json").arg("--collect").arg(&art);
+        if self.no_cache {
+            command.arg("--no-cache");
+        }
+        for tool in &entry.tools {
+            command.arg("--tool").arg(tool);
+        }
+        for need in needed {
+            let dir = self.art(need);
+            if dir.is_dir() {
+                command.arg("--assume").arg(format!("{need}={}", dir.display()));
+            }
+        }
+        command
+            .env("AZCI_CI_CODE_FILE", &code)
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(report))
+            .stderr(Stdio::from(log));
+        // a group of its own: Ctrl-C in this terminal does not stop the jobs that run
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let child = command.spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        let _ = fs::write(self.dir.join(format!("{name}.pid")), child.id().to_string());
+        Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the command
+
+const USAGE: &str = "usage: azci ci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node here] [--parallel N] [--no-cache] [--dry] [--json] [--manifest FILE]";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Arguments {
+    pub word: Option<String>,
+    pub files: Vec<String>,
+    pub reference: Option<String>,
+    pub node: Option<String>,
+    pub parallel: Option<usize>,
+    pub dry: bool,
+    pub json: bool,
+    /// No job is left out as unchanged, and no directory cache restore finds an entry.
+    pub no_cache: bool,
+    pub manifests: Vec<String>,
+    /// The code of the run, when the watcher has made its folder already.
+    pub run: Option<Code>,
+}
+
+pub fn parse(args: &[String]) -> Result<Arguments, String> {
+    let mut out = Arguments::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{what} needs a value"));
+        match arg.as_str() {
+            "--ref" => out.reference = Some(value("--ref")?),
+            "--node" => out.node = Some(value("--node")?),
+            "--parallel" => {
+                let text = value("--parallel")?;
+                let count: usize = text.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("--parallel {text:?}: a number from 1 to {MOST_SLOTS}"))?;
+                out.parallel = Some(count);
+            }
+            "--run" => out.run = Some(Code::read(&value("--run")?)?),
+            "--no-cache" => out.no_cache = true,
+            "--dry" => out.dry = true,
+            "--json" => out.json = true,
+            "--manifest" => out.manifests.push(value("--manifest")?),
+            other if other.starts_with("--") => return Err(format!("unknown option {other}\n{USAGE}")),
+            word if word.starts_with("ci:") => {
+                if out.word.replace(word.to_string()).is_some() {
+                    return Err("name one ci:EVENT word".to_string());
+                }
+            }
+            file => out.files.push(file.to_string()),
+        }
+    }
+    if out.word.is_some() && !out.files.is_empty() {
+        return Err("name workflow files or a ci:EVENT word, not both".to_string());
+    }
+    Ok(out)
+}
+
+/// A new run: a code that no job and no run has, and the folder of the run.
+pub fn new_run(store: &Store) -> Result<(Code, PathBuf), String> {
+    let root = store.root.join("ci");
+    fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    for _ in 0..16 {
+        let taken = |code: Code| root.join(code.to_string()).exists() || store.job(code).is_ok();
+        let code = Code::draw(&taken)?;
+        let dir = root.join(code.to_string());
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok((code, dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err("no new code for the run".to_string())
+}
+
+/// A commit id as typed: 7 to 40 hexadecimal digits.
+fn is_sha(text: &str) -> bool {
+    (7..=40).contains(&text.len()) && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The files `git` has at `reference`, as a checkout of their own in `dir`. Returns the folder.
+fn checkout_of(repo: &Path, reference: &str, dir: &Path) -> Result<PathBuf, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    };
+    let sha = git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| format!("--ref {reference}: {why}\nNext: azci ci run --ref a branch, a tag or a commit that this repository has"))?;
+    let tree = dir.join("tree");
+    git(&["worktree", "add", "--detach", &tree.display().to_string(), &sha])?;
+    Ok(tree)
+}
+
+/// The checkout that `checkout_of` made goes again.
+fn forget_checkout(repo: &Path, tree: &Path) {
+    let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "remove", "--force"]).arg(tree).output();
+}
+
+/// `azci ci run ...`
+pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
+    let options = parse(args)?;
+    if options.node.as_deref().is_some_and(|n| n != "here") {
+        return Err(format!(
+            "--node {}: `azci ci run` starts its jobs on this machine\nNext: run `azci ci run` on that machine",
+            options.node.unwrap_or_default()
+        ));
+    }
+    let repo = check::repo_root().ok_or("no .github/workflows here; name a workflow file")?;
+    let word = options.word.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
+    // a plan that is only shown leaves no folder behind, unless a checkout of a ref needs one
+    let (run, dir) = match options.run {
+        Some(run) => {
+            let dir = store.root.join("ci").join(run.to_string());
+            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            (Some(run), dir)
+        }
+        None if options.dry && options.reference.is_none() => (None, PathBuf::new()),
+        None => {
+            let (run, dir) = new_run(store)?;
+            (Some(run), dir)
+        }
+    };
+    if !options.dry {
+        let _ = fs::write(dir.join("run.pid"), std::process::id().to_string());
+    }
+    let (root, tree) = match &options.reference {
+        Some(reference) => {
+            let tree = checkout_of(&repo, reference, &dir)?;
+            (tree.clone(), Some(tree))
+        }
+        None => (repo.clone(), None),
+    };
+    let result = run_in(store, &options, word.as_deref(), &root, run, &dir);
+    if let Some(tree) = tree {
+        forget_checkout(&repo, &tree);
+    }
+    result
+}
+
+fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, run: Option<Code>, dir: &Path) -> Result<u8, String> {
+    let (files, event, label, branch): (Vec<PathBuf>, Option<Event>, String, Option<String>) = match word {
+        Some(word) => {
+            let name = ci_files::event_of(word)?;
+            let branch = options.reference.clone().filter(|r| !is_sha(r)).or_else(|| ci_files::current_branch(root));
+            let selection = ci_files::select(root, &name, branch.as_deref())?;
+            if selection.files.is_empty() {
+                return Err(format!("{word} starts no workflow file here:\n  {}", selection.notes.join("\n  ")));
+            }
+            let event = Event::from_args(Some(&name), &[])?;
+            (selection.files, event, word.to_string(), branch)
+        }
+        None => (options.files.iter().map(PathBuf::from).collect(), None, options.files.join(", "), None),
+    };
+    let catalogue = check::catalogue_of(&options.manifests)?;
+    check::require_tool_list(&catalogue)?;
+    let table = apt::Table::builtin();
+    let listing = Listing::new(root);
+    let mut entries: Vec<Entry> = Vec::new();
+    for file in &files {
+        let (workflow, _) = check::read_for(file, event.as_ref(), branch.as_deref(), true)?;
+        let report = check::check(&workflow, &catalogue, Some(root));
+        let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
+        entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
+    }
+    if entries.len() > MOST_JOBS {
+        return Err(format!("{} jobs: at most {MOST_JOBS} are run at once", entries.len()));
+    }
+    let slots = options.parallel.unwrap_or_else(|| plan::slots_here() as usize).clamp(1, MOST_SLOTS);
+    // the print of each job: what makes a job the same as one that passed before
+    match ci_cache::Tree::read(root) {
+        Ok(tree) => {
+            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark());
+            for (entry, print) in entries.iter_mut().zip(prints) {
+                entry.print = print;
+            }
+        }
+        Err(why) => eprintln!("AzCI: no job is left out as unchanged: {why}"),
+    }
+    let memory = ci_cache::Files {
+        dir: store.root.join("ci").join("memory"),
+        run,
+        run_dir: dir.to_path_buf(),
+        dircache: crate::nodehome::node_dir()?.join("dircache"),
+        here: "here".to_string(),
+    };
+    let use_memory = !options.no_cache;
+    let choose = |entry: &Entry, free: &[&str]| ci_cache::affinity(&memory, entry, free);
+    if options.dry {
+        crate::say(&dry_text(&label, &entries, slots, &["here"], &memory, use_memory));
+        return Ok(0);
+    }
+    let Some(run) = run else { return Err("a run has no code".to_string()) };
+    let began = Instant::now();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut spawner = Spawner { exe, root: root.to_path_buf(), dir: dir.to_path_buf(), no_cache: options.no_cache };
+    let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
+    let done = drive(&entries, &mut nodes, &choose, &memory, use_memory, &mut || std::thread::sleep(PAUSE));
+    let wall = began.elapsed().as_secs();
+    let document = summary_json(run, &label, &entries, &done, wall);
+    let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
+    let _ = fs::write(dir.join("run.json"), format!("{text}\n"));
+    if options.json {
+        crate::say(&text);
+    } else {
+        crate::say(&summary(run, &label, &entries, &done, slots, wall));
+    }
+    Ok(exit_code(&done))
+}
+
+/// Whether the run is still going: its folder is there, and it has neither a summary nor a cancel.
+pub fn is_going(store: &Store, run: Code) -> bool {
+    let dir = store.root.join("ci").join(run.to_string());
+    dir.is_dir() && !dir.join("run.json").exists() && !dir.join("cancelled").exists()
+}
+
+/// A guest job that a CI job has going, and the CI job itself, are stopped.
+fn stop_workspace(store: &Store, code: Code) -> bool {
+    let Ok(job) = store.job(code) else { return false };
+    if let Some(step) = fs::read_to_string(job.dir.join("current")).ok().and_then(|t| Code::parse(t.trim())).and_then(|c| store.job(c).ok()) {
+        let _ = runner::cancel(&step);
+    }
+    if !job.state().status.is_final() {
+        let _ = job.write_state(&crate::job::State::new(Status::Cancelled));
+    }
+    true
+}
+
+/// Stops a run: the `azci job` of each of its jobs, the guest job each has going, and the `azci ci run` that drives them. The number
+/// of jobs that were stopped.
+pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
+    let dir = store.root.join("ci").join(run.to_string());
+    if !dir.is_dir() {
+        return Err(format!("there is no run {run}\nNext: azci ci status shows the runs"));
+    }
+    let files: Vec<(String, String)> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, fs::read_to_string(e.path()).ok()?)))
+        .collect();
+    // the jobs first, so that no job starts again, then the driver
+    for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".pid") && n != "run.pid") {
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            system::kill_group(pid);
+        }
+    }
+    let mut stopped = 0;
+    for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".code")) {
+        if Code::parse(text.trim()).is_some_and(|c| stop_workspace(store, c)) {
+            stopped += 1;
+        }
+    }
+    if let Some((_, text)) = files.iter().find(|(n, _)| n == "run.pid") {
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            system::kill_group(pid);
+        }
+    }
+    fs::write(dir.join("cancelled"), "").map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(stopped)
+}
+
+/// The runs, newest first, or one run with its jobs.
+pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
+    let root = store.root.join("ci");
+    let state_of = |dir: &Path| -> (String, Value) {
+        match fs::read_to_string(dir.join("run.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            Some(doc) => ("done".to_string(), doc),
+            None if dir.join("cancelled").exists() => ("cancelled".to_string(), Value::Null),
+            None => ("running".to_string(), Value::Null),
+        }
+    };
+    let count = |doc: &Value, word: &str| doc["jobs"].as_array().map_or(0, |jobs| jobs.iter().filter(|j| j["state"] == word).count());
+    if let Some(run) = run {
+        let dir = root.join(run.to_string());
+        if !dir.is_dir() {
+            return Err(format!("there is no run {run}\nNext: azci ci status shows the runs"));
+        }
+        let (state, doc) = state_of(&dir);
+        let mut lines = vec![format!("run {run}: {state}{}", doc["event"].as_str().map_or(String::new(), |e| format!(" ({e})")))];
+        for job in doc["jobs"].as_array().into_iter().flatten() {
+            let number = job["job"].as_str().map_or(String::new(), |n| format!("  job {n}"));
+            let reason = job["reason"].as_str().filter(|r| !r.is_empty()).map_or(String::new(), |r| format!("  {r}"));
+            lines.push(format!("  {}  {}{number}{reason}", job["id"].as_str().unwrap_or(""), job["state"].as_str().unwrap_or("")));
+        }
+        if state == "running" {
+            lines.push(format!("Next: azci ci cancel {run} stops it"));
+        }
+        return Ok(lines.join("\n"));
+    }
+    // newest first: by the time the folder was made
+    let mut runs: Vec<(std::time::SystemTime, Code)> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok()?, Code::parse(e.file_name().to_str()?)?)))
+        .collect();
+    runs.sort_unstable_by(|a, b| b.cmp(a));
+    if runs.is_empty() {
+        return Ok("no runs yet\nNext: azci ci run".to_string());
+    }
+    let lines: Vec<String> = runs
+        .iter()
+        .take(10)
+        .map(|(_, run)| {
+            let (state, doc) = state_of(&root.join(run.to_string()));
+            let sums = if state == "done" {
+                format!("  {} passed, {} unchanged, {} failed, {} skipped, {} blocked", count(&doc, "passed"), count(&doc, "unchanged"), count(&doc, "failed"), count(&doc, "skipped"), count(&doc, "blocked"))
+            } else {
+                String::new()
+            };
+            format!("run {run}  {state}{sums}")
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+/// `azci ci ...`
+pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
+    const USAGE_ALL: &str = "usage: azci ci run [ci:push | ci:pr | FILE.yml...] [--ref REF] [--parallel N] [--no-cache] [--dry] [--json]\n       azci ci watch [ci:push | ci:pr] [--remote NAME] [--every SECONDS] [--once | --remove]\n       azci ci status [CODE]\n       azci ci cancel CODE";
+    match args.split_first() {
+        Some((verb, rest)) if verb == "run" => run_command(store, rest),
+        Some((verb, rest)) if verb == "watch" => crate::ci_watch::command(store, rest),
+        Some((verb, rest)) if verb == "status" => {
+            let run = match rest {
+                [] => None,
+                [n] => Some(Code::read(n)?),
+                _ => return Err(USAGE_ALL.to_string()),
+            };
+            crate::say(&status_text(store, run)?);
+            Ok(0)
+        }
+        Some((verb, rest)) if verb == "cancel" => {
+            let [n] = rest else { return Err(USAGE_ALL.to_string()) };
+            let run = Code::read(n)?;
+            let stopped = cancel_run(store, run)?;
+            crate::say(&format!("run {run} stopped: {stopped} jobs"));
+            Ok(0)
+        }
+        _ => Err(USAGE_ALL.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[path = "ci_run_test.rs"]
+mod tests;

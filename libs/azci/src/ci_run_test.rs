@@ -1,0 +1,813 @@
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::Path,
+    rc::Rc,
+};
+
+use super::*;
+use crate::{
+    catalogue::Catalogue,
+    check::check,
+    ci_cache::Recalled,
+    dircache::Hit,
+    job::{Spec, State, Status},
+    workflow::{self, Options},
+};
+
+fn sample() -> Catalogue {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tools.json.sample");
+    Catalogue::from_manifest(&fs::read_to_string(file).unwrap(), "tools.json").unwrap()
+}
+
+fn c(n: u64) -> Code {
+    Code::from_value(n).unwrap()
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(ToString::to_string).collect()
+}
+
+fn entry(id: &str, needs: &[&str]) -> Entry {
+    Entry {
+        file: PathBuf::from("w.yml"),
+        key: id.to_string(),
+        id: id.to_string(),
+        needs: needs.iter().map(ToString::to_string).collect(),
+        always: false,
+        fate: Fate::Run,
+        tools: Vec::new(),
+        tool_marks: Vec::new(),
+        caches: Vec::new(),
+        cacheable: true,
+        print: None,
+    }
+}
+
+fn printed(id: &str, needs: &[&str]) -> Entry {
+    Entry { print: Some(format!("print-{id}")), ..entry(id, needs) }
+}
+
+/// A memory that holds what the test puts in it.
+#[derive(Default)]
+struct Memo {
+    known: RefCell<BTreeMap<(String, String), Recalled>>,
+    adopted: RefCell<Vec<String>>,
+    last: Option<String>,
+    hits: BTreeMap<String, Vec<(String, Hit)>>,
+}
+
+impl Memo {
+    fn knows(&self, node: &str, id: &str, run: u64) {
+        let recalled = Recalled { run: c(run), job: Some(c(run + 1)), art: None, seconds: 9 };
+        self.known.borrow_mut().insert((node.to_string(), format!("print-{id}")), recalled);
+    }
+}
+
+impl Memory for Memo {
+    fn recall(&self, node: &str, entry: &Entry) -> Option<Recalled> {
+        self.known.borrow().get(&(node.to_string(), entry.print.clone()?)).cloned()
+    }
+
+    fn adopt(&self, entry: &Entry, _: &Recalled) -> Result<(), String> {
+        self.adopted.borrow_mut().push(entry.id.clone());
+        Ok(())
+    }
+
+    fn remember(&self, node: &str, entry: &Entry, done: &Done) {
+        if let Some(print) = &entry.print {
+            let recalled = Recalled { run: c(1000), job: done.job, art: done.art.clone(), seconds: done.seconds };
+            self.known.borrow_mut().insert((node.to_string(), print.clone()), recalled);
+        }
+    }
+
+    fn last_node(&self, _: &Entry) -> Option<String> {
+        self.last.clone()
+    }
+
+    fn dir_hits(&self, node: &str, _: &Entry) -> Vec<(String, Hit)> {
+        self.hits.get(node).cloned().unwrap_or_default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is decided from the files
+
+const FLOW: &str = "jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo ok && ls
+  test:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+  publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo publish
+  mac:
+    runs-on: macos-14
+    steps:
+      - run: echo ok
+  secret:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo ${{ secrets.DEPLOY_TOKEN }}
+  gone:
+    if: false
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+  needs_tool:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: gh pr list
+";
+
+fn planned(text: &str) -> Vec<Entry> {
+    let workflow = workflow::read(text, "w.yml", &Options::default()).unwrap();
+    let catalogue = sample();
+    let report = check(&workflow, &catalogue, None);
+    let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+    entries_of(Path::new("w.yml"), &workflow, &report, &verdicts, &catalogue, &Listing::new(Path::new(".")))
+}
+
+fn fate<'a>(entries: &'a [Entry], id: &str) -> &'a Fate {
+    &entries.iter().find(|e| e.id == id).unwrap_or_else(|| panic!("no job {id}")).fate
+}
+
+#[test]
+fn each_job_is_run_left_out_or_blocked_and_says_why() {
+    let entries = planned(FLOW);
+    assert_eq!(fate(&entries, "build"), &Fate::Run);
+    assert_eq!(fate(&entries, "test"), &Fate::Run);
+    let Fate::Skip(why) = fate(&entries, "publish") else { panic!("{:?}", fate(&entries, "publish")) };
+    assert!(why.contains("publishes") && why.contains("step 1"), "{why}");
+    let Fate::Block(why) = fate(&entries, "mac") else { panic!("{:?}", fate(&entries, "mac")) };
+    assert!(why.contains("runs on macOS") && why.contains("node of that system"), "{why}");
+    let Fate::Skip(why) = fate(&entries, "secret") else { panic!("{:?}", fate(&entries, "secret")) };
+    assert!(why.starts_with("GitHub-only") && why.contains("step 1") && why.contains("DEPLOY_TOKEN"), "{why}");
+    let Fate::Skip(why) = fate(&entries, "gone") else { panic!("{:?}", fate(&entries, "gone")) };
+    assert!(why.contains("`if:` is false"), "{why}");
+    let Fate::Block(why) = fate(&entries, "needs_tool") else { panic!("{:?}", fate(&entries, "needs_tool")) };
+    assert!(why.contains("step 1") && why.contains("gh pr list"), "{why}");
+}
+
+#[test]
+fn a_blocked_or_left_out_job_never_has_an_empty_reason() {
+    for entry in planned(FLOW) {
+        match &entry.fate {
+            Fate::Skip(why) | Fate::Block(why) | Fate::Calls(why) => assert!(why.len() > 10, "{}: {why:?}", entry.id),
+            Fate::Run => {}
+        }
+    }
+}
+
+#[test]
+fn the_needs_of_a_job_are_the_ids_of_the_jobs_it_waits_for() {
+    let entries = planned(FLOW);
+    assert_eq!(entries.iter().find(|e| e.id == "test").unwrap().needs, ["build"]);
+}
+
+#[test]
+fn a_job_that_waits_for_one_that_is_left_out_is_left_out_in_the_dry_plan() {
+    let mut entries = vec![entry("a", &[]), entry("b", &["a"]), entry("c", &["b"])];
+    entries[0].fate = Fate::Skip("its `if:` is false for this event".to_string());
+    let fates = effective(&entries);
+    assert_eq!(fates[1], Fate::Skip("it needs a, which was left out".to_string()));
+    assert_eq!(fates[2], Fate::Skip("it needs b, which was left out".to_string()));
+    // a job that always runs is not left out
+    entries[1].always = true;
+    assert_eq!(effective(&entries)[1], Fate::Run);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the driver
+
+#[derive(Default)]
+struct Log {
+    started: Vec<String>,
+    live: usize,
+    most: usize,
+    needed: BTreeMap<String, Vec<String>>,
+    node_of: BTreeMap<String, String>,
+}
+
+struct Fake {
+    name: &'static str,
+    log: Rc<RefCell<Log>>,
+    ticks: usize,
+    fail: Vec<&'static str>,
+}
+
+struct FakeRun {
+    log: Rc<RefCell<Log>>,
+    left: usize,
+    end: Final,
+}
+
+impl Running for FakeRun {
+    fn poll(&mut self) -> Option<Done> {
+        if self.left > 0 {
+            self.left -= 1;
+            return None;
+        }
+        self.log.borrow_mut().live -= 1;
+        Some(Done { end: self.end.clone(), seconds: 3, job: Some(c(7)), node: String::new(), note: String::new(), cache: String::new(), art: None })
+    }
+}
+
+impl Launcher for Fake {
+    fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
+        if entry.id == "nostart" {
+            return Err("no wasmer".to_string());
+        }
+        let mut log = self.log.borrow_mut();
+        log.started.push(entry.id.clone());
+        log.needed.insert(entry.id.clone(), needed.to_vec());
+        log.node_of.insert(entry.id.clone(), self.name.to_string());
+        log.live += 1;
+        log.most = log.most.max(log.live);
+        let end = if self.fail.contains(&entry.id.as_str()) { Final::Failed("step 2 cargo test".to_string()) } else { Final::Passed };
+        Ok(Box::new(FakeRun { log: self.log.clone(), left: self.ticks, end }))
+    }
+}
+
+fn go(entries: &[Entry], slots: usize, fail: &[&'static str]) -> (Vec<Done>, Rc<RefCell<Log>>) {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut fake = Fake { name: "here", log: log.clone(), ticks: 2, fail: fail.to_vec() };
+    let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut fake }];
+    let done = drive(entries, &mut nodes, &|_, _| 0, &Memo::default(), true, &mut || {});
+    (done, log)
+}
+
+#[test]
+fn every_ready_job_starts_at_once_up_to_the_slots() {
+    let entries: Vec<Entry> = ["a", "b", "c", "d", "e"].iter().map(|id| entry(id, &[])).collect();
+    let (done, log) = go(&entries, 3, &[]);
+    assert_eq!(log.borrow().most, 3, "three at the same time, no more");
+    assert_eq!(log.borrow().started, ["a", "b", "c", "d", "e"]);
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+    let (_, log) = go(&entries, 10, &[]);
+    assert_eq!(log.borrow().most, 5, "all five at once when the slots allow");
+    let (_, log) = go(&entries, 1, &[]);
+    assert_eq!(log.borrow().most, 1);
+}
+
+#[test]
+fn a_job_starts_when_everything_it_needs_has_passed() {
+    let entries = vec![entry("report", &["test1", "test2"]), entry("test1", &["build"]), entry("test2", &["build"]), entry("build", &[])];
+    let (done, log) = go(&entries, 4, &[]);
+    assert_eq!(log.borrow().started, ["build", "test1", "test2", "report"]);
+    assert_eq!(log.borrow().most, 2, "the two tests run together");
+    assert_eq!(log.borrow().needed["report"], ["test1", "test2"]);
+    assert_eq!(log.borrow().needed["build"], Vec::<String>::new());
+    assert_eq!(done.len(), 4);
+    assert_eq!(done[0].node, "here");
+}
+
+#[test]
+fn a_job_that_needs_a_failed_job_is_left_out_unless_it_always_runs() {
+    let mut cleanup = entry("cleanup", &["build"]);
+    cleanup.always = true;
+    let entries = vec![entry("build", &[]), entry("test", &["build"]), entry("deploy", &["test"]), cleanup];
+    let (done, log) = go(&entries, 4, &["build"]);
+    assert_eq!(done[0].end, Final::Failed("step 2 cargo test".to_string()));
+    assert_eq!(done[1].end, Final::Skipped("it needs build, which failed".to_string()));
+    assert_eq!(done[2].end, Final::Skipped("it needs test, which was left out".to_string()));
+    assert_eq!(done[3].end, Final::Passed);
+    assert_eq!(log.borrow().started, ["build", "cleanup"]);
+}
+
+#[test]
+fn a_job_that_does_not_start_is_failed_with_the_reason() {
+    let entries = vec![entry("nostart", &[]), entry("after", &["nostart"])];
+    let (done, _) = go(&entries, 2, &[]);
+    assert_eq!(done[0].end, Final::Failed("it did not start: no wasmer".to_string()));
+    assert_eq!(done[1].end.word(), "skipped");
+}
+
+#[test]
+fn jobs_that_wait_for_each_other_end_with_a_reason() {
+    let entries = vec![entry("a", &["b"]), entry("b", &["a"]), entry("c", &[])];
+    let (done, _) = go(&entries, 2, &[]);
+    assert_eq!(done[2].end, Final::Passed);
+    for d in &done[..2] {
+        assert!(matches!(&d.end, Final::Blocked(why) if why.contains("wait for each other")), "{d:?}");
+    }
+}
+
+#[test]
+fn a_need_that_is_not_in_the_run_is_said() {
+    let (done, _) = go(&[entry("a", &["missing"])], 2, &[]);
+    assert_eq!(done[0].end, Final::Skipped("it needs missing, which is not in this run".to_string()));
+}
+
+#[test]
+fn left_out_and_blocked_jobs_are_not_started_and_a_call_counts_as_passed() {
+    let mut skipped = entry("skipped", &[]);
+    skipped.fate = Fate::Skip("it publishes".to_string());
+    let mut blocked = entry("blocked", &[]);
+    blocked.fate = Fate::Block("it runs on macOS".to_string());
+    let mut calls = entry("calls", &[]);
+    calls.fate = Fate::Calls("it calls x.yml".to_string());
+    let entries = vec![skipped, blocked, calls, entry("after_call", &["calls"])];
+    let (done, log) = go(&entries, 2, &[]);
+    assert_eq!(done[0].end, Final::Skipped("it publishes".to_string()));
+    assert_eq!(done[1].end, Final::Blocked("it runs on macOS".to_string()));
+    assert_eq!(done[2].end, Final::Passed);
+    assert_eq!(log.borrow().started, ["after_call"]);
+}
+
+#[test]
+fn the_next_ready_job_goes_to_a_node_with_a_free_slot() {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let (mut a, mut b) = (Fake { name: "a", log: log.clone(), ticks: 3, fail: vec![] }, Fake { name: "b", log: log.clone(), ticks: 3, fail: vec![] });
+    let entries: Vec<Entry> = ["x", "y", "z"].iter().map(|id| entry(id, &[])).collect();
+    let mut nodes = [Node { name: "a".to_string(), slots: 1, launcher: &mut a }, Node { name: "b".to_string(), slots: 1, launcher: &mut b }];
+    // the chooser takes the last of the nodes that are free
+    let done = drive(&entries, &mut nodes, &|_, free| free.len() - 1, &Memo::default(), true, &mut || {});
+    let log = log.borrow();
+    assert_eq!(log.node_of["x"], "b");
+    assert_eq!(log.node_of["y"], "a");
+    assert_eq!(log.most, 2, "one slot on each node: two at a time");
+    assert_eq!(done[0].node, "b");
+    assert_eq!(done[1].node, "a");
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+}
+
+fn go_with(entries: &[Entry], memo: &Memo, use_memory: bool) -> (Vec<Done>, Rc<RefCell<Log>>) {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut fake = Fake { name: "here", log: log.clone(), ticks: 1, fail: vec![] };
+    let mut nodes = [Node { name: "here".to_string(), slots: 4, launcher: &mut fake }];
+    let done = drive(entries, &mut nodes, &|_, _| 0, memo, use_memory, &mut || {});
+    (done, log)
+}
+
+#[test]
+fn a_job_that_passed_unchanged_is_not_started_and_the_jobs_after_it_go_on() {
+    let entries = vec![printed("build", &[]), printed("test", &["build"]), printed("lint", &[])];
+    let memo = Memo::default();
+    memo.knows("here", "build", 50);
+    let (done, log) = go_with(&entries, &memo, true);
+    assert_eq!(done[0].end, Final::Unchanged(c(50)));
+    assert_eq!(done[0].job, Some(c(51)));
+    assert_eq!(done[0].node, "here");
+    assert_eq!(done[1].end, Final::Passed, "a job that needs an unchanged job is not left out");
+    assert_eq!(log.borrow().started, ["test", "lint"], "the job after the unchanged one starts in the same pass");
+    assert_eq!(*memo.adopted.borrow(), ["build"]);
+}
+
+#[test]
+fn a_job_that_passes_is_remembered_and_one_that_fails_is_not() {
+    let entries = vec![printed("a", &[]), printed("b", &[])];
+    let memo = Memo::default();
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut fake = Fake { name: "here", log: log.clone(), ticks: 0, fail: vec!["b"] };
+    let mut nodes = [Node { name: "here".to_string(), slots: 2, launcher: &mut fake }];
+    drive(&entries, &mut nodes, &|_, _| 0, &memo, true, &mut || {});
+    assert!(memo.recall("here", &entries[0]).is_some());
+    assert!(memo.recall("here", &entries[1]).is_none());
+    // the same jobs again: a is left out, b is started
+    let (done, log) = go_with(&entries, &memo, true);
+    assert_eq!(done[0].end, Final::Unchanged(c(1000)));
+    assert_eq!(log.borrow().started, ["b"]);
+}
+
+#[test]
+fn every_job_is_started_without_the_memory_and_a_job_without_a_print_is_always_started() {
+    let entries = vec![printed("a", &[]), entry("publish", &[])];
+    let memo = Memo::default();
+    memo.knows("here", "a", 5);
+    memo.knows("here", "publish", 5);
+    let (done, log) = go_with(&entries, &memo, false);
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+    assert_eq!(log.borrow().started, ["a", "publish"]);
+    let (done, log) = go_with(&entries, &memo, true);
+    assert_eq!(done[0].end, Final::Unchanged(c(5)));
+    assert_eq!(done[1].end, Final::Passed, "no print, no recall");
+    assert_eq!(log.borrow().started, ["publish"]);
+}
+
+#[test]
+fn an_unchanged_job_takes_no_slot() {
+    let entries: Vec<Entry> = ["a", "b", "c"].iter().map(|id| printed(id, &[])).collect();
+    let memo = Memo::default();
+    memo.knows("here", "a", 5);
+    memo.knows("here", "b", 5);
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut fake = Fake { name: "here", log: log.clone(), ticks: 1, fail: vec![] };
+    let mut nodes = [Node { name: "here".to_string(), slots: 1, launcher: &mut fake }];
+    let done = drive(&entries, &mut nodes, &|_, _| 0, &memo, true, &mut || {});
+    assert_eq!(done.iter().filter(|d| matches!(d.end, Final::Unchanged(_))).count(), 2);
+    assert_eq!(log.borrow().started, ["c"]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is said
+
+fn finished() -> (Vec<Entry>, Vec<Done>) {
+    let entries = vec![entry("build", &[]), entry("test", &["build"]), entry("deploy", &[]), entry("mac", &[])];
+    let done = vec![
+        Done { end: Final::Passed, seconds: 41, job: Some(c(214)), node: "here".to_string(), note: "(approximated)".to_string(), cache: "tools 2, 0 fetched".to_string(), art: None },
+        Done { end: Final::Failed("step 3 cargo test: exit 101".to_string()), seconds: 140, job: Some(c(215)), node: "here".to_string(), note: String::new(), cache: String::new(), art: None },
+        Done::without_running(Final::Skipped("GitHub-only: step 4 `echo ${{ secrets.T }}`: reads the secret T".to_string())),
+        Done::without_running(Final::Blocked("it runs on macOS: that needs a node of that system".to_string())),
+    ];
+    (entries, done)
+}
+
+#[test]
+fn the_summary_has_a_line_for_each_job_with_its_reason_and_a_next_step() {
+    let (entries, done) = finished();
+    let text = summary(c(7), "ci:push", &entries, &done, 4, 150);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("run {}: 4 jobs for ci:push, 4 at a time", c(7)));
+    assert!(lines[1].starts_with("  build   passed ") && lines[1].contains("41 s") && lines[1].contains(&format!("job {} on here", c(214))) && lines[1].contains("(approximated)"), "{}", lines[1]);
+    assert!(lines[1].ends_with("[tools 2, 0 fetched]"), "the caches of the job are on its line: {}", lines[1]);
+    assert!(lines[2].contains("failed") && lines[2].contains("2 m 20 s") && lines[2].contains(&format!("step 3 cargo test: exit 101  (azci logs {})", c(215))), "{}", lines[2]);
+    assert!(lines[3].contains("skipped") && lines[3].contains("reads the secret T"), "{}", lines[3]);
+    assert!(lines[4].contains("blocked") && lines[4].contains("node of that system"), "{}", lines[4]);
+    assert_eq!(lines[5], "1 passed, 0 unchanged, 1 failed, 1 skipped, 1 blocked in 2 m 30 s");
+    assert_eq!(lines[6], format!("Next: azci logs {}", c(215)));
+}
+
+#[test]
+fn the_next_line_points_at_check_when_a_job_is_blocked_and_none_failed() {
+    let (entries, mut done) = finished();
+    done[1] = Done { end: Final::Passed, seconds: 5, job: Some(c(216)), ..Done::without_running(Final::Passed) };
+    let text = summary(c(8), "ci:pr", &entries, &done, 2, 50);
+    assert!(text.ends_with("Next: azci check shows what each blocked job needs, and the fix"), "{text}");
+    let (entries, done) = (vec![entry("a", &[])], vec![Done { seconds: 1, job: Some(c(1)), node: "here".to_string(), ..Done::without_running(Final::Passed) }]);
+    assert!(!summary(c(9), "ci:push", &entries, &done, 2, 1).contains("Next:"));
+}
+
+#[test]
+fn an_unchanged_job_says_since_which_run_and_is_counted_apart() {
+    let entries = vec![entry("build", &[]), entry("test", &[])];
+    let done = vec![
+        Done { seconds: 30, job: Some(c(61)), node: "here".to_string(), ..Done::without_running(Final::Unchanged(c(60))) },
+        Done { seconds: 4, job: Some(c(62)), node: "here".to_string(), ..Done::without_running(Final::Passed) },
+    ];
+    let text = summary(c(70), "ci:push", &entries, &done, 2, 6);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[1], format!("  build  unchanged         -  unchanged since run {} on here", c(60)));
+    assert_eq!(lines[3], "1 passed, 1 unchanged, 0 failed, 0 skipped, 0 blocked in 6 s");
+    assert_eq!(exit_code(&done), 0);
+    let doc = summary_json(c(70), "ci:push", &entries, &done, 6);
+    assert_eq!(doc["jobs"][0]["state"], "unchanged");
+    assert_eq!(doc["jobs"][0]["unchanged_since"], c(60).to_string());
+    assert_eq!(doc["jobs"][1]["unchanged_since"], Value::Null);
+}
+
+#[test]
+fn the_exit_code_is_0_1_or_3() {
+    let (_, mut done) = finished();
+    assert_eq!(exit_code(&done), 1, "a failed job");
+    done.remove(1);
+    assert_eq!(exit_code(&done), 3, "a job that could not run");
+    done.remove(2);
+    assert_eq!(exit_code(&done), 0, "passed and left out on purpose");
+}
+
+#[test]
+fn the_json_has_every_job_with_its_state_and_reason() {
+    let (entries, done) = finished();
+    let doc = summary_json(c(7), "ci:push", &entries, &done, 150);
+    assert_eq!(doc["v"], 1);
+    assert_eq!(doc["run"], c(7).to_string());
+    assert_eq!(doc["jobs"][0]["cache"], "tools 2, 0 fetched");
+    assert_eq!(doc["jobs"][1]["state"], "failed");
+    assert_eq!(doc["jobs"][1]["job"], c(215).to_string());
+    assert_eq!(doc["jobs"][3]["state"], "blocked");
+    assert!(doc["jobs"][3]["reason"].as_str().unwrap().contains("macOS"));
+    assert_eq!(doc["jobs"][2]["job"], Value::Null);
+}
+
+#[test]
+fn the_dry_plan_shows_the_groups_that_start_together_and_what_is_left_out() {
+    let mut entries = vec![entry("a", &[]), entry("b", &[]), entry("c", &[]), entry("d", &["a", "b"]), entry("e", &["x"])];
+    entries.push(Entry { fate: Fate::Skip("it publishes".to_string()), ..entry("x", &[]) });
+    let text = dry_text("ci:push", &entries, 2, &["here"], &Memo::default(), true);
+    assert!(text.starts_with("6 jobs for ci:push; 2 at a time on here"), "{text}");
+    assert!(text.contains("start 1: a (node here, slot 1, no directory cache), b (node here, slot 2, no directory cache)"), "{text}");
+    assert!(text.contains("start 2: c (node here, slot 1, no directory cache)"), "{text}");
+    assert!(text.contains("start 3: d (node here, slot 1, no directory cache)"), "{text}");
+    assert!(text.contains("skipped  x: it publishes"), "{text}");
+    assert!(text.contains("skipped  e: it needs x, which was left out"), "{text}");
+}
+
+#[test]
+fn the_dry_plan_shows_the_node_the_cache_and_the_jobs_that_are_unchanged() {
+    let entries = vec![printed("build", &[]), printed("test", &["build"]), printed("lint", &[])];
+    let mut memo = Memo { last: Some("box".to_string()), ..Memo::default() };
+    memo.hits.insert("here".to_string(), vec![("k1".to_string(), Hit::Exact)]);
+    memo.hits.insert("box".to_string(), vec![("k1".to_string(), Hit::Prefix("k0".to_string()))]);
+    memo.knows("box", "lint", 80);
+    let text = dry_text("ci:push", &entries, 2, &["here", "box"], &memo, true);
+    assert!(text.starts_with("3 jobs for ci:push; 2 at a time on here, box"), "{text}");
+    assert!(text.contains(&format!("unchanged  lint: since run {}, not started", c(80))), "{text}");
+    assert!(text.contains("start 1: build (node here, slot 1, dir cache hit)"), "an exact key beats a restore key: {text}");
+    let text = dry_text("ci:push", &entries, 2, &["here", "box"], &memo, false);
+    assert!(!text.contains("unchanged"), "--no-cache runs every job: {text}");
+    assert!(text.contains("lint (node here, slot 2"), "{text}");
+}
+
+#[test]
+fn a_job_that_always_runs_starts_when_a_job_it_needs_is_left_out_or_blocked() {
+    let mut blocked = entry("mac", &[]);
+    blocked.fate = Fate::Block("it runs on macOS".to_string());
+    let mut gate = entry("gate", &["mac"]);
+    gate.always = true;
+    let text = dry_text("ci:push", &[blocked, gate], 2, &["here"], &Memo::default(), true);
+    assert!(text.contains("start 1: gate (node here, slot 1"), "{text}");
+    assert!(!text.contains("ring"), "{text}");
+}
+
+#[test]
+fn a_job_that_calls_another_file_is_said_so() {
+    let mut calls = entry("call", &[]);
+    calls.fate = Fate::Calls("it calls x.yml".to_string());
+    let text = dry_text("ci:push", &[calls], 2, &["here"], &Memo::default(), true);
+    assert!(text.contains("calls another file  call: it calls x.yml"), "{text}");
+}
+
+#[test]
+fn clock_words_are_short() {
+    assert_eq!(clock(0), "0 s");
+    assert_eq!(clock(99), "99 s");
+    assert_eq!(clock(100), "1 m 40 s");
+    assert_eq!(clock(3725), "62 m 05 s");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the report of one job
+
+#[test]
+fn a_job_that_passed_says_when_it_was_approximated() {
+    let (end, note) = outcome_of(Some(0), r#"{"result":"approximated","steps":[]}"#);
+    assert_eq!((end, note.as_str()), (Final::Passed, "(approximated)"));
+    let (end, note) = outcome_of(Some(0), r#"{"result":"passed","steps":[]}"#);
+    assert_eq!((end, note.as_str()), (Final::Passed, ""));
+}
+
+#[test]
+fn a_failed_job_names_the_step_and_a_job_that_did_not_run_completely_names_the_step_too() {
+    let report = r#"{"result":"failed","steps":[{"n":1,"label":"checkout","state":"passed","reason":""},{"n":2,"label":"cargo test","state":"failed","reason":"the program is not there: cargo"}]}"#;
+    let (end, _) = outcome_of(Some(1), report);
+    assert_eq!(end, Final::Failed("step 2 cargo test: the program is not there: cargo".to_string()));
+    let report = r#"{"steps":[{"n":3,"label":"build","state":"not run","reason":"the action x is not run here"}]}"#;
+    let (end, _) = outcome_of(Some(2), report);
+    assert_eq!(end, Final::Failed("did not run completely: step 3 build: the action x is not run here".to_string()));
+}
+
+#[test]
+fn a_job_that_ended_in_another_way_points_at_its_log() {
+    let (end, _) = outcome_of(None, "");
+    assert_eq!(end, Final::Failed("azci job ended with a signal: see the log".to_string()));
+    let (end, _) = outcome_of(Some(101), "not json");
+    assert_eq!(end, Final::Failed("azci job ended with exit 101: see the log".to_string()));
+    let (end, _) = outcome_of(Some(1), "{}");
+    assert_eq!(end, Final::Failed("a step failed".to_string()));
+}
+
+#[test]
+fn a_job_that_ended_without_a_report_says_the_last_line_of_its_log() {
+    let log = "warning: a patch\nAzCI: /node/tools.sqlite.db: Locking error: the file is locked by another process\n\n";
+    let (end, _) = outcome_with_log(Some(2), "", log);
+    assert_eq!(end, Final::Failed("azci job ended with exit 2: /node/tools.sqlite.db: Locking error: the file is locked by another process".to_string()));
+    let (end, _) = outcome_with_log(None, "  ", "AzCI: stopped");
+    assert_eq!(end, Final::Failed("azci job ended with a signal: stopped".to_string()));
+    // a report that is there names the step, and a job that passed has no such line
+    let (end, _) = outcome_with_log(Some(1), r#"{"steps":[{"n":2,"label":"t","state":"failed","reason":"x"}]}"#, "AzCI: other");
+    assert_eq!(end, Final::Failed("step 2 t: x".to_string()));
+    assert_eq!(outcome_with_log(Some(0), "", "AzCI: x").0, Final::Passed);
+    assert_eq!(outcome_with_log(Some(2), "", "").0, Final::Failed("did not run completely: a step could not run here".to_string()));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the arguments and the folders
+
+#[test]
+fn the_arguments_name_an_event_or_files_and_the_options() {
+    let a = parse(&words("ci:pr --parallel 3 --dry --ref v1 --json --manifest m.json --node here")).unwrap();
+    assert_eq!(a, Arguments {
+        word: Some("ci:pr".to_string()),
+        files: vec![],
+        reference: Some("v1".to_string()),
+        node: Some("here".to_string()),
+        parallel: Some(3),
+        dry: true,
+        json: true,
+        manifests: vec!["m.json".to_string()],
+        no_cache: false,
+        run: None,
+    });
+    assert!(parse(&words("ci:push --no-cache")).unwrap().no_cache);
+    assert_eq!(parse(&words("a.yml b.yml")).unwrap().files, ["a.yml", "b.yml"]);
+    assert_eq!(parse(&[]).unwrap(), Arguments::default());
+    for bad in ["ci:push a.yml", "ci:push ci:pr", "--parallel 0", "--parallel x", "--parallel", "--wat"] {
+        assert!(parse(&words(bad)).is_err(), "{bad}");
+    }
+    assert!(parse(&words("--wat")).unwrap_err().contains("usage: azci ci run"));
+}
+
+#[test]
+fn a_commit_id_is_not_a_branch() {
+    assert!(is_sha("6a5c37703f"));
+    assert!(is_sha("6a5c37703f6a5c37703f6a5c37703f6a5c37703f"));
+    assert!(!is_sha("master") && !is_sha("abc") && !is_sha("v1.2.3"));
+}
+
+#[test]
+fn each_run_has_a_code_of_its_own_and_a_folder_named_by_it() {
+    let store = store_in("newrun");
+    let (one, dir) = new_run(&store).unwrap();
+    assert!(dir.is_dir());
+    assert_eq!(dir, store.root.join("ci").join(one.to_string()));
+    let (two, _) = new_run(&store).unwrap();
+    assert_ne!(one, two);
+    assert_eq!(Code::parse(&two.to_string()), Some(two));
+}
+
+#[test]
+fn a_job_id_is_a_safe_file_name() {
+    assert_eq!(slug("test[ubuntu, 1.80]"), "test_ubuntu__1.80_");
+    assert_eq!(slug("demos / build"), "demos___build");
+    assert_eq!(slug(&"x".repeat(200)).len(), 80);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the real launcher, with a program in the place of azci
+
+#[cfg(unix)]
+fn fake_azci(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let exe = dir.join("fake-azci");
+    let code = c(99);
+    fs::write(
+        &exe,
+        format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{{\"result\":\"passed\",\"steps\":[],\"caches\":[{{\"key\":\"k1\",\"what\":\"hit: 5 bytes restored\"}}]}}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    exe
+}
+
+#[cfg(unix)]
+fn run_fake(name: &str, no_cache: bool) -> (Done, String, PathBuf) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-{name}-{}", std::process::id()));
+    let exe = fake_azci(&dir);
+    let run = dir.join("run");
+    fs::create_dir_all(run.join("art/build")).unwrap();
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache };
+    let mut job = entry("test[linux]", &["build", "unseen"]);
+    job.key = "test".to_string();
+    job.file = PathBuf::from("/w/rust.yml");
+    job.tools = vec!["jq".to_string(), "curl".to_string()];
+    let mut running = spawner.start(&job, &job.needs.clone()).unwrap();
+    let began = Instant::now();
+    let done = loop {
+        if let Some(done) = running.poll() {
+            break done;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "the job did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let args = fs::read_to_string(run.join("test_linux_.code.args")).unwrap();
+    (done, args.trim().to_string(), run)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_is_started_as_azci_job_with_its_cell_its_tools_and_what_it_needs() {
+    let (done, args, run) = run_fake("spawn", false);
+    assert_eq!(done.end, Final::Passed);
+    assert_eq!(done.job, Some(c(99)), "the code of the job is what it wrote to its code file");
+    let art = run.join("art/test_linux_");
+    assert!(art.is_dir(), "the folder for what the job uploads is made before it starts");
+    let want = format!("job /w/rust.yml test --cell test[linux] --json --collect {} --tool jq --tool curl --assume build={}", art.display(), run.join("art/build").display());
+    assert_eq!(args, want, "a need that left no folder is not given");
+    assert_eq!(fs::read_to_string(run.join("test_linux_.log")).unwrap().trim(), "tools: this run uses jq\na line of the log");
+    assert!(fs::read_to_string(run.join("test_linux_.json")).unwrap().contains("\"passed\""));
+    assert_eq!(done.art, None, "a job that uploaded no file has no folder to hand on");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_caches_of_a_job_are_on_its_line() {
+    let (done, _, _) = run_fake("spawncache", false);
+    assert_eq!(done.cache, "tools 1, 0 fetched; dir cache k1: hit: 5 bytes restored");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_cache_is_given_on_to_the_job() {
+    let (_, args, run) = run_fake("spawnnocache", true);
+    let art = run.join("art/test_linux_");
+    assert!(args.contains(&format!("--collect {} --no-cache --tool jq", art.display())), "{args}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false };
+    let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
+    assert!(why.contains("not-there"), "{why}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// runs that go on, stop and are listed
+
+fn store_in(name: &str) -> Store {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-store-{name}-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    Store { root }
+}
+
+#[test]
+fn a_run_goes_on_until_it_has_a_summary_or_is_cancelled() {
+    let store = store_in("going");
+    assert!(!is_going(&store, c(5)), "no folder");
+    let dir = store.root.join("ci").join(c(5).to_string());
+    fs::create_dir_all(&dir).unwrap();
+    assert!(is_going(&store, c(5)));
+    fs::write(dir.join("cancelled"), "").unwrap();
+    assert!(!is_going(&store, c(5)));
+    fs::create_dir_all(store.root.join("ci").join(c(6).to_string())).unwrap();
+    fs::write(store.root.join("ci").join(c(6).to_string()).join("run.json"), "{}").unwrap();
+    assert!(!is_going(&store, c(6)));
+}
+
+#[test]
+fn a_run_that_is_not_there_says_how_to_find_the_runs() {
+    let store = store_in("nocancel");
+    let why = cancel_run(&store, c(3)).unwrap_err();
+    assert_eq!(why, format!("there is no run {}\nNext: azci ci status shows the runs", c(3)));
+    assert_eq!(status_text(&store, Some(c(3))).unwrap_err(), why);
+    assert_eq!(status_text(&store, None).unwrap(), "no runs yet\nNext: azci ci run");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
+    use std::os::unix::process::CommandExt;
+    let store = store_in("cancel");
+    let dir = store.root.join("ci").join(c(1).to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let mut child = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+    fs::write(dir.join("test.pid"), child.id().to_string()).unwrap();
+    // the job of the workspace is running, its guest has ended
+    let workspace = store.create(&Spec::default()).unwrap();
+    workspace.write_state(&State::new(Status::Running)).unwrap();
+    let step = store.create(&Spec::default()).unwrap();
+    step.write_state(&State::new(Status::Passed)).unwrap();
+    fs::write(workspace.dir.join("current"), step.code.to_string()).unwrap();
+    fs::write(dir.join("test.code"), workspace.code.to_string()).unwrap();
+    assert!(is_going(&store, c(1)));
+    assert_eq!(cancel_run(&store, c(1)).unwrap(), 1);
+    assert_eq!(workspace.state().status, Status::Cancelled);
+    assert!(dir.join("cancelled").exists() && !is_going(&store, c(1)));
+    let began = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(began.elapsed() < Duration::from_secs(10), "the process was not stopped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_status_lists_the_runs_and_names_the_jobs_of_one() {
+    let store = store_in("status");
+    let (entries, done) = finished();
+    let doc = summary_json(c(7), "ci:push", &entries, &done, 150);
+    let dir_of = |n: u64| store.root.join("ci").join(c(n).to_string());
+    fs::create_dir_all(dir_of(7)).unwrap();
+    fs::write(dir_of(7).join("run.json"), serde_json::to_string(&doc).unwrap()).unwrap();
+    // the folders are listed by the time they were made, newest first
+    std::thread::sleep(Duration::from_millis(30));
+    fs::create_dir_all(dir_of(8)).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    fs::create_dir_all(dir_of(9)).unwrap();
+    fs::write(dir_of(9).join("cancelled"), "").unwrap();
+    assert_eq!(
+        status_text(&store, None).unwrap(),
+        format!("run {}  cancelled\nrun {}  running\nrun {}  done  1 passed, 0 unchanged, 1 failed, 1 skipped, 1 blocked", c(9), c(8), c(7))
+    );
+    let one = status_text(&store, Some(c(7))).unwrap();
+    assert!(one.starts_with(&format!("run {}: done (ci:push)\n  build  passed  job {}", c(7), c(214))), "{one}");
+    assert!(one.contains(&format!("  test  failed  job {}  step 3 cargo test: exit 101", c(215))), "{one}");
+    assert!(one.contains("  mac  blocked  it runs on macOS"), "{one}");
+    assert!(status_text(&store, Some(c(8))).unwrap().ends_with(&format!("Next: azci ci cancel {} stops it", c(8))));
+}
+
+#[test]
+fn a_run_made_by_the_watcher_has_its_code_given() {
+    assert_eq!(parse(&words(&format!("ci:push --ref abc1234 --run {}", c(12)))).unwrap().run, Some(c(12)));
+    let why = parse(&words("--run x")).unwrap_err();
+    assert!(why.contains("is not a job code"), "{why}");
+}

@@ -102,6 +102,8 @@ impl Workspace {
         let spec = Spec { command: command.to_string(), trace, ..like.clone() };
         let job = runner::prepare(store, &spec, |work| copy_tree(&self.work(), work))?;
         let before = scan(&job.work());
+        // `ci cancel` looks here for the guest that is going
+        let _ = fs::write(self.job.dir.join("current"), job.code.to_string());
         runner::launch(store, &job, &[])?;
         let state = match limit_s {
             None => runner::wait(&job),

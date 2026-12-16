@@ -45,8 +45,10 @@ mod lanes;
 mod lan;
 mod bundled;
 mod dircache;
-mod service;
+mod ci_cache;
 mod ci_files;
+mod ci_run;
+mod ci_watch;
 mod https;
 mod keychain;
 mod location;
@@ -79,6 +81,7 @@ mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
 mod secrets;
+mod service;
 mod shell;
 mod speculate;
 mod split;
@@ -303,6 +306,46 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      file for that run, for example --event workflow_dispatch
                                      --input run_mode=deploy; a job or step whose if is false
                                      for the run is left out, and the report says how many.
+
+  azci ci run [ci:push | ci:pr | ci:<event> | file.yml ...] [--ref REF] [--parallel N]
+              [--no-cache] [--dry] [--json] [--manifest tools.json]
+                                     run the CI files that an event starts, as jobs of this
+                                     machine (default ci:push). Every job whose needs are
+                                     done starts at the same time, up to the free slots
+                                     (--parallel N sets them); each is a job of its own with
+                                     its own code, and what a job uploads goes to the jobs
+                                     that need it. A job that publishes, reads what only
+                                     GitHub has, needs a tool the store lacks or a machine of
+                                     another system is not run, and the summary at the end
+                                     says why. --ref REF runs the files as they are at that
+                                     branch, tag or commit. --dry shows the plan only: for
+                                     each job the node, the slot and what the caches are
+                                     expected to give. Each job line shows what the caches
+                                     gave it: tools of the store, compiled modules and the
+                                     directory caches of actions/cache. A job that passed
+                                     earlier on the node with the same workflow, the same
+                                     files, tools and engine is not started again: the line
+                                     says unchanged since run CODE. A job that publishes or
+                                     deploys always runs. --no-cache runs every job and
+                                     restores no directory cache. A job goes to the node that
+                                     holds a directory cache for it, else to the one that ran
+                                     it last, else to any free node. Exit 0, or 1 when a job
+                                     failed, or 3 when a job could not run
+
+  azci ci watch [ci:push | ci:pr] [--remote origin] [--every 60] [--parallel N]
+                [--manifest tools.json] [--once | --remove]
+                                     run every new commit of the remote as it arrives. It
+                                     installs a service of your user for itself (a systemd
+                                     unit, a launchd agent or a scheduled task), says in one
+                                     line what it installed and how to remove it, and opens
+                                     no port: it asks the remote with git ls-remote every 60
+                                     seconds, runs ci:push for a new commit of a branch or
+                                     ci:pr for a new commit of a pull request, and stops the
+                                     run of the earlier commit of the same ref. The commits
+                                     that are there when it starts are not run. --once
+                                     looks once; --remove takes the service away
+  azci ci status [CODE]              the runs of ci run, or the jobs of one run
+  azci ci cancel CODE                stop a run and the jobs it started
 
   azci plan [file.yml] [--network none|fake:<file.toml>] [--costs file.toml]
             [--explain] [--json] [--all] [--steps]
@@ -544,6 +587,8 @@ fn command(args: &[String]) -> Result<u8, String> {
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
         "check" => return check::command(rest),
+        "ci" => return ci_run::command(&store, rest),
+        "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
         "forge" => return forge::command(&store, rest),

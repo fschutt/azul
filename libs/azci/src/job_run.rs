@@ -1394,6 +1394,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
         runner::warm_up(store, &*crate::engine::select_from_env(like.engine, wasmer, store)?, &like)?;
         let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
+        // `ci run` reads the code of the job from here while the job runs
+        if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
+            let _ = fs::write(file, workspace.job.code.to_string());
+        }
         let mut exec = GuestExec { store, workspace, like, last: None };
         let report = run(&plan, job, &uploads, &mut exec, &options, &found);
         exec.workspace.finish(!report.failed());
