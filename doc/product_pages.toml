@@ -266,44 +266,33 @@ terminal = [
 
 [[page.feature]]
 name = "After a push"
-text = "Install a git hook to get a notification when the run ends. The hook never delays the push."
+text = "A service of your user looks at the remote every minute and runs each new commit as it arrives. --once looks a single time, for a timer of your own."
 items = [
-  "Your old pre-push hook stays and runs first.",
-  "The hook starts azci watch in the background.",
+  "ci:push runs the commits of branches, ci:pr the commits of pull requests.",
+  "status shows the run and what each job did.",
+  "azci uninstall --watcher takes the service away.",
 ]
 terminal = [
-  "$ azci install git-hook",
-  "installed .git/hooks/pre-push",
-  "  your old pre-push stays and runs first",
-  "  it starts `azci watch` and never delays the push",
-  "  settings of the repo: .azlin/ci.toml",
-  "  your settings: ~/.azlin/ci/config.toml",
+  "$ azci run ci:push --on-push --once",
+  "origin: 1 branches are there; a new commit on one of them runs ci:push",
   "$ git push",
-  "...",
-  "(six minutes later, a notification)",
-  "  rust.yml on 3f9a2c1",
-  "  2 jobs failed: test_lib, test_heavy.  78 passed.  6 min 12 s",
+  "$ azci run ci:push --on-push --once",
+  "refs/heads/master: ed2a705b is new, ci:push runs it as run jsr-753b-z2g",
+  "$ azci status jsr-753b-z2g",
+  "run jsr-753b-z2g: done (ci:push)",
+  "  bundle  blocked  it runs on macOS: that needs a node of that system",
 ]
 
 [[page.feature]]
 name = "Agents"
 text = "A coding agent starts jobs with the same commands. It gets a job code at once, and waits in the background."
 items = [
-  "enable --agents writes the options and the skill file of the repository.",
-  "install mcp tells one agent tool about azci, and nothing else.",
+  "skill claude writes the skill file that tells an agent how to use azci.",
+  "azci mcp serves azci_run, azci_wait, azci_logs, azci_cancel and azci_watch_github on stdin and stdout.",
 ]
 terminal = [
-  "$ azci enable --agents",
-  "wrote .azlin/ci.toml                 (options only; commit it)",
-  "wrote .claude/skills/azci/SKILL.md   (commit it)",
-  "wrote a block into AGENTS.md",
-  "$ azci install mcp --client claude",
-  "added \"azci\" to the Claude Code settings of this user",
-  "  it runs `azci mcp` with AZCI_SUBMITTER=claude-code",
-  "nothing else was changed. `azci uninstall mcp` removes it.",
-  "$ azci repos",
-  "~/src/app   rust.yml   hook: yes   3f9a2c1  6 min ago  2 failed",
-  "~/src/site  (no workflow)   hook: no",
+  "$ azci skill claude --to ~/.claude/skills/azci/SKILL.md",
+  "the skill of azci is in /home/me/.claude/skills/azci/SKILL.md",
   "$ azci run -- 'cargo test -p azul-layout'",
   "84a-he6g-uqu",
   "AzCI: follow it with: azci logs -f 84a-he6g-uqu",
