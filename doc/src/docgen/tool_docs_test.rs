@@ -222,6 +222,25 @@ fn every_option_the_docs_of_page_proxy_name_is_an_option_of_azproxy() {
     }
 }
 
+/// The commands of the docs of azci that have their help elsewhere: `cache` in cache_help.rs; `artifacts` is a line of the backlog.
+const CI_COMMANDS_OUTSIDE_HELP: [&str; 2] = ["cache", "artifacts"];
+
+#[test]
+fn every_command_in_the_list_of_the_docs_of_azci_is_a_command_of_its_help() {
+    let help = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../libs/azci/src/help_text.rs"))
+        .expect("libs/azci/src/help_text.rs: the commands of azci, which the docs name");
+    let mut named = 0;
+    for line in CI_MD.lines().filter(|l| l.starts_with("- `azci ")) {
+        let word = line["- `azci ".len()..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next().unwrap();
+        if word.is_empty() || CI_COMMANDS_OUTSIDE_HELP.contains(&word) {
+            continue;
+        }
+        assert!(help.contains(&format!("name: \"{word}\"")), "`azci {word}` is in the docs and has no help");
+        named += 1;
+    }
+    assert!(named >= 30, "{named} commands are named");
+}
+
 // ---- the links, the menus, the sitemap and the search ---------------------------------------------------
 
 #[test]
