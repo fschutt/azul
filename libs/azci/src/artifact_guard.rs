@@ -1,5 +1,5 @@
 //! A compiled module of the tool store that stays what the store gave. Stock Wasmer replaces a compiled module it cannot load, for
-//! example one made for a CPU that has more than this one, with a compile of its own, and says nothing (run 49296382484). For the
+//! example one made for a CPU that has more than this one, with a compile of its own, and does not say so (run 49296382484). For the
 //! engine inside AzCI that must not touch the stored file, so the file of the store is never the file the engine works on:
 //!
 //! * the stored file stays in the folder of the store, read-only, under its digest;
@@ -41,7 +41,7 @@ fn digest_of_name(stored: &Path) -> Option<String> {
     (hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("sha384:{hex}"))
 }
 
-/// Gives the engine the stored file `stored` as `to`. A file that is at `to` stays, and nothing is kept of it (`None`).
+/// Gives the engine the stored file `stored` as `to`. A file that is at `to` stays, and no record of it is kept (`None`).
 pub fn place_kept(stored: &Path, to: &Path, label: &str) -> Result<Option<Kept>, String> {
     if to.exists() {
         return Ok(None);
