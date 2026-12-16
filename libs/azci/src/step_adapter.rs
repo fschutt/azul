@@ -75,3 +75,7 @@ impl Cache for Adapter {
         Ok((report.saved, report.line))
     }
 }
+
+#[cfg(test)]
+#[path = "step_adapter_test.rs"]
+mod tests;
