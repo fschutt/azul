@@ -153,12 +153,28 @@ fn the_help_of_a_command_has_its_sentence_its_usage_its_flags_and_examples_and_n
     }
 }
 
+/// The words that turn a sentence into a statement of what a tool does not do.
+const NEGATIONS: [&str; 11] = ["not", "no", "never", "cannot", "can't", "don't", "doesn't", "without", "nothing", "neither", "nor"];
+
+fn negations(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !(c.is_ascii_alphabetic() || c == '\'')).filter(|w| NEGATIONS.contains(w)).map(str::to_string).collect()
+}
+
 #[test]
-fn the_texts_of_the_help_have_no_banned_word() {
+fn the_help_says_what_the_commands_do_and_no_text_says_what_they_do_not() {
+    assert_eq!(negations("It does not run, and nobody never asks."), ["not", "never"], "the scan finds a negation");
     let mut texts: Vec<String> = help_lines();
     texts.extend(RETIRED.iter().map(|(_, instead)| instead.to_string()));
+    for command in COMMANDS.iter() {
+        texts.push(command.sentence.to_string());
+        texts.extend(command.all_flags().iter().map(|f| f.text.to_string()));
+        texts.extend(command.examples.iter().map(|(comment, _)| comment.to_string()));
+    }
+    texts.extend(GROUPS.iter().flat_map(|(title, _, _, about)| [title.to_string(), about.to_string()]));
+    assert!(texts.len() > 150, "{}", texts.len());
     for text in texts {
-        assert!(!text.to_lowercase().contains("nothing"), "{text}");
+        let found = negations(&text);
+        assert!(found.is_empty(), "a text of the help says what a command does not do ({found:?}): {text}");
         assert!(text.is_ascii(), "{text}");
     }
 }

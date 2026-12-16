@@ -522,7 +522,7 @@ fn env_lines(args: &[String]) -> Result<u8, String> {
     if let Some(peers) = option_value(args, "--peers")? {
         say(&format!("export AZCI_CACHE_PEERS={peers}"));
     }
-    say("# CARGO_INCREMENTAL=0 is the usual setting for a cache: incremental compiles are not cached");
+    say("# CARGO_INCREMENTAL=0 is the usual setting for a cache: only full compiles are cached");
     Ok(0)
 }
 

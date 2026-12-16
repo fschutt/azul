@@ -34,11 +34,11 @@ pub static REMOTE_FLAGS: [Flag; 2] = [
     flag("--token", "TOKEN", "its token (the read-write one for a command that writes); --token - reads it from standard input, which keeps it out of the process list and the shell history, and is the better way"),
 ];
 
-const DRY: Flag = flag("--dry", "", "say what would happen and change no row or file");
+const DRY: Flag = flag("--dry", "", "list what would happen");
 
 /// The flags that were a way of changing what another command does, and the command that does it now.
 pub static RETIRED: [(&str, &str); 11] = [
-    ("--schema", "azci cache init-schema makes or migrates the tables and sends no entry"),
+    ("--schema", "azci cache init-schema makes or migrates the tables"),
     ("--hits-schema", "azci cache init-hits-db makes the table of the hit counters"),
     ("--max-bytes", "azci cache set-capacity BYTES sets the capacity"),
     ("--pool-list", "azci cache set-pool-list FILE stores the pool list"),
@@ -86,21 +86,21 @@ pub static COMMANDS: [Command; 16] = [
     },
     Command {
         name: "init-schema",
-        sentence: "Makes or migrates the tables of the cache database, and sends no entry.",
+        sentence: "Makes or migrates the tables of the cache database.",
         usages: &["--url URL --token TOKEN", "--url URL --token TOKEN --dry"],
         positional: (0, 0),
         remote: true,
         flags: &[DRY],
-        examples: &[("The token is read from one line of standard input.", "azci cache init-schema --url libsql://NAME.turso.io --token -"), ("Say how many statements would run, and run none.", "azci cache init-schema --url libsql://NAME.turso.io --token TOKEN --dry")],
+        examples: &[("The token is read from one line of standard input.", "azci cache init-schema --url libsql://NAME.turso.io --token -"), ("List how many statements would run.", "azci cache init-schema --url libsql://NAME.turso.io --token TOKEN --dry")],
     },
     Command {
         name: "init-hits-db",
-        sentence: "Makes the table of the hit counters in their own database (not the cache database), and sends no entry.",
+        sentence: "Makes the table of the hit counters in their own database, a second one next to the cache database.",
         usages: &["--url URL --token TOKEN", "--url URL --token TOKEN --dry"],
         positional: (0, 0),
         remote: true,
         flags: &[DRY],
-        examples: &[("The URL and the token are those of the counter database.", "azci cache init-hits-db --url libsql://NAME.turso.io --token TOKEN"), ("Say what would run, and run none of it.", "azci cache init-hits-db --url libsql://NAME.turso.io --token - --dry")],
+        examples: &[("The URL and the token are those of the counter database.", "azci cache init-hits-db --url libsql://NAME.turso.io --token TOKEN"), ("List the statements that would run.", "azci cache init-hits-db --url libsql://NAME.turso.io --token - --dry")],
     },
     Command {
         name: "set-capacity",
@@ -109,7 +109,7 @@ pub static COMMANDS: [Command; 16] = [
         positional: (1, 1),
         remote: true,
         flags: &[DRY],
-        examples: &[("2.5 GB of stored bytes.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token -"), ("Show the old and the new capacity, and change neither.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token TOKEN --dry")],
+        examples: &[("2.5 GB of stored bytes.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token -"), ("Show the old and the new capacity as a plan.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token TOKEN --dry")],
     },
     Command {
         name: "set-pool-list",
@@ -118,7 +118,7 @@ pub static COMMANDS: [Command; 16] = [
         positional: (1, 1),
         remote: true,
         flags: &[flag("--quorum", "N", "how many of the signers must have made an entry before a reader believes it"), DRY],
-        examples: &[("Store the list the release key signed, and two signers must agree.", "azci cache set-pool-list POOLLIST --quorum 2 --url libsql://NAME.turso.io --token -"), ("Check the list and its signature, and store neither.", "azci cache set-pool-list POOLLIST --url libsql://NAME.turso.io --token TOKEN --dry")],
+        examples: &[("Store the list the release key signed, and two signers must agree.", "azci cache set-pool-list POOLLIST --quorum 2 --url libsql://NAME.turso.io --token -"), ("Check the list and its signature as a plan.", "azci cache set-pool-list POOLLIST --url libsql://NAME.turso.io --token TOKEN --dry")],
     },
     Command {
         name: "pool-key",
@@ -126,7 +126,7 @@ pub static COMMANDS: [Command; 16] = [
         usages: &["", "--create", "--public"],
         positional: (0, 0),
         remote: false,
-        flags: &[flag("--create", "", "make the key when this machine has none"), flag("--public", "", "print the public key line alone (the file a pool list is made from)")],
+        flags: &[flag("--create", "", "make the key when it is missing on this machine"), flag("--public", "", "print the public key line alone (the file a pool list is made from)")],
         examples: &[("Make the key of this machine and show its id.", "azci cache pool-key --create"), ("Print the public key line, the file a pool list is made from.", "azci cache pool-key --public")],
     },
     Command {
@@ -214,7 +214,7 @@ pub static COMMANDS: [Command; 16] = [
         usages: &["--yes", "--yes --dir DIR"],
         positional: (0, 0),
         remote: false,
-        flags: &[flag("--yes", "", "delete without asking"), flag("--dir", "DIR", "the cache folder")],
+        flags: &[flag("--yes", "", "confirm the deletion"), flag("--dir", "DIR", "the cache folder")],
         examples: &[("Delete every entry of the folder.", "azci cache purge --yes")],
     },
 ];
@@ -270,7 +270,7 @@ pub fn overview() -> Vec<String> {
         }
         lines.push(format!("{example}  {about}"));
     }
-    lines.push("Only store sends entries. A --dry changes no row and sends no entry. Run azci cache COMMAND --help for the flags and more examples.".to_string());
+    lines.push("Store is the command that sends entries. A --dry shows what a command would do. Run azci cache COMMAND --help for the flags and more examples.".to_string());
     lines
 }
 
