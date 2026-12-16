@@ -43,7 +43,7 @@ fn returns_rows(sql: &str) -> bool {
     matches!(word.as_str(), "select" | "pragma" | "with" | "values" | "explain")
 }
 
-/// A value as `sqlite3 -list` prints it: NULL as nothing.
+/// A value as `sqlite3 -list` prints it: NULL as an empty field.
 fn shown(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
