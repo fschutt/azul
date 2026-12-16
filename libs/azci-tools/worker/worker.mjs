@@ -21,6 +21,20 @@
 //                                shell script, PowerShell gets install.ps1, a browser gets a page that
 //                                shows the command and never runs anything by itself.
 //
+//   GET /install.ps1             install.ps1 of the program of that host, whoever asks
+//
+// What the scripts fetch comes from the store host (tools.azlin.io), from rows of the tools table:
+//
+//   GET /install/azlin-verify-<platform>[.exe]   the check tool of that platform: the row whose sha384 is
+//                                                the pin of install/check-tools.json
+//   GET /install/<program>/manifest              the signed manifest of the highest serial that has a manifest
+//   GET /install/<program>/manifest.sig            and a signature: rows (<program>-install, <serial>, manifest)
+//                                                and (<program>-install, <serial>, manifest.sig)
+//   GET /install/<program>/<program>-<platform>[.exe]   the program: row (<program>, <serial>, <target>) of that serial
+//
+// Only rows that are stored as they are (identity) are sent, whole: a customer has curl and a hash tool,
+// nothing that unpacks. The Worker checks no signature; the script does, with the key it holds.
+//
 // The scripts are code of this Worker: make-install-scripts.mjs fills them with fill.sh before the
 // deploy (hosts.json, the release key) and writes install-scripts.json. The store is not read for them.
 // The program comes from that table by the host, never from what the request says. Everything else on
@@ -28,9 +42,23 @@
 
 import { Buffer } from "node:buffer";
 import scripts from "./install-scripts.json" with { type: "json" };
+import pins from "../install/check-tools.json" with { type: "json" };
 
 const MOST_BYTES = 1024 * 1024;
 const BLOB = /^\/v1\/blobs\/sha384-([0-9a-f]{96})$/;
+const CHECK_TOOL = /^\/install\/azlin-verify-([a-z0-9_]+-[a-z]+)(\.exe)?$/;
+const PROGRAM_FILE = /^\/install\/([a-z0-9-]{1,40})\/([A-Za-z0-9._-]{1,80})$/;
+// The target of a program row for each platform of a manifest.
+const TARGETS = {
+  "x86_64-linux": "x86_64-unknown-linux-musl",
+  "aarch64-linux": "aarch64-unknown-linux-musl",
+  "x86_64-macos": "x86_64-apple-darwin",
+  "aarch64-macos": "aarch64-apple-darwin",
+  "x86_64-windows": "x86_64-pc-windows-gnu",
+};
+// Chunk rows (512 KiB each) read with one request to the database: a program of 35 MB takes 17 of them.
+const CHUNKS_PER_QUERY = 4;
+const NOTHING = "There is nothing here.";
 
 export default {
   async fetch(request, env, ctx) {
@@ -42,17 +70,20 @@ export default {
     const { pathname } = new URL(request.url);
     const host = hostOf(request);
     if (Object.hasOwn(scripts, host)) {
-      return pathname === "/install.sh" ? install(request, host, scripts[host]) : plain(404, "There is nothing here.");
+      if (pathname === "/install.sh") return install(request, host, scripts[host]);
+      if (pathname === "/install.ps1") return powershell(scripts[host]);
+      return plain(404, NOTHING);
     }
     try {
       if (pathname === "/v1/index.json") return await index(request, env, ctx);
       const blob = BLOB.exec(pathname);
       if (blob) return await part(request, env, ctx, `sha384:${blob[1]}`);
+      if (pathname.startsWith("/install/")) return await installFile(env, pathname);
     } catch (error) {
       console.error(error.message);
       return plain(502, "The tool store cannot be reached. Try again later.");
     }
-    return plain(404, "There is nothing here.");
+    return plain(404, NOTHING);
   },
 };
 
@@ -82,6 +113,97 @@ function install(request, host, entry) {
   return new Response(entry.sh, { headers: { ...headers, "content-type": "text/x-shellscript; charset=utf-8" } });
 }
 
+// install.ps1, the same for every caller: the Windows command names it.
+function powershell(entry) {
+  return new Response(entry.ps1, {
+    headers: {
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+      "content-type": "text/plain; charset=utf-8",
+    },
+  });
+}
+
+// A file of the install source (see the header). The row decides what is sent; a name that no row has is 404.
+async function installFile(env, pathname) {
+  const tool = CHECK_TOOL.exec(pathname);
+  if (tool) {
+    const pin = Object.hasOwn(pins.tools, tool[1]) ? pins.tools[tool[1]] : null;
+    if (!pin || Boolean(tool[2]) !== tool[1].endsWith("-windows")) return plain(404, NOTHING);
+    return await send(
+      env,
+      "SELECT digest, size, chunks, encoding FROM tools WHERE name = 'azlin-verify' AND digest = ?1 LIMIT 1",
+      [`sha384:${pin.sha384}`],
+      "public, max-age=3600",
+    );
+  }
+  const file = PROGRAM_FILE.exec(pathname);
+  if (!file) return plain(404, NOTHING);
+  const [, program, name] = file;
+  const serial = await latestSerial(env, `${program}-install`);
+  if (serial === null) return plain(404, NOTHING);
+  if (name === "manifest" || name === "manifest.sig") {
+    return await send(
+      env,
+      "SELECT digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2 AND target = ?3",
+      [`${program}-install`, serial, name],
+      "public, max-age=60",
+    );
+  }
+  const platform = name.startsWith(`${program}-`) ? name.slice(program.length + 1).replace(/\.exe$/, "") : "";
+  if (!Object.hasOwn(TARGETS, platform) || name.endsWith(".exe") !== platform.endsWith("-windows")) return plain(404, NOTHING);
+  return await send(
+    env,
+    "SELECT digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2 AND target = ?3",
+    [program, serial, TARGETS[platform]],
+    "public, max-age=60",
+  );
+}
+
+// The highest serial (digits, compared as numbers) that has both a manifest and a signature, or null.
+async function latestSerial(env, name) {
+  const rows = await query(env, "SELECT version, target FROM tools WHERE name = ?1 AND target IN ('manifest', 'manifest.sig')", [name]);
+  const seen = new Map();
+  for (const row of rows) {
+    if (!/^[0-9]{1,20}$/.test(row.version)) continue;
+    seen.set(row.version, (seen.get(row.version) ?? new Set()).add(row.target));
+  }
+  let best = null;
+  for (const [serial, targets] of seen) {
+    if (targets.size === 2 && (best === null || BigInt(serial) > BigInt(best))) best = serial;
+  }
+  return best;
+}
+
+// One whole object as it is stored (identity only), read from the chunk rows as the answer is sent.
+async function send(env, sql, args, cache) {
+  const [row] = await query(env, sql, args);
+  if (!row || row.encoding !== "identity") return plain(404, NOTHING);
+  const { digest, chunks } = row;
+  let next = 0;
+  const body = new ReadableStream({
+    async pull(controller) {
+      if (next >= chunks) return controller.close();
+      const want = Math.min(CHUNKS_PER_QUERY, chunks - next);
+      const rows = await query(
+        env,
+        "SELECT data FROM chunks WHERE digest = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
+        [digest, next, next + want],
+      );
+      if (rows.length !== want) throw new Error(`chunks are missing for ${digest}`);
+      for (const chunk of rows) controller.enqueue(chunk.data);
+      next += want;
+    },
+  });
+  return new Response(body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "cache-control": cache,
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 // The page of a browser: plain text with the two commands. Only the host and the program of the table are in it,
 // both checked when the table was made. Nothing of the request goes in, and it has no script.
 function page(host, program) {
@@ -91,10 +213,10 @@ function page(host, program) {
 <body>
 <h1>Install ${program}</h1>
 <p>On Linux and macOS, run this in a terminal. The script checks a signed manifest before it installs anything and needs no sudo.</p>
-<pre>curl -fsSL ${host}/install.sh | bash</pre>
+<pre>curl -fsSL https://${host}/install.sh | sh</pre>
 <p>On Windows, run this in PowerShell.</p>
-<pre>irm ${host}/install.sh | iex</pre>
-<p>To read the script first, fetch it without running it: <code>curl -fsSL ${host}/install.sh</code></p>
+<pre>irm https://${host}/install.ps1 | iex</pre>
+<p>To read the script first, fetch it without running it: <code>curl -fsSL https://${host}/install.sh</code></p>
 </body>
 </html>
 `;

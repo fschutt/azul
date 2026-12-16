@@ -119,13 +119,67 @@ if (process.env.INSTALL_KEY_FILE) {
   console.log("install.sh: skipped (INSTALL_KEY_FILE is not set, there are no filled scripts here)");
 }
 
+await checkInstallFiles();
+
 allowed = false;
 assert.equal(await status("/v1/index.json"), 429);
 
 console.log(`ok: ${index.tools.length} tool(s), ${artifactRows.length} artifact(s); encodings ${[...pick.keys()].join(", ")}; each matches its digest`);
 
+// The install source on the store host (GET /install/...): every check tool of install/check-tools.json comes back as the pin says,
+// and for every program that has rows (<program>-install) the manifest of the highest serial, its signature, and the first bytes
+// of each program file it names. Only the check tools are read whole: a program is up to 35 MB.
+async function checkInstallFiles() {
+  const { pins } = await import("./make-install-scripts.mjs");
+  const digest = (data, algorithm) => createHash(algorithm).update(data).digest("hex");
+  const whole = async (answer) => Buffer.from(await answer.arrayBuffer());
+  for (const [platform, pin] of Object.entries(pins.tools)) {
+    const answer = await get(`/install/azlin-verify-${platform}${platform.endsWith("-windows") ? ".exe" : ""}`);
+    assert.equal(answer.status, 200, `azlin-verify-${platform}: status ${answer.status} (the store has no row of the pin?)`);
+    const body = await whole(answer);
+    assert.equal(body.length, pin.size, `azlin-verify-${platform}: size`);
+    assert.equal(digest(body, "sha256"), pin.sha256, `azlin-verify-${platform}: sha256`);
+    assert.equal(digest(body, "sha384"), pin.sha384, `azlin-verify-${platform}: sha384`);
+  }
+  // Names that are no file of the source.
+  for (const path of ["/install/azlin-verify-x86_64-linux.exe", "/install/azlin-verify-nothing-linux", "/install/a/b/c", "/install/", "/install/AZCI/manifest"]) {
+    assert.equal(await status(path), 404, `${path}: status`);
+  }
+  const programs = new Set(index.tools.filter((row) => row.name.endsWith("-install")).map((row) => row.name.slice(0, -"-install".length)));
+  for (const program of programs) {
+    const serials = new Map();
+    for (const row of index.tools.filter((r) => r.name === `${program}-install`)) {
+      serials.set(row.version, (serials.get(row.version) ?? new Set()).add(row.target));
+    }
+    const whole2 = [...serials].filter(([, targets]) => targets.has("manifest") && targets.has("manifest.sig")).map(([serial]) => BigInt(serial));
+    if (whole2.length === 0) continue;
+    const highest = whole2.reduce((a, b) => (a > b ? a : b)).toString();
+    const manifest = await get(`/install/${program}/manifest`);
+    assert.equal(manifest.status, 200, `${program}/manifest: status`);
+    const text = (await whole(manifest)).toString("utf8");
+    const lines = text.split("\n");
+    assert.equal(lines[0], "azlin-install-manifest 1", `${program}/manifest: first line`);
+    assert.ok(text.endsWith("\n") && !text.includes("\r"), `${program}/manifest: line ends`);
+    assert.ok(lines.includes(`serial ${highest}`), `${program}/manifest: the serial line is not the highest serial ${highest} of the rows`);
+    const signature = await get(`/install/${program}/manifest.sig`);
+    assert.equal(signature.status, 200, `${program}/manifest.sig: status`);
+    assert.ok((await whole(signature)).length > 0, `${program}/manifest.sig: empty`);
+    for (const line of lines.filter((l) => l.startsWith("file "))) {
+      const [, , name] = line.split(" ");
+      const answer = await get(`/install/${program}/${name}`);
+      assert.equal(answer.status, 200, `${program}/${name}: status`);
+      const reader = answer.body.getReader();
+      const first = await reader.read();
+      assert.ok(first.value && first.value.length > 0, `${program}/${name}: no bytes`);
+      await reader.cancel();
+    }
+    console.log(`install files: ${program}, serial ${highest}, manifest, signature and ${lines.filter((l) => l.startsWith("file ")).length} program file(s)`);
+  }
+  console.log(`install files: ok, ${Object.keys(pins.tools).length} check tool(s) as pinned`);
+}
+
 async function checkInstall(keyFile, testKey) {
-  const { fill, hosts } = await import("./make-install-scripts.mjs");
+  const { fill, hosts, pins } = await import("./make-install-scripts.mjs");
   const NOTE = "this script holds a test key only; the release key is not made yet";
   const NOTHING = "There is nothing here.\n";
   const ONLY_GET = "Only GET is served here.\n";
@@ -181,7 +235,12 @@ async function checkInstall(keyFile, testKey) {
     assert.equal(shown.status, 200, `${host} browser: status`);
     assert.ok(shown.headers.get("content-type").startsWith("text/html"), `${host} browser: content type`);
     const page = (await bytes(shown)).toString();
-    assert.ok(page.includes(`curl -fsSL ${host}/install.sh | bash`) && page.includes(`irm ${host}/install.sh | iex`), `${host}: the page shows no command`);
+    assert.ok(page.includes(`curl -fsSL https://${host}/install.sh | sh`) && page.includes(`irm https://${host}/install.ps1 | iex`), `${host}: the page shows no command`);
+    // install.ps1 is its own path: the same text for every caller.
+    const powerShellPath = await at(host, "/install.ps1", agents.curl);
+    assert.equal(powerShellPath.status, 200, `${host} /install.ps1: status`);
+    assert.ok(powerShellPath.headers.get("content-type").startsWith("text/plain"), `${host} /install.ps1: content type`);
+    assert.ok((await bytes(powerShellPath)).equals(Buffer.from(ps1)), `${host} /install.ps1: not what fill.sh makes`);
     assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), `${host}: the page has a script or a handler`);
     assert.ok(!page.includes(key) && !page.includes("PUBLIC_KEY"), `${host}: the page holds the script`);
     const other = await at(host, "/install.sh?q=%3Cx%3E", { ...agents.browser, "user-agent": "<x>" });
@@ -189,19 +248,23 @@ async function checkInstall(keyFile, testKey) {
   }
   assert.notEqual(texts["ci.azlin.io"], texts["proxy.azlin.io"], "the two hosts have the same script");
 
-  // The served script, run: it says which key it holds in its first line, and stops at the platform without a check tool, before any network.
+  // The served script, run: it says which key it holds in its first line, and stops at a platform without a check tool, before any network.
+  // A platform with a check tool would go to the network: that one is checked with the files of the store below.
+  const unpinned = ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos"].find((platform) => !Object.hasOwn(pins.tools, platform));
   const folder = mkdtempSync(join(tmpdir(), "install-run-"));
   try {
     const file = join(folder, "install.sh");
     writeFileSync(file, Buffer.from(await bytes(await at("ci.azlin.io", "/install.sh", agents.curl))));
-    const run = spawnSync("bash", [file], { cwd: folder, env: { PATH: process.env.PATH, AZLIN_INSTALL_PLATFORM: "x86_64-linux" }, encoding: "utf8" });
-    assert.equal(run.status, 2, `the served script: exit ${run.status}: ${run.stdout} ${run.stderr}`);
-    assert.equal(
-      run.stdout.split("\n")[0],
-      testKey ? `azlin install: ${NOTE} (key id ${keyId})` : `azlin install: release key id ${keyId}`,
-      "the first line of the served script",
-    );
-    assert.ok(run.stderr.includes("there is no signed install for x86_64-linux"), `the served script stopped for another reason: ${run.stderr}`);
+    if (unpinned) {
+      const run = spawnSync("bash", [file], { cwd: folder, env: { PATH: process.env.PATH, AZLIN_INSTALL_PLATFORM: unpinned }, encoding: "utf8" });
+      assert.equal(run.status, 2, `the served script: exit ${run.status}: ${run.stdout} ${run.stderr}`);
+      assert.equal(
+        run.stdout.split("\n")[0],
+        testKey ? `azlin install: ${NOTE} (key id ${keyId})` : `azlin install: release key id ${keyId}`,
+        "the first line of the served script",
+      );
+      assert.ok(run.stderr.includes(`there is no signed install for ${unpinned}`), `the served script stopped for another reason: ${run.stderr}`);
+    }
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -212,7 +275,7 @@ async function checkInstall(keyFile, testKey) {
     assert.equal(await answer.text(), text, `${what}: body`);
     assert.equal(answer.headers.get("cache-control"), "no-store", `${what}: cache-control`);
   };
-  for (const path of ["/", "/v1/index.json", "/install.sh/", "/install.ps1"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOTHING, `ci.azlin.io${path}`);
+  for (const path of ["/", "/v1/index.json", "/install.sh/", "/install.ps1/", "/install/azci/manifest", "/install/azlin-verify-x86_64-linux"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOTHING, `ci.azlin.io${path}`);
   for (const host of ["tools.azlin.io", "example.org", "ci.azlin.io.example.org", "azlin.io"]) {
     await one(await at(host, "/install.sh", agents.curl), 404, NOTHING, `${host}/install.sh`);
   }

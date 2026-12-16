@@ -26,12 +26,16 @@ for (const [host, program] of Object.entries(hosts.hosts)) {
   }
 }
 
+// The check tools the scripts pin: install/check-tools.json, one sha256 per platform. A platform that is not there gets "none".
+export const pins = JSON.parse(readFileSync(join(INSTALL, "check-tools.json"), "utf8"));
+const checks = Object.entries(pins.tools).map(([platform, pin]) => `${platform}=sha256:${pin.sha256}`);
+
 // The text of one script, as fill.sh makes it.
 export function fill(template, program, keyFile, testKey) {
   const folder = mkdtempSync(join(tmpdir(), "install-"));
   try {
     const out = join(folder, "script");
-    const run = spawnSync("bash", [join(INSTALL, "fill.sh"), join(INSTALL, template), out, program, keyFile, hosts.tools_source], {
+    const run = spawnSync("bash", [join(INSTALL, "fill.sh"), join(INSTALL, template), out, program, keyFile, hosts.tools_source, ...checks], {
       env: { ...process.env, AZLIN_FILL_TEST_KEY: testKey ? "1" : "" },
       encoding: "utf8",
     });
