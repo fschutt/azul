@@ -207,7 +207,8 @@ pub fn scope_of(event: &str, reference: &str, protected: &str) -> Scope {
 /// What the cache is told about the run it works for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
-    /// The checkout: a git repository, where the files of the deps are listed.
+    /// The folder the files of the deps are listed in and the outputs are restored to and read from: the work copy of the job
+    /// (the checkout itself in a native run).
     pub root: PathBuf,
     pub scope: Scope,
     /// `OWNER/NAME` of the repository, or the address of its origin; empty for a folder with neither.
@@ -277,8 +278,9 @@ impl Done {
 
 /// What the step cache gives the runner. The library `cache_step` implements it over a store; a test implements it with a list.
 pub trait Cache {
-    /// Restores the outputs of `step` for `run` into `staging`, and says what came of it. A miss leaves the folder as it was.
-    fn restore(&mut self, step: &StepSpec, run: &Run, staging: &Path) -> Outcome;
+    /// Restores the outputs of `step` for `run` into the folder `into`, with paths relative to the work copy, and says what came
+    /// of it. A miss leaves the folder as it was.
+    fn restore(&mut self, step: &StepSpec, run: &Run, into: &Path) -> Outcome;
     /// What a restore would say, from the index of the entries alone: whether it would hit, and one line why.
     fn would_restore(&mut self, step: &StepSpec, run: &Run) -> (bool, String);
     /// Keeps the outputs of the step `name` that the restore of this job prepared. The line says what was kept, or the reason for leaving it out.
@@ -294,7 +296,7 @@ pub trait Cache {
 pub struct Closed(pub String);
 
 impl Cache for Closed {
-    fn restore(&mut self, _step: &StepSpec, run: &Run, _staging: &Path) -> Outcome {
+    fn restore(&mut self, _step: &StepSpec, run: &Run, _into: &Path) -> Outcome {
         Outcome { hit: false, key: String::new(), scope: run.scope, reason: self.0.clone() }
     }
 
@@ -332,13 +334,22 @@ pub fn restores_of(plan: &Plan) -> Vec<(usize, Option<&str>, &StepSpec)> {
         .collect()
 }
 
-/// Runs the restore steps of the plan in their order, all into the one `staging` folder, so that a later restore sees the outputs
-/// of the restores that ran first.
+/// Runs the restore steps of the plan in their order. Each one restores into `staging/NAME`, and the files go into `run.root` right
+/// after it, so that a later restore reads its deps with the outputs of the restores that ran first in place.
 pub fn restore_all(plan: &Plan, cache: &mut dyn Cache, run: &Run, staging: &Path) -> Vec<Done> {
-    restores_of(plan)
-        .into_iter()
-        .map(|(number, id, step)| Done { number, id: id.map(str::to_string), name: step.name.clone(), outcome: cache.restore(step, run, staging) })
-        .collect()
+    let mut done = Vec::new();
+    for (number, id, step) in restores_of(plan) {
+        let into = staging.join(&step.name);
+        let mut outcome = match fs::create_dir_all(&into) {
+            Ok(()) => cache.restore(step, run, &into),
+            Err(e) => Outcome { hit: false, key: String::new(), scope: run.scope, reason: format!("{}: {e}", into.display()) },
+        };
+        if let Err(why) = into_work(&into, &run.root) {
+            outcome = Outcome { hit: false, key: outcome.key, scope: outcome.scope, reason: format!("copying the restored files failed: {why}") };
+        }
+        done.push(Done { number, id: id.map(str::to_string), name: step.name.clone(), outcome });
+    }
+    done
 }
 
 /// The facts a reading of the workflow has about the restore steps that ran: `steps.ID.outputs.hit` (`true` or `false`), `key`,
@@ -370,7 +381,7 @@ pub fn miss_facts(plan: &Plan, scope: Scope) -> Vec<(String, String)> {
     facts_of(&done)
 }
 
-/// What the restore steps put into `staging` goes into the work copy. The folder of the staging is removed.
+/// What a restore put into its staging folder goes into the work copy. The staging folder is removed.
 pub fn into_work(staging: &Path, work: &Path) -> Result<(), String> {
     if staging.is_dir() {
         speculate::copy_tree(staging, work)?;
