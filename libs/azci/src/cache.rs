@@ -355,6 +355,11 @@ pub trait CacheStore {
     fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String>;
     /// Writes the entry; one with the key is replaced.
     fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String>;
+    /// What this store left out of its answers on purpose since the last call, one line each (an entry that is slower to fetch than
+    /// to compile). The caller of the lookup logs them; none for a store that answers all it has.
+    fn take_notes(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The store on this machine: `<dir>/v<FORMAT>/entries/<shard>/<key>.json` and `<dir>/v<FORMAT>/blobs/<shard>/<id>`.
@@ -872,6 +877,11 @@ pub struct ChainStore {
 }
 
 impl ChainStore {
+    /// What the peers left out on purpose since the last call (see [`CacheStore::take_notes`]).
+    pub fn take_notes(&self) -> Vec<String> {
+        self.peers.iter().flat_map(|peer| peer.take_notes()).collect()
+    }
+
     pub fn new(local: LocalStore, peers: Vec<Box<dyn CacheStore>>, strict: bool) -> ChainStore {
         ChainStore { local, peers, strict, trust: Trust::default(), told: RefCell::new(BTreeSet::new()) }
     }

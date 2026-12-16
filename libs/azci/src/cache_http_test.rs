@@ -29,15 +29,35 @@ fn folder(name: &str) -> PathBuf {
     folder
 }
 
+/// One part of a file as the Worker serves it: the bytes as stored, the encoding and the plain size it names.
+#[derive(Clone)]
+struct Served {
+    encoding: String,
+    plain: usize,
+    bytes: Vec<u8>,
+}
+
 /// What the server holds and how it behaves.
 #[derive(Default)]
 struct Content {
     entries: HashMap<String, Vec<String>>,
+    /// Files served in parts of 1 MiB as they are, with no encoding header (a Worker of before the encodings).
     blobs: HashMap<String, Vec<u8>>,
+    /// Files served in the parts given, with the headers of the Worker (`x-azci-encoding`, `x-azci-plain-size`).
+    parts: HashMap<String, Vec<Served>>,
     pool_list: Option<(String, Vec<u8>)>,
     fill: Option<u64>,
     delay: Duration,
+    /// Added to every answer for a part of a file.
+    part_delay: Duration,
     status: Option<u16>,
+    /// The Worker's `x-azci-stored` header on the entries: the bytes stored for each entry.
+    send_stored: bool,
+    /// After this many answers for parts the server answers 429 for every part.
+    limit_parts_after: Option<usize>,
+    parts_answered: AtomicUsize,
+    in_flight: AtomicUsize,
+    most_in_flight: AtomicUsize,
 }
 
 struct Server {
@@ -45,6 +65,7 @@ struct Server {
     requests: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     paths: Arc<Mutex<Vec<String>>>,
+    content: Arc<Content>,
 }
 
 impl Drop for Server {
@@ -69,6 +90,7 @@ fn serve(content: Content) -> Server {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (requests, stop, paths) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
     let content = Arc::new(content);
+    let seen = content.clone();
     let (r, s, p) = (requests.clone(), stop.clone(), paths.clone());
     thread::spawn(move || {
         while !s.load(Ordering::SeqCst) {
@@ -101,23 +123,48 @@ fn serve(content: Content) -> Server {
                 }
                 if let Some(key) = path.strip_prefix("/v2/entries/pool/") {
                     match content.entries.get(key) {
-                        Some(docs) => answer(&mut stream, 200, &headers, format!("[{}]", docs.join(",")).as_bytes()),
+                        Some(docs) => {
+                            if content.send_stored {
+                                let stored: Vec<String> = docs.iter().map(|doc| content.stored_of(doc).to_string()).collect();
+                                headers.push(("x-azci-stored", stored.join(",")));
+                            }
+                            answer(&mut stream, 200, &headers, format!("[{}]", docs.join(",")).as_bytes())
+                        }
                         None => answer(&mut stream, 404, &headers, b"no\n"),
                     }
                 } else if let Some(rest) = path.strip_prefix("/v2/blobs/") {
                     let (id, seq) = rest.split_once('/').unwrap_or((rest, "0"));
-                    match content.blobs.get(id) {
-                        Some(data) => {
-                            let seq: usize = seq.parse().unwrap_or(0);
-                            let parts = data.chunks(PART).count().max(1);
-                            headers.push(("x-azci-parts", parts.to_string()));
-                            match data.chunks(PART).nth(seq) {
-                                Some(part) => answer(&mut stream, 200, &headers, part),
-                                None => answer(&mut stream, 404, &headers, b"no\n"),
+                    let seq: usize = seq.parse().unwrap_or(0);
+                    let now = content.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    content.most_in_flight.fetch_max(now, Ordering::SeqCst);
+                    thread::sleep(content.part_delay);
+                    let answered = content.parts_answered.fetch_add(1, Ordering::SeqCst);
+                    if content.limit_parts_after.is_some_and(|after| answered >= after) {
+                        answer(&mut stream, 429, &headers, b"too many requests\n");
+                    } else if let Some(parts) = content.parts.get(id) {
+                        headers.push(("x-azci-parts", parts.len().to_string()));
+                        match parts.get(seq) {
+                            Some(part) => {
+                                headers.push(("x-azci-encoding", part.encoding.clone()));
+                                headers.push(("x-azci-plain-size", part.plain.to_string()));
+                                answer(&mut stream, 200, &headers, &part.bytes)
                             }
+                            None => answer(&mut stream, 404, &headers, b"no\n"),
                         }
-                        None => answer(&mut stream, 404, &headers, b"no\n"),
+                    } else {
+                        match content.blobs.get(id) {
+                            Some(data) => {
+                                let parts = data.chunks(PART).count().max(1);
+                                headers.push(("x-azci-parts", parts.to_string()));
+                                match data.chunks(PART).nth(seq) {
+                                    Some(part) => answer(&mut stream, 200, &headers, part),
+                                    None => answer(&mut stream, 404, &headers, b"no\n"),
+                                }
+                            }
+                            None => answer(&mut stream, 404, &headers, b"no\n"),
+                        }
                     }
+                    content.in_flight.fetch_sub(1, Ordering::SeqCst);
                 } else if path == "/v2/pool-list" || path == "/v2/pool-list.sig" {
                     match &content.pool_list {
                         Some((text, sig)) => answer(&mut stream, 200, &headers, if path.ends_with(".sig") { sig } else { text.as_bytes() }),
@@ -129,7 +176,25 @@ fn serve(content: Content) -> Server {
             });
         }
     });
-    Server { url, requests, stop, paths }
+    Server { url, requests, stop, paths, content: seen }
+}
+
+impl Content {
+    /// The bytes the Worker would say it stores for an entry: its files as served, and the document.
+    fn stored_of(&self, doc: &str) -> u64 {
+        let files: u64 = Entry::parse(doc)
+            .map(|e| {
+                e.outputs
+                    .iter()
+                    .map(|o| match self.parts.get(&o.blob) {
+                        Some(parts) => parts.iter().map(|p| p.bytes.len() as u64).sum(),
+                        None => self.blobs.get(&o.blob).map_or(0, |b| b.len() as u64),
+                    })
+                    .sum()
+            })
+            .unwrap_or(0);
+        files + doc.len() as u64
+    }
 }
 
 /// An address that nothing listens on.
@@ -140,6 +205,7 @@ fn closed_address() -> String {
 
 struct World {
     key: String,
+    compile_ms: u64,
     data: Vec<u8>,
     release: Signing,
     writer: Signing,
@@ -148,6 +214,7 @@ struct World {
 fn world(name: &str, size: usize) -> World {
     World {
         key: id_of(HashRole::Id, &[name.as_bytes()]),
+        compile_ms: 1500,
         data: (0..size).map(|i| (i * 31 % 251) as u8).collect(),
         release: Signing::generate().unwrap(),
         writer: Signing::generate().unwrap(),
@@ -168,7 +235,7 @@ impl World {
             producer: Producer { azci: "test".to_string(), rustc: "rustc 1.100.1".to_string(), os: "linux".to_string(), arch: "x86_64".to_string(), node: String::new(), at_s: 7 },
             outputs: vec![Output { name: "libdep.rlib".to_string(), blob: blob_id(&self.data), size: self.data.len() as u64 }],
             stderr: String::new(),
-            compile_ms: 1500,
+            compile_ms: self.compile_ms,
             verified: 1,
             bad: false,
         };
@@ -206,7 +273,11 @@ fn a_file_of_three_parts_is_read_part_by_part_judged_and_kept() {
     assert_eq!((found.class, found.blobs[0].len()), ("pool", w.data.len()));
     assert_eq!(found.blobs[0], w.data);
     let paths = server.paths.lock().unwrap().clone();
-    assert_eq!(paths, [format!("/v2/entries/pool/{}", w.key), format!("/v2/blobs/{}/0", blob_id(&w.data)), format!("/v2/blobs/{}/1", blob_id(&w.data)), format!("/v2/blobs/{}/2", blob_id(&w.data))]);
+    // the entries, then the first part (it says how many there are), then the others side by side in no fixed order
+    assert_eq!(paths[..2], [format!("/v2/entries/pool/{}", w.key), format!("/v2/blobs/{}/0", blob_id(&w.data))]);
+    let mut rest = paths[2..].to_vec();
+    rest.sort();
+    assert_eq!(rest, [format!("/v2/blobs/{}/1", blob_id(&w.data)), format!("/v2/blobs/{}/2", blob_id(&w.data))]);
     // the second lookup is a hit on this machine: no request goes out
     chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
     assert_eq!(server.requests.load(Ordering::SeqCst), 4);
@@ -385,4 +456,197 @@ fn the_remote_and_the_timeout_come_from_the_environment_inside_their_limits() {
     assert!(remote_from(&plain, true).is_none(), "a plain http address on the internet is refused");
     assert_eq!((seconds_from(None), seconds_from(Some("0")), seconds_from(Some("500")), seconds_from(Some("soon")), seconds_from(Some("9"))), (4, 1, 30, 4, 9));
     assert_eq!(host_of("https://cache.azlin.io/x"), "cache.azlin.io");
+}
+
+/// The parts of a file as the Worker serves them: each part zstd when that is shorter, else as it is.
+fn encoded(data: &[u8]) -> Vec<Served> {
+    data.chunks(PART)
+        .map(|chunk| {
+            let part = cache_encoding::encode(chunk, cache_encoding::LEVEL).unwrap();
+            Served { encoding: part.encoding.to_string(), plain: part.plain, bytes: part.bytes }
+        })
+        .collect()
+}
+
+/// A world whose file is served from `parts`.
+fn served_content(w: &World, parts: Vec<Served>) -> Content {
+    let mut content = w.content();
+    content.blobs.clear();
+    content.parts.insert(blob_id(&w.data), parts);
+    content
+}
+
+#[test]
+fn parts_stored_as_zstd_are_decoded_one_by_one_and_the_file_is_judged_on_its_plain_bytes() {
+    let w = world("zstd-parts", 2 * PART + PART / 2);
+    let parts = encoded(&w.data);
+    let stored: usize = parts.iter().map(|p| p.bytes.len()).sum();
+    assert!(parts.iter().all(|p| p.encoding == "zstd") && stored < w.data.len() / 50, "{stored} stored for {} plain", w.data.len());
+    let server = serve(served_content(&w, parts));
+    let chain = w.chain("zstd-parts", store(&server.url, &folder("zstd-parts"), 4));
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(found.blobs[0], w.data);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 4);
+    eprintln!("zstd parts: {} plain bytes arrived as {stored} stored bytes in 3 parts and were kept as the plain file", w.data.len());
+}
+
+#[test]
+fn a_part_of_a_few_kilobytes_that_decodes_to_far_more_is_refused_with_one_line_and_no_file_is_kept() {
+    let w = world("bomb", 5000);
+    let bomb = zstd::bulk::compress(&vec![0u8; 64 << 20], 3).unwrap();
+    eprintln!("the part on the wire: {} bytes; its frame decodes to {} bytes; the file is {} bytes", bomb.len(), 64 << 20, w.data.len());
+    assert!(bomb.len() < 10_000);
+    let server = serve(served_content(&w, vec![Served { encoding: "zstd".to_string(), plain: w.data.len(), bytes: bomb.clone() }]));
+    let dir = folder("bomb");
+    let soft = store(&server.url, &dir, 4);
+    let _ = soft.entries(&w.key).unwrap();
+    assert_eq!(soft.blob(&blob_id(&w.data)).unwrap(), None, "the crate is compiled");
+    assert_eq!(soft.lines_said(), 1);
+    let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder("bomb-strict"), true, None, false);
+    let _ = strict.entries(&w.key).unwrap();
+    let why = strict.blob(&blob_id(&w.data)).unwrap_err();
+    eprintln!("{why}");
+    assert!(why.contains("is refused") && why.contains("holds more"), "{why}");
+    // the whole lookup: no file is kept
+    let local = LocalStore::open(&folder("bomb-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, vec![Box::new(store(&server.url, &folder("bomb-chain"), 4))], false).with_trust(Trust::new(1, None, Ok(w.pool())));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
+    assert_eq!(chain.local.keys(), Vec::<String>::new());
+    // a part that names a size over a part is refused before it is decoded
+    let lying = serve(served_content(&w, vec![Served { encoding: "zstd".to_string(), plain: 2 << 30, bytes: bomb }]));
+    let strict = HttpStore::new(Remote { url: lying.url.clone(), seconds: 4 }, &folder("bomb-lie"), true, None, false);
+    let _ = strict.entries(&w.key).unwrap();
+    let why = strict.blob(&blob_id(&w.data)).unwrap_err();
+    assert!(why.contains("is refused") && why.contains("needs 5000"), "{why}");
+}
+
+#[test]
+fn a_part_with_a_size_the_file_does_not_have_or_an_encoding_nobody_knows_is_refused() {
+    let w = world("sizes", 5000);
+    let strict = |server: &Server, name: &str| {
+        let store = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder(name), true, None, false);
+        let _ = store.entries(&w.key).unwrap();
+        store.blob(&blob_id(&w.data)).unwrap_err()
+    };
+    let short = serve(served_content(&w, vec![Served { encoding: "identity".to_string(), plain: 4000, bytes: w.data[..4000].to_vec() }]));
+    let why = strict(&short, "sizes-short");
+    assert!(why.contains("the part says it holds 4000 bytes, the file needs 5000 here"), "{why}");
+    let unknown = serve(served_content(&w, vec![Served { encoding: "brotli".to_string(), plain: 5000, bytes: w.data.clone() }]));
+    let why = strict(&unknown, "sizes-unknown");
+    assert!(why.contains("identity, zstd"), "{why}");
+}
+
+#[test]
+fn parts_are_fetched_side_by_side_but_never_more_than_eight_at_a_time() {
+    let w = world("parallel", 20 * PART);
+    let mut content = served_content(&w, encoded(&w.data));
+    content.part_delay = Duration::from_millis(250);
+    let server = serve(content);
+    let chain = w.chain("parallel", store(&server.url, &folder("parallel"), 10));
+    let started = Instant::now();
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    let ms = started.elapsed().as_millis();
+    assert_eq!(found.blobs[0], w.data);
+    let most = server.content.most_in_flight.load(Ordering::SeqCst);
+    eprintln!("20 parts, the server takes 250 ms for each: {ms} ms in all (one after the other it would take 5000 ms); at most {most} requests were in flight");
+    assert!((4..=8).contains(&most), "{most}");
+    assert!(ms < 2500, "{ms} ms");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 21);
+}
+
+#[test]
+fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a_note_and_no_file_is_asked_for() {
+    // 3 MiB stored at the default speed (8 MB a second) is about 0.5 s; the compile took 0.1 s
+    let mut w = world("slow-entry", 3 * PART);
+    w.compile_ms = 100;
+    let mut content = w.content();
+    content.send_stored = true;
+    let server = serve(content);
+    let chain = w.chain("slow-entry", store(&server.url, &folder("slow-entry"), 4));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none(), "the crate is compiled");
+    let notes = chain.take_notes();
+    eprintln!("{}", notes.join("\n"));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("dep 1.2.3: 3.2 MB stored, about 0.5 s to fetch at 8.0 MB/s, the compile took 0.1 s"), "{notes:?}");
+    assert_eq!(server.paths.lock().unwrap().clone(), [format!("/v2/entries/pool/{}", w.key)], "no part was asked for");
+    // the same file for a compile that took 10 s is fetched
+    let mut long = world("slow-entry", 3 * PART);
+    long.compile_ms = 10_000;
+    let mut content = long.content();
+    content.send_stored = true;
+    let server = serve(content);
+    let chain = long.chain("slow-entry-long", store(&server.url, &folder("slow-entry-long"), 4));
+    assert!(chain.find(&long.key, POOL_SCOPE).unwrap().is_some());
+    assert!(chain.take_notes().is_empty());
+}
+
+#[test]
+fn a_slow_server_is_measured_on_the_first_file_and_the_next_big_entry_is_skipped_by_that_speed() {
+    let mut first = world("measured-a", 3 * PART);
+    first.compile_ms = 5000;
+    let mut second = world("measured-b", 3 * PART + 1000);
+    second.compile_ms = 700;
+    let mut content = first.content();
+    content.entries.insert(second.key.clone(), vec![second.entry().to_json()]);
+    content.blobs.insert(blob_id(&second.data), second.data.clone());
+    content.send_stored = true;
+    content.part_delay = Duration::from_millis(700);
+    let server = serve(content);
+    let dir = folder("measured");
+    // at the default speed the second entry (about 0.5 s to fetch, compile 0.7 s) would be fetched
+    let found = first.chain("measured-1", store(&server.url, &dir, 10)).find(&first.key, POOL_SCOPE).unwrap();
+    assert!(found.is_some());
+    let rate: u64 = fs::read_to_string(dir.join("remote-throughput")).unwrap().trim().parse().unwrap();
+    eprintln!("measured on the first file: {:.1} MB/s (3 parts of 1 MiB, the server takes 700 ms for each request)", rate as f64 / 1e6);
+    assert!(rate < 6_000_000, "{rate}");
+    let chain = first.chain("measured-2", store(&server.url, &dir, 10));
+    assert!(chain.find(&second.key, POOL_SCOPE).unwrap().is_none());
+    let notes = chain.take_notes();
+    eprintln!("{}", notes.join("\n"));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("dep 1.2.3: 3.2 MB stored, about ") && notes[0].ends_with("the compile took 0.7 s"), "{notes:?}");
+    assert!(!notes[0].contains("at 8.0 MB/s"), "the measured speed is used: {notes:?}");
+}
+
+#[test]
+fn a_429_on_a_part_ends_the_fetch_of_the_file_with_one_line_and_no_error_and_no_request_goes_out_for_half_a_minute() {
+    let w = world("limited", 6 * PART);
+    let mut content = w.content();
+    content.limit_parts_after = Some(3);
+    let server = serve(content);
+    let dir = folder("limited");
+    let first = store(&server.url, &dir, 4);
+    let local = LocalStore::open(&folder("limited-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, vec![Box::new(first)], true).with_trust(Trust::new(1, None, Ok(w.pool())));
+    // a strict build too: the answer is a miss, not an error
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
+    assert_eq!(chain.local.keys(), Vec::<String>::new());
+    assert!(dir.join("remote-limited").exists());
+    assert!(!dir.join("remote-down").exists(), "a limit is no failure of the host");
+    let asked = server.requests.load(Ordering::SeqCst);
+    eprintln!("the server answered 429 after 3 parts: the file was not fetched ({asked} requests), the crate is compiled");
+    // the next crates (each its own process and store) send no request and say no line
+    for n in 0..5 {
+        let next = store(&server.url, &dir, 4);
+        let chain = w.chain(&format!("limited-{n}"), next);
+        assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), asked);
+    // half a minute later it is asked again
+    let later = store(&server.url, &dir, 4).with_clock(Box::new(|| cache::now_s() + LIMITED_BACK_OFF_S + 1));
+    let _ = later.entries(&w.key).unwrap();
+    assert_eq!(server.requests.load(Ordering::SeqCst), asked + 1);
+}
+
+#[test]
+fn a_429_on_the_entries_is_one_line_and_a_miss_in_every_build() {
+    let w = world("limited-entries", 100);
+    let mut content = w.content();
+    content.status = Some(429);
+    let server = serve(content);
+    let soft = store(&server.url, &folder("limited-entries"), 4);
+    assert!(soft.entries(&w.key).unwrap().is_empty());
+    assert_eq!(soft.lines_said(), 1);
+    let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder("limited-entries-strict"), true, None, false);
+    assert!(strict.entries(&w.key).unwrap().is_empty());
 }

@@ -1057,3 +1057,64 @@ fn a_compile_that_is_quicker_than_a_hit_is_not_kept_and_the_log_says_why() {
     assert_eq!(b.run(), 0);
     assert_eq!(b.compiles(), 3, "the third run is a hit");
 }
+
+/// A store of the internet that leaves the entry of every key out, because its files take longer to fetch than they took to compile.
+struct Slow {
+    notes: std::cell::RefCell<Vec<String>>,
+}
+
+impl cache::CacheStore for Slow {
+    fn label(&self) -> String {
+        "cache.test".to_string()
+    }
+
+    fn trusted(&self) -> bool {
+        false
+    }
+
+    fn entry(&self, key: &str) -> Result<Option<cache::Entry>, String> {
+        // only the first of the keys of a compile has an entry of its own
+        if self.notes.borrow().is_empty() {
+            self.notes.borrow_mut().push(format!("serde 1.0.0: 553.0 MB stored, about 69.1 s to fetch at 8.0 MB/s, the compile took 4.0 s (key {key})"));
+        }
+        Ok(None)
+    }
+
+    fn blob(&self, _id: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
+        Err("read only".to_string())
+    }
+
+    fn put_entry(&self, _key: &str, _entry: &cache::Entry) -> Result<(), String> {
+        Err("read only".to_string())
+    }
+
+    fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.borrow_mut())
+    }
+}
+
+#[test]
+fn an_entry_left_out_for_being_slower_to_fetch_than_to_compile_is_logged_counted_and_named_in_the_summary() {
+    let first = Bench::new("slow-fetch");
+    let a = machine_of(&first, "slow-fetch-a", None, 1, None, vec![Box::new(Slow { notes: std::cell::RefCell::new(Vec::new()) })]);
+    assert_eq!(a.run(), 0);
+    let events = a.events();
+    assert!(events.contains(&"slow".to_string()) && events.contains(&"miss".to_string()), "{events:?}");
+    let log = fs::read_to_string(&a.config.log).unwrap();
+    let line = log.lines().find(|l| l.contains("\tslow\t")).unwrap();
+    eprintln!("log line: {line}");
+    assert!(line.contains("the compile took 4.0 s") && !line.contains('\n'));
+    let tally = tally(&log);
+    assert_eq!((tally.slow_fetches, tally.misses, tally.hits), (1, 1, 0));
+    // the row of the compile says why it ran, and the summary line counts it
+    let rows = a.config.meta_log().read(cache::now_s());
+    let summary = cache_meta::summarize(&rows, 0);
+    assert_eq!((summary.compiled, summary.slow_fetches), (1, 1), "{rows:?}");
+    let text = cache_meta::summary_line(&summary).unwrap();
+    eprintln!("{text}");
+    assert!(text.contains("1 crates compiled, 1 skipped, slower to fetch than to compile"), "{text}");
+}

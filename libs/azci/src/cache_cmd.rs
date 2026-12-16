@@ -333,9 +333,10 @@ fn stats(args: &[String]) -> Result<u8, String> {
             "pool_list": pool_line(&config),
             "shared_cache": remote_line(&config),
             "refused_uploads": cache_store::refused_lines(&config.dir),
+            "last_store": cache_store::last_store_line(&config.dir),
             "entries": usage.entries, "blobs": usage.blobs, "bytes": usage.bytes, "bad": usage.bad,
             "limit_bytes": local.limit_bytes(),
-            "hits": tally.hits, "misses": tally.misses, "skips": tally.skips, "errors": tally.errors,
+            "hits": tally.hits, "misses": tally.misses, "skips": tally.skips, "errors": tally.errors, "slow_fetches": tally.slow_fetches,
             "hit_rate_percent": rate,
             "saved_ms": tally.saved_ms.to_string(), "compile_ms": tally.compile_ms.to_string(),
             "verified_ok": tally.verified_ok, "verified_bad": tally.verified_bad, "bad_keys": tally.bad_keys,
@@ -356,8 +357,11 @@ fn stats(args: &[String]) -> Result<u8, String> {
             say(&format!("  {line}"));
         }
     }
+    if let Some(line) = cache_store::last_store_line(&config.dir) {
+        say(&line);
+    }
     say(&format!(
-        "{} entries, {} files, {} used of {} ({} bad entries)",
+        "{} entries, {} files, {} plain used of {} ({} bad entries; this folder keeps files as they are, the shared cache stores them zstd per part)",
         usage.entries,
         usage.blobs,
         megabytes(usage.bytes),
@@ -368,6 +372,12 @@ fn stats(args: &[String]) -> Result<u8, String> {
         "compiles looked up: {} hits, {} misses ({rate:.1} percent hits), {} passed through, {} errors",
         tally.hits, tally.misses, tally.skips, tally.errors
     ));
+    if tally.slow_fetches > 0 {
+        say(&format!(
+            "{} entries of the shared cache skipped, slower to fetch than to compile",
+            tally.slow_fetches
+        ));
+    }
     say(&format!(
         "time: misses compiled for {:.1} s; hits saved {:.1} s (compile time of the entry minus the time the hit took)",
         tally.compile_ms as f64 / 1000.0,

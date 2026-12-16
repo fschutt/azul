@@ -1214,6 +1214,12 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
             }
         }
     }
+    // entries of the shared cache that were left out because their files take longer to fetch than they took to compile
+    let slow = chain.take_notes();
+    for note in &slow {
+        log_event(config, "slow", &crate_name, started.elapsed().as_millis(), note);
+    }
+    let origin = if slow.is_empty() { "local" } else { "slow" };
     if let Some(found) = &found {
         if found.entry.bad {
             log_event(config, "bad", &crate_name, started.elapsed().as_millis(), "not deterministic: compiled");
@@ -1279,7 +1285,7 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     if compile_ms < u128::from(config.min_compile_ms) {
         let note = format!("the compile took {compile_ms} ms, under the {} ms a hit costs: not kept", config.min_compile_ms);
         log_event(config, "skip", &crate_name, compile_ms, &note);
-        write_row(config, &prepared, cache_meta::Event::Compile, &prepared.key, &entry, compile_ms, "local", false);
+        write_row(config, &prepared, cache_meta::Event::Compile, &prepared.key, &entry, compile_ms, origin, false);
         return 0;
     }
     entry.compile_ms = u64::try_from(compile_ms).unwrap_or(u64::MAX);
@@ -1305,12 +1311,12 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
                 compile_ms,
                 &format!("kept {} bytes{holds}", blobs.iter().map(Vec::len).sum::<usize>()),
             );
-            write_row(config, &prepared, cache_meta::Event::Compile, save_key, &entry, compile_ms, "local", true);
+            write_row(config, &prepared, cache_meta::Event::Compile, save_key, &entry, compile_ms, origin, true);
         }
         Err(why) => {
             eprintln!("AzCI: compile cache: {why}");
             log_event(config, "error", &crate_name, compile_ms, &why);
-            write_row(config, &prepared, cache_meta::Event::Compile, save_key, &entry, compile_ms, "local", false);
+            write_row(config, &prepared, cache_meta::Event::Compile, save_key, &entry, compile_ms, origin, false);
             if config.strict {
                 return 2;
             }
@@ -1326,6 +1332,8 @@ pub struct Tally {
     pub misses: u64,
     pub skips: u64,
     pub errors: u64,
+    /// Entries of the shared cache left out because their files take longer to fetch than they took to compile.
+    pub slow_fetches: u64,
     pub verified_ok: u64,
     pub verified_bad: u64,
     pub bad_keys: u64,
@@ -1361,6 +1369,7 @@ pub fn tally(log: &str) -> Tally {
             "verify-bad" => t.verified_bad += 1,
             "bad" => t.bad_keys += 1,
             "error" => t.errors += 1,
+            "slow" => t.slow_fetches += 1,
             _ => {}
         }
     }

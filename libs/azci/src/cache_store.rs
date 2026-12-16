@@ -13,6 +13,8 @@
 //! entry is the time a hit saves (compile time minus the calculated time of a hit) for each byte, times the number of Cargo.lock
 //! files given with `--lockfile` that name the crate version; a tie goes to the oldest. What is evicted is written to `evicted`
 //! with the capacity epoch and is not sent again until `--max-bytes` raises the capacity (and with it the epoch).
+//! A file is cut into parts of at most 1 MiB and each part is stored zstd (level 9) when that is shorter, else as it is, with its encoding
+//! and its plain size in its row. The id of a file and the signature of an entry are over the plain bytes. Capacity counts stored bytes.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -28,7 +30,7 @@ use serde_json::{json, Value};
 use crate::{
     cache::{self, blob_matches, CacheStore, Entry, LocalStore, MOST_ENTRY_BYTES, MOST_OUTPUTS, POOL_SCOPE},
     cache_db::{Arg, Cell, Db, Stmt, MOST_STATEMENTS},
-    cache_meta, cache_trust,
+    cache_encoding, cache_meta, cache_trust,
     cache_trust::Pool,
     rustc_cache::cache_dir_in,
     say,
@@ -36,11 +38,12 @@ use crate::{
 
 /// The schema as the repository holds it; `--schema` runs this text.
 const SCHEMA: &str = include_str!("../../azci-cache/schema.sql");
-/// One part of a file in the database.
-const PART_BYTES: usize = 1 << 20;
-/// A file of an entry is at most this long, and all files of an entry together.
-pub const MOST_FILE_BYTES: u64 = 256 << 20;
-pub const MOST_ENTRY_FILES_BYTES: u64 = 512 << 20;
+/// One part of a file in the database, in plain bytes (stored it is zstd or plain, see `cache_encoding`).
+const PART_BYTES: usize = cache_encoding::PART_BYTES;
+/// A file of an entry is at most this long in PLAIN bytes (the biggest rlib of the first fill is 553 MB): `--max-file-bytes` lowers it,
+/// never raises it, because a reader refuses a file over `cache::MOST_BLOB_BYTES` anyway. All files of an entry together: twice that.
+pub const MOST_FILE_BYTES: u64 = cache::MOST_BLOB_BYTES;
+pub const MOST_ENTRY_FILES_BYTES: u64 = 2 * MOST_FILE_BYTES;
 /// Over this percent of `max_bytes` an eviction starts, and it ends at the second one.
 pub const EVICT_FROM_PERCENT: u64 = 90;
 pub const EVICT_TO_PERCENT: u64 = 80;
@@ -60,7 +63,7 @@ const MOST_PLAN_LINES: usize = 200;
 const MOST_TOKEN_FILE_BYTES: u64 = 4096;
 
 const USAGE: &str = "usage: azci cache store [--url URL | --url-file FILE] [--token-file FILE] [--from DIR] [--dry] [--evict] [--schema] \
-[--max-bytes N] [--quorum N] [--pool-list FILE] [--lockfile FILE]... [--least-verified N] [--json]";
+[--max-bytes N] [--max-file-bytes N] [--quorum N] [--pool-list FILE] [--lockfile FILE]... [--least-verified N] [--json]";
 
 #[derive(Default)]
 struct Options {
@@ -73,6 +76,7 @@ struct Options {
     evict: bool,
     schema: bool,
     max_bytes: Option<u64>,
+    max_file_bytes: Option<u64>,
     quorum: Option<usize>,
     pool_list: Option<PathBuf>,
     lockfiles: Vec<PathBuf>,
@@ -112,6 +116,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--schema" => o.schema = true,
             "--json" => o.json = true,
             "--max-bytes" => o.max_bytes = Some(number(value_of(args, &mut at, name)?, name)?),
+            "--max-file-bytes" => {
+                let bytes: u64 = number(value_of(args, &mut at, name)?, name)?;
+                if bytes == 0 || bytes > MOST_FILE_BYTES {
+                    return Err(format!("--max-file-bytes {bytes}: from 1 to {MOST_FILE_BYTES} (a reader refuses a file over that)"));
+                }
+                o.max_file_bytes = Some(bytes);
+            }
             "--quorum" => o.quorum = Some(number(value_of(args, &mut at, name)?, name)?),
             "--least-verified" => o.least_verified = Some(number(value_of(args, &mut at, name)?, name)?),
             "--pool-list" => o.pool_list = Some(PathBuf::from(value_of(args, &mut at, name)?)),
@@ -201,6 +212,8 @@ struct Context<'a> {
     me: Option<&'a Me>,
     pool: Option<&'a Pool>,
     least_verified: u32,
+    /// The longest file, in plain bytes, an entry may hold to be sent (`MOST_FILE_BYTES` or what `--max-file-bytes` lowered it to).
+    max_file_bytes: u64,
     known: &'a Known,
 }
 
@@ -212,7 +225,7 @@ enum Outcome {
     Refuse(String),
 }
 
-fn within_limits(entry: &Entry) -> Result<(), String> {
+fn within_limits(entry: &Entry, max_file_bytes: u64) -> Result<(), String> {
     if entry.to_json().len() > MOST_ENTRY_BYTES {
         return Err(format!("the entry is longer than {MOST_ENTRY_BYTES} bytes"));
     }
@@ -221,8 +234,16 @@ fn within_limits(entry: &Entry) -> Result<(), String> {
     }
     let mut total = 0u64;
     for output in &entry.outputs {
-        if output.size > MOST_FILE_BYTES {
-            return Err(format!("the file {} is {} bytes, at most {MOST_FILE_BYTES}", output.name, output.size));
+        if output.size > max_file_bytes {
+            let named = if max_file_bytes < MOST_FILE_BYTES { " (lowered with --max-file-bytes)" } else { "" };
+            return Err(format!(
+                "the file {} of {} {} is {} plain bytes ({:.1} MB), at most {max_file_bytes} for one file{named}",
+                output.name,
+                entry.crate_name,
+                entry.version,
+                output.size,
+                output.size as f64 / 1e6
+            ));
         }
         total += output.size;
     }
@@ -265,7 +286,7 @@ fn decide(entry: &Entry, ctx: &Context) -> Outcome {
             entry.verified, ctx.least_verified
         ));
     }
-    if let Err(why) = within_limits(entry) {
+    if let Err(why) = within_limits(entry, ctx.max_file_bytes) {
         return Outcome::Skip(format!("over the limits of the schema: {why}"));
     }
     if ctx.known.there.contains(&entry.key) {
@@ -283,7 +304,10 @@ struct Line {
     key: String,
     name: String,
     files: usize,
+    /// The plain bytes of the files.
     bytes: u64,
+    /// The bytes the database stores for them (zstd per part): known after the files are read, in a dry run and in a send.
+    stored: Option<u64>,
     outcome: Outcome,
 }
 
@@ -401,10 +425,10 @@ fn set_setting(sender: &mut Sender, name: &str, value: &str) -> Result<(), Strin
     sender.push(Stmt::new("INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)", vec![Arg::text(name), Arg::text(value)]))
 }
 
-/// The bytes the database holds for the cache: files, entries, rows, pool lists.
+/// The bytes the database holds for the cache: files as they are stored (zstd per part), entries, rows, pool lists.
 fn used_bytes(sender: &mut Sender) -> Result<u64, String> {
     let rows = sender.ask(
-        "SELECT (SELECT COALESCE(SUM(size), 0) FROM blobs) + (SELECT COALESCE(SUM(LENGTH(doc)), 0) FROM entries) \
+        "SELECT (SELECT COALESCE(SUM(stored), 0) FROM blob_files) + (SELECT COALESCE(SUM(LENGTH(doc)), 0) FROM entries) \
          + (SELECT COALESCE(SUM(LENGTH(line)), 0) FROM meta_rows) + (SELECT COALESCE(SUM(LENGTH(text) + LENGTH(sig)), 0) FROM pool_lists)",
         vec![],
     )?;
@@ -629,7 +653,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
             known.evicted.insert(row[0].text());
         }
     }
-    let ctx = Context { me: me.as_ref(), pool: pool.as_ref(), least_verified: o.least_verified.unwrap_or(1), known: &known };
+    let ctx = Context { me: me.as_ref(), pool: pool.as_ref(), least_verified: o.least_verified.unwrap_or(1), max_file_bytes: o.max_file_bytes.unwrap_or(MOST_FILE_BYTES), known: &known };
     let locks = lock_counts(&o.lockfiles)?;
     let mut entries = local.read_entries();
     entries.sort_by(|a, b| (&a.crate_name, &a.version, &a.key).cmp(&(&b.crate_name, &b.version, &b.key)));
@@ -637,7 +661,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
     for entry in entries {
         let outcome = decide(&entry, &ctx);
         let bytes = entry.outputs.iter().map(|o| o.size).sum::<u64>();
-        plan.push((Line { key: entry.key.clone(), name: names_of(&entry), files: entry.outputs.len(), bytes, outcome }, entry));
+        plan.push((Line { key: entry.key.clone(), name: names_of(&entry), files: entry.outputs.len(), bytes, stored: None, outcome }, entry));
     }
 
     // the files of what is sent are read now, so that a file that is gone here is a skip and not a half upload
@@ -645,29 +669,54 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
         if line.outcome != Outcome::Send {
             continue;
         }
+        let mut stored = 0u64;
         for output in &entry.outputs {
             match local.blob(&output.blob) {
-                Ok(Some(data)) if blob_matches(&output.blob, &data) => {}
+                Ok(Some(data)) if blob_matches(&output.blob, &data) => {
+                    // a dry run says what the database would keep: the parts are encoded here to count them
+                    if o.dry {
+                        match stored_parts(&data) {
+                            Ok(parts) => stored += parts.iter().map(|p| p.bytes.len() as u64).sum::<u64>(),
+                            Err(why) => {
+                                line.outcome = Outcome::Skip(format!("the file {} cannot be encoded: {why}", output.name));
+                                break;
+                            }
+                        }
+                    }
+                }
                 _ => {
                     line.outcome = Outcome::Skip(format!("the file {} is missing or damaged here", output.name));
                     break;
                 }
             }
         }
+        if o.dry && line.outcome == Outcome::Send {
+            line.stored = Some(stored);
+        }
     }
     show_plan(&plan, &o, out);
     let count_of = |wanted: fn(&Outcome) -> bool| plan.iter().filter(|(l, _)| wanted(&l.outcome)).count();
     let send_bytes: u64 = plan.iter().filter(|(l, _)| l.outcome == Outcome::Send).map(|(l, _)| l.bytes).sum();
+    let send_stored: u64 = plan.iter().filter(|(l, _)| l.outcome == Outcome::Send).filter_map(|(l, _)| l.stored).sum();
     let rows = meta_rows_of(&cache_meta::MetaLog::open(&dir, POOL_SCOPE), now);
     if o.dry {
         out(&format!(
-            "dry run: {} entries ({}) would be sent, {} are there, {} are skipped, {} refused; {} measurement rows would be sent; no request wrote anything",
+            "dry run: {} entries ({} plain, {} stored) would be sent, {} are there, {} are skipped, {} refused; {} measurement rows would be sent; no request wrote anything",
             count_of(|o| *o == Outcome::Send),
             kb(send_bytes),
+            kb(send_stored),
             count_of(|o| *o == Outcome::There),
             count_of(|o| matches!(o, Outcome::Skip(_))),
             count_of(|o| matches!(o, Outcome::Refuse(_))),
             rows.len()
+        ));
+        let (held, capacity) = (setting_number(&settings_map, "used_bytes"), setting_number(&settings_map, "max_bytes"));
+        out(&format!(
+            "capacity counts stored bytes: the database held {} stored at the last run of cache store (capacity {}); this plan adds {} stored ({} plain)",
+            kb(held),
+            if capacity == 0 { "not set".to_string() } else { kb(capacity) },
+            kb(send_stored),
+            kb(send_bytes)
         ));
         if o.evict && sender.db.is_some() {
             eviction(&mut sender, &settings_map, true, now, out)?;
@@ -679,8 +728,11 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
     }
 
     let mut sent_count = 0usize;
+    let (mut sent_plain, mut sent_stored) = (0u64, 0u64);
     for (_, entry) in plan.iter().filter(|(l, _)| l.outcome == Outcome::Send) {
-        send_entry(&mut sender, &local, entry, &locks, now)?;
+        let sent = send_entry(&mut sender, &local, entry, &locks, now)?;
+        sent_plain += sent.plain;
+        sent_stored += sent.stored;
         sent_count += 1;
     }
     for ((name, version), count) in &locks {
@@ -696,7 +748,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
         ))?;
     }
     sender.flush()?;
-    out(&format!("sent {sent_count} entries ({}) and {} measurement rows", kb(send_bytes), rows.len()));
+    out(&format!("sent {sent_count} entries ({} plain, {} stored; zstd per part) and {} measurement rows", kb(sent_plain), kb(sent_stored), rows.len()));
     if o.evict {
         eviction(&mut sender, &settings_map, false, now, out)?;
     }
@@ -715,7 +767,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
     } else {
         out(&format!("the database holds {} (no capacity is set: --max-bytes N)", kb(used)));
     }
-    write_report(&dir, &plan, now)?;
+    write_report(&dir, &plan, now, Totals { sent: sent_count, plain: sent_plain, stored: sent_stored, used, max })?;
     out(&sender.line());
     Ok(0)
 }
@@ -724,7 +776,7 @@ fn show_plan(plan: &[(Line, Entry)], o: &Options, out: Out) {
     if o.json {
         let list: Vec<Value> = plan
             .iter()
-            .map(|(l, _)| json!({ "key": l.key, "entry": l.name, "action": l.word(), "files": l.files, "bytes": l.bytes, "reason": l.reason() }))
+            .map(|(l, _)| json!({ "key": l.key, "entry": l.name, "action": l.word(), "files": l.files, "bytes": l.bytes, "stored": l.stored, "reason": l.reason() }))
             .collect();
         out(&Value::Array(list).to_string());
         return;
@@ -734,20 +786,56 @@ fn show_plan(plan: &[(Line, Entry)], o: &Options, out: Out) {
     }
     for (line, _) in plan.iter().take(MOST_PLAN_LINES) {
         let why = if line.reason().is_empty() { String::new() } else { format!(": {}", line.reason()) };
-        out(&format!("  {:7} {} ({} files, {}){why}", line.word(), line.name, line.files, kb(line.bytes)));
+        let sizes = match line.stored {
+            Some(stored) => format!("{} plain, {} stored", kb(line.bytes), kb(stored)),
+            None => kb(line.bytes),
+        };
+        out(&format!("  {:7} {} ({} files, {sizes}){why}", line.word(), line.name, line.files));
     }
     if plan.len() > MOST_PLAN_LINES {
         out(&format!("  and {} more (--json lists all)", plan.len() - MOST_PLAN_LINES));
     }
 }
 
-fn write_report(dir: &Path, plan: &[(Line, Entry)], now: u64) -> Result<(), String> {
+/// What a run sent and what the database holds after it: plain bytes of the files, the bytes stored for them, the stored bytes of the
+/// whole database and its capacity (the capacity counts stored bytes).
+struct Totals {
+    sent: usize,
+    plain: u64,
+    stored: u64,
+    used: u64,
+    max: u64,
+}
+
+/// The line `azci cache stats` shows for the last run of `cache store` on this machine, with plain and stored bytes both named.
+pub fn last_store_line(dir: &Path) -> Option<String> {
+    let report = read_report(dir);
+    let sent = &report["sent"];
+    let number = |name: &str| sent[name].as_u64();
+    let (entries, plain, stored, used) = (number("entries")?, number("plain")?, number("stored")?, number("database_stored")?);
+    let capacity = match number("capacity") {
+        Some(max) if max > 0 => format!(" of {} ({} percent)", kb(max), used * 100 / max),
+        _ => String::new(),
+    };
+    Some(format!(
+        "last cache store: {entries} entries sent, {} plain stored as {}; the database holds {} stored bytes{capacity} (the capacity counts stored bytes)",
+        kb(plain),
+        kb(stored),
+        kb(used)
+    ))
+}
+
+fn write_report(dir: &Path, plan: &[(Line, Entry)], now: u64, totals: Totals) -> Result<(), String> {
     let refused: Vec<Value> = plan
         .iter()
         .filter(|(l, _)| matches!(l.outcome, Outcome::Refuse(_)))
         .map(|(l, e)| json!({ "crate": e.crate_name, "version": e.version, "key": l.key, "reason": l.reason() }))
         .collect();
-    let report = json!({ "at": now, "refused": refused });
+    let report = json!({
+        "at": now,
+        "refused": refused,
+        "sent": { "entries": totals.sent, "plain": totals.plain, "stored": totals.stored, "database_stored": totals.used, "capacity": totals.max },
+    });
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     fs::write(report_path(dir), report.to_string()).map_err(|e| format!("{}: {e}", report_path(dir).display()))
 }
@@ -792,33 +880,60 @@ fn send_pool_list(sender: &mut Sender, path: &Path, release: Option<&VerifyKeys>
 }
 
 /// The files of an entry and then the entry: a reader that sees the entry finds its files.
-fn send_entry(sender: &mut Sender, local: &LocalStore, entry: &Entry, locks: &HashMap<(String, String), u64>, now: u64) -> Result<(), String> {
+/// The parts of a file as they are stored: the plain file cut at [`PART_BYTES`], each part zstd or plain. An empty file is one empty part.
+fn stored_parts(data: &[u8]) -> Result<Vec<cache_encoding::Part>, String> {
+    if data.is_empty() {
+        return Ok(vec![cache_encoding::encode(&[], cache_encoding::LEVEL)?]);
+    }
+    data.chunks(PART_BYTES).map(|piece| cache_encoding::encode(piece, cache_encoding::LEVEL)).collect()
+}
+
+/// What `send_entry` stored for one entry: the plain bytes of its files and the bytes the database keeps for them.
+struct Sent {
+    plain: u64,
+    stored: u64,
+}
+
+fn send_entry(sender: &mut Sender, local: &LocalStore, entry: &Entry, locks: &HashMap<(String, String), u64>, now: u64) -> Result<Sent, String> {
     let signer = entry.signer.as_ref().ok_or("an entry without a signature is not sent")?;
     let wanted: BTreeSet<&str> = entry.outputs.iter().map(|o| o.blob.as_str()).collect();
     let list: Vec<&str> = wanted.iter().copied().collect();
-    let mut there: HashSet<String> = HashSet::new();
+    // the files the database has, with the bytes it keeps for them
+    let mut there: HashMap<String, u64> = HashMap::new();
     for chunk in list.chunks(50) {
-        let sql = format!("SELECT id FROM blobs WHERE id IN ({})", in_list(chunk.len()));
+        let sql = format!("SELECT id, stored FROM blob_files WHERE id IN ({})", in_list(chunk.len()));
         for row in sender.ask(&sql, chunk.iter().map(|id| Arg::text(id)).collect())? {
-            there.insert(row[0].text());
+            there.insert(row[0].text(), row[1].int().max(0) as u64);
         }
     }
-    let mut bytes = 0u64;
+    let (mut plain, mut stored) = (0u64, 0u64);
     for id in &list {
         let data = local.blob(id)?.ok_or_else(|| format!("the file {id} is gone from this machine"))?;
-        bytes += data.len() as u64;
-        if there.contains(*id) {
+        plain += data.len() as u64;
+        if let Some(already) = there.get(*id) {
+            stored += already;
             continue;
         }
-        let parts = data.chunks(PART_BYTES).count().max(1);
-        for (seq, part) in data.chunks(PART_BYTES).enumerate() {
-            sender.push(Stmt::new("INSERT OR IGNORE INTO blob_parts (id, seq, parts, data) VALUES (?1, ?2, ?3, ?4)", vec![Arg::text(id), Arg::Int(seq as i64), Arg::Int(parts as i64), Arg::Blob(part.to_vec())]))?;
+        let parts = stored_parts(&data)?;
+        let count = parts.len();
+        let mut file_stored = 0u64;
+        for (seq, part) in parts.into_iter().enumerate() {
+            file_stored += part.bytes.len() as u64;
+            sender.push(Stmt::new(
+                "INSERT OR IGNORE INTO blob_chunks (id, seq, parts, encoding, plain, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                vec![Arg::text(id), Arg::Int(seq as i64), Arg::Int(count as i64), Arg::text(part.encoding), Arg::Int(part.plain as i64), Arg::Blob(part.bytes)],
+            ))?;
             sender.flush()?;
         }
-        sender.push(Stmt::new("INSERT OR IGNORE INTO blobs (id, size, parts) VALUES (?1, ?2, ?3)", vec![Arg::text(id), Arg::Int(data.len() as i64), Arg::Int(parts as i64)]))?;
+        // the row of the file comes after its last part: a file with a row is whole
+        sender.push(Stmt::new(
+            "INSERT OR IGNORE INTO blob_files (id, size, stored, parts) VALUES (?1, ?2, ?3, ?4)",
+            vec![Arg::text(id), Arg::Int(data.len() as i64), Arg::Int(file_stored as i64), Arg::Int(count as i64)],
+        ))?;
+        stored += file_stored;
     }
     let doc = entry.to_json();
-    bytes += doc.len() as u64;
+    let bytes = stored + doc.len() as u64;
     let refs = locks.get(&(entry.crate_name.clone(), entry.version.clone())).copied().unwrap_or(0);
     sender.push(Stmt::new(
         "INSERT OR REPLACE INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) \
@@ -842,7 +957,7 @@ fn send_entry(sender: &mut Sender, local: &LocalStore, entry: &Entry, locks: &Ha
             vec![Arg::text(&entry.key), Arg::text(&signer.key_id), Arg::text(id)],
         ))?;
     }
-    Ok(())
+    Ok(Sent { plain, stored })
 }
 
 /// Takes the entries of least value out when the database is over 90 percent of its capacity, down to 80 percent.
@@ -879,7 +994,7 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: b
     for r in sender.ask("SELECT key, signer, blob FROM entry_blobs WHERE namespace = 'pool'", vec![])? {
         blobs_of.entry((r[0].text(), r[1].text())).or_default().push(r[2].text());
     }
-    let blob_size: HashMap<String, u64> = sender.ask("SELECT id, size FROM blobs", vec![])?.iter().map(|r| (r[0].text(), r[1].int().max(0) as u64)).collect();
+    let blob_size: HashMap<String, u64> = sender.ask("SELECT id, stored FROM blob_files", vec![])?.iter().map(|r| (r[0].text(), r[1].int().max(0) as u64)).collect();
     let target = max * EVICT_TO_PERCENT / 100;
     let plan = plan_eviction(&rows, &blobs_of, &blob_size, used, target);
     out(&format!(
@@ -915,8 +1030,8 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: b
         sender.push(Stmt::new("DELETE FROM entries WHERE namespace = 'pool' AND key = ?1 AND signer = ?2", vec![Arg::text(&r.key), Arg::text(&r.signer)]))?;
     }
     for id in &plan.orphans {
-        sender.push(Stmt::new("DELETE FROM blob_parts WHERE id = ?1", vec![Arg::text(id)]))?;
-        sender.push(Stmt::new("DELETE FROM blobs WHERE id = ?1", vec![Arg::text(id)]))?;
+        sender.push(Stmt::new("DELETE FROM blob_chunks WHERE id = ?1", vec![Arg::text(id)]))?;
+        sender.push(Stmt::new("DELETE FROM blob_files WHERE id = ?1", vec![Arg::text(id)]))?;
     }
     set_setting(sender, "cutoff", &plan.cutoff.to_string())?;
     sender.flush()

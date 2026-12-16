@@ -34,11 +34,32 @@ pool-list.sig                         its signature
 
 ## blobs/<id>
 
-The bytes of one file (an `.rlib`, an `.rmeta`, a `.so`). In the database a blob is cut into parts of at most 1 MiB:
-`blob_parts (id, seq, parts, data)`, with `parts` repeated in every part row so that one part is one row read, and a row of
-`blobs (id, size, parts)` that is written after the last part (a blob with a row of `blobs` is whole). A reader joins the parts
-in the order of `seq` and checks the id of the whole before it writes a file. A part is never changed: the Worker answers it
-with `cache-control: public, max-age=31536000, immutable`.
+The bytes of one file (an `.rlib`, an `.rmeta`, a `.so`). In the database a blob is cut into parts of at most 1 MiB of PLAIN bytes and
+each part is stored on its own: `blob_chunks (id, seq, parts, encoding, plain, data)`, with `parts` repeated in every part row so that one
+part is one row read, `encoding` the way `data` is stored and `plain` the number of plain bytes the part holds, and a row of
+`blob_files (id, size, stored, parts)` that is written after the last part (a file with a row of `blob_files` is whole; `size` is the
+plain size and `stored` the sum of the stored bytes of its parts). A reader joins the decoded parts in the order of `seq` and checks the id
+of the whole before it writes a file. A part is never changed: the Worker answers it with
+`cache-control: public, max-age=31536000, immutable, no-transform`.
+
+**Encodings.** `identity` (the bytes as they are) and `zstd` (one zstd frame, level 9 when written; the level is not in the data). A part is
+stored `zstd` when that is shorter, else `identity`. The id of the file (`33-<hex>`) and the signature of the entry are over the PLAIN
+bytes, so an encoding can change without a new id. The Worker serves `data` as it is, with the headers `x-azci-parts`, `x-azci-encoding`
+and `x-azci-plain-size`, and no `content-encoding` header (no proxy in between may decode it). The reader decodes into a buffer of
+`x-azci-plain-size` bytes: a frame that decodes to more or to less is refused with one line (no decompression bomb), the size must be the
+one that follows from the size of the file in the signed entry, and the digest of the plain file is checked before a file is written.
+The public folder form keeps `blobs/33-<hex>` as the plain bytes; a stored form would carry its encoding as a suffix (`blobs/33-<hex>.zst`).
+
+**Sizes.** One file is at most 1 GiB of plain bytes (`--max-file-bytes` of `azci cache store` lowers it, never raises it; a file over it is
+named with its crate and size, in `--dry` too). The capacity (`max_bytes`, 2,500,000,000 set by the owner), `used_bytes`, the percent in
+`x-azci-cache-fill` and the 80 and 90 percent lines all count STORED bytes (the parts as stored, the entry documents, the measurement
+rows and the pool lists), never plain bytes.
+
+**Reading.** The entries answer carries `x-azci-stored`: the bytes stored for each entry (files and document), in the order of the
+documents. Before a reader fetches an entry it estimates the time (stored bytes over the speed measured on its last files, 8 MB a second
+at first, and a round of 80 ms for each 8 parts) and leaves the entry out when that is longer than the `compile_ms` of the entry; the
+crate is compiled and `azci cache summary` counts it as "skipped, slower to fetch than to compile". Parts are fetched up to 8 at a time. A
+429 answer ends the fetch of the file: one line, the crate is compiled, and no request goes out for 30 seconds; it is never an error.
 
 ## entries/<namespace>/<key>.json
 
@@ -114,8 +135,8 @@ AzCI never holds or reads the release secret key.
 | --- | --- |
 | an entry document | 1 MiB |
 | outputs of one entry | 16 |
-| one file | 256 MiB (the store); a reader takes at most 1 GiB |
-| all files of one entry | 512 MiB |
+| one file | 1 GiB of plain bytes (`--max-file-bytes` lowers it); a reader takes at most 1 GiB |
+| all files of one entry | 2 GiB of plain bytes |
 | a part of a file | 1 MiB |
 | signers in a pool list | 64 |
 | entries of different signers read for one key | 32 |
@@ -132,5 +153,6 @@ whether it would go and why the rest stays.
 
 At 90 percent of `max_bytes` the entries of least value go until 80 percent are left. The value of an entry is
 `(compile_ms - hit_ms) / bytes` times the number of Cargo.lock files, given to the store with `--lockfile`, that name the crate and
-version; `hit_ms` is calculated from the size of the files at 10 MB a second. A tie goes to the oldest. The Worker reports the
+version; `bytes` are the STORED bytes of the entry (its files as stored and its document) and `hit_ms` is calculated from the same
+stored bytes at 10 MB a second. A tie goes to the oldest. The Worker reports the
 fill (`used_bytes` against the cap) in the header `x-azci-cache-fill` of every answer; a reader prints one line when it is over 80.

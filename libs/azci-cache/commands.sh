@@ -25,9 +25,9 @@ CF_TOKEN_FILE="${CF_TOKEN_FILE:?set CF_TOKEN_FILE to the file with the Cloudflar
 CF_ACCOUNT_FILE="${CF_ACCOUNT_FILE:?set CF_ACCOUNT_FILE to the file with the Cloudflare account id}"
 AZCI="${AZCI:-azci}"
 WRANGLER="wrangler@4.168.0"
-# the payload the database may hold, in bytes: about 80 percent of the storage of the plan (the database file is a little larger than
-# the payload: indexes and pages). 4 GB is 80 percent of a 5 GB plan.
-MAX_BYTES="${MAX_BYTES:-4000000000}"
+# the payload the database may hold, in bytes: set by the owner (the database file is a little larger than the payload: indexes and
+# pages). Raising it later raises the capacity epoch.
+MAX_BYTES="${MAX_BYTES:-2500000000}"
 # the pool list: the folder it is made in, its serial, and the script of the release signature
 POOL_DIR="${POOL_DIR:-$HOME/azci-pool-list}"
 SERIAL="${SERIAL:-1}"

@@ -42,20 +42,30 @@ CREATE TABLE IF NOT EXISTS entry_blobs (
 
 CREATE INDEX IF NOT EXISTS entry_blobs_blob ON entry_blobs (blob);
 
--- blobs/<id>: a file by the id of its digest, in parts of at most 1 MiB
-CREATE TABLE IF NOT EXISTS blobs (
-  id    TEXT PRIMARY KEY,
-  size  INTEGER NOT NULL,
-  parts INTEGER NOT NULL
+-- blobs/<id>: a file by the id of the digest of its PLAIN bytes, in parts of at most 1 MiB of plain bytes. `size` is the plain size of the
+-- file, `stored` the bytes its parts take in the database (the capacity counts these).
+CREATE TABLE IF NOT EXISTS blob_files (
+  id     TEXT PRIMARY KEY,
+  size   INTEGER NOT NULL,
+  stored INTEGER NOT NULL,
+  parts  INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS blob_parts (
-  id    TEXT    NOT NULL,
-  seq   INTEGER NOT NULL,
-  parts INTEGER NOT NULL,
-  data  BLOB    NOT NULL,
+-- one part of a file, a row that decodes on its own: `encoding` is `zstd` (one frame) or `identity` (the plain bytes), `plain` the bytes
+-- the part holds once decoded (a reader decodes into a buffer of that size and refuses a part that holds more or less)
+CREATE TABLE IF NOT EXISTS blob_chunks (
+  id       TEXT    NOT NULL,
+  seq      INTEGER NOT NULL,
+  parts    INTEGER NOT NULL,
+  encoding TEXT    NOT NULL,
+  plain    INTEGER NOT NULL,
+  data     BLOB    NOT NULL,
   PRIMARY KEY (id, seq)
 ) WITHOUT ROWID;
+
+-- the tables of the files before the encoding (blobs, blob_parts) were never filled and no code reads them
+DROP TABLE IF EXISTS blob_parts;
+DROP TABLE IF EXISTS blobs;
 
 -- meta/<namespace>/<day>.jsonl: the rows of the writers, one line each (no host, user or path in any of them)
 CREATE TABLE IF NOT EXISTS meta_rows (

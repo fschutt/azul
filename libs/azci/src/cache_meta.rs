@@ -577,6 +577,8 @@ pub struct Summary {
     pub from_peers: u64,
     pub compiled: u64,
     pub kept: u64,
+    /// Compiles that ran because the entry of the shared cache took longer to fetch than it took to compile.
+    pub slow_fetches: u64,
     pub saved_ms: i128,
 }
 
@@ -596,6 +598,7 @@ pub fn summarize(rows: &[Row], since_s: u64) -> Summary {
             Event::Compile => {
                 s.compiled += 1;
                 s.kept += u64::from(row.kept);
+                s.slow_fetches += u64::from(row.from == "slow");
             }
         }
     }
@@ -608,8 +611,13 @@ pub fn summary_line(s: &Summary) -> Option<String> {
         return None;
     }
     let saved = s.saved_ms as f64 / 1000.0;
+    let slow = if s.slow_fetches == 0 {
+        String::new()
+    } else {
+        format!(", {} skipped, slower to fetch than to compile", s.slow_fetches)
+    };
     Some(format!(
-        "AzCI compile cache: {} hits (of them {} from cache.azlin.io, {} from nodes of this network), {} crates compiled, {saved:.1} s saved (measured: the compile time of each entry minus the time of its hit)",
+        "AzCI compile cache: {} hits (of them {} from cache.azlin.io, {} from nodes of this network), {} crates compiled{slow}, {saved:.1} s saved (measured: the compile time of each entry minus the time of its hit)",
         s.hits, s.from_pool, s.from_peers, s.compiled
     ))
 }

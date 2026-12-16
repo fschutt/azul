@@ -129,6 +129,18 @@ fn the_median_and_the_p90_are_by_nearest_rank_and_by_class() {
 }
 
 #[test]
+fn a_compile_that_ran_because_the_fetch_was_slower_is_counted_and_named_in_the_summary() {
+    let slow = Row { from: "slow".to_string(), ..compile("serde", "1.0.200", 4000, "x86-64-v3", DAY_2026_12_16) };
+    let rows = vec![slow, compile("syn", "2.0.0", 900, "x86-64-v3", DAY_2026_12_16 + 1)];
+    let summary = summarize(&rows, 0);
+    assert_eq!((summary.compiled, summary.slow_fetches), (2, 1));
+    let line = summary_line(&summary).unwrap();
+    assert!(line.contains("2 crates compiled, 1 skipped, slower to fetch than to compile, 0.0 s saved"), "{line}");
+    let none = summarize(&rows[1..], 0);
+    assert!(!summary_line(&none).unwrap().contains("skipped"));
+}
+
+#[test]
 fn hits_count_and_the_saved_time_is_the_compile_time_of_the_entry_minus_the_time_of_the_hit() {
     let rows = vec![
         compile("serde", "1.0.200", 4000, "x86-64-v3", DAY_2026_12_16),

@@ -9,9 +9,15 @@
 //! No entry or file is written to it from here: `put_entry` and `put_blob` are no-ops, because the only way in is `azci cache store`.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
+    time::Instant,
 };
 
 use azul_crypto::sig::VerifyKeys;
@@ -19,6 +25,7 @@ use serde_json::Value;
 
 use crate::{
     cache::{self, CacheStore, Entry},
+    cache_encoding,
     cache_store,
     cache_trust::{self, MOST_CANDIDATES, MOST_POOL_LIST_BYTES},
     https::{self, Call, Reply},
@@ -42,10 +49,20 @@ pub const PRESSURE_PERCENT: u64 = 80;
 pub const PRESSURE_QUIET_S: u64 = 600;
 /// The most bytes of the answer to a request for entries.
 const MOST_ENTRIES_BYTES: u64 = 4 << 20;
-/// A part of a file is at most this long (the Worker cuts at 1 MiB).
-const PART_BYTES: u64 = 1 << 20;
+/// A part of a file is at most this long (the Worker cuts at 1 MiB): plain bytes, stored it is not longer.
+const PART_BYTES: u64 = cache_encoding::PART_BYTES as u64;
 /// The most parts of one file: a file is at most [`cache::MOST_BLOB_BYTES`].
 const MOST_PARTS: usize = (cache::MOST_BLOB_BYTES / PART_BYTES) as usize;
+/// After an answer 429 (the rate limit of the host) no process asks it for this many seconds.
+pub const LIMITED_BACK_OFF_S: u64 = 30;
+/// The parts of one file are fetched at most this many at a time.
+pub const PARALLEL_PARTS: usize = 8;
+/// What a download is taken to run at, in bytes a second, until this machine has measured one (64 Mbit/s).
+pub const DEFAULT_BYTES_PER_S: u64 = 8_000_000;
+/// What a round of parallel requests is taken to cost besides the bytes, in milliseconds.
+pub const ROUND_MS: u64 = 80;
+/// A download of fewer stored bytes than this tells no speed of the line.
+const MEASURE_FROM_BYTES: u64 = 256 << 10;
 /// The text the reply of a request that was not sent carries.
 const MARKED_DOWN: &str = "no request is sent while the last one failed";
 
@@ -123,6 +140,11 @@ pub struct HttpStore {
     down: Cell<bool>,
     pool_done: Cell<bool>,
     said: Cell<u32>,
+    /// The sizes the entries of this run declare for their files: a part is read as long as the file says, and no longer.
+    declared: RefCell<HashMap<String, u64>>,
+    /// The entries left out because their files take longer to fetch than they took to compile, one line each.
+    notes: RefCell<Vec<String>>,
+    limited_said: Cell<bool>,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -150,6 +172,9 @@ impl HttpStore {
             down: Cell::new(false),
             pool_done: Cell::new(false),
             said: Cell::new(0),
+            declared: RefCell::new(HashMap::new()),
+            notes: RefCell::new(Vec::new()),
+            limited_said: Cell::new(false),
         }
     }
 
@@ -185,6 +210,40 @@ impl HttpStore {
 
     fn checked_marker(&self) -> PathBuf {
         self.dir.join("pool-list.checked")
+    }
+
+    fn limited_marker(&self) -> PathBuf {
+        self.dir.join("remote-limited")
+    }
+
+    fn rate_marker(&self) -> PathBuf {
+        self.dir.join("remote-throughput")
+    }
+
+    /// Whether the host answered 429 a short while ago: no request goes out and the crates are compiled.
+    fn marked_limited(&self) -> bool {
+        self.limited_said.get() || read_number(&self.limited_marker()).is_some_and(|until| until > self.now())
+    }
+
+    /// The host answered 429 (its rate limit): the file in hand is not fetched, the crate is compiled, ONE line says so (by the process that
+    /// first sees it), and for half a minute no process asks. Never an error: a limit is no failure of the build.
+    fn limited(&self) {
+        let first = !self.limited_said.replace(true);
+        let now = self.now();
+        let said_by_other = read_number(&self.limited_marker()).is_some_and(|until| until > now);
+        let _ = fs::create_dir_all(&self.dir);
+        let _ = fs::write(self.limited_marker(), (now + LIMITED_BACK_OFF_S).to_string());
+        if first && !said_by_other {
+            self.say_line(&format!(
+                "AzCI: {} answered 429 (too many requests): the file is not fetched and the crate is compiled; no request goes out for {LIMITED_BACK_OFF_S} seconds",
+                host_of(&self.remote.url)
+            ));
+        }
+    }
+
+    /// What this machine measured for the speed of the host in bytes a second, or the default.
+    fn bytes_per_s(&self) -> u64 {
+        read_number(&self.rate_marker()).filter(|v| *v > 0).unwrap_or(DEFAULT_BYTES_PER_S)
     }
 
     /// Whether the last request of any process failed a short while ago.
@@ -232,6 +291,9 @@ impl HttpStore {
         if self.marked_down() {
             return Err(MARKED_DOWN.to_string());
         }
+        if self.marked_limited() {
+            return Ok(None);
+        }
         let url = format!("{}{path}", self.remote.url);
         let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: self.remote.seconds, most, redirects: 0 };
         let reply = match https::send(&call) {
@@ -245,6 +307,10 @@ impl HttpStore {
         match reply.status {
             200 => Ok(Some(reply)),
             404 => Ok(None),
+            429 => {
+                self.limited();
+                Ok(None)
+            }
             status => {
                 let why = format!("status {status}");
                 self.failed(&why);
@@ -306,29 +372,206 @@ impl HttpStore {
         self.ensure_pool_list();
         let Some(reply) = self.get(&format!("/v2/entries/pool/{key}"), MOST_ENTRIES_BYTES)? else { return Ok(Vec::new()) };
         let docs: Vec<Value> = serde_json::from_slice(&reply.body).map_err(|e| format!("the entries of {key} are not a JSON list: {e}"))?;
-        Ok(docs.iter().take(MOST_CANDIDATES).filter_map(|doc| Entry::parse(&doc.to_string()).ok()).collect())
+        // the bytes the host stores for each entry (its files, as zstd parts, and its document), in the order of the documents
+        let stored: Vec<u64> = reply
+            .header("x-azci-stored")
+            .map(|list| list.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        let mut entries: Vec<Entry> = Vec::new();
+        for (at, doc) in docs.iter().enumerate().take(MOST_CANDIDATES) {
+            let Ok(entry) = Entry::parse(&doc.to_string()) else { continue };
+            if let Some(&bytes) = stored.get(at) {
+                let parts: u64 = entry.outputs.iter().map(|o| o.size.div_ceil(PART_BYTES).max(1)).sum();
+                let rate = self.bytes_per_s();
+                let estimate = fetch_estimate_ms(bytes, parts, rate);
+                if estimate > entry.compile_ms {
+                    // a hit that takes longer than the compile it saves is no hit: the crate is compiled and the log says why
+                    self.notes.borrow_mut().push(format!(
+                        "{} {}: {:.1} MB stored, about {:.1} s to fetch at {:.1} MB/s, the compile took {:.1} s",
+                        entry.crate_name,
+                        entry.version,
+                        bytes as f64 / 1e6,
+                        estimate as f64 / 1000.0,
+                        rate as f64 / 1e6,
+                        entry.compile_ms as f64 / 1000.0
+                    ));
+                    continue;
+                }
+            }
+            entries.push(entry);
+        }
+        let mut declared = self.declared.borrow_mut();
+        for output in entries.iter().flat_map(|e| e.outputs.iter()) {
+            declared.insert(output.blob.clone(), output.size);
+        }
+        Ok(entries)
     }
 
+    /// A file, part by part. The row of a part names its encoding and the plain bytes it holds; a part decodes into a buffer of that size,
+    /// and when an entry of this run declared the size of the file, every part must have the size that follows from it. The first part
+    /// says how many there are; the others are fetched [`PARALLEL_PARTS`] at a time. A 429 on any part ends the fetch of the file: it is
+    /// not an error, the crate is compiled.
     fn blob_of(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         if !cache::valid_id(id) {
             return Ok(None);
         }
-        let mut data: Vec<u8> = Vec::new();
-        let mut parts = 1usize;
-        let mut at = 0usize;
-        while at < parts {
-            let Some(reply) = self.get(&format!("/v2/blobs/{id}/{at}"), PART_BYTES + 1024)? else { return Ok(None) };
-            if at == 0 {
-                parts = reply.header("x-azci-parts").and_then(|p| p.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MOST_PARTS);
+        if self.marked_down() {
+            return Err(MARKED_DOWN.to_string());
+        }
+        if self.marked_limited() {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let declared = self.declared.borrow().get(id).copied();
+        let first = match fetch_part(&self.remote, id, 0) {
+            Ok(Got::Part(reply)) => reply,
+            Ok(Got::Missing) => return Ok(None),
+            Ok(Got::Limited) => {
+                self.limited();
+                return Ok(None);
             }
-            data.extend_from_slice(&reply.body);
-            if data.len() as u64 > cache::MOST_BLOB_BYTES {
-                return Err(format!("the file {id} is longer than {} bytes", cache::MOST_BLOB_BYTES));
+            Err(why) => {
+                self.failed(&why);
+                return Err(why);
             }
-            at += 1;
+        };
+        self.note_fill(&first);
+        let parts = first.header("x-azci-parts").and_then(|p| p.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MOST_PARTS);
+        if let Some(size) = declared {
+            let wanted = (size.div_ceil(PART_BYTES) as usize).max(1);
+            if parts != wanted {
+                return Err(self.refuse(id, 0, &format!("the file has {parts} parts, its entry says {size} bytes ({wanted} parts)")));
+            }
+        }
+        let expected = |at: usize| match declared {
+            Some(size) => Some(cache_encoding::plain_of(size, at)),
+            None if at + 1 < parts => Some(cache_encoding::PART_BYTES),
+            None => None,
+        };
+        let mut data: Vec<u8> = match decode_reply(&first, expected(0)) {
+            Ok(bytes) => bytes,
+            Err(why) => return Err(self.refuse(id, 0, &why)),
+        };
+        let mut stored_bytes = first.body.len() as u64;
+        if parts > 1 {
+            let next = AtomicUsize::new(1);
+            let stop = AtomicBool::new(false);
+            let slots: Mutex<Vec<Option<Result<(Vec<u8>, u64), Fail>>>> = Mutex::new((0..parts).map(|_| None).collect());
+            let remote = &self.remote;
+            std::thread::scope(|scope| {
+                for _ in 0..PARALLEL_PARTS.min(parts - 1) {
+                    scope.spawn(|| {
+                        while !stop.load(Ordering::SeqCst) {
+                            let at = next.fetch_add(1, Ordering::SeqCst);
+                            if at >= parts {
+                                break;
+                            }
+                            let result = match fetch_part(remote, id, at) {
+                                Ok(Got::Part(reply)) => decode_reply(&reply, expected(at)).map(|bytes| (bytes, reply.body.len() as u64)).map_err(Fail::Refused),
+                                Ok(Got::Missing) => Err(Fail::Missing),
+                                Ok(Got::Limited) => Err(Fail::Limited),
+                                Err(why) => Err(Fail::Failed(why)),
+                            };
+                            if result.is_err() {
+                                stop.store(true, Ordering::SeqCst);
+                            }
+                            slots.lock().unwrap_or_else(|e| e.into_inner())[at] = Some(result);
+                        }
+                    });
+                }
+            });
+            let slots = slots.into_inner().unwrap_or_else(|e| e.into_inner());
+            for (at, slot) in slots.into_iter().enumerate().skip(1) {
+                match slot {
+                    Some(Ok((bytes, stored))) => {
+                        data.extend_from_slice(&bytes);
+                        stored_bytes += stored;
+                    }
+                    Some(Err(Fail::Limited)) => {
+                        self.limited();
+                        return Ok(None);
+                    }
+                    Some(Err(Fail::Missing)) => return Ok(None),
+                    Some(Err(Fail::Refused(why))) => return Err(self.refuse(id, at, &why)),
+                    Some(Err(Fail::Failed(why))) => {
+                        self.failed(&why);
+                        return Err(why);
+                    }
+                    None => return Ok(None),
+                }
+                if data.len() as u64 > cache::MOST_BLOB_BYTES {
+                    return Err(format!("the file {id} is longer than {} bytes", cache::MOST_BLOB_BYTES));
+                }
+            }
+        }
+        // the speed of the line, for the estimate of the next entry: only a download big enough says something
+        let ms = started.elapsed().as_millis().max(1) as u64;
+        if stored_bytes >= MEASURE_FROM_BYTES {
+            let _ = fs::create_dir_all(&self.dir);
+            let _ = fs::write(self.rate_marker(), (stored_bytes * 1000 / ms).max(1).to_string());
         }
         Ok(Some(data))
     }
+
+    /// The one line a refused part is said in, and the error of the lookup.
+    fn refuse(&self, id: &str, at: usize, why: &str) -> String {
+        let line = format!("{}: the file {id}, part {at}, is refused: {why}", host_of(&self.remote.url));
+        self.say_line(&format!("AzCI: {line}"));
+        line
+    }
+}
+
+/// What one request for a part of a file gave.
+enum Got {
+    Part(Reply),
+    Missing,
+    Limited,
+}
+
+/// Why a part of a file was not got.
+enum Fail {
+    Limited,
+    Missing,
+    Refused(String),
+    Failed(String),
+}
+
+/// One GET of a part, by what a thread needs alone: no state of the store, so parts can be fetched side by side.
+fn fetch_part(remote: &Remote, id: &str, at: usize) -> Result<Got, String> {
+    let url = format!("{}/v2/blobs/{id}/{at}", remote.url);
+    let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: remote.seconds, most: PART_BYTES + 1024, redirects: 0 };
+    let reply = https::send(&call)?;
+    match reply.status {
+        200 => Ok(Got::Part(reply)),
+        404 => Ok(Got::Missing),
+        429 => Ok(Got::Limited),
+        status => Err(format!("status {status}")),
+    }
+}
+
+/// The plain bytes of the answer for a part: its encoding and the size it says it holds come from the headers, the size must be
+/// the one the file needs when that is known, and the decoder writes no more than that.
+fn decode_reply(reply: &Reply, expected: Option<usize>) -> Result<Vec<u8>, String> {
+    let encoding = reply.header("x-azci-encoding").map_or(cache_encoding::IDENTITY, str::trim);
+    // a part that names no size holds what it has, if it is stored plain
+    let plain = match reply.header("x-azci-plain-size").map(|p| p.trim().parse::<usize>()) {
+        Some(Ok(n)) => n,
+        Some(Err(_)) => return Err("the size of the part is no number".to_string()),
+        None if encoding == cache_encoding::IDENTITY => reply.body.len(),
+        None => return Err("the part names no size".to_string()),
+    };
+    if let Some(expected) = expected {
+        if plain != expected {
+            return Err(format!("the part says it holds {plain} bytes, the file needs {expected} here"));
+        }
+    }
+    cache_encoding::decode(encoding, &reply.body, plain)
+}
+
+/// How long a hit takes to fetch, in milliseconds: the stored bytes at the speed of the line, and a round of requests for each
+/// [`PARALLEL_PARTS`] parts.
+pub fn fetch_estimate_ms(stored_bytes: u64, parts: u64, bytes_per_s: u64) -> u64 {
+    stored_bytes.saturating_mul(1000) / bytes_per_s.max(1) + parts.div_ceil(PARALLEL_PARTS as u64) * ROUND_MS
 }
 
 impl CacheStore for HttpStore {
@@ -360,6 +603,10 @@ impl CacheStore for HttpStore {
 
     fn put_entry(&self, _key: &str, _entry: &Entry) -> Result<(), String> {
         Ok(())
+    }
+
+    fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.borrow_mut())
     }
 }
 

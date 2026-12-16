@@ -1,9 +1,11 @@
 // https://cache.azlin.io, the compile cache of AzCI. The Worker only reads.
 //
 //   GET /v2/entries/pool/<key>      the signed entries kept for one key, a JSON array (one for each signer)
-//   GET /v2/blobs/<id>/<seq>        one part of a file, at most 1 MiB; the answer says how many parts the file has
-//                                   (x-azci-parts, kept in each part row, so a part is one row read). A part is named by the digest of its file, so it never changes
-//                                   and is cached for good.
+//   GET /v2/blobs/<id>/<seq>        one part of a file, at most 1 MiB of plain bytes; the answer says how many parts the file has
+//                                   (x-azci-parts, kept in each part row, so a part is one row read). The body is the part as it is
+//                                   stored: x-azci-encoding is `zstd` (one frame) or `identity`, x-azci-plain-size the bytes it holds
+//                                   decoded. There is no content-encoding header. A part is named by the digest of its file, so it
+//                                   never changes and is cached for good.
 //   GET /v2/pool-list               the pool list in force: the text the release key signed
 //   GET /v2/pool-list.sig           its signature (the binary signature set)
 //   GET /v2/status.json             the fill, the quorum and the counts, as JSON
@@ -60,10 +62,12 @@ async function route(request, env, ctx, pathname) {
 
 // The signed documents of one key. Entries can be replaced and evicted, so they are cached for a minute only.
 async function entries(env, key) {
-  const rows = await query(env, "SELECT doc FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", [key]);
+  const rows = await query(env, "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", [key]);
   if (rows.length === 0) return plain(404, MISSING);
+  // x-azci-stored: the bytes the database keeps for each entry (its files as stored, and its document), in the order of the documents.
+  // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and does not ask for the files.
   return new Response(`[${rows.map((row) => row.doc).join(",")}]`, {
-    headers: { "content-type": "application/json", "cache-control": "public, max-age=60" },
+    headers: { "content-type": "application/json", "cache-control": "public, max-age=60", "x-azci-stored": rows.map((row) => String(row.bytes)).join(",") },
   });
 }
 
@@ -73,13 +77,18 @@ async function blobPart(request, env, ctx, id, seq) {
   const key = new Request(new URL(request.url).toString());
   let found = await caches.default.match(key);
   if (!found) {
-    const rows = await query(env, "SELECT data, parts FROM blob_parts WHERE id = ?1 AND seq = ?2", [id, seq]);
+    const rows = await query(env, "SELECT data, parts, encoding, plain FROM blob_chunks WHERE id = ?1 AND seq = ?2", [id, seq]);
     if (rows.length === 0) return plain(404, "There is no such file part.");
+    // The stored bytes go out as they are: the part is zstd or plain bytes in the row, named in x-azci-encoding, and the reader decodes it
+    // into a buffer of x-azci-plain-size bytes. There is no content-encoding header, and no-transform keeps a cache or a proxy from
+    // decoding or recoding it on the way.
     found = new Response(rows[0].data, {
       headers: {
         "content-type": "application/octet-stream",
-        "cache-control": "public, max-age=31536000, immutable",
+        "cache-control": "public, max-age=31536000, immutable, no-transform",
         "x-azci-parts": String(rows[0].parts),
+        "x-azci-encoding": String(rows[0].encoding),
+        "x-azci-plain-size": String(rows[0].plain),
         "x-content-type-options": "nosniff",
       },
     });
@@ -134,7 +143,8 @@ async function numbers(env) {
   const [counts] = await query(
     env,
     `SELECT (SELECT COUNT(*) FROM entries WHERE namespace = 'pool') AS entries,
-            (SELECT COUNT(*) FROM blobs) AS blobs, (SELECT COALESCE(SUM(size), 0) FROM blobs) AS blob_bytes,
+            (SELECT COUNT(*) FROM blob_files) AS blobs, (SELECT COALESCE(SUM(stored), 0) FROM blob_files) AS blob_bytes,
+            (SELECT COALESCE(SUM(size), 0) FROM blob_files) AS blob_plain_bytes,
             (SELECT COUNT(*) FROM evicted) AS evictions,
             (SELECT value FROM settings WHERE name = 'cutoff') AS cutoff,
             (SELECT value FROM settings WHERE name = 'quorum') AS quorum,
@@ -193,8 +203,8 @@ function page(data, percent) {
 <p>It answers requests to read. It keeps no data that a visitor sends. Every entry is signed by a key that the pool list names, and the pool list is signed by the release key. AzCI checks the signatures and the digest of every file before it writes a file, so this host cannot make a build use a wrong file. If this host is slow or down, the build compiles as it always did.</p>
 <h2>Now</h2>
 <ul>
-<li>Database in use: ${escaped(full)}. Over 80 percent AzCI says so in one line.</li>
-<li>Entries: ${data.entries}. Files: ${data.blobs} (${megabytes(data.blob_bytes)}).</li>
+<li>Database in use: ${escaped(full)} of its capacity, counted in stored bytes (the files as zstd parts, not their plain size). Over 80 percent AzCI says so in one line.</li>
+<li>Entries: ${data.entries}. Files: ${data.blobs} (${megabytes(data.blob_plain_bytes)} plain, ${megabytes(data.blob_bytes)} stored bytes, zstd per part).</li>
 <li>Quorum in force: ${escaped(data.quorum)} (the number of signers that must have made the same files). It is 1 while the owner is the only writer.</li>
 <li>Pool list serial: ${data.pool_serial}. Capacity epoch: ${escaped(data.epoch)}.</li>
 <li>Evictions: ${data.evictions}. Entries that save little time go first; the cutoff of the last pass is ${escaped(data.cutoff)}.</li>

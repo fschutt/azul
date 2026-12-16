@@ -100,7 +100,21 @@ fn machine(name: &str) -> Machine {
     Machine { dir, home, signing, local }
 }
 
+/// Bytes that do not compress (a generator seeded by `seed`): files that are stored as they are, so plain and stored sizes are the same.
 fn data_of(seed: usize, size: usize) -> Vec<u8> {
+    let mut x = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..size)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// Bytes that compress very well (a short pattern repeated).
+fn pattern_of(seed: usize, size: usize) -> Vec<u8> {
     (0..size).map(|i| ((i * 31 + (seed % 251) * 7) % 251) as u8).collect()
 }
 
@@ -184,12 +198,12 @@ fn the_schema_text_is_split_into_statements_and_runs_again_without_harm() {
     let statements = schema_statements(SCHEMA);
     assert!(statements.len() >= 15, "{}", statements.len());
     assert!(statements.iter().all(|s| !s.is_empty() && !s.contains("--") && !s.ends_with(';')));
-    assert!(statements.iter().any(|s| s.starts_with("CREATE TABLE IF NOT EXISTS blob_parts")));
+    assert!(statements.iter().any(|s| s.starts_with("CREATE TABLE IF NOT EXISTS blob_chunks")));
     let (fake, machine) = prepared("schema");
     let again = machine.ok(&fake, WRITE, &["--schema"]);
     assert!(has(&again, "statements run"));
     assert_eq!(fake.count("settings"), 6, "format, capacity_epoch, quorum, cutoff, max_bytes, used_bytes");
-    for table in ["entries", "entry_blobs", "blobs", "blob_parts", "meta_rows", "evicted", "pool_lists"] {
+    for table in ["entries", "entry_blobs", "blob_files", "blob_chunks", "meta_rows", "evicted", "pool_lists"] {
         assert_eq!(fake.count(table), 0, "{table}");
     }
 }
@@ -242,7 +256,7 @@ fn every_entry_that_must_not_go_has_a_reason_that_says_why() {
     let known = Known::default();
     macro_rules! ctx {
         ($pool:expr, $least:expr) => {
-            Context { me: Some(&me), pool: $pool, least_verified: $least, known: &known }
+            Context { me: Some(&me), pool: $pool, least_verified: $least, max_file_bytes: MOST_FILE_BYTES, known: &known }
         };
     }
     let good = m.keep(&spec("good"), None);
@@ -281,10 +295,10 @@ fn every_entry_that_must_not_go_has_a_reason_that_says_why() {
     assert_eq!(decide(&good, &ctx!(Some(&pool), 1)), Outcome::Send);
     // what the database knows
     let there = Known { there: [good.key.clone()].into(), evicted: HashSet::new() };
-    assert_eq!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, known: &there }), Outcome::There);
+    assert_eq!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &there }), Outcome::There);
     let evicted = Known { there: HashSet::new(), evicted: [good.key.clone()].into() };
-    assert!(matches!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, known: &evicted }), Outcome::Refuse(_)));
-    assert!(matches!(decide(&good, &Context { me: None, pool: None, least_verified: 1, known: &known }), Outcome::Skip(_)));
+    assert!(matches!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &evicted }), Outcome::Refuse(_)));
+    assert!(matches!(decide(&good, &Context { me: None, pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &known }), Outcome::Skip(_)));
 }
 
 #[test]
@@ -298,12 +312,12 @@ fn a_dry_run_says_what_goes_and_why_the_rest_stays_and_writes_no_row() {
     fake.reset();
     let lines = m.ok(&fake, READ, &["--dry"]);
     eprintln!("{}", lines.join("\n"));
-    assert!(has(&lines, "send    memchr 1.0.0 (1 files, 97.7 KB)"));
+    assert!(has(&lines, "send    memchr 1.0.0 (1 files, 97.7 KB plain, 97.7 KB stored)"));
     assert!(has(&lines, "send    serde 1.0.0"));
     assert!(has(&lines, "skip    secret_workspace_crate 1.0.0") && has(&lines, "never leaves this machine"));
     assert!(has(&lines, "skip    fresh 1.0.0") && has(&lines, "compiled again and equal 0 times"));
     assert!(has(&lines, "skip    foreign 1.0.0") && has(&lines, "not by the key of this machine"));
-    assert!(has(&lines, "dry run: 2 entries (195.3 KB) would be sent, 0 are there, 3 are skipped, 0 refused"));
+    assert!(has(&lines, "dry run: 2 entries (195.3 KB plain, 195.3 KB stored) would be sent, 0 are there, 3 are skipped, 0 refused"));
     let stats = fake.stats();
     assert_eq!(stats["rows_written"], 0);
     assert_eq!(fake.count("entries"), 0);
@@ -327,11 +341,11 @@ fn a_run_sends_the_files_before_the_entry_and_a_second_run_sends_none() {
     let lines = m.ok(&fake, WRITE, &["--max-bytes", "10000000"]);
     eprintln!("{}", lines.join("\n"));
     assert!(has(&lines, "sent 2 entries"));
-    assert_eq!((fake.count("entries"), fake.count("blobs"), fake.count("blob_parts"), fake.count("entry_blobs")), (2, 2, 4, 2));
+    assert_eq!((fake.count("entries"), fake.count("blob_files"), fake.count("blob_chunks"), fake.count("entry_blobs")), (2, 2, 4, 2));
     // the parts of the big file are 1 MiB, 1 MiB and the rest, and the row of the file says how many
-    let parts = fake.db(WRITE).one("SELECT parts, size FROM blobs WHERE id = ?1", vec![Arg::text(&big_entry.outputs[0].blob)]).unwrap();
+    let parts = fake.db(WRITE).one("SELECT parts, size FROM blob_files WHERE id = ?1", vec![Arg::text(&big_entry.outputs[0].blob)]).unwrap();
     assert_eq!((parts.rows[0][0].int(), parts.rows[0][1].int()), (3, big_entry.outputs[0].size as i64));
-    let sizes = fake.db(WRITE).one("SELECT LENGTH(data) FROM blob_parts WHERE id = ?1 ORDER BY seq", vec![Arg::text(&big_entry.outputs[0].blob)]).unwrap();
+    let sizes = fake.db(WRITE).one("SELECT LENGTH(data) FROM blob_chunks WHERE id = ?1 ORDER BY seq", vec![Arg::text(&big_entry.outputs[0].blob)]).unwrap();
     assert_eq!(sizes.rows.iter().map(|r| r[0].int()).collect::<Vec<_>>(), [1 << 20, 1 << 20, (PART_BYTES / 2) as i64]);
     eprintln!("insert of 2 entries (3 and 1 parts): {}", fake.counted());
     // the doc in the database is the signed entry, as a reader parses it
@@ -349,7 +363,129 @@ fn a_run_sends_the_files_before_the_entry_and_a_second_run_sends_none() {
     eprintln!("a run that has nothing new (2 entries there): {}", fake.counted());
     assert_eq!(fake.stats()["rows_written"], 1, "only used_bytes is written");
     assert_eq!(fake.stats()["scans"].as_array().unwrap().len(), 2, "the settings are read whole, and the size of the database is summed");
-    assert_eq!((fake.count("entries"), fake.count("blob_parts")), (2, 4));
+    assert_eq!((fake.count("entries"), fake.count("blob_chunks")), (2, 4));
+}
+
+#[test]
+fn a_file_that_compresses_is_stored_zstd_by_part_and_the_capacity_counts_the_stored_bytes() {
+    let (fake, m) = prepared("zstd");
+    let size = 2 * PART_BYTES + PART_BYTES / 2;
+    // a pattern that compresses, and noise that does not: both in one entry set
+    let pattern = pattern_of(7, size);
+    let spec_p = Spec { size, ..spec("pattern") };
+    let unsigned = m.unsigned(&spec_p, &pattern);
+    let entry = sign_entry(&m.signing, &unsigned.key, &unsigned).unwrap();
+    m.local.put_blob(&blob_id(&pattern), &pattern).unwrap();
+    m.local.put_entry(&entry.key, &entry).unwrap();
+    let noise = m.keep(&Spec { size: PART_BYTES + 5, ..spec("noise") }, None);
+    let dry = m.ok(&fake, READ, &["--dry"]);
+    eprintln!("{}", dry.join("\n"));
+    assert!(dry.iter().any(|l| l.contains("send    pattern 1.0.0") && l.contains(" plain, ") && l.contains(" stored)")), "{dry:?}");
+    m.ok(&fake, WRITE, &["--max-bytes", "100000000"]);
+    let rows = fake.db(WRITE).one("SELECT seq, parts, encoding, plain, LENGTH(data) FROM blob_chunks WHERE id = ?1 ORDER BY seq", vec![Arg::text(&entry.outputs[0].blob)]).unwrap();
+    assert_eq!(rows.rows.len(), 3);
+    assert_eq!(rows.rows.iter().map(|r| r[2].text()).collect::<Vec<_>>(), ["zstd", "zstd", "zstd"]);
+    assert_eq!(rows.rows.iter().map(|r| r[3].int()).collect::<Vec<_>>(), [1 << 20, 1 << 20, (PART_BYTES / 2) as i64]);
+    assert!(rows.rows.iter().all(|r| r[4].int() < 4000), "a 251-byte pattern is a few hundred bytes a part: {:?}", rows.rows.iter().map(|r| r[4].int()).collect::<Vec<_>>());
+    let file = fake.db(WRITE).one("SELECT size, stored, parts FROM blob_files WHERE id = ?1", vec![Arg::text(&entry.outputs[0].blob)]).unwrap();
+    let stored: i64 = rows.rows.iter().map(|r| r[4].int()).sum();
+    assert_eq!((file.rows[0][0].int(), file.rows[0][1].int(), file.rows[0][2].int()), (size as i64, stored, 3));
+    // the noise stays as it is
+    let noise_rows = fake.db(WRITE).one("SELECT encoding, plain, LENGTH(data) FROM blob_chunks WHERE id = ?1 ORDER BY seq", vec![Arg::text(&noise.outputs[0].blob)]).unwrap();
+    assert_eq!(noise_rows.rows.iter().map(|r| (r[0].text(), r[1].int(), r[2].int())).collect::<Vec<_>>(), [("identity".to_string(), 1 << 20, 1 << 20), ("identity".to_string(), 5, 5)]);
+    // the capacity counts what is stored: less than the plain bytes by far
+    let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
+    assert!(used < (PART_BYTES + 5) as i64 + 50_000 && used >= (PART_BYTES + 5) as i64, "{used}");
+    // every part decodes alone to the plain bytes that the id of the file names
+    let mut plain = Vec::new();
+    for seq in 0..3 {
+        let part = fake.db(WRITE).one("SELECT data, plain FROM blob_chunks WHERE id = ?1 AND seq = ?2", vec![Arg::text(&entry.outputs[0].blob), Arg::Int(seq)]).unwrap();
+        let Cell::Blob(stored) = &part.rows[0][0] else { panic!("a part is a blob: {:?}", part.rows[0][0]) };
+        plain.extend(cache_encoding::decode("zstd", stored, part.rows[0][1].int() as usize).unwrap());
+    }
+    assert_eq!(plain, pattern);
+    assert_eq!(blob_id(&plain), entry.outputs[0].blob);
+    let again = m.ok(&fake, WRITE, &[]);
+    assert!(has(&again, "sent 0 entries"));
+}
+
+/// A kept entry whose file is the pattern (it compresses to a few hundred bytes).
+fn keep_pattern(m: &Machine, name: &'static str, size: usize) -> Entry {
+    let data = pattern_of(name.len(), size);
+    let unsigned = m.unsigned(&Spec { size, ..spec(name) }, &data);
+    let entry = sign_entry(&m.signing, &unsigned.key, &unsigned).unwrap();
+    m.local.put_blob(&blob_id(&data), &data).unwrap();
+    m.local.put_entry(&entry.key, &entry).unwrap();
+    entry
+}
+
+#[test]
+fn the_capacity_counts_stored_bytes_so_plain_bytes_over_it_start_no_eviction_and_stored_bytes_over_it_do() {
+    // scaled down from the real capacity: 2 500 000 for 2.5 GB. Plain bytes over the capacity that store far smaller: no eviction.
+    let (fake, m) = prepared("stored-capacity");
+    let capacity = "2500000";
+    for name in ["one", "two", "three", "four", "five"] {
+        keep_pattern(&m, name, 600_000);
+    }
+    let plain_total = 5 * 600_000;
+    assert!(plain_total > 2_500_000, "the plain bytes are over the capacity");
+    let lines = m.ok(&fake, WRITE, &["--max-bytes", capacity, "--evict"]);
+    eprintln!("{}", lines.join("\n"));
+    assert!(has(&lines, "sent 5 entries (2.9 MB plain,"), "{lines:?}");
+    let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
+    let chunks: i64 = fake.db(WRITE).one("SELECT SUM(LENGTH(data)) FROM blob_chunks", vec![]).unwrap().first().unwrap().int();
+    let docs: i64 = fake.db(WRITE).one("SELECT SUM(LENGTH(doc)) FROM entries", vec![]).unwrap().first().unwrap().int();
+    assert_eq!(used, chunks + docs, "the database reports the stored bytes (parts and documents) as used");
+    assert!(used < 100_000 && used < plain_total as i64 / 20, "{used} stored for {plain_total} plain");
+    assert!(has(&lines, "no entry is evicted"), "{lines:?}");
+    assert_eq!(fake.count("evicted"), 0);
+    assert_eq!(fake.count("entries"), 5);
+    // the stats of this machine say both numbers
+    let line = last_store_line(&m.dir).unwrap();
+    eprintln!("{line}");
+    assert!(line.contains("5 entries sent, 2.9 MB plain stored as") && line.contains("stored bytes of 2.4 MB") && line.contains("the capacity counts stored bytes"), "{line}");
+    // stored bytes over ninety percent of the capacity: four files that do not compress, 575 000 bytes each (2.3 MB stored of 2.5 MB)
+    for name in ["noise-a", "noise-b", "noise-c", "noise-d"] {
+        m.keep(&Spec { size: 575_000, ..spec(name) }, None);
+    }
+    let dry = m.ok(&fake, READ, &["--dry", "--evict"]);
+    assert!(dry.iter().any(|l| l.contains("capacity counts stored bytes: the database held") && l.contains("plain)")), "{dry:?}");
+    // the five crates of the pattern are named by a lock file, the noise is not: the noise goes first
+    let lock = m.dir.join("Cargo.lock");
+    let text: String = ["one", "two", "three", "four", "five"].iter().map(|n| format!("[[package]]\nname = \"{n}\"\nversion = \"1.0.0\"\n\n")).collect();
+    fs::write(&lock, format!("version = 3\n\n{text}")).unwrap();
+    let lock = lock.display().to_string();
+    let lines = m.ok(&fake, WRITE, &["--evict", "--lockfile", &lock]);
+    eprintln!("{}", lines.join("\n"));
+    let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
+    assert!(has(&lines, "eviction: 9"), "stored bytes are over 90 percent: {lines:?}");
+    assert!(has(&lines, "1 entries of least value"), "{lines:?}");
+    assert_eq!(fake.count("evicted"), 1);
+    assert!(used * 100 / 2_500_000 <= 80, "{used}");
+    let left: Vec<String> = fake.db(WRITE).one("SELECT crate FROM entries ORDER BY crate", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
+    eprintln!("left after the eviction: {left:?}");
+    assert_eq!(left.len(), 8);
+    assert!(["one", "two", "three", "four", "five"].iter().all(|n| left.contains(&n.to_string())), "{left:?}");
+}
+
+#[test]
+fn a_file_over_the_cap_is_named_with_its_crate_and_size_and_not_sent() {
+    let (fake, m) = prepared("cap");
+    m.keep(&Spec { size: 300_000, ..spec("heavy") }, None);
+    m.keep(&Spec { size: 1000, ..spec("light") }, None);
+    // a cap of 100 000 plain bytes for one file, lowered with the setting
+    let dry = m.ok(&fake, READ, &["--dry", "--max-file-bytes", "100000"]);
+    eprintln!("{}", dry.join("\n"));
+    assert!(dry.iter().any(|l| l.contains("skip    heavy 1.0.0") && l.contains("libheavy.rlib of heavy 1.0.0 is 300000 plain bytes (0.3 MB), at most 100000 for one file (lowered with --max-file-bytes)")), "{dry:?}");
+    assert!(has(&dry, "send    light 1.0.0"));
+    // without the setting the cap is a gigabyte and the file goes
+    let dry = m.ok(&fake, READ, &["--dry"]);
+    assert!(has(&dry, "send    heavy 1.0.0"), "{dry:?}");
+    // a cap a reader would not read is refused
+    let (result, _) = m.run(&fake, READ, &["--dry", "--max-file-bytes", "2000000000"]);
+    assert!(result.unwrap_err().contains("--max-file-bytes 2000000000: from 1 to 1073741824"));
+    let (result, _) = m.run(&fake, READ, &["--dry", "--max-file-bytes", "0"]);
+    assert!(result.is_err());
 }
 
 #[test]
@@ -363,7 +499,7 @@ fn a_hit_of_the_worker_reads_one_row_of_entries_and_one_row_for_each_part() {
     db.one("SELECT doc FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", vec![Arg::text(&entry.key)]).unwrap();
     for seq in 0..2 {
         db.one(
-            "SELECT data, parts FROM blob_parts WHERE id = ?1 AND seq = ?2",
+            "SELECT data, parts, encoding, plain FROM blob_chunks WHERE id = ?1 AND seq = ?2",
             vec![Arg::text(&entry.outputs[0].blob), Arg::Int(seq)],
         )
         .unwrap();
@@ -408,8 +544,8 @@ fn only_the_measurement_rows_of_registry_crates_leave_and_no_private_name_is_in_
     // run again: the same row is not stored twice
     m.ok(&fake, WRITE, &[]);
     assert_eq!(fake.count("meta_rows"), 1);
-    for table in ["entries", "meta_rows", "blobs", "evicted"] {
-        let hits = fake.db(WRITE).one(&format!("SELECT COUNT(*) FROM {table} WHERE {} LIKE '%secret_workspace%'", if table == "meta_rows" { "line" } else if table == "blobs" { "id" } else { "crate" }), vec![]).unwrap();
+    for table in ["entries", "meta_rows", "blob_files", "evicted"] {
+        let hits = fake.db(WRITE).one(&format!("SELECT COUNT(*) FROM {table} WHERE {} LIKE '%secret_workspace%'", if table == "meta_rows" { "line" } else if table == "blob_files" { "id" } else { "crate" }), vec![]).unwrap();
         assert_eq!(hits.first().unwrap().int(), 0, "{table}");
     }
 }
@@ -448,8 +584,8 @@ fn over_ninety_percent_the_entries_of_least_value_go_to_eighty_and_come_back_onl
     let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
     assert!(used * 100 / 520_000 <= 80, "{used}");
     assert_eq!(fake.count("evicted") as usize, 5 - left.len());
-    assert_eq!(fake.count("blobs") as usize, left.len(), "the files of an evicted entry go with it");
-    assert_eq!(fake.count("blob_parts") as usize, left.len());
+    assert_eq!(fake.count("blob_files") as usize, left.len(), "the files of an evicted entry go with it");
+    assert_eq!(fake.count("blob_chunks") as usize, left.len());
     // the same entries are held back at this capacity, and said so
     let again = m.ok(&fake, WRITE, &[]);
     assert!(has(&again, "sent 0 entries"));
@@ -570,6 +706,7 @@ fn the_real_worker_code_serves_what_cache_store_wrote_to_a_reader_that_judges_it
     let (fake, m) = prepared("worker");
     let small = m.keep(&spec("serde"), None);
     let big = m.keep(&Spec { size: 2 * PART_BYTES + 99, ..spec("syn") }, None);
+    let packed = keep_pattern(&m, "tokio", 2 * PART_BYTES + 99);
     m.ok(&fake, WRITE, &["--max-bytes", "100000000"]);
     let worker = worker_of(&fake, 0);
     let reader = |name: &str, url: &str, seconds: u64, strict: bool| {
@@ -588,6 +725,13 @@ fn the_real_worker_code_serves_what_cache_store_wrote_to_a_reader_that_judges_it
     let found = chain.find(&big.key, POOL_SCOPE).unwrap().unwrap();
     assert_eq!(found.blobs[0].len() as u64, big.outputs[0].size);
     eprintln!("the Worker, one hit of a crate with 1 file of 3 parts: {}", fake.counted());
+    // a file stored zstd per part: the Worker serves the stored bytes as they are, the reader decodes them and judges the plain file
+    let found = chain.find(&packed.key, POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(found.blobs[0].len() as u64, packed.outputs[0].size);
+    assert_eq!(blob_id(&found.blobs[0]), packed.outputs[0].blob);
+    let stored: i64 = fake.db(WRITE).one("SELECT stored FROM blob_files WHERE id = ?1", vec![Arg::text(&packed.outputs[0].blob)]).unwrap().first().unwrap().int();
+    eprintln!("the Worker, a file of {} plain bytes stored as {stored} bytes (zstd per part) arrived and was judged on its plain bytes", packed.outputs[0].size);
+    assert!(stored < 5000);
     // the answer carries the fill, and the host says what it holds
     let url = format!("{}/", worker.url);
     let page = https::send(&Call { method: "GET", url: &url, headers: &[], body: None, seconds: 5, most: 1 << 20, redirects: 0 }).unwrap();
