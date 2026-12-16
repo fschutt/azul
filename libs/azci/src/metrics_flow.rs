@@ -282,6 +282,12 @@ impl Recorder {
     /// Takes what a node answered. A job whose part of the answer does not end is not taken: the next call
     /// asks again from the number it had. Returns the number of records kept.
     pub fn ingest(&self, node: &str, text: &str) -> usize {
+        self.ingest_asked(node, text, None)
+    }
+
+    /// [`Recorder::ingest`] for an answer to a question asked when the steps in `ended_then` had ended already: a step that ends
+    /// while the answer is on its way is not done with this answer, which may lack its last samples.
+    fn ingest_asked(&self, node: &str, text: &str, ended_then: Option<&BTreeSet<(String, u64)>>) -> usize {
         let mut parts: BTreeMap<u64, (Vec<(u64, Record)>, Option<metrics::End>)> = BTreeMap::new();
         let mut dropped = 0;
         for line in text.lines().take(MOST_LINES) {
@@ -324,7 +330,8 @@ impl Recorder {
             }
             tracked.since = tracked.since.max(end.last);
             tracked.head = end.head;
-            if tracked.ended && !end.more {
+            let ended = ended_then.map_or(tracked.ended, |set| set.contains(&(node.to_string(), job)));
+            if ended && !end.more {
                 tracked.done = true;
             }
         }
@@ -334,15 +341,16 @@ impl Recorder {
         kept
     }
 
-    fn open_nodes(&self) -> Vec<(String, Vec<Ask>)> {
+    fn open_nodes(&self) -> (Vec<(String, Vec<Ask>)>, BTreeSet<(String, u64)>) {
         let state = self.lock();
         let nodes: BTreeSet<&String> = state.jobs.iter().filter(|(_, t)| !t.done).map(|((node, _), _)| node).collect();
-        nodes.into_iter().map(|node| (node.clone(), self.asks_for(&state, node))).collect()
+        let ended: BTreeSet<(String, u64)> = state.jobs.iter().filter(|(_, t)| t.ended).map(|(key, _)| key.clone()).collect();
+        (nodes.into_iter().map(|node| (node.clone(), self.asks_for(&state, node))).collect(), ended)
     }
 
     /// One round: every node that has steps not done is asked, all at once.
     pub fn round(&self, transport: &dyn Transport) -> usize {
-        let plan = self.open_nodes();
+        let (plan, ended_then) = self.open_nodes();
         let answers: Vec<(String, Result<String, String>)> = thread::scope(|scope| {
             let handles: Vec<_> = plan
                 .iter()
@@ -353,7 +361,7 @@ impl Recorder {
         let mut kept = 0;
         for (node, answer) in answers {
             match answer {
-                Ok(text) => kept += self.ingest(&node, &text),
+                Ok(text) => kept += self.ingest_asked(&node, &text, Some(&ended_then)),
                 Err(why) => {
                     let mut state = self.lock();
                     Recorder::tell(&mut state, format!("node {node}: {why}"));
@@ -436,14 +444,16 @@ impl Recorder {
     }
 }
 
-/// The folder of the runs: `$AZLIN_CI_RUNS`, else `~/.azlin/ci/runs`.
+/// The folder of the runs: `$AZLIN_CI_RUNS`, else `runs` in the node folder.
 pub fn runs_root() -> Result<PathBuf, String> {
-    if let Some(root) = std::env::var_os("AZLIN_CI_RUNS").filter(|v| !v.is_empty()) {
+    runs_root_in(&|name| std::env::var(name).ok())
+}
+
+pub fn runs_root_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    if let Some(root) = get("AZLIN_CI_RUNS").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(root));
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|v| !v.is_empty());
-    let home = home.ok_or("HOME is not set: set AZLIN_CI_RUNS")?;
-    Ok(PathBuf::from(home).join(".azlin/ci/runs"))
+    Ok(crate::nodehome::node_dir_in(get)?.join("runs"))
 }
 
 /// A name for a run: `$AZCI_RUN`, else the second it started and the number of this process.

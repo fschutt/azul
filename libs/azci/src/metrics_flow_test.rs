@@ -285,6 +285,26 @@ fn the_pump_asks_until_it_is_stopped_and_then_reads_what_is_left() {
 }
 
 #[test]
+fn a_step_that_ends_while_its_answer_is_on_the_way_is_not_done_with_that_answer() {
+    let a = folder("ends-on-the-way");
+    let net = Fake::new(&[("n1", &a)]);
+    let (recorder, held) = recorder(Vec::new());
+    let mut ring = ring(&a, 1);
+    push_samples(&mut ring, 1, 10);
+    recorder.bind("n1", 1, 1);
+    let (plan, ended_then) = recorder.open_nodes();
+    let text = net.pull("n1", &plan[0].1).unwrap();
+    // the step ends after the question was asked, and its last samples are written after the node answered
+    recorder.ended("n1", 1);
+    recorder.ingest_asked("n1", &text, Some(&ended_then));
+    assert!(!recorder.all_done());
+    push_samples(&mut ring, 11, 10);
+    recorder.round(&net);
+    assert!(recorder.all_done());
+    assert_eq!(numbers(&held, "n1", 1), (1..=20).collect::<Vec<u64>>());
+}
+
+#[test]
 fn this_machines_own_jobs_are_read_from_their_folders() {
     let root = folder("local");
     let store = Store { root: root.clone() };
