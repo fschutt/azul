@@ -19,6 +19,7 @@
 // reader does, with the release key it holds, and a database or a Worker that lies is refused there.
 
 import { Buffer } from "node:buffer";
+import { shell } from "../../azci-site/site.mjs";
 
 const KEY = "[0-9]{1,5}-[0-9a-f]{8,128}";
 const ENTRY = new RegExp(`^/v2/entries/pool/(${KEY})$`);
@@ -27,6 +28,8 @@ const FILL_SECONDS = 60;
 const FRONT_SECONDS = 300;
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
+// The privacy sentence of the footer of the page (the shared page shell).
+const PRIVACY = "this host keeps no data that a visitor sends and sets no cookie.";
 
 export default {
   async fetch(request, env, ctx) {
@@ -232,13 +235,7 @@ const megabytes = (bytes) => `${(Number(bytes) / (1024 * 1024)).toFixed(1)} MB`;
 function page(data, percent) {
   const rows = data.crates.map((c) => `<tr><td>${escaped(c.crate)}</td><td>${c.entries}</td><td>${(c.slowest_ms / 1000).toFixed(1)} s</td></tr>`).join("\n");
   const full = percent === null ? "not set" : `${percent} percent`;
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>cache.azlin.io</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}table{border-collapse:collapse}td,th{padding:.2rem .8rem;text-align:left;border-bottom:1px solid #8884}code{background:#8882;padding:0 .2rem}</style></head>
-<body>
-<h1>cache.azlin.io</h1>
-<p>The compile cache of AzCI. When a build compiles a crate of crates.io, AzCI first asks here whether the same compile was made before, with the same compiler, the same sources and the same flags. If it was, AzCI takes the files and saves the compile time.</p>
+  const body = `<p>The compile cache of AzCI. When a build compiles a crate of crates.io, AzCI first asks here whether the same compile was made before, with the same compiler, the same sources and the same flags. If it was, AzCI takes the files and saves the compile time.</p>
 <h2>What it does for you</h2>
 <p>It answers requests to read. The Worker stores no address and no name of a visitor. For each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, which AzCI uses to evict the entries nobody asks for. Cloudflare, which runs the Worker, may keep request logs of its own with the address and time of a request. Every entry is signed by a key that the pool list names, and the pool list is signed by the release key. AzCI checks the signatures and the digest of every file before it writes a file, so this host cannot make a build use a wrong file. If this host is slow or down, the build compiles as it always did.</p>
 <h2>Now</h2>
@@ -255,9 +252,8 @@ function page(data, percent) {
 ${rows}
 </table>
 <h2>How to check it</h2>
-<p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>.</p>
-</body></html>
-`;
+<p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>.</p>`;
+  return shell({ host: "cache.azlin.io", about: "the compile cache of AzCI", title: "cache.azlin.io", heading: "The compile cache of AzCI", body, privacy: PRIVACY });
 }
 
 // One read from the Turso database. This is the only code that knows what is behind the paths above.

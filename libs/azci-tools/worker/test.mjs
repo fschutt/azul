@@ -24,6 +24,9 @@ const unzstd = (bytes) =>
     ? zlib.zstdDecompressSync(bytes)
     : spawnSync("zstd", ["-d", "-c"], { input: bytes, maxBuffer: 2 ** 31 - 1 }).stdout;
 
+// A page of the shared shell has one inline style block and loads no other file: no file, no frame, no form, no import, no url().
+const loadsNoFile = (html) => (html.match(/<style\b/gi) ?? []).length === 1 && !/<(link|img|iframe|object|embed|form)\b/i.test(html) && !/url\(|@import/i.test(html);
+
 const cache = new Map();
 globalThis.caches = {
   default: {
@@ -169,7 +172,7 @@ async function checkStore() {
   assert.ok(page.includes(`The whole store is about ${megabytes} MB as the store keeps it.`), `tools.azlin.io /: the size of the whole store is not ${megabytes} MB`);
   for (const id of keyIds) assert.ok(page.includes(`<code>${id}</code>`), "tools.azlin.io /: the key id of the release is missing");
   assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), "tools.azlin.io /: a script or a handler");
-  assert.ok(!/<(link|img|iframe|object|embed|form|style)\b/i.test(page) && !/url\(/i.test(page), "tools.azlin.io /: the page loads something");
+  assert.ok(loadsNoFile(page), "tools.azlin.io /: the page loads something");
   assert.ok([...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((m) => m[1].startsWith("/")), "tools.azlin.io /: a link to another site");
 
   // The list is the list of the index, row by row, sorted by name, version and platform.
@@ -370,7 +373,7 @@ async function checkInstall(keyFile, testKey) {
     const named = levels().map((level) => `<code>${level}</code>`).join(", ");
     assert.ok(page.includes(`<h2>Processor levels</h2>`) && page.includes(`one file for each processor level: ${named}.`), `${host}: the page does not name the processor levels`);
     assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), `${host}: the page has a script or a handler`);
-    assert.ok(!/<(link|img|iframe|object|embed|form|style)\b/i.test(page) && !/url\(/i.test(page), `${host}: the page loads something`);
+    assert.ok(loadsNoFile(page), `${host}: the page loads something`);
     // The one link to another site is the CI file checker on the tools host, on the page of azci (it answers on the tools host only).
     const checker = new URL("/check", hosts.tools_source).href;
     const links = [...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((m) => m[1]);

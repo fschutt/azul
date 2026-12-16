@@ -52,6 +52,7 @@ import hosts from "../install/hosts.json" with { type: "json" };
 import checkScript from "./check-script.json" with { type: "json" };
 import { checkPage } from "./check-page.mjs";
 import { rowTarget } from "./install-names.mjs";
+import { PAGE_CSP, shell } from "../../azci-site/site.mjs";
 
 const MOST_BYTES = 1024 * 1024;
 const BLOB = /^\/v1\/blobs\/sha384-([0-9a-f]{96})$/;
@@ -60,6 +61,8 @@ const PROGRAM_FILE = /^\/install\/([a-z0-9-]{1,40})\/([A-Za-z0-9._-]{1,80})$/;
 // Chunk rows (512 KiB each) read with one request to the database: a program of 35 MB takes 17 of them.
 const CHUNKS_PER_QUERY = 4;
 const NOTHING = "There is nothing here.";
+// The one privacy sentence of the pages of this Worker (the footer of the shared page shell). Only what the Worker does.
+const PRIVACY = "this Worker keeps no data that a visitor sends and sets no cookie. It uses the address of a caller only to count the requests of one minute for the rate limit.";
 // The CI file checker is a page of the tools host (hosts.json, tools_source): the front page of the azci host links it.
 const CHECKER_URL = new URL("/check", hosts.tools_source).href;
 
@@ -122,7 +125,7 @@ function front(request, host, entry) {
       "cache-control": "public, max-age=300",
       "x-content-type-options": "nosniff",
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+      "content-security-policy": PAGE_CSP,
       "referrer-policy": "no-referrer",
     },
   });
@@ -167,7 +170,7 @@ async function storeFront(request, env, ctx) {
       ...STORE_HEADERS,
       "cache-control": found ? "public, max-age=60" : "no-store",
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+      "content-security-policy": PAGE_CSP,
     },
   });
 }
@@ -235,16 +238,7 @@ ${rows.join("\n")}
   const signed = keyId
     ? `The install files are signed. The install script checks the signature with the release key before it trusts the manifest. The key id of the release key is <code>${escape(keyId)}</code>.`
     : "The install files are signed. The install script checks the signature with the release key before it trusts the manifest.";
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tools.azlin.io: the tool store of AzCI</title>
-</head>
-<body>
-<h1>tools.azlin.io</h1>
-<p>This is the tool store of AzCI. It holds the files that our programs download: compilers, the WebAssembly engine, checkers, the small tools that a build job needs, and the signed files of the install scripts.</p>
+  const body = `<p>This is the tool store of AzCI. It holds the files that our programs download: compilers, the WebAssembly engine, checkers, the small tools that a build job needs, and the signed files of the install scripts.</p>
 <p>To see which jobs of a CI file azci can run, open <a href="/check">the CI file checker</a>.</p>
 <h2>Why your computer connects here</h2>
 <p>azci downloads a tool when a job or a command needs it and the tool is not in its local cache yet. It keeps the file in the cache and does not download it again. It does not download in the background. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
@@ -274,10 +268,8 @@ shasum -a 384 azlin-verify</pre>
 <pre>AZCI_TOOLS=https://tools.example.org/v1 azci tool ls</pre>
 <p><code>AZCI_MASTER_URL</code> names another master in place of this host. The install scripts read <code>AZLIN_INSTALL_SOURCE</code> as another place for their files.</p>
 <h2>The tools in the store</h2>
-${list}
-</body>
-</html>
-`;
+${list}`;
+  return shell({ host: "tools.azlin.io", about: "the tool store of AzCI", title: "tools.azlin.io: the tool store of AzCI", heading: "The tool store of AzCI", body, privacy: PRIVACY });
 }
 
 // A file of the install source (see the header). The row decides what is sent; a name that no row has is 404.
@@ -398,16 +390,7 @@ function page(host, entry) {
   if (noCheck.length > 0) {
     today.push(`<p>On these platforms the script stops at the start and says that there is no signed install for the platform yet:</p>`, items(noCheck));
   }
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Install ${program}</title>
-</head>
-<body>
-<h1>Install ${program}</h1>
-<p>The script install.sh installs ${program} from a signed manifest. It checks the signature before it installs anything. It needs no sudo and does not change your shell profile.</p>
+  const body = `<p>The script install.sh installs ${program} from a signed manifest. It checks the signature before it installs anything. It needs no sudo and does not change your shell profile.</p>
 <h2>Linux and macOS</h2>
 <p>Run this in a terminal:</p>
 <pre>curl -fsSL https://${host}/install.sh | bash</pre>
@@ -421,10 +404,8 @@ ${today.join("\n")}
 <h2>How the check works</h2>
 <p>The script downloads a manifest and its signature. The manifest lists the program file of each platform with its SHA-256 and its size. The script checks the signature with a public key that is written in the script itself. The release key id is <code>${keyId}</code>. A small check tool does the check, and the SHA-256 of that tool is written in the script too. The script reads the manifest only after the signature is good. Then it downloads the program for your platform and compares its SHA-256 and size with the manifest. If a check fails, the script installs no file. A manifest with a lower serial than the installed one is refused.</p>
 <h2>Processor levels</h2>
-<p>For x86_64 the manifest lists one file for each processor level: ${levels.map((level) => `<code>${level}</code>`).join(", ")}. The script reads the features of your processor and takes the best level that it runs. It runs the downloaded file once with <code>--version</code>. If that file stops on an illegal instruction, the script says so in one line and takes the next lower level.</p>
-</body>
-</html>
-`;
+<p>For x86_64 the manifest lists one file for each processor level: ${levels.map((level) => `<code>${level}</code>`).join(", ")}. The script reads the features of your processor and takes the best level that it runs. It runs the downloaded file once with <code>--version</code>. If that file stops on an illegal instruction, the script says so in one line and takes the next lower level.</p>`;
+  return shell({ host, about: `install ${program} with one command`, title: `Install ${program}`, heading: `Install ${program}`, body, privacy: PRIVACY });
 }
 
 async function index(request, env, ctx) {
