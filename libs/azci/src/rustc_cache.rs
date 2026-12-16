@@ -33,6 +33,13 @@ use crate::{
 
 /// Stderr of one compile that is kept; more is not cached.
 const MOST_STDERR_BYTES: usize = 768 * 1024;
+/// A compile that took less than this many milliseconds is not kept: a hit costs about as much. Measured on one Mac (aarch64, dev
+/// profile, ten library compiles, one sample): a hit took 39 to 54 ms for a crate under 250 KB and about 50 ms more for each MB it
+/// replays or hashes (memchr, 2.9 MB: 199 ms; serde_core, 10 MB: 565 ms). The compiles under 100 ms saved at most 6 ms (itoa +6, quote +2)
+/// or lost 13 to 26 ms (unicode_ident, the probes of proc_macro2). `AZCI_CACHE_MIN_COMPILE_MS` sets it; 0 keeps every compile.
+pub const MIN_COMPILE_MS: u64 = 100;
+/// The most `AZCI_CACHE_MIN_COMPILE_MS` can name: a minute.
+const MOST_MIN_COMPILE_MS: u64 = 60_000;
 /// The lines of `-Ztime-passes` of one compile that are written to `AZCI_RUSTC_STDERR_DIR`.
 const MOST_PASSES_BYTES: usize = 4 << 20;
 /// Input files of one crate that are hashed; more is not cached.
@@ -382,12 +389,31 @@ pub struct Config {
     pub limit_bytes: u64,
     /// One hit of this many is compiled again and compared; 0 never.
     pub verify_every: u64,
+    /// A compile under this many milliseconds is not kept (see [`MIN_COMPILE_MS`]); 0 keeps every compile.
+    pub min_compile_ms: u64,
     pub scope: String,
     pub node: String,
     pub log: PathBuf,
     pub peers: Vec<String>,
     pub strict: bool,
     pub env: Vec<(String, String)>,
+}
+
+/// The least compile time that is kept, from the text of `AZCI_CACHE_MIN_COMPILE_MS`. A text that is no number, and a number over
+/// [`MOST_MIN_COMPILE_MS`], are said and replaced: by the default, and by the most.
+fn min_compile_ms(named: Option<&str>) -> u64 {
+    let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return MIN_COMPILE_MS };
+    match text.parse::<u64>() {
+        Ok(ms) if ms <= MOST_MIN_COMPILE_MS => ms,
+        Ok(_) => {
+            eprintln!("AzCI: compile cache: AZCI_CACHE_MIN_COMPILE_MS={text} is over {MOST_MIN_COMPILE_MS}: {MOST_MIN_COMPILE_MS} is used");
+            MOST_MIN_COMPILE_MS
+        }
+        Err(_) => {
+            eprintln!("AzCI: compile cache: AZCI_CACHE_MIN_COMPILE_MS={text} is no number of milliseconds: {MIN_COMPILE_MS} is used");
+            MIN_COMPILE_MS
+        }
+    }
 }
 
 impl Config {
@@ -406,6 +432,7 @@ impl Config {
         Ok(Config {
             limit_bytes: cache::default_limit(&dir),
             verify_every: get("AZCI_CACHE_VERIFY").and_then(|v| v.parse().ok()).unwrap_or(50),
+            min_compile_ms: min_compile_ms(get("AZCI_CACHE_MIN_COMPILE_MS").as_deref()),
             scope: get("AZCI_CACHE_SCOPE").unwrap_or_else(|| "team".to_string()),
             node: get("AZCI_NODE").unwrap_or_else(|| "local".to_string()),
             log: get("AZCI_CACHE_LOG").map_or_else(|| dir.join("events.log"), PathBuf::from),
@@ -1122,6 +1149,12 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
         if let Err(why) = chain.update(&found_key, &kept) {
             eprintln!("AzCI: compile cache: {why}");
         }
+        return 0;
+    }
+    // a crate that is as quick to compile as to read from the cache is not worth an entry
+    if compile_ms < u128::from(config.min_compile_ms) {
+        let note = format!("the compile took {compile_ms} ms, under the {} ms a hit costs: not kept", config.min_compile_ms);
+        log_event(config, "skip", &crate_name, compile_ms, &note);
         return 0;
     }
     entry.compile_ms = u64::try_from(compile_ms).unwrap_or(u64::MAX);

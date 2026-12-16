@@ -276,6 +276,7 @@ impl Bench {
             dir: dir.clone(),
             limit_bytes: 1 << 30,
             verify_every: 0,
+            min_compile_ms: 0,
             scope: "team".to_string(),
             node: "test-node".to_string(),
             log: dir.join("events.log"),
@@ -714,7 +715,7 @@ fn a_proc_macro_is_compiled_here_with_the_names_for_the_places_and_its_key_is_ke
     let b = Bench::new("macro");
     assert_eq!(run_with(&b.config, &b.chain, &macro_args(&b, &b.out_dir)), 0);
     assert_eq!(b.compiles(), 1);
-    // nothing is kept in the cache, and the log says what it always said
+    // no entry is kept, and the skip is logged with its reason
     assert_eq!(b.chain.local.keys().len(), 0);
     assert!(fs::read_to_string(&b.config.log).unwrap().contains("crate type proc-macro"));
     // the compile got the flags that give the places their fixed names
@@ -764,4 +765,40 @@ fn a_crate_that_uses_a_macro_is_keyed_by_the_key_of_the_macro_and_not_by_the_byt
     b.forget_outputs();
     assert_eq!(run_with(&b.config, &b.chain, &args), 0);
     assert_eq!(b.compiles(), 5);
+}
+
+#[test]
+fn the_least_compile_time_is_read_from_the_environment_and_capped() {
+    assert_eq!(min_compile_ms(None), MIN_COMPILE_MS);
+    assert_eq!(min_compile_ms(Some("")), MIN_COMPILE_MS);
+    assert_eq!(min_compile_ms(Some(" 250 ")), 250);
+    assert_eq!(min_compile_ms(Some("0")), 0);
+    assert_eq!(min_compile_ms(Some("60000")), MOST_MIN_COMPILE_MS);
+    assert_eq!(min_compile_ms(Some("60001")), MOST_MIN_COMPILE_MS);
+    assert_eq!(min_compile_ms(Some("99999999999999999999999")), MIN_COMPILE_MS);
+    assert_eq!(min_compile_ms(Some("-5")), MIN_COMPILE_MS);
+    assert_eq!(min_compile_ms(Some("fast")), MIN_COMPILE_MS);
+}
+
+#[test]
+fn a_compile_that_is_quicker_than_a_hit_is_not_kept_and_the_log_says_why() {
+    let mut b = Bench::new("cheap");
+    b.config.min_compile_ms = 60_000;
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1);
+    assert_eq!(b.chain.local.keys().len(), 0, "no entry is kept");
+    let log = fs::read_to_string(&b.config.log).unwrap();
+    assert!(log.contains("\tskip\ta\t") && log.contains("not kept") && log.contains("60000 ms"), "{log}");
+    // the next build compiles again: there is no entry to read
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    // with 0 every compile is kept, and the second one is read from the cache
+    b.config.min_compile_ms = 0;
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.chain.local.keys().len(), 1);
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 3, "the third run is a hit");
 }
