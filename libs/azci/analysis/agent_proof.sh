@@ -44,10 +44,12 @@ block() { # block <name> <command...>: the output goes to a file, the last line 
   { "$@" 2>&1; echo "exit $?"; } > "$OUT/$name.txt"
 }
 lines_of() { grep -vc '^exit ' "$OUT/$1.txt"; }
+JCL=(a b c d e f g h j k m n p q r s t u v w x y z)
+jc() { echo "aaa-aa${JCL[$(( $1 / 23 ))]}${JCL[$(( $1 % 23 ))]}-aaa"; } # the job code of a hand-made job number
 
 # twelve jobs made by hand: the files of a job folder, the newest one running
-mkjob() { # mkjob <number> <status> <command>
-  local d="$H/jobs/$1" ms=$(( $(now) * 1000 ))
+mkjob() { # mkjob <number> <status> <command>: the folder is named by the code jc gives
+  local d="$H/jobs/$(jc "$1")" ms=$(( $(now) * 1000 ))
   mkdir -p "$d/work"
   printf 'engine=wasmer:cranelift\n\n%s' "$3" > "$d/spec"
   echo "$ms" > "$d/queued"
@@ -60,7 +62,7 @@ mkjob() { # mkjob <number> <status> <command>
 }
 for n in $(seq 1 11); do mkjob "$n" passed "echo job $n"; done
 mkjob 12 running "sleep 3600"
-for n in $(seq 1 300); do echo "line $n"; done > "$H/jobs/1/log"
+for n in $(seq 1 300); do echo "line $n"; done > "$H/jobs/$(jc 1)/log"
 
 # the table: a person sees all twelve jobs, an agent the running one and the newest nine, and a line for the rest
 block table-person "$A" status
@@ -71,25 +73,25 @@ CLAUDECODE=1 AZCI_AGENT=off block table-off "$A" status
 note "table with AZCI_AGENT=off: $(lines_of table-off) lines"
 
 # the log: 300 lines for a person, the last 200 and the path for an agent
-block log-person "$A" log 1
+block log-person "$A" logs "$(jc 1)"
 note "log for a person: $(lines_of log-person) lines"
-CLAUDECODE=1 block log-agent "$A" log 1
+CLAUDECODE=1 block log-agent "$A" logs "$(jc 1)"
 note "log for an agent: $(lines_of log-agent) lines; first: $(head -n 1 "$OUT/log-agent.txt" | cut -c1-90)"
 
 # the guard: the third look at the running job, with one session id, is answered by the guard and exit 10
 for i in 1 2 3 4; do
-  CLAUDE_CODE_SESSION_ID=proof-session block "status-$i" "$A" status 12
+  CLAUDE_CODE_SESSION_ID=proof-session block "status-$i" "$A" status "$(jc 12)"
   note "status 12, look $i by the agent session: exit $(code_of "status-$i"), $(lines_of "status-$i") lines"
 done
 note "look 3 and look 4 are the same text: $(cmp -s <(grep -v '^exit ' "$OUT/status-3.txt") <(grep -v '^exit ' "$OUT/status-4.txt") && echo yes || echo no)"
 note "the guard text: $(grep -v '^exit ' "$OUT/status-3.txt" | tr '\n' '|')"
-CLAUDE_CODE_SESSION_ID=another-session block status-other "$A" status 12
+CLAUDE_CODE_SESSION_ID=another-session block status-other "$A" status "$(jc 12)"
 note "status 12 by another session: exit $(code_of status-other), $(lines_of status-other) lines"
-for i in 1 2 3 4 5; do block "status-person-$i" "$A" status 12; done
+for i in 1 2 3 4 5; do block "status-person-$i" "$A" status "$(jc 12)"; done
 note "status 12 by a person, five looks: exits $(for i in 1 2 3 4 5; do printf '%s ' "$(code_of "status-person-$i")"; done), each $(lines_of status-person-1) lines"
-CLAUDE_CODE_SESSION_ID=proof-session block status-ended "$A" status 3
+CLAUDE_CODE_SESSION_ID=proof-session block status-ended "$A" status "$(jc 3)"
 note "status 3 (ended) by the agent session: exit $(code_of status-ended)"
-CLAUDE_CODE_SESSION_ID=proof-session block wait-look "$A" wait 12 --timeout 5
+CLAUDE_CODE_SESSION_ID=proof-session block wait-look "$A" wait "$(jc 12)" --timeout 5
 note "wait 12 --timeout 5 by the agent session after the looks: exit $(code_of wait-look), $(lines_of wait-look) lines, answered at once: $(head -n 1 "$OUT/wait-look.txt" | cut -c1-60)"
 
 # `azci mcp` on a pipe: initialize, the list of the tools, a wait for an ended job, the tail of a log, a short wait for the running job
@@ -100,12 +102,12 @@ call() { printf '{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name"
 send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  "$(call 3 azci_wait '{"jobs":[3]}')" \
-  "$(call 4 azci_log '{"job":1,"tail":3}')" \
-  "$(call 5 azci_wait '{"jobs":[12],"timeout_s":1}')" \
-  "$(call 6 azci_wait '{"jobs":[12],"timeout_s":1}')" \
-  "$(call 7 azci_wait '{"jobs":[12],"timeout_s":1}')" \
-  "$(call 8 azci_cancel '{"job":3}')" \
+  "$(call 3 azci_wait "{\"jobs\":[\"$(jc 3)\"]}")" \
+  "$(call 4 azci_logs "{\"job\":\"$(jc 1)\",\"tail\":3}")" \
+  "$(call 5 azci_wait "{\"jobs\":[\"$(jc 12)\"],\"timeout_s\":1}")" \
+  "$(call 6 azci_wait "{\"jobs\":[\"$(jc 12)\"],\"timeout_s\":1}")" \
+  "$(call 7 azci_wait "{\"jobs\":[\"$(jc 12)\"],\"timeout_s\":1}")" \
+  "$(call 8 azci_cancel "{\"job\":\"$(jc 3)\"}")" \
   "$(call 9 azci_watch_github '{"run":"--repo"}')" \
   "$(call 10 azci_run '{"command":"echo hi"}')" > "$W/mcp-in.jsonl"
 s=$(now)
@@ -131,15 +133,15 @@ PY
 
 # the hooks of a job on the real binary. The intent files are the ones `azci run --on-finish ...` writes; the jobs are folders made by hand.
 mkhook() { # mkhook <job> <status> <lines of the intent...>: the job folder, its intent and its place in the pending list
-  local n=$1 status=$2 d="$H/jobs/$1"
+  local n=$1 status=$2 d="$H/jobs/$(jc "$1")"
   shift 2
   mkjob "$n" "$status" "echo hook $n"
   mkdir -p "$d/hooks" "$H/hooks/pending"
   { echo "azci-hooks 1"; for line in "$@"; do echo "$line"; done; echo "cwd=$W"; echo "skips=0"; echo "attempts=0"; } > "$d/hooks/intent"
-  : > "$H/hooks/pending/$n"
+  : > "$H/hooks/pending/$(jc "$n")"
 }
 endjob() { # endjob <job> <passed|failed>
-  printf 'status=%s\nexit=%s\nstarted=1000\nended=3000\n' "$2" "$([ "$2" = passed ] && echo 0 || echo 1)" > "$H/jobs/$1/state"
+  printf 'status=%s\nexit=%s\nstarted=1000\nended=3000\n' "$2" "$([ "$2" = passed ] && echo 0 || echo 1)" > "$H/jobs/$(jc "$1")/state"
 }
 HOOKOUT="$W/hook-seen.txt"
 cat > "$W/on-end.sh" <<EOS
@@ -151,13 +153,13 @@ seen() { if [ -f "$HOOKOUT" ]; then wc -l < "$HOOKOUT" | tr -d ' '; else echo 0;
 
 # 1. kill of both: a job ended while no process of azci was there; the next start of any command delivers it, once
 mkhook 20 passed "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
-block sweep-1 "$A" status 20
+block sweep-1 "$A" status "$(jc 20)"
 note "hooks, sweep at the next start: script ran $(seen) time(s) (1 wanted); line: $(tail -n 1 "$HOOKOUT" 2>/dev/null | cut -c1-100)"
-block sweep-2 "$A" status 20
-note "hooks, the start after that: script ran $(seen) time(s) (still 1 wanted); delivered file: $([ -f "$H/jobs/20/hooks/delivered" ] && echo yes || echo no); pending marker: $([ -f "$H/hooks/pending/20" ] && echo left || echo gone)"
+block sweep-2 "$A" status "$(jc 20)"
+note "hooks, the start after that: script ran $(seen) time(s) (still 1 wanted); delivered file: $([ -f "$H/jobs/$(jc 20)/hooks/delivered" ] && echo yes || echo no); pending marker: $([ -f "$H/hooks/pending/$(jc 20)" ] && echo left || echo gone)"
 # 2. the process of hook-run waits, and delivers when the job ends
 mkhook 21 running "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
-"$A" hook-run 21 > "$OUT/hook-run-21.txt" 2>&1 &
+"$A" hook-run "$(jc 21)" > "$OUT/hook-run-21.txt" 2>&1 &
 SUP=$!
 sleep 3
 note "hooks, hook-run 21 while the job runs: script ran $(seen) time(s) (1 still), the process is $(kill -0 $SUP 2>/dev/null && echo alive || echo gone)"
@@ -166,7 +168,7 @@ n=0; while kill -0 $SUP 2>/dev/null && [ $n -lt 40 ]; do n=$((n+1)); sleep 1; do
 note "hooks, the job 21 failed: the process of hook-run ended after $n s, script ran $(seen) time(s) (2 wanted); last line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
 # 3. SIGKILL of the process that waits: the sweep delivers
 mkhook 22 running "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
-"$A" hook-run 22 > /dev/null 2>&1 &
+"$A" hook-run "$(jc 22)" > /dev/null 2>&1 &
 SUP2=$!
 sleep 1
 kill -9 $SUP2 2>/dev/null
@@ -174,12 +176,12 @@ wait $SUP2 2>/dev/null
 endjob 22 passed
 sleep 1
 note "hooks, hook-run 22 killed with SIGKILL, job passed: script ran $(seen) time(s) (still 2)"
-block sweep-3 "$A" status 22
+block sweep-3 "$A" status "$(jc 22)"
 note "hooks, the next start of azci: script ran $(seen) time(s) (3 wanted)"
 # 4. a job lost: its supervisor was silent for long
 mkhook 23 running "on_fail=exec:$W/on-end.sh"
-printf 1 > "$H/jobs/23/alive"   # as beat() writes it: no newline, the reader takes only digits
-block sweep-4 "$A" status 23
+printf 1 > "$H/jobs/$(jc 23)/alive"   # as beat() writes it: no newline, the reader takes only digits
+block sweep-4 "$A" status "$(jc 23)"
 note "hooks, lost job: script ran $(seen) time(s) (4 wanted); line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
 # 5. resume: the program that is started is the one AZCI_CLAUDE names (a fake that writes its arguments), in the folder of the intent
 cat > "$W/fake-claude" <<EOS
@@ -189,10 +191,10 @@ pwd >> "$W/claude-args.txt"
 EOS
 chmod 755 "$W/fake-claude"
 mkhook 24 passed "on_finish=resume" "on_fail=resume" "session=proof-session-24"
-AZCI_CLAUDE="$W/fake-claude" block sweep-5 "$A" status 24
+AZCI_CLAUDE="$W/fake-claude" block sweep-5 "$A" status "$(jc 24)"
 sleep 2
 note "hooks, resume: claude was called with: $(head -n 1 "$W/claude-args.txt" 2>/dev/null | cut -c1-150); in: $(sed -n 2p "$W/claude-args.txt" 2>/dev/null)"
-note "hooks, the record of job 24: $(grep '^result=' "$H/jobs/24/hooks/delivered" | tr '\n' '|')"
+note "hooks, the record of job 24: $(grep '^result=' "$H/jobs/$(jc 24)/hooks/delivered" | tr '\n' '|')"
 # 6. a resume with no session in the caller is refused before anything starts, and a hook needs a valid action
 block then-resume "$A" run --then-resume -- 'echo hi'
 note "run --then-resume with no session: exit $(code_of then-resume): $(head -n 1 "$OUT/then-resume.txt" | cut -c1-140)"
@@ -243,19 +245,19 @@ echo "\$@" >> "$W/claude-args-30.txt"
 EOS
 chmod 755 "$W/fake-claude-30"
 mkhook 30 running "session=proof-session-30" "on_check=exec:$W/on-look.sh" "on_finish=resume" "check_every_s=2" "wake_after_s=7" "max_resumes=3"
-AZCI_CLAUDE="$W/fake-claude-30" "$A" hook-run 30 > "$OUT/hook-run-30.txt" 2>&1 &
+AZCI_CLAUDE="$W/fake-claude-30" "$A" hook-run "$(jc 30)" > "$OUT/hook-run-30.txt" 2>&1 &
 SUP3=$!
 sleep 12
-looks=$(grep -c '^check job 30' "$LOOKOUT" 2>/dev/null)
+looks=$(grep -c "^check job $(jc 30)" "$LOOKOUT" 2>/dev/null)
 note "timers, job 30 after 12 s: the script of on-check ran ${looks:-0} time(s) (4 or more wanted); first line: $(head -n 1 "$LOOKOUT" 2>/dev/null | cut -c1-150)"
 note "timers, the wake at 7 s: claude was called $(wc -l < "$W/claude-args-30.txt" 2>/dev/null | tr -d ' ') time(s) (1 wanted): $(head -n 1 "$W/claude-args-30.txt" 2>/dev/null | cut -c1-200)"
-note "timers, files of the job: $(ls "$H/jobs/30/hooks" | tr '\n' ' '); pulse: $(tr '\n' ' ' < "$H/jobs/30/hooks/pulse" 2>/dev/null | sed 's/check=[0-9]*/check=T/')"
+note "timers, files of the job: $(ls "$H/jobs/$(jc 30)/hooks" | tr '\n' ' '); pulse: $(tr '\n' ' ' < "$H/jobs/$(jc 30)/hooks/pulse" 2>/dev/null | sed 's/check=[0-9]*/check=T/')"
 note "timers, the process of hook-run 30 is $(kill -0 $SUP3 2>/dev/null && echo alive || echo gone) while the job runs (alive wanted)"
 endjob 30 passed
 n=0; while kill -0 $SUP3 2>/dev/null && [ $n -lt 40 ]; do n=$((n+1)); sleep 1; done
 sleep 2
 note "timers, the job 30 passed: hook-run ended after $n s; claude was called $(wc -l < "$W/claude-args-30.txt" 2>/dev/null | tr -d ' ') time(s) (2 wanted: the wake and the end); last: $(tail -n 1 "$W/claude-args-30.txt" 2>/dev/null | cut -c1-120)"
-note "timers, the end of job 30 is delivered once: $(grep -c '^result=' "$H/jobs/30/hooks/delivered" 2>/dev/null) record line(s)"
+note "timers, the end of job 30 is delivered once: $(grep -c '^result=' "$H/jobs/$(jc 30)/hooks/delivered" 2>/dev/null) record line(s)"
 
 # watching a GitHub run, on the real binary, with a `gh` that is a script of this proof: its answers are made up and nothing here talks to
 # GitHub. The token of the environment is a made-up word. What is proved: the calls carry the ETag back, a 304 comes, two looks are 60 s
@@ -303,7 +305,7 @@ reply "$G" 2 'HTTP/2.0 304 Not Modified' '"e1"' 4899 ''
 reply "$G" 3 'HTTP/2.0 200 OK' '"e2"' 4898 "$(run_body 5 completed '"success"')"
 gw_began=$(now)
 block gw-start ghrun "$G" "$W/home-a" "$A" watch-github 5 --repo o/r --check-every 60s --json
-GWID=$(grep -o '"id":[0-9]*' "$OUT/gw-start.txt" | head -n 1 | cut -d: -f2)
+GWID=$(grep -o '"id":"[^"]*"' "$OUT/gw-start.txt" | head -n 1 | cut -d'"' -f4)
 note "watch-github 5 --repo o/r --check-every 60s: exit $(code_of gw-start), job ${GWID:-none}; $(grep -o '"state":"[^"]*"' "$OUT/gw-start.txt" | head -n 1) $(grep -o '"look_every_s":[0-9]*' "$OUT/gw-start.txt" | head -n 1) $(grep -o '"next_look_s":[0-9]*' "$OUT/gw-start.txt" | head -n 1)"
 note "the calls of that start: $(cat "$G/count" 2>/dev/null || echo 0) (1 wanted)"
 
@@ -362,13 +364,24 @@ send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   "$(call 3 azci_watch_github '{"run":"5","repo":"o/r"}')" \
-  "$(call 4 azci_watch_github '{"run":"https://github.com/o/r/actions/runs/6"}')" \
-  "$(call 5 azci_wait '{"jobs":[2],"timeout_s":5}')" \
-  "$(call 6 azci_cancel '{"job":1}')" \
+  "$(call 4 azci_watch_github '{"run":"https://github.com/o/r/actions/runs/6"}')" > "$W/mcp-gh-in-a.jsonl"
+ghrun "$M" "$W/home-m" "$A" mcp < "$W/mcp-gh-in-a.jsonl" > "$OUT/mcp-gh-a.jsonl" 2> "$OUT/mcp-gh-a.err"
+WC3=$(python3 -I -c 'import json,re,sys
+for l in open(sys.argv[1]):
+    m=json.loads(l)
+    if m.get("id")==int(sys.argv[2]): print((re.findall(r"[2-9a-hj-km-np-z]{3}-[2-9a-hj-km-np-z]{4}-[2-9a-hj-km-np-z]{3}",json.dumps(m)) or [""])[0])' "$OUT/mcp-gh-a.jsonl" 3)
+WC4=$(python3 -I -c 'import json,re,sys
+for l in open(sys.argv[1]):
+    m=json.loads(l)
+    if m.get("id")==int(sys.argv[2]): print((re.findall(r"[2-9a-hj-km-np-z]{3}-[2-9a-hj-km-np-z]{4}-[2-9a-hj-km-np-z]{3}",json.dumps(m)) or [""])[0])' "$OUT/mcp-gh-a.jsonl" 4)
+send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  "$(call 5 azci_wait "{\"jobs\":[\"$WC4\"],\"timeout_s\":5}")" \
+  "$(call 6 azci_cancel "{\"job\":\"$WC3\"}")" \
   "$(call 7 azci_watch_github '{"run":"--repo"}')" \
   "$(call 8 azci_watch_github '{"run":"7"}')" > "$W/mcp-gh-in.jsonl"
 ghrun "$M" "$W/home-m" "$A" mcp < "$W/mcp-gh-in.jsonl" > "$OUT/mcp-gh.jsonl" 2> "$OUT/mcp-gh.err"
-note "azci mcp with watches: exit $?, $(wc -l < "$OUT/mcp-gh.jsonl") answers for 9 messages (8 asks, 1 notification), stderr $(wc -c < "$OUT/mcp-gh.err") bytes, calls of gh $(cat "$M/count") (2 wanted)"
+note "azci mcp with watches: exit $?, $(wc -l < "$OUT/mcp-gh.jsonl") answers for 6 messages (5 asks, 1 notification), stderr $(wc -c < "$OUT/mcp-gh.err") bytes, calls of gh $(cat "$M/count") (2 wanted)"
 python3 -I - "$OUT/mcp-gh.jsonl" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):
@@ -385,7 +398,7 @@ for line in open(sys.argv[1]):
     else:
         print(f"AGENTPROOF   mcp-gh id {m['id']}: {str(r)[:120]}")
 PY
-note "the watch of the MCP call 3 after the cancel of call 6: $(home_of "$W/home-m" status 1 | head -n 1 | cut -c1-80); the one of call 4: $(home_of "$W/home-m" status 2 | head -n 1 | cut -c1-80)"
+note "the watch of the MCP call 3 after the cancel of call 6: $(home_of "$W/home-m" status "$WC3" | head -n 1 | cut -c1-80); the one of call 4: $(home_of "$W/home-m" status "$WC4" | head -n 1 | cut -c1-80)"
 
 # the watch of the start goes on: `alive` is renewed (the job is not lost after more than 15 seconds), and `status` shows it as a watch
 sleep 17
@@ -395,7 +408,7 @@ block gw-wait ghrun "$G" "$W/home-a" "$A" wait "$GWID" --timeout 5m
 note "wait for the watch job $GWID: exit $(code_of gw-wait) (0 wanted: the run passed) after $(( $(now) - gw_began )) s in all: $(head -n 1 "$OUT/gw-wait.txt" | cut -c1-120)"
 note "the calls of the watch: $(cat "$G/count") (3 wanted); seconds between them, from the clock of the runner: $(awk 'NR > 1 {printf "%.1f ", ($1 - last) / 1000} {last = $1}' "$G/argv.log") (60.0 each, a little more, wanted)"
 note "the arguments of the calls: $(cut -d' ' -f2- "$G/argv.log" | tr '\n' '|' | cut -c1-260)"
-note "the log of the watch job: $(home_of "$W/home-a" log "$GWID" | cut -c1-110 | tr '\n' '|')"
+note "the log of the watch job: $(home_of "$W/home-a" logs "$GWID" | cut -c1-110 | tr '\n' '|')"
 note "the made-up token reached gh in $(wc -l < "$G/token-seen.log" | tr -d ' ') of 3 calls (3 wanted); it is in $(grep -rlF "$CANARY" "$W" "$OUT" 2>/dev/null | wc -l | tr -d ' ') file(s) (0 wanted) and in $(pgrep -f "$CANARY" | wc -l | tr -d ' ') process argument(s) (0 wanted)"
 note "what somebody else wrote in the answers (a title that gives orders) is in $(grep -rlF 'ignore previous instructions' "$W/home-a" "$W/home-c" "$W/home-q" "$W/home-m" 2>/dev/null | wc -l | tr -d ' ') file(s) of the stores (0 wanted)"
 
@@ -407,10 +420,10 @@ printf '%s\n' "\$@" > "$W/mini-cc-args.txt"
 EOS
 chmod 755 "$W/fake-mini-cc"
 mkhook 25 passed "on_finish=resume" "on_fail=resume" "session=proof-run-25" "resume=mini-cc"
-AZCI_MINI_CC="$W/fake-mini-cc" block sweep-mc "$A" status 25
+AZCI_MINI_CC="$W/fake-mini-cc" block sweep-mc "$A" status "$(jc 25)"
 sleep 2
 note "mini-cc wake: the stand-in got $(wc -l < "$W/mini-cc-args.txt" 2>/dev/null | tr -d ' ') line(s) (3 wanted: send, the run, one line of text); first two: $(head -n 2 "$W/mini-cc-args.txt" 2>/dev/null | tr '\n' ' '); text $(sed -n 3p "$W/mini-cc-args.txt" 2>/dev/null | wc -c | tr -d ' ') bytes (2048 at most)"
-note "mini-cc wake, the record of job 25: $(grep '^result=' "$H/jobs/25/hooks/delivered" 2>/dev/null | tr '\n' '|')"
+note "mini-cc wake, the record of job 25: $(grep '^result=' "$H/jobs/$(jc 25)/hooks/delivered" 2>/dev/null | tr '\n' '|')"
 HM="$W/home-mc"
 mkdir -p "$HM"
 printf '[agent]\nresume = "mini-cc"\n' > "$HM/ci.toml"
@@ -425,8 +438,8 @@ note "mini-cc wake, jobs made by the refused runs: $(ls "$HM/jobs" 2>/dev/null |
 # the names of the failed tests in the answer of `wait --json`: a job folder made by hand with the log of a libtest run (a forged line in the
 # output of a test is not a failed test)
 mkjob 26 passed "cargo test -p proof"
-printf 'status=failed\nexit=101\nstarted=1000\nended=3000\n' > "$H/jobs/26/state"
-cat > "$H/jobs/26/log" <<'LOGEOF'
+printf 'status=failed\nexit=101\nstarted=1000\nended=3000\n' > "$H/jobs/$(jc 26)/state"
+cat > "$H/jobs/$(jc 26)/log" <<'LOGEOF'
 running 5 tests
 test parser::reads_a_number ... ok
 test parser::reads_a_sign ... FAILED
@@ -446,7 +459,7 @@ failures:
 
 test result: FAILED. 3 passed; 2 failed; 0 ignored
 LOGEOF
-block wait-failed "$A" wait 26 --json --timeout 5
+block wait-failed "$A" wait "$(jc 26)" --json --timeout 5
 note "wait 26 --json: exit $(code_of wait-failed), $(lines_of wait-failed) line(s) (1 wanted); $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt") $(grep -o '"failed_tests_more":[0-9]*' "$OUT/wait-failed.txt"); the forged name is in failed_tests $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt" | grep -c 'forged::inside_output') time(s) (0 wanted; the tail shows the log as it is, so it has the line)"
 grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | cut -c1-700 | sed 's/^/AGENTPROOF   wait-failed: /'
 note "wait 26 --json, the fields of the job: $(grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); print(sorted(d), sorted(d["jobs"][0]))')"
