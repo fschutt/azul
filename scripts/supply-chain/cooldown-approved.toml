@@ -213,3 +213,13 @@ published = "2026-12-04"
 reason = "Pulled in by wasmer-compiler, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
 approved_by = "owner"
 approved = "2026-12-16"
+
+# aws-lc-sys 0.48.0: published 2026-12-12, 4 days old on 2026-12-16. Asked for by aws-lc-rs 1.20.0 above, not on its own.
+[[approved]]
+name = "aws-lc-sys"
+version = "0.48.0"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+published = "2026-12-12"
+reason = "The C library under aws-lc-rs 1.20.0, which has its own entry. Pulled in by rustls, the TLS of the registry client inside Wasmer, which an offline job never runs. The version the resolver takes."
+approved_by = "owner"
+approved = "2026-12-16"
