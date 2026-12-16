@@ -55,12 +55,15 @@ note "machine: $(uname -sm), $(nproc) cpus, $(grep -m1 'model name' /proc/cpuinf
 
 # ---- setup, not timed. The binary of azci is copied out of target, which every job wipes.
 s=$(now)
+# the commit that the build names: without it `azci --version` says +gunknown, and a result does not say which azci it measured
+export AZCI_COMMIT="${AZCI_COMMIT:-$(git rev-parse HEAD)}"
 cargo build --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db > "$OUT/build.txt" 2>&1
 code=$?
 note "build of azci: exit $code, $(span "$s" "$(now)") s, warnings $(grep '^warning: ' "$OUT/build.txt" | grep -vc 'generated' || true), errors $(grep -c '^error' "$OUT/build.txt" || true)"
 [ "$code" = 0 ] || { grep -a -m10 -e '^error' -A6 "$OUT/build.txt" | cut -c1-200; exit 1; }
 AZCI="$W/azci"
 cp "target/$PROFILE/azci" "$AZCI"
+note "azci under test: $("$AZCI" --version 2>&1 | head -n 1), built from the checkout above"
 note "rustc $(rustc --version), cargo $(cargo --version | cut -c1-40), $(rustup --version 2>/dev/null | head -n 1), in this checkout (rust-toolchain.toml)"
 s=$(now)
 rustup target add aarch64-unknown-none > "$OUT/rustup-target.txt" 2>&1
