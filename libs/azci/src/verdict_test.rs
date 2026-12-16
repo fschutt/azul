@@ -1,0 +1,238 @@
+use std::path::Path;
+
+use super::*;
+use crate::{
+    check::{check, Report},
+    workflow::{self, Options},
+};
+
+fn sample() -> Catalogue {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tools.json.sample");
+    Catalogue::from_manifest(&std::fs::read_to_string(file).unwrap(), "tools.json").unwrap()
+}
+
+fn judged_with(text: &str, catalogue: &Catalogue) -> (Workflow, Report, Verdicts) {
+    let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
+    let report = check(&workflow, catalogue, None);
+    let verdicts = judge(&workflow, &report, &apt::Table::builtin(), catalogue, None);
+    (workflow, report, verdicts)
+}
+
+fn judged(text: &str) -> Verdicts {
+    judged_with(text, &sample()).2
+}
+
+fn job<'a>(verdicts: &'a Verdicts, key: &str) -> &'a JobVerdict {
+    verdicts.jobs.iter().find(|j| j.job == key).unwrap_or_else(|| panic!("no job {key}"))
+}
+
+const MANY: &str = "jobs:
+  ready:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo ok && ls
+  native_apt:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+      - run: sudo apt-get update
+      - name: Install
+        run: |
+          sudo apt-get install -y \\
+            libx11-dev libgtk-3-dev
+  tool_apt:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get install -y curl jq fonts-noto-core mystery-package-9
+  made_up:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get install -y $PACKAGES
+  update_only:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get update
+  mac:
+    runs-on: macos-14
+    steps:
+      - run: codesign -s - x
+  missing_program:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: gh pr list
+      - uses: actions/setup-go@v5
+  unsure:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: $RUNNER_THING
+  secret:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo done
+      - run: echo ${{ secrets.DEPLOY_TOKEN }}
+  context:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo summary >> $GITHUB_STEP_SUMMARY
+  network:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: curl https://example.test/file
+";
+
+#[test]
+fn a_job_that_is_blocked_has_a_step_a_command_a_reason_and_a_fix_for_every_blocker() {
+    let verdicts = judged(MANY);
+    assert_eq!(unnamed(&verdicts), Vec::<String>::new());
+    for job in &verdicts.jobs {
+        if job.lane == Lane::Wasm {
+            assert!(job.blockers.is_empty(), "{}: ready with a blocker", job.job);
+            continue;
+        }
+        assert!(!job.blockers.is_empty(), "{}: {} and no blocker", job.job, job.lane.phrase());
+        for blocker in &job.blockers {
+            for (name, text) in [("what", &blocker.what), ("why", &blocker.why), ("fix", &blocker.fix)] {
+                assert!(!text.trim().is_empty(), "{}: empty {name}: {blocker:?}", job.job);
+                assert!(!text.contains("something else"), "{}: {name} is generic: {text}", job.job);
+            }
+            assert!(blocker.lane != Lane::Wasm, "{}: {blocker:?}", job.job);
+        }
+        // the text and the json carry the same blockers
+        let text = verdicts.text("t.yml");
+        for blocker in &job.blockers {
+            assert!(text.contains(&blocker.what) && text.contains(&blocker.fix), "{text}");
+        }
+    }
+}
+
+#[test]
+fn the_check_fails_a_blocked_job_with_a_blocker_that_has_no_reason() {
+    let mut verdicts = judged(MANY);
+    assert!(unnamed(&verdicts).is_empty());
+    // a blocked job with no blocker, and a blocker with a missing reason, are both found
+    let ready = verdicts.jobs.iter_mut().find(|j| j.job == "ready").unwrap();
+    ready.lane = Lane::Native;
+    assert_eq!(unnamed(&verdicts).len(), 1, "{:?}", unnamed(&verdicts));
+    let mac = verdicts.jobs.iter_mut().find(|j| j.job == "mac").unwrap();
+    mac.blockers[0].why = String::new();
+    assert_eq!(unnamed(&verdicts).len(), 2, "{:?}", unnamed(&verdicts));
+    verdicts.jobs.iter_mut().find(|j| j.job == "ready").unwrap().lane = Lane::Wasm;
+    verdicts.jobs.iter_mut().find(|j| j.job == "mac").unwrap().blockers[0].why = "something else blocks it too".to_string();
+    assert_eq!(unnamed(&verdicts).len(), 1);
+}
+
+#[test]
+fn each_job_has_one_verdict_by_what_blocks_it() {
+    let verdicts = judged(MANY);
+    let lane = |key: &str| (job(&verdicts, key).lane, job(&verdicts, key).blockers.clone());
+    for (key, want) in [
+        ("ready", Lane::Wasm),
+        ("native_apt", Lane::Native),
+        ("tool_apt", Lane::Tool),
+        ("made_up", Lane::Tool),
+        ("update_only", Lane::Tool),
+        ("mac", Lane::Native),
+        // the store lacks gh (a tool blocker) and gh needs the network (a native blocker): the worse lane, both named
+        ("missing_program", Lane::Native),
+        ("unsure", Lane::Tool),
+        ("secret", Lane::GitHubOnly),
+        ("context", Lane::GitHubOnly),
+        ("network", Lane::Native),
+    ] {
+        let (got, blockers) = lane(key);
+        assert_eq!(got, want, "{key}: {blockers:#?}");
+    }
+    assert_eq!(verdicts.count(Lane::Wasm), 1);
+    assert_eq!(Lane::Wasm.phrase(), "ready for the WASM lane");
+    assert_eq!(Lane::Tool.phrase(), "needs a store tool");
+    assert_eq!(Lane::Native.phrase(), "needs a native node");
+    assert_eq!(Lane::GitHubOnly.phrase(), "GitHub-only");
+}
+
+#[test]
+fn an_apt_step_names_its_line_and_what_replaces_it() {
+    let verdicts = judged(MANY);
+    // the native packages: the step, the exact (joined) command, and the list the node needs once
+    let native = job(&verdicts, "native_apt");
+    assert_eq!(native.blockers.len(), 2, "{:?}", native.blockers);
+    let install = native.blockers.iter().find(|b| b.step == Some(2) && b.lane == Lane::Native).unwrap();
+    assert_eq!(install.what, "sudo apt-get install -y libx11-dev libgtk-3-dev");
+    assert!(install.fix.contains("this step belongs to a native node; the node needs: libgtk-3-dev, libx11-dev"), "{}", install.fix);
+    assert_eq!(verdicts.native_packages.iter().cloned().collect::<Vec<_>>(), ["libgtk-3-dev", "libx11-dev"]);
+    // `apt-get update` alone
+    let update = native.blockers.iter().find(|b| b.lane == Lane::Tool).unwrap();
+    assert_eq!((update.step, update.what.as_str()), (Some(1), "sudo apt-get update"));
+    // data, program, unknown and made-up packages each get their own line with the fix
+    let tool = job(&verdicts, "tool_apt");
+    let fix_of = |part: &str| tool.blockers.iter().find(|b| b.why.contains(part)).unwrap_or_else(|| panic!("{part}: {:?}", tool.blockers)).fix.clone();
+    assert!(fix_of("curl is a program").contains("the store tool `curl` replaces curl"), "{}", fix_of("curl is a program"));
+    assert!(fix_of("jq is a program").contains("the store tool `jq` replaces jq"));
+    assert!(fix_of("fonts-noto-core are plain files").contains("store tool or as a folder of the checkout"));
+    assert!(fix_of("mystery-package-9").contains("apt-packages.toml"));
+    assert!(job(&verdicts, "made_up").blockers[0].fix.contains("write the package names in the step"));
+    // the node list is printed once, with the command
+    let text = verdicts.text("t.yml");
+    assert_eq!(text.matches("apt-get install -y libgtk-3-dev libx11-dev").count(), 1, "{text}");
+}
+
+#[test]
+fn an_action_a_secret_and_a_context_are_named_as_written() {
+    let verdicts = judged(MANY);
+    let missing = job(&verdicts, "missing_program");
+    assert!(missing.blockers.iter().any(|b| b.what == "gh pr list" && b.step == Some(0)), "{:?}", missing.blockers);
+    assert!(missing.blockers.iter().any(|b| b.what == "gh pr list" && b.lane == Lane::Tool && b.fix.contains("add a WASM build of `gh`")), "{:?}", missing.blockers);
+    assert!(missing.blockers.iter().any(|b| b.what == "uses: actions/setup-go@v5" && b.step == Some(1) && b.why.contains("Go")), "{:?}", missing.blockers);
+    let secret = &job(&verdicts, "secret").blockers[0];
+    assert_eq!((secret.step, secret.what.as_str()), (Some(1), "echo ${{ secrets.DEPLOY_TOKEN }}"));
+    assert!(secret.why.contains("DEPLOY_TOKEN") && secret.fix.contains("azci secret"), "{secret:?}");
+    let context = &job(&verdicts, "context").blockers[0];
+    assert!(context.what.contains("GITHUB_STEP_SUMMARY") && context.why.contains("GITHUB_STEP_SUMMARY"), "{context:?}");
+    let mac = &job(&verdicts, "mac").blockers.iter().find(|b| b.what.contains("codesign")).unwrap().clone();
+    assert!(mac.why.contains("reason: os-sdk") || mac.why.contains("Mac"), "{mac:?}");
+}
+
+#[test]
+fn the_text_and_the_json_say_the_same() {
+    let verdicts = judged(MANY);
+    let json = verdicts.json();
+    assert_eq!(json["jobs"].as_array().unwrap().len(), verdicts.jobs.len());
+    assert_eq!(json["totals"]["wasm"], 1);
+    let mac = json["jobs"].as_array().unwrap().iter().find(|j| j["job"] == "mac").unwrap();
+    assert_eq!(mac["verdict"], "native");
+    assert_eq!(mac["says"], "needs a native node");
+    let codesign = mac["blockers"].as_array().unwrap().iter().find(|b| b["what"].as_str().unwrap().contains("codesign")).unwrap();
+    assert_eq!(codesign["step"], 1);
+    let text = verdicts.text("t.yml: header");
+    assert!(text.starts_with("t.yml: header\n1 ready for the WASM lane, "), "{text}");
+    assert!(text.contains("\n  ready\n"), "{text}");
+    assert!(!text.contains("something else"), "{text}");
+}
+
+/// Every workflow of the repository, and every one of the regress cases, gets a reason for each blocker.
+#[test]
+fn every_workflow_of_the_repository_has_a_reason_for_each_blocked_job() {
+    let catalogue = sample();
+    let mut files = Vec::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    files.extend(workflow::find(&root));
+    for case in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("regress/cases")).unwrap().flatten() {
+        let flow = case.path().join("flow.yml");
+        if flow.is_file() {
+            files.push(flow);
+        }
+    }
+    assert!(files.len() > 3, "{files:?}");
+    for file in files {
+        let options = workflow::options_with(&file, None);
+        let Ok(workflow) = workflow::read_file(&file, &options) else { continue };
+        let report = check(&workflow, &catalogue, options.root.as_deref());
+        let verdicts = judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+        assert_eq!(unnamed(&verdicts), Vec::<String>::new(), "{}", file.display());
+        // a job the reading found missing, native or unsure is never "ready"
+        for (key, verdict) in &report.jobs {
+            if *verdict >= Verdict::Unsure {
+                assert_ne!(job(&verdicts, key).lane, Lane::Wasm, "{}: {key}", file.display());
+            }
+        }
+    }
+}

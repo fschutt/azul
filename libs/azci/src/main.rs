@@ -41,6 +41,7 @@ mod lanes;
 #[cfg(feature = "lan")]
 mod lan;
 mod bundled;
+mod ci_files;
 mod https;
 mod keychain;
 mod location;
@@ -75,6 +76,7 @@ mod shell;
 mod speculate;
 mod split;
 mod system;
+mod verdict;
 mod static_reading;
 mod step_class;
 mod stepwise;
@@ -262,48 +264,34 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      one for each step and one for each job, and D/steps.txt
                                      with a line for each job; nothing is run
 
-  azci check [file.yml] [--wanted] [--json] [--all] [--manifest tools.json]
+  azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json]
             [--event NAME] [--input name=value]...
-                                     can this workflow run here at all? Every program its
-                                     run lines start and every action it uses is ok,
-                                     patched, native (a node that allows it), missing (no
-                                     build for WASM) or unsure (made up at run time). Exit
-                                     0, or 3 when a job cannot run. --wanted lists what is
-                                     missing, by the jobs it blocks. --observed <file> (the
-                                     programs a run started, one on a line) compares that
-                                     with the reading; with --write-lock <file> it writes
-                                     the tool lock of that run. --called also checks the
-                                     workflows a job calls. --apt counts the packages of
-                                     apt-get install: per package, per job, in four classes
-                                     (data, tool, toolchain, native-only) from the table
-                                     apt-packages.toml (--apt-table <file> reads another).
-                                     --deep reads the package and contents indexes of the
-                                     image (--image ubuntu-22.04 or ubuntu-24.04, and the
-                                     same with -arm for arm64), keeps them by digest next
-                                     to the tool cache (AZCI_APT_CACHE
-                                     names another folder), and says what each package
-                                     really holds: programs the store has a tool for,
-                                     programs it has not (with the Debian source package),
-                                     headers and libraries only to link against, data.
-                                     --classes gives each job a class by what its steps do:
-                                     generator (writes data, portable tools: WASM), builder
-                                     (writes a native file, does not run it: a cross
-                                     toolchain), runner (starts a native file or program:
-                                     tests, e2e; maybe WASM for Rust tests) or publisher
-                                     (upload, deploy, sign). The highest class of a step is
-                                     the job's. What cannot be said is unknown, with the step.
-                                     --ready says for each job whether it can start alone:
-                                     ready, ready after <job> (an artifact or an output),
-                                     needs network, needs secret X, needs context Y.
-                                     --event NAME and --input name=value (once for each
-                                     input) say which run to judge, for example --event
-                                     workflow_dispatch --input run_mode=deploy. A job or a
-                                     step whose if is false for that run is left out, and
-                                     the report says how many. An input that is not given
-                                     has the default of the file. Without them the run is
-                                     judged as a push, and an if that reads the event is
-                                     not known. Each step is flagged wasm, native, no,
-                                     unsure or skipped (in the json: steps_wasm).
+                                     can these CI files run here? With no argument it is
+                                     ci:push: every file of .github/workflows that a push
+                                     to this branch starts (its on: and branch filters; a
+                                     filter on changed files is assumed to match). ci:pr is
+                                     a pull request, ci:schedule, ci:dispatch and the other
+                                     events a file names work the same. Each job gets one
+                                     verdict: ready for the WASM lane, needs a store tool,
+                                     needs a native node, or GitHub-only. Every blocker
+                                     names its step, the exact command or uses: action, why
+                                     it blocks and what fixes it. An apt-get install is read
+                                     per package from the package indexes of the image (kept
+                                     next to the tool cache; offline, the table
+                                     apt-packages.toml is used and the output says so). The
+                                     tool list is the live tool store (the first line says
+                                     which list and how many tools), else the local cache;
+                                     --manifest <file> names one instead. The tools the jobs
+                                     need that the store lacks are listed at the end. Exit
+                                     0, or 3 when a job cannot run anywhere. --observed
+                                     <file> (the programs a run started, one on a line)
+                                     compares that with the reading; with --write-lock
+                                     <file> it writes the tool lock of that run. --no-called
+                                     leaves out the workflows a job calls. --event NAME and
+                                     --input name=value (once for each input) judge one named
+                                     file for that run, for example --event workflow_dispatch
+                                     --input run_mode=deploy; a job or step whose if is false
+                                     for the run is left out, and the report says how many.
 
   azci plan [file.yml] [--network none|fake:<file.toml>] [--costs file.toml]
             [--explain] [--json] [--all] [--steps]
@@ -326,7 +314,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      with whether each can run in WASM and what stops it.
   azci plan [--like <job> | --seconds N] -- '<command>'
                                      where would this command go right now, node by node
-  azci check [file.yml] --plan       the check, then the plan
+  azci check [file.yml | ci:<event>] --plan
+                                     the check, then the plan
 
   azci cache stats [--dir D] [--json]
                                      the compile cache: size against its limit (a tenth of

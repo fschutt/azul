@@ -1,4 +1,4 @@
-# The Debian packages that workflows install with apt-get, in four classes. `AzCI check --apt` reads
+# The Debian packages that workflows install with apt-get, in four classes. `azci check` reads
 # this table. A name that ends with * is a prefix; the longest match wins. A package that is not here is
 # "unknown" and is listed.
 #
@@ -80,6 +80,7 @@ packages = [
   ["libx*", "native", "X11 libraries"],
   ["libpulse*", "native", "audio libraries"],
   ["libglib*", "native", "libraries (a guess)"],
+  ["libgtk*", "native", "GUI toolkit headers and libraries"],
   ["xvfb", "native", "GUI test infrastructure"],
   ["x11-apps", "native", "GUI test infrastructure"],
   ["xauth", "native", "GUI test infrastructure"],

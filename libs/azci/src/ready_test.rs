@@ -317,7 +317,7 @@ jobs:
     assert!(report.readiness["quiet"].ready(), "{}", report.readiness["quiet"].label());
     assert_eq!(report.readiness["loud"].context, set(&["github.run_id", "vars.REGION"]));
     assert!(report.json()["ready"]["assumes"].as_str().unwrap().contains("a push"));
-    assert!(report.ready_text().contains("judged as a push"));
+    assert!(report.judged.starts_with("a push") || report.judged.starts_with("push"), "{}", report.judged);
 }
 
 #[test]
@@ -426,8 +426,7 @@ fn the_report_groups_the_jobs_by_what_holds_them_up() {
     assert_eq!(json["ready"]["ready"], serde_json::json!(["free"]));
     assert_eq!(json["ready"]["jobs"]["net"]["state"], "needs network (curl)");
     assert_eq!(json["ready"]["jobs"]["tools"]["ready"], false);
-    assert!(report.ready_text().contains("needs network (curl)"));
-    assert!(report.text(12).contains("can a job start alone?"));
+    assert_eq!(report.ready_label("net"), "needs network (curl)");
 }
 
 fn master() -> crate::check::Report {

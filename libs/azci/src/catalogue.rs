@@ -167,6 +167,15 @@ impl Catalogue {
         out
     }
 
+    /// Where the list came from, or why there is none.
+    pub fn source_or_none(&self) -> String {
+        if self.source.is_empty() {
+            "no tool list: no manifest, no store and no local cache".to_string()
+        } else {
+            self.source.clone()
+        }
+    }
+
     /// What `other` says wins over what this one says.
     pub fn overlay(&mut self, other: Catalogue) {
         if !other.source.is_empty() {

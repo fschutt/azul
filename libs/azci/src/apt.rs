@@ -5,11 +5,7 @@
 //! (`apt-packages.toml`) and counts which jobs the store could unblock and which need a native
 //! node. It measures; there is no apt shim.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -51,25 +47,6 @@ impl Class {
             "toolchain" => Some(Class::Toolchain),
             "native" | "native-only" => Some(Class::Native),
             _ => None,
-        }
-    }
-
-    /// `2 tool`; `unknown` for a package that is not in the table.
-    pub fn label(self) -> String {
-        match self {
-            Class::Unknown => "unknown".to_string(),
-            other => format!("{} {}", other.number(), other.name()),
-        }
-    }
-
-    /// 1 to 4 for the classes of the table, 0 for unknown.
-    pub fn number(self) -> u8 {
-        match self {
-            Class::Data => 1,
-            Class::Tool => 2,
-            Class::Toolchain => 3,
-            Class::Native => 4,
-            Class::Unknown => 0,
         }
     }
 }
@@ -127,16 +104,6 @@ impl Table {
             entries.push(Entry { pattern: pattern.to_string(), class, note: note.to_string() });
         }
         Ok(Table { source: label.to_string(), entries })
-    }
-
-    pub fn read(path: &Path) -> Result<Table, String> {
-        let name = path.display().to_string();
-        let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
-        if size > LARGEST_TABLE {
-            return Err(format!("{name}: larger than {} MiB", LARGEST_TABLE >> 20));
-        }
-        let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
-        Table::parse(&text, &name)
     }
 
     #[cfg(test)]
@@ -253,8 +220,6 @@ pub struct JobRow {
     pub classes: BTreeSet<Class>,
     pub packages: Vec<String>,
     pub dynamic: usize,
-    /// Something else than apt keeps the job from running.
-    pub other_blocker: bool,
 }
 
 impl JobRow {
@@ -296,8 +261,7 @@ pub struct Summary {
 
 impl Summary {
     /// `uses`: every package of every step. `commands`: how many install commands there are.
-    /// `blocked_by_other`: the keys of jobs something else than apt keeps from running.
-    pub fn of(uses: &[PackageUse], commands: usize, blocked_by_other: &BTreeSet<String>, table: &Table) -> Summary {
+    pub fn of(uses: &[PackageUse], commands: usize, table: &Table) -> Summary {
         let mut by_package: BTreeMap<&str, (BTreeSet<&str>, BTreeSet<(&str, Option<usize>)>)> = BTreeMap::new();
         let mut by_job: BTreeMap<&str, JobRow> = BTreeMap::new();
         for item in uses {
@@ -306,7 +270,6 @@ impl Summary {
                 classes: BTreeSet::new(),
                 packages: Vec::new(),
                 dynamic: 0,
-                other_blocker: blocked_by_other.contains(&item.job),
             });
             if item.dynamic {
                 row.dynamic += 1;
@@ -341,69 +304,6 @@ impl Summary {
         self.jobs.iter().filter(|j| j.group() == group).count()
     }
 
-    /// Jobs of the store group that nothing else holds up.
-    pub fn store_free(&self) -> usize {
-        self.jobs.iter().filter(|j| j.group() == Group::Store && !j.other_blocker).count()
-    }
-
-    pub fn text(&self) -> String {
-        if self.jobs.is_empty() {
-            return "no job installs a package with apt".to_string();
-        }
-        let mut lines = vec![format!(
-            "apt packages: {} distinct, {} install commands, {} jobs. Table: {} (1 data, 2 tool, 3 toolchain, 4 native-only)",
-            self.packages.len(),
-            self.commands,
-            self.jobs.len(),
-            self.table
-        )];
-        lines.push(String::new());
-        lines.push(format!("{:<28} {:>4} {:>6}  {:<11} {}", "package", "jobs", "steps", "class", "note"));
-        for row in &self.packages {
-            lines.push(format!(
-                "{:<28} {:>4} {:>6}  {:<11} {}",
-                row.package,
-                row.jobs,
-                row.steps,
-                row.class.label(),
-                row.note
-            ));
-        }
-        lines.push(String::new());
-        lines.push("jobs by what their apt-get installs".to_string());
-        let rows = [
-            (Group::Store, "only data and tools (1, 2): the tool store can give them"),
-            (Group::Toolchain, "a toolchain (3), nothing native-only: a native node for now"),
-            (Group::Native, "native-only packages (4): a native node"),
-            (Group::Unknown, "a package not in the table, or a list made up at run time"),
-        ];
-        for (group, what) in rows {
-            let extra = if group == Group::Store {
-                format!("  ({} of them held up by nothing else)", self.store_free())
-            } else {
-                String::new()
-            };
-            lines.push(format!("  {:>3} jobs  {what}{extra}", self.in_group(group)));
-        }
-        lines.push(String::new());
-        lines.push("per job".to_string());
-        for job in &self.jobs {
-            let classes: Vec<String> = job.classes.iter().map(|c| c.label()).collect();
-            let dynamic = if job.dynamic > 0 { format!(", {} made up at run time", job.dynamic) } else { String::new() };
-            lines.push(format!(
-                "  {:<44} {}{dynamic}{}",
-                job.job,
-                classes.join(", "),
-                if job.other_blocker { "  (something else blocks it too)" } else { "" }
-            ));
-        }
-        if !self.unknown.is_empty() {
-            lines.push(String::new());
-            lines.push(format!("not in the table: {}", self.unknown.join(", ")));
-        }
-        lines.join("\n")
-    }
-
     pub fn json(&self) -> Value {
         json!({
             "table": self.table,
@@ -416,12 +316,10 @@ impl Summary {
                 "classes": j.classes.iter().map(|c| c.name()).collect::<Vec<_>>(),
                 "packages": j.packages,
                 "dynamic": j.dynamic,
-                "other_blocker": j.other_blocker,
             })).collect::<Vec<_>>(),
             "totals": {
                 "jobs": self.jobs.len(),
                 "store": self.in_group(Group::Store),
-                "store_nothing_else": self.store_free(),
                 "toolchain": self.in_group(Group::Toolchain),
                 "native": self.in_group(Group::Native),
                 "unknown": self.in_group(Group::Unknown),

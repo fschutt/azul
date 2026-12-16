@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use azlin_secrets::Transport;
+
 use super::*;
 use crate::workflow::{self, Options};
 
@@ -345,14 +347,6 @@ fn a_matrix_counts_its_steps_once() {
 #[test]
 fn the_report_is_text_and_json() {
     let report = of("      - run: apt-get x\n      - run: $X\n      - run: ls\n");
-    let text = report.text(10);
-    assert!(text.starts_with("t.yml: 1 jobs (1 after the matrices), 3 steps. Tools: tools.json"));
-    assert!(text.contains("missing"));
-    assert!(text.contains("apt-get"));
-    assert!(text.contains("unsure"));
-    assert!(text.contains("azci check --wanted"));
-    let wanted = report.wanted_text(10);
-    assert!(wanted.contains("apt-get") && !wanted.contains("$X"));
     let json = report.json();
     assert_eq!(json["can_run"], false);
     assert_eq!(json["jobs"]["defined"], 1);
@@ -460,21 +454,6 @@ fn the_packages_of_apt_get_install_are_counted_by_package_and_by_job() {
     // apt-get itself is still the blocker of each job
     assert_eq!(report.jobs["data"], Verdict::Missing);
     // the only blocker of `data` is apt: the store could unblock it
-    assert_eq!(summary.store_free(), 1);
-}
-
-#[test]
-fn a_job_with_another_blocker_is_not_counted_as_free_for_the_store() {
-    let text = "jobs:
-  a:
-    runs-on: windows-2022
-    steps:
-      - run: apt-get install -y curl
-";
-    let summary = with_root(text, None).apt(&apt::Table::builtin());
-    assert_eq!(summary.in_group(apt::Group::Store), 1);
-    assert_eq!(summary.store_free(), 0);
-    assert!(summary.jobs[0].other_blocker);
 }
 
 #[test]
@@ -486,9 +465,6 @@ fn the_apt_text_and_json_say_the_same_numbers() {
       - run: apt-get install -y libx11-dev libxkbcommon-x11-0 fonts-noto-core
 ";
     let summary = with_root(text, None).apt(&apt::Table::builtin());
-    let rendered = summary.text();
-    assert!(rendered.contains("libx11-dev"), "{rendered}");
-    assert!(rendered.contains("3 distinct") || rendered.contains("3 distinct,"), "{rendered}");
     let document = summary.json();
     assert_eq!(document["totals"]["native"], 1);
     assert_eq!(document["totals"]["store"], 0);
@@ -553,7 +529,6 @@ fn every_job_gets_a_class_and_a_reason() {
     assert_eq!(totals.jobs, [1, 1, 2, 1]);
     let json = report.json();
     assert_eq!(json["classes"]["totals"]["jobs"]["runner"], 2);
-    assert!(report.text(12).contains("step classes"));
 }
 
 #[test]
@@ -588,8 +563,6 @@ fn what_cannot_run_in_a_guest_has_a_reason_from_the_closed_list_and_a_missing_to
     assert_eq!(reason("signtool"), Some(Reason::OsSdk));
     // a package manager is a tool to make, not a reason to leave the guest
     assert_eq!(reason("apt-get"), None);
-    let text = report.text(50);
-    assert!(text.contains("[reason: os-sdk]") && text.contains("[reason: graphics]") && text.contains("[reason: kernel]"), "{text}");
     let rows = report.wanted();
     assert_eq!(rows.iter().find(|r| r.what == "apt-get").unwrap().reason, None);
     let json = report.json();
@@ -640,9 +613,6 @@ fn the_jobs_that_the_run_skips_are_not_read_and_are_named() {
     assert_eq!(report.exit_code(), 0);
     assert_eq!(report.ready_jobs(), ["build"]);
     assert!(report.judged.starts_with("workflow_dispatch with mode=ci"), "{}", report.judged);
-    let text = report.text(10);
-    assert!(text.contains("2 jobs are skipped by the `if` for this run (not read): ship, after"), "{text}");
-    assert!(report.ready_text().contains("A run is judged as workflow_dispatch with mode=ci:"), "{}", report.ready_text());
     let json = report.json();
     assert_eq!((json["skipped"][0].as_str(), json["skipped"][1].as_str()), (Some("ship"), Some("after")));
     assert!(json["ready"]["assumes"].as_str().unwrap().contains("workflow_dispatch with mode=ci"), "{}", json["ready"]["assumes"]);
@@ -653,7 +623,6 @@ fn the_jobs_that_the_run_skips_are_not_read_and_are_named() {
     assert_eq!(report.jobs.keys().collect::<Vec<_>>(), ["after", "ship"]);
     assert_eq!(finding(&report, "gh").verdict, Verdict::Missing);
     assert_eq!(report.exit_code(), 3);
-    assert!(report.text(10).contains("1 job is skipped by the `if` for this run (not read): build"));
 
     // a push has no inputs, so no mode is true
     let report = for_run(MODES, Some("push"), &[]);
@@ -667,7 +636,6 @@ fn the_jobs_that_the_run_skips_are_not_read_and_are_named() {
     assert!(report.skipped.is_empty());
     assert_eq!(report.jobs.len(), 3);
     assert!(report.judged.starts_with("a push"), "{}", report.judged);
-    assert!(!report.text(10).contains("skipped by the `if`"));
 }
 
 const STEPS: &str = "jobs:
@@ -717,7 +685,6 @@ fn every_step_says_whether_it_can_run_in_wasm_and_why_not() {
         report.wasm_line().unwrap(),
         "steps: 2 of 7 can run in WASM, 1 only on a node that allows native steps, 2 cannot, 1 are unsure, 1 are skipped by their `if`"
     );
-    assert!(report.text(10).contains("steps: 2 of 7 can run in WASM"));
     // the json has the steps from 1, and the same words
     let json = report.json();
     assert_eq!(json["steps_wasm"]["a"][1]["step"], 2);
@@ -806,4 +773,91 @@ fn a_program_of_the_kernel_of_the_host_is_missing_for_the_reason_kernel() {
     let report = of("      - run: sudo losetup -f disk.img\n");
     let found = finding(&report, "losetup");
     assert_eq!((found.verdict, found.kvm, found.reason), (Verdict::Missing, false, Some(Reason::Kernel)));
+}
+
+fn made(name: &str) -> PathBuf {
+    let folder = scripts(name, &[]);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn store_of(name: &str, tools: &[&str]) -> PathBuf {
+    let folder = scripts(name, &[]);
+    fs::create_dir_all(&folder).unwrap();
+    let rows: Vec<Value> = tools.iter().map(|t| json!({"name": t, "version": "1.0", "target": "wasm32-wasix", "size": 1})).collect();
+    fs::write(folder.join("index.json"), json!({"format": 1, "tools": rows, "tables": {}}).to_string()).unwrap();
+    folder
+}
+
+fn setup_of(master: Option<PathBuf>, cache: PathBuf, name: &str) -> crate::replicate::Setup {
+    crate::replicate::Setup {
+        own: None,
+        cache,
+        master: master.map(|folder| crate::location::Location::Folder(crate::location::Folder::Disk(folder))),
+        scratch: scripts(name, &[]).join("scratch"),
+    }
+}
+
+#[test]
+fn the_tool_list_is_the_live_store_and_the_header_says_so() {
+    let live = store_of("live", &["curl", "git", "python"]);
+    let setup = setup_of(Some(live), made("live-cache").join("cache.db"), "live-setup");
+    let catalogue = catalogue_from(&[], &setup, &crate::bundled::Bundled).unwrap();
+    assert_eq!(catalogue.len(), 3);
+    assert!(catalogue.source.starts_with("the live tool store"), "{}", catalogue.source);
+    assert!(catalogue.source.contains("(3 tools)"), "{}", catalogue.source);
+    assert!(catalogue.tool_of("curl").is_some() && catalogue.tool_of("git").is_some());
+    // the program of the workflow has a tool, so no finding says there is none
+    let workflow = workflow::read("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: curl x\n", "t.yml", &Options::default()).unwrap();
+    let report = check(&workflow, &catalogue, None);
+    assert_eq!(finding(&report, "curl").verdict, Verdict::Ok);
+    assert_eq!(report.tools, 3);
+}
+
+#[test]
+fn a_live_store_that_is_not_reached_falls_back_to_the_cache_and_says_why() {
+    let cache = made("fallback-cache").join("cache.db");
+    crate::bundled::Bundled
+        .sqlite(
+            &cache,
+            &[
+                "CREATE TABLE tools (name TEXT, version TEXT, target TEXT, size INTEGER)".to_string(),
+                "INSERT INTO tools VALUES ('curl', '8.4.0', 'wasm32-wasix', 1)".to_string(),
+            ],
+        )
+        .unwrap();
+    let nowhere = made("fallback-live").join("not-there");
+    let setup = setup_of(Some(nowhere), cache, "fallback-setup");
+    let catalogue = catalogue_from(&[], &setup, &crate::bundled::Bundled).unwrap();
+    assert_eq!(catalogue.len(), 1);
+    assert!(catalogue.source.starts_with("the local tool cache (1 tools); the live store was not used: "), "{}", catalogue.source);
+}
+
+#[test]
+fn with_no_tool_list_no_verdict_is_given_and_the_source_says_why() {
+    let nowhere = made("empty-live").join("not-there");
+    let setup = setup_of(Some(nowhere), made("empty-cache").join("no-cache.db"), "empty-setup");
+    let catalogue = catalogue_from(&[], &setup, &crate::bundled::Bundled).unwrap();
+    assert!(catalogue.is_empty());
+    assert!(catalogue.source.starts_with("no tool list: the live store was not used ("), "{}", catalogue.source);
+    let why = require_tool_list(&catalogue).unwrap_err();
+    assert!(why.contains("no tool list") && why.contains("Next:") && why.contains("--manifest"), "{why}");
+    // the old answer for such a list: every program "has no tool"; a test of the reading itself shows what the guard prevents
+    let workflow = workflow::read("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: curl x\n", "t.yml", &Options::default()).unwrap();
+    let report = check(&workflow, &catalogue, None);
+    assert!(finding(&report, "curl").verdict > Verdict::Patched, "an empty list gives a verdict of no tool: the guard has to stop before it is shown");
+    // a manifest named by the person is the list, and no store is asked besides it
+    let sample_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tools.json.sample").display().to_string();
+    let with_manifest = catalogue_from(&[sample_file], &setup, &crate::bundled::Bundled).unwrap();
+    assert!(!with_manifest.is_empty() && with_manifest.source.starts_with("tools.json"), "{}", with_manifest.source);
+}
+
+#[test]
+fn the_tools_the_store_lacks_are_listed_with_the_jobs_that_need_them() {
+    let report = of("      - run: gh pr list\n      - run: sudo apt-get install -y x\n      - run: codesign -s - x\n");
+    let rows = lacking(&report);
+    // gh has no build for WASI; apt-get is no tool to build; codesign stays native
+    assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["gh"]);
+    assert_eq!(rows[0].1, 1);
+    assert!(rows[0].2.contains("WASI"), "{}", rows[0].2);
 }

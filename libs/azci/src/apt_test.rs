@@ -93,28 +93,25 @@ fn the_groups_of_jobs_follow_the_worst_class() {
         recommends: true,
     })
     .collect();
-    let blocked: BTreeSet<String> = ["c".to_string()].into_iter().collect();
-    let summary = Summary::of(&uses, 4, &blocked, &table);
+    let summary = Summary::of(&uses, 4, &table);
     let group = |job: &str| summary.jobs.iter().find(|j| j.job == job).unwrap().group();
     assert_eq!(group("a"), Group::Store);
     assert_eq!(group("b"), Group::Toolchain);
     assert_eq!(group("c"), Group::Native);
     assert_eq!(group("d"), Group::Unknown);
     assert_eq!(summary.in_group(Group::Store), 1);
-    assert_eq!(summary.store_free(), 1);
     assert_eq!(summary.unknown, vec!["mystery".to_string()]);
     // the most used package first
     assert_eq!(summary.packages[0].package, "curl");
     assert_eq!(summary.packages[0].jobs, 3);
-    let text = summary.text();
-    assert!(text.contains("not in the table: mystery"), "{text}");
-    assert!(text.contains("1 jobs  only data and tools"), "{text}");
+    let document = summary.json();
+    assert_eq!(document["unknown_packages"][0], "mystery");
+    assert_eq!(document["totals"]["store"], 1);
 }
 
 #[test]
 fn no_packages_say_so() {
-    let summary = Summary::of(&[], 0, &BTreeSet::new(), &Table::builtin());
-    assert_eq!(summary.text(), "no job installs a package with apt");
+    let summary = Summary::of(&[], 0, &Table::builtin());
     assert_eq!(summary.json()["totals"]["jobs"], 0);
 }
 

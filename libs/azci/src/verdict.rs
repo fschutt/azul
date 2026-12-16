@@ -1,0 +1,417 @@
+//! One verdict for each job, and every reason for it.
+//!
+//! A job is ready for the WASM lane, needs a store tool, needs a native node or is GitHub-only. Whatever is not "ready" has at
+//! least one blocker, and a blocker always names the step, the exact command or `uses:` action, why it blocks and what fixes it.
+//! The lane of a job is the worst lane of its blockers, so a blocked job cannot be left without a reason.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+
+use crate::{
+    apt::{self, Class, PackageUse},
+    apt_index::{DeepSummary, Looked, Role},
+    catalogue::Catalogue,
+    check::{Finding, Need, Report, Verdict},
+    ready::Ask,
+    workflow::{What, Workflow},
+};
+
+/// The longest command shown for a step.
+const LONGEST_COMMAND: usize = 110;
+/// More blockers than this for one job are counted, not listed.
+const MOST_BLOCKERS: usize = 50;
+/// The programs of apt: their findings are replaced by what the packages say.
+pub const APT_PROGRAMS: [&str; 5] = ["apt-get", "apt", "apt-cache", "dpkg", "dpkg-query"];
+
+/// Where a job can run, from the best to the worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lane {
+    Wasm,
+    Tool,
+    Native,
+    GitHubOnly,
+}
+
+impl Lane {
+    pub fn name(self) -> &'static str {
+        match self {
+            Lane::Wasm => "wasm",
+            Lane::Tool => "tool",
+            Lane::Native => "native",
+            Lane::GitHubOnly => "github-only",
+        }
+    }
+
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Lane::Wasm => "ready for the WASM lane",
+            Lane::Tool => "needs a store tool",
+            Lane::Native => "needs a native node",
+            Lane::GitHubOnly => "GitHub-only",
+        }
+    }
+
+    const ALL: [Lane; 4] = [Lane::Wasm, Lane::Tool, Lane::Native, Lane::GitHubOnly];
+}
+
+/// One thing that keeps a job from the WASM lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocker {
+    pub lane: Lane,
+    /// From 0; `None` for a thing of the job as a whole (its runner).
+    pub step: Option<usize>,
+    /// The exact command, or `uses: action@version`.
+    pub what: String,
+    pub why: String,
+    pub fix: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobVerdict {
+    pub job: String,
+    pub lane: Lane,
+    pub blockers: Vec<Blocker>,
+    /// More blockers than are listed.
+    pub more: usize,
+    /// The jobs it takes artifacts or outputs from.
+    pub after: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Verdicts {
+    pub jobs: Vec<JobVerdict>,
+    /// The jobs the `if:` of the run leaves out.
+    pub skipped: Vec<String>,
+    /// The apt packages that the steps on a native node need, once each.
+    pub native_packages: BTreeSet<String>,
+}
+
+enum Kind {
+    Files,
+    Program,
+    Native,
+    Unknown,
+}
+
+/// What a package is: by its files when the indexes were read, else by the table.
+fn kind_of(package: &str, table: &apt::Table, looked: &BTreeMap<&str, &Looked>) -> Kind {
+    let by_table = || match table.lookup(package).0 {
+        Class::Data => Kind::Files,
+        Class::Tool => Kind::Program,
+        Class::Toolchain | Class::Native => Kind::Native,
+        Class::Unknown => Kind::Unknown,
+    };
+    match looked.get(package).map(|l| l.role) {
+        Some(Role::Data) => Kind::Files,
+        Some(Role::Store) | Some(Role::Meta) => Kind::Program,
+        Some(Role::LinkOnly | Role::Library | Role::Partial | Role::Native) => Kind::Native,
+        Some(Role::Unknown) | None => by_table(),
+    }
+}
+
+/// The text of the step: the `uses:` line, or the line of the script that starts `program`.
+fn command_text(workflow: &Workflow, cell: &str, step: Option<usize>, program: &str, prefer: Option<&str>) -> String {
+    let Some(job) = workflow.jobs.iter().find(|j| j.id == cell) else { return program.to_string() };
+    let Some(step) = step.and_then(|i| job.steps.get(i)) else { return format!("runs-on: {}", job.runs_on) };
+    let text = match &step.what {
+        What::Uses { action, version, .. } if version.is_empty() => format!("uses: {action}"),
+        What::Uses { action, version, .. } => format!("uses: {action}@{version}"),
+        What::Run { script, .. } => {
+            // a command that continues on the next line with a backslash is one command
+            let joined = script.replace("\\\r\n", " ").replace("\\\n", " ");
+            let lines: Vec<&str> = joined.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+            let has = |line: &str| line.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/')).any(|w| program.split('|').any(|p| w == p || w.rsplit('/').next() == Some(p)));
+            lines.iter().copied().find(|l| has(l) && prefer.is_none_or(|word| l.contains(word))).or_else(|| lines.iter().copied().find(|l| has(l))).or(lines.first().copied()).map(str::to_string).unwrap_or_else(|| step.name.clone())
+        }
+        What::Nothing => step.name.clone(),
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > LONGEST_COMMAND {
+        format!("{}...", text.chars().take(LONGEST_COMMAND).collect::<String>())
+    } else {
+        text
+    }
+}
+
+fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
+    let mut what = command_text(workflow, &f.cell, f.step, &f.what, None);
+    if let Some(via) = &f.via {
+        what = format!("{what} (in {via})");
+    }
+    let named = |why: &str| match f.reason {
+        Some(reason) => format!("{why} [reason: {}]", reason.name()),
+        None => why.to_string(),
+    };
+    let (lane, fix) = match (f.verdict, f.kind) {
+        (_, _) if f.reason.is_some() => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
+        (Verdict::Native, _) => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
+        (Verdict::Missing, Need::Runner) => (Lane::Native, "a node of that system runs it (azci node add): the WASM lane has Linux only".to_string()),
+        (Verdict::Missing, Need::Action) => (Lane::Tool, format!("the store has no WASM build for `{}`: add one, or replace the action with run lines that use store tools", f.what)),
+        (Verdict::Missing, _) => (Lane::Tool, format!("add a WASM build of `{}` to the store, or replace the step", f.what)),
+        _ => (Lane::Tool, "write the program's name in the script: a name made up when the script runs cannot be checked".to_string()),
+    };
+    Blocker { lane, step: f.step, what, why: named(&f.note), fix }
+}
+
+fn tool_for(package: &str, catalogue: &Catalogue, looked: &BTreeMap<&str, &Looked>) -> Option<String> {
+    let direct = catalogue.tool_of(package).map(|t| t.name.clone());
+    direct.or_else(|| {
+        let programs = looked.get(package).map(|l| l.files.programs.clone()).unwrap_or_default();
+        programs.iter().find_map(|p| catalogue.tool_of(p).map(|t| t.name.clone()))
+    })
+}
+
+/// The blockers of the apt steps of one job: one for each step and kind of package.
+fn apt_blockers(
+    workflow: &Workflow,
+    job: &str,
+    uses: &[&PackageUse],
+    table: &apt::Table,
+    catalogue: &Catalogue,
+    looked: &BTreeMap<&str, &Looked>,
+    native: &mut BTreeSet<String>,
+) -> Vec<Blocker> {
+    let mut steps: BTreeMap<Option<usize>, Vec<&PackageUse>> = BTreeMap::new();
+    for item in uses.iter().filter(|u| u.job == job) {
+        steps.entry(item.step).or_default().push(item);
+    }
+    let mut out = Vec::new();
+    for (step, items) in steps {
+        let cell = &items[0].cell;
+        let what = command_text(workflow, cell, step, "apt-get|apt", Some("install"));
+        let (mut files, mut programs, mut natives, mut unknown, mut dynamic) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new(), false);
+        for item in &items {
+            if item.dynamic {
+                dynamic = true;
+                continue;
+            }
+            match kind_of(&item.package, table, looked) {
+                Kind::Files => {
+                    files.insert(item.package.clone());
+                }
+                Kind::Program => {
+                    programs.insert(item.package.clone(), tool_for(&item.package, catalogue, looked));
+                }
+                Kind::Native => {
+                    natives.insert(item.package.clone());
+                }
+                Kind::Unknown => {
+                    unknown.insert(item.package.clone());
+                }
+            }
+        }
+        let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
+        let blocker = |lane, why: String, fix: String| Blocker { lane, step, what: what.clone(), why, fix };
+        if !files.is_empty() {
+            out.push(blocker(
+                Lane::Tool,
+                format!("no apt in the WASM lane; {} are plain files", list(&files)),
+                format!("give the files of {} as a store tool or as a folder of the checkout, and drop them from this apt step", list(&files)),
+            ));
+        }
+        for (package, tool) in &programs {
+            out.push(blocker(
+                Lane::Tool,
+                format!("no apt in the WASM lane; {package} is a program"),
+                match tool {
+                    Some(tool) => format!("the store tool `{tool}` replaces {package}: use it in the job instead of apt"),
+                    None => format!("the store has no tool for {package}: add one, then use it instead of apt"),
+                },
+            ));
+        }
+        if !natives.is_empty() {
+            native.extend(natives.iter().cloned());
+            out.push(blocker(
+                Lane::Native,
+                format!("native-only packages ({}): headers and libraries for a native link, and nothing is linked natively in the WASM lane", list(&natives)),
+                format!("this step belongs to a native node; the node needs: {}", list(&natives)),
+            ));
+        }
+        if !unknown.is_empty() {
+            out.push(blocker(
+                Lane::Tool,
+                format!("{} not in the table of packages, so what they hold is not known", list(&unknown)),
+                format!("add {} to apt-packages.toml with its class, or name the store tool that gives it", list(&unknown)),
+            ));
+        }
+        if dynamic {
+            out.push(blocker(
+                Lane::Tool,
+                "the list of packages is made up when the script runs".to_string(),
+                "write the package names in the step: then each one is checked".to_string(),
+            ));
+        }
+    }
+    out
+}
+
+/// The verdict of each job of the report, with every blocker named.
+pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue: &Catalogue, deep: Option<&DeepSummary>) -> Verdicts {
+    let looked: BTreeMap<&str, &Looked> = deep.map(|d| d.packages.iter().map(|p| (p.name.as_str(), p)).collect()).unwrap_or_default();
+    let uses: Vec<&PackageUse> = report.packages.iter().collect();
+    let mut native_packages = BTreeSet::new();
+    let mut jobs = Vec::new();
+    for key in report.jobs.keys() {
+        let mut blockers: Vec<Blocker> = Vec::new();
+        let apt_steps: BTreeSet<Option<usize>> = uses.iter().filter(|u| &u.job == key).map(|u| u.step).collect();
+        for finding in report.findings.iter().filter(|f| &f.job == key && f.verdict >= Verdict::Unsure) {
+            let is_apt = finding.kind == Need::Program && APT_PROGRAMS.contains(&finding.what.as_str());
+            if is_apt && apt_steps.contains(&finding.step) && finding.what != "dpkg" {
+                continue;
+            }
+            let mut blocker = from_finding(workflow, finding);
+            if is_apt {
+                blocker.why = "no apt in the WASM lane: the store gives the programs".to_string();
+                blocker.fix = "drop this step for the lane; use store tools for what the job needs".to_string();
+            }
+            blockers.push(blocker);
+        }
+        blockers.extend(apt_blockers(workflow, key, &uses, table, catalogue, &looked, &mut native_packages));
+        let readiness = report.readiness.get(key);
+        for demand in report.demands.iter().filter(|d| &d.job == key) {
+            // an apt step reaches the network, and its own blockers say what to do about it
+            let first = demand.what.split_whitespace().next().unwrap_or("");
+            if demand.kind == Ask::Network && APT_PROGRAMS.contains(&first) {
+                continue;
+            }
+            let cell = workflow.jobs.iter().find(|j| &j.key == key).map_or_else(|| key.clone(), |j| j.id.clone());
+            let named = if demand.kind == Ask::Secret { format!("secrets.{}", demand.what) } else { demand.what.clone() };
+            let what = match demand.step {
+                Some(_) => command_text(workflow, &cell, demand.step, &demand.what, None),
+                None => format!("{named} (read by the job itself, not by a step)"),
+            };
+            let blocker = match demand.kind {
+                Ask::Secret => Some((
+                    Lane::GitHubOnly,
+                    format!("reads the secret {} of the repository, which a node does not have", demand.what),
+                    "hand it over with `azci secret` on the machine that starts the run, or leave this job to GitHub".to_string(),
+                )),
+                Ask::Context => Some((
+                    Lane::GitHubOnly,
+                    format!("reads {}, which only a run on GitHub has", demand.what),
+                    format!("take {} out of the step, or leave this job to GitHub", demand.what),
+                )),
+                Ask::Network => Some((
+                    Lane::Native,
+                    format!("starts {}, and the guest of a job has no network of its own", demand.what),
+                    "run the job on a native node, or give the file as a store tool".to_string(),
+                )),
+                Ask::Artifact | Ask::Output => {
+                    let label = if demand.kind == Ask::Output {
+                        format!("needs.{}", demand.what)
+                    } else if demand.what == "*" {
+                        "the artifacts of the run: no job of this file makes it".to_string()
+                    } else {
+                        format!("artifact {}: no job of this file makes it", demand.what)
+                    };
+                    readiness.is_some_and(|r| r.context.contains(&label)).then(|| {
+                        (
+                            Lane::GitHubOnly,
+                            format!("takes {label}"),
+                            "a job of this file has to make it, or the run has to bring it from GitHub".to_string(),
+                        )
+                    })
+                }
+            };
+            if let Some((lane, why, fix)) = blocker {
+                blockers.push(Blocker { lane, step: demand.step, what, why, fix });
+            }
+        }
+        let mut seen = BTreeSet::new();
+        blockers.retain(|b| seen.insert((b.step, b.what.clone(), b.why.clone())));
+        blockers.sort_by(|a, b| a.step.cmp(&b.step).then(b.lane.cmp(&a.lane)));
+        let lane = blockers.iter().map(|b| b.lane).max().unwrap_or(Lane::Wasm);
+        let more = blockers.len().saturating_sub(MOST_BLOCKERS);
+        blockers.truncate(MOST_BLOCKERS);
+        let after = readiness.map(|r| r.after.iter().cloned().collect()).unwrap_or_default();
+        jobs.push(JobVerdict { job: key.clone(), lane, blockers, more, after });
+    }
+    Verdicts { jobs, skipped: report.skipped.clone(), native_packages }
+}
+
+/// The jobs that are blocked and have a blocker that is not fully named. Empty when every reason is whole.
+pub fn unnamed(verdicts: &Verdicts) -> Vec<String> {
+    let mut out = Vec::new();
+    for job in &verdicts.jobs {
+        if job.lane != Lane::Wasm && job.blockers.is_empty() {
+            out.push(format!("{}: {} without a blocker", job.job, job.lane.phrase()));
+        }
+        for blocker in &job.blockers {
+            let whole = !blocker.what.trim().is_empty() && !blocker.why.trim().is_empty() && !blocker.fix.trim().is_empty();
+            if !whole || blocker.why.contains("something else") || blocker.lane == Lane::Wasm {
+                out.push(format!("{}: a blocker is not named whole ({:?})", job.job, blocker.what));
+            }
+        }
+    }
+    out
+}
+
+impl Verdicts {
+    pub fn count(&self, lane: Lane) -> usize {
+        self.jobs.iter().filter(|j| j.lane == lane).count()
+    }
+
+    pub fn text(&self, header: &str) -> String {
+        let mut lines = vec![header.to_string()];
+        let mut sums: Vec<String> = Lane::ALL.iter().map(|l| format!("{} {}", self.count(*l), l.phrase())).collect();
+        if !self.skipped.is_empty() {
+            sums.push(format!("{} left out by an `if:` of the run", self.skipped.len()));
+        }
+        lines.push(sums.join(", "));
+        for lane in Lane::ALL {
+            let jobs: Vec<&JobVerdict> = self.jobs.iter().filter(|j| j.lane == lane).collect();
+            if jobs.is_empty() {
+                continue;
+            }
+            lines.push(String::new());
+            lines.push(format!("{} ({})", lane.phrase(), jobs.len()));
+            for job in jobs {
+                let after = if job.after.is_empty() { String::new() } else { format!("  (after {})", job.after.join(", ")) };
+                lines.push(format!("  {}{after}", job.job));
+                for blocker in &job.blockers {
+                    let step = blocker.step.map_or("job".to_string(), |s| format!("step {}", s + 1));
+                    lines.push(format!("    {step}: {}", blocker.what));
+                    lines.push(format!("      why: {}", blocker.why));
+                    lines.push(format!("      fix: {}", blocker.fix));
+                }
+                if job.more > 0 {
+                    lines.push(format!("    and {} more blockers (--json lists all of the first {MOST_BLOCKERS})", job.more));
+                }
+            }
+        }
+        if !self.skipped.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("left out by an `if:` of the run, or because a job they need is: {}", self.skipped.join(", ")));
+        }
+        if !self.native_packages.is_empty() {
+            let list = self.native_packages.iter().cloned().collect::<Vec<_>>().join(" ");
+            lines.push(String::new());
+            lines.push("a native node needs these apt packages, once for all the jobs above:".to_string());
+            lines.push(format!("  apt-get install -y {list}"));
+        }
+        lines.join("\n")
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "jobs": self.jobs.iter().map(|j| json!({
+                "job": j.job,
+                "verdict": j.lane.name(),
+                "says": j.lane.phrase(),
+                "after": j.after,
+                "blockers": j.blockers.iter().map(|b| json!({
+                    "lane": b.lane.name(), "step": b.step.map(|s| s + 1), "what": b.what, "why": b.why, "fix": b.fix,
+                })).collect::<Vec<_>>(),
+                "more_blockers": j.more,
+            })).collect::<Vec<_>>(),
+            "totals": Lane::ALL.iter().map(|l| (l.name(), self.count(*l))).collect::<BTreeMap<_, _>>(),
+            "skipped": self.skipped,
+            "native_packages": self.native_packages,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "verdict_test.rs"]
+mod tests;

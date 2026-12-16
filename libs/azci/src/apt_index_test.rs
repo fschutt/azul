@@ -297,8 +297,7 @@ fn jobs_are_sorted_by_what_their_packages_hold() {
     ];
     uses.push(PackageUse { dynamic: true, package: "$LIST".to_string(), ..used("e", "x") });
     uses.push(PackageUse { dynamic: true, package: "$LIST".to_string(), ..used("a", "x") });
-    let other: BTreeSet<String> = ["c".to_string()].into_iter().collect();
-    let summary = DeepSummary::of(&deep, &uses, &other, "ubuntu-22.04", "Release test");
+    let summary = DeepSummary::of(&deep, &uses, "ubuntu-22.04", "Release test");
     let standing = |job: &str| summary.jobs.iter().find(|j| j.job == job).unwrap().standing;
     // a list made up when the job runs hides nothing that is known to be native
     assert_eq!(standing("a"), Standing::Unknown);
@@ -309,15 +308,14 @@ fn jobs_are_sorted_by_what_their_packages_hold() {
     // build-essential is gcc and make: the sample has no tool for make
     assert_eq!(standing("f"), Standing::Native);
     assert_eq!(summary.in_standing(Standing::Native), 3);
-    assert!(summary.jobs.iter().find(|j| j.job == "c").unwrap().other_blocker);
-    // the source of nativeapp would unblock c and e (and c is also held by something else)
+    // the source of nativeapp would unblock c and e
     let source = summary.sources.iter().find(|s| s.0 == "nativesrc").unwrap();
     assert_eq!((source.1, source.2), (2, 2));
-    let text = summary.text();
-    assert!(text.contains("no tool for zzz-native-tool"), "{text}");
-    assert!(text.contains("nativesrc"), "{text}");
-    assert!(text.contains("stands for gcc, make"), "{text}");
     let document = summary.json();
+    let looked = |name: &str| summary.packages.iter().find(|p| p.name == name).unwrap();
+    assert!(looked("nativeapp").missing.iter().any(|m| m == "zzz-native-tool"));
+    assert!(looked("nativeapp").source == "nativesrc");
+    assert!(looked("build-essential").leaves.iter().any(|l| l == "gcc") && looked("build-essential").leaves.iter().any(|l| l == "make"));
     assert_eq!(document["totals"]["native"], 3);
     assert_eq!(document["packages"].as_array().unwrap().iter().filter(|p| p["package"] == "git").count(), 1);
 }

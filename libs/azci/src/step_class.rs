@@ -1005,33 +1005,6 @@ pub fn totals(jobs: &[JobClass]) -> Totals {
 }
 
 impl Totals {
-    pub fn text(&self) -> String {
-        let jobs: Vec<String> = Class::ALL.iter().map(|c| format!("{} {}", self.jobs[slot(*c)], c.name())).collect();
-        let steps: Vec<String> = Class::ALL.iter().map(|c| format!("{} {}", self.steps[slot(*c)], c.name())).collect();
-        let mut lines = vec![
-            format!("jobs   {}, {} unknown", jobs.join(", "), self.unknown_jobs),
-            format!("steps  {}, {} unknown", steps.join(", "), self.unknown_steps),
-            format!(
-                "WASM today {} jobs (generators with every tool in the store; {} more generators lack a tool)",
-                self.wasm_today, self.generator_needs_tools
-            ),
-            format!("cross toolchain {} jobs (builders: WASM with a cross toolchain)", self.cross_toolchain),
-            format!(
-                "runners {} jobs: {} run Rust tests that may be portable (the portability map decides), {} run something native; {} could use a Linux guest (a Linux runner), {} need a native lockdown if they stay native",
-                self.jobs[slot(Class::Runner)],
-                self.runner_maybe_wasm,
-                self.runner_native,
-                self.runner_guest_possible,
-                self.runner_lockdown
-            ),
-            format!("publishers {} jobs (network and secrets opt-in)", self.publisher),
-        ];
-        if self.weak_jobs > 0 {
-            lines.push(format!("{} jobs are classed by a rule of thumb (a script's own calls are not read)", self.weak_jobs));
-        }
-        lines.join("\n")
-    }
-
     pub fn json(&self) -> Value {
         let by_class = |counts: &[usize; 4], unknown: usize| {
             let mut map = serde_json::Map::new();
@@ -1055,30 +1028,6 @@ impl Totals {
             "weak_jobs": self.weak_jobs,
         })
     }
-}
-
-/// One line for each job, the unknown steps under it, and the totals.
-pub fn text(jobs: &[JobClass], limit: usize) -> String {
-    let mut lines = Vec::new();
-    for job in jobs.iter().take(limit) {
-        let mark = if job.weak { "~" } else { " " };
-        let maybe = if job.maybe_wasm { " [maybe WASM]" } else { "" };
-        lines.push(format!("{:<9}{mark} {:<34} {}{maybe}", job.class_name(), job.job, job.reason));
-        if job.class.is_none() {
-            for (step, text, why) in job.unknown.iter().skip(1).take(3) {
-                lines.push(format!("{:>47}step {step}: {text}: {why}", ""));
-            }
-            if job.unknown.len() > 4 {
-                lines.push(format!("{:>47}and {} more unknown steps", "", job.unknown.len() - 4));
-            }
-        }
-    }
-    if jobs.len() > limit {
-        lines.push(format!("and {} more jobs (--all lists them)", jobs.len() - limit));
-    }
-    lines.push(String::new());
-    lines.push(totals(jobs).text());
-    lines.join("\n")
 }
 
 pub fn json_of(jobs: &[JobClass]) -> Value {

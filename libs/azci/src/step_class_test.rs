@@ -275,7 +275,7 @@ fn the_totals_follow_the_classes() {
     assert_eq!(t.publisher, 1);
     assert_eq!(t.steps, [4, 2, 4, 2]);
     assert_eq!(t.unknown_steps, 2);
-    assert!(t.text().contains("2 generator, 1 builder, 2 runner, 1 publisher"), "{}", t.text());
+    assert_eq!(t.json()["jobs"]["runner"], 2);
     assert_eq!(t.json()["jobs"]["unknown"], 1);
 }
 

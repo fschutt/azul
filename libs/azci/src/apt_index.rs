@@ -38,7 +38,6 @@ const MOST_CLOSURE: usize = 5_000;
 /// A metapackage is followed this deep.
 const DEEPEST_META: usize = 3;
 /// The programs of a package named in a line.
-const MOST_NAMED: usize = 5;
 
 /// An image of GitHub Actions, the Ubuntu release it is made from and the architecture of its packages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,7 +548,6 @@ pub struct DeepJob {
     /// The source packages of its native programs.
     pub sources: BTreeSet<String>,
     pub dynamic: usize,
-    pub other_blocker: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -564,7 +562,7 @@ pub struct DeepSummary {
 }
 
 impl DeepSummary {
-    pub fn of(deep: &Deep, uses: &[crate::apt::PackageUse], blocked_by_other: &BTreeSet<String>, image: &str, index: &str) -> DeepSummary {
+    pub fn of(deep: &Deep, uses: &[crate::apt::PackageUse], image: &str, index: &str) -> DeepSummary {
         let mut named: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut dynamic: BTreeMap<&str, usize> = BTreeMap::new();
         for item in uses {
@@ -617,7 +615,6 @@ impl DeepSummary {
                 standing,
                 sources,
                 dynamic: dynamic_count,
-                other_blocker: blocked_by_other.contains(*job),
             });
         }
         // the source packages that would unblock the most jobs
@@ -646,67 +643,6 @@ impl DeepSummary {
         self.jobs.iter().filter(|j| j.standing == standing).count()
     }
 
-    pub fn text(&self) -> String {
-        let mut lines = vec![format!(
-            "deep apt inspection of {} ({}); recommends {}",
-            self.image,
-            self.index,
-            if self.recommends { "installed" } else { "left out (--no-install-recommends)" }
-        )];
-        lines.push(String::new());
-        lines.push(format!(
-            "{:<26} {:<22} {:<12} {:>5} {:>5} {:>5} {:>5}  {}",
-            "package", "files say", "hand table", "progs", "libs", "heads", "close", "source"
-        ));
-        for item in &self.packages {
-            let libs = item.files.shared + item.files.static_libs + item.files.link_libs;
-            lines.push(format!(
-                "{:<26} {:<22} {:<12} {:>5} {:>5} {:>5} {:>5}  {}",
-                item.name,
-                item.role.name(),
-                item.table.label(),
-                item.files.programs.len(),
-                libs,
-                item.files.headers,
-                item.closure,
-                item.source
-            ));
-            if matches!(item.role, Role::Native | Role::Partial) && !item.missing.is_empty() {
-                let shown: Vec<&str> = item.missing.iter().take(MOST_NAMED).map(String::as_str).collect();
-                let more = item.missing.len().saturating_sub(MOST_NAMED);
-                lines.push(format!(
-                    "    no tool for {}{} ({} of {} programs have one)",
-                    shown.join(", "),
-                    if more > 0 { format!(" and {more} more") } else { String::new() },
-                    item.in_store,
-                    item.in_store + item.missing.len()
-                ));
-            }
-            if item.role == Role::Meta && !item.leaves.is_empty() {
-                lines.push(format!("    stands for {}", item.leaves.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
-            }
-        }
-        lines.push(String::new());
-        lines.push("jobs by what their packages contain".to_string());
-        for standing in [Standing::StoreOnly, Standing::WithLinkOnly, Standing::Native, Standing::Unknown] {
-            lines.push(format!("  {:>3} jobs  {}", self.in_standing(standing), standing.name()));
-        }
-        lines.push(String::new());
-        lines.push("per job".to_string());
-        for job in &self.jobs {
-            let packages: Vec<String> = job.packages.iter().map(|(n, r)| format!("{n} ({})", r.name())).collect();
-            lines.push(format!("  {:<40} {}: {}", job.job, job.standing.name(), packages.join(", ")));
-        }
-        if !self.sources.is_empty() {
-            lines.push(String::new());
-            lines.push("source packages that would unblock the most jobs (jobs they touch, jobs they unblock alone)".to_string());
-            for (source, touched, alone) in self.sources.iter().take(20) {
-                lines.push(format!("  {source:<28} {touched:>3} jobs  {alone:>3} alone"));
-            }
-        }
-        lines.join("\n")
-    }
-
     pub fn json(&self) -> Value {
         json!({
             "image": self.image,
@@ -722,7 +658,7 @@ impl DeepSummary {
             "jobs": self.jobs.iter().map(|j| json!({
                 "job": j.job, "standing": j.standing.name(),
                 "packages": j.packages.iter().map(|(n, r)| json!({"package": n, "role": r.name()})).collect::<Vec<_>>(),
-                "sources": j.sources, "dynamic": j.dynamic, "other_blocker": j.other_blocker,
+                "sources": j.sources, "dynamic": j.dynamic,
             })).collect::<Vec<_>>(),
             "totals": {
                 "jobs": self.jobs.len(),

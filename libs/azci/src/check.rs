@@ -21,6 +21,7 @@ use crate::{
     apt::{self, PackageUse},
     apt_index,
     catalogue::{Catalogue, State},
+    ci_files,
     event::Event,
     expr::Tri,
     kvm,
@@ -28,6 +29,7 @@ use crate::{
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
+    verdict,
     workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
 };
 
@@ -226,16 +228,6 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
     checker.program_verdict(program)
 }
 
-impl Row {
-    /// The note, and the reason when there is one: `a Mac node [reason: os-sdk]`.
-    pub fn shown_note(&self) -> String {
-        match self.reason {
-            Some(reason) => format!("{} [reason: {}]", self.note, reason.name()),
-            None => self.note.clone(),
-        }
-    }
-}
-
 /// What one thing is worth on its own, in the table of what is wanted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -274,6 +266,8 @@ pub struct Report {
     pub judged: String,
     /// By the id of the job: each step, and whether it can run in WASM.
     pub steps_wasm: BTreeMap<String, Vec<StepWasm>>,
+    /// What each step needs besides its programs: secrets, context, network, artifacts.
+    pub demands: Vec<Demand>,
 }
 
 enum Rule {
@@ -1157,6 +1151,7 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
         skipped,
         judged: ready::judged_as(&workflow.facts),
         steps_wasm,
+        demands: checker.demands,
     }
 }
 
@@ -1215,19 +1210,7 @@ impl Report {
 
     /// The apt packages by package and by job, with the classes of `table`.
     pub fn apt(&self, table: &apt::Table) -> apt::Summary {
-        apt::Summary::of(&self.packages, self.apt_commands, &self.other_blockers(), table)
-    }
-
-    /// The keys of the jobs something else than apt keeps from running: a missing or native finding
-    /// that is not apt.
-    pub fn other_blockers(&self) -> BTreeSet<String> {
-        let apt_programs = ["apt-get", "apt", "apt-cache", "dpkg", "dpkg-query"];
-        self.findings
-            .iter()
-            .filter(|f| matches!(f.verdict, Verdict::Missing | Verdict::Native))
-            .filter(|f| !(f.kind == Need::Program && apt_programs.contains(&f.what.as_str())))
-            .map(|f| f.job.clone())
-            .collect()
+        apt::Summary::of(&self.packages, self.apt_commands, table)
     }
 
     /// The things found `ok`, by name, with how many steps use each.
@@ -1273,107 +1256,6 @@ impl Report {
         }
     }
 
-    /// The table of `--ready`: every job, the tools and what else it needs.
-    pub fn ready_text(&self) -> String {
-        let groups = self.ready_groups();
-        let mut lines = vec![format!("{:<36} {:<8} {}", "job", "tools", "needs")];
-        for group in READY_GROUPS {
-            for key in groups.get(group).into_iter().flatten() {
-                let verdict = self.jobs.get(*key).map_or("?", |v| v.name());
-                lines.push(format!("{:<36} {:<8} {}", key, verdict, self.ready_label(key)));
-            }
-        }
-        lines.push(String::new());
-        lines.push(format!(
-            "tool store: {} ({} tools). It gives programs; the guest of a job has no network of its own.",
-            self.source, self.tools
-        ));
-        lines.push("ready: the tools are ok and nothing else is needed. cargo build and cargo test are not counted as network:".to_string());
-        lines.push("the registry comes from the cargo home of the node. What a Python program opens is not read.".to_string());
-        lines.push(format!("A run is judged as {}.", self.judged));
-        lines.join("\n")
-    }
-
-    fn ready_summary(&self, limit: usize) -> Vec<String> {
-        let groups = self.ready_groups();
-        let mut lines = vec!["can a job start alone? (the tools first, then what else it needs)".to_string()];
-        for group in READY_GROUPS {
-            let jobs = groups.get(group).cloned().unwrap_or_default();
-            let mut names: Vec<&str> = jobs.iter().take(limit).copied().collect();
-            let more = jobs.len().saturating_sub(names.len());
-            if more > 0 {
-                names.push("...");
-            }
-            lines.push(format!("  {:<14} {:>3} jobs  {}", group, jobs.len(), names.join(", ")));
-        }
-        lines
-    }
-
-    pub fn text(&self, limit: usize) -> String {
-        let mut lines = vec![format!(
-            "{}: {} jobs ({} after the matrices), {} steps. Tools: {} ({} tools).",
-            self.file, self.defined_jobs, self.expanded_jobs, self.steps, self.source, self.tools
-        )];
-        if !self.skipped.is_empty() {
-            lines.push(format!(
-                "{} {} skipped by the `if` for this run (not read): {}",
-                self.skipped.len(),
-                if self.skipped.len() == 1 { "job is" } else { "jobs are" },
-                names_of(&self.skipped, 6)
-            ));
-        }
-        lines.push(String::new());
-        let rows = self.wanted();
-        for verdict in Verdict::ALL {
-            let jobs = self.jobs_with(verdict);
-            if verdict == Verdict::Unsure {
-                let steps: Vec<&Row> = rows.iter().filter(|r| r.verdict == Verdict::Unsure).collect();
-                let count: usize = steps.iter().map(|r| r.steps).sum();
-                lines.push(format!("unsure   {count:>3} steps"));
-                for row in steps.iter().take(limit) {
-                    lines.push(format!("  {:<28} {:>3} steps  {}", row.what, row.steps, row.shown_note()));
-                }
-                continue;
-            }
-            lines.push(format!("{:<8} {:>3} jobs", verdict.name(), jobs.len()));
-            if verdict == Verdict::Ok || verdict == Verdict::Patched {
-                continue;
-            }
-            for row in rows.iter().filter(|r| r.verdict == verdict).take(limit) {
-                lines.push(format!(
-                    "  {:<28} {:>3} jobs {:>3} steps  {}",
-                    row.what, row.jobs, row.steps, row.shown_note()
-                ));
-            }
-        }
-        lines.push(String::new());
-        lines.extend(self.ready_summary(limit));
-        lines.extend(self.wasm_line());
-        let patched: BTreeSet<&str> = self
-            .findings
-            .iter()
-            .filter(|f| f.verdict == Verdict::Patched)
-            .map(|f| f.what.as_str())
-            .collect();
-        if !patched.is_empty() {
-            let names: Vec<&str> = patched.into_iter().collect();
-            lines.push(format!("patched tools in use: {}", names.join(", ")));
-        }
-        for line in &self.diagnostics {
-            lines.push(format!("note: {line}"));
-        }
-        lines.push(String::new());
-        lines.push("step classes (generator, builder, runner, publisher):".to_string());
-        for line in step_class::totals(&self.classes).text().lines() {
-            lines.push(format!("  {line}"));
-        }
-        lines.push(String::new());
-        lines.push("azci check --ready      each job: ready, ready after, needs network, secret or context".to_string());
-        lines.push("azci check --wanted     the missing tools, by what they block".to_string());
-        lines.push("azci check --classes    the class of each job, and why".to_string());
-        lines.join("\n")
-    }
-
     fn ready_json(&self) -> Value {
         let none = Readiness::default();
         let by_job: BTreeMap<&str, Value> = self
@@ -1394,33 +1276,6 @@ impl Report {
             "jobs": by_job,
             "assumes": format!("the run is {}; cargo build and cargo test are not counted as network: the registry comes from the cargo home of the node; what a Python program opens is not read", self.judged),
         })
-    }
-
-    /// The table of `--wanted`: the things that are missing or native, most jobs first.
-    pub fn wanted_text(&self, limit: usize) -> String {
-        let mut lines = vec![format!(
-            "{:<30} {:>9} {:>9}  {:<7} {}",
-            "wanted", "blocks", "", "state", "note"
-        )];
-        let rows: Vec<Row> = self
-            .wanted()
-            .into_iter()
-            .filter(|r| r.verdict == Verdict::Missing || r.verdict == Verdict::Native)
-            .collect();
-        for row in rows.iter().take(limit) {
-            lines.push(format!(
-                "{:<30} {:>4} jobs {:>4} steps  {:<7} {}",
-                row.what,
-                row.jobs,
-                row.steps,
-                row.verdict.name(),
-                row.shown_note()
-            ));
-        }
-        if rows.len() > limit {
-            lines.push(format!("and {} more (--json lists all)", rows.len() - limit));
-        }
-        lines.join("\n")
     }
 
     /// By the key of the job: every program, action or runner that is not ok, with the verdict, the reason and the steps
@@ -1524,13 +1379,16 @@ impl Report {
     }
 }
 
-/// The first `most` of a list of names, and how many more there are.
-fn names_of(names: &[String], most: usize) -> String {
-    let shown: Vec<&str> = names.iter().take(most).map(String::as_str).collect();
-    match names.len().saturating_sub(most) {
-        0 => shown.join(", "),
-        more => format!("{}, and {more} more", shown.join(", ")),
-    }
+/// The programs the jobs start that the store has no build of and that have no reason to stay native: the tools that could be built
+/// for WASIX. `(program, jobs that need it, what the store says)`, the most jobs first.
+pub fn lacking(report: &Report) -> Vec<(String, usize, String)> {
+    report
+        .wanted()
+        .into_iter()
+        .filter(|row| row.kind == Need::Program && row.verdict == Verdict::Missing && row.reason.is_none())
+        .filter(|row| !verdict::APT_PROGRAMS.contains(&row.what.as_str()))
+        .map(|row| (row.what, row.jobs, row.note))
+        .collect()
 }
 
 /// The programs a run started, from a file with one name on a line, or `job<TAB>name`.
@@ -1583,29 +1441,20 @@ pub fn lock(observed: &BTreeSet<String>, catalogue: &Catalogue) -> Value {
 }
 
 struct Arguments {
+    /// The workflow files named; none, with no `ci:` word, means `ci:push`.
     files: Vec<String>,
+    /// `ci:push`, `ci:pr`, ...: the files of the checkout that this event starts.
+    ci: Option<String>,
     json: bool,
-    wanted: bool,
-    all: bool,
     manifests: Vec<String>,
     observed: Option<String>,
     write_lock: Option<String>,
     /// `--plan`: then the plan of each file, with these options of `plan`.
     plan: bool,
     forward: Vec<String>,
-    /// `--apt`: the apt packages by package and by job.
-    apt: bool,
-    apt_table: Option<String>,
-    /// `--deep`: read the package and contents indexes of the image.
-    deep: bool,
-    image: Option<String>,
-    /// `--called`: the jobs of the workflows a job calls are checked too.
+    /// The jobs of the workflows a job calls are checked too (`--no-called` leaves them out).
     called: bool,
-    /// `--classes`: the class of each job and its reason.
-    classes: bool,
-    /// `--ready`: each job, and what it needs besides its tools.
-    ready: bool,
-    /// `--event`: the run is this event (`workflow_dispatch`).
+    /// `--event`: the run of a named file is this event (`workflow_dispatch`).
     event: Option<String>,
     /// `--input name=value`: what a dispatch was given.
     inputs: Vec<String>,
@@ -1614,21 +1463,14 @@ struct Arguments {
 fn parse(args: &[String]) -> Result<Arguments, String> {
     let mut out = Arguments {
         files: Vec::new(),
+        ci: None,
         json: false,
-        wanted: false,
-        all: false,
         manifests: Vec::new(),
         observed: None,
         write_lock: None,
         plan: false,
         forward: Vec::new(),
-        apt: false,
-        apt_table: None,
-        deep: false,
-        image: None,
-        called: false,
-        classes: false,
-        ready: false,
+        called: true,
         event: None,
         inputs: Vec::new(),
     };
@@ -1637,22 +1479,14 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         let mut value = |what: &str| args.next().cloned().ok_or_else(|| format!("{what} needs a value"));
         match arg.as_str() {
             "--json" => out.json = true,
-            "--wanted" => out.wanted = true,
-            "--all" => out.all = true,
             "--manifest" => out.manifests.push(value("--manifest")?),
             "--observed" => out.observed = Some(value("--observed")?),
             "--write-lock" => out.write_lock = Some(value("--write-lock")?),
             "--plan" => out.plan = true,
-            "--apt" => out.apt = true,
-            "--apt-table" => out.apt_table = Some(value("--apt-table")?),
-            "--deep" => {
-                out.deep = true;
-                out.apt = true;
+            "--no-called" => {
+                out.called = false;
+                out.forward.push(arg.clone());
             }
-            "--image" => out.image = Some(value("--image")?),
-            "--called" => out.called = true,
-            "--classes" => out.classes = true,
-            "--ready" => out.ready = true,
             "--event" => {
                 let name = value("--event")?;
                 out.forward.push(arg.clone());
@@ -1670,10 +1504,22 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                 out.forward.push(arg.clone());
                 out.forward.push(value(arg)?);
             }
-            "--explain" | "--skip-unrunnable" | "--assume-runnable" | "--no-called" => out.forward.push(arg.clone()),
+            "--explain" | "--skip-unrunnable" | "--assume-runnable" => out.forward.push(arg.clone()),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            word if word.starts_with("ci:") => {
+                if out.ci.is_some() {
+                    return Err("name one ci:<event> word".to_string());
+                }
+                out.ci = Some(word.to_string());
+            }
             other => out.files.push(other.to_string()),
         }
+    }
+    if out.ci.is_some() && !out.files.is_empty() {
+        return Err("name workflow files or a ci:<event> word, not both".to_string());
+    }
+    if out.ci.is_some() && out.event.is_some() {
+        return Err("a ci:<event> word is the event: --event goes with a named file".to_string());
     }
     if out.write_lock.is_some() && out.observed.is_none() {
         return Err("--write-lock needs --observed <file>: the lock is made from what a run started".to_string());
@@ -1681,28 +1527,65 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
     Ok(out)
 }
 
-/// The tool list: the manifests named, then what the tool store has.
+/// The tool list of this machine: the manifests named (and then no store is asked for more), else your own store, else the live
+/// store (the master, `tools.azlin.io`), else the local cache with the reason the live store was not used. The first line of a
+/// report says which one it was and how many tools it holds.
 pub fn catalogue_of(manifests: &[String]) -> Result<Catalogue, String> {
+    catalogue_from(manifests, &crate::replicate::Setup::from_env()?, &crate::bundled::Bundled)
+}
+
+pub fn catalogue_from(manifests: &[String], setup: &crate::replicate::Setup, transport: &dyn azlin_secrets::Transport) -> Result<Catalogue, String> {
     let mut catalogue = Catalogue::default();
     for file in manifests {
         let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         let name = Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         catalogue.overlay(Catalogue::from_manifest(&text, &name)?);
     }
-    let setup = crate::replicate::Setup::from_env()?;
-    let store = match setup.own {
-        Some(own) => Some((own, "your tool store")),
-        None if setup.cache.is_file() => Some((
-            crate::location::Location::Database(crate::tools::Database::File(setup.cache.clone())),
-            "the local tool cache",
-        )),
-        None => None,
+    let from = |store: &crate::location::Location, name: &str| -> Result<Catalogue, String> {
+        let tools = crate::replicate::tools_of(store, transport, setup.scratch.join("own"))?;
+        Ok(Catalogue::from_store(&tools, &format!("{name} ({} tools)", tools.len())))
     };
-    if let Some((store, name)) = store {
-        let tools = crate::replicate::tools_of(&store, &crate::bundled::Bundled, setup.scratch.join("own"))?;
-        catalogue.overlay(Catalogue::from_store(&tools, name));
+    if let Some(own) = &setup.own {
+        catalogue.overlay(from(own, "your tool store")?);
+    } else if manifests.is_empty() {
+        let live = setup.master.as_ref().map(|master| (master, from(master, "the live tool store")));
+        match live {
+            Some((master, Ok(live))) if !live.is_empty() => {
+                let mut named = live;
+                if let crate::location::Location::Web(url) = master {
+                    named.source = named.source.replacen("the live tool store", &format!("the live tool store {}", url.trim_start_matches("https://")), 1);
+                }
+                catalogue.overlay(named);
+            }
+            other => {
+                let why = match other {
+                    Some((_, Ok(_))) => "it has no tools".to_string(),
+                    Some((_, Err(why))) => why,
+                    None => "no live store is named".to_string(),
+                };
+                if setup.cache.is_file() {
+                    let cache = crate::location::Location::Database(crate::tools::Database::File(setup.cache.clone()));
+                    let mut cached = from(&cache, "the local tool cache")?;
+                    cached.source = format!("{}; the live store was not used: {why}", cached.source);
+                    catalogue.overlay(cached);
+                } else {
+                    catalogue.source = format!("no tool list: the live store was not used ({why}) and there is no local cache");
+                }
+            }
+        }
     }
     Ok(catalogue)
+}
+
+/// With no tool list every program would be reported as missing: no verdict is better than a wrong one.
+pub fn require_tool_list(catalogue: &Catalogue) -> Result<(), String> {
+    if catalogue.is_empty() {
+        return Err(format!(
+            "{}\nNext: connect to the internet for the live tool store, or name a tool list with --manifest tools.json",
+            catalogue.source_or_none()
+        ));
+    }
+    Ok(())
 }
 
 pub fn repo_root() -> Option<std::path::PathBuf> {
@@ -1723,16 +1606,32 @@ fn apt_folder() -> Result<std::path::PathBuf, String> {
     Ok(setup.cache.with_file_name("apt"))
 }
 
-/// Deep apt inspection of the packages of a report: the indexes of the image are fetched (or found by
-/// digest in the folder), the closures are read, the contents index gives the files.
+/// The image of the apt jobs: the `runs-on` of the first job that installs a package (`ubuntu-22.04` when it names none of the four).
+fn image_label(workflow: &Workflow, report: &Report) -> &'static str {
+    let runs_on = report
+        .packages
+        .first()
+        .and_then(|p| workflow.jobs.iter().find(|j| j.id == p.cell || j.key == p.job))
+        .map(|j| j.runs_on.to_ascii_lowercase())
+        .unwrap_or_default();
+    let arm = runs_on.contains("arm");
+    match (runs_on.contains("24.04") || runs_on.contains("latest"), arm) {
+        (true, false) => "ubuntu-24.04",
+        (true, true) => "ubuntu-24.04-arm",
+        (false, true) => "ubuntu-22.04-arm",
+        (false, false) => "ubuntu-22.04",
+    }
+}
+
+/// The package and contents indexes of the image: fetched, or found by digest in the folder. The closures are read and the
+/// contents index gives the files.
 fn deep_apt(
     report: &Report,
     catalogue: &Catalogue,
     table: &apt::Table,
-    image: Option<&str>,
+    label: &str,
 ) -> Result<apt_index::DeepSummary, String> {
-    let label = image.unwrap_or("ubuntu-22.04");
-    let image = apt_index::image_of(label).ok_or_else(|| format!("--image {label}: use ubuntu-22.04, ubuntu-24.04, ubuntu-22.04-arm or ubuntu-24.04-arm"))?;
+    let image = apt_index::image_of(label).ok_or_else(|| format!("{label}: no index for this image"))?;
     let folder = apt_folder()?;
     let mirror = apt_index::load_mirror(image, &folder, &mut |line| crate::say(&format!("apt: {line}")))?;
     let index = apt_index::read_packages(&mirror.packages)?;
@@ -1751,30 +1650,33 @@ fn deep_apt(
     let any_with = report.packages.iter().any(|p| p.recommends);
     let deep = apt_index::Deep { index: &index, files, catalogue, table, recommends: any_with };
     let release: Vec<&str> = mirror.release.split('+').map(|d| d.get(..12).unwrap_or(d)).collect();
-    Ok(apt_index::DeepSummary::of(&deep, &report.packages, &report.other_blockers(), image.name, &format!("Release {}", release.join("+"))))
+    Ok(apt_index::DeepSummary::of(&deep, &report.packages, image.name, &format!("Release {}", release.join("+"))))
 }
 
-/// `azci check [file.yml ...] [--wanted] [--json] [--all] [--manifest tools.json]
-/// [--observed trace] [--write-lock file]`
+/// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
+/// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
-    let files: Vec<std::path::PathBuf> = if options.files.is_empty() {
-        let root = repo_root().ok_or("no .github/workflows here; name a workflow file")?;
-        crate::workflow::find(&root)
-    } else {
-        options.files.iter().map(std::path::PathBuf::from).collect()
+    let word = options.ci.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
+    let mut notes: Vec<String> = Vec::new();
+    let mut branch: Option<String> = None;
+    let (files, event): (Vec<std::path::PathBuf>, Option<Event>) = match &word {
+        Some(word) => {
+            let root = repo_root().ok_or("no .github/workflows here; name a workflow file")?;
+            let name = ci_files::event_of(word)?;
+            branch = ci_files::current_branch(&root);
+            let selection = ci_files::select(&root, &name, branch.as_deref())?;
+            notes = selection.notes;
+            if selection.files.is_empty() {
+                return Err(format!("{word} starts no workflow file here:\n  {}", notes.join("\n  ")));
+            }
+            (selection.files, Event::from_args(Some(&name), &options.inputs)?)
+        }
+        None => (options.files.iter().map(std::path::PathBuf::from).collect(), Event::from_args(options.event.as_deref(), &options.inputs)?),
     };
-    if files.is_empty() {
-        return Err("no workflow files".to_string());
-    }
     let catalogue = catalogue_of(&options.manifests)?;
-    if catalogue.is_empty() {
-        crate::say("note: there is no tool list (no store, no cache, no --manifest), so no program has a tool");
-    }
-    let table = match &options.apt_table {
-        Some(file) => apt::Table::read(Path::new(file))?,
-        None => apt::Table::builtin(),
-    };
+    require_tool_list(&catalogue)?;
+    let table = apt::Table::builtin();
     // the workarounds that are built in, and those in the folder of the store: a folder that cannot be read is an error
     let store = crate::job::Store::open_default().ok();
     let workarounds = crate::workaround_cmd::load(store.as_ref())?;
@@ -1785,10 +1687,17 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         None => None,
     };
-    let event = Event::from_args(options.event.as_deref(), &options.inputs)?;
     let (mut code, mut documents) = (0u8, Vec::new());
+    let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for file in &files {
-        let workflow_options = crate::workflow::options_with(file, event.as_ref());
+        let mut workflow_options = crate::workflow::options_with(file, event.as_ref());
+        if let (Some(event), Some(branch)) = (&event, &branch) {
+            if event.name == "push" {
+                workflow_options.facts.set("github.ref", crate::expr::Value::Text(format!("refs/heads/{branch}")));
+                workflow_options.facts.set("github.ref_name", crate::expr::Value::Text(branch.clone()));
+                workflow_options.facts.set("github.ref_type", crate::expr::Value::Text("branch".to_string()));
+            }
+        }
         let root = workflow_options.root.clone();
         let mut workflow = crate::workflow::read_file(file, &workflow_options)?;
         if options.called {
@@ -1799,46 +1708,49 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let mut document = report.json();
         let summary = report.apt(&table);
         document["apt"] = summary.json();
-        let (workaround_text, workaround_value) = crate::workaround_cmd::for_check(
-            &workflow,
-            &report,
-            root.as_deref(),
-            &workarounds,
-            if options.all { usize::MAX } else { 12 },
-        );
-        document["workarounds"] = workaround_value;
-        let mut text = if options.apt {
-            let mut text = summary.text();
-            if options.deep && !summary.jobs.is_empty() {
-                let deep = deep_apt(&report, &catalogue, &table, options.image.as_deref())?;
-                document["apt_deep"] = deep.json();
-                text.push_str("\n\n");
-                text.push_str(&deep.text());
-            }
-            text
-        } else if options.wanted {
-            report.wanted_text(if options.all { usize::MAX } else { 40 })
-        } else if options.classes {
-            step_class::text(&report.classes, usize::MAX)
-        } else if options.ready {
-            report.ready_text()
+        // a job that installs packages: the indexes of its image say what the packages hold; offline, the table is used
+        let mut apt_note = None;
+        let deep = if report.packages.is_empty() {
+            None
         } else {
-            let mut text = report.text(if options.all { usize::MAX } else { 12 });
-            if !summary.jobs.is_empty() {
-                text.push_str(&format!(
-                    "\napt: {} packages in {} jobs; {} jobs need only data or tools, {} a toolchain, {} native-only packages, {} unknown. azci check --apt lists them",
-                    summary.packages.len(),
-                    summary.jobs.len(),
-                    summary.in_group(apt::Group::Store),
-                    summary.in_group(apt::Group::Toolchain),
-                    summary.in_group(apt::Group::Native),
-                    summary.in_group(apt::Group::Unknown)
-                ));
+            match deep_apt(&report, &catalogue, &table, image_label(&workflow, &report)) {
+                Ok(deep) => {
+                    document["apt_deep"] = deep.json();
+                    Some(deep)
+                }
+                Err(why) => {
+                    apt_note = Some(format!("the package indexes were not read ({why}): the table of package classes is used"));
+                    None
+                }
             }
-            text.push('\n');
-            text.push_str(workaround_text.trim_end());
-            text
         };
+        let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, deep.as_ref());
+        let unnamed = verdict::unnamed(&verdicts);
+        if !unnamed.is_empty() {
+            return Err(format!("internal: a blocker has no reason: {}", unnamed.join("; ")));
+        }
+        document["verdicts"] = verdicts.json();
+        let lacks = lacking(&report);
+        document["missing_tools"] = json!(lacks.iter().map(|(program, jobs, note)| json!({"program": program, "jobs": jobs, "store_has_it": false, "note": note})).collect::<Vec<_>>());
+        for (program, jobs, note) in lacks {
+            let entry = lacking_all.entry(program).or_insert((0, note));
+            entry.0 += jobs;
+        }
+        let (workaround_text, workaround_value) = crate::workaround_cmd::for_check(&workflow, &report, root.as_deref(), &workarounds, 12);
+        document["workarounds"] = workaround_value;
+        let header = format!(
+            "{}: {} jobs ({} after the matrices), {} steps; judged as {}. Tools: {} ({} tools).",
+            report.file, report.defined_jobs, report.expanded_jobs, report.steps, report.judged, report.source, report.tools
+        );
+        let mut text = verdicts.text(&header);
+        text.push('\n');
+        text.extend(report.wasm_line().map(|line| format!("\n{line}")));
+        for line in notes.iter().chain(apt_note.iter()).chain(report.diagnostics.iter()) {
+            text.push_str(&format!("\nnote: {line}"));
+        }
+        if !workaround_text.trim().is_empty() {
+            text.push_str(&format!("\n{}", workaround_text.trim_end()));
+        }
         if let Some(observed) = &observed {
             let (missed, unused) = compare(&report, observed);
             document["observed"] = json!({"programs": observed.len(), "missed": missed, "never_started": unused});
@@ -1854,6 +1766,13 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         if !options.json {
             crate::say(&text);
         }
+    }
+    if !options.json && !lacking_all.is_empty() {
+        let mut rows: Vec<(&String, &(usize, String))> = lacking_all.iter().collect();
+        rows.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
+        let mut lines = vec!["tools the jobs need that the store lacks (each could be built for WASIX):".to_string(), format!("  {:<22} {:>4}  {}", "program", "jobs", "the store")];
+        lines.extend(rows.iter().map(|(program, (jobs, note))| format!("  {program:<22} {jobs:>4}  no: {note}")));
+        crate::say(&lines.join("\n"));
     }
     if let (Some(file), Some(observed)) = (&options.write_lock, &observed) {
         let lock = lock(observed, &catalogue);
