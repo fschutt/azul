@@ -629,7 +629,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "__watch-github" => return ghwatch::process(&store, rest),
         "hook-run" => return jobhook::hook_run(&store, rest),
         "logs" => return logs::command(&store, rest),
-        "log" => return Err("`azci log` is `azci logs` now: azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]".to_string()),
+        "log" => return Err("there is no command \"log\". Did you mean azci logs? azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]".to_string()),
         "cancel" => {
             let job = job_named(&store, rest)?;
             let state = runner::cancel(&job)?;

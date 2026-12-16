@@ -1,6 +1,6 @@
 //! One resolver for `--node <name>`. A node is this machine, an ssh node, a member of the mesh or a forge node, and it differs
 //! from the others only in how it was added. The name is looked up in that order for every verb, so `azci run --node box`
-//! reaches a mesh member the same way as an ssh node. A name that nothing knows prints every node that is known.
+//! reaches a mesh member the same way as an ssh node. A name that no node answers to prints every node that is known.
 
 use crate::{forge, job::Store, mesh, node::Node, system};
 
@@ -147,7 +147,7 @@ pub fn on_other(store: &Store, found: &Resolved, args: &[String]) -> Result<u8, 
     match found {
         Resolved::Mesh(name) if verb == "run" => mesh::verbs::run_on(store, name, rest),
         Resolved::Mesh(name) => Err(format!(
-            "a job on the mesh member {name:?} has no code on this machine yet, so `azci {verb} --node {name}` has nothing to follow\n\
+            "a job on the mesh member {name:?} has no code on this machine yet, so `azci {verb} --node {name}` has no job to follow\n\
              Next: azci run --node {name} -- '<command>' streams the log and returns the exit code of the job"
         )),
         Resolved::Forge(name) if matches!(verb, "status" | "wait" | "logs") => {

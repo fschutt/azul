@@ -1077,7 +1077,7 @@ fn pulse_digest(store: &Store, job: &Job, event: Event, intent: &Intent, now: u6
     let line = agent::running_line(store, job, now);
     let text = match event {
         Event::Wake => format!(
-            "azci woke you at the time you asked for, {} after the start of the job. Nothing has ended: {line} The log so far: azci logs {n}. azci wakes you again when the job ends.",
+            "azci woke you at the time you asked for, {} after the start of the job. The job has not ended: {line} The log so far: azci logs {n}. azci wakes you again when the job ends.",
             agentcfg::show_seconds(intent.wake_after_s.unwrap_or(0))
         ),
         _ => format!("azci looked at the job: {line} The log so far: azci logs {n}"),

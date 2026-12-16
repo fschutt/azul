@@ -84,7 +84,7 @@ fn a_number_is_refused_with_the_words_for_a_code() {
     store.create(&Spec::default()).unwrap();
     for typed in ["7", "12"] {
         let why = store.job_named(typed).unwrap_err();
-        assert!(why.contains("job number of an older azci") && why.contains("abc-defg-hij") && why.contains("azci status"), "{why}");
+        assert!(why.contains("is not a job code. A job code looks like abc-defg-hij") && why.contains("use the code azci run printed") && why.contains("azci status"), "{why}");
     }
     let why = store.job_named("not a code").unwrap_err();
     assert!(why.contains("is not a job code") && why.contains("abc-defg-hij"), "{why}");

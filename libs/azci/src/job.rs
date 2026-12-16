@@ -47,12 +47,7 @@ impl Code {
     /// What a person typed, or the words that say what to type.
     pub fn read(text: &str) -> Result<Code, String> {
         Code::parse(text).ok_or_else(|| {
-            let shape = azlin_readcode::shape(&CODE_GROUPS);
-            if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) {
-                format!("{text:?} is a job number of an older azci: a job has a code now, like abc-defg-hij ({shape}). Type the code `azci run` printed, or find it with `azci status`")
-            } else {
-                format!("{text:?} is not a job code: a code looks like abc-defg-hij ({shape}), in any case, the dashes may be left out. `azci status` lists the jobs with their codes")
-            }
+            format!("{text:?} is not a job code. A job code looks like abc-defg-hij: use the code azci run printed, or find it with azci status")
         })
     }
 

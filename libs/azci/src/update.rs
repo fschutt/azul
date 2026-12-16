@@ -420,8 +420,8 @@ pub fn hint_text(
     Some(blocks.join("\n"))
 }
 
-/// What `azci run` prints after the job code: from what was read of the nodes earlier, and nothing is sent. `None`: nothing
-/// to say, or the warning is off.
+/// What `azci run` prints after the job code: from what was read of the nodes earlier, and no message is sent. `None`: there is
+/// no hint to give, or the warning is off.
 pub fn hint(store: &Store, variable: Option<&str>) -> Option<String> {
     let set = settings(store, variable);
     if !set.on {

@@ -84,8 +84,8 @@ fn an_unknown_name_lists_every_node_with_its_kind_and_a_next_line() {
     ssh_node(&store, "vm");
     ssh_node(&store, "both");
     forge_node(&store, "gh");
-    let why = resolve_in(&store, "nothing", Some("laptop"), &members(&["both", "pc"])).unwrap_err();
-    assert!(why.starts_with("there is no node \"nothing\"; the nodes are: here (this machine), "), "{why}");
+    let why = resolve_in(&store, "ghost", Some("laptop"), &members(&["both", "pc"])).unwrap_err();
+    assert!(why.starts_with("there is no node \"ghost\"; the nodes are: here (this machine), "), "{why}");
     for want in ["both (ssh, mesh)", "vm (ssh)", "pc (mesh)", "gh (forge)", "\nNext: azci list"] {
         assert!(why.contains(want), "{want}: {why}");
     }

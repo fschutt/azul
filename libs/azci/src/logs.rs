@@ -82,7 +82,7 @@ pub fn parse(args: &[String]) -> Result<(String, Options), String> {
                 options.tail = Some(text.parse().map_err(|_| format!("--tail {text:?} is not a number of lines\n{USAGE}"))?);
             }
             "--since" => options.since_ms = Some(parse_since(&value("--since")?)?),
-            "-n" => return Err(format!("`-n N` is `--tail N` now: azci logs CODE --tail N\n{USAGE}")),
+            "-n" => return Err(format!("-n is not an option of azci logs. Use --tail N: azci logs CODE --tail N\n{USAGE}")),
             other if other.starts_with('-') => return Err(format!("unknown option {other}\n{USAGE}")),
             name => {
                 if code.replace(name.to_string()).is_some() {

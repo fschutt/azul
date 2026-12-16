@@ -565,7 +565,7 @@ pub fn print_view(view: &View) {
     }
 }
 
-/// The names of the other members of the mesh of this machine, read from the file (nothing is asked on the network).
+/// The names of the other members of the mesh of this machine, read from the file (the network is not asked).
 pub fn member_names() -> Vec<String> {
     let Ok(home) = Home::open() else { return Vec::new() };
     let Ok(Some(signed)) = devices::load(&home) else { return Vec::new() };

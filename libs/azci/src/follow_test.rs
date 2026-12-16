@@ -92,7 +92,7 @@ fn wait_takes_several_jobs_and_says_what_is_wrong() {
     assert_eq!(parse_wait(&words(&[&typed])).unwrap().ids, vec![c(3)]);
     assert!(parse_wait(&[]).unwrap_err().contains("which job"));
     assert!(parse_wait(&words(&["x"])).unwrap_err().contains("is not a job code"));
-    assert!(parse_wait(&words(&["12"])).unwrap_err().contains("job number of an older azci"));
+    assert!(parse_wait(&words(&["12"])).unwrap_err().contains("is not a job code. A job code looks like abc-defg-hij"));
     assert!(parse_wait(&words(&[&three, "--soon"])).unwrap_err().contains("unknown option --soon"));
     assert!(parse_wait(&words(&[&three, "--timeout"])).is_err());
     assert!(parse_wait(&words(&[&three, "--timeout", "3d"])).unwrap_err().contains("not a time"));

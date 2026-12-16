@@ -814,7 +814,7 @@ fn the_session_is_woken_at_the_latest_time_with_the_digest_still_running() {
     assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 2 * 3600)), Delivery::Done);
     let said = texts(&fake);
     assert_eq!(said.len(), 2, "the wake at the latest time, and the one of the end: {said:?}");
-    assert!(said[0].starts_with("azci woke you at the time you asked for, 1h after the start of the job. Nothing has ended: job "), "{}", said[0]);
+    assert!(said[0].starts_with("azci woke you at the time you asked for, 1h after the start of the job. The job has not ended: job "), "{}", said[0]);
     assert!(said[1].starts_with("azci job ") && said[1].contains("passed"), "{}", said[1]);
     assert_eq!(Pulse::read(&j).resumes, 1);
 }

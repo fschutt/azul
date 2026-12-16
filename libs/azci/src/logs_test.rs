@@ -42,7 +42,7 @@ fn the_flags_of_logs_are_the_ones_of_kubectl() {
 fn a_wrong_flag_says_what_to_type() {
     assert!(parse(&[]).unwrap_err().contains("which job"));
     assert!(parse(&words(&["-f"])).unwrap_err().contains("which job"));
-    assert!(parse(&words(&["abc-defg-hjk", "-n", "5"])).unwrap_err().contains("`-n N` is `--tail N` now"));
+    assert!(parse(&words(&["abc-defg-hjk", "-n", "5"])).unwrap_err().contains("-n is not an option of azci logs. Use --tail N"));
     assert!(parse(&words(&["abc-defg-hjk", "--tail"])).unwrap_err().contains("--tail needs a value"));
     assert!(parse(&words(&["abc-defg-hjk", "--tail", "many"])).unwrap_err().contains("not a number of lines"));
     assert!(parse(&words(&["abc-defg-hjk", "--since", "soon"])).unwrap_err().contains("is not a time"));
@@ -143,6 +143,6 @@ fn logs_takes_a_code_and_refuses_what_is_not_one() {
     let store = store("command");
     let job = job_with(&store, "x\ny\n", Status::Passed);
     assert_eq!(command(&store, &words(&[&job.code.to_string(), "--tail", "1"])), Ok(0));
-    assert!(command(&store, &words(&["7"])).unwrap_err().contains("job number of an older azci"));
+    assert!(command(&store, &words(&["7"])).unwrap_err().contains("is not a job code. A job code looks like abc-defg-hij"));
     assert!(command(&store, &words(&["zzz-zzzz-zzz"])).unwrap_err().contains("there is no job"));
 }
