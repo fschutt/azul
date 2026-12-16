@@ -1714,7 +1714,7 @@ jobs:
         run: |
           set -o pipefail
           # Its tests are those of the in-memory keyring (`memory-keyring`: the keyring of the tests, a map of the process).
-          cargo test -p azlin-storage-azul --lib --features memory-keyring --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
+          cargo test -p azlin-storage-azul --lib --features memory-keyring,link-dynamic --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-storage-azul-tests.txt
 
       - name: Run azlin-workspace-core tests

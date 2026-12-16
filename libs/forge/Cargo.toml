@@ -44,7 +44,7 @@ real-github-tests = []
 testing = ["azlin-storage/testing"]
 # The git credential helper's keyring is the OS keyring through libazul (azlin-storage's
 # `AzulKeyring`). Without it the helper refuses to run: it never keeps a secret in a file of its own.
-os-keyring = ["dep:azlin-storage-azul"]
+os-keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
 
 [lib]
 name = "azul_forge"

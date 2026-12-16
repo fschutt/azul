@@ -76,7 +76,7 @@ encryption = ["azlin-mail-core/encryption", "azlin-cloud-kit/encryption", "azlin
 # The OS keyring (Keychain, Credential Manager, the Secret Service) through azul's blocking keyring
 # calls: azlin-storage's AzulKeyring, which links libazul (AZ_LINK_PATH) - the build the apps
 # ship. Without it the secrets are the state folder's 0600 file.
-os-keyring = ["dep:azlin-storage-azul"]
+os-keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
 # azul-bridge-tray (src/tray_main.rs): `serve` with a menu-bar / tray item, with the OS keyring and the
 # kit's secret clipboard (the password it copies is concealed and taken off again: azlin-appkit's
 # `azul` feature links libazul the same way).
