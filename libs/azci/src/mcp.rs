@@ -13,8 +13,9 @@
 use std::{
     fs,
     io::{self, BufRead, Read, Write},
+    path::PathBuf,
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_agent_kit::rpc::{self, whole, Handler, Reply, Spec, Tool};
@@ -24,7 +25,8 @@ use crate::{
     agent::{self, Advice, Caller},
     follow,
     job::{now_ms, Code, Job, Store},
-    runner,
+    nodes::{self, Resolved},
+    remote, runner, system,
 };
 
 /// The longest wait of one `azci_wait`: a tool call of the client has a timeout of its own.
@@ -39,28 +41,28 @@ const MOST_RUN_BYTES: usize = 300;
 /// A log of more than this is not counted line by line.
 const MOST_COUNTED_LOG: u64 = 64 << 20;
 /// What the client is told about the server: how its tools are used together.
-pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one with azci_run, then call azci_wait, which answers once when the job ends. For a GitHub Actions run call azci_watch_github once, then azci_wait on its job: azci looks at GitHub for you.";
+pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: azci_run starts one and azci_wait answers once when it ends. For a GitHub Actions run call azci_watch_github once, then azci_wait on its job.";
 
 static TOOLS: [Tool; 5] = [
     Tool {
         name: "azci_run",
-        description: "Starts a shell command as a background job in the network of this machine (network names it) and returns its code and an estimate at once.",
-        schema: r#"{"type":"object","properties":{"command":{"type":"string"},"network":{"type":"string"}},"required":["command"]}"#,
+        description: "Starts a shell command as a background job (node: where, network: which one) and returns its code and an estimate at once.",
+        schema: r#"{"type":"object","properties":{"command":{"type":"string"},"node":{"type":"string"},"network":{"type":"string"}},"required":["command"]}"#,
     },
     Tool {
         name: "azci_wait",
-        description: "Waits up to timeout_s (at most 540) for the jobs to end and answers once, or says still_running with the estimated end and you call it again.",
-        schema: r#"{"type":"object","properties":{"jobs":{"type":"array","items":{"type":"string"}},"timeout_s":{"type":"integer"}},"required":["jobs"]}"#,
+        description: "Waits up to timeout_s (at most 540) for the jobs to end and answers once, or says still_running and you call it again.",
+        schema: r#"{"type":"object","properties":{"jobs":{"type":"array","items":{"type":"string"}},"node":{"type":"string"},"timeout_s":{"type":"integer"}},"required":["jobs"]}"#,
     },
     Tool {
         name: "azci_logs",
-        description: "Gives the last lines of a job's log (tail, 40 by default), or of one step of a workflow job; a longer log is a path and a command.",
-        schema: r#"{"type":"object","properties":{"job":{"type":"string"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
+        description: "Gives the last lines of a job's log (tail, 40 by default) or of one step of a workflow job; a longer log is a path and a command.",
+        schema: r#"{"type":"object","properties":{"job":{"type":"string"},"node":{"type":"string"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
     },
     Tool {
         name: "azci_cancel",
         description: "Stops a job.",
-        schema: r#"{"type":"object","properties":{"job":{"type":"string"}},"required":["job"]}"#,
+        schema: r#"{"type":"object","properties":{"job":{"type":"string"},"node":{"type":"string"}},"required":["job"]}"#,
     },
     Tool {
         name: "azci_watch_github",
@@ -86,19 +88,44 @@ pub static SPEC: Spec = Spec {
 
 /// Starts a job. The server asks it for the command, and the answer is the estimate `azci run --json` prints.
 pub trait Starter {
-    fn start(&self, command: &str) -> Result<Value, String>;
+    /// `node` names the machine the job goes to. `json`: the child can print the estimate; an ssh node prints the code only.
+    fn start(&self, command: &str, node: Option<&str>, json: bool) -> Result<Value, String>;
+    /// `azci VERB CODE --node NODE ...` for a job that is not in the store of this machine, ended when `limit` is over.
+    fn on_node(&self, verb: &str, node: &str, code: &str, extra: &[String], limit: Duration) -> Result<Ended, String>;
     /// Starts the watch of a GitHub run: `azci watch-github --json`, which makes one look and answers with one JSON object.
     fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String>;
 }
 
 /// Starts the job with a child of this program: `azci run --json -- <command>`. The child answers on a pipe, so that nothing it
 /// prints reaches the stdout of the server, and it is not an agent: it keeps the hint of the session for the agent's own shell.
-pub struct Child;
+pub struct Child {
+    /// The folder of the store: the answers of a verb on a node are kept here until they are read.
+    pub dir: PathBuf,
+}
+
+/// What a verb on a node answered.
+#[derive(Clone, Debug)]
+pub struct Ended {
+    /// The exit code of the verb; `None` when the limit ended it.
+    pub exit: Option<i32>,
+    pub text: String,
+}
+
+/// The most bytes of the answer of a verb on a node that are read.
+const MOST_ANSWER_BYTES: u64 = 1 << 20;
+/// The exit code that `system::run_limited` gives for a verb that the limit ended.
+const LIMIT_EXIT: i32 = 124;
 
 impl Child {
     /// Runs `azci <args>` and reads the one JSON object it prints. The environment says the caller is not an agent: the hint is for the
     /// shell of the agent, and the hooks of a session are not the business of a tool.
     fn ask(args: &[&str]) -> Result<Value, String> {
+        let out = Child::run(args)?;
+        serde_json::from_str(&out).map_err(|e| format!("azci printed no answer: {e}"))
+    }
+
+    /// Runs `azci <args>` and reads what it prints.
+    fn run(args: &[&str]) -> Result<String, String> {
         let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
         let out = Command::new(me)
             .args(args)
@@ -113,13 +140,46 @@ impl Child {
             let why: String = why.trim().chars().take(400).collect();
             return Err(if why.is_empty() { format!("azci ended with {}", out.status) } else { why });
         }
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("azci printed no answer: {e}"))
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 
 impl Starter for Child {
-    fn start(&self, command: &str) -> Result<Value, String> {
-        Child::ask(&["run", "--json", "--", command])
+    fn start(&self, command: &str, node: Option<&str>, json: bool) -> Result<Value, String> {
+        let mut args = vec!["run"];
+        if json {
+            args.push("--json");
+        }
+        if let Some(node) = node {
+            args.extend(["--node", node]);
+        }
+        args.extend(["--", command]);
+        if json {
+            return Child::ask(&args);
+        }
+        let out = Child::run(&args)?;
+        let node = node.unwrap_or("here");
+        let code = out.lines().map(str::trim).find(|line| Code::parse(line).is_some()).ok_or_else(|| format!("azci printed no job code: {}", out.trim()))?;
+        Ok(serde_json::json!({"id": code, "node": node, "state": "started"}))
+    }
+
+    fn on_node(&self, verb: &str, node: &str, code: &str, extra: &[String], limit: Duration) -> Result<Ended, String> {
+        let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+        let file = self.dir.join(format!("mcp-node-{}-{}.out", std::process::id(), now_ms()));
+        let out = fs::File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let errors = out.try_clone().map_err(|e| e.to_string())?;
+        let mut command = Command::new(me);
+        command.arg(verb).arg(code).arg("--node").arg(node).args(extra).env("AZCI_AGENT", "off").stdin(Stdio::null()).stdout(out).stderr(errors);
+        let began = Instant::now();
+        let exit = system::run_limited(&mut command, limit, Duration::from_secs(5)).map_err(|e| format!("starting azci: {e}"));
+        let mut text = String::new();
+        if let Ok(read) = fs::File::open(&file) {
+            let _ = read.take(MOST_ANSWER_BYTES).read_to_string(&mut text);
+        }
+        let _ = fs::remove_file(&file);
+        let exit = exit?;
+        let over = exit == Some(LIMIT_EXIT) && began.elapsed() >= limit;
+        Ok(Ended { exit: if over { None } else { exit }, text })
     }
 
     fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String> {
@@ -163,9 +223,50 @@ impl<'a> Server<'a> {
                 return Reply::Failed(why);
             }
         }
-        match self.starter.start(command) {
+        let (node, json) = match self.target(args.get("node")) {
+            Ok(target) => target,
+            Err(why) => return Reply::Failed(why),
+        };
+        match self.starter.start(command, node.as_deref(), json) {
             Ok(estimate) => Reply::Text(started_text(&estimate)),
             Err(why) => Reply::Failed(why),
+        }
+    }
+
+    /// The node a job goes to, and whether the child can print the estimate of it: an ssh node answers with its code only.
+    fn target(&self, value: Option<&Value>) -> Result<(Option<String>, bool), String> {
+        let Some(node) = self.node_of(value)? else { return Ok((None, true)) };
+        match nodes::pick(&node, nodes::resolve(self.store, &node)?, None)? {
+            Resolved::Here => Ok((None, true)),
+            Resolved::Ssh(_) => Ok((Some(node), false)),
+            _ => Ok((Some(node), true)),
+        }
+    }
+
+    /// The `node` of a call: the name of a node, or none.
+    fn node_of(&self, value: Option<&Value>) -> Result<Option<String>, String> {
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+            Some(Value::String(text)) if nodes::is_node_name(text.trim()) => Ok(Some(text.trim().to_string())),
+            Some(Value::String(text)) => Err(format!("node {text:?} is not a node name: letters, digits, - _ . and at most {} characters\nNext: azci list lists the nodes", nodes::MOST_NODE_NAME)),
+            Some(other) => Err(format!("node is the name of a node, a string: {other} is not")),
+        }
+    }
+
+    /// Where the job is: a job of this machine (a job on a member of the network has its record here), or a job on the ssh node that
+    /// `node` names, whose verbs run there.
+    fn place(&self, code: Code, node: Option<&str>) -> Result<Place, String> {
+        match (self.store.job(code), node) {
+            (Ok(job), None) => Ok(Place::Here(job)),
+            (Ok(job), Some(want)) => match remote::node_of(&job) {
+                Some(have) if have == want => Ok(Place::Here(job)),
+                Some(have) => Err(format!("job {} runs on {have}, not on {want}: ask with node {have}", job.code)),
+                None if matches!(nodes::resolve(self.store, want), Ok(Resolved::Here)) => Ok(Place::Here(job)),
+                None => Err(format!("job {} runs on this machine, not on {want}: ask without node", job.code)),
+            },
+            (Err(_), Some(node)) => Ok(Place::Node(node.to_string(), code)),
+            (Err(why), None) => Err(format!("{why}; a job on an ssh node is found with its node")),
         }
     }
 
@@ -198,6 +299,10 @@ impl<'a> Server<'a> {
         if ids.len() > follow::MOST_JOBS {
             return Reply::Failed(format!("{} jobs: at most {} in one call", ids.len(), follow::MOST_JOBS));
         }
+        let node = match self.node_of(args.get("node")) {
+            Ok(node) => node,
+            Err(why) => return Reply::Failed(why),
+        };
         let (timeout_s, note) = match whole(args.get("timeout_s")) {
             Ok(None) => (MOST_WAIT_S, None),
             Ok(Some(t)) => {
@@ -206,31 +311,58 @@ impl<'a> Server<'a> {
             }
             Err(why) => return Reply::Failed(format!("timeout_s: {why}")),
         };
-        let jobs = match ids.iter().map(|n| self.store.job(*n)).collect::<Result<Vec<Job>, String>>() {
-            Ok(jobs) => jobs,
-            Err(why) => return Reply::Failed(why),
-        };
+        let (mut jobs, mut away) = (Vec::new(), Vec::new());
+        for id in &ids {
+            match self.place(*id, node.as_deref()) {
+                Ok(Place::Here(job)) => jobs.push(job),
+                Ok(Place::Node(node, code)) => away.push((node, code)),
+                Err(why) => return Reply::Failed(why),
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(timeout_s);
         let mut text = String::new();
         if let ([job], true) = (jobs.as_slice(), timeout_s < agent::LOOK_UNDER.as_secs()) {
             if let Some(guard) = agent::poll_guard(self.store, &self.caller, job, now, Advice::Mcp) {
                 return Reply::Text(format!("still_running. {guard}"));
             }
         }
-        let outcome = follow::wait_for(jobs, false, Some(Duration::from_secs(timeout_s)));
-        let running: Vec<Job> = outcome.running;
-        let ended = follow::Outcome { ended: outcome.ended, running: Vec::new(), timed_out: false };
-        if !ended.ended.is_empty() {
-            text.push_str(&follow::answer(self.store, &ended, None, false).0);
-        }
-        if !running.is_empty() {
-            if !text.is_empty() {
+        let mut again: Vec<String> = Vec::new();
+        if !jobs.is_empty() {
+            let outcome = follow::wait_for(jobs, false, Some(deadline.saturating_duration_since(Instant::now())));
+            let running: Vec<Job> = outcome.running;
+            let ended = follow::Outcome { ended: outcome.ended, running: Vec::new(), timed_out: false };
+            if !ended.ended.is_empty() {
+                text.push_str(&follow::answer(self.store, &ended, None, false).0);
+            }
+            if !running.is_empty() && !text.is_empty() {
                 text.push('\n');
             }
             for job in &running {
                 text.push_str(&format!("still_running: {}\n", agent::running_line(self.store, job, now)));
             }
-            let ids: Vec<String> = running.iter().map(|j| format!("\"{}\"", j.code)).collect();
-            text.push_str(&format!("Call azci_wait again with jobs [{}].", ids.join(", ")));
+            again.extend(running.iter().map(|j| format!("\"{}\"", j.code)));
+        }
+        // the jobs on nodes are waited for in the time that is left, one after the other: a second at least for each
+        for (node, code) in &away {
+            let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            match self.starter.on_node("wait", node, &code.text(), &[], left) {
+                Ok(Ended { exit: None, .. }) => {
+                    text.push_str(&format!("still_running: job {code} on {node}\n"));
+                    again.push(format!("\"{code}\""));
+                }
+                Ok(Ended { exit: Some(exit), text: said }) => {
+                    text.push_str(said.trim_end());
+                    text.push_str(&format!("\njob {code} on {node} ended with exit code {exit}\n"));
+                }
+                Err(why) => return Reply::Failed(why),
+            }
+        }
+        if !again.is_empty() {
+            let more = if away.is_empty() { String::new() } else { format!(" and node {}", away[0].0) };
+            text.push_str(&format!("Call azci_wait again with jobs [{}]{more}.", again.join(", ")));
         }
         if let Some(note) = note {
             text.push_str(&format!("\n{note}"));
@@ -239,14 +371,29 @@ impl<'a> Server<'a> {
     }
 
     fn log(&self, args: &Value) -> Reply {
-        let number = match code(args.get("job")) {
-            Ok(Some(n)) => n,
+        let id = match code(args.get("job")) {
+            Ok(Some(id)) => id,
             Ok(None) => return Reply::Failed("azci_logs needs job: the code of a job, like \"abc-defg-hij\"".to_string()),
             Err(why) => return Reply::Failed(format!("job: {why}")),
+        };
+        let node = match self.node_of(args.get("node")) {
+            Ok(node) => node,
+            Err(why) => return Reply::Failed(why),
         };
         let step = match whole(args.get("step")) {
             Ok(step) => step,
             Err(why) => return Reply::Failed(format!("step: {why}")),
+        };
+        let place = match self.place(id, node.as_deref()) {
+            Ok(place) => place,
+            Err(why) => return Reply::Failed(why),
+        };
+        let (job, number) = match place {
+            Place::Here(job) => {
+                let number = job.code;
+                (job, number)
+            }
+            Place::Node(node, number) => return self.log_on(&node, number, step, args.get("tail")),
         };
         let (tail, note) = match whole(args.get("tail")) {
             Ok(None) => (DEFAULT_TAIL, None),
@@ -255,10 +402,6 @@ impl<'a> Server<'a> {
                 (used, (used != t).then(|| format!("tail {t} is taken as {used}: the whole log is read from the file")))
             }
             Err(why) => return Reply::Failed(format!("tail: {why}")),
-        };
-        let job = match self.store.job(number) {
-            Ok(job) => job,
-            Err(why) => return Reply::Failed(why),
         };
         // the log of a step is the log of the guest job that ran it
         let source = match step {
@@ -288,17 +431,48 @@ impl<'a> Server<'a> {
     }
 
     fn cancel(&self, args: &Value) -> Reply {
-        let number = match code(args.get("job")) {
-            Ok(Some(n)) => n,
+        let id = match code(args.get("job")) {
+            Ok(Some(id)) => id,
             Ok(None) => return Reply::Failed("azci_cancel needs job: the code of a job, like \"abc-defg-hij\"".to_string()),
             Err(why) => return Reply::Failed(format!("job: {why}")),
         };
-        let job = match self.store.job(number) {
-            Ok(job) => job,
+        let node = match self.node_of(args.get("node")) {
+            Ok(node) => node,
             Err(why) => return Reply::Failed(why),
         };
+        let job = match self.place(id, node.as_deref()) {
+            Ok(Place::Here(job)) => job,
+            Ok(Place::Node(node, number)) => {
+                return match self.starter.on_node("cancel", &node, &number.text(), &[], ON_NODE_LIMIT) {
+                    Ok(Ended { exit: Some(0), text }) => Reply::Text(format!("job {number} on {node}: {}", text.trim())),
+                    Ok(Ended { text, .. }) => Reply::Failed(text.trim().to_string()),
+                    Err(why) => Reply::Failed(why),
+                };
+            }
+            Err(why) => return Reply::Failed(why),
+        };
+        let number = job.code;
         match runner::cancel(&job) {
             Ok(state) => Reply::Text(format!("job {number}: {}", state.describe())),
+            Err(why) => Reply::Failed(why),
+        }
+    }
+
+    /// The end of the log of a job on a node: the verb runs there, and what it prints is the answer.
+    fn log_on(&self, node: &str, number: Code, step: Option<u64>, tail: Option<&Value>) -> Reply {
+        if step.is_some() {
+            return Reply::Failed(format!("step: the log of one step is read from a job of this machine; azci logs {number} --node {node} --tail N gives the end of the whole log"));
+        }
+        let tail = match whole(tail) {
+            Ok(None) => DEFAULT_TAIL,
+            Ok(Some(t)) => t.clamp(1, MOST_TAIL),
+            Err(why) => return Reply::Failed(format!("tail: {why}")),
+        };
+        match self.starter.on_node("logs", node, &number.text(), &["--tail".to_string(), tail.to_string()], ON_NODE_LIMIT) {
+            Ok(Ended { exit: Some(0), text }) if text.trim().is_empty() => Reply::Text("the log is empty".to_string()),
+            Ok(Ended { exit: Some(0), text }) => Reply::Text(format!("the last {tail} lines of {number} on {node}. The whole log: azci logs {number} --node {node}\n{}", text.trim_end())),
+            Ok(Ended { exit: None, .. }) => Reply::Failed(format!("{node} did not answer in {} seconds", ON_NODE_LIMIT.as_secs())),
+            Ok(Ended { text, .. }) => Reply::Failed(text.trim().to_string()),
             Err(why) => Reply::Failed(why),
         }
     }
@@ -344,6 +518,15 @@ fn watch_text(started: &Value) -> String {
     let text = started.get("text").and_then(Value::as_str).unwrap_or("the watch was started");
     format!("{text}\nnext: azci_wait with jobs [\"{id}\"]")
 }
+
+/// Where a job is: in the store of this machine, or on a node whose verbs read it.
+enum Place {
+    Here(Job),
+    Node(String, Code),
+}
+
+/// The longest a verb on a node takes before it is ended: the node did not answer.
+const ON_NODE_LIMIT: Duration = Duration::from_secs(30);
 
 /// A list of job codes.
 fn codes(value: Option<&Value>) -> Result<Vec<Code>, String> {
@@ -397,7 +580,8 @@ const USAGE: &str = "usage: azci mcp [--tools]";
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     match args {
         [] => {
-            let server = Server::new(store, &Child);
+            let child = Child { dir: store.root.clone() };
+            let server = Server::new(store, &child);
             let stdin = io::stdin();
             server.serve(&mut stdin.lock(), &mut io::stdout().lock()).map_err(|e| format!("mcp: {e}"))?;
             Ok(0)
