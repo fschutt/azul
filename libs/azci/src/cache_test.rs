@@ -30,6 +30,7 @@ fn entry_of(crate_name: &str, data: &[u8]) -> (Entry, Vec<Vec<u8>>) {
         version: "0.1.0".to_string(),
         target: "x86_64-unknown-linux-gnu".to_string(),
         toolchain: String::new(),
+        meta: Meta::default(),
         signer: None,
         scope: "team".to_string(),
         producer: producer(),

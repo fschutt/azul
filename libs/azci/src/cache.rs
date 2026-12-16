@@ -125,7 +125,7 @@ pub struct Producer {
     pub rustc: String,
     pub os: String,
     pub arch: String,
-    /// The name of the node as the network knows it (`AZCI_NODE`), or `local`.
+    /// Not filled by this program: a node name can be a host name, and an entry may leave the machine.
     pub node: String,
     pub at_s: u64,
 }
@@ -147,6 +147,59 @@ pub struct Signer {
     pub sig: String,
 }
 
+/// What was measured and read where the entry was made. No host name, user name or path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meta {
+    /// The flags of the compile that change its result and its time, as the arguments give them:
+    /// `opt-level=3,debug-assertions=off,lto=off,panic=unwind`.
+    pub profile: String,
+    /// `-C target-cpu` when the arguments name one.
+    pub target_cpu: String,
+    pub edition: String,
+    /// The files the compiler read, and their bytes.
+    pub in_files: u32,
+    pub in_bytes: u64,
+    /// Logical cores of the machine, and its memory in a bucket (`8-16 GiB`), not the exact size.
+    pub cores: u32,
+    pub memory: String,
+    /// The CPU class of the machine: the baseline it runs (`x86-64-v3`, `armv8-neon`).
+    pub cpu: String,
+    /// The source is a crate of crates.io (with a checksum in Cargo.lock). Only such an entry may leave the machine.
+    pub registry: bool,
+}
+
+impl Meta {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "profile": self.profile, "target_cpu": self.target_cpu, "edition": self.edition,
+            "in_files": self.in_files, "in_bytes": self.in_bytes, "cores": self.cores,
+            "memory": self.memory, "cpu": self.cpu, "registry": self.registry,
+        })
+    }
+
+    pub fn from_value(value: &Value) -> Result<Meta, String> {
+        let text = |name: &str| -> Result<String, String> {
+            let t = value[name].as_str().unwrap_or_default();
+            if t.len() > MOST_FIELD_BYTES {
+                return Err(format!("the {name} of an entry is {} bytes (at most {MOST_FIELD_BYTES})", t.len()));
+            }
+            Ok(t.to_string())
+        };
+        let number = |name: &str| value[name].as_u64().unwrap_or(0);
+        Ok(Meta {
+            profile: text("profile")?,
+            target_cpu: text("target_cpu")?,
+            edition: text("edition")?,
+            in_files: u32::try_from(number("in_files")).unwrap_or(u32::MAX),
+            in_bytes: number("in_bytes"),
+            cores: u32::try_from(number("cores")).unwrap_or(u32::MAX),
+            memory: text("memory")?,
+            cpu: text("cpu")?,
+            registry: value["registry"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The key it is kept under; part of what a signature covers, so an entry cannot be moved to another key.
@@ -157,6 +210,7 @@ pub struct Entry {
     pub target: String,
     /// The digest of the compiler and its libraries; empty where the build did not make one.
     pub toolchain: String,
+    pub meta: Meta,
     pub signer: Option<Signer>,
     /// Who may read it: the scope of the run that made it (`team`, or one that is the run's own).
     pub scope: String,
@@ -190,6 +244,7 @@ impl Entry {
             "version": self.version,
             "target": self.target,
             "toolchain": self.toolchain,
+            "meta": self.meta.to_value(),
             "signer": signer,
             "scope": self.scope,
             "producer": {
@@ -262,6 +317,7 @@ impl Entry {
             version: short("version")?,
             target: short("target")?,
             toolchain: short("toolchain")?,
+            meta: Meta::from_value(&value["meta"])?,
             signer,
             crate_name: text_of(&value["crate"]).ok_or("an entry without a crate")?,
             scope: text_of(&value["scope"]).ok_or("an entry without a scope")?,
@@ -404,6 +460,16 @@ impl LocalStore {
             }
         }
         found
+    }
+
+    /// Every entry kept here, read without touching it (a look at the cache is no use of it).
+    pub fn read_entries(&self) -> Vec<Entry> {
+        Self::files_of(&self.root.join("entries"))
+            .into_iter()
+            .take(MOST_LISTED)
+            .filter_map(|(path, _, _)| fs::read_to_string(path).ok())
+            .filter_map(|text| Entry::parse(&text).ok())
+            .collect()
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -790,6 +856,8 @@ pub struct Found {
     pub blobs: Vec<Vec<u8>>,
     /// `local`, or the name of the peer it came from.
     pub from: String,
+    /// `local`, `peer` (a node of the owner) or `pool` (a store that is not trusted).
+    pub class: &'static str,
 }
 
 /// The store on this machine, then peers. A peer that fails is told on stderr once and left out of
@@ -843,7 +911,7 @@ impl ChainStore {
                     Judgement::Use(entry) => entry,
                     Judgement::Disagree(entry, line) => {
                         eprintln!("AzCI: cache peer {}: {line} (the key is marked bad here)", store.label());
-                        return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label() }));
+                        return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label(), class: "local" }));
                     }
                     Judgement::Refused(line) => return Err(line),
                 }
@@ -853,7 +921,7 @@ impl ChainStore {
             return Ok(None);
         }
         if entry.bad {
-            return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label() }));
+            return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label(), class: "local" }));
         }
         let mut blobs = Vec::new();
         for output in &entry.outputs {
@@ -866,7 +934,7 @@ impl ChainStore {
                 _ => return Ok(None),
             }
         }
-        Ok(Some(Found { entry, blobs, from: store.label() }))
+        Ok(Some(Found { entry, blobs, from: store.label(), class: "local" }))
     }
 
     /// The entry of `key` in `scope`: here, else at a peer (and then kept here).
@@ -877,13 +945,14 @@ impl ChainStore {
         for peer in &self.peers {
             let judge = (!peer.trusted()).then_some(&self.trust);
             match Self::fetch_from(peer.as_ref(), key, scope, judge) {
-                Ok(Some(found)) => {
+                Ok(Some(mut found)) => {
                     if !found.entry.bad {
                         for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
                             self.local.put_blob(&output.blob, data)?;
                         }
                     }
                     self.local.put_entry(key, &found.entry)?;
+                    found.class = if peer.trusted() { "peer" } else { "pool" };
                     return Ok(Some(found));
                 }
                 Ok(None) => {}

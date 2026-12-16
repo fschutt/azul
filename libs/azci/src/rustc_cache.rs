@@ -24,7 +24,8 @@ use std::{
 use azul_crypto::hash::HashRole;
 
 use crate::{
-    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Output, Producer, RemoteStore, SshTransport},
+    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Meta, Output, Producer, RemoteStore, SshTransport},
+    cache_meta::{self, MetaLog, Row},
     cache_trust::Trust,
     job::Store,
     node::Node,
@@ -393,7 +394,6 @@ pub struct Config {
     /// A compile under this many milliseconds is not kept (see [`MIN_COMPILE_MS`]); 0 keeps every compile.
     pub min_compile_ms: u64,
     pub scope: String,
-    pub node: String,
     pub log: PathBuf,
     pub peers: Vec<String>,
     pub strict: bool,
@@ -435,7 +435,6 @@ impl Config {
             verify_every: get("AZCI_CACHE_VERIFY").and_then(|v| v.parse().ok()).unwrap_or(50),
             min_compile_ms: min_compile_ms(get("AZCI_CACHE_MIN_COMPILE_MS").as_deref()),
             scope: get("AZCI_CACHE_SCOPE").unwrap_or_else(|| cache::POOL_SCOPE.to_string()),
-            node: get("AZCI_NODE").unwrap_or_else(|| "local".to_string()),
             log: get("AZCI_CACHE_LOG").map_or_else(|| dir.join("events.log"), PathBuf::from),
             peers: get("AZCI_CACHE_PEERS")
                 .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
@@ -444,6 +443,11 @@ impl Config {
             dir,
             env,
         })
+    }
+
+    /// The rows of the namespace of this run.
+    pub fn meta_log(&self) -> MetaLog {
+        MetaLog::open(&self.dir, &self.scope)
     }
 
     /// The stores: this machine's, then the nodes named in `AZCI_CACHE_PEERS`.
@@ -481,6 +485,13 @@ struct Prepared {
     triple: String,
     /// `CARGO_PKG_VERSION` of the crate, as cargo sets it.
     crate_version: String,
+    /// What the compiler read and how it was asked to compile: for the metadata of the entry and the rows.
+    in_files: u32,
+    in_bytes: u64,
+    profile: String,
+    target_cpu: String,
+    edition: String,
+    registry: bool,
     root: String,
     cargo_home: String,
     /// The folder of the build, `<target>/<profile>`, and the target folder when `CARGO_TARGET_DIR` names it.
@@ -626,6 +637,7 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
     let head = text.clone();
     text.extend(reads);
     let mut inputs: Vec<(String, String)> = Vec::new();
+    let mut in_bytes = 0u64;
     for file in &info.files {
         let path = absolute(&root, file);
         let size = fs::metadata(&path).map_err(|e| format!("input {}: {e}", mapper.store(file)))?.len();
@@ -633,6 +645,7 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
             return Err(format!("the input {} is {size} bytes", mapper.store(file)));
         }
         let id = file_digest(&path).map_err(|e| format!("input {}: {e}", mapper.store(file)))?;
+        in_bytes = in_bytes.saturating_add(size);
         inputs.push((mapper.store(&path.display().to_string()), id));
     }
     inputs.sort();
@@ -662,7 +675,30 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
         .or_else(|| version.lines().find_map(|l| l.strip_prefix("host: ")).map(|h| h.trim().to_string()))
         .unwrap_or_default();
     let crate_version = config.env.iter().find(|(k, _)| k == "CARGO_PKG_VERSION").map(|(_, v)| v.clone()).unwrap_or_default();
-    Ok(Prepared { call, mapper, key, cargo_key, all_key, rustc_line, triple, crate_version, root, cargo_home: cargo, build, target })
+    let flags: Vec<(String, String)> = call.items.iter().filter_map(|i| Some((i.flag.clone(), i.value.clone()?))).collect();
+    let (profile, target_cpu, edition) = cache_meta::profile_of(&flags);
+    let registry = cache_meta::registry_source(&absolute(&root, &call.input), Path::new(&cargo));
+    let in_files = u32::try_from(info.files.len()).unwrap_or(u32::MAX);
+    Ok(Prepared {
+        call,
+        mapper,
+        key,
+        cargo_key,
+        all_key,
+        rustc_line,
+        triple,
+        crate_version,
+        in_files,
+        in_bytes,
+        profile,
+        target_cpu,
+        edition,
+        registry,
+        root,
+        cargo_home: cargo,
+        build,
+        target,
+    })
 }
 
 fn file_digest(path: &Path) -> io::Result<String> {
@@ -897,7 +933,8 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         rustc: p.rustc_line.clone(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        node: config.node.clone(),
+        // the name of a node can be a host name: an entry that may leave the machine holds none
+        node: String::new(),
         at_s: cache::now_s(),
     };
     let entry = Entry {
@@ -906,6 +943,7 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         version: p.crate_version.chars().take(64).collect(),
         target: p.triple.chars().take(64).collect(),
         toolchain: String::new(),
+        meta: meta_of(p),
         signer: None,
         scope: config.scope.clone(),
         producer,
@@ -916,6 +954,47 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         bad: false,
     };
     Ok((entry, blobs))
+}
+
+/// What this compile is and what it ran on, for the entry and the rows.
+fn meta_of(p: &Prepared) -> Meta {
+    let (cores, memory, cpu) = cache_meta::machine();
+    Meta {
+        profile: p.profile.clone(),
+        target_cpu: p.target_cpu.clone(),
+        edition: p.edition.clone(),
+        in_files: p.in_files,
+        in_bytes: p.in_bytes,
+        cores,
+        memory,
+        cpu,
+        registry: p.registry,
+    }
+}
+
+/// One row of the log of the namespace: a compile (`hit_ms` 0) or a hit (`compile_ms` of the entry).
+fn write_row(config: &Config, p: &Prepared, event: cache_meta::Event, key: &str, entry: &Entry, took_ms: u128, from: &str, kept: bool) {
+    let took = u64::try_from(took_ms).unwrap_or(u64::MAX);
+    let row = Row {
+        event,
+        at_s: cache::now_s(),
+        crate_name: p.call.crate_name.clone(),
+        version: p.crate_version.clone(),
+        key: key.to_string(),
+        kept,
+        compile_ms: if event == cache_meta::Event::Hit { entry.compile_ms } else { took },
+        hit_ms: if event == cache_meta::Event::Hit { took } else { 0 },
+        from: from.to_string(),
+        out_bytes: entry.outputs.iter().map(|o| o.size).sum(),
+        stderr_bytes: entry.stderr.len() as u64,
+        rustc: p.rustc_line.clone(),
+        target: p.triple.clone(),
+        azci: env!("CARGO_PKG_VERSION").to_string(),
+        meta: entry.meta.clone(),
+    };
+    if let Err(why) = config.meta_log().append(&row) {
+        log_event(config, "error", &p.call.crate_name, 0, &why);
+    }
 }
 
 /// Writes the files of an entry into the out folder and prints its messages.
@@ -969,14 +1048,31 @@ fn sampled(config: &Config, key: &str) -> bool {
     n % config.verify_every == 0
 }
 
+/// Whether the compile cache is on in a call of the wrapper. It is on by default: `AZCI_RUSTC_CACHE=0` or `off` turns it off, and
+/// so does a measurement alone (`AZCI_RUSTC_MEASURE` set, `AZCI_RUSTC_CACHE` not), which needs the compiler to run.
+pub fn cache_enabled(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    match get("AZCI_RUSTC_CACHE").map(|v| v.trim().to_string()) {
+        Some(v) if matches!(v.as_str(), "0" | "off") => false,
+        Some(v) if !v.is_empty() => true,
+        _ => get("AZCI_RUSTC_MEASURE").is_none_or(|v| matches!(v.as_str(), "" | "0" | "off")),
+    }
+}
+
+/// What `main` hands to [`is_wrapper_call`]: a value when the cache is on, else the measurement file when only measuring.
+pub fn switch_of(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if cache_enabled(get) {
+        return Some("1".to_string());
+    }
+    get("AZCI_RUSTC_MEASURE").filter(|v| !matches!(v.as_str(), "" | "0" | "off"))
+}
+
 /// The wrapper, for a command line `<rustc> <arguments>`. Returns the exit code of rustc.
 pub fn wrapper(args: &[String]) -> u8 {
     // a compiler that refuses LTO gets the call without it, also for the cache and the list of inputs
     let dropped = dropped_lto(args);
     let args = dropped.as_deref().unwrap_or(args);
     // the switch may be on only for the measurement: then the compiler runs as it is
-    let cache_on = !matches!(std::env::var("AZCI_RUSTC_CACHE").ok().as_deref(), None | Some("") | Some("0") | Some("off"));
-    if !cache_on {
+    if !cache_enabled(&|name| std::env::var(name).ok()) {
         return passthrough(args);
     }
     let config = match Config::from_env() {
@@ -1123,6 +1219,7 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
                 let took = started.elapsed().as_millis();
                 let saved = i128::from(found.entry.compile_ms) - took as i128;
                 log_event(config, "hit", &crate_name, took, &format!("from {} saved_ms={saved}", found.from));
+                write_row(config, &prepared, cache_meta::Event::Hit, &found_key, &found.entry, took, found.class, true);
                 return 0;
             }
             Err(why) => log_event(config, "error", &crate_name, started.elapsed().as_millis(), &why),
@@ -1174,6 +1271,7 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     if compile_ms < u128::from(config.min_compile_ms) {
         let note = format!("the compile took {compile_ms} ms, under the {} ms a hit costs: not kept", config.min_compile_ms);
         log_event(config, "skip", &crate_name, compile_ms, &note);
+        write_row(config, &prepared, cache_meta::Event::Compile, &prepared.key, &entry, compile_ms, "local", false);
         return 0;
     }
     entry.compile_ms = u64::try_from(compile_ms).unwrap_or(u64::MAX);
@@ -1191,16 +1289,20 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
         format!(", holds the place {}: {}", held.join(" and "), place_held(&prepared, &blobs, &names).unwrap_or_default())
     };
     match chain.save(save_key, &entry, &blobs) {
-        Ok(()) => log_event(
-            config,
-            "miss",
-            &crate_name,
-            compile_ms,
-            &format!("kept {} bytes{holds}", blobs.iter().map(Vec::len).sum::<usize>()),
-        ),
+        Ok(()) => {
+            log_event(
+                config,
+                "miss",
+                &crate_name,
+                compile_ms,
+                &format!("kept {} bytes{holds}", blobs.iter().map(Vec::len).sum::<usize>()),
+            );
+            write_row(config, &prepared, cache_meta::Event::Compile, save_key, &entry, compile_ms, "local", true);
+        }
         Err(why) => {
             eprintln!("AzCI: compile cache: {why}");
             log_event(config, "error", &crate_name, compile_ms, &why);
+            write_row(config, &prepared, cache_meta::Event::Compile, save_key, &entry, compile_ms, "local", false);
             if config.strict {
                 return 2;
             }

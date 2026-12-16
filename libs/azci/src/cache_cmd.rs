@@ -1,7 +1,10 @@
 //! `azci cache ...`: what the owner of a cache machine asks of it, and `__cache`, the end that the other
 //! machines talk to over ssh.
 //!
-//!   azci cache stats [--dir D] [--json]      size, limit, hits and misses of the event log
+//!   azci cache stats [--dir D] [--json] [--crates N]
+//!                                            size, limit, hits and misses of the event log, then the slowest crates measured
+//!   azci cache summary [--since 2h] [--dir D]
+//!                                            one line: hits, of them from cache.azlin.io, crates compiled, seconds saved
 //!   azci cache gc [--dir D]                  delete the oldest entries until the folder is at 90 percent
 //!   azci cache purge --yes [--dir D]         delete every entry and file the cache made
 //!   azci cache env [--dir D] [--peers a,b]   the lines that turn the compile cache on for a build
@@ -20,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_trust,
+    cache_meta, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -29,7 +32,10 @@ use crate::{
     workflow::{self, Os, Step, What, Workflow},
 };
 
-const USAGE: &str = "azci cache stats|gc|purge|env|sync|suggest|pool-key (azci --help lists the flags)";
+const USAGE: &str = "azci cache stats|summary|gc|purge|env|sync|suggest|pool-key (azci --help lists the flags)";
+
+/// Crates `cache stats` lists without `--crates N`.
+const CRATES_SHOWN: usize = 12;
 
 /// A request is never read past this many bytes.
 const MOST_REQUEST_BYTES: u64 = cache::MOST_BLOB_BYTES + (2 << 20);
@@ -307,6 +313,12 @@ fn stats(args: &[String]) -> Result<u8, String> {
     let tally = rustc_cache::tally(&log);
     let looked = tally.hits + tally.misses;
     let rate = if looked == 0 { 0.0 } else { tally.hits as f64 * 100.0 / looked as f64 };
+    let rows = config.meta_log().read(cache::now_s());
+    let crates = cache_meta::aggregate(&rows, &local.read_entries());
+    let shown = match option_value(args, "--crates")? {
+        Some(n) => n.parse::<usize>().map_err(|_| format!("--crates {n:?} is no number"))?.min(cache_meta::MOST_CRATES),
+        None => CRATES_SHOWN,
+    };
     if args.iter().any(|a| a == "--json") {
         let skips: Value = tally.skip_reasons.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>().into();
         say(&json!({
@@ -320,6 +332,7 @@ fn stats(args: &[String]) -> Result<u8, String> {
             "saved_ms": tally.saved_ms.to_string(), "compile_ms": tally.compile_ms.to_string(),
             "verified_ok": tally.verified_ok, "verified_bad": tally.verified_bad, "bad_keys": tally.bad_keys,
             "skip_reasons": skips,
+            "crates": cache_meta::crates_json(&crates),
         })
         .to_string());
         return Ok(0);
@@ -351,7 +364,31 @@ fn stats(args: &[String]) -> Result<u8, String> {
     for (reason, count) in tally.skip_reasons.iter().take(8) {
         say(&format!("  passed through {count}x: {reason}"));
     }
+    if crates.is_empty() {
+        say("crates: no sample yet");
+    } else {
+        say(&format!("crates (measured compile times, slowest first; {} of {} shown):", shown.min(crates.len()), crates.len()));
+        for line in cache_meta::crate_lines(&crates, shown) {
+            say(&line);
+        }
+    }
     Ok(if tally.verified_bad > 0 { 3 } else { 0 })
+}
+
+/// `azci cache summary [--since 2h]`: the one line a build ends with, from the rows of the time asked for (an hour by default).
+fn summary(args: &[String]) -> Result<u8, String> {
+    let config = config_of(args)?;
+    let ago_s = match option_value(args, "--since")? {
+        Some(text) => crate::logs::parse_since(&text)? / 1000,
+        None => 3600,
+    };
+    let now = cache::now_s();
+    let found = cache_meta::summarize(&config.meta_log().read(now), now.saturating_sub(ago_s));
+    match cache_meta::summary_line(&found) {
+        Some(line) => say(&line),
+        None => say(&format!("AzCI compile cache: no compile or hit in the last {ago_s} s")),
+    }
+    Ok(0)
 }
 
 /// The pool list this machine reads: its epoch and signers, or why there is none.
@@ -392,7 +429,6 @@ fn env_lines(args: &[String]) -> Result<u8, String> {
     let config = config_of(args)?;
     let exe = std::env::current_exe().map_err(|e| format!("no path of AzCI: {e}"))?;
     say(&format!("export RUSTC_WRAPPER={}", exe.display()));
-    say("export AZCI_RUSTC_CACHE=1");
     say(&format!("export AZCI_CACHE_DIR={}", config.dir.display()));
     if let Some(peers) = option_value(args, "--peers")? {
         say(&format!("export AZCI_CACHE_PEERS={peers}"));
@@ -462,10 +498,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let Some((name, rest)) = args.split_first() else { return Err(USAGE.to_string()) };
     match name.as_str() {
         "stats" => stats(rest),
+        "summary" => summary(rest),
         "gc" => {
             let config = config_of(rest)?;
             let local = LocalStore::open(&config.dir, config.limit_bytes)?;
-            let removed = local.enforce();
+            let removed = local.enforce() + config.meta_log().prune(cache::now_s());
             say(&format!("removed {removed} files; {} used of {}", megabytes(local.usage().bytes), megabytes(local.limit_bytes())));
             Ok(0)
         }

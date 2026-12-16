@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::*;
-use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Output, Producer};
+use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Meta, Output, Producer};
 
 fn folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-trust-{name}-{}", std::process::id()));
@@ -26,6 +26,7 @@ fn unsigned(crate_name: &str, key: &str, data: &[u8]) -> Entry {
         version: "1.2.3".to_string(),
         target: "x86_64-unknown-linux-gnu".to_string(),
         toolchain: String::new(),
+        meta: Meta::default(),
         signer: None,
         scope: POOL_SCOPE.to_string(),
         producer: Producer {

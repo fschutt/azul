@@ -16,6 +16,7 @@ mod mcp;
 mod bench;
 mod apt_index;
 mod cache;
+mod cache_meta;
 mod cache_trust;
 mod cache_cmd;
 mod catalogue;
@@ -381,8 +382,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      the disk), hits, misses, time saved, entries compiled again
   azci cache gc | purge --yes | env [--peers a,b]
                                      delete the oldest entries / all of them / print the
-                                     variables that turn it on for cargo (RUSTC_WRAPPER=azci,
-                                     AZCI_RUSTC_CACHE=1, AZCI_CACHE_DIR, AZCI_CACHE_PEERS)
+                                     variables that point cargo at it (RUSTC_WRAPPER=azci,
+                                     AZCI_CACHE_DIR, AZCI_CACHE_PEERS); it is on unless
+                                     AZCI_RUSTC_CACHE=off
   azci cache sync <node> [--push|--pull]
                                      copy the entries one side has and the other lacks
   azci cache suggest [file.yml] [--called] [--json]
@@ -520,10 +522,9 @@ fn main() -> ExitCode {
         return engine_embedded::run_hidden();
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // `RUSTC_WRAPPER=AzCI` with `AZCI_RUSTC_CACHE=1` or `AZCI_RUSTC_MEASURE=<file>`: cargo starts
-    // `AzCI <rustc> <arguments>`
-    let on = |name: &str| std::env::var(name).ok().filter(|v| !matches!(v.as_str(), "" | "0" | "off"));
-    let switch = on("AZCI_RUSTC_CACHE").or_else(|| on("AZCI_RUSTC_MEASURE"));
+    // `RUSTC_WRAPPER=AzCI`: cargo starts `AzCI <rustc> <arguments>`. The cache is on unless `AZCI_RUSTC_CACHE=off`;
+    // `AZCI_RUSTC_MEASURE=<file>` alone only measures
+    let switch = rustc_cache::switch_of(&|name| std::env::var(name).ok());
     if rustc_cache::is_wrapper_call(&args, switch.as_deref()) {
         return ExitCode::from(rustc_cache::wrapper(&args));
     }

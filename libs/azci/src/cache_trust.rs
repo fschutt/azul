@@ -96,6 +96,13 @@ pub fn entry_text(entry: &Entry, key: &str, suite: u16, key_id: &str) -> Vec<u8>
     field(&mut out, "producer.at_s", &entry.producer.at_s.to_string());
     field(&mut out, "target", &entry.target);
     field(&mut out, "toolchain", &entry.toolchain);
+    let m = &entry.meta;
+    field(&mut out, "meta.profile", &m.profile);
+    field(&mut out, "meta.target_cpu", &m.target_cpu);
+    field(&mut out, "meta.edition", &m.edition);
+    field(&mut out, "meta.inputs", &format!("{}|{}", m.in_files, m.in_bytes));
+    field(&mut out, "meta.machine", &format!("{}|{}|{}", m.cores, m.memory, m.cpu));
+    field(&mut out, "meta.registry", if m.registry { "yes" } else { "no" });
     field(&mut out, "compile_ms", &entry.compile_ms.to_string());
     field(&mut out, "stderr", &cache::blob_id(entry.stderr.as_bytes()));
     field(&mut out, "outputs", &entry.outputs.len().to_string());

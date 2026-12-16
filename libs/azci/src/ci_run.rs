@@ -948,6 +948,34 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     result
 }
 
+/// What the compile cache did since `since_s`, as the one line a build ends with; `None` when it did no compile and no hit.
+fn compile_cache_line(since_s: u64) -> Option<String> {
+    let config = crate::rustc_cache::Config::from_env().ok()?;
+    let rows = config.meta_log().read(crate::cache::now_s());
+    crate::cache_meta::summary_line(&crate::cache_meta::summarize(&rows, since_s))
+}
+
+/// When a job runs cargo and the checkout has a Cargo.lock: the expected compile time of its crates from the rows and the entries
+/// of the compile cache, and the CPU class it is for. `None` for a plan that runs no cargo.
+pub fn expected_compile(root: &Path, entries: &[Entry]) -> Option<(crate::cache_meta::Expected, String)> {
+    let fates = effective(entries);
+    let runs_cargo = entries.iter().zip(&fates).any(|(e, f)| *f == Fate::Run && e.tools.iter().any(|t| t == "cargo" || t == "rustc"));
+    if !runs_cargo {
+        return None;
+    }
+    let packages = crate::cache_meta::lock_packages(&crate::cache_meta::read_lock(root)?).ok()?;
+    let config = crate::rustc_cache::Config::from_env().ok()?;
+    // looking at the plan makes no folder: the entries are read only where the cache already is
+    let kept = if config.dir.join(format!("v{}", crate::cache::FORMAT)).is_dir() {
+        crate::cache::LocalStore::open(&config.dir, config.limit_bytes).map(|l| l.read_entries()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let stats = crate::cache_meta::aggregate(&config.meta_log().read(crate::cache::now_s()), &kept);
+    let cpu = crate::cache_meta::cpu_class();
+    Some((crate::cache_meta::expected_compile(&packages, &stats, &cpu), cpu))
+}
+
 fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, run: Option<Code>, dir: &Path) -> Result<u8, String> {
     let (files, event, label, branch): (Vec<PathBuf>, Option<Event>, String, Option<String>) = match word {
         Some(word) => {
@@ -997,16 +1025,24 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     let use_memory = !options.no_cache;
     let choose = |entry: &Entry, free: &[&str]| ci_cache::affinity(&memory, entry, free);
     if options.dry {
+        let expected = expected_compile(root, &entries);
         if options.json {
-            let document = dry_json(&label, &entries, slots, &["here"], &memory, use_memory);
+            let mut document = dry_json(&label, &entries, slots, &["here"], &memory, use_memory);
+            if let (Some((found, cpu)), Some(object)) = (&expected, document.as_object_mut()) {
+                object.insert("expected_compile".to_string(), found.to_json(cpu));
+            }
             crate::say(&serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?);
         } else {
             crate::say(&dry_text(&label, &entries, slots, &["here"], &memory, use_memory));
+            if let Some((found, cpu)) = &expected {
+                crate::say(&crate::cache_meta::expected_text(found, cpu));
+            }
         }
         return Ok(0);
     }
     let Some(run) = run else { return Err("a run has no code".to_string()) };
     let began = Instant::now();
+    let began_s = crate::cache::now_s();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut spawner = Spawner { exe, root: root.to_path_buf(), dir: dir.to_path_buf(), no_cache: options.no_cache };
     let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
@@ -1019,6 +1055,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
         crate::say(&text);
     } else {
         crate::say(&summary(run, &label, &entries, &done, slots, wall));
+        if let Some(line) = compile_cache_line(began_s) {
+            crate::say(&line);
+        }
     }
     Ok(exit_code(&done))
 }

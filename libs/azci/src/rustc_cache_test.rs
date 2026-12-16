@@ -278,7 +278,6 @@ impl Bench {
             verify_every: 0,
             min_compile_ms: 0,
             scope: "team".to_string(),
-            node: "test-node".to_string(),
             log: dir.join("events.log"),
             peers: Vec::new(),
             strict: false,
@@ -366,7 +365,14 @@ fn the_entry_says_who_made_it_and_holds_no_path_of_this_machine() {
     let entry = b.chain.local.entry(&keys[0]).unwrap().unwrap();
     assert_eq!(entry.crate_name, "a");
     assert_eq!(entry.scope, "team");
-    assert_eq!(entry.producer.node, "test-node");
+    // an entry may leave the machine: it names no node, no host and no user
+    assert_eq!(entry.producer.node, "");
+    assert_eq!(entry.meta.edition, "2021");
+    assert_eq!(entry.meta.profile, "opt-level=-,debug-assertions=-,lto=-,panic=-");
+    assert!(entry.meta.in_files >= 1 && entry.meta.in_bytes > 0);
+    assert!(entry.meta.cores >= 1 && !entry.meta.memory.is_empty() && !entry.meta.cpu.is_empty());
+    // the source of the test is in a folder of the test, not in the registry of crates.io
+    assert!(!entry.meta.registry);
     assert_eq!(entry.producer.rustc, "rustc 1.80.0 (fake 2024-01-01)");
     assert_eq!(entry.producer.os, std::env::consts::OS);
     assert!(!entry.stderr.contains(&b.out_dir.display().to_string()), "{}", entry.stderr);
@@ -376,6 +382,55 @@ fn the_entry_says_who_made_it_and_holds_no_path_of_this_machine() {
         let text = String::from_utf8_lossy(&data).to_string();
         assert!(!text.contains(&b.out_dir.display().to_string()), "{} holds a path of this machine: {text}", output.name);
     }
+}
+
+#[test]
+fn a_miss_and_a_hit_each_add_a_row_and_a_compile_too_quick_to_keep_is_a_sample() {
+    let b = Bench::new("rows");
+    assert_eq!(b.run(), 0);
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    let rows = b.config.meta_log().read(cache::now_s());
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (compile, hit) = (&rows[0], &rows[1]);
+    assert_eq!((compile.event, compile.kept, compile.crate_name.as_str()), (cache_meta::Event::Compile, true, "a"));
+    assert_eq!((hit.event, hit.from.as_str(), hit.key == compile.key), (cache_meta::Event::Hit, "local", true));
+    // the hit says what the entry took to compile and what the hit took; the difference is the time it saved
+    assert_eq!(hit.compile_ms, compile.compile_ms);
+    assert!(compile.out_bytes > 0 && compile.meta.in_files >= 1);
+    let text = fs::read_to_string(b.config.meta_log().read_file_for_test(cache::now_s())).unwrap();
+    for place in [b.folder.display().to_string()] {
+        assert!(!text.contains(&place), "{place} in {text}");
+    }
+    // a compile under the least time is not kept, and is measured all the same
+    let quick = Bench::new("rows-quick");
+    let mut config = quick.config.clone();
+    config.min_compile_ms = u64::MAX;
+    assert_eq!(run_with(&config, &quick.chain, &quick.args()), 0);
+    assert_eq!(quick.chain.local.keys().len(), 0);
+    let rows = config.meta_log().read(cache::now_s());
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].event, rows[0].kept), (cache_meta::Event::Compile, false));
+}
+
+#[test]
+fn the_cache_is_on_unless_it_is_turned_off_and_a_measurement_alone_leaves_it_off() {
+    let with = |pairs: &[(&str, &str)]| {
+        let owned: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        move |name: &str| owned.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    };
+    assert!(cache_enabled(&with(&[])));
+    assert!(cache_enabled(&with(&[("AZCI_RUSTC_CACHE", "1")])));
+    assert!(cache_enabled(&with(&[("AZCI_RUSTC_CACHE", "")])));
+    assert!(!cache_enabled(&with(&[("AZCI_RUSTC_CACHE", "off")])));
+    assert!(!cache_enabled(&with(&[("AZCI_RUSTC_CACHE", "0")])));
+    // the measurement alone: the compiler runs as it is
+    assert!(!cache_enabled(&with(&[("AZCI_RUSTC_MEASURE", "/m/file")])));
+    assert!(cache_enabled(&with(&[("AZCI_RUSTC_MEASURE", "/m/file"), ("AZCI_RUSTC_CACHE", "1")])));
+    assert_eq!(switch_of(&with(&[])).as_deref(), Some("1"));
+    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_CACHE", "off")])), None);
+    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_CACHE", "off"), ("AZCI_RUSTC_MEASURE", "/m/file")])).as_deref(), Some("/m/file"));
+    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_MEASURE", "/m/file")])).as_deref(), Some("/m/file"));
 }
 
 #[test]
