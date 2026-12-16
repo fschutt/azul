@@ -18,6 +18,8 @@ publish = false
 azlin-appkit = { path = "../appkit" }
 # Base64 for the sealed pieces (`data_uri`).
 azlin-pim = { path = "../pim" }
+# The reading of a room code (rooms.rs, which this crate compiles by path): `xq4-8kd-2nm` in the groups of AzCI's job codes.
+azlin-readcode = { path = "../readcode" }
 # Only its plain `time` helpers (an ISO time of a meeting), no drive code runs.
 azlin-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }

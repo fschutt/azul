@@ -1920,6 +1920,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-crypto",
  "azlin-pim",
+ "azlin-readcode",
  "azlin-storage",
  "chrono",
  "serde",
