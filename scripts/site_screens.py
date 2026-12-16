@@ -809,14 +809,15 @@ def data_folder():
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def run_once(item, bins, out, shots):
-    """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
-    binary = bins / item.get("bin", item["package"])
-    if not binary.is_file():
-        return {"item": item, "code": None, "problem": "no binary %s" % binary, "text": "", "seconds": 0.0, "pictures": 0}
-    folder = shots / item["slug"] / item["scene"]
-    folder.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
+# The language of the pictures: the scenes click the English texts of the apps, so the apps start in English on every host, whatever
+# language the host is set to. A scene that shows another language names it in its own env.
+SCENE_LOCALE = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "LANGUAGE": "en_US:en"}
+
+
+def scene_env(item, out, folder, base=None):
+    """The environment of the process of one scene: the host's, the language of the pictures, the scene's own, then the switches of the run."""
+    env = dict(os.environ if base is None else base)
+    env.update(SCENE_LOCALE)
     env.update(item.get("env") or {})
     env.update({
         "AZ_E2E": str((out / item["scenario"]).resolve()),
@@ -825,6 +826,17 @@ def run_once(item, bins, out, shots):
         "AZ_LOG": "off",
         "AZLIN_CONFIG": "off",
     })
+    return env
+
+
+def run_once(item, bins, out, shots):
+    """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
+    binary = bins / item.get("bin", item["package"])
+    if not binary.is_file():
+        return {"item": item, "code": None, "problem": "no binary %s" % binary, "text": "", "seconds": 0.0, "pictures": 0}
+    folder = shots / item["slug"] / item["scene"]
+    folder.mkdir(parents=True, exist_ok=True)
+    env = scene_env(item, out, folder)
     started = time.monotonic()
     # An app may show its data folder in the status bar (AzTasks does), so the name is a plain one.
     with data_folder() as data:

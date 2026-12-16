@@ -1397,6 +1397,17 @@ class PreviewApp(unittest.TestCase):
             result = ss.run_once(item, bins, pathlib.Path(d), pathlib.Path(d))
             self.assertEqual(result["problem"], "no binary %s" % (bins / "forge-preview"))
 
+    def test_a_scene_starts_its_app_in_english_whatever_language_the_host_has(self):
+        item = {"scenario": "x.json", "env": {}}
+        host = {"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8", "LANGUAGE": "de", "PATH": "/bin"}
+        with tempfile.TemporaryDirectory() as d:
+            env = ss.scene_env(item, pathlib.Path(d), pathlib.Path(d), base=host)
+            self.assertEqual((env["LANG"], env["LC_ALL"], env["LANGUAGE"]), ("en_US.UTF-8", "en_US.UTF-8", "en_US:en"))
+            self.assertEqual(env["PATH"], "/bin")
+            item["env"] = {"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8"}
+            env = ss.scene_env(item, pathlib.Path(d), pathlib.Path(d), base=host)
+            self.assertEqual((env["LANG"], env["LC_ALL"]), ("de_DE.UTF-8", "de_DE.UTF-8"))
+
     def test_the_features_are_the_features_of_the_packages_the_scenes_run(self):
         m = preview_data()
         wanted = sorted({(a["package"], f) for a, _ in ss.scenes_of(m, heroes=True) for f in a.get("features", [])})
