@@ -868,6 +868,6 @@ fn bust_cache_names_the_step_caches_that_miss() {
     assert_eq!(parse(&words("ci:push --bust-cache codegen,docs")).unwrap().bust, ["codegen", "docs"]);
     assert_eq!(parse(&words("--bust-cache=all")).unwrap().bust, ["all"]);
     assert!(parse(&words("a.yml")).unwrap().bust.is_empty());
-    assert!(parse(&words("--bust-cache")).unwrap_err().contains("--bust-cache needs a value"));
-    assert!(parse(&words("--bust-cache a/b")).unwrap_err().contains("step names separated by commas"));
+    assert!(parse(&words("--bust-cache")).err().unwrap().contains("--bust-cache needs a value"));
+    assert!(parse(&words("--bust-cache a/b")).err().unwrap().contains("step names separated by commas"));
 }
