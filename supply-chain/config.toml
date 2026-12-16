@@ -200,6 +200,11 @@ criteria = "safe-to-deploy"
 version = "0.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.arbitrary]]
+version = "1.5.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.arc-swap]]
 version = "1.9.5"
 criteria = "safe-to-deploy"
@@ -240,6 +245,11 @@ criteria = "safe-to-deploy"
 version = "2.5.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.async-compression]]
+version = "0.4.54"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.async-executor]]
 version = "1.14.1"
 criteria = "safe-to-deploy"
@@ -269,6 +279,11 @@ criteria = "safe-to-deploy"
 version = "0.1.92"
 criteria = "safe-to-deploy"
 
+[[exemptions.async-tungstenite]]
+version = "0.33.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.async_io_stream]]
 version = "0.3.3"
 criteria = "safe-to-deploy"
@@ -294,6 +309,11 @@ notes = "Integer parsing with SIMD, used by office_oxide (AzWriter's Word reader
 version = "1.0.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.atomic-take]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.atspi]]
 version = "0.29.0"
 criteria = "safe-to-deploy"
@@ -309,6 +329,16 @@ criteria = "safe-to-deploy"
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.aws-lc-rs]]
+version = "1.20.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.aws-lc-sys]]
+version = "0.48.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.azul-simplecss]]
 version = "0.2.3"
@@ -329,6 +359,11 @@ criteria = "safe-to-deploy"
 [[exemptions.base64ct]]
 version = "1.8.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.beef]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.bigdecimal]]
 version = "0.4.11"
@@ -451,6 +486,26 @@ criteria = "safe-to-deploy"
 version = "0.1.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.bumpalo-herd]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.bus]]
+version = "2.4.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.bytecheck]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.bytecheck_derive]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.bytecount]]
 version = "0.6.9"
 criteria = "safe-to-deploy"
@@ -470,6 +525,11 @@ criteria = "safe-to-deploy"
 [[exemptions.bytes]]
 version = "1.12.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.bytesize]]
+version = "2.9.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.bzip2]]
 version = "0.6.1"
@@ -496,6 +556,11 @@ criteria = "safe-to-deploy"
 version = "0.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.cargo-platform]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.cargo-util-schemas]]
 version = "0.8.2"
 criteria = "safe-to-deploy"
@@ -503,6 +568,11 @@ criteria = "safe-to-deploy"
 [[exemptions.cargo_metadata]]
 version = "0.14.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.cargo_metadata]]
+version = "0.23.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.cargo_toml]]
 version = "1.0.1"
@@ -564,6 +634,21 @@ criteria = "safe-to-deploy"
 version = "0.10.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.ciborium]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.ciborium-io]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.ciborium-ll]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.cipher]]
 version = "0.5.2"
 criteria = "safe-to-deploy"
@@ -580,6 +665,11 @@ criteria = "safe-to-deploy"
 version = "4.6.10"
 criteria = "safe-to-deploy"
 
+[[exemptions.clap_complete]]
+version = "4.6.12"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.clap_derive]]
 version = "4.6.9"
 criteria = "safe-to-deploy"
@@ -588,6 +678,11 @@ criteria = "safe-to-deploy"
 version = "1.1.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.clap_mangen]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.clipboard-win]]
 version = "5.4.1"
 criteria = "safe-to-deploy"
@@ -595,6 +690,11 @@ criteria = "safe-to-deploy"
 [[exemptions.clru]]
 version = "0.6.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.cmake]]
+version = "0.1.58"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.cmov]]
 version = "0.5.4"
@@ -617,9 +717,29 @@ criteria = "safe-to-deploy"
 version = "3.1.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.colosseum]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.combine]]
 version = "4.6.9"
 criteria = "safe-to-deploy"
+
+[[exemptions.comfy-table]]
+version = "8.0.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.compression-codecs]]
+version = "0.4.49"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.compression-core]]
+version = "0.4.34"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.comrak]]
 version = "0.48.0"
@@ -628,6 +748,11 @@ criteria = "safe-to-deploy"
 [[exemptions.concurrent-queue]]
 version = "2.5.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.console]]
+version = "0.16.8"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.console_error_panic_hook]]
 version = "0.1.7"
@@ -669,6 +794,11 @@ criteria = "safe-to-deploy"
 version = "0.11.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.cooked-waker]]
+version = "5.0.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.cookie]]
 version = "0.18.3"
 criteria = "safe-to-deploy"
@@ -705,9 +835,29 @@ criteria = "safe-to-deploy"
 version = "0.2.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.corosensei]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.countme]]
+version = "3.0.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.cpal]]
 version = "0.15.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.cpp_demangle]]
+version = "0.4.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cpp_demangle]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.cpu-time]]
 version = "1.0.0"
@@ -721,6 +871,66 @@ criteria = "safe-to-deploy"
 [[exemptions.cpufeatures]]
 version = "0.2.17"
 criteria = "safe-to-deploy"
+
+[[exemptions.cranelift-assembler-x64]]
+version = "0.136.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-assembler-x64-meta]]
+version = "0.136.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-bforest]]
+version = "0.136.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-bitset]]
+version = "0.136.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-codegen]]
+version = "0.136.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-codegen-meta]]
+version = "0.136.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-codegen-shared]]
+version = "0.136.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-control]]
+version = "0.136.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-entity]]
+version = "0.136.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-frontend]]
+version = "0.136.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-isle]]
+version = "0.136.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cranelift-srcgen]]
+version = "0.136.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.crc]]
 version = "3.4.0"
@@ -762,9 +972,24 @@ criteria = "safe-to-deploy"
 version = "0.3.14"
 criteria = "safe-to-deploy"
 
+[[exemptions.crossbeam-skiplist]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.crossbeam-utils]]
 version = "0.8.23"
 criteria = "safe-to-deploy"
+
+[[exemptions.crossterm]]
+version = "0.29.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.crossterm_winapi]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.crypto-bigint]]
 version = "0.7.12"
@@ -829,6 +1054,36 @@ notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read
 version = "0.1.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.cynic]]
+version = "3.14.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cynic-codegen]]
+version = "3.14.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cynic-parser]]
+version = "0.11.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.cynic-proc-macros]]
+version = "3.14.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.darling]]
+version = "0.20.11"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.darling]]
+version = "0.21.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.darling]]
 version = "0.23.0"
 criteria = "safe-to-deploy"
@@ -838,12 +1093,32 @@ version = "0.24.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.darling_core]]
+version = "0.20.11"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.darling_core]]
+version = "0.21.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.darling_core]]
 version = "0.23.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.darling_core]]
 version = "0.24.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.darling_macro]]
+version = "0.20.11"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.darling_macro]]
+version = "0.21.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.darling_macro]]
 version = "0.23.0"
@@ -881,6 +1156,11 @@ criteria = "safe-to-deploy"
 version = "0.1.4"
 criteria = "safe-to-deploy"
 notes = "Unchecked slice and option access in release builds, checked in debug builds; used by atoi_simd. Read in full (2026-12-05): 81 lines, 4 unsafe, no build script, no I/O."
+
+[[exemptions.debugid]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.default-boxed]]
 version = "0.2.0"
@@ -930,6 +1210,21 @@ criteria = "safe-to-deploy"
 version = "2.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.derive_builder]]
+version = "0.20.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.derive_builder_core]]
+version = "0.20.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.derive_builder_macro]]
+version = "0.20.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.derive_more]]
 version = "2.1.1"
 criteria = "safe-to-deploy"
@@ -942,6 +1237,11 @@ criteria = "safe-to-deploy"
 version = "0.9.0"
 criteria = "safe-to-deploy"
 notes = "DES for old SSH keys, pulled by ssh-key; not used by the shipped build (no passphrase keys); not read"
+
+[[exemptions.dialoguer]]
+version = "0.12.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.diatomic-waker]]
 version = "0.2.3"
@@ -958,6 +1258,11 @@ criteria = "safe-to-deploy"
 [[exemptions.dirs]]
 version = "6.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.dirs]]
+version = "7.0.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.dirs-sys]]
 version = "0.5.0"
@@ -986,6 +1291,21 @@ criteria = "safe-to-deploy"
 [[exemptions.downcast-rs]]
 version = "2.0.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.dyn-clone]]
+version = "1.0.20"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.dynasm]]
+version = "5.1.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.dynasmrt]]
+version = "5.1.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.ecb]]
 version = "0.1.2"
@@ -1016,6 +1336,11 @@ criteria = "safe-to-deploy"
 version = "3.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.educe]]
+version = "0.5.11"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.either]]
 version = "1.19.0"
 criteria = "safe-to-deploy"
@@ -1027,6 +1352,11 @@ criteria = "safe-to-deploy"
 [[exemptions.email_address]]
 version = "0.2.10"
 criteria = "safe-to-deploy"
+
+[[exemptions.encode_unicode]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.encoding_rs_io]]
 version = "0.1.8"
@@ -1044,6 +1374,26 @@ criteria = "safe-to-deploy"
 version = "1.4.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.enum-iterator]]
+version = "2.3.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.enum-iterator-derive]]
+version = "1.5.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.enum-ordinalize]]
+version = "4.4.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.enum-ordinalize-derive]]
+version = "4.4.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.enum_dispatch]]
 version = "0.3.13"
 criteria = "safe-to-deploy"
@@ -1056,6 +1406,16 @@ criteria = "safe-to-deploy"
 [[exemptions.enumflags2_derive]]
 version = "0.7.12"
 criteria = "safe-to-deploy"
+
+[[exemptions.enumset]]
+version = "1.1.15"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.enumset_derive]]
+version = "0.15.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.env_filter]]
 version = "0.1.4"
@@ -1084,6 +1444,11 @@ criteria = "safe-to-deploy"
 [[exemptions.error-code]]
 version = "3.4.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.escape8259]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.etcetera]]
 version = "0.8.0"
@@ -1212,6 +1577,11 @@ notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read
 version = "0.13.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.fs_extra]]
+version = "1.3.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.fst]]
 version = "0.4.7"
 criteria = "safe-to-deploy"
@@ -1311,6 +1681,11 @@ criteria = "safe-to-deploy"
 [[exemptions.gilrs-core-azul]]
 version = "0.6.9"
 criteria = "safe-to-deploy"
+
+[[exemptions.gimli]]
+version = "0.33.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.gimli]]
 version = "0.34.0"
@@ -1574,6 +1949,11 @@ criteria = "safe-to-deploy"
 version = "0.4.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.graphql-ws-client]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.grep-matcher]]
 version = "0.1.10"
 criteria = "safe-to-deploy"
@@ -1604,8 +1984,18 @@ version = "0.8.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.half]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.half]]
 version = "2.7.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.harsh]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.hash32]]
 version = "0.1.1"
@@ -1646,6 +2036,16 @@ criteria = "safe-to-deploy"
 [[exemptions.heapless]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.heapless]]
+version = "0.9.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.heck]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.hermit-abi]]
 version = "0.5.3"
@@ -1701,6 +2101,11 @@ criteria = "safe-to-deploy"
 version = "1.10.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.humantime]]
+version = "2.4.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.hybrid-array]]
 version = "0.4.15"
 criteria = "safe-to-deploy"
@@ -1712,6 +2117,16 @@ criteria = "safe-to-deploy"
 [[exemptions.hyper-rustls]]
 version = "0.27.10"
 criteria = "safe-to-deploy"
+
+[[exemptions.hyper-tls]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.hyper-tungstenite]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.hyper-util]]
 version = "0.1.21"
@@ -1865,6 +2280,11 @@ criteria = "safe-to-deploy"
 version = "2.4.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.id-arena]]
+version = "2.3.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.identity-hash]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -1902,6 +2322,11 @@ criteria = "safe-to-deploy"
 version = "2.14.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.indicatif]]
+version = "0.18.6"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.indoc]]
 version = "2.0.8"
 criteria = "safe-to-deploy"
@@ -1933,6 +2358,11 @@ criteria = "safe-to-deploy"
 [[exemptions.ipnet]]
 version = "2.5.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.iprange]]
+version = "0.6.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.iroh]]
 version = "1.5.0"
@@ -1980,6 +2410,11 @@ notes = "IronCalc's spreadsheet engine, AzSheets' engine (apps/sheets). Not read
 [[exemptions.is_terminal_polyfill]]
 version = "1.70.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.itanium-demangle]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.itertools]]
 version = "0.10.3"
@@ -2079,6 +2514,11 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 notes = "RustCrypto trait crate under ml-kem 0.3.4 (the stable line); not read"
 
+[[exemptions.lalrpop-util]]
+version = "0.22.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.lazy-regex]]
 version = "3.6.2"
 criteria = "safe-to-deploy"
@@ -2094,6 +2534,16 @@ criteria = "safe-to-deploy"
 [[exemptions.lazycell]]
 version = "1.3.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.leb128]]
+version = "0.2.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.leb128fmt]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.lebe]]
 version = "0.5.3"
@@ -2142,13 +2592,58 @@ criteria = "safe-to-deploy"
 version = "0.30.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.libtest-mimic]]
+version = "0.8.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.libudev-sys-azul]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.libunwind]]
+version = "1.3.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.libwild]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.libyaml-rs]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.link-section]]
 version = "0.19.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.linked-hash-map]]
+version = "0.5.6"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.linked_hash_set]]
+version = "0.1.6"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.linker-layout]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.linker-trace]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.linker-utils]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.linkme]]
 version = "0.3.38"
@@ -2189,6 +2684,21 @@ criteria = "safe-to-deploy"
 [[exemptions.log]]
 version = "0.4.35"
 criteria = "safe-to-deploy"
+
+[[exemptions.logos]]
+version = "0.14.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.logos-codegen]]
+version = "0.14.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.logos-derive]]
+version = "0.14.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.loom]]
 version = "0.7.3"
@@ -2235,6 +2745,16 @@ version = "0.13.2"
 criteria = "safe-to-deploy"
 notes = "block compression of tantivy, which turso's fts feature turns on: in the build only with the dll's db-fts feature, which no shipped set turns on"
 
+[[exemptions.lz4_flex]]
+version = "0.14.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.lzma-rs]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.lzma-rust2]]
 version = "0.16.5"
 criteria = "safe-to-deploy"
@@ -2247,9 +2767,24 @@ criteria = "safe-to-deploy"
 version = "0.4.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.mach2]]
+version = "0.7.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.macho-unwind-info]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.mail-parser]]
 version = "0.11.9"
 criteria = "safe-to-deploy"
+
+[[exemptions.managed]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.material-icons]]
 version = "0.3.0"
@@ -2272,12 +2807,22 @@ version = "2.8.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.memmap2]]
+version = "0.6.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.memmap2]]
 version = "0.9.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.memoffset]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.merge-streams]]
+version = "0.1.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.metal]]
 version = "0.18.0"
@@ -2307,6 +2852,16 @@ criteria = "safe-to-deploy"
 [[exemptions.mimalloc]]
 version = "0.1.52"
 criteria = "safe-to-deploy"
+
+[[exemptions.mime]]
+version = "0.3.18"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.mime_guess]]
+version = "2.0.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.mini-mail-auth]]
 version = "0.1.0"
@@ -2355,6 +2910,11 @@ version = "0.2.6"
 criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
+[[exemptions.more-asserts]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.moxcms]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
@@ -2388,6 +2948,16 @@ notes = "runtime CPU feature dispatch used by the exr crate; in the build only w
 version = "0.8.1"
 criteria = "safe-to-deploy"
 notes = "the proc macro of multiversion (read: it parses an attribute and writes dispatching functions, no file, process, network or environment access); in the build only with azul-layout's exr feature, which no shipped set turns on"
+
+[[exemptions.munge]]
+version = "0.4.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.munge_macro]]
+version = "0.4.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.murmurhash32]]
 version = "0.3.1"
@@ -2498,6 +3068,11 @@ version = "0.1.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.nom]]
+version = "5.1.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.nom]]
 version = "8.0.0"
 criteria = "safe-to-deploy"
 
@@ -2516,6 +3091,11 @@ criteria = "safe-to-deploy"
 [[exemptions.noq-udp]]
 version = "1.7.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.normpath]]
+version = "1.5.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.ntapi]]
 version = "0.4.3"
@@ -2544,6 +3124,11 @@ criteria = "safe-to-deploy"
 [[exemptions.num-iter]]
 version = "0.1.46"
 criteria = "safe-to-deploy"
+
+[[exemptions.num_cpus]]
+version = "1.17.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.num_enum]]
 version = "0.7.6"
@@ -2672,6 +3257,11 @@ criteria = "safe-to-deploy"
 [[exemptions.object]]
 version = "0.28.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.object]]
+version = "0.41.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.oboe]]
 version = "0.6.1"
@@ -2827,6 +3417,11 @@ criteria = "safe-to-deploy"
 version = "0.59.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.opener]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.openssl]]
 version = "0.10.82"
 criteria = "safe-to-deploy"
@@ -2926,6 +3521,11 @@ criteria = "safe-to-deploy"
 version = "1.0.15"
 criteria = "safe-to-deploy"
 
+[[exemptions.path-clean]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.pathfinder_geometry]]
 version = "0.5.1"
 criteria = "safe-to-deploy"
@@ -2957,6 +3557,26 @@ criteria = "safe-to-deploy"
 [[exemptions.pem-rfc7468]]
 version = "1.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.perf-event]]
+version = "0.4.8"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.perf-event-open-sys]]
+version = "4.0.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.perfetto-recorder]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.petgraph]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.pharos]]
 version = "0.5.3"
@@ -3121,6 +3741,26 @@ notes = "The owner's own crate as published on crates.io. Not read."
 version = "3.5.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.proc-macro-error-attr2]]
+version = "2.0.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.proc-macro-error-attr3]]
+version = "3.1.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.proc-macro-error2]]
+version = "2.0.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.proc-macro-error3]]
+version = "3.1.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.proc-macro2]]
 version = "1.0.107"
 criteria = "safe-to-deploy"
@@ -3152,6 +3792,21 @@ criteria = "safe-to-deploy"
 [[exemptions.prost-derive]]
 version = "0.13.5"
 criteria = "safe-to-deploy"
+
+[[exemptions.ptr_meta]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.ptr_meta_derive]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.pulldown-cmark]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.pulldown-cmark]]
 version = "0.9.6"
@@ -3208,6 +3863,21 @@ version = "0.42.0"
 criteria = "safe-to-deploy"
 notes = "IronCalc 0.9.1's xlsx reader (AzSheets); 0.41.0 stays for opendal, plist, reqsign and the Office readers. Not read in full (2026-10-28): a large diff from 0.41.0; as many unsafe blocks as 0.41.0, no build script, the only filesystem use is Reader::from_file as in 0.41.0, no network, process or env use."
 
+[[exemptions.quinn]]
+version = "0.11.12"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.quinn-proto]]
+version = "0.11.19"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.quinn-udp]]
+version = "0.5.16"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.r-efi]]
 version = "5.3.0"
 criteria = "safe-to-deploy"
@@ -3219,6 +3889,11 @@ criteria = "safe-to-deploy"
 [[exemptions.radium]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.rancor]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.rand]]
 version = "0.8.8"
@@ -3338,6 +4013,21 @@ criteria = "safe-to-deploy"
 version = "0.5.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.ref-cast]]
+version = "1.0.27"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.ref-cast-impl]]
+version = "1.0.27"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.regalloc2]]
+version = "0.15.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.regex]]
 version = "1.13.2"
 criteria = "safe-to-deploy"
@@ -3353,6 +4043,21 @@ criteria = "safe-to-deploy"
 [[exemptions.regex-syntax]]
 version = "0.8.12"
 criteria = "safe-to-deploy"
+
+[[exemptions.region]]
+version = "4.0.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.rend]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.replace_with]]
+version = "0.1.8"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.reqsign-aliyun-oss]]
 version = "3.2.2"
@@ -3414,9 +4119,39 @@ criteria = "safe-to-deploy"
 version = "0.17.14"
 criteria = "safe-to-deploy"
 
+[[exemptions.rkyv]]
+version = "0.8.18"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.rkyv_derive]]
+version = "0.8.18"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.rmp]]
+version = "0.8.15"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.rmp-serde]]
+version = "1.3.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.roaring]]
 version = "0.11.5"
 criteria = "safe-to-deploy"
+
+[[exemptions.roff]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.rowan]]
+version = "0.16.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.roxmltree]]
 version = "0.20.0"
@@ -3555,6 +4290,11 @@ criteria = "safe-to-deploy"
 version = "0.3.1"
 criteria = "safe-to-run"
 
+[[exemptions.ruzstd]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.ryu]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
@@ -3563,6 +4303,11 @@ criteria = "safe-to-deploy"
 version = "0.9.3"
 criteria = "safe-to-deploy"
 notes = "SIMD intrinsics behind safe functions for wide, through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); unsafe is the intrinsics; not read."
+
+[[exemptions.saffron]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.salsa20]]
 version = "0.10.2"
@@ -3575,6 +4320,16 @@ criteria = "safe-to-deploy"
 [[exemptions.schannel]]
 version = "0.1.30"
 criteria = "safe-to-deploy"
+
+[[exemptions.schemars]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.schemars_derive]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.scoped-tls]]
 version = "1.0.1"
@@ -3624,13 +4379,33 @@ criteria = "safe-to-deploy"
 version = "0.1.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.serde-wasm-bindgen]]
+version = "0.6.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.serde_bytes]]
 version = "0.11.19"
 criteria = "safe-to-deploy"
 
+[[exemptions.serde_cbor]]
+version = "0.11.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.serde_derive_internals]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.serde_json]]
 version = "1.0.157"
 criteria = "safe-to-deploy"
+
+[[exemptions.serde_path_to_error]]
+version = "0.1.20"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.serde_repr]]
 version = "0.1.21"
@@ -3690,6 +4465,26 @@ notes = "RustCrypto crate under ml-kem 0.3.4 and russh kex-mlkem; not read"
 version = "0.1.0"
 criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
+
+[[exemptions.sharded-offset-map]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.sharded-vec-writer]]
+version = "0.4.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.shared-buffer]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.shell-words]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.shuttle]]
 version = "0.8.1"
@@ -3756,6 +4551,11 @@ criteria = "safe-to-deploy"
 version = "0.1.24"
 criteria = "safe-to-deploy"
 notes = "small-string type that acto (swarm-discovery) names its actors with; not read."
+
+[[exemptions.smoltcp]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.sntrup-kem]]
 version = "0.1.0-rc.0"
@@ -3880,6 +4680,16 @@ criteria = "safe-to-deploy"
 version = "0.6.6"
 criteria = "safe-to-deploy"
 notes = "mDNS-style peer discovery on raw multicast sockets (UDP 5353) behind iroh-mdns-address-lookup; 0.6.0 to 0.6.4 announce with TTL 0 and no PTR record, so Apple's Bonjour and Android's NsdManager do not see them, the lock has 0.6.6; the sockets, sender and receiver of 0.6.5 read, no unsafe, no build script, the diff to 0.6.6 not read."
+
+[[exemptions.symbolic-common]]
+version = "13.9.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.symbolic-demangle]]
+version = "13.9.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.symlink]]
 version = "0.1.0"
@@ -4021,6 +4831,11 @@ criteria = "safe-to-deploy"
 version = "0.7.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.tar]]
+version = "0.4.47"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.target-lexicon]]
 version = "0.13.6"
 criteria = "safe-to-deploy"
@@ -4028,6 +4843,21 @@ criteria = "safe-to-deploy"
 [[exemptions.tempfile]]
 version = "3.27.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.terminal_size]]
+version = "0.4.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.termios]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.text-size]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.tfd]]
 version = "0.1.2"
@@ -4090,13 +4920,33 @@ criteria = "safe-to-deploy"
 version = "2.7.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-native-tls]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.tokio-rustls]]
 version = "0.26.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-serde]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.tokio-stream]]
 version = "0.1.19"
 criteria = "safe-to-deploy"
+
+[[exemptions.tokio-tungstenite]]
+version = "0.28.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.tokio-tungstenite]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.tokio-util]]
 version = "0.7.20"
@@ -4178,9 +5028,19 @@ criteria = "safe-to-deploy"
 version = "0.1.31"
 criteria = "safe-to-deploy"
 
+[[exemptions.tracing-serde]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.tracing-subscriber]]
 version = "0.3.23"
 criteria = "safe-to-deploy"
+
+[[exemptions.tungstenite]]
+version = "0.28.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.tungstenite]]
 version = "0.30.0"
@@ -4311,9 +5171,19 @@ criteria = "safe-to-deploy"
 version = "0.2.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.unit-prefix]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.universal-hash]]
 version = "0.6.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.unix_mode]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.unsafe-libyaml]]
 version = "0.2.11"
@@ -4334,6 +5204,16 @@ criteria = "safe-to-deploy"
 [[exemptions.url]]
 version = "2.5.9"
 criteria = "safe-to-deploy"
+
+[[exemptions.urlencoding]]
+version = "2.1.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.utf-8]]
+version = "0.7.6"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.utf8-ranges]]
 version = "1.0.5"
@@ -4371,6 +5251,41 @@ criteria = "safe-to-deploy"
 version = "0.15.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.wai-bindgen-gen-core]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wai-bindgen-gen-rust]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wai-bindgen-gen-rust-wasm]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wai-bindgen-rust]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wai-bindgen-rust-impl]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wai-parser]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.waker-fn]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.walkdir]]
 version = "2.5.1"
 criteria = "safe-to-deploy"
@@ -4403,13 +5318,63 @@ criteria = "safe-to-deploy"
 version = "0.2.130"
 criteria = "safe-to-deploy"
 
+[[exemptions.wasm-encoder]]
+version = "0.262.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wasm-encoder]]
+version = "0.263.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wasm-encoder]]
+version = "0.264.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.wasm-streams]]
 version = "0.5.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.wasmparser]]
+version = "0.262.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wasmparser]]
+version = "0.263.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wasmparser]]
+version = "0.264.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wasmtime-internal-core]]
+version = "49.0.5"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wast]]
+version = "264.0.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.wat]]
+version = "1.264.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.web-sys]]
 version = "0.3.107"
 criteria = "safe-to-deploy"
+
+[[exemptions.webc]]
+version = "12.0.1"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.webpki-root-certs]]
 version = "1.0.12"
@@ -4446,6 +5411,11 @@ criteria = "safe-to-deploy"
 [[exemptions.which]]
 version = "4.4.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.which]]
+version = "8.0.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.whoami]]
 version = "1.6.1"
@@ -4523,6 +5493,11 @@ criteria = "safe-to-deploy"
 [[exemptions.windows-link]]
 version = "0.100.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.windows-link]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.windows-numerics]]
 version = "0.3.1"
@@ -4729,6 +5704,11 @@ criteria = "safe-to-deploy"
 version = "3.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.xattr]]
+version = "1.7.0"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
 [[exemptions.xml-rs]]
 version = "0.8.29"
 criteria = "safe-to-deploy"
@@ -4750,6 +5730,16 @@ criteria = "safe-to-deploy"
 [[exemptions.xxhash-rust]]
 version = "0.8.21"
 criteria = "safe-to-deploy"
+
+[[exemptions.yaml-edit]]
+version = "0.3.6"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.yaml_serde]]
+version = "0.10.7"
+criteria = "safe-to-deploy"
+notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.yansi]]
 version = "1.0.1"
