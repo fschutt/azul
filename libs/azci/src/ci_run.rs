@@ -532,20 +532,45 @@ pub fn effective(entries: &[Entry]) -> Vec<Fate> {
     }
 }
 
+/// One job of a group that starts together, as the plan places it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DryJob {
+    pub id: String,
+    pub node: String,
+    pub slot: usize,
+    /// What the directory caches would find: `dir cache hit`, `no directory cache`, ...
+    pub cache: String,
+    /// The job is never left out as unchanged (it publishes or deploys).
+    pub always_runs: bool,
+}
+
+/// One line of the plan, in the order it is said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DryStep {
+    /// The same job passed on a node: it is not started and takes no slot.
+    Unchanged { id: String, since: String },
+    /// The jobs that start together.
+    Start { number: usize, jobs: Vec<DryJob> },
+    /// The jobs that are left wait for each other.
+    Ring,
+    Skipped { id: String, why: String },
+    Blocked { id: String, why: String },
+    Calls { id: String, why: String },
+}
+
 /// The plan as it would run: the jobs that start together, in groups of the free slots, with the node and the slot of each and what
 /// the caches are expected to give; and what is left out. `use_memory` is false with `--no-cache`.
-pub fn dry_text(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Memory, use_memory: bool) -> String {
+pub fn dry_plan(entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Memory, use_memory: bool) -> Vec<DryStep> {
     let fates = effective(entries);
-    let names = nodes.join(", ");
-    let mut lines = vec![format!("{} jobs for {event}; {slots} at a time on {names}", entries.len())];
+    let mut steps = Vec::new();
     let mut placed: BTreeSet<&str> = BTreeSet::new();
     let mut waiting: Vec<&Entry> = entries.iter().zip(&fates).filter(|(_, f)| **f == Fate::Run).map(|(e, _)| e).collect();
-    let mut start = 0;
+    let mut number = 0;
     while !waiting.is_empty() {
         let is_done = |need: &str| placed.contains(need) || entries.iter().zip(&fates).any(|(e, f)| e.id == need && *f != Fate::Run);
         let ready: Vec<&Entry> = waiting.iter().copied().filter(|e| e.needs.iter().all(|n| is_done(n))).collect();
         if ready.is_empty() {
-            lines.push("  the remaining jobs wait for each other in a ring".to_string());
+            steps.push(DryStep::Ring);
             break;
         }
         // a job that is unchanged is not started: it takes no slot
@@ -553,23 +578,27 @@ pub fn dry_text(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
             ready.iter().copied().partition(|e| use_memory && e.print.is_some() && nodes.iter().any(|n| memory.recall(n, e).is_some()));
         for e in &same {
             let since = nodes.iter().find_map(|n| memory.recall(n, e)).map(|r| r.run.to_string()).unwrap_or_default();
-            lines.push(format!("  unchanged  {}: since run {since}, not started", e.id));
+            steps.push(DryStep::Unchanged { id: e.id.clone(), since });
         }
         for group in to_run.chunks(slots.max(1)) {
-            start += 1;
-            let parts: Vec<String> = group
+            number += 1;
+            let jobs = group
                 .iter()
                 .enumerate()
                 .map(|(slot, e)| {
                     let at = ci_cache::affinity(memory, e, nodes);
                     let node = nodes.get(at).copied().unwrap_or("here");
-                    let expected = ci_cache::hits_word(&memory.dir_hits(node, e));
-                    let expected = if expected.is_empty() { "no directory cache".to_string() } else { expected };
-                    let always = if e.cacheable { "" } else { ", never left out as unchanged" };
-                    format!("{} (node {node}, slot {}, {expected}{always})", e.id, slot + 1)
+                    let cache = ci_cache::hits_word(&memory.dir_hits(node, e));
+                    DryJob {
+                        id: e.id.clone(),
+                        node: node.to_string(),
+                        slot: slot + 1,
+                        cache: if cache.is_empty() { "no directory cache".to_string() } else { cache },
+                        always_runs: !e.cacheable,
+                    }
                 })
                 .collect();
-            lines.push(format!("  start {start}: {}", parts.join(", ")));
+            steps.push(DryStep::Start { number, jobs });
         }
         for e in &ready {
             placed.insert(e.id.as_str());
@@ -577,14 +606,60 @@ pub fn dry_text(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
         waiting.retain(|e| !placed.contains(e.id.as_str()));
     }
     for (entry, fate) in entries.iter().zip(&fates) {
+        let id = entry.id.clone();
         match fate {
-            Fate::Skip(why) => lines.push(format!("  skipped  {}: {why}", entry.id)),
-            Fate::Block(why) => lines.push(format!("  blocked  {}: {why}", entry.id)),
-            Fate::Calls(why) => lines.push(format!("  calls another file  {}: {why}", entry.id)),
+            Fate::Skip(why) => steps.push(DryStep::Skipped { id, why: why.clone() }),
+            Fate::Block(why) => steps.push(DryStep::Blocked { id, why: why.clone() }),
+            Fate::Calls(why) => steps.push(DryStep::Calls { id, why: why.clone() }),
             Fate::Run => {}
         }
     }
+    steps
+}
+
+/// The plan as text.
+pub fn dry_text(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Memory, use_memory: bool) -> String {
+    let mut lines = vec![format!("{} jobs for {event}; {slots} at a time on {}", entries.len(), nodes.join(", "))];
+    for step in dry_plan(entries, slots, nodes, memory, use_memory) {
+        lines.push(match step {
+            DryStep::Unchanged { id, since } => format!("  unchanged  {id}: since run {since}, not started"),
+            DryStep::Start { number, jobs } => {
+                let parts: Vec<String> = jobs
+                    .iter()
+                    .map(|j| {
+                        let always = if j.always_runs { ", never left out as unchanged" } else { "" };
+                        format!("{} (node {}, slot {}, {}{always})", j.id, j.node, j.slot, j.cache)
+                    })
+                    .collect();
+                format!("  start {number}: {}", parts.join(", "))
+            }
+            DryStep::Ring => "  the remaining jobs wait for each other in a ring".to_string(),
+            DryStep::Skipped { id, why } => format!("  skipped  {id}: {why}"),
+            DryStep::Blocked { id, why } => format!("  blocked  {id}: {why}"),
+            DryStep::Calls { id, why } => format!("  calls another file  {id}: {why}"),
+        });
+    }
     lines.join("\n")
+}
+
+/// The plan as JSON, the same lines as [`dry_text`] in the same order.
+pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Memory, use_memory: bool) -> Value {
+    let plan: Vec<Value> = dry_plan(entries, slots, nodes, memory, use_memory)
+        .into_iter()
+        .map(|step| match step {
+            DryStep::Unchanged { id, since } => json!({"kind": "unchanged", "id": id, "since": since}),
+            DryStep::Start { number, jobs } => json!({
+                "kind": "start",
+                "number": number,
+                "jobs": jobs.iter().map(|j| json!({"id": j.id, "node": j.node, "slot": j.slot, "cache": j.cache, "always_runs": j.always_runs})).collect::<Vec<_>>(),
+            }),
+            DryStep::Ring => json!({"kind": "ring"}),
+            DryStep::Skipped { id, why } => json!({"kind": "skipped", "id": id, "reason": why}),
+            DryStep::Blocked { id, why } => json!({"kind": "blocked", "id": id, "reason": why}),
+            DryStep::Calls { id, why } => json!({"kind": "calls", "id": id, "reason": why}),
+        })
+        .collect();
+    json!({"v": 1, "dry": true, "event": event, "jobs": entries.len(), "slots": slots, "nodes": nodes, "plan": plan})
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -893,7 +968,12 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     let use_memory = !options.no_cache;
     let choose = |entry: &Entry, free: &[&str]| ci_cache::affinity(&memory, entry, free);
     if options.dry {
-        crate::say(&dry_text(&label, &entries, slots, &["here"], &memory, use_memory));
+        if options.json {
+            let document = dry_json(&label, &entries, slots, &["here"], &memory, use_memory);
+            crate::say(&serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?);
+        } else {
+            crate::say(&dry_text(&label, &entries, slots, &["here"], &memory, use_memory));
+        }
         return Ok(0);
     }
     let Some(run) = run else { return Err("a run has no code".to_string()) };

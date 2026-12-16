@@ -527,6 +527,31 @@ fn a_job_that_always_runs_starts_when_a_job_it_needs_is_left_out_or_blocked() {
 }
 
 #[test]
+fn the_dry_plan_as_json_has_the_same_lines_as_the_text() {
+    let entries = vec![printed("build", &[]), printed("test", &["build"]), printed("lint", &[]), Entry { fate: Fate::Skip("it publishes".to_string()), ..entry("x", &[]) }];
+    let mut memo = Memo { last: Some("box".to_string()), ..Memo::default() };
+    memo.hits.insert("box".to_string(), vec![("k1".to_string(), Hit::Exact)]);
+    memo.knows("here", "lint", 80);
+    let doc = dry_json("ci:push", &entries, 2, &["here", "box"], &memo, true);
+    assert_eq!(doc["v"], 1);
+    assert_eq!(doc["dry"], true);
+    assert_eq!(doc["event"], "ci:push");
+    assert_eq!(doc["jobs"], 4);
+    assert_eq!(doc["slots"], 2);
+    assert_eq!(doc["nodes"], serde_json::json!(["here", "box"]));
+    let plan = doc["plan"].as_array().unwrap();
+    assert_eq!(plan[0], serde_json::json!({"kind": "unchanged", "id": "lint", "since": c(80).to_string()}));
+    assert_eq!(plan[1]["kind"], "start");
+    assert_eq!(plan[1]["number"], 1);
+    assert_eq!(plan[1]["jobs"][0], serde_json::json!({"id": "build", "node": "box", "slot": 1, "cache": "dir cache hit", "always_runs": false}));
+    assert_eq!(plan[2]["jobs"][0]["id"], "test");
+    assert_eq!(plan[3], serde_json::json!({"kind": "skipped", "id": "x", "reason": "it publishes"}));
+    // the text says the same things
+    let text = dry_text("ci:push", &entries, 2, &["here", "box"], &memo, true);
+    assert_eq!(text.lines().count(), plan.len() + 1);
+}
+
+#[test]
 fn a_job_that_calls_another_file_is_said_so() {
     let mut calls = entry("call", &[]);
     calls.fate = Fate::Calls("it calls x.yml".to_string());

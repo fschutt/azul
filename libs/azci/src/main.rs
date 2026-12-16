@@ -319,7 +319,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      GitHub has, needs a tool the store lacks or a machine of
                                      another system is not run, and the summary at the end
                                      says why. --ref REF runs the files as they are at that
-                                     branch, tag or commit. --dry shows the plan only: for
+                                     branch, tag or commit. --dry shows the plan only (with
+                                     --json as a document): for
                                      each job the node, the slot and what the caches are
                                      expected to give. Each job line shows what the caches
                                      gave it: tools of the store, compiled modules and the
