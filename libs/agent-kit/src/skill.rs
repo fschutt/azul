@@ -1,5 +1,5 @@
-//! `<program> skill claude [--to FILE]`: the text of the skill that tells an agent how to use the program, printed, or written to a file that
-//! does not exist yet, in folders that are made when they are missing (an existing file is never replaced). The text is the program's own; the verb and its answers are the same in all of them.
+//! `<program> skill claude [--to FILE]`: the text of the skill that tells an agent how to use the program, printed, or written to a path whose
+//! folders are made when they are missing; an existing file is kept as it is. The text is the program's own; the verb and its answers are the same in all of them.
 
 use std::{fs, io::Write};
 
