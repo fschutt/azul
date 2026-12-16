@@ -158,8 +158,8 @@ fn the_line_of_an_install_is_what_a_terminal_types() {
     let runner = add(&mut ws, "Runner 1", "198.51.100.160", vec![ServerRole::Runner]);
     confirm(&mut ws, &runner);
     let plan = ws.plan_install(&c, &runner, Program::Azci).expect("a plan");
-    assert_eq!(plan.command(), "azci node add root@198.51.100.160 --key KEYFILE --name runner-1 --host-key SHA256:abc");
-    assert_eq!(plan.check_command(), "azci node ls");
+    assert_eq!(plan.command(), "azci install --ssh root@198.51.100.160 --key KEYFILE --name runner-1 --host-key SHA256:abc");
+    assert_eq!(plan.check_command(), "azci list");
 }
 
 #[test]
@@ -236,8 +236,8 @@ fn an_install_error_says_what_to_do_and_keeps_the_text_of_a_program_for_the_log(
     assert_eq!(InstallError::HostKeyChanged.words().key, "azworkspace-program-host-key-changed");
     let refused = Words::new("azworkspace-program-needs-role").arg("program", "azci");
     assert_eq!(InstallError::Refused(refused.clone()).words(), refused);
-    let not_built = InstallError::NotBuilt("azci node add").words();
-    assert_eq!((not_built.key.as_str(), not_built.get("what")), ("azworkspace-program-not-built", Some("azci node add")));
+    let not_built = InstallError::NotBuilt("azci install").words();
+    assert_eq!((not_built.key.as_str(), not_built.get("what")), ("azworkspace-program-not-built", Some("azci install")));
     let at = InstallError::Failed { step: Some(2), text: "scp: /root/.ssh/secret denied".to_string() };
     let words = at.words();
     assert_eq!((words.key.as_str(), words.get("step"), words.get("of")), ("azworkspace-program-failed-at", Some("2"), Some("4")));
