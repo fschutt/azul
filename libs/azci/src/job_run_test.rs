@@ -122,7 +122,7 @@ fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     assert!(matches!(acts[4], Act::Never(why) if why.contains("gh release")), "{:?}", acts[4]);
     assert!(matches!(acts[5], Act::Skip(why) if why.contains("not known")), "{:?}", acts[5]);
     assert!(matches!(acts[6], Act::Upload { name, paths } if name == "out" && paths == &["out.txt".to_string()]));
-    assert!(matches!(acts[7], Act::Skip(why) if why.contains("cache")));
+    assert!(matches!(acts[7], Act::Cache { key, paths, restore: true, save: true, left_out: 0, .. } if key == "y" && paths == &["x".to_string()]), "{:?}", acts[7]);
     // the step whose `if` is not known is left out, and that is said
     assert!(plan.steps[5].guess && !plan.steps[3].guess);
     assert_eq!(plan.job_env, vec![("WIDE".to_string(), "one two".to_string())]);
@@ -305,7 +305,7 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
     assert!(publisher_in(&root, "echo hello", Shell::Bash, 0).is_none());
     assert!(plain_relative("dl/x") && plain_relative("./x") && !plain_relative("../x") && !plain_relative("/x") && !plain_relative(""));
     let with = std::collections::BTreeMap::from([("path".to_string(), "../out".to_string())]);
-    assert!(matches!(uses_act("actions/download-artifact", "v4", &with), Act::NoRun(_)));
+    assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
 }
 
 #[test]
@@ -526,4 +526,137 @@ fn a_step_that_needs_kvm_has_the_reason_kernel_and_one_without_the_flag_has_none
     assert!(why.contains("/dev/kvm"), "{why}");
     assert_eq!(guest_reason("bash -c 'qemu-kvm disk.img'", Shell::Bash, &lanes).map(|(r, _)| r), Some(Reason::Kernel));
     assert_eq!(guest_reason("qemu-system-x86_64 -m 1G disk.img", Shell::Bash, &lanes).map(|(r, _)| r), None);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the directory cache of actions/cache
+
+const CACHE_FLOW: &str = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            ~/.cargo/registry
+          key: deps-${{ hashFiles('**/lock.txt') }}
+          restore-keys: |
+            deps-
+      - run: echo build
+";
+
+fn cache_scratch(name: &str) -> PathBuf {
+    let path = scratch(&format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn with_map(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+#[test]
+fn a_cache_step_has_its_key_worked_out_and_its_paths_below_the_job_folder() {
+    let root = cache_scratch("cache-plan");
+    fs::write(root.join("lock.txt"), "locked").unwrap();
+    let digest = dircache::Listing::new(&root).hash_files(&["**/lock.txt".to_string()]);
+    let act = cache_act("actions/cache", &with_map(&[("path", "deps\n~/.cargo/registry\n!deps/skip\n/abs\n"), ("key", "deps-${{ hashFiles('**/lock.txt') }}"), ("restore-keys", "deps-\n\nother-")]), &dircache::Listing::new(&root));
+    let Act::Cache { key, restore_keys, paths, restore, save, left_out } = act else { panic!("{act:?}") };
+    assert_eq!(key, format!("deps-{digest}"));
+    assert_eq!(restore_keys, ["deps-", "other-"]);
+    assert_eq!(paths, ["deps"]);
+    assert_eq!((restore, save, left_out), (true, true, 2), "the paths outside the job folder are counted");
+    let restore_only = cache_act("actions/cache/restore", &with_map(&[("path", "a"), ("key", "k")]), &dircache::Listing::new(&root));
+    assert!(matches!(restore_only, Act::Cache { restore: true, save: false, .. }), "{restore_only:?}");
+    let save_only = cache_act("actions/cache/save", &with_map(&[("path", "a"), ("key", "k")]), &dircache::Listing::new(&root));
+    assert!(matches!(save_only, Act::Cache { restore: false, save: true, .. }), "{save_only:?}");
+    assert!(matches!(cache_act("actions/cache/wat", &with_map(&[("path", "a"), ("key", "k")]), &dircache::Listing::new(&root)), Act::NoRun(why) if why.contains("actions/cache/wat")));
+}
+
+#[test]
+fn a_cache_step_that_cannot_be_kept_here_is_left_out_and_says_why() {
+    let root = cache_scratch("cache-skip");
+    let skipped = |pairs: &[(&str, &str)]| match cache_act("actions/cache", &with_map(pairs), &dircache::Listing::new(&root)) {
+        Act::Skip(why) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(skipped(&[("path", "a")]).contains("key of the cache is not known"));
+    assert!(skipped(&[("path", "a"), ("key", "${{ matrix.unknown }}")]).contains("not known"));
+    assert!(skipped(&[("path", "~/.cargo\n/usr/lib"), ("key", "k")]).contains("no path of the cache"));
+    assert!(skipped(&[("key", "k")]).contains("no path of the cache"));
+}
+
+fn plan_for_cache(root: &Path) -> (Workflow, Plan) {
+    let workflow = of(CACHE_FLOW);
+    let plan = plan(&workflow, job_of(&workflow, "j"), Unknown::Skip, root).unwrap();
+    (workflow, plan)
+}
+
+fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, options: &Options) -> Report {
+    let mut exec = Fake { work: work.to_path_buf(), place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new() };
+    run(plan, job_of(workflow, job), &ready::uploads(workflow), &mut exec, options, &[])
+}
+
+#[test]
+fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job() {
+    let root = cache_scratch("cache-flow");
+    let cache = root.join("dircache");
+    fs::write(root.join("lock.txt"), "one").unwrap();
+    let (workflow, first_plan) = plan_for_cache(&root);
+    let options = Options { dircache: Some(cache.clone()), ..Options::default() };
+    // the first job finds no entry, makes the folder and saves it when it has passed
+    let first_work = root.join("w1");
+    fs::create_dir_all(first_work.join("deps")).unwrap();
+    fs::write(first_work.join("deps/a.txt"), "hello").unwrap();
+    let report = run_with_cache(&workflow, &first_plan, "j", &first_work, &options);
+    assert_eq!(report.caches.len(), 1);
+    assert_eq!(report.caches[0].what, "miss; saved 5 bytes");
+    assert!(report.caches[0].key.starts_with("deps-"));
+    assert!(report.steps[0].reason.contains("not kept: 1 outside the job's folder"), "{}", report.steps[0].reason);
+    // the second job with the same files finds the entry by its key and does not save it again
+    let second_work = root.join("w2");
+    fs::create_dir_all(&second_work).unwrap();
+    let report = run_with_cache(&workflow, &first_plan, "j", &second_work, &options);
+    assert_eq!(report.steps[0].state, StepState::Provided);
+    assert_eq!(report.caches[0].what, "hit: 5 bytes restored");
+    assert_eq!(fs::read_to_string(second_work.join("deps/a.txt")).unwrap(), "hello");
+    // the lock file changed: the key is another, the restore key finds the old entry, and the new key is saved
+    fs::write(root.join("lock.txt"), "two").unwrap();
+    let (workflow, second_plan) = plan_for_cache(&root);
+    let third_work = root.join("w3");
+    fs::create_dir_all(&third_work).unwrap();
+    let report = run_with_cache(&workflow, &second_plan, "j", &third_work, &options);
+    assert!(report.caches[0].what.starts_with("restored from the key deps-"), "{}", report.caches[0].what);
+    assert!(report.caches[0].what.ends_with("saved 5 bytes"), "{}", report.caches[0].what);
+    assert_eq!(fs::read_to_string(third_work.join("deps/a.txt")).unwrap(), "hello");
+    // --no-cache finds no entry, and the key that is kept already is not saved again
+    let fourth_work = root.join("w4");
+    fs::create_dir_all(fourth_work.join("deps")).unwrap();
+    fs::write(fourth_work.join("deps/a.txt"), "again").unwrap();
+    let report = run_with_cache(&workflow, &second_plan, "j", &fourth_work, &Options { no_cache: true, ..options.clone() });
+    assert_eq!(report.steps[0].state, StepState::Skipped);
+    assert_eq!(report.caches[0].what, "miss: --no-cache; an entry with this key is kept already");
+}
+
+#[test]
+fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
+    let root = cache_scratch("cache-failed");
+    fs::write(root.join("lock.txt"), "one").unwrap();
+    let (workflow, plan) = plan_for_cache(&root);
+    let cache = root.join("dircache");
+    let work = root.join("w");
+    fs::create_dir_all(work.join("deps")).unwrap();
+    fs::write(work.join("deps/a.txt"), "hello").unwrap();
+    let mut exec = Fake { work: work.clone(), place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new() };
+    let options = Options { dircache: Some(cache.clone()), ..Options::default() };
+    let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
+    assert_eq!(report.steps[1].state, StepState::Failed);
+    assert_eq!(report.caches[0].what, "miss", "no cache is saved after a failure");
+    assert!(!cache.exists() || fs::read_dir(&cache).unwrap().next().is_none());
+    let report = run_with_cache(&workflow, &plan, "j", &work, &Options::default());
+    assert_eq!(report.steps[0].state, StepState::Skipped);
+    assert!(report.steps[0].reason.contains("no folder for the directory cache"), "{}", report.steps[0].reason);
 }

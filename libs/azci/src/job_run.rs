@@ -10,7 +10,8 @@
 //! With `--native` they run on this machine in the current folder, which only a CI runner may do.
 //!
 //! Never run: a step that publishes (a release, a deploy, a signature, an upload to a registry or a cloud), the upload of an
-//! artifact (unless `--collect` copies it into a folder) and the cache of GitHub. A step that cannot run here is said, with the
+//! artifact (unless `--collect` copies it into a folder). A step of `actions/cache` restores and saves folders in the directory
+//! cache of this machine (`dircache`). A step that cannot run here is said, with the
 //! reason; the result is then "did not run completely". A step left out because its `if` cannot be known is "approximated".
 //! Nothing is called green that was assumed or approximated.
 
@@ -24,7 +25,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    check,
+    check, dircache,
     export::{self, Unknown},
     metrics_cmd, metrics_flow,
     expr::Tri,
@@ -61,6 +62,8 @@ pub enum Act {
     Run { script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
     Download { name: Option<String>, pattern: Option<String>, path: String, merge: bool },
     Upload { name: String, paths: Vec<String> },
+    /// `actions/cache`: restore the folders, and save them when the job has passed. `left_out` paths were not below the job's folder.
+    Cache { key: String, restore_keys: Vec<String>, paths: Vec<String>, restore: bool, save: bool, left_out: usize },
     Toolchain { command: String },
     Checkout,
     /// Nothing to do, and the reason.
@@ -184,8 +187,38 @@ fn toolchain_command(version: &str, with: &std::collections::BTreeMap<String, St
     Ok(command)
 }
 
+/// An `actions/cache` step: the key with its `hashFiles` worked out from the checkout, the restore keys and the paths below the
+/// job's folder.
+fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, listing: &dircache::Listing) -> Act {
+    let (restore, save) = match action.strip_prefix("actions/cache/") {
+        None => (true, true),
+        Some("restore") => (true, false),
+        Some("save") => (false, true),
+        Some(other) => return Act::NoRun(format!("the action actions/cache/{other} is not run here")),
+    };
+    let lines = |name: &str| -> Vec<String> {
+        with.get(name)
+            .map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(|l| listing.expand(l)).collect())
+            .unwrap_or_default()
+    };
+    let key = with.get("key").map(|k| listing.expand(k.trim())).unwrap_or_default();
+    if key.is_empty() || key.contains("${{") {
+        return Act::Skip(format!("the key of the cache is not known here: {key:?}"));
+    }
+    let restore_keys: Vec<String> = lines("restore-keys").into_iter().filter(|k| !k.contains("${{")).collect();
+    let all = lines("path");
+    // a path of the home folder, of the system or with a pattern in it is not kept
+    let inside = |p: &str| plain_relative(p) && !p.starts_with('~') && !p.contains(['*', '?', '[', '$']);
+    let left_out = all.iter().filter(|p| !inside(p)).count();
+    let paths: Vec<String> = all.into_iter().filter(|p| inside(p)).collect();
+    if paths.is_empty() {
+        return Act::Skip("no path of the cache is a folder below the job's folder".to_string());
+    }
+    Act::Cache { key, restore_keys, paths, restore, save, left_out }
+}
+
 /// What a step that uses an action is.
-fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<String, String>) -> Act {
+fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<String, String>, listing: &dircache::Listing) -> Act {
     let is = |name: &str| action == name || action.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
     if is("actions/checkout") {
         return Act::Checkout;
@@ -206,8 +239,11 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
         return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths };
     }
-    if is("actions/cache") || action.contains("rust-cache") {
-        return Act::Skip("a cache of GitHub: nothing is kept between runs here".to_string());
+    if is("actions/cache") {
+        return cache_act(action, with, listing);
+    }
+    if action.contains("rust-cache") {
+        return Act::Skip("rust-cache is not run here: the compile cache of azci keeps what rustc made".to_string());
     }
     if is("dtolnay/rust-toolchain") || is("actions-rs/toolchain") {
         return match toolchain_command(version, with) {
@@ -224,6 +260,12 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
 
 /// The plan of a job. `root` is the checkout, where scripts are read to see whether a step publishes.
 pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Result<Plan, String> {
+    plan_with(workflow, job, unknown, &dircache::Listing::new(root))
+}
+
+/// The plan of a job, with the files of the checkout listed by the caller: the plans of the jobs of a run share the listing.
+pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dircache::Listing) -> Result<Plan, String> {
+    let root = listing.root();
     let mut flat = Vec::new();
     export::flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut flat);
     if flat.len() > MOST_STEPS {
@@ -262,7 +304,7 @@ pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Re
         let act = match &step.what {
             What::Nothing => Act::Skip("nothing to run".to_string()),
             What::Uses { action, .. } if action.starts_with("./") => Act::Opens(action.clone()),
-            What::Uses { action, version, with } => uses_act(action, version, &scope.fill_all(with)),
+            What::Uses { action, version, with } => uses_act(action, version, &scope.fill_all(with), listing),
             What::Run { script, shell } => match interpreter_of(shell.as_deref()) {
                 Err(other) => Act::NoRun(format!("the shell {other} is not here")),
                 Ok(interpreter) => {
@@ -622,6 +664,15 @@ pub struct Report {
     pub needs: Vec<String>,
     pub unresolved: Vec<String>,
     pub wall_ms: u64,
+    /// What each step of `actions/cache` found and kept.
+    pub caches: Vec<CacheNote>,
+}
+
+/// The directory cache for one key: what the restore found, and what the save did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheNote {
+    pub key: String,
+    pub what: String,
 }
 
 impl Report {
@@ -691,6 +742,10 @@ pub struct Options {
     pub keep_going: bool,
     /// The most seconds of one step; without it the `timeout-minutes` of the job.
     pub step_limit_s: Option<u64>,
+    /// The folder of the directory cache; without it the steps of `actions/cache` restore no entry and save none.
+    pub dircache: Option<PathBuf>,
+    /// Every restore of the directory cache is a miss.
+    pub no_cache: bool,
 }
 
 /// What a step that failed says about why: the program that is not there, a binary of another machine, no network, a file.
@@ -800,6 +855,9 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
     let mut steps: Vec<StepReport> = Vec::new();
     // set when a step that had to run did not: the steps after it would run on files that are not there
     let mut stopped: Option<String> = None;
+    let mut caches: Vec<CacheNote> = Vec::new();
+    // the saves that wait for the end of the job: the key, the paths and the place in `caches`
+    let mut saves: Vec<(String, Vec<String>, usize)> = Vec::new();
     exec.begin(plan.steps.len());
     for planned in &plan.steps {
         let halted = stopped.clone();
@@ -851,6 +909,11 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                     }
                 }
             },
+            (Act::Cache { key, restore_keys, paths, restore, save, left_out }, _) => {
+                let (state, reason) = cache_step(options, &work, key, restore_keys, paths, (*restore, *save), *left_out, stopped.is_some(), &mut caches, &mut saves);
+                report.state = state;
+                report.reason = reason;
+            }
             (Act::Download { name, pattern, path, merge }, _) => {
                 let (state, reason) = download(options, uploads, &work, name, pattern, path, *merge);
                 report.state = state;
@@ -883,6 +946,21 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
         exec.progress(&report);
         steps.push(report);
     }
+    // what `actions/cache` saves after the last step, when the job has not failed
+    if stopped.is_none() && !steps.iter().any(|s| s.state == StepState::Failed) {
+        if let Some(root) = &options.dircache {
+            for (key, paths, at) in saves {
+                let said = match (dircache::DirCache { root: root.clone() }).save(&key, &paths, &work, dircache::MOST_ENTRY_BYTES) {
+                    Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
+                    Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
+                    Ok(dircache::Saved::TooBig(bytes)) => format!("not saved: {bytes} bytes are more than an entry may have"),
+                    Ok(dircache::Saved::Absent) => "not saved: none of the paths is there".to_string(),
+                    Err(why) => format!("not saved: {why}"),
+                };
+                caches[at].what = format!("{}; {said}", caches[at].what);
+            }
+        }
+    }
     let blockers = blockers_of(&steps, plan, found, job, &lanes);
     Report {
         job: job.id.clone(),
@@ -892,7 +970,66 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
         needs: job.needs.clone(),
         unresolved: plan.unresolved.clone(),
         wall_ms: began.elapsed().as_millis() as u64,
+        caches,
     }
+}
+
+/// One step of `actions/cache`: the restore at the step, the save at the end of the job (at the step for `actions/cache/save`).
+#[allow(clippy::too_many_arguments)]
+fn cache_step(
+    options: &Options,
+    work: &Path,
+    key: &str,
+    restore_keys: &[String],
+    paths: &[String],
+    (restore, save): (bool, bool),
+    left_out: usize,
+    stopped: bool,
+    caches: &mut Vec<CacheNote>,
+    saves: &mut Vec<(String, Vec<String>, usize)>,
+) -> (StepState, String) {
+    let Some(root) = &options.dircache else {
+        return (StepState::Skipped, "there is no folder for the directory cache".to_string());
+    };
+    let cache = dircache::DirCache { root: root.clone() };
+    let outside = if left_out > 0 { format!(" (not kept: {left_out} outside the job's folder)") } else { String::new() };
+    let mut state = StepState::Skipped;
+    let mut said = String::new();
+    if restore {
+        let hit = if options.no_cache { dircache::Hit::Miss } else { cache.lookup(key, restore_keys, paths) };
+        let (found, exact) = match &hit {
+            dircache::Hit::Exact => (Some(key.to_string()), true),
+            dircache::Hit::Prefix(matched) => (Some(matched.clone()), false),
+            dircache::Hit::Miss => (None, false),
+        };
+        match found {
+            Some(entry) => match cache.restore(&entry, paths, work) {
+                Ok(bytes) => {
+                    state = StepState::Provided;
+                    said = if exact { format!("hit: {bytes} bytes restored") } else { format!("restored from the key {}: {bytes} bytes", dircache::short_key(&entry)) };
+                }
+                Err(why) => said = format!("miss: {why}"),
+            },
+            None => said = if options.no_cache { "miss: --no-cache".to_string() } else { "miss".to_string() },
+        }
+        // GitHub saves a key only when it did not hit exactly
+        if save && !exact && !stopped {
+            saves.push((key.to_string(), paths.to_vec(), caches.len()));
+        }
+        caches.push(CacheNote { key: key.to_string(), what: said.clone() });
+    } else if save && !stopped {
+        let result = match cache.save(key, paths, work, dircache::MOST_ENTRY_BYTES) {
+            Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
+            Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
+            Ok(dircache::Saved::TooBig(bytes)) => format!("not saved: {bytes} bytes are more than an entry may have"),
+            Ok(dircache::Saved::Absent) => "not saved: none of the paths is there".to_string(),
+            Err(why) => format!("not saved: {why}"),
+        };
+        caches.push(CacheNote { key: key.to_string(), what: result.clone() });
+        state = StepState::Provided;
+        said = result;
+    }
+    (state, format!("{key}: {said}{outside}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1064,6 +1201,7 @@ pub fn json(report: &Report) -> Value {
             "approximated": s.guess,
             "lane": s.lane,
         })).collect::<Vec<_>>(),
+        "caches": report.caches.iter().map(|c| json!({ "key": c.key, "what": c.what })).collect::<Vec<_>>(),
         "blockers": report.blockers.iter().map(|b| json!({
             "n": b.number,
             "label": b.label,
@@ -1077,7 +1215,7 @@ pub fn json(report: &Report) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--forge NODE]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--forge NODE]";
 
 /// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
 /// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
@@ -1142,10 +1280,17 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             "--collect" => {
                 let dir = it.next().ok_or(USAGE)?;
-                export::below(dir).map_err(|e| e.replace("--dir", "--collect"))?;
+                // a folder of the job store is fine too: `ci run` gives each job one there
+                if !(Path::new(dir).is_absolute() && Path::new(dir).starts_with(&store.root)) {
+                    export::below(dir).map_err(|e| e.replace("--dir", "--collect"))?;
+                }
                 options.collect = Some(PathBuf::from(dir));
             }
             "--native" => native = true,
+            "--no-cache" => {
+                options.no_cache = true;
+                forward.push(arg.clone());
+            }
             "--json" => as_json = true,
             "--json-to" => {
                 let dir = it.next().ok_or(USAGE)?;
@@ -1203,6 +1348,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         crate::say(&format!("job {job_name} has {} cells; this is {}", cells.len(), job.id));
     }
     let root = runner::checkout_root()?;
+    options.dircache = crate::nodehome::node_dir().ok().map(|dir| dir.join("dircache"));
     let plan = plan(&workflow, job, unknown, &root)?;
     if let Some(node) = &forge {
         if native || !like.packages.is_empty() || !tool_names.is_empty() || options.step_limit_s.is_some() || metrics_to.is_some() {

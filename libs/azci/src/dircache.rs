@@ -1,0 +1,325 @@
+//! The directory cache of `actions/cache`: the folders a job names are kept under a key and put back by the next job that asks for
+//! the same key, or for a key that starts like one of its restore keys. It is kept on this machine, in one folder, for every job and
+//! every run: the jobs of one run find what an earlier job of the run saved, and the next run finds what this one saved.
+//!
+//! An entry is a folder named by the SHA-256 of the key, with the key, the list of paths and a copy of each path. Only a key that has
+//! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
+
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use azul_crypto::hash::{HashAlg, Hasher};
+
+use crate::job_run::glob_match;
+
+/// The most bytes of one entry, and of the whole folder: the oldest entries go when the folder is larger.
+pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
+pub const MOST_TOTAL_BYTES: u64 = 20 << 30;
+/// The most letters of a cache key on a job line.
+const SHOWN_KEY: usize = 24;
+/// The most files read to work out a `hashFiles`, and the most in one entry.
+const MOST_FILES: usize = 200_000;
+/// Folders a `hashFiles` does not read: what git keeps, build output and installed packages are not part of a checkout.
+static SKIPPED_FOLDERS: [&str; 3] = [".git", "target", "node_modules"];
+
+/// A key as a job line shows it: the first letters, and `...` when there are more.
+pub fn short_key(key: &str) -> String {
+    if key.chars().count() > SHOWN_KEY {
+        format!("{}...", key.chars().take(SHOWN_KEY).collect::<String>())
+    } else {
+        key.to_string()
+    }
+}
+
+pub fn hex_of(bytes: &[u8]) -> String {
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    hasher.update(bytes);
+    azul_crypto::vectors::encode_hex(&hasher.finalize().bytes)
+}
+
+fn files_below(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(folder) = stack.pop() {
+        let Ok(read) = fs::read_dir(root.join(&folder)) else { continue };
+        for entry in read.flatten() {
+            let name = entry.file_name();
+            if SKIPPED_FOLDERS.iter().any(|s| name == **s) || out.len() >= MOST_FILES {
+                continue;
+            }
+            let relative = folder.join(&name);
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => stack.push(relative),
+                Ok(t) if t.is_file() => out.push(relative.to_string_lossy().replace('\\', "/")),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The quoted words of `hashFiles('a', "b")`.
+fn quoted_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\'' || c == '"' {
+            let word: String = chars.by_ref().take_while(|d| *d != c).collect();
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// A pattern matches a name as `*` does; a pattern that starts with `**/` matches the files of the top folder too.
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    glob_match(pattern, name) || pattern.strip_prefix("**/").is_some_and(|rest| matches_pattern(rest, name))
+}
+
+/// The files of a checkout, listed once, and the digests of `hashFiles` worked out from them: the jobs of a run read the same
+/// files again and again.
+pub struct Listing {
+    root: PathBuf,
+    files: OnceCell<Vec<String>>,
+    digests: RefCell<BTreeMap<Vec<String>, String>>,
+}
+
+impl Listing {
+    pub fn new(root: &Path) -> Listing {
+        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()) }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// A digest of the files that match the patterns: the names and the contents, in the order of the names. No file, no digest.
+    pub fn hash_files(&self, patterns: &[String]) -> String {
+        if let Some(known) = self.digests.borrow().get(patterns) {
+            return known.clone();
+        }
+        let all = self.files.get_or_init(|| files_below(&self.root));
+        let mut hasher = Hasher::new(HashAlg::Sha256);
+        let mut any = false;
+        for name in all.iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
+            let Ok(bytes) = fs::read(self.root.join(name)) else { continue };
+            any = true;
+            hasher.update(name.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(hex_of(&bytes).as_bytes());
+        }
+        let digest = if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() };
+        self.digests.borrow_mut().insert(patterns.to_vec(), digest.clone());
+        digest
+    }
+
+    /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is.
+    pub fn expand(&self, text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("${{") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 3..];
+            let Some(end) = after.find("}}") else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            let inner = after[..end].trim();
+            match inner.strip_prefix("hashFiles(").and_then(|r| r.strip_suffix(')')) {
+                Some(args) => out.push_str(&self.hash_files(&quoted_words(args))),
+                None => out.push_str(&rest[start..start + 3 + end + 2]),
+            }
+            rest = &after[end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// An entry with this very key.
+    Exact,
+    /// An entry whose key starts with a restore key: its whole key.
+    Prefix(String),
+    Miss,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saved {
+    Stored(u64),
+    /// There is an entry with this key: it is not changed.
+    Exists,
+    TooBig(u64),
+    /// None of the paths is there.
+    Absent,
+}
+
+pub struct DirCache {
+    pub root: PathBuf,
+}
+
+fn mtime(path: &Path) -> SystemTime {
+    fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn size_of(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+    if meta.is_dir() {
+        fs::read_dir(path).into_iter().flatten().flatten().map(|e| size_of(&e.path())).sum()
+    } else {
+        meta.len()
+    }
+}
+
+/// Copies a file or a folder, links as links. The bytes copied; an error when more than `room` would be.
+fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
+    let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    if meta.is_dir() {
+        fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
+            copy_into(&entry.path(), &to.join(entry.file_name()), room)?;
+        }
+        return Ok(());
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        {
+            let target = fs::read_link(from).map_err(|e| format!("{}: {e}", from.display()))?;
+            let _ = fs::remove_file(to);
+            std::os::unix::fs::symlink(target, to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        return Ok(());
+    }
+    *room = room.checked_sub(meta.len()).ok_or_else(|| "too big".to_string())?;
+    fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(())
+}
+
+impl DirCache {
+    fn entry(&self, key: &str) -> PathBuf {
+        self.root.join(hex_of(key.as_bytes()))
+    }
+
+    fn key_file(entry: &Path) -> PathBuf {
+        entry.join("key")
+    }
+
+    fn same_paths(entry: &Path, paths: &[String]) -> bool {
+        fs::read_to_string(entry.join("paths")).is_ok_and(|text| text.lines().eq(paths.iter().map(String::as_str)))
+    }
+
+    /// What a restore of `key` (then each restore key in turn) would find for these paths.
+    pub fn lookup(&self, key: &str, restore_keys: &[String], paths: &[String]) -> Hit {
+        let exact = self.entry(key);
+        if Self::key_file(&exact).is_file() && Self::same_paths(&exact, paths) {
+            return Hit::Exact;
+        }
+        let entries: Vec<(PathBuf, String)> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir() && Self::same_paths(&e.path(), paths))
+            .filter_map(|e| Some((e.path(), fs::read_to_string(Self::key_file(&e.path())).ok()?)))
+            .collect();
+        for restore in restore_keys.iter().filter(|r| !r.is_empty()) {
+            let newest = entries.iter().filter(|(_, k)| k.starts_with(restore.as_str())).max_by_key(|(dir, _)| mtime(&Self::key_file(dir)));
+            if let Some((_, matched)) = newest {
+                return Hit::Prefix(matched.clone());
+            }
+        }
+        Hit::Miss
+    }
+
+    /// Puts the paths of the entry with this key into the folder `work`. The bytes put back.
+    pub fn restore(&self, key: &str, paths: &[String], work: &Path) -> Result<u64, String> {
+        let entry = self.entry(key);
+        let mut room = MOST_ENTRY_BYTES;
+        for (i, path) in paths.iter().enumerate() {
+            let from = entry.join("data").join(i.to_string());
+            if fs::symlink_metadata(&from).is_ok() {
+                copy_into(&from, &work.join(path), &mut room).map_err(|e| format!("cache: {e}"))?;
+            }
+        }
+        // the entry was used: the oldest go first
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(Self::key_file(&entry)) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Ok(MOST_ENTRY_BYTES - room)
+    }
+
+    /// Keeps the paths of the folder `work` under `key`, when no entry has the key yet and the paths are not larger than `most`.
+    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+        let entry = self.entry(key);
+        if entry.exists() {
+            return Ok(Saved::Exists);
+        }
+        let present: Vec<(usize, &String)> = paths.iter().enumerate().filter(|(_, p)| fs::symlink_metadata(work.join(p)).is_ok()).collect();
+        if present.is_empty() {
+            return Ok(Saved::Absent);
+        }
+        let total: u64 = present.iter().map(|(_, p)| size_of(&work.join(p))).sum();
+        if total > most {
+            return Ok(Saved::TooBig(total));
+        }
+        fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+        let tmp = self.root.join(format!(".tmp-{}-{}", std::process::id(), &hex_of(key.as_bytes())[..12]));
+        let _ = fs::remove_dir_all(&tmp);
+        let made = (|| -> Result<(), String> {
+            let mut room = most;
+            for (i, path) in &present {
+                copy_into(&work.join(path), &tmp.join("data").join(i.to_string()), &mut room)?;
+            }
+            fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| e.to_string())?;
+            fs::write(Self::key_file(&tmp), key).map_err(|e| e.to_string())
+        })();
+        if let Err(why) = made {
+            let _ = fs::remove_dir_all(&tmp);
+            return if why == "too big" { Ok(Saved::TooBig(total)) } else { Err(format!("cache: {why}")) };
+        }
+        if fs::rename(&tmp, &entry).is_err() {
+            // another job saved the same key in the meantime
+            let _ = fs::remove_dir_all(&tmp);
+            return Ok(Saved::Exists);
+        }
+        self.trim(MOST_TOTAL_BYTES);
+        Ok(Saved::Stored(total))
+    }
+
+    /// Removes the entries that were used longest ago until the folder is not larger than `most`. How many went.
+    pub fn trim(&self, most: u64) -> usize {
+        let mut entries: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
+            .map(|e| (mtime(&Self::key_file(&e.path())), size_of(&e.path()), e.path()))
+            .collect();
+        let mut total: u64 = entries.iter().map(|(_, size, _)| size).sum();
+        entries.sort();
+        let mut gone = 0;
+        for (_, size, path) in entries {
+            if total <= most {
+                break;
+            }
+            if fs::remove_dir_all(&path).is_ok() {
+                total = total.saturating_sub(size);
+                gone += 1;
+            }
+        }
+        gone
+    }
+}
+
+#[cfg(test)]
+#[path = "dircache_test.rs"]
+mod tests;

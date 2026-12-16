@@ -44,6 +44,7 @@ mod lanes;
 #[cfg(feature = "lan")]
 mod lan;
 mod bundled;
+mod dircache;
 mod ci_files;
 mod https;
 mod keychain;

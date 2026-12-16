@@ -1,0 +1,180 @@
+use super::*;
+
+fn scratch(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-dircache-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn put(root: &Path, name: &str, text: &str) {
+    let file = root.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+fn expand_with(text: &str, root: &Path) -> String {
+    Listing::new(root).expand(text)
+}
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn the_digest_is_sha256_in_hex() {
+    assert_eq!(hex_of(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(hex_of(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+#[test]
+fn hash_files_reads_the_files_that_match_in_the_order_of_their_names() {
+    let root = scratch("hash");
+    put(&root, "Cargo.lock", "one");
+    put(&root, "sub/Cargo.lock", "two");
+    put(&root, "sub/other.txt", "three");
+    put(&root, "target/Cargo.lock", "build output");
+    put(&root, "node_modules/x/Cargo.lock", "a package");
+    let top = Listing::new(&root).hash_files(&words(&["Cargo.lock"]));
+    let all = Listing::new(&root).hash_files(&words(&["**/Cargo.lock"]));
+    assert_eq!(top.len(), 64);
+    assert_ne!(top, all, "`**/` reaches the folders below, and the top folder too");
+    assert_eq!(all, Listing::new(&root).hash_files(&words(&["sub/Cargo.lock", "Cargo.lock"])), "the same files in the same order, whatever the order of the patterns");
+    assert_eq!(Listing::new(&root).hash_files(&words(&["*.lock"])), all, "`*` is any text, a slash too");
+    assert_eq!(Listing::new(&root).hash_files(&words(&["none.lock"])), "", "no file, no digest");
+    // a change in a file or in a name changes the digest
+    put(&root, "sub/Cargo.lock", "two!");
+    assert_ne!(Listing::new(&root).hash_files(&words(&["**/Cargo.lock"])), all);
+}
+
+#[test]
+fn hash_files_in_a_key_is_put_in_and_the_rest_of_the_text_stays() {
+    let root = scratch("expand");
+    put(&root, "Cargo.lock", "one");
+    let digest = Listing::new(&root).hash_files(&words(&["**/Cargo.lock"]));
+    assert_eq!(expand_with("deps-${{ hashFiles('**/Cargo.lock') }}-x", &root), format!("deps-{digest}-x"));
+    assert_eq!(expand_with("${{hashFiles(\"**/Cargo.lock\", 'none')}}", &root), digest);
+    assert_eq!(expand_with("a-${{ runner.os }}-b", &root), "a-${{ runner.os }}-b");
+    assert_eq!(expand_with("open ${{ hashFiles('x'", &root), "open ${{ hashFiles('x'");
+    assert_eq!(expand_with("plain", &root), "plain");
+}
+
+#[test]
+fn a_key_that_was_saved_is_found_exactly_and_by_a_restore_key() {
+    let work = scratch("lookup-work");
+    let cache = DirCache { root: scratch("lookup-cache") };
+    put(&work, "deps/a.txt", "hello");
+    let paths = words(&["deps"]);
+    assert_eq!(cache.lookup("deps-1", &words(&["deps-"]), &paths), Hit::Miss);
+    assert_eq!(cache.save("deps-1", &paths, &work, 1 << 20), Ok(Saved::Stored(5)));
+    assert_eq!(cache.lookup("deps-1", &[], &paths), Hit::Exact);
+    assert_eq!(cache.lookup("deps-2", &words(&["deps-"]), &paths), Hit::Prefix("deps-1".to_string()));
+    assert_eq!(cache.lookup("deps-2", &words(&["other-", "deps-"]), &paths), Hit::Prefix("deps-1".to_string()), "the restore keys are tried in turn");
+    assert_eq!(cache.lookup("deps-2", &words(&["other-"]), &paths), Hit::Miss);
+    assert_eq!(cache.lookup("deps-2", &[], &paths), Hit::Miss, "a key alone is not a prefix of another key");
+    assert_eq!(cache.lookup("deps-1", &words(&["deps-"]), &words(&["elsewhere"])), Hit::Miss, "the paths are part of what an entry is");
+}
+
+#[test]
+fn the_newest_entry_of_a_restore_key_wins() {
+    let work = scratch("newest-work");
+    let cache = DirCache { root: scratch("newest-cache") };
+    put(&work, "d/f", "1");
+    let paths = words(&["d"]);
+    cache.save("k-a", &paths, &work, 1 << 20).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    cache.save("k-b", &paths, &work, 1 << 20).unwrap();
+    assert_eq!(cache.lookup("k-c", &words(&["k-"]), &paths), Hit::Prefix("k-b".to_string()));
+    // a restore of the older one makes it the newest
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let into = scratch("newest-into");
+    cache.restore("k-a", &paths, &into).unwrap();
+    assert_eq!(cache.lookup("k-c", &words(&["k-"]), &paths), Hit::Prefix("k-a".to_string()));
+}
+
+#[test]
+fn an_entry_is_put_back_as_it_was_saved() {
+    let work = scratch("back-work");
+    let cache = DirCache { root: scratch("back-cache") };
+    put(&work, "deps/a.txt", "hello");
+    put(&work, "deps/inner/b.txt", "world!");
+    put(&work, "single.bin", "xyz");
+    let paths = words(&["deps", "single.bin"]);
+    assert_eq!(cache.save("k", &paths, &work, 1 << 20), Ok(Saved::Stored(14)));
+    let into = scratch("back-into");
+    assert_eq!(cache.restore("k", &paths, &into), Ok(14));
+    assert_eq!(fs::read_to_string(into.join("deps/a.txt")).unwrap(), "hello");
+    assert_eq!(fs::read_to_string(into.join("deps/inner/b.txt")).unwrap(), "world!");
+    assert_eq!(fs::read_to_string(into.join("single.bin")).unwrap(), "xyz");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_kept_as_a_link() {
+    let work = scratch("link-work");
+    let cache = DirCache { root: scratch("link-cache") };
+    put(&work, "d/real", "data");
+    std::os::unix::fs::symlink("real", work.join("d/link")).unwrap();
+    cache.save("k", &words(&["d"]), &work, 1 << 20).unwrap();
+    let into = scratch("link-into");
+    cache.restore("k", &words(&["d"]), &into).unwrap();
+    assert_eq!(fs::read_link(into.join("d/link")).unwrap(), Path::new("real"));
+}
+
+#[test]
+fn a_key_is_saved_once_and_only_what_is_there_and_not_too_big() {
+    let work = scratch("save-work");
+    let cache = DirCache { root: scratch("save-cache") };
+    put(&work, "a/f", "12345");
+    let paths = words(&["a"]);
+    assert_eq!(cache.save("k", &words(&["missing"]), &work, 100), Ok(Saved::Absent));
+    assert_eq!(cache.save("k", &paths, &work, 4), Ok(Saved::TooBig(5)));
+    assert_eq!(cache.lookup("k", &[], &paths), Hit::Miss, "an entry that was refused is not there");
+    assert_eq!(cache.save("k", &paths, &work, 100), Ok(Saved::Stored(5)));
+    put(&work, "a/f", "changed");
+    assert_eq!(cache.save("k", &paths, &work, 100), Ok(Saved::Exists), "a key that has an entry is not saved again");
+    let into = scratch("save-into");
+    cache.restore("k", &paths, &into).unwrap();
+    assert_eq!(fs::read_to_string(into.join("a/f")).unwrap(), "12345");
+    // one path that is there is enough
+    assert_eq!(cache.save("k2", &words(&["a", "missing"]), &work, 100), Ok(Saved::Stored(7)));
+    let leftovers: Vec<String> = fs::read_dir(&cache.root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn the_entries_used_longest_ago_go_first_when_the_folder_is_too_large() {
+    let work = scratch("trim-work");
+    let cache = DirCache { root: scratch("trim-cache") };
+    put(&work, "a/f", "1234567890");
+    let paths = words(&["a"]);
+    for key in ["k-old", "k-mid", "k-new"] {
+        cache.save(key, &paths, &work, 1 << 20).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert_eq!(cache.trim(u64::MAX), 0);
+    let one = size_of(&cache.entry("k-new"));
+    assert_eq!(cache.trim(one * 2), 1);
+    assert_eq!(cache.lookup("k-old", &[], &paths), Hit::Miss);
+    assert_eq!(cache.lookup("k-mid", &[], &paths), Hit::Exact);
+    assert_eq!(cache.lookup("k-new", &[], &paths), Hit::Exact);
+}
+
+#[test]
+fn a_listing_works_out_a_digest_once() {
+    let root = scratch("memo");
+    put(&root, "Cargo.lock", "one");
+    let listing = Listing::new(&root);
+    let first = listing.hash_files(&words(&["Cargo.lock"]));
+    put(&root, "Cargo.lock", "two");
+    assert_eq!(listing.hash_files(&words(&["Cargo.lock"])), first, "the same patterns are not read again");
+    assert_ne!(Listing::new(&root).hash_files(&words(&["Cargo.lock"])), first);
+    assert_eq!(listing.root(), root);
+}
+
+#[test]
+fn a_long_key_is_shortened_for_a_job_line() {
+    assert_eq!(short_key("deps-1"), "deps-1");
+    assert_eq!(short_key(&"k".repeat(24)), "k".repeat(24));
+    assert_eq!(short_key(&"k".repeat(25)), format!("{}...", "k".repeat(24)));
+}
