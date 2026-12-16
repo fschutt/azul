@@ -280,6 +280,13 @@ pub fn load(home: &Home) -> Result<Option<Signed>, String> {
     Ok(Some(Signed { list, envelope }))
 }
 
+/// The verify keys of every member of the list of this machine, in the order of the list: the keys that a signature of the network
+/// has to come from. An empty list stands for a machine that is outside every mesh.
+pub fn member_verify_keys(home: &Home) -> Result<Vec<VerifyKeys>, String> {
+    let Some(signed) = load(home)? else { return Ok(Vec::new()) };
+    signed.list.devices.iter().map(|device| device.verify_keys().map_err(|why| format!("member {}: {why}", device.name))).collect()
+}
+
 fn save(home: &Home, envelope: &Value) -> Result<(), String> {
     home.ensure()?;
     let text = serde_json::to_vec_pretty(envelope).map_err(s)?;
