@@ -242,8 +242,6 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
         .as_deref()
         .map(|author| format!("<meta name=\"author\" content=\"{}\">\n", esc(author)))
         .unwrap_or_default();
-    // The script that opens the facade of a YouTube video, for a post that has one.
-    let video_script = if embed::needs_script(&videos) { format!("\n{}", embed::asset_tags()) } else { String::new() };
 
     let inner = format!(
         r#"        <div class="docs-content">
@@ -266,7 +264,7 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
             // Sticky API-search rail next to the post body (the post's
             // reading measure leaves the right gutter free for results).
             head_extra: format!(
-                "{author_meta}{}\n{}\n{}{video_script}",
+                "{author_meta}{}\n{}\n{}",
                 crate::docgen::get_prism_script(),
                 crate::docgen::get_search_init(crate::docgen::PageKind::Other),
                 notify_assets

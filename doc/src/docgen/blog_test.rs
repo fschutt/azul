@@ -16,16 +16,14 @@ fn count(haystack: &str, needle: &str) -> usize {
 
 fn one_video(markdown: &str) -> String {
     let html = page(markdown);
-    // a YouTube video is a facade: the page holds no frame and no address of the player until the visitor clicks
-    assert_eq!(count(&html, "<iframe"), 0, "no frame in {markdown:?}");
-    assert_eq!(count(&html, "<figure class=\"fl-embed fl-embed-facade\""), 1);
-    assert_eq!(count(&html, "<button type=\"button\" class=\"fl-embed-play\">"), 1);
+    // a YouTube video is the frame of the player, which shows the picture and the play button of YouTube
+    assert_eq!(count(&html, "<iframe"), 1, "one frame in {markdown:?}");
+    assert_eq!(count(&html, "<figure class=\"fl-embed\" data-pagefind-ignore>"), 1);
     assert!(!html.contains("AZEMBED"), "a token is left");
     assert!(!html.contains("raw HTML omitted"), "the renderer dropped markup");
-    assert!(html.contains(&format!(" data-id=\"{ID}\"")), "no id of the video");
-    assert!(!html.contains("youtube-nocookie.com"), "the host of the frame is in the page before the click");
-    // the script that opens it is in the head, once
-    assert_eq!(count(&html, "<script src=\"/embed.js\" defer></script>"), 1);
+    assert!(html.contains(&format!("<iframe src=\"https://www.youtube-nocookie.com/embed/{ID}")), "no frame of the video");
+    // the page has no button of its own over the video and no script for it
+    assert!(!html.contains("fl-embed-play") && !html.contains("/embed.js") && !html.contains("Nothing is loaded"), "{html}");
     html
 }
 
@@ -40,8 +38,8 @@ fn a_link_on_a_line_of_its_own_becomes_a_frame() {
 #[test]
 fn the_image_form_becomes_a_frame() {
     let html = one_video(&format!("# T\n\n![The demo](https://youtu.be/{ID}?t=1m30s)\n"));
-    assert!(html.contains(" data-title=\"The demo\""));
-    assert!(html.contains(" data-start=\"90\""));
+    assert!(html.contains(" title=\"The demo\""));
+    assert!(html.contains(&format!("src=\"https://www.youtube-nocookie.com/embed/{ID}?start=90\"")));
 }
 
 #[test]
@@ -53,12 +51,13 @@ fn the_iframe_of_the_embed_dialog_becomes_a_frame() {
          allowfullscreen></iframe>"
     );
     let html = one_video(&format!("# T\n\n{dialog}\n"));
-    // the attributes of the dialog are not passed on: the permissions it asked for, the size and the old frameborder
+    // the attributes of the dialog are not passed on: the frame has its own permissions, and no size or frameborder
     let figure = &html[html.find("<figure class=\"fl-embed").unwrap()..html.find("</figure>").unwrap()];
-    for passed in ["accelerometer", "clipboard-write", "gyroscope", "web-share", "width=", "height=", "frameborder"] {
+    for passed in ["web-share", "width=", "height=", "frameborder", "?si="] {
         assert!(!figure.contains(passed), "{passed} in {figure}");
     }
-    assert!(figure.contains(" data-title=\"YouTube video player\""));
+    assert!(figure.contains("allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture\""), "{figure}");
+    assert!(figure.contains(" title=\"YouTube video player\""));
 }
 
 #[test]
@@ -72,8 +71,8 @@ fn a_vimeo_link_becomes_a_frame() {
 fn the_frame_keeps_the_ascii_quotes_next_to_german_text() {
     let html = one_video(&format!("# T\n\nEin \"Wort\".\n\nhttps://youtu.be/{ID}\n"));
     assert!(html.contains("\u{201E}Wort\u{201C}"));
-    // the markup of the facade keeps its ascii quotes
-    assert!(html.contains("<button type=\"button\" class=\"fl-embed-play\">") && html.contains(" data-provider=\"youtube\""));
+    // the markup of the frame keeps its ascii quotes
+    assert!(html.contains("<div class=\"fl-embed-frame\"><iframe src=\"") && html.contains(" loading=\"lazy\""));
 }
 
 #[test]
@@ -91,20 +90,18 @@ fn four_videos_make_four_boxes_in_order() {
          <iframe src=\"https://www.youtube.com/embed/ccccccccccc\"></iframe>\n\nhttps://vimeo.com/123\n"
     ));
     assert_eq!(count(&html, "<figure class=\"fl-embed"), 4);
-    // three YouTube facades and the frame of the Vimeo video
-    assert_eq!(count(&html, "<iframe"), 1);
-    assert_eq!(count(&html, "<figure class=\"fl-embed fl-embed-facade\""), 3, "{html}");
-    assert_eq!(count(&html, "<script src=\"/embed.js\" defer></script>"), 1, "one script for three facades");
+    // three YouTube frames and the frame of the Vimeo video
+    assert_eq!(count(&html, "<iframe"), 4);
+    assert_eq!(count(&html, "<iframe src=\"https://www.youtube-nocookie.com/embed/"), 3, "{html}");
     let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("no {needle}"));
     assert!(at("aaaaaaaaaaa") < at("bbbbbbbbbbb") && at("bbbbbbbbbbb") < at("ccccccccccc") && at("ccccccccccc") < at("vimeo.com/video/123"));
 }
 
 #[test]
-fn a_post_with_only_a_vimeo_video_carries_no_script_of_the_facade() {
-    let html = page("# T\n\nhttps://vimeo.com/76979871\n");
-    assert_eq!(count(&html, "<iframe"), 1);
-    assert!(!html.contains("/embed.js"), "{html}");
-    assert!(page("# T\n\nText only.\n").find("/embed.js").is_none());
+fn no_post_carries_a_script_for_its_videos() {
+    for markdown in ["# T\n\nhttps://vimeo.com/76979871\n", "# T\n\nhttps://youtu.be/aqz-KE-bpKQ\n", "# T\n\nText only.\n"] {
+        assert!(!page(markdown).contains("/embed.js"), "{markdown:?}");
+    }
 }
 
 #[test]
@@ -167,7 +164,7 @@ fn a_post_without_show_email_has_no_form_and_no_script() {
 #[test]
 fn the_form_and_a_video_together() {
     let html = page(&format!("---\nshow-email: true\n---\n# T\n\nhttps://youtu.be/{ID}\n\nText.\n"));
-    assert_eq!(count(&html, "<figure class=\"fl-embed fl-embed-facade\""), 1);
+    assert_eq!(count(&html, "<figure class=\"fl-embed\" data-pagefind-ignore>"), 1);
     assert_eq!(count(&html, "<form class=\"fl-notify-form\""), 1);
 }
 

@@ -147,11 +147,11 @@ fn the_sitemap_and_the_search_index_know_the_post_at_its_address_only() {
     }
     // the pages name this site by a path, never by its full address
     assert!(docgen::site_urls::lint(dir.path()).iter().all(|line| !line.starts_with("blog/")), "{:?}", docgen::site_urls::lint(dir.path()));
-    // the script of the video of the post is a file of the site, and the post asks for it
-    assert!(dir.path().join("embed.js").is_file(), "embed.js is not written");
+    // the video of the post is the frame of the player, and the site has no script of its own for it
+    assert!(!dir.path().join("embed.js").exists(), "embed.js is written");
     let post = fs::read_to_string(dir.path().join("blog/hello-world/index.html")).unwrap();
-    assert_eq!(post.matches("<script src=\"/embed.js\" defer></script>").count(), 1, "{post}");
-    assert!(post.contains(" data-id=\"kWL0ehf4wwI\"") && !post.contains("<iframe") && !post.contains("youtube-nocookie.com"), "the video of the post is a facade");
+    assert!(!post.contains("/embed.js"), "{post}");
+    assert_eq!(post.matches("<iframe src=\"https://www.youtube-nocookie.com/embed/kWL0ehf4wwI\" title=\"").count(), 1, "the video of the post is a frame");
 }
 
 #[test]
