@@ -225,7 +225,7 @@ ${rows.join("\n")}
 <p>The install scripts of azci and azproxy (ci.azlin.io/install.sh and proxy.azlin.io/install.sh) ask this host for a check tool, a signed manifest and the program: <code>GET /install/...</code>. They do that only when you run them.</p>
 <h2>What this host does</h2>
 <ul>
-<li>It is read-only. It answers GET requests (and HEAD for the two pages). A visitor uploads nothing, there are no accounts, and the Worker sets no cookie.</li>
+<li>It is read-only. It answers GET requests (and HEAD for the two pages). A visitor cannot upload anything, there are no accounts, and the Worker sets no cookie.</li>
 <li>The files are in a libsql (Turso) database that this Worker reads. A visitor never talks to the database.</li>
 </ul>
 <h2>How to check it yourself</h2>
