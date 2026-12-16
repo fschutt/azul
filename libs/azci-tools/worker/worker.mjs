@@ -17,11 +17,9 @@
 //
 // The same Worker answers on the install hosts of install/hosts.json (ci.azlin.io, proxy.azlin.io):
 //
-//   GET /install.sh              the install script of the program of that host. curl and wget get the
-//                                shell script, PowerShell gets install.ps1, a browser gets a page that
-//                                shows the command and never runs anything by itself.
-//
-//   GET /install.ps1             install.ps1 of the program of that host, whoever asks
+//   GET /                        the front page of the host: what the script does, the commands, what works today
+//   GET /install.sh              the install script of the program of that host, as plain text, whoever asks
+//   GET /install.ps1             install.ps1 of the program of that host, as plain text, whoever asks
 //
 // What the scripts fetch comes from the store host (tools.azlin.io), from rows of the tools table:
 //
@@ -62,16 +60,20 @@ const NOTHING = "There is nothing here.";
 
 export default {
   async fetch(request, env, ctx) {
-    if (request.method !== "GET") return plain(405, "Only GET is served here.", { allow: "GET" });
+    const { pathname } = new URL(request.url);
+    const host = hostOf(request);
+    const onInstallHost = Object.hasOwn(scripts, host);
+    // The front page of an install host is the one answer that HEAD may ask for.
+    const head = request.method === "HEAD" && onInstallHost && pathname === "/";
+    if (request.method !== "GET" && !head) return plain(405, "Only GET is served here.", { allow: "GET" });
     const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
     if (!(await env.LIMITER.limit({ key: caller })).success) {
       return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
     }
-    const { pathname } = new URL(request.url);
-    const host = hostOf(request);
-    if (Object.hasOwn(scripts, host)) {
-      if (pathname === "/install.sh") return install(request, host, scripts[host]);
-      if (pathname === "/install.ps1") return powershell(scripts[host]);
+    if (onInstallHost) {
+      if (pathname === "/") return front(request, host, scripts[host]);
+      if (pathname === "/install.sh") return script(scripts[host].sh);
+      if (pathname === "/install.ps1") return script(scripts[host].ps1);
       return plain(404, NOTHING);
     }
     try {
@@ -93,33 +95,26 @@ function hostOf(request) {
   return host.toLowerCase().replace(/:443$/, "");
 }
 
-// The script of an install host. Which one is sent depends on who asks, so a cache must keep the answers apart.
-function install(request, host, entry) {
-  const agent = request.headers.get("user-agent") ?? "";
-  const accept = request.headers.get("accept") ?? "";
-  const headers = {
-    "cache-control": "public, max-age=300",
-    vary: "User-Agent, Accept",
-    "x-content-type-options": "nosniff",
-  };
-  if (/powershell/i.test(agent)) {
-    return new Response(entry.ps1, { headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
-  }
-  if (accept.includes("text/html")) {
-    return new Response(page(host, entry.program), {
-      headers: { ...headers, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'" },
-    });
-  }
-  return new Response(entry.sh, { headers: { ...headers, "content-type": "text/x-shellscript; charset=utf-8" } });
-}
-
-// install.ps1, the same for every caller: the Windows command names it.
-function powershell(entry) {
-  return new Response(entry.ps1, {
+// A script of an install host, as it is: the same bytes for every caller, as plain text so that a browser shows it.
+function script(text) {
+  return new Response(text, {
     headers: {
       "cache-control": "public, max-age=300",
       "x-content-type-options": "nosniff",
       "content-type": "text/plain; charset=utf-8",
+    },
+  });
+}
+
+// The front page of an install host. It is made from the table of the host and the pins, never from the request.
+function front(request, host, entry) {
+  return new Response(request.method === "HEAD" ? null : page(host, entry), {
+    headers: {
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+      "referrer-policy": "no-referrer",
     },
   });
 }
@@ -204,19 +199,64 @@ async function send(env, sql, args, cache) {
   });
 }
 
-// The page of a browser: plain text with the two commands. Only the host and the program of the table are in it,
-// both checked when the table was made. Nothing of the request goes in, and it has no script.
-function page(host, program) {
+const PLATFORMS = [
+  ["x86_64-linux", "Linux x86_64"],
+  ["aarch64-linux", "Linux aarch64"],
+  ["x86_64-macos", "macOS x86_64"],
+  ["aarch64-macos", "macOS aarch64"],
+  ["x86_64-windows", "Windows x86_64"],
+  ["aarch64-windows", "Windows aarch64"],
+];
+
+const items = (list) => `<ul>\n${list.map(([id, label]) => `<li>${label} (<code>${id}</code>)</li>`).join("\n")}\n</ul>`;
+
+// What the install host says about its program: what works today, from the pinned check tools (install/check-tools.json) and the
+// platforms of the manifest (install/hosts.json, "builds"). The host, the program, the key id and the platform names come from
+// the table made at the deploy, which checked them. Nothing of the request goes in, and the page has no script and no link
+// to another site.
+function page(host, entry) {
+  const { program, keyId, builds } = entry;
+  const checked = PLATFORMS.filter(([id]) => Object.hasOwn(pins.tools, id));
+  const works = checked.filter(([id]) => builds.includes(id));
+  const noBuild = checked.filter(([id]) => !builds.includes(id));
+  const noCheck = PLATFORMS.filter(([id]) => !Object.hasOwn(pins.tools, id));
+  const today = [];
+  if (builds.length === 0) {
+    today.push(
+      `<p>There is no signed ${program} build yet. The manifest is not in the store. These platforms stop when the script cannot download it (download failed, exit 3):</p>`,
+      items(checked),
+    );
+  } else {
+    today.push(`<p>These platforms install ${program}:</p>`, items(works));
+    if (noBuild.length > 0) {
+      today.push(`<p>These platforms get as far as the check tool. Then the script says that there is no build of ${program} for them yet:</p>`, items(noBuild));
+    }
+  }
+  if (noCheck.length > 0) {
+    today.push(`<p>On these platforms the script stops at the start and says that there is no signed install for the platform yet:</p>`, items(noCheck));
+  }
   return `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Install ${program}</title></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install ${program}</title>
+</head>
 <body>
 <h1>Install ${program}</h1>
-<p>On Linux and macOS, run this in a terminal. The script checks a signed manifest before it installs anything and needs no sudo.</p>
+<p>The script install.sh installs ${program} from a signed manifest. It checks the signature before it installs anything. It needs no sudo and does not change your shell profile.</p>
+<h2>Linux and macOS</h2>
+<p>Run this in a terminal:</p>
 <pre>curl -fsSL https://${host}/install.sh | bash</pre>
-<p>On Windows, run this in PowerShell.</p>
+<h2>Windows</h2>
+<p>Run this in PowerShell:</p>
 <pre>irm https://${host}/install.ps1 | iex</pre>
-<p>To read the script first, fetch it without running it: <code>curl -fsSL https://${host}/install.sh</code></p>
+<h2>Read the script first</h2>
+<p>Both scripts are plain text. Read them before you run them: <a href="/install.sh">install.sh</a> and <a href="/install.ps1">install.ps1</a>.</p>
+<h2>What works today</h2>
+${today.join("\n")}
+<h2>How the check works</h2>
+<p>The script downloads a manifest and its signature. The manifest lists the program file of each platform with its SHA-256 and its size. The script checks the signature with a public key that is written in the script itself. The release key id is <code>${keyId}</code>. A small check tool does the check, and the SHA-256 of that tool is written in the script too. The script reads the manifest only after the signature is good. Then it downloads the program for your platform and compares its SHA-256 and size with the manifest. If a check fails, nothing is installed. A manifest with a lower serial than the installed one is refused.</p>
 </body>
 </html>
 `;

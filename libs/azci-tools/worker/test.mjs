@@ -215,36 +215,62 @@ async function checkInstall(keyFile, testKey) {
       assert.equal(text.split(NOTE).length - 1, testKey ? 1 : 0, `${host} ${what}: the line "test key only" is ${testKey ? "missing" : "there"}`);
       assert.ok(text.includes(keyId), `${host} ${what}: the key id is not in the script`);
     }
-    for (const agent of ["curl", "wget"]) {
-      const answer = await at(host, "/install.sh", agents[agent]);
-      assert.equal(answer.status, 200, `${host} ${agent}: status`);
-      assert.ok(answer.headers.get("content-type").startsWith("text/x-shellscript"), `${host} ${agent}: content type`);
-      assert.equal(answer.headers.get("cache-control"), "public, max-age=300", `${host} ${agent}: cache-control`);
-      assert.match(answer.headers.get("vary"), /User-Agent/i, `${host} ${agent}: vary`);
-      assert.equal(answer.headers.get("set-cookie"), null, `${host} ${agent}: a cookie`);
-      assert.equal(answer.headers.get("x-content-type-options"), "nosniff", `${host} ${agent}: nosniff`);
-      assert.ok((await bytes(answer)).equals(Buffer.from(sh)), `${host} ${agent}: install.sh is not what fill.sh makes`);
+    // Both scripts are plain text and the same bytes for every caller: no content negotiation, no Vary.
+    for (const [what, path, text] of [["install.sh", "/install.sh", sh], ["install.ps1", "/install.ps1", ps1]]) {
+      for (const agent of ["curl", "wget", "powershell", "browser"]) {
+        const answer = await at(host, path, agents[agent]);
+        assert.equal(answer.status, 200, `${host} ${what} ${agent}: status`);
+        assert.equal(answer.headers.get("content-type"), "text/plain; charset=utf-8", `${host} ${what} ${agent}: content type`);
+        assert.equal(answer.headers.get("cache-control"), "public, max-age=300", `${host} ${what} ${agent}: cache-control`);
+        assert.equal(answer.headers.get("vary"), null, `${host} ${what} ${agent}: vary`);
+        assert.equal(answer.headers.get("set-cookie"), null, `${host} ${what} ${agent}: a cookie`);
+        assert.equal(answer.headers.get("x-content-type-options"), "nosniff", `${host} ${what} ${agent}: nosniff`);
+        assert.ok((await bytes(answer)).equals(Buffer.from(text)), `${host} ${what} ${agent}: not what fill.sh makes`);
+      }
     }
-    const power = await at(host, "/install.sh", agents.powershell);
-    assert.equal(power.status, 200, `${host} PowerShell: status`);
-    assert.ok(power.headers.get("content-type").startsWith("text/plain"), `${host} PowerShell: content type`);
-    assert.ok((await bytes(power)).equals(Buffer.from(ps1)), `${host} PowerShell: install.ps1 is not what fill.sh makes`);
 
-    // A browser gets a page that shows the commands. Nothing of the request is in it, it has no script and no handler.
-    const shown = await at(host, "/install.sh", agents.browser);
-    assert.equal(shown.status, 200, `${host} browser: status`);
-    assert.ok(shown.headers.get("content-type").startsWith("text/html"), `${host} browser: content type`);
+    // The front page: what the script does, the commands, the links to the scripts, what works today. Nothing of the request is in it,
+    // it has no script, no handler and nothing from another site.
+    const shown = await at(host, "/", agents.browser);
+    assert.equal(shown.status, 200, `${host} /: status`);
+    assert.equal(shown.headers.get("content-type"), "text/html; charset=utf-8", `${host} /: content type`);
+    assert.equal(shown.headers.get("x-content-type-options"), "nosniff", `${host} /: nosniff`);
+    assert.match(shown.headers.get("content-security-policy"), /^default-src 'none'/, `${host} /: content security policy`);
+    assert.equal(shown.headers.get("vary"), null, `${host} /: vary`);
     const page = (await bytes(shown)).toString();
-    assert.ok(page.includes(`curl -fsSL https://${host}/install.sh | bash`) && page.includes(`irm https://${host}/install.ps1 | iex`), `${host}: the page shows no command`);
-    // install.ps1 is its own path: the same text for every caller.
-    const powerShellPath = await at(host, "/install.ps1", agents.curl);
-    assert.equal(powerShellPath.status, 200, `${host} /install.ps1: status`);
-    assert.ok(powerShellPath.headers.get("content-type").startsWith("text/plain"), `${host} /install.ps1: content type`);
-    assert.ok((await bytes(powerShellPath)).equals(Buffer.from(ps1)), `${host} /install.ps1: not what fill.sh makes`);
+    assert.ok(page.includes(`<pre>curl -fsSL https://${host}/install.sh | bash</pre>`), `${host}: the page shows no curl command`);
+    assert.ok(page.includes(`<pre>irm https://${host}/install.ps1 | iex</pre>`), `${host}: the page shows no PowerShell command`);
+    assert.ok(page.includes('href="/install.sh"') && page.includes('href="/install.ps1"'), `${host}: the page does not link the scripts`);
+    assert.ok(page.includes(`<code>${keyId}</code>`) && page.includes(`Install ${program}`), `${host}: the page has no key id or program`);
     assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), `${host}: the page has a script or a handler`);
-    assert.ok(!page.includes(key) && !page.includes("PUBLIC_KEY"), `${host}: the page holds the script`);
-    const other = await at(host, "/install.sh?q=%3Cx%3E", { ...agents.browser, "user-agent": "<x>" });
+    assert.ok(!/<(link|img|iframe|object|embed|form|style)\b/i.test(page) && !/url\(/i.test(page), `${host}: the page loads something`);
+    assert.ok([...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((m) => m[1].startsWith("/")), `${host}: the page links another site`);
+    assert.ok(!page.includes(key) && !page.includes("PUBLIC_KEY"), `${host}: the page holds the key or the script`);
+    for (const other of Object.values(hosts.hosts).filter((name) => name !== program)) {
+      assert.ok(!page.includes(other), `${host}: the page names ${other}, the program of another host`);
+    }
+    if (hosts.builds[program].length === 0) {
+      assert.ok(page.includes(`There is no signed ${program} build yet`), `${host}: the page does not say that there is no build`);
+      for (const id of ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"]) {
+        assert.equal(page.split(`<code>${id}</code>`).length - 1, 1, `${host}: the page names ${id} not once`);
+        const listed = page.slice(page.lastIndexOf("<p>", page.indexOf(`<code>${id}</code>`)));
+        assert.ok(listed.includes(Object.hasOwn(pins.tools, id) ? "cannot download it" : "no signed install"), `${host}: ${id} is in the wrong list`);
+      }
+    } else {
+      // Every platform is named once, in the list that says what it does today.
+      for (const id of ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"]) {
+        assert.equal(page.split(`<code>${id}</code>`).length - 1, 1, `${host}: the page names ${id} not once`);
+        const listed = page.slice(page.lastIndexOf("<p>", page.indexOf(`<code>${id}</code>`)));
+        const says = !Object.hasOwn(pins.tools, id) ? "no signed install" : hosts.builds[program].includes(id) ? "install" : "no build of";
+        assert.ok(listed.startsWith(`<p>`) && listed.includes(says), `${host}: ${id} is in the wrong list`);
+      }
+    }
+    const other = await at(host, "/?q=%3Cx%3E", { ...agents.curl, "user-agent": "<x>" });
     assert.ok((await bytes(other)).equals(Buffer.from(page)), `${host}: the page changes with the request`);
+    const header = await at(host, "/", agents.browser, { method: "HEAD" });
+    assert.equal(header.status, 200, `${host} HEAD /: status`);
+    assert.equal(header.headers.get("content-type"), "text/html; charset=utf-8", `${host} HEAD /: content type`);
+    assert.equal((await bytes(header)).length, 0, `${host} HEAD /: a body`);
   }
   assert.notEqual(texts["ci.azlin.io"], texts["proxy.azlin.io"], "the two hosts have the same script");
 
@@ -275,10 +301,13 @@ async function checkInstall(keyFile, testKey) {
     assert.equal(await answer.text(), text, `${what}: body`);
     assert.equal(answer.headers.get("cache-control"), "no-store", `${what}: cache-control`);
   };
-  for (const path of ["/", "/v1/index.json", "/install.sh/", "/install.ps1/", "/install/azci/manifest", "/install/azlin-verify-x86_64-linux"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOTHING, `ci.azlin.io${path}`);
+  for (const path of ["/v1/index.json", "/install.sh/", "/install.ps1/", "/install/azci/manifest", "/install/azlin-verify-x86_64-linux"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOTHING, `ci.azlin.io${path}`);
   for (const host of ["tools.azlin.io", "example.org", "ci.azlin.io.example.org", "azlin.io"]) {
     await one(await at(host, "/install.sh", agents.curl), 404, NOTHING, `${host}/install.sh`);
   }
+  await one(await at("tools.azlin.io", "/", agents.browser), 404, NOTHING, "tools.azlin.io/");
+  await one(await at("tools.azlin.io", "/install.ps1", agents.curl), 404, NOTHING, "tools.azlin.io/install.ps1");
+  await one(await at("ci.azlin.io", "/", agents.curl, { method: "POST", body: "<x>" }), 405, ONLY_GET, "POST /");
   await one(await worker.fetch(askedFor("<x>"), env, ctx), 404, NOTHING, "Host <x>");
   await one(await worker.fetch(askedFor("<script>alert(1)</script>.azlin.io"), env, ctx), 404, NOTHING, "Host with a script");
   const loud = await worker.fetch(askedFor("CI.AZLIN.IO:443"), env, ctx);
