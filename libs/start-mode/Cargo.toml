@@ -1,0 +1,22 @@
+[package]
+name = "azlin-start-mode"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The one rule that decides, for every Azlin program with a window and a command line, what a
+    start does: open the window, print the short help, or run the command line. A terminal (or
+    the word `gui`) and a display are the only inputs. No dependencies besides the console call
+    of Windows.
+"""
+publish = false
+
+[lib]
+name = "azlin_start_mode"
+path = "src/lib.rs"
+
+# Windows: whether this process is the only one on its console (a double click in the file manager made it). windows-sys 0.61.2 is
+# in Cargo.lock already (azlin-storage, azlin-azci and others use it).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_System_Console"] }
