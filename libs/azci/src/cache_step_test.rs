@@ -93,7 +93,7 @@ fn entry_file(cache: &Path, scope: Scope, key: &str, name: &str) -> PathBuf {
     cache.join("step").join(scope.as_str()).join(key).join(name)
 }
 
-/// Bytes that do not compress.
+/// Bytes that stay as long after zstd as before: incompressible bytes.
 fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
     (0..len)
@@ -271,7 +271,7 @@ fn a_pr_entry_is_not_used_by_a_push_run_and_a_push_entry_is_used_by_a_pr_run_tha
     fs::remove_dir_all(root.join("gen")).unwrap();
     let used = restore(&spec, &pr, &store, &trust, &root);
     assert!(used.hit && used.scope == Scope::Push, "{}", used.line);
-    // the record of a pr run says pr: its save writes a pr entry, a push entry is never written by it
+    // the record of a pr run says pr: its save writes a pr entry and only a pr entry
     assert_eq!(used.record.scope, Scope::Pr);
     let busted = StepRun { busted: vec!["all".to_string()], ..pr.clone() };
     let (miss, saved) = job(&spec, &busted, &store, &trust, &signer);
@@ -316,7 +316,7 @@ fn an_entry_of_a_signer_outside_the_key_list_a_forged_text_and_a_changed_archive
     fs::write(&path, &text).unwrap();
     assert!(restore(&spec, &run, &store, &trust_a, &root).hit);
 
-    // one byte of the archive changed: the hash of the archive no longer matches, and no file is written
+    // one byte of the archive changed: the hash of the archive no longer matches, and the files stay where they were
     fs::remove_dir_all(root.join("gen")).unwrap();
     let archive = entry_file(&cache, Scope::Push, &entry.key, "outputs.azs");
     let mut bytes = fs::read(&archive).unwrap();
@@ -334,7 +334,8 @@ fn a_key_list_that_holds_the_signer_makes_its_entry_usable_on_another_node() {
     let spec = codegen();
     let run = run_in(&root, Scope::Push, 1_000);
     let signing_a = Signing::generate().unwrap();
-    let list = Pool::new(1, 0, &[signing_a.verify_keys()]);
+    let keys_a = signing_a.verify_keys();
+    let list = Pool::new(1, 0, &[keys_a.clone()]);
     let signer_a = NodeSigner::new(signing_a);
     let trust_a = ListTrust::new(None, Err("no list".to_string()));
     let store = LocalStepStore::open(&cache);
@@ -349,6 +350,12 @@ fn a_key_list_that_holds_the_signer_makes_its_entry_usable_on_another_node() {
     let used = restore(&spec, &run, &store, &trust_b, &root);
     assert!(used.hit, "{}", used.line);
     assert!(trust_b.believes(&signer_a.key_id()));
+    // the keys of the members of the current list of the network do the same as the pool list
+    fs::remove_dir_all(root.join("gen")).unwrap();
+    let members = ListTrust::from_keys(Some(own_b.verify_keys()), vec![keys_a]);
+    assert!(restore(&spec, &run, &store, &members, &root).hit);
+    let strangers = ListTrust::from_keys(Some(own_b.verify_keys()), Vec::new());
+    assert!(!strangers.believes(&signer_a.key_id()) && strangers.believes(&ListTrust::new(Some(own_b.verify_keys()), Err(String::new())).own.as_ref().unwrap().0));
 }
 
 #[test]
