@@ -13,8 +13,8 @@
 #      d. start time and peak memory of `rustc --version` on the Cranelift artifact and on the LLVM artifact, e. the speed of the code: regex-automata
 #      (codegen-units 1) with the one and the other.
 #   5. azci-out/artifacts/: the LLVM artifacts and artifacts.json (what upload.py --dry-run reads; the key columns of the store).
-# Nothing is uploaded to the tool store. The baselines: x86_64 "x86-64-v3" = sse2 sse3 ssse3 sse4.1 sse4.2 popcnt avx avx2 bmi bmi2 fma lzcnt;
-# aarch64 "armv8-neon" = neon (Wasmer's CpuFeature knows no more).
+# Nothing is uploaded to the tool store. The baselines: x86_64 "x86-64-v3" = sse2 sse3 ssse3 sse4.1 sse4.2 popcnt avx avx2 bmi bmi2 fma lzcnt, and
+# "x86-64-v2" = the first six (BASELINE=x86-64-v2), both read from artifact.rs; aarch64 "armv8-neon" = neon (Wasmer's CpuFeature knows no more).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
@@ -27,9 +27,32 @@ LIM="${LLVM_LIMIT:-7200}"
 COMPILE_END=$(( START + ${LLVM_TOTAL_MIN:-115} * 60 - ${LLVM_RESERVE_S:-1500} ))
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')$(grep -m1 -E '^CPU part' /proc/cpuinfo | sed 's/^/ /' | tr -s ' \t') | $(df -h / | awk 'NR==2{print $4 " disk free"}')"
 case "$(uname -m)" in
-  aarch64) TRIPLE=aarch64-unknown-linux-gnu; OTHER=x86_64-unknown-linux-gnu; CPU=armv8-neon; FEATS=(-m neon); OFEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt) ;;
-  *) TRIPLE=x86_64-unknown-linux-gnu; OTHER=aarch64-unknown-linux-gnu; CPU=x86-64-v3; FEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt); OFEATS=(-m neon) ;;
+  aarch64) TRIPLE=aarch64-unknown-linux-gnu; OTHER=x86_64-unknown-linux-gnu; CPU=armv8-neon; FEATS=(-m neon) ;;
+  *) TRIPLE=x86_64-unknown-linux-gnu; OTHER=aarch64-unknown-linux-gnu; CPU=x86-64-v3 ;;
 esac
+# The x86_64 baselines are the table BASELINES of libs/azci/src/artifact.rs (read by libs/azci-tools/worker/make-baselines.mjs). A module is made for
+# x86-64-v3 and x86-64-v2 and for no other (x86-64-v4 is only a build of AzCI itself). BASELINE=<name> picks one (default: the best, v3); one run
+# makes the artifacts of one baseline, so BASELINE=x86-64-v2 is the second run. The names of the features are the ones of Wasmer (-m): the feature
+# of the table that Wasmer has no name for (cx16, lahf_lm, f16c, movbe, xsave) is left out, and the 12 features of the first x86-64-v3 compile are the same.
+x86_baseline() { # <baseline, or empty for the best>: prints the name and then "-m feature" for each feature of Wasmer
+  WANT="${1:-}" TABLE="$HERE/../worker/make-baselines.mjs" node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const { baselines } = await import(pathToFileURL(process.env.TABLE).href);
+const wasmer = { sse2: "sse2", pni: "sse3", ssse3: "ssse3", sse4_1: "sse4.1", sse4_2: "sse4.2", popcnt: "popcnt", avx: "avx", avx2: "avx2", bmi1: "bmi", bmi2: "bmi2", fma: "fma", abm: "lzcnt" };
+const rows = baselines().x86.filter((b) => b.name !== "x86-64-v4");
+const row = process.env.WANT ? rows.find((b) => b.name === process.env.WANT) : rows[0];
+if (!row) { console.error("no baseline of the modules named " + process.env.WANT); process.exit(1); }
+const words = row.needs.filter((need) => wasmer[need]).flatMap((need) => ["-m", wasmer[need]]);
+console.log([row.name, ...words].join(" "));
+'
+}
+if [ "$(uname -m)" != aarch64 ]; then
+  read -r -a ROW < <(x86_baseline "${BASELINE:-}"); CPU="${ROW[0]:-}"; FEATS=("${ROW[@]:1}")
+  [ -n "$CPU" ] || { echo "RESULT | artifact-llvm | blocked | no baseline ${BASELINE:-} of the modules in artifact.rs"; exit 0; }
+  OFEATS=(-m neon)
+else
+  OFEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt)
+fi
 echo "baseline: $CPU = ${FEATS[*]}, target $TRIPLE"
 mkdir -p "$T"/{atoms,art,h-llvm} "$PWD/azci-out/artifacts"
 ART="$PWD/azci-out/artifacts"
