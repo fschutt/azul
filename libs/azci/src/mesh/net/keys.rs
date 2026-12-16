@@ -30,6 +30,8 @@ use super::util::{hex, now_s, read_capped, s, unhex, unhex32, write_private, Hom
 
 /// The domain of the signature of a job. A signature of one domain never verifies in another.
 pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";
+/// The domain of the signature of a message that follows or stops a job that was sent.
+pub const DOMAIN_CONTROL: &str = "azci-mesh-control-v1";
 /// The domain of the signature of the list of members.
 pub const DOMAIN_LIST: &str = "azci-mesh-member-list-v1";
 /// The domain of the signature of a request to join.

@@ -3,6 +3,9 @@
 //! proven without a Wasmer.
 //!
 //! A job on a box gets NO secret: the pack handed to the runner is empty.
+//!
+//! A job is known by its code on the box. `Executor::open` finds a job again from its code, for a message that comes after
+//! the submitter went away, on another connection, or after the box was started again.
 
 use std::{
     fs,
@@ -11,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    job::{Job, Spec, Store},
+    job::{Code, Job, Spec, Store},
     runner,
 };
 
@@ -27,12 +30,16 @@ pub struct Finished {
     pub work: PathBuf,
     /// The files the job wrote, as paths below `work`.
     pub outputs: Vec<String>,
+    /// How long the command ran.
+    pub seconds: u64,
 }
 
 /// A job that was started.
 pub trait Running: Send {
-    /// The log bytes since the last call.
-    fn log(&mut self) -> Vec<u8>;
+    /// The code of the job on this machine.
+    fn code(&self) -> String;
+    /// The log from byte `offset` on, at most a few MiB of it.
+    fn read_log(&self, offset: u64) -> Vec<u8>;
     /// `Some` once the job has ended.
     fn finished(&mut self) -> Option<Finished>;
     /// Stops the job.
@@ -43,6 +50,8 @@ pub trait Running: Send {
 pub trait Executor: Send + Sync {
     /// Makes the job's folder, lets `fill` put the files in it and starts the command. Blocks while it does.
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String>;
+    /// The job with this code, running or ended, or `None` when this machine has no such job.
+    fn open(&self, code: &str) -> Option<Box<dyn Running>>;
 }
 
 /// The runner of AzCI.
@@ -57,19 +66,27 @@ impl Executor for RunnerExecutor {
         // the runner keeps the list of the files the job wrote
         spec.outputs = true;
         let job = runner::start(&self.store, &spec, &[], |work| fill(work))?;
-        Ok(Box::new(RunnerRunning { job, offset: 0 }))
+        Ok(Box::new(RunnerRunning { job }))
+    }
+
+    fn open(&self, code: &str) -> Option<Box<dyn Running>> {
+        let job = self.store.job(Code::parse(code)?).ok()?;
+        Some(Box::new(RunnerRunning { job }))
     }
 }
 
 struct RunnerRunning {
     job: Job,
-    offset: u64,
 }
 
 impl Running for RunnerRunning {
-    fn log(&mut self) -> Vec<u8> {
+    fn code(&self) -> String {
+        self.job.code.text()
+    }
+
+    fn read_log(&self, offset: u64) -> Vec<u8> {
         let Ok(mut file) = fs::File::open(self.job.log_path()) else { return Vec::new() };
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+        if file.seek(SeekFrom::Start(offset)).is_err() {
             return Vec::new();
         }
         let mut bytes = Vec::new();
@@ -77,7 +94,6 @@ impl Running for RunnerRunning {
         if file.by_ref().take(4 << 20).read_to_end(&mut bytes).is_err() {
             return Vec::new();
         }
-        self.offset += bytes.len() as u64;
         bytes
     }
 
@@ -87,7 +103,7 @@ impl Running for RunnerRunning {
             return None;
         }
         let work = self.job.work();
-        Some(Finished { status: state.status.name().to_string(), exit: state.exit, outputs: written(&self.job, &work), work })
+        Some(Finished { status: state.status.name().to_string(), exit: state.exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
     }
 
     fn cancel(&mut self) {

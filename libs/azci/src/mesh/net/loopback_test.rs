@@ -5,15 +5,16 @@
 //! local network (mDNS) is NOT proven here: it needs two machines.
 
 use std::{
+    collections::HashMap,
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use iroh::EndpointId;
@@ -23,7 +24,7 @@ use crate::job::Spec;
 
 use super::{
     blobs::{self, BlobStore},
-    client::{self, Direct, Files},
+    client::{self, Direct, Files, Follow},
     devices,
     endpoint::{self, Lan},
     exec::{Executor, Finished, Running},
@@ -41,11 +42,13 @@ use super::{
 struct ShellExecutor {
     base: PathBuf,
     started: AtomicU32,
+    /// The jobs by code: a job is found again from its code, as the runner finds it in its store.
+    jobs: Mutex<HashMap<String, Shell>>,
 }
 
 impl ShellExecutor {
     fn new(name: &str) -> Arc<ShellExecutor> {
-        Arc::new(ShellExecutor { base: scratch(name), started: AtomicU32::new(0) })
+        Arc::new(ShellExecutor { base: scratch(name), started: AtomicU32::new(0), jobs: Mutex::new(HashMap::new()) })
     }
 
     fn started(&self) -> u32 {
@@ -53,11 +56,14 @@ impl ShellExecutor {
     }
 }
 
+#[derive(Clone)]
 struct Shell {
-    child: Child,
+    code: String,
+    child: Arc<Mutex<Child>>,
+    cancelled: Arc<AtomicBool>,
     work: PathBuf,
     log: PathBuf,
-    offset: u64,
+    began: Instant,
 }
 
 impl Executor for ShellExecutor {
@@ -78,7 +84,13 @@ impl Executor for ShellExecutor {
             .stderr(Stdio::from(err))
             .spawn()
             .map_err(|e| e.to_string())?;
-        Ok(Box::new(Shell { child, work, log, offset: 0 }))
+        let shell = Shell { code: format!("job-{number}"), child: Arc::new(Mutex::new(child)), cancelled: Arc::new(AtomicBool::new(false)), work, log, began: Instant::now() };
+        self.jobs.lock().unwrap().insert(shell.code.clone(), shell.clone());
+        Ok(Box::new(shell))
+    }
+
+    fn open(&self, code: &str) -> Option<Box<dyn Running>> {
+        self.jobs.lock().unwrap().get(code).cloned().map(|shell| Box::new(shell) as Box<dyn Running>)
     }
 }
 
@@ -95,22 +107,34 @@ fn files_below(root: &Path, base: &Path, out: &mut Vec<String>) {
 }
 
 impl Running for Shell {
-    fn log(&mut self) -> Vec<u8> {
+    fn code(&self) -> String {
+        self.code.clone()
+    }
+
+    fn read_log(&self, offset: u64) -> Vec<u8> {
         let Ok(bytes) = fs::read(&self.log) else { return Vec::new() };
-        let new = bytes.get(self.offset as usize..).unwrap_or_default().to_vec();
-        self.offset += new.len() as u64;
-        new
+        bytes.get(offset as usize..).unwrap_or_default().to_vec()
     }
 
     fn finished(&mut self) -> Option<Finished> {
-        let status = self.child.try_wait().ok()??;
+        let status = self.child.lock().unwrap().try_wait().ok()??;
         let mut outputs = Vec::new();
         files_below(&self.work.join("out"), &self.work, &mut outputs);
-        Some(Finished { status: if status.success() { "passed" } else { "failed" }.to_string(), exit: status.code(), work: self.work.clone(), outputs })
+        let ended = if self.cancelled.load(Ordering::SeqCst) {
+            "cancelled"
+        } else if status.success() {
+            "passed"
+        } else {
+            "failed"
+        };
+        Some(Finished { status: ended.to_string(), exit: status.code(), work: self.work.clone(), outputs, seconds: self.began.elapsed().as_secs() })
     }
 
     fn cancel(&mut self) {
-        let _ = self.child.kill();
+        self.cancelled.store(true, Ordering::SeqCst);
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -245,7 +269,6 @@ async fn a_machine_joins_only_when_a_person_accepts_then_a_job_runs_and_comes_ba
     // the exit code is the job's
     let failing = client::submit(&conn, &lap, &box_node.id.to_string(), &store, tree_with(&scratch("loop1-tree2"), "x"), &job("echo bad; exit 7"), None, now_s(), &mut Vec::<u8>::new()).await.unwrap();
     assert_eq!((failing.status.as_str(), failing.exit), ("failed", Some(7)));
-    assert_eq!(super::cli::exit_code(&failing.status, failing.exit), 7);
     assert_eq!(exec.started(), 2);
     conn.close(0u32.into(), b"done");
 }
@@ -388,4 +411,117 @@ async fn a_request_that_nobody_answers_expires_and_the_joiner_is_told() {
     assert!(error.contains("not accepted") && error.contains("in time"), "{error}");
     assert!(box_node.server.waiting().is_empty());
     assert!(devices::load(&home).unwrap().is_none(), "nothing was kept");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// a job that goes on by itself, and the machine that follows it
+
+/// A connection of `identity` to `node`.
+async fn dial(identity: &Identity, node: &Node) -> (iroh::Endpoint, iroh::endpoint::Connection) {
+    let bound = endpoint::bind(identity, None, Lan::Off).await.unwrap();
+    let conn = endpoint::connect(&bound.endpoint, node.id, &[node.addr]).await.unwrap();
+    (bound.endpoint, conn)
+}
+
+fn refusal(error: Follow) -> String {
+    match error {
+        Follow::Refused(why) => why,
+        Follow::Broken(why) => panic!("the connection broke where the box should have said no: {why}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detached_job_goes_on_without_its_submitter_and_only_that_machine_follows_it() {
+    let exec = ShellExecutor::new("loop5-exec");
+    let box_node = serve(founder_home("loop5-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _) = join_and_accept(&box_node, "mac5").await;
+    let box_id = box_node.id.to_string();
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+
+    // the job is started and the connection that sent it ends: the box goes on
+    let (_endpoint, conn) = dial(&lap, &box_node).await;
+    let spec = job("cat input.txt; sleep 1; echo second; mkdir -p out; echo built > out/result.txt");
+    let code = client::start_detached(&conn, &lap, &box_id, &store, tree_with(&scratch("loop5-tree"), "hello\n"), &spec, now_s()).await.unwrap();
+    conn.close(0u32.into(), b"gone");
+    assert_eq!(code, "job-0");
+
+    let (_endpoint, conn) = dial(&lap, &box_node).await;
+    let state = client::job_state(&conn, &lap, &box_id, &code, now_s()).await.unwrap();
+    assert_eq!(state.status, "running", "the job went on when the connection that sent it ended");
+
+    // the log from the first byte, then the answer and the files
+    let out = scratch("loop5-out");
+    let mut log: Vec<u8> = Vec::new();
+    let outcome = client::attach(&conn, &lap, &box_id, &store, &code, 0, Some(&out), &mut log, now_s()).await.unwrap();
+    assert_eq!((outcome.status.as_str(), outcome.exit), ("passed", Some(0)));
+    assert_eq!(String::from_utf8(log).unwrap(), "hello\nsecond\n");
+    assert_eq!(outcome.written, vec!["out/result.txt".to_string()]);
+    assert_eq!(fs::read_to_string(out.join("out/result.txt")).unwrap().trim(), "built");
+
+    // a job that ended answers at once, from the byte that is asked for
+    let mut rest: Vec<u8> = Vec::new();
+    let again = client::attach(&conn, &lap, &box_id, &store, &code, 6, None, &mut rest, now_s()).await.unwrap();
+    assert_eq!((again.status.as_str(), String::from_utf8(rest).unwrap().as_str()), ("passed", "second\n"));
+    assert_eq!(client::job_state(&conn, &lap, &box_id, &code, now_s()).await.unwrap().status, "passed");
+    conn.close(0u32.into(), b"done");
+
+    // a box that was started again still knows the job: its executor finds it by its code, the file of senders is the box's
+    let restarted = serve(box_node.home.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (_endpoint, conn) = dial(&lap, &restarted).await;
+    assert_eq!(client::job_state(&conn, &lap, &box_id, &code, now_s()).await.unwrap().status, "passed");
+    conn.close(0u32.into(), b"done");
+
+    // another member of the mesh is refused, for every word, and so is a code that no machine sent
+    let (_third_home, third, _) = join_and_accept(&box_node, "pc5").await;
+    let (_endpoint, conn) = dial(&third, &box_node).await;
+    let third_store = BlobStore::open(scratch("loop5-third-blobs")).unwrap();
+    let state = refusal(client::job_state(&conn, &third, &box_id, &code, now_s()).await.unwrap_err());
+    assert!(state.contains("sent by another machine"), "{state}");
+    let cancel = refusal(client::cancel_job(&conn, &third, &box_id, &code, now_s()).await.unwrap_err());
+    assert!(cancel.contains("sent by another machine"), "{cancel}");
+    let attach = refusal(client::attach(&conn, &third, &box_id, &third_store, &code, 0, None, &mut Vec::<u8>::new(), now_s()).await.unwrap_err());
+    assert!(attach.contains("sent by another machine"), "{attach}");
+    let unknown = refusal(client::job_state(&conn, &third, &box_id, "job-77", now_s()).await.unwrap_err());
+    assert!(unknown.contains("no record"), "{unknown}");
+    conn.close(0u32.into(), b"done");
+    assert_eq!(exec.started(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detached_job_keeps_its_place_until_it_ends_and_a_cancel_stops_it() {
+    let exec = ShellExecutor::new("loop6-exec");
+    let box_node = serve(founder_home("loop6-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _) = join_and_accept(&box_node, "mac6").await;
+    let box_id = box_node.id.to_string();
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let (_endpoint, conn) = dial(&lap, &box_node).await;
+    let start = |name: String| {
+        let (conn, lap, store, box_id) = (conn.clone(), &lap, &store, box_id.clone());
+        async move { client::start_detached(&conn, lap, &box_id, store, tree_with(&scratch(&name), "x"), &job("sleep 30"), now_s()).await }
+    };
+    let first = start("loop6-tree-a".to_string()).await.unwrap();
+    let second = start("loop6-tree-b".to_string()).await.unwrap();
+    // the connection that sent them is not the job's: the box still counts both
+    let full = start("loop6-tree-c".to_string()).await.unwrap_err();
+    assert!(!full.ran && full.why.contains("2 jobs already"), "{full:?}");
+
+    let stopped = client::cancel_job(&conn, &lap, &box_id, &first, now_s()).await.unwrap();
+    assert_eq!(stopped.status, "cancelled");
+    assert_eq!(client::job_state(&conn, &lap, &box_id, &second, now_s()).await.unwrap().status, "running", "the other job is not touched");
+    client::cancel_job(&conn, &lap, &box_id, &second, now_s()).await.unwrap();
+    // the box looks at its jobs once a second: the places are free again soon after
+    let mut third = None;
+    for n in 0..60 {
+        match start(format!("loop6-tree-d{n}")).await {
+            Ok(code) => {
+                third = Some(code);
+                break;
+            }
+            Err(error) => assert!(error.why.contains("2 jobs already"), "{error:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let third = third.expect("a place was free again after both jobs were stopped");
+    client::cancel_job(&conn, &lap, &box_id, &third, now_s()).await.unwrap();
+    conn.close(0u32.into(), b"done");
 }

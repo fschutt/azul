@@ -336,6 +336,8 @@ pub struct Outcome {
     pub exit: Option<i64>,
     pub files: usize,
     pub seconds: u64,
+    /// The files the job wrote that were taken, as paths below the folder they were taken to.
+    pub written: Vec<String>,
 }
 
 /// Answers the box's requests for the files of this job.
@@ -360,19 +362,8 @@ pub struct Files {
     pub tools: Vec<(String, PathBuf)>,
 }
 
-/// Sends `spec` with `files` to the box on `conn` as a job signed for `target`, writes the log to `log`, and when `out` is
-/// a folder brings the files the job wrote into it.
-pub async fn submit(
-    conn: &Connection,
-    identity: &Identity,
-    target: &str,
-    store: &BlobStore,
-    files: Files,
-    spec: &Spec,
-    out: Option<&Path>,
-    now: u64,
-    log: &mut (dyn Write + Send),
-) -> Result<Outcome, SubmitError> {
+/// The signed job, and the hashes of it that this machine serves to the box.
+fn signed_job(identity: &Identity, target: &str, store: &BlobStore, files: Files, spec: &Spec, now: u64, detach: bool) -> Result<(Value, Served), SubmitError> {
     let early = |why: String| SubmitError { why, ran: false };
     let tree = store.put(&files.manifest.to_bytes()).map_err(early)?;
     let served = blobs::served();
@@ -385,12 +376,63 @@ pub async fn submit(
             map.insert(id, path);
         }
     }
-    let body = signed::new_body(identity, target, &tree, &spec.to_text(), now).map_err(early)?;
+    let body = signed::Body { detach, ..signed::new_body(identity, target, &tree, &spec.to_text(), now).map_err(early)? };
     let envelope = signed::sign(identity, &body).map_err(early)?;
+    Ok((envelope, served))
+}
+
+/// Sends `spec` with `files` to the box on `conn` as a job signed for `target`, writes the log to `log`, and when `out` is
+/// a folder brings the files the job wrote into it. The job ends with the connection.
+pub async fn submit(
+    conn: &Connection,
+    identity: &Identity,
+    target: &str,
+    store: &BlobStore,
+    files: Files,
+    spec: &Spec,
+    out: Option<&Path>,
+    now: u64,
+    log: &mut (dyn Write + Send),
+) -> Result<Outcome, SubmitError> {
+    let (envelope, served) = signed_job(identity, target, store, files, spec, now, false)?;
     let serving = tokio::spawn(serve_blobs(conn.clone(), served));
     let result = submit_on(conn, store, &envelope, out, log).await;
     serving.abort();
     result
+}
+
+/// Sends the job as one that goes on by itself on the box: this returns when the box has the files and has started the
+/// command, with the code of the job on the box. The connection may end after that. The first lines of the box (that the
+/// files are there) are dropped, so that the log of the job stays what the job wrote.
+pub async fn start_detached(conn: &Connection, identity: &Identity, target: &str, store: &BlobStore, files: Files, spec: &Spec, now: u64) -> Result<String, SubmitError> {
+    let (envelope, served) = signed_job(identity, target, store, files, spec, now, true)?;
+    let serving = tokio::spawn(serve_blobs(conn.clone(), served));
+    let result = start_on(conn, &envelope).await;
+    serving.abort();
+    result
+}
+
+async fn start_on(conn: &Connection, envelope: &Value) -> Result<String, SubmitError> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|e| SubmitError { why: e.to_string(), ran: false })?;
+    send_json(&mut send, &json!({"t": "job", "job": envelope})).await.map_err(|why| SubmitError { why, ran: false })?;
+    let mut accepted = false;
+    loop {
+        match recv_frame(&mut recv).await {
+            Err(why) => return Err(SubmitError { why: format!("the connection to the box broke: {why}"), ran: accepted }),
+            Ok(Frame::Log(_)) => {}
+            Ok(Frame::Json(message)) => match text(&message, "t").unwrap_or("") {
+                "accepted" => accepted = true,
+                "started" => return text(&message, "job").map(str::to_string).map_err(|why| SubmitError { why, ran: true }),
+                "rejected" => return Err(SubmitError { why: format!("the box refused the job: {}", text(&message, "why").unwrap_or("no reason given")), ran: false }),
+                "failed" => {
+                    let ran = message.get("ran").and_then(Value::as_bool).unwrap_or(true);
+                    return Err(SubmitError { why: format!("the job failed on the box: {}", text(&message, "why").unwrap_or("no reason given")), ran });
+                }
+                "error" => return Err(SubmitError { why: format!("the box answered with an error: {}", text(&message, "why").unwrap_or("no reason given")), ran: accepted }),
+                _ => {}
+            },
+        }
+    }
 }
 
 async fn submit_on(conn: &Connection, store: &BlobStore, envelope: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
@@ -417,37 +459,157 @@ async fn submit_on(conn: &Connection, store: &BlobStore, envelope: &Value, out: 
             },
         }
     };
-    let status = text(&done, "status").unwrap_or("failed").to_string();
-    let exit = done.get("exit").and_then(Value::as_i64);
-    let seconds = done.get("seconds").and_then(Value::as_u64).unwrap_or(0);
-    let mut count = 0;
-    if let Some(dir) = out {
-        let list = done.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
-        if list.len() > MAX_OUTPUT_FILES {
-            let _ = writeln!(log, "[mesh] the job wrote {} files; at most {MAX_OUTPUT_FILES} come back, none were taken", list.len());
-        } else {
-            let bytes = serde_json::to_vec(&json!({"v": 1, "files": list})).unwrap_or_default();
-            let manifest = Manifest::parse(&bytes).map_err(|why| SubmitError { why: format!("the list of the job's files: {why}"), ran: true })?;
-            let total: u64 = manifest.entries.iter().map(|e| e.size).sum();
-            if total > MAX_OUTPUT_BYTES {
-                let _ = writeln!(log, "[mesh] the files of the job are over {} GB; none were taken", MAX_OUTPUT_BYTES >> 30);
-            } else {
-                blobs::make_room(store, total, u64::MAX / 2, &std::collections::HashSet::new()).map_err(|why| SubmitError { why, ran: true })?;
-                blobs::fetch(conn, store, &manifest.wants(), &mut |_done: u64, _total: u64| {}).await.map_err(|why| SubmitError { why: format!("the files of the job: {why}"), ran: true })?;
-                fs::create_dir_all(dir).map_err(|e| SubmitError { why: format!("{}: {e}", dir.display()), ran: true })?;
-                blobs::materialize(&manifest, store, dir).map_err(|why| SubmitError { why, ran: true })?;
-                count = manifest.entries.len();
-                // the files are where the job's folder wants them; the second copy in the store goes
-                for want in manifest.wants() {
-                    let _ = fs::remove_file(store.path(&want.id));
-                }
-            }
-        }
-    }
+    let (written, count) = take_outputs(conn, store, &done, out, log).await.map_err(|why| SubmitError { why, ran: true })?;
     let _ = send_json(&mut send, &json!({"t": "bye"})).await;
     let _ = send.finish();
     let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
-    Ok(Outcome { status, exit, files: count, seconds })
+    Ok(outcome_of(&done, count, written))
+}
+
+fn outcome_of(done: &Value, files: usize, written: Vec<String>) -> Outcome {
+    Outcome {
+        status: text(done, "status").unwrap_or("failed").to_string(),
+        exit: done.get("exit").and_then(Value::as_i64),
+        files,
+        seconds: done.get("seconds").and_then(Value::as_u64).unwrap_or(0),
+        written,
+    }
+}
+
+/// The files that the box says the job wrote, taken into the folder `out` (when there is one): the paths and how many.
+async fn take_outputs(conn: &Connection, store: &BlobStore, done: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<(Vec<String>, usize), String> {
+    let Some(dir) = out else { return Ok((Vec::new(), 0)) };
+    let list = done.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
+    if list.len() > MAX_OUTPUT_FILES {
+        let _ = writeln!(log, "[mesh] the job wrote {} files; at most {MAX_OUTPUT_FILES} come back, none were taken", list.len());
+        return Ok((Vec::new(), 0));
+    }
+    let bytes = serde_json::to_vec(&json!({"v": 1, "files": list})).unwrap_or_default();
+    let manifest = Manifest::parse(&bytes).map_err(|why| format!("the list of the job's files: {why}"))?;
+    let total: u64 = manifest.entries.iter().map(|e| e.size).sum();
+    if total > MAX_OUTPUT_BYTES {
+        let _ = writeln!(log, "[mesh] the files of the job are over {} GB; none were taken", MAX_OUTPUT_BYTES >> 30);
+        return Ok((Vec::new(), 0));
+    }
+    blobs::make_room(store, total, u64::MAX / 2, &std::collections::HashSet::new())?;
+    blobs::fetch(conn, store, &manifest.wants(), &mut |_done: u64, _total: u64| {}).await.map_err(|why| format!("the files of the job: {why}"))?;
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    blobs::materialize(&manifest, store, dir)?;
+    // the files are where the job's folder wants them; the second copy in the store goes
+    for want in manifest.wants() {
+        let _ = fs::remove_file(store.path(&want.id));
+    }
+    Ok((manifest.entries.iter().map(|e| e.path.clone()).collect(), manifest.entries.len()))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// a job that goes on by itself
+
+/// What the box says of a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobState {
+    /// `running`, or `passed`, `failed`, `cancelled` or `lost`.
+    pub status: String,
+    pub exit: Option<i64>,
+    pub seconds: u64,
+}
+
+/// Why a job could not be followed.
+#[derive(Debug)]
+pub enum Follow {
+    /// The connection broke or the box did not answer: asking again later may work.
+    Broken(String),
+    /// The box (or this machine) says no, and asking again does not change it: it has no such job, or the job is another
+    /// machine's, or a file cannot be kept.
+    Refused(String),
+}
+
+impl Follow {
+    pub fn why(&self) -> &str {
+        match self {
+            Follow::Broken(why) | Follow::Refused(why) => why,
+        }
+    }
+}
+
+/// Opens a stream to the box and sends the signed message that asks `op` of the job `job`.
+async fn ask_job(conn: &Connection, identity: &Identity, target: &str, op: &str, job: &str, offset: u64, now: u64) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), Follow> {
+    let control = signed::new_control(identity, target, op, job, offset, now).map_err(Follow::Refused)?;
+    let envelope = signed::sign_control(identity, &control).map_err(Follow::Refused)?;
+    let (mut send, recv) = conn.open_bi().await.map_err(|e| Follow::Broken(e.to_string()))?;
+    send_json(&mut send, &json!({"t": "control", "req": envelope})).await.map_err(Follow::Broken)?;
+    Ok((send, recv))
+}
+
+/// What a box answers that is no answer to the question: a refusal, an error.
+fn unwanted(message: &Value) -> Follow {
+    let why = text(message, "why").unwrap_or("no reason given");
+    match text(message, "t").unwrap_or("") {
+        "rejected" => Follow::Refused(format!("the box refused: {why}")),
+        "error" => Follow::Refused(format!("the box answered with an error: {why}")),
+        other => Follow::Refused(format!("the box answered {other:?}, which this AzCI does not know")),
+    }
+}
+
+async fn job_state_of(conn: &Connection, identity: &Identity, target: &str, op: &str, job: &str, now: u64) -> Result<JobState, Follow> {
+    let (mut send, mut recv) = ask_job(conn, identity, target, op, job, 0, now).await?;
+    let _ = send.finish();
+    let answer = match tokio::time::timeout(Duration::from_secs(30), recv_json(&mut recv)).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(why)) => return Err(Follow::Broken(why)),
+        Err(_) => return Err(Follow::Broken("no answer within 30 seconds".to_string())),
+    };
+    if text(&answer, "t") != Ok("job-state") {
+        return Err(unwanted(&answer));
+    }
+    Ok(JobState { status: text(&answer, "status").unwrap_or("lost").to_string(), exit: answer.get("exit").and_then(Value::as_i64), seconds: answer.get("seconds").and_then(Value::as_u64).unwrap_or(0) })
+}
+
+/// How the job `job` is on the box.
+pub async fn job_state(conn: &Connection, identity: &Identity, target: &str, job: &str, now: u64) -> Result<JobState, Follow> {
+    job_state_of(conn, identity, target, "status", job, now).await
+}
+
+/// Stops the job `job` on the box, and says how it is then.
+pub async fn cancel_job(conn: &Connection, identity: &Identity, target: &str, job: &str, now: u64) -> Result<JobState, Follow> {
+    job_state_of(conn, identity, target, "cancel", job, now).await
+}
+
+/// Follows the job `job` on the box: its log from byte `offset` goes to `log` while it runs, and when it has ended the files it
+/// wrote go to `out` (when there is one). A job that ended long ago answers at once with the rest of its log.
+#[allow(clippy::too_many_arguments)]
+pub async fn attach(
+    conn: &Connection,
+    identity: &Identity,
+    target: &str,
+    store: &BlobStore,
+    job: &str,
+    offset: u64,
+    out: Option<&Path>,
+    log: &mut (dyn Write + Send),
+    now: u64,
+) -> Result<Outcome, Follow> {
+    let (mut send, mut recv) = ask_job(conn, identity, target, "attach", job, offset, now).await?;
+    // the stream stays open until the files are here: the box serves them until it hears no more
+    let done = loop {
+        match recv_frame(&mut recv).await {
+            Err(why) => return Err(Follow::Broken(format!("the connection to the box broke: {why}"))),
+            Ok(Frame::Log(bytes)) => {
+                log.write_all(&bytes).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
+                let _ = log.flush();
+            }
+            Ok(Frame::Json(message)) => match text(&message, "t").unwrap_or("") {
+                "attached" => {}
+                "done" => break message,
+                _ => return Err(unwanted(&message)),
+            },
+        }
+    };
+    let (written, count) = take_outputs(conn, store, &done, out, log).await.map_err(|why| if conn.close_reason().is_some() { Follow::Broken(why) } else { Follow::Refused(why) })?;
+    let _ = send_json(&mut send, &json!({"t": "bye"})).await;
+    let _ = send.finish();
+    let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+    Ok(outcome_of(&done, count, written))
 }
 
 #[cfg(test)]

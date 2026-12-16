@@ -77,3 +77,71 @@ fn a_nonce_is_taken_once_and_remembered_across_a_restart() {
     let mut later = Nonces::load(&file, NOW + 100_000);
     later.take("aa11", NOW + 100_300, NOW + 100_000).unwrap();
 }
+
+#[test]
+fn a_job_that_goes_on_without_its_submitter_says_so_in_the_signed_body() {
+    let (submitter, boxed, device) = setup();
+    let plain = new_body(&submitter, &boxed.id_hex(), &tree(), "x", NOW).unwrap();
+    assert!(!String::from_utf8(plain.to_bytes()).unwrap().contains("detach"), "a job that ends with its connection signs the bytes it always did");
+    let body = Body { detach: true, ..plain };
+    let envelope = sign(&submitter, &body).unwrap();
+    let opened = open(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).unwrap();
+    assert!(opened.detach);
+    assert_eq!(opened, body);
+}
+
+#[test]
+fn a_message_about_a_job_opens_only_for_its_box_its_signer_and_its_time() {
+    let (submitter, boxed, device) = setup();
+    let control = new_control(&submitter, &boxed.id_hex(), "attach", "abc-defg-hij", 1234, NOW).unwrap();
+    let envelope = sign_control(&submitter, &control).unwrap();
+    let opened = open_control(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW + 5).unwrap();
+    assert_eq!((opened.op.as_str(), opened.job.as_str(), opened.offset), ("attach", "abc-defg-hij", 1234));
+    assert_eq!(opened, control);
+    // the signature of a job is no signature of a message: the domains differ
+    let as_job = sign(&submitter, &Body { signer: control.signer.clone(), target: control.target.clone(), tree: tree(), spec: "x".to_string(), nonce: control.nonce.clone(), issued: NOW, expires: NOW + 300, detach: false }).unwrap();
+    let swapped = json!({"v": 1, "body": hex(&control.to_bytes()), "sig": as_job["sig"]});
+    assert!(open_control(&swapped, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).is_err());
+    // another connection, another box, a message that ran out
+    let stranger = Identity::generate().unwrap();
+    assert!(open_control(&envelope, &device, &boxed.id_hex(), &stranger.id_hex(), NOW).unwrap_err().contains("the message is signed by another device"));
+    let other_box = Identity::generate().unwrap();
+    assert!(open_control(&envelope, &device, &other_box.id_hex(), &submitter.id_hex(), NOW).unwrap_err().contains("the message is signed for another box"));
+    let late = open_control(&envelope, &device, &boxed.id_hex(), &submitter.id_hex(), NOW + JOB_VALID_S + 100).unwrap_err();
+    assert!(late.contains("the message expired 100 seconds ago"), "{late}");
+}
+
+#[test]
+fn a_message_names_an_operation_and_a_code_that_a_box_knows() {
+    let (submitter, boxed, device) = setup();
+    let ask = |op: &str, job: &str| {
+        let control = new_control(&submitter, &boxed.id_hex(), op, job, 0, NOW).unwrap();
+        open_control(&sign_control(&submitter, &control).unwrap(), &device, &boxed.id_hex(), &submitter.id_hex(), NOW)
+    };
+    for op in OPS {
+        assert!(ask(op, "abc-defg-hij").is_ok(), "{op}");
+    }
+    assert!(ask("delete", "abc-defg-hij").unwrap_err().contains("\"delete\""));
+    assert!(ask("status", "../../etc").unwrap_err().contains("not the code of a job"));
+    assert!(ask("status", "").is_err());
+    assert!(ask("status", &"a".repeat(MAX_JOB_CODE + 1)).is_err());
+}
+
+#[test]
+fn a_box_remembers_who_sent_a_job_across_a_restart_and_keeps_the_newest() {
+    let file = scratch("signed-senders").join("senders.log");
+    let mut senders = Senders::load(&file);
+    senders.note("abc-defg-hij", "mac-id").unwrap();
+    senders.note("klm-nprs-tvw", "pc-id").unwrap();
+    assert_eq!(senders.of("abc-defg-hij").as_deref(), Some("mac-id"));
+    assert_eq!(Senders::load(&file).of("klm-nprs-tvw").as_deref(), Some("pc-id"), "a restart keeps it");
+    assert_eq!(senders.of("no-such"), None);
+    assert!(senders.note("bad code", "x").is_err());
+    // past twice the cap the file is cut to the newest
+    for n in 0..(MAX_SENDERS * 2) {
+        senders.note(&format!("job-{n}"), "mac-id").unwrap();
+    }
+    assert_eq!(senders.of("abc-defg-hij"), None, "the oldest went");
+    assert_eq!(senders.of(&format!("job-{}", MAX_SENDERS * 2 - 1)).as_deref(), Some("mac-id"));
+    assert!(fs::read_to_string(&file).unwrap().lines().count() <= MAX_SENDERS * 2);
+}

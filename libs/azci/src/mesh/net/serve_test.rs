@@ -11,6 +11,10 @@ impl Executor for NoJobs {
     fn start(&self, _: &Spec, _: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn crate::mesh::net::exec::Running>, String> {
         Err("no jobs in this test".to_string())
     }
+
+    fn open(&self, _: &str) -> Option<Box<dyn crate::mesh::net::exec::Running>> {
+        None
+    }
 }
 
 fn config(home: Home, owner: Option<Owner>, lifetime: Duration) -> Config {

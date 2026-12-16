@@ -56,6 +56,16 @@ pub const JOB_MAX_VALID_S: u64 = 600;
 pub const SKEW_S: u64 = 60;
 /// Nonces the box remembers.
 pub const MAX_NONCES: usize = 100_000;
+/// The longest code of a job that a box names in a message.
+pub const MAX_JOB_CODE: usize = 64;
+/// Jobs of which a box remembers the machine that sent them: the others may not follow or stop a job.
+pub const MAX_SENDERS: usize = 4096;
+/// How often a box looks at a job that runs on its own (the submitter went away).
+pub const WATCH_POLL: Duration = Duration::from_secs(1);
+/// The longest the machine that follows a job tries to reach the box, before it says so and stops trying.
+pub const FOLLOW_GIVE_UP: Duration = Duration::from_secs(600);
+/// The wait between two tries to reach the box: it doubles from the first up to the second.
+pub static FOLLOW_RETRY: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(15)];
 /// The longest command of a job.
 pub const MAX_COMMAND_BYTES: usize = 64 << 10;
 /// Tools of one job.

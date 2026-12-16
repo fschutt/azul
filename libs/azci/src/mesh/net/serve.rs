@@ -8,7 +8,10 @@
 //!
 //! A job: the signed envelope is opened (see `signed.rs`), the files it lacks are pulled from the submitter over the SAME
 //! connection (the box opens streams to the submitter; the submitter serves only the hashes of this job), the executor
-//! runs it, the log is streamed back while it runs, and the files it wrote are served back by hash.
+//! runs it, the log is streamed back while it runs, and the files it wrote are served back by hash. A job that is signed
+//! `detach` goes on when the connection ends: the box says its code (`started`) and the submitter asks about it later, on
+//! any connection, with signed `control` messages (`status`, `attach` from a byte of the log, `cancel`). The box notes which
+//! machine sent each job and answers those messages to that machine only.
 //!
 //! The commands `requests`, `accept`, `refuse` and `ask` run in other processes: the serving process mirrors each open
 //! request into `requests/<name>.json` and looks every 400 ms for `requests/<name>.accept` (or `.refuse`, `.ask`) that a
@@ -35,12 +38,12 @@ use super::{
     client,
     devices::{self, Device, List, Signed},
     endpoint,
-    exec::{Executor, Finished},
+    exec::{Executor, Finished, Running},
     keys::{Identity, Owner},
     limits::*,
     pair::{self, Asking},
     release,
-    signed::{self, Nonces},
+    signed::{self, Nonces, Senders},
     util::{hex, now_s, s, write_private, Home},
     wire::{recv_json, send_json, send_log, text},
 };
@@ -108,6 +111,7 @@ pub struct Server {
     requests: Mutex<Vec<Request>>,
     rate: Mutex<Vec<(String, Instant)>>,
     nonces: Mutex<Nonces>,
+    senders: Mutex<Senders>,
     list_lock: Mutex<()>,
     endpoint: Mutex<Option<Endpoint>>,
     jobs: Arc<Semaphore>,
@@ -150,6 +154,7 @@ impl Server {
         }
         let blobs = BlobStore::open(home.blobs_dir())?;
         let nonces = Nonces::load(&home.nonces_file(), now_s());
+        let senders = Senders::load(&home.senders_file());
         // requests of an earlier run are gone with it
         if let Ok(entries) = std::fs::read_dir(home.requests_dir()) {
             for entry in entries.flatten() {
@@ -169,6 +174,7 @@ impl Server {
             requests: Mutex::new(Vec::new()),
             rate: Mutex::new(Vec::new()),
             nonces: Mutex::new(nonces),
+            senders: Mutex::new(senders),
             list_lock: Mutex::new(()),
             endpoint: Mutex::new(None),
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
@@ -656,6 +662,7 @@ impl Server {
                 "release" => self.release_stream(&session, &mut send, &first).await,
                 "join-relay" => self.relay_stream(&conn, &session, &mut send, &first).await,
                 "job" => self.job_stream(&conn, &session, &mut send, &mut recv, &first).await,
+                "control" => self.control_stream(&conn, &session, &mut send, &mut recv, &first).await,
                 "get" => blobs::serve_get(&mut send, &first, &session.served).await,
                 other => Err(format!("a request of kind {other:?}")),
             }
@@ -851,7 +858,7 @@ impl Server {
     // -------------------------------------------------------------------------------------------------------
     // jobs
 
-    async fn job_stream(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, request: &Value) -> Result<(), String> {
+    async fn job_stream(self: &Arc<Self>, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, request: &Value) -> Result<(), String> {
         let reject = |why: &str| json!({"t": "rejected", "why": why});
         let Some(device) = session.device.clone() else {
             return send_json(send, &reject("this machine is not paired")).await;
@@ -874,7 +881,7 @@ impl Server {
         if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
             return send_json(send, &reject("the job has no command, a command over the cap or too many tools")).await;
         }
-        let Ok(_permit) = self.jobs.clone().try_acquire_owned() else {
+        let Ok(permit) = self.jobs.clone().try_acquire_owned() else {
             return send_json(send, &reject(&format!("the box runs {MAX_JOBS} jobs already"))).await;
         };
         send_json(send, &json!({"t": "accepted"})).await?;
@@ -905,6 +912,46 @@ impl Server {
                 return send_json(send, &failed(why)).await;
             }
         };
+        let code = running.code();
+        if let Err(why) = locked(&self.senders).note(&code, &device.id) {
+            self.say(&format!("the sender of job {code} is not noted: {why}"));
+        }
+        let told = send_json(send, &json!({"t": "started", "job": code})).await;
+        if body.detach {
+            // the job is the box's now: it goes on whatever the submitter does
+            let me = self.clone();
+            tokio::spawn(async move { me.watch_alone(running, permit).await });
+            return Ok(());
+        }
+        if let Err(why) = told {
+            running.cancel();
+            return Err(why);
+        }
+        self.follow(conn, session, send, recv, &mut running, Tail { offset: 0, ends_with_connection: true }).await
+    }
+
+    /// A job that runs on its own: the box looks at it until it has ended (and stops it when it runs too long). The place it holds
+    /// among the jobs the box runs at once is free again after that.
+    async fn watch_alone(&self, mut running: Box<dyn Running>, permit: tokio::sync::OwnedSemaphorePermit) {
+        let began = Instant::now();
+        let mut over_time = false;
+        loop {
+            tokio::time::sleep(WATCH_POLL).await;
+            if running.finished().is_some() {
+                break;
+            }
+            if !over_time && began.elapsed().as_secs() > MAX_JOB_S {
+                over_time = true;
+                self.say(&format!("job {} ran over {} hours and was cancelled", running.code(), MAX_JOB_S / 3600));
+                running.cancel();
+            }
+        }
+        drop(permit);
+    }
+
+    /// Streams the log of a job until the job has ended, then its answer and the files it wrote.
+    async fn follow(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, running: &mut Box<dyn Running>, tail: Tail) -> Result<(), String> {
+        let Tail { mut offset, ends_with_connection } = tail;
         let began = Instant::now();
         let mut tick = tokio::time::interval(LOG_POLL);
         let mut over_time = false;
@@ -912,23 +959,31 @@ impl Server {
             tokio::select! {
                 _ = tick.tick() => {}
                 _ = conn.closed() => {
-                    running.cancel();
-                    return Err("the submitter went away; the job was cancelled".to_string());
+                    if ends_with_connection {
+                        running.cancel();
+                        return Err("the submitter went away; the job was cancelled".to_string());
+                    }
+                    return Ok(());
                 }
             }
-            let bytes = running.log();
-            if !bytes.is_empty() && send_log(send, &bytes).await.is_err() {
-                running.cancel();
-                return Err("the submitter stopped reading the log; the job was cancelled".to_string());
+            let bytes = running.read_log(offset);
+            if !bytes.is_empty() {
+                if send_log(send, &bytes).await.is_err() {
+                    if ends_with_connection {
+                        running.cancel();
+                    }
+                    return Err("the submitter stopped reading the log".to_string());
+                }
+                offset += bytes.len() as u64;
             }
             if let Some(finished) = running.finished() {
-                let rest = running.log();
+                let rest = running.read_log(offset);
                 if !rest.is_empty() {
                     send_log(send, &rest).await?;
                 }
                 break finished;
             }
-            if !over_time && began.elapsed().as_secs() > MAX_JOB_S {
+            if ends_with_connection && !over_time && began.elapsed().as_secs() > MAX_JOB_S {
                 over_time = true;
                 running.cancel();
                 send_log(send, format!("[box {}] the job ran over {} hours and was cancelled\n", self.name, MAX_JOB_S / 3600).as_bytes()).await?;
@@ -954,7 +1009,7 @@ impl Server {
         }
         send_json(
             send,
-            &json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": entries, "seconds": began.elapsed().as_secs()}),
+            &json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": entries, "seconds": finished.seconds}),
         )
         .await?;
         // the submitter fetches the files, then says so; the files are served on other streams of this connection
@@ -963,6 +1018,55 @@ impl Server {
             served.clear();
         }
         Ok(())
+    }
+
+    /// A signed message about a job that was sent: its state, its log from a byte on, or its end. Only the machine that
+    /// sent the job is answered.
+    async fn control_stream(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, request: &Value) -> Result<(), String> {
+        let reject = |why: &str| json!({"t": "rejected", "why": why});
+        let Some(device) = session.device.clone() else {
+            return send_json(send, &reject("this machine is not paired")).await;
+        };
+        let envelope = request.get("req").ok_or("a control request without a message")?;
+        let now = now_s();
+        let control = match signed::open_control(envelope, &device, &self.identity.id_hex(), &session.remote, now) {
+            Ok(control) => control,
+            Err(why) => {
+                self.say(&format!("refused a message from {}: {why}", device.name));
+                return send_json(send, &reject(&why)).await;
+            }
+        };
+        let taken = locked(&self.nonces).take(&control.nonce, control.expires, now);
+        if let Err(why) = taken {
+            self.say(&format!("refused a message from {}: {why}", device.name));
+            return send_json(send, &reject(&why)).await;
+        }
+        let sender = locked(&self.senders).of(&control.job);
+        match sender {
+            Some(sender) if sender == device.id => {}
+            Some(_) => return send_json(send, &reject(&format!("the job {} was sent by another machine: only that machine follows or stops it", control.job))).await,
+            None => return send_json(send, &reject(&format!("this box has no record of a job {} that any machine sent", control.job))).await,
+        }
+        let Some(mut running) = self.exec.open(&control.job) else {
+            return send_json(send, &reject(&format!("this box has no job {} (its folder was cleaned)", control.job))).await;
+        };
+        match control.op.as_str() {
+            "attach" => {
+                send_json(send, &json!({"t": "attached", "job": control.job})).await?;
+                self.follow(conn, session, send, recv, &mut running, Tail { offset: control.offset, ends_with_connection: false }).await
+            }
+            "cancel" => {
+                self.say(&format!("{} stops job {}", device.name, control.job));
+                let mut running = tokio::task::spawn_blocking(move || {
+                    running.cancel();
+                    running
+                })
+                .await
+                .map_err(s)?;
+                send_json(send, &state_message(&control.job, running.finished())).await
+            }
+            _ => send_json(send, &state_message(&control.job, running.finished())).await,
+        }
     }
 
     /// The manifest of the job's tree and every file and tool it needs, from the submitter.
@@ -1023,6 +1127,22 @@ impl Server {
             }
         }
         Ok(manifest)
+    }
+}
+
+/// Where the log of a job is streamed from, and what the end of the connection means for the job.
+struct Tail {
+    /// The byte of the log to begin at.
+    offset: u64,
+    /// The job is stopped when the connection goes or stops being read (a job that is not detached); else it goes on.
+    ends_with_connection: bool,
+}
+
+/// What a box says of a job: `running`, or how it ended.
+fn state_message(code: &str, finished: Option<Finished>) -> Value {
+    match finished {
+        Some(finished) => json!({"t": "job-state", "job": code, "status": finished.status, "exit": finished.exit, "seconds": finished.seconds}),
+        None => json!({"t": "job-state", "job": code, "status": "running", "exit": Value::Null, "seconds": 0}),
     }
 }
 

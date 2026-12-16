@@ -100,6 +100,11 @@ impl Home {
         self.dir.join("nonces.log")
     }
 
+    /// Which machine sent each job that runs on this box.
+    pub fn senders_file(&self) -> PathBuf {
+        self.dir.join("senders.log")
+    }
+
     /// Makes the folder, closed to other users where the system allows it.
     pub fn ensure(&self) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;

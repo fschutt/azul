@@ -3,8 +3,12 @@
 //! ```text
 //! envelope  {"v":1,"body":"<hex of the JSON below>","sig":"<hex of the signature set>"}   (domain azci-mesh-job-v1, suite 3)
 //! body      {"v":1,"signer":"<id>","target":"<id of the box>","tree":"sha384:..","spec":"<job spec text>",
-//!            "nonce":"<hex>","issued":T,"expires":T}
+//!            "nonce":"<hex>","issued":T,"expires":T}   (and "detach":true: the job goes on when the submitter goes away)
 //! ```
+//!
+//! A message that follows or stops a job that was sent is signed the same way (domain azci-mesh-control-v1): it names the
+//! job's code on the box and what is asked (`status`, `attach` from a byte of the log, `cancel`). The box answers it only
+//! to the machine that sent the job.
 //!
 //! The box checks, in this order: the signature of the body with the keys of the member that the CONNECTION belongs to (the
 //! id that iroh proved), the signer, that the job is for THIS box (a job signed for one box is no job for another), the
@@ -25,13 +29,15 @@ use serde_json::{json, Value};
 use super::{
     blobs::valid_id,
     devices::{Device, ROLE_FOUNDER, ROLE_MEMBER},
-    keys::{self, Identity, DOMAIN_JOB, MAX_SIG_BYTES},
+    keys::{self, Identity, DOMAIN_CONTROL, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
     util::{hex, s, unhex, write_private},
 };
 
 /// The most bytes of the body of a job.
 const MAX_BODY_BYTES: usize = MAX_COMMAND_BYTES * 2 + 8192;
+/// The most bytes of the body of a message about a job.
+const MAX_CONTROL_BYTES: usize = 4096;
 
 /// What a job asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,15 +49,20 @@ pub struct Body {
     pub nonce: String,
     pub issued: u64,
     pub expires: u64,
+    /// The box lets the job go on when the connection ends, and answers `attach` for it.
+    pub detach: bool,
 }
 
 impl Body {
     pub fn to_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&json!({
+        let mut value = json!({
             "v": 1, "signer": self.signer, "target": self.target, "tree": self.tree, "spec": self.spec,
             "nonce": self.nonce, "issued": self.issued, "expires": self.expires,
-        }))
-        .unwrap_or_default()
+        });
+        if self.detach {
+            value["detach"] = json!(true);
+        }
+        serde_json::to_vec(&value).unwrap_or_default()
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Body, String> {
@@ -69,6 +80,7 @@ impl Body {
             nonce: text("nonce")?,
             issued: number("issued")?,
             expires: number("expires")?,
+            detach: value.get("detach").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -90,6 +102,7 @@ pub fn new_body(identity: &Identity, target: &str, tree: &str, spec: &str, now: 
         nonce: hex(&super::pair::nonce()?),
         issued: now,
         expires: now + JOB_VALID_S,
+        detach: false,
     })
 }
 
@@ -108,31 +121,186 @@ pub fn open(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64)
     let signature = unhex(sig_hex, MAX_SIG_BYTES)?;
     keys::verify(&device.verify_keys()?, DOMAIN_JOB, &body_bytes, &signature)?;
     let body = Body::parse(&body_bytes)?;
-    if body.signer != device.id || body.signer != remote {
-        return Err("the job is signed by another device than the one on this connection".to_string());
-    }
-    if body.target != me {
-        return Err("the job is signed for another box".to_string());
-    }
+    check_who("job", device, &body.signer, &body.target, me, remote)?;
     if !valid_id(&body.tree) {
         return Err("the tree of the job is not a sha384".to_string());
     }
     if body.spec.len() > MAX_COMMAND_BYTES + 4096 {
         return Err(format!("the job's spec is over {MAX_COMMAND_BYTES} bytes"));
     }
-    if body.nonce.len() < 16 || body.nonce.len() > 64 || decode_hex(&body.nonce).is_none() {
-        return Err("the nonce of the job is not 8 to 32 bytes of hex".to_string());
-    }
-    if body.expires <= body.issued || body.expires - body.issued > JOB_MAX_VALID_S {
-        return Err(format!("the job is valid for {} seconds; at most {JOB_MAX_VALID_S} are allowed", body.expires.saturating_sub(body.issued)));
-    }
-    if body.issued > now + SKEW_S {
-        return Err(format!("the job was signed {} seconds in the future: the clocks of the two machines differ", body.issued - now));
-    }
-    if body.expires < now {
-        return Err(format!("the job expired {} seconds ago (it is valid {JOB_VALID_S} seconds; if the clocks of the two machines differ, set them)", now - body.expires));
-    }
+    check_when("job", &body.nonce, body.issued, body.expires, now)?;
     Ok(body)
+}
+
+/// The signer is the device of the list that the connection belongs to, and the message is for THIS box. `what` is the word the
+/// refusal uses for the message (`job` or `message`).
+fn check_who(what: &str, device: &Device, signer: &str, target: &str, me: &str, remote: &str) -> Result<(), String> {
+    if signer != device.id || signer != remote {
+        return Err(format!("the {what} is signed by another device than the one on this connection"));
+    }
+    if target != me {
+        return Err(format!("the {what} is signed for another box"));
+    }
+    Ok(())
+}
+
+/// The nonce is well formed, and the message is valid at `now`.
+fn check_when(what: &str, nonce: &str, issued: u64, expires: u64, now: u64) -> Result<(), String> {
+    if nonce.len() < 16 || nonce.len() > 64 || decode_hex(nonce).is_none() {
+        return Err(format!("the nonce of the {what} is not 8 to 32 bytes of hex"));
+    }
+    if expires <= issued || expires - issued > JOB_MAX_VALID_S {
+        return Err(format!("the {what} is valid for {} seconds; at most {JOB_MAX_VALID_S} are allowed", expires.saturating_sub(issued)));
+    }
+    if issued > now + SKEW_S {
+        return Err(format!("the {what} was signed {} seconds in the future: the clocks of the two machines differ", issued - now));
+    }
+    if expires < now {
+        return Err(format!("the {what} expired {} seconds ago (it is valid {JOB_VALID_S} seconds; if the clocks of the two machines differ, set them)", now - expires));
+    }
+    Ok(())
+}
+
+/// What a signed message asks of a job that runs on the box.
+pub static OPS: [&str; 3] = ["status", "attach", "cancel"];
+
+/// A message about a job that was sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub signer: String,
+    pub target: String,
+    /// One of [`OPS`].
+    pub op: String,
+    /// The code of the job on the box.
+    pub job: String,
+    /// For `attach`: the byte of the log to begin at.
+    pub offset: u64,
+    pub nonce: String,
+    pub issued: u64,
+    pub expires: u64,
+}
+
+/// Whether `code` can be the code of a job: letters, digits and dashes, not too long.
+pub fn valid_job_code(code: &str) -> bool {
+    !code.is_empty() && code.len() <= MAX_JOB_CODE && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Control {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "v": 1, "signer": self.signer, "target": self.target, "op": self.op, "job": self.job, "offset": self.offset,
+            "nonce": self.nonce, "issued": self.issued, "expires": self.expires,
+        }))
+        .unwrap_or_default()
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Control, String> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("the message is no JSON: {e}"))?;
+        if value.get("v").and_then(Value::as_u64) != Some(1) {
+            return Err("the message is of a version this AzCI does not read".to_string());
+        }
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("the message has no {key}"));
+        let number = |key: &str| value.get(key).and_then(Value::as_u64).ok_or_else(|| format!("the message has no {key}"));
+        Ok(Control {
+            signer: text("signer")?,
+            target: text("target")?,
+            op: text("op")?,
+            job: text("job")?,
+            offset: number("offset")?,
+            nonce: text("nonce")?,
+            issued: number("issued")?,
+            expires: number("expires")?,
+        })
+    }
+}
+
+/// A message for `target` that asks `op` of the job `job`, valid for [`JOB_VALID_S`] seconds from `now`, with a new nonce.
+pub fn new_control(identity: &Identity, target: &str, op: &str, job: &str, offset: u64, now: u64) -> Result<Control, String> {
+    Ok(Control {
+        signer: identity.id_hex(),
+        target: target.to_string(),
+        op: op.to_string(),
+        job: job.to_string(),
+        offset,
+        nonce: hex(&super::pair::nonce()?),
+        issued: now,
+        expires: now + JOB_VALID_S,
+    })
+}
+
+/// A message, signed by this device.
+pub fn sign_control(identity: &Identity, control: &Control) -> Result<Value, String> {
+    let bytes = control.to_bytes();
+    let signature = keys::sign(identity, DOMAIN_CONTROL, &bytes)?;
+    Ok(json!({"v": 1, "body": hex(&bytes), "sig": hex(&signature)}))
+}
+
+/// What the box makes of a signed message about a job: the checks of [`open`], and an operation and a code it knows.
+pub fn open_control(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64) -> Result<Control, String> {
+    if envelope.get("v").and_then(Value::as_u64) != Some(1) {
+        return Err("the message is of a version this AzCI does not read".to_string());
+    }
+    if device.role != ROLE_MEMBER && device.role != ROLE_FOUNDER {
+        return Err(format!("the device {} has the role {}, which may not control jobs", device.name, device.role));
+    }
+    let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the message has no body")?;
+    let sig_hex = envelope.get("sig").and_then(Value::as_str).ok_or("the message has no signature")?;
+    let body_bytes = unhex(body_hex, MAX_CONTROL_BYTES)?;
+    let signature = unhex(sig_hex, MAX_SIG_BYTES)?;
+    keys::verify(&device.verify_keys()?, DOMAIN_CONTROL, &body_bytes, &signature)?;
+    let control = Control::parse(&body_bytes)?;
+    check_who("message", device, &control.signer, &control.target, me, remote)?;
+    if !OPS.contains(&control.op.as_str()) {
+        return Err(format!("the message asks {:?}, which a box does not know (it knows {})", control.op, OPS.join(", ")));
+    }
+    if !valid_job_code(&control.job) {
+        return Err(format!("{:?} is not the code of a job (letters, digits and dashes, at most {MAX_JOB_CODE})", control.job));
+    }
+    check_when("message", &control.nonce, control.issued, control.expires, now)?;
+    Ok(control)
+}
+
+/// The machine that sent each job, as `<code> <device id>` lines of a file: only that machine may follow or stop the job. The
+/// newest [`MAX_SENDERS`] jobs are kept.
+pub struct Senders {
+    file: PathBuf,
+    lines: usize,
+}
+
+impl Senders {
+    pub fn load(file: &Path) -> Senders {
+        let lines = fs::read_to_string(file).map_or(0, |text| text.lines().count());
+        Senders { file: file.to_path_buf(), lines }
+    }
+
+    /// Notes that `device` sent the job `code`.
+    pub fn note(&mut self, code: &str, device: &str) -> Result<(), String> {
+        if !valid_job_code(code) || device.contains(char::is_whitespace) {
+            return Err(format!("{code:?} cannot be noted as a job"));
+        }
+        if self.lines >= MAX_SENDERS * 2 {
+            let text = fs::read_to_string(&self.file).unwrap_or_default();
+            let all: Vec<&str> = text.lines().collect();
+            let kept = &all[all.len().saturating_sub(MAX_SENDERS)..];
+            let mut text = kept.join("\n");
+            text.push('\n');
+            write_private(&self.file, text.as_bytes())?;
+            self.lines = kept.len();
+        }
+        if let Some(parent) = self.file.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
+        file.write_all(format!("{code} {device}\n").as_bytes()).map_err(s)?;
+        self.lines += 1;
+        Ok(())
+    }
+
+    /// The id of the device that sent the job `code`.
+    pub fn of(&self, code: &str) -> Option<String> {
+        let text = fs::read_to_string(&self.file).ok()?;
+        text.lines().rev().find_map(|line| line.split_once(' ').filter(|(c, _)| *c == code).map(|(_, device)| device.to_string()))
+    }
 }
 
 /// The nonces a box has seen and when they run out. They are kept in a file, so that a box that was restarted still
