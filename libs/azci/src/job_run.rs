@@ -37,6 +37,7 @@ use crate::{
     shell::{self, Shell},
     speculate::copy_tree,
     step_class::{self, Class, Context as ClassContext, PathState},
+    step_plan,
     stepwise::{tail_of, Workspace},
     tool_use, workaround,
     workflow::{self, Arch, Job, What, Workflow},
@@ -75,6 +76,10 @@ pub enum Act {
     NoRun(String),
     /// A step of a local action: its own steps follow.
     Opens(String),
+    /// `azci cache step restore NAME ...`: the outputs of the step come from the step cache ahead of the first step.
+    Restore { step: step_plan::StepSpec, id: Option<String> },
+    /// `azci cache step save NAME`: the outputs are kept after the last step, when the job passed and the restore missed.
+    SaveStep { name: String },
 }
 
 impl Act {
@@ -314,9 +319,13 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
                     for reference in export::open_parts(&script) {
                         unresolved.push(format!("unresolved: job {}, step {number}: script = ${{{{ {reference} }}}}", job.id));
                     }
-                    match publisher_in(root, &script, Shell::of(shell.as_deref(), false), 0) {
-                        Some(why) => Act::Never(why),
-                        None => {
+                    let cache_line = if interpreter.starts_with("bash") || interpreter.starts_with("sh") { step_plan::read_line(&script) } else { None };
+                    match (cache_line, publisher_in(root, &script, Shell::of(shell.as_deref(), false), 0)) {
+                        (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
+                        (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
+                        (Some(Err(why)), _) => Act::NoRun(why),
+                        (None, Some(why)) => Act::Never(why),
+                        (None, None) => {
                             let mut env: Vec<(String, String)> = Vec::new();
                             for (key, value) in &step.env {
                                 env.push((export::env_name(key)?.to_string(), value.clone()));
@@ -459,7 +468,7 @@ impl Exec for NativeExec {
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| e.to_string())?;
         let mut process = Command::new("bash");
-        process.arg("-c").arg(command);
+        process.arg("-c").arg(command).env(step_plan::IN_A_STEP, "1");
         for (name, _) in std::env::vars() {
             if withheld(&name) {
                 process.env_remove(&name);
@@ -748,6 +757,8 @@ pub struct Options {
     pub dircache: Option<PathBuf>,
     /// Every restore of the directory cache is a miss.
     pub no_cache: bool,
+    /// What each restore step of the step cache said ahead of the first step: the place of the step in the plan and the line.
+    pub restored: Vec<(usize, String)>,
 }
 
 /// What a step that failed says about why: the program that is not there, a binary of another machine, no network, a file.
@@ -881,6 +892,14 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
             }
             (Act::Skip(why), _) => report.reason = why.clone(),
             (Act::Opens(action), _) => report.reason = format!("the steps of the local action {action} follow"),
+            (Act::Restore { step, .. }, _) => {
+                report.state = StepState::Provided;
+                report.reason = match options.restored.iter().find(|(number, _)| *number == planned.number) {
+                    Some((_, line)) => line.clone(),
+                    None => format!("restore {}: runs ahead of the first step of the job", step.name),
+                };
+            }
+            (Act::SaveStep { name }, _) => report.reason = format!("save {name}: after the last step, when every step passed and the restore missed"),
             (Act::Never(why), _) => {
                 report.state = StepState::NotRun;
                 report.reason = format!("never run here: {why}");
@@ -1217,7 +1236,7 @@ pub fn json(report: &Report) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--forge NODE]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--bust-cache NAME,NAME|all] [--forge NODE]";
 
 /// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
 /// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
@@ -1257,6 +1276,80 @@ fn record_workarounds(store: &Store, root: &Path, places: Option<&str>, used: &[
     Ok(Some(recorder.run.clone()))
 }
 
+/// What is read of a workflow file for one job.
+struct ReadAsk<'a> {
+    file: &'a str,
+    job_name: &'a str,
+    cell: Option<&'a str>,
+    unknown: Unknown,
+    root: &'a Path,
+}
+
+/// Reads the file and plans the job. `facts` are what is known about the run besides the file: the outputs of the restore steps
+/// that ran, as `steps.ID.outputs.NAME`. The job is `workflow.jobs[at]`.
+fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> Result<(Workflow, usize, Plan), String> {
+    let mut options_file = workflow::options_near(Path::new(ask.file));
+    for (name, value) in facts {
+        options_file.facts.set(name, crate::expr::Value::Text(value.clone()));
+    }
+    let mut workflow = workflow::read_file(Path::new(ask.file), &options_file)?;
+    workflow.include_called(&options_file);
+    let named = ask.job_name.to_string();
+    let cells = export::chosen(&workflow, std::slice::from_ref(&named))?;
+    let job = match ask.cell {
+        Some(value) => cells
+            .iter()
+            .find(|j| j.matrix.iter().any(|(_, v)| v == value) || j.id == value)
+            .copied()
+            .ok_or_else(|| format!("no cell {value} in {}", ask.job_name))?,
+        None => cells[0],
+    };
+    if say_cells && cells.len() > 1 {
+        crate::say(&format!("job {} has {} cells; this is {}", ask.job_name, cells.len(), job.id));
+    }
+    let id = job.id.clone();
+    let at = workflow.jobs.iter().position(|j| j.id == id).ok_or_else(|| format!("job {id} is missing in {}", ask.file))?;
+    let planned = plan(&workflow, &workflow.jobs[at], ask.unknown, ask.root)?;
+    Ok((workflow, at, planned))
+}
+
+/// Runs the plan. When it has restore steps they run first: the restored files are copied into the folder of the steps, the
+/// workflow is read again with the outputs of the restores as facts (the `if:` of the steps after a restore is decided), and the
+/// save steps keep the outputs after the last step.
+#[allow(clippy::too_many_arguments)]
+fn run_with_step_cache(
+    store: &Store,
+    ask: &ReadAsk<'_>,
+    plan0: &Plan,
+    job0: &Job,
+    uploads: &[(String, String)],
+    exec: &mut dyn Exec,
+    options: &mut Options,
+    found: &[workaround::Found],
+    busted: Vec<String>,
+) -> Result<Report, String> {
+    if step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. })) {
+        return Ok(run(plan0, job0, uploads, exec, options, found));
+    }
+    let mut run_info = step_plan::Run::of(ask.root, busted);
+    // the files of the deps are read in the work copy of the job, and the outputs come to it and are kept from it
+    run_info.root = exec.work();
+    let mut cache = step_plan::open_cache();
+    let staging = store.root.join("step-staging").join(std::process::id().to_string());
+    fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    let done = step_plan::restore_all(plan0, &mut *cache, &run_info, &staging);
+    let _ = fs::remove_dir_all(&staging);
+    for item in &done {
+        crate::say(&item.line());
+    }
+    options.restored = done.iter().map(|d| (d.number, d.line())).collect();
+    let (workflow, at, plan) = read_plan(ask, &step_plan::facts_of(&done), false)?;
+    let job = &workflow.jobs[at];
+    let mut report = run(&plan, job, uploads, exec, options, found);
+    step_plan::save_all(&plan, &mut report, &done, &mut *cache, &run_info);
+    Ok(report)
+}
+
 /// `azci job <file.yml> <job> [options]`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut file, mut job_name, mut cell) = (None, None, None);
@@ -1268,6 +1361,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut options = Options::default();
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
+    let mut busted: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1321,6 +1415,15 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 };
                 forward.extend([arg.clone(), value.clone()]);
             }
+            "--bust-cache" => {
+                let value = it.next().ok_or(USAGE)?;
+                busted = step_plan::bust_names(value)?;
+                forward.extend([arg.clone(), value.clone()]);
+            }
+            other if other.starts_with("--bust-cache=") => {
+                busted = step_plan::bust_names(&other["--bust-cache=".len()..])?;
+                forward.push(other.to_string());
+            }
             "--use" => like.packages.push(it.next().ok_or(USAGE)?.clone()),
             "--tool" => tool_names.push(it.next().ok_or(USAGE)?.clone()),
             "--engine" => like.engine = crate::job::Engine::parse(it.next().ok_or(USAGE)?)?,
@@ -1334,24 +1437,17 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if native && std::env::var("GITHUB_ACTIONS").map_or(true, |v| v != "true") {
         return Err("--native runs the steps on this machine in this folder: only on a CI runner (GITHUB_ACTIONS=true)".to_string());
     }
-    let options_file = workflow::options_near(Path::new(&file));
-    let mut workflow = workflow::read_file(Path::new(&file), &options_file)?;
-    workflow.include_called(&options_file);
-    let cells = export::chosen(&workflow, std::slice::from_ref(&job_name))?;
-    let job = match &cell {
-        Some(value) => cells
-            .iter()
-            .find(|j| j.matrix.iter().any(|(_, v)| v == value) || j.id == *value)
-            .copied()
-            .ok_or_else(|| format!("no cell {value} in {job_name}"))?,
-        None => cells[0],
-    };
-    if cells.len() > 1 {
-        crate::say(&format!("job {job_name} has {} cells; this is {}", cells.len(), job.id));
-    }
     let root = runner::checkout_root()?;
     options.dircache = crate::nodehome::node_dir().ok().map(|dir| dir.join("dircache"));
-    let plan = plan(&workflow, job, unknown, &root)?;
+    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root };
+    let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
+    // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
+    // are made ready too
+    if !step_plan::restores_of(&plan).is_empty() {
+        let miss = step_plan::miss_facts(&plan, step_plan::Run::of(&root, Vec::new()).scope);
+        (workflow, at, plan) = read_plan(&asked, &miss, false)?;
+    }
+    let job = &workflow.jobs[at];
     if let Some(node) = &forge {
         if native || !like.packages.is_empty() || !tool_names.is_empty() || options.step_limit_s.is_some() || metrics_to.is_some() {
             return Err("--forge runs the job natively on the runner of the forge: --native, --use, --tool, --step-limit and --metrics-to are not for it".to_string());
@@ -1383,7 +1479,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let uploads = ready::uploads(&workflow);
     let report = if native {
         let mut exec = NativeExec::new(std::env::current_dir().map_err(|e| e.to_string())?);
-        run(&plan, job, &uploads, &mut exec, &options, &found)
+        run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;
         for (package, step) in packages_wanted(&plan, &like.packages) {
@@ -1391,6 +1487,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             like.packages.push(package.to_string());
         }
         crate::github::add(&mut like.variables, &root);
+        like.variables.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
         // the files of GITHUB_ENV and GITHUB_OUTPUT are in the folder of the job, where the steps after a step find them
         like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
         like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
@@ -1401,7 +1498,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
         let mut exec = GuestExec { store, workspace, like, last: None };
-        let report = run(&plan, job, &uploads, &mut exec, &options, &found);
+        let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
         exec.workspace.finish(!report.failed());
         report
     };
