@@ -1055,7 +1055,10 @@ fn variable(name: &str) -> Option<String> {
 
 /// The local cache, `~/.azlin/ci/tools.sqlite.db`.
 pub fn cache_file() -> Result<PathBuf, String> {
-    let home = variable("HOME").ok_or("HOME is not set")?;
+    let home = variable("HOME");
+    #[cfg(windows)]
+    let home = home.or_else(|| variable("USERPROFILE"));
+    let home = home.ok_or("HOME is not set")?;
     Ok(PathBuf::from(home).join(".azlin").join("ci").join("tools.sqlite.db"))
 }
 

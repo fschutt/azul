@@ -389,7 +389,12 @@ impl Config {
         let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         let dir = match get("AZCI_CACHE_DIR") {
             Some(dir) => PathBuf::from(dir),
-            None => PathBuf::from(get("HOME").ok_or("HOME is not set: set AZCI_CACHE_DIR")?).join(".azlin/ci/cache"),
+            None => {
+                let home = get("HOME");
+                #[cfg(windows)]
+                let home = home.or_else(|| get("USERPROFILE"));
+                PathBuf::from(home.ok_or("HOME is not set: set AZCI_CACHE_DIR")?).join(".azlin/ci/cache")
+            }
         };
         Ok(Config {
             limit_bytes: cache::default_limit(&dir),
@@ -472,7 +477,10 @@ fn run_text(program: &str, args: &[&str]) -> Result<String, String> {
 
 fn cargo_home(env: &[(String, String)]) -> String {
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-    get("CARGO_HOME").or_else(|| get("HOME").map(|h| format!("{h}/.cargo"))).unwrap_or_default()
+    let home = get("HOME");
+    #[cfg(windows)]
+    let home = home.or_else(|| get("USERPROFILE"));
+    get("CARGO_HOME").or_else(|| home.map(|h| format!("{h}/.cargo"))).unwrap_or_default()
 }
 
 /// The folder of the build, `<target>/<profile>`, from the out folder of a unit: that is `deps` in it, or, in the layout of

@@ -686,7 +686,12 @@ impl Effects for Real {
         }
         let base = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
             Some(dir) => PathBuf::from(dir),
-            None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+            None => {
+                let home = std::env::var_os("HOME");
+                #[cfg(windows)]
+                let home = home.or_else(|| std::env::var_os("USERPROFILE"));
+                PathBuf::from(home?).join(".claude")
+            }
         };
         let mut latest: Option<u64> = None;
         for project in fs::read_dir(base.join("projects")).ok()?.flatten() {
@@ -906,9 +911,9 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
         match child.try_wait() {
             Ok(Some(status)) => return format!("exec {}: {status}", script.display()),
             Ok(None) if began.elapsed() >= cx.hook_timeout => {
-                let _ = child.kill();
-                // the processes the script started are in its group
+                // the processes the script started are in its group (on Windows the tree goes first, while its root is still there)
                 crate::system::kill_group(child.id());
+                let _ = child.kill();
                 let _ = child.wait();
                 return format!("exec {}: stopped after {} s, it did not end", script.display(), cx.hook_timeout.as_secs());
             }

@@ -874,7 +874,10 @@ fn keygen_fingerprint(line: &str) -> Option<String> {
 
 /// `--host-key`: the key with that fingerprint is put into `~/.ssh/known_hosts` for the host.
 pub fn trust_host_key(host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or("HOME is not set: ssh keeps known_hosts there")?;
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()));
+    let home = home.ok_or("HOME is not set: ssh keeps known_hosts there")?;
     let known_hosts = PathBuf::from(home).join(".ssh").join("known_hosts");
     seed_known_hosts(&known_hosts, &|| keyscan(host, port), &keygen_fingerprint, fingerprint)
 }

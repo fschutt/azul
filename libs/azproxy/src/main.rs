@@ -27,8 +27,11 @@ fn main() {
         let _ = writeln!(io::stderr(), "azproxy: the arguments must be UTF-8 text");
         std::process::exit(64);
     };
+    let config_home = variable("XDG_CONFIG_HOME");
+    #[cfg(windows)]
+    let config_home = config_home.or_else(|| variable("LOCALAPPDATA"));
     let env = Env {
-        home: home_dir(variable("AZPROXY_HOME").as_deref(), variable("XDG_CONFIG_HOME").as_deref(), variable("HOME").as_deref()),
+        home: home_dir(variable("AZPROXY_HOME").as_deref(), config_home.as_deref(), variable("HOME").as_deref()),
         keychain: Keychain::of_this_build(&args),
         exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)),
         ssh_dir: variable("HOME").or_else(|| variable("USERPROFILE")).map(|home| std::path::PathBuf::from(home).join(".ssh")),
