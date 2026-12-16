@@ -54,3 +54,30 @@ fn a_value_is_shown_as_the_sqlite_program_shows_it() {
     assert_eq!(shown(&Value::Text("a|b".to_string())), "a|b");
     assert!(returns_rows("  SELECT 1") && returns_rows("pragma x") && !returns_rows("INSERT INTO t VALUES (1)"));
 }
+
+#[test]
+fn an_error_that_says_another_process_has_the_file_is_told_from_the_others() {
+    assert!(is_held("/n/tools.sqlite.db: Locking error: Failed locking file '/n/tools.sqlite.db'. File is locked by another process"));
+    assert!(is_held("database is locked"));
+    assert!(!is_held("no such table: tools"));
+    assert!(!is_held("the path is not UTF-8"));
+}
+
+#[test]
+fn a_call_waits_while_another_holder_has_the_file_and_then_runs() {
+    let db = file("held.db");
+    run(&db, &["CREATE TABLE IF NOT EXISTS t (a INTEGER)", "INSERT INTO t (a) VALUES (7)"]).unwrap();
+    let name = db.to_str().unwrap().to_string();
+    let (opened, held) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let database = block_on(Builder::new_local(&name).build()).unwrap();
+        let connection = database.connect().unwrap();
+        opened.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(connection);
+        drop(database);
+    });
+    held.recv().unwrap();
+    assert_eq!(run(&db, &["SELECT a FROM t"]).unwrap(), ["7"]);
+    holder.join().unwrap();
+}

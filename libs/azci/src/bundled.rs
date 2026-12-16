@@ -21,6 +21,29 @@ const LARGEST_ANSWER: u64 = 16 << 20;
 const REQUEST_SECONDS: u64 = 30;
 /// How long a statement waits for another writer of the same file.
 const WAIT_FOR_WRITER: Duration = Duration::from_secs(5);
+/// How long the opening of a database file waits while another process of AzCI holds it: jobs that start together share the file
+/// of the tools, and each holds it for the time of one call.
+const WAIT_FOR_OPEN: Duration = Duration::from_secs(300);
+/// The pause between two tries to open a file that is held.
+const OPEN_PAUSE: Duration = Duration::from_millis(40);
+
+/// Whether an error says that another process holds the file.
+pub(crate) fn is_held(why: &str) -> bool {
+    let lower = why.to_ascii_lowercase();
+    lower.contains("locking error") || lower.contains("locked by another") || lower.contains("database is locked")
+}
+
+/// Opens a local database and waits while another process has the file.
+fn open_local(name: &str) -> Result<turso::Database, String> {
+    let began = std::time::Instant::now();
+    loop {
+        match block_on(Builder::new_local(name).build()) {
+            Ok(database) => return Ok(database),
+            Err(why) if is_held(&why.to_string()) && began.elapsed() < WAIT_FOR_OPEN => std::thread::sleep(OPEN_PAUSE),
+            Err(why) => return Err(why.to_string()),
+        }
+    }
+}
 
 /// turso's IO is synchronous inside the process, so its futures complete without a reactor and a busy-polling `block_on` is enough.
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
@@ -73,7 +96,7 @@ impl Transport for Bundled {
     fn sqlite(&self, file: &Path, statements: &[String]) -> Result<Vec<String>, String> {
         let failed = |why: &dyn Display| format!("{}: {why}", file.display());
         let name = file.to_str().ok_or_else(|| failed(&"the path is not UTF-8"))?;
-        let database = block_on(Builder::new_local(name).build()).map_err(|e| failed(&e))?;
+        let database = open_local(name).map_err(|e| failed(&e))?;
         let connection = database.connect().map_err(|e| failed(&e))?;
         // a failure to set the wait is not a failure of the statements
         let _ = connection.busy_timeout(WAIT_FOR_WRITER);
