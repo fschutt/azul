@@ -17,6 +17,7 @@ use std::{
 
 use crate::{
     artifact::{Compiler, Machine, Want, COMPILER_FAMILY, SETTINGS},
+    artifact_guard::{self, Kept},
     atoms,
     bundled::Bundled,
     engine::Runtime,
@@ -96,11 +97,14 @@ struct Place<'a> {
     machine: &'a Machine,
     cache: &'a Path,
     patch_set: &'a str,
+    /// The engine never works on the stored file: it gets a link to it, and the stored file is checked afterwards
+    /// (`artifact_guard`). The binary engine takes the file itself.
+    keep: bool,
 }
 
 /// One module: the file of the engine is named by `sha256` and the store keys the compiled module by `digest` (`sha384:`).
 /// `label` stands before what is said of it.
-fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn FnMut(String)) -> Result<(), String> {
+fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn FnMut(String), kept: &mut Vec<Kept>) -> Result<(), String> {
     let to = module_file(on.cache, sha256);
     if to.exists() {
         say(format!("{label}: the cache of Wasmer has it"));
@@ -117,7 +121,12 @@ fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn
     let brought = replicate::bring_artifact(on.setup, &Bundled, &want, on.machine, &folder, &mut |line| say(line));
     match brought {
         Ok(Some(found)) => {
-            if place(&found.file, &to)? {
+            let put = if on.keep {
+                artifact_guard::place_kept(&found.file, &to, label)?.map(|one| kept.push(one)).is_some()
+            } else {
+                place(&found.file, &to)?
+            };
+            if put {
                 say(format!("{label}: the compiled module for {} ({}) is in the cache of Wasmer", on.machine.target, found.cpu));
             }
             Ok(())
@@ -136,7 +145,7 @@ fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn
 }
 
 /// Each atom of a package, labelled `<tool>:<atom>`. A package that cannot be read is said, and its modules are compiled here.
-fn put_package(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+fn put_package(on: &Place, used: &Used, say: &mut dyn FnMut(String), kept: &mut Vec<Kept>) -> Result<(), String> {
     let package = match atoms::of(on.store, used) {
         Ok(package) => package,
         Err(why) => {
@@ -149,50 +158,54 @@ fn put_package(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(
         say(format!("{}: {why}", label(atom)));
     }
     for atom in &package.atoms {
-        put_module(on, &label(&atom.name), &atom.key, &atom.digest, say)?;
+        put_module(on, &label(&atom.name), &atom.key, &atom.digest, say, kept)?;
     }
     Ok(())
 }
 
-fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String), kept: &mut Vec<Kept>) -> Result<(), String> {
     if used.package {
-        return put_package(on, used, say);
+        return put_package(on, used, say, kept);
     }
     let sha256 = module_sha256(on.store, used)?;
-    put_module(on, &used.name, &sha256, &used.digest, say)
+    put_module(on, &used.name, &sha256, &used.digest, say, kept)
 }
 
 /// Puts the compiled module of a program of the tool store into the cache of the Wasmer at `wasmer`, if the store has one
 /// for this machine and this engine, and none is there yet. The file of the engine is looked up by the digest of the
 /// module, the patch set of the engine, the compiler family, the settings, the target and the CPU baseline of this machine.
 /// A program that is a package is looked up atom by atom. The folder is the one of Cranelift, so a job that runs on another
-/// engine gets none. Each thing said is one line for the log of the job.
-pub fn put(store: &Store, runtime: &dyn Runtime, engine: Engine, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+/// engine gets none. Each thing said is one line for the log of the job. The files that an engine of [`Runtime::keeps_stored`]
+/// was given are returned, to be checked when the job has ended.
+pub fn put(store: &Store, runtime: &dyn Runtime, engine: Engine, used: &Used, say: &mut dyn FnMut(String)) -> Result<Vec<Kept>, String> {
     if engine != Engine::Cranelift {
         say(format!(
             "{}: no compiled module is looked up: the modules of the store are those of Cranelift, and this job runs on {}",
             used.name,
             engine.name()
         ));
-        return Ok(());
+        return Ok(Vec::new());
     }
     let Some(patch_set) = runtime.patch_set(store) else {
         say(format!(
             "{}: no compiled module is looked up: this Wasmer is not a build of the tool store with the digests of its patches",
             used.name
         ));
-        return Ok(());
+        return Ok(Vec::new());
     };
     let Some(cache) = runtime.cache_dir().or_else(|| cache_dir(&|name| std::env::var(name).ok())) else {
         say(format!("{}: no compiled module is looked up: there is no cache folder of Wasmer (set WASMER_CACHE_DIR)", used.name));
-        return Ok(());
+        return Ok(Vec::new());
     };
     let Some(machine) = Machine::here() else {
         say(format!("{}: no compiled module is looked up: this system has none", used.name));
-        return Ok(());
+        return Ok(Vec::new());
     };
     let setup = Setup::from_env()?;
-    put_in(&Place { store, setup: &setup, machine: &machine, cache: &cache, patch_set: &patch_set }, used, say)
+    let mut kept = Vec::new();
+    let on = Place { store, setup: &setup, machine: &machine, cache: &cache, patch_set: &patch_set, keep: runtime.keeps_stored() };
+    put_in(&on, used, say, &mut kept)?;
+    Ok(kept)
 }
 
 #[cfg(test)]

@@ -97,9 +97,19 @@ impl Fixture {
     fn put(&self, setup: &Setup, machine: &Machine) -> (Result<(), String>, Vec<String>) {
         let mut said = Vec::new();
         let set = patch_set();
-        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set };
-        let done = put_in(&on, &self.used, &mut |line| said.push(line));
+        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: false };
+        let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut Vec::new());
         (done, said)
+    }
+
+    /// [`Fixture::put`] for an engine that never works on the stored file.
+    fn put_keeping(&self, setup: &Setup, machine: &Machine) -> (Result<(), String>, Vec<String>, Vec<Kept>) {
+        let mut said = Vec::new();
+        let mut kept = Vec::new();
+        let set = patch_set();
+        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: true };
+        let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut kept);
+        (done, said, kept)
     }
 
     fn file(&self) -> PathBuf {
@@ -153,6 +163,31 @@ fn a_compiled_module_of_the_store_is_put_where_the_engine_looks_and_a_file_that_
     done.unwrap();
     assert_eq!(said, ["program: the cache of Wasmer has it"]);
     assert_eq!(fs::read(fixture.file()).unwrap(), b"another file that the engine wrote");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_that_keeps_the_stored_file_gets_a_link_and_the_stored_file_stays_in_the_store() {
+    let fixture = Fixture::new("keep", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let (done, said, kept) = fixture.put_keeping(&fixture.setup(true), &machine);
+    done.unwrap();
+    assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
+    let stored = fixture.store.root.join("artifacts/blobs").join(fixture.artifact_digest.replace(':', "-"));
+    assert_eq!(fs::read(&stored).unwrap(), ARTIFACT, "the stored file is still in the store");
+    assert_eq!(fs::read(fixture.file()).unwrap(), ARTIFACT);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].check().is_empty());
+    // the engine replaces its file with a compile of its own: the stored file is as it was and the replacement is said
+    fs::write(fixture.file().with_extension("part"), b"the compile of the engine").unwrap();
+    fs::rename(fixture.file().with_extension("part"), fixture.file()).unwrap();
+    assert_eq!(fs::read(&stored).unwrap(), ARTIFACT);
+    assert_eq!(kept[0].check().len(), 1);
+    // a second start does not put it again: the file of the engine is there
+    let (done, said, kept) = fixture.put_keeping(&fixture.setup(true), &machine);
+    done.unwrap();
+    assert_eq!(said, ["program: the cache of Wasmer has it"]);
+    assert!(kept.is_empty());
 }
 
 #[test]

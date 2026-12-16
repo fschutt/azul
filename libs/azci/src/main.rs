@@ -20,6 +20,7 @@ mod cache_cmd;
 mod catalogue;
 mod check;
 mod artifact;
+mod artifact_guard;
 mod atoms;
 mod compiled;
 mod context_pack;
@@ -454,6 +455,9 @@ fn main() -> ExitCode {
     // started as the Wasmer inside this program (`azci-wasmer`): the first thing, before the store is opened
     if engine_embedded::is_engine_call(std::env::args_os().next().as_deref()) {
         return engine_embedded::serve();
+    }
+    if engine_embedded::is_run_call(std::env::args_os().nth(1).as_deref()) {
+        return engine_embedded::run_hidden();
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `RUSTC_WRAPPER=AzCI` with `AZCI_RUSTC_CACHE=1` or `AZCI_RUSTC_MEASURE=<file>`: cargo starts

@@ -139,3 +139,11 @@ fn the_binary_engine_has_no_cache_of_its_own_and_keeps_the_patch_set_of_its_file
     assert_eq!(engine.cache_dir(), None);
     assert_eq!(engine.patch_set(&store), None);
 }
+
+#[test]
+fn run_is_the_first_argument_that_makes_the_program_the_engine() {
+    assert!(is_run_call(Some(OsString::from("__run").as_os_str())));
+    assert!(!is_run_call(Some(OsString::from("run").as_os_str())));
+    assert!(!is_run_call(Some(OsString::from("__supervise").as_os_str())));
+    assert!(!is_run_call(None));
+}

@@ -13,7 +13,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    compiled,
+    artifact_guard, compiled,
     engine::Runtime,
     github,
     job::{now_ms, Job, Spec, State, Status, Store},
@@ -348,6 +348,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         .then(|| crate::speculate::scan(&job.work()));
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
+    // the compiled modules of the store that an engine was given: checked when the job has ended
+    let mut kept = Vec::new();
     let child = engine.and_then(|engine| {
         let mut spec = job.spec();
         let values = values?;
@@ -374,7 +376,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
-            compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?;
+            kept.extend(compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?);
         }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);
@@ -471,6 +473,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     }
     for relay in relays {
         let _ = relay.join();
+    }
+    for line in kept.iter().flat_map(artifact_guard::Kept::check) {
+        eprintln!("tools: {line}");
     }
     // before the state says the job has ended
     if let Some(before) = before {

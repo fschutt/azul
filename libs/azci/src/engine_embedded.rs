@@ -95,6 +95,36 @@ pub fn serve() -> ExitCode {
     ExitCode::from(127)
 }
 
+/// Whether the first argument is `__run`: `azci __run <arguments of wasmer>` is `azci-wasmer <arguments of wasmer>`.
+pub fn is_run_call(first: Option<&OsStr>) -> bool {
+    first == Some(OsStr::new("__run"))
+}
+
+/// `azci __run <arguments of wasmer>`: this process becomes the engine, with the name `azci-wasmer`, the arguments after `__run`
+/// and the process id it has (the supervisor watches that one). It ends only when the engine could not be started.
+#[cfg(unix)]
+pub fn run_hidden() -> ExitCode {
+    let own = match std::env::current_exe() {
+        Ok(own) => own,
+        Err(why) => {
+            eprintln!("AzCI: the file of this program: {why}");
+            return ExitCode::from(127);
+        }
+    };
+    let mut command = Command::new(own);
+    std::os::unix::process::CommandExt::arg0(&mut command, ARG0);
+    command.args(std::env::args_os().skip(2));
+    let why = std::os::unix::process::CommandExt::exec(&mut command);
+    eprintln!("AzCI: starting the Wasmer inside AzCI: {why}");
+    ExitCode::from(127)
+}
+
+#[cfg(not(unix))]
+pub fn run_hidden() -> ExitCode {
+    eprintln!("AzCI: the Wasmer inside AzCI is for Linux and macOS");
+    ExitCode::from(127)
+}
+
 /// The engine that is this program, started as `azci-wasmer`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WasmerEmbedded {
@@ -160,6 +190,10 @@ impl Runtime for WasmerEmbedded {
 
     fn cache_dir(&self) -> Option<PathBuf> {
         Some(self.cache.clone())
+    }
+
+    fn keeps_stored(&self) -> bool {
+        true
     }
 }
 

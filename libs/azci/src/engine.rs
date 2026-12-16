@@ -34,6 +34,11 @@ pub trait Runtime {
         let _ = store;
         None
     }
+    /// Whether the engine must never work on a compiled module of the store itself: it is given a link to the file, and the file is
+    /// checked after the run. The binary engine takes the file, as it always did.
+    fn keeps_stored(&self) -> bool {
+        false
+    }
     /// The folder in which the engine keeps its compiled modules, when it has one of its own. `None`: the one of Wasmer
     /// (`WASMER_CACHE_DIR`, `WASMER_DIR`, the home folder).
     fn cache_dir(&self) -> Option<PathBuf> {
