@@ -3,11 +3,11 @@
 //!
 //! The rule, in the order the first argument and the two facts about the machine are looked at:
 //!
-//! - No argument, and a person at a terminal: the short help, no window. A terminal on stdin or on stdout counts; on Windows the
-//!   console that a double click made does not.
-//! - No argument, no terminal, and a display: the window.
-//! - No argument, no terminal, and no display (Linux and the BSDs without `DISPLAY` and `WAYLAND_DISPLAY`; macOS and Windows
-//!   always have one): the short help, which ends with the one line [`NO_DISPLAY`] that says why no window opens.
+//! - No argument, and no display (Linux and the BSDs without `DISPLAY` and `WAYLAND_DISPLAY`; macOS and Windows always have one),
+//!   at a terminal or not: the short help, which ends with the one line [`NO_DISPLAY`] that says why no window opens.
+//! - No argument, a display, and a person at a terminal: the short help, no window. A terminal on stdin or on stdout counts; on
+//!   Windows the console that a double click made does not.
+//! - No argument, a display, and no terminal: the window.
 //! - The first argument is `gui`: the window. Where no display is there to open it on, the one line [`NO_DISPLAY`] on stderr and
 //!   the exit code [`EXIT_NO_DISPLAY`], never a crash.
 //! - Any other first argument: the command line.
@@ -63,8 +63,8 @@ pub fn decide(first_arg: Option<&str>, terminal: bool, display: bool) -> Start {
             }
         }
         Some(_) => Start::Cli,
-        None if terminal => Start::Help,
         None if !display => Start::HelpNoDisplay,
+        None if terminal => Start::Help,
         None => Start::Window,
     }
 }

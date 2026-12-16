@@ -4,7 +4,7 @@ use super::*;
 fn no_argument_opens_the_window_only_with_no_terminal_and_a_display() {
     assert_eq!(decide(None, false, true), Start::Window);
     assert_eq!(decide(None, true, true), Start::Help, "a person at a shell gets the help");
-    assert_eq!(decide(None, true, false), Start::Help, "a person at a shell gets the help, with or without a display");
+    assert_eq!(decide(None, true, false), Start::HelpNoDisplay, "a person at a shell without a display reads why no window opens");
     assert_eq!(decide(None, false, false), Start::HelpNoDisplay, "no terminal and no display: the help that says why");
 }
 
@@ -34,7 +34,7 @@ fn every_combination_of_the_three_inputs_has_the_one_answer_of_the_table() {
     let table = [
         (None, false, false, HelpNoDisplay),
         (None, false, true, Window),
-        (None, true, false, Help),
+        (None, true, false, HelpNoDisplay),
         (None, true, true, Help),
         (Some("gui"), false, false, WindowNoDisplay),
         (Some("gui"), false, true, Window),
