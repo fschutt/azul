@@ -223,3 +223,33 @@ published = "2026-12-12"
 reason = "The C library under aws-lc-rs 1.20.0, which has its own entry. Pulled in by rustls, the TLS of the registry client inside Wasmer, which an offline job never runs. The version the resolver takes."
 approved_by = "owner"
 approved = "2026-12-16"
+
+# wasm-encoder 0.264.0: published 2026-12-02 20:32 UTC, 14 days old on 2026-12-16 at 20:32 UTC. It passes the floor then; this entry covers the hours before.
+[[approved]]
+name = "wasm-encoder"
+version = "0.264.0"
+checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
+published = "2026-12-02"
+reason = "Pulled in by wat 1.264.0 and the reader of .wat modules in Wasmer; the resolver takes it with wat 1.264.0, which has its own entry. The version the resolver takes."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# wasmparser 0.264.0: published 2026-12-02 20:32 UTC, 14 days old on 2026-12-16 at 20:32 UTC. It passes the floor then; this entry covers the hours before.
+[[approved]]
+name = "wasmparser"
+version = "0.264.0"
+checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
+published = "2026-12-02"
+reason = "Pulled in by wat 1.264.0 and wast 264.0.0; the resolver takes it with wat 1.264.0, which has its own entry. The version the resolver takes."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# wast 264.0.0: published 2026-12-02 20:32 UTC, 14 days old on 2026-12-16 at 20:32 UTC. It passes the floor then; this entry covers the hours before.
+[[approved]]
+name = "wast"
+version = "264.0.0"
+checksum = "398d8ec24feb170a7225c6111ed41b3a25ed592c1fdd12671669036570352ef5"
+published = "2026-12-02"
+reason = "Pulled in by wat 1.264.0; the resolver takes it with wat 1.264.0, which has its own entry. The version the resolver takes."
+approved_by = "owner"
+approved = "2026-12-16"
