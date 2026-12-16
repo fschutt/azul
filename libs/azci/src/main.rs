@@ -128,7 +128,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      GITHUB_REF, GITHUB_ENV and GITHUB_OUTPUT as on GitHub.
                                      --tool NAME adds a program of the tool store (also
                                      with split); a patched one is named before it runs.
-                                     cargo and rustc also get HOME=/tmp and a 32 MiB stack
+                                     cargo and rustc also get HOME=/tmp, a 32 MiB stack and the
+                                     places of cargo and rustc (CARGO, RUSTC, RUSTC_SYSROOT)
                                      With --store, a tool also gets the variables it reads
                                      from that store, such as GH_TOKEN for gh
                                      A single program that the store has compiled for this

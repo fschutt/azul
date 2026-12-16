@@ -69,10 +69,25 @@ fn naming_paths_brings_back_only_those() {
 
 #[test]
 fn the_defaults_of_the_tools_are_said_once() {
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
     let cargo = defaults(["cargo"]);
-    assert_eq!(cargo.variables, [("HOME".to_string(), "/tmp".to_string())]);
+    assert_eq!(cargo.variables, [pair("HOME", "/tmp"), pair("CARGO", "/usr/bin/cargo"), pair("CARGO_INCREMENTAL", "0")]);
     assert_eq!(cargo.flags, ["--stack-size", "33554432"]);
-    assert_eq!(defaults(["rustc", "cargo", "rustc"]), cargo);
+    let rustc = defaults(["rustc"]);
+    assert_eq!(rustc.variables, [pair("HOME", "/tmp"), pair("RUSTC", "/rust/bin/rustc.wasm"), pair("RUSTC_SYSROOT", "/rust")]);
+    // each setting once, whatever the order and the repeats
+    let both = defaults(["rustc", "cargo", "rustc"]);
+    assert_eq!(
+        both.variables,
+        [
+            pair("HOME", "/tmp"),
+            pair("RUSTC", "/rust/bin/rustc.wasm"),
+            pair("RUSTC_SYSROOT", "/rust"),
+            pair("CARGO", "/usr/bin/cargo"),
+            pair("CARGO_INCREMENTAL", "0")
+        ]
+    );
+    assert_eq!(both.flags, ["--stack-size", "33554432"]);
     assert_eq!(defaults(["diff", "grep"]), Defaults::default());
     assert_eq!(defaults([]), Defaults::default());
 }

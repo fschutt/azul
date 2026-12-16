@@ -13,13 +13,18 @@ fn flag_values(args: &[String], flag: &str) -> Vec<String> {
 }
 
 #[test]
-fn cargo_and_rustc_run_with_a_home_and_a_big_stack() {
-    for used in [vec![tool("cargo")], vec![tool("rustc")], vec![tool("cargo"), tool("rustc")]] {
-        let spec = Spec { tools: used, ..Spec::default() };
+fn cargo_and_rustc_run_with_a_home_a_big_stack_and_the_places_of_the_programs() {
+    let wanted: [(Vec<&str>, Vec<&str>); 3] = [
+        (vec!["cargo"], vec!["HOME=/tmp", "CARGO=/usr/bin/cargo", "CARGO_INCREMENTAL=0"]),
+        (vec!["rustc"], vec!["HOME=/tmp", "RUSTC=/rust/bin/rustc.wasm", "RUSTC_SYSROOT=/rust"]),
+        (vec!["cargo", "rustc"], vec!["HOME=/tmp", "CARGO=/usr/bin/cargo", "CARGO_INCREMENTAL=0", "RUSTC=/rust/bin/rustc.wasm", "RUSTC_SYSROOT=/rust"]),
+    ];
+    for (names, variables) in wanted {
+        let spec = Spec { tools: names.iter().map(|n| tool(n)).collect(), ..Spec::default() };
         let args = wasmer_args(None, &spec, None);
         // once each, and in front of the program: `wasmer run <flags> wasmer/bash`
         assert_eq!(flag_values(&args, "--stack-size"), ["33554432"]);
-        assert_eq!(flag_values(&args, "--env"), ["HOME=/tmp"]);
+        assert_eq!(flag_values(&args, "--env"), variables);
         let stack = args.iter().position(|a| a == "--stack-size").unwrap();
         assert!(stack < args.iter().position(|a| a == "wasmer/bash").unwrap());
     }
@@ -42,7 +47,10 @@ fn what_the_job_names_wins_over_a_default() {
         variables: vec![("HOME".to_string(), "/work/home".to_string())],
         ..Spec::default()
     };
-    assert_eq!(flag_values(&wasmer_args(None, &spec, None), "--env"), ["HOME=/work/home"]);
+    assert_eq!(flag_values(&wasmer_args(None, &spec, None), "--env"), ["HOME=/work/home", "CARGO=/usr/bin/cargo", "CARGO_INCREMENTAL=0"]);
+    // a variable of the job is not set twice
+    let named = Spec { variables: vec![("CARGO".to_string(), "/mine/cargo".to_string())], ..spec };
+    assert_eq!(flag_values(&wasmer_args(None, &named, None), "--env"), ["CARGO=/mine/cargo", "HOME=/tmp", "CARGO_INCREMENTAL=0"]);
 }
 
 fn base() -> Base {

@@ -30,17 +30,22 @@ pub struct Runs {
 }
 
 /// cargo and rustc: HOME is a folder they can write to (the guest's /tmp), and the main
-/// thread of the guest gets 32 MiB of stack. Without it rustc overflows its stack. The
+/// thread of the guest gets 32 MiB of stack. Without it rustc overflows its stack.
+/// A program of the guest has no path of its own to ask for, so the variables name the
+/// places: cargo is the command `/usr/bin/cargo` (`CARGO`), and rustc is the file of its
+/// package, with the library next to it (`RUSTC`, `RUSTC_SYSROOT`). Without them cargo
+/// stops with "couldn't get the path to cargo executable", and cannot start rustc. A guest
+/// has no file locks, so cargo builds without the incremental cache (`CARGO_INCREMENTAL=0`). The
 /// tool store does not hold such settings yet; when it does, they move into its entries.
 static RUNS: [Runs; 2] = [
     Runs {
         name: "cargo",
-        variables: &[("HOME", "/tmp")],
+        variables: &[("HOME", "/tmp"), ("CARGO", "/usr/bin/cargo"), ("CARGO_INCREMENTAL", "0")],
         flags: &[&["--stack-size", "33554432"]],
     },
     Runs {
         name: "rustc",
-        variables: &[("HOME", "/tmp")],
+        variables: &[("HOME", "/tmp"), ("RUSTC", "/rust/bin/rustc.wasm"), ("RUSTC_SYSROOT", "/rust")],
         flags: &[&["--stack-size", "33554432"]],
     },
 ];
