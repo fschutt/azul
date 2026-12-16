@@ -34,15 +34,14 @@ The script covers Linux x86-64, Linux arm64 and macOS Apple Silicon. On any othe
 
 ## Run
 
-`azci help` prints the commands with their options. A job finds `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV` and `GITHUB_OUTPUT` as on GitHub, and has no network.
+`azci help` prints the commands with their options. A job finds `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV` and `GITHUB_OUTPUT` as on GitHub, and has no network. Wasmer arrives from the tool store by itself when the first job needs it.
 
 - `azci`: Open the window.
-- `azci setup`: Get Wasmer from the tool store now. Any command that needs it does so by itself.
 - `azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'`: Copy the git checkout, start a job, print its code, like `abc-defg-hij`.
-- `azci status [CODE]`: List the jobs, or show one.
+- `azci status [CODE]`: List the jobs, or show one job or one CI run.
 - `azci wait CODE`: Wait for a job, and end with its exit code.
 - `azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]`: Print the output of a job: all of it, its last N lines, or the lines of the last 10 minutes. `-f` follows it until the job ends.
-- `azci cancel CODE`: Stop a job.
+- `azci cancel CODE`: Stop a job or a CI run.
 - `azci files CODE`: List the files in the work folder of a job, also while it runs.
 - `azci get CODE <path> [dest]`: Copy one file out of the work folder.
 - `azci split <steps.txt> [-j N] [--node A --node B]`: Run one command per line as parallel jobs, over several nodes if given. What they write comes back into one local job.
@@ -52,10 +51,10 @@ Logs stream to this machine by default. `--logs-to` and `--artifacts-to` send th
 
 ## Watch
 
-- `azci install git-hook`: Notify after every push, and never block it. `uninstall` removes the hook.
-- `azci repos`: List the repositories on this machine that use azci.
+- `azci run ci:push --on-push`: Run every new commit of the remote as it arrives, from a service that runs as the user. `azci uninstall --watcher` takes the service away.
+- `azci watch [CODE]`: Print one short line for each change of every job that runs, of one job or of one CI run. `--hook COMMAND` runs COMMAND when a job fails or finishes.
 
-The hook keeps an earlier pre-push hook and runs it first. It starts the watching in the background, so a push is never delayed. The settings of the repository are in `.azlin/ci.toml`, and the settings of the user are in `~/.azlin/ci/config.toml`.
+The service asks the remote with `git ls-remote` every 60 seconds, runs `ci:push` for a new commit of a branch and `ci:pr` for a new commit of a pull request, and stops the run that the same ref has going. The commits that are there when it starts are left alone. `--remote`, `--every` and `--once` choose the remote, the seconds between two looks and a single look.
 
 ## Plan
 
@@ -87,6 +86,11 @@ The commands:
 
 - `azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh.
 - `azci node ls`: List the nodes and their addresses.
+- `azci network create NAME [--name MACHINE]`: Create the network of this machine and start its service. `azci network` shows it, and `azci network remove MACHINE` takes a machine out of it.
+- `azci join NAME [--lan | --ssh USER@HOST | --at ID@IP:PORT]`: Ask to join the network NAME. A person accepts on a machine of that network.
+- `azci leave`: Take this machine out of its network.
+- `azci install --ssh USER@HOST --key FILE`: Put azci on a Linux machine over ssh, start its service and join it to the network of this machine.
+- `azci uninstall`: Take the service of this machine away, with the firewall rule that azci made for its port.
 - `azci native allow macos`: Let this Mac run native steps. They are off until allowed; `forbid` turns them off.
 
 ## Cache and tools
@@ -111,8 +115,8 @@ A job gets only the secrets it names. The narrowest scope wins: runner, environm
 
 A coding agent starts jobs with the same commands. It gets a job number at once, and waits in the background.
 
-- `azci enable --agents`: Write the options of the repository and the skill file for coding agents.
-- `azci install mcp --client <name>`: Tell one agent tool about azci. `uninstall` removes it again.
+- `azci mcp`: Serve the tools azci_run, azci_wait, azci_logs, azci_cancel and azci_watch_github to an agent, on stdin and stdout. `claude mcp add azci -- azci mcp` registers it with Claude Code.
+- `azci skill claude [--to FILE]`: Print the skill that tells an agent how to use azci, or write it to a new file.
 
 ## Analysis
 

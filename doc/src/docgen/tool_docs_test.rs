@@ -41,11 +41,12 @@ fn you_words(text: &str) -> Vec<String> {
 
 /// The commands of the help text of the program that the documentation of Azlin CI names, each as the start of a line of a list.
 const BUILT_COMMANDS: &[&str] = &[
-    "`azci`", "`azci setup`", "`azci run ", "`azci status", "`azci wait ", "`azci logs ", "`azci cancel ", "`azci files ", "`azci get ",
+    "`azci`", "`azci run ", "`azci status", "`azci wait ", "`azci logs ", "`azci cancel ", "`azci files ", "`azci get ",
     "`azci split ", "`azci job ", "`azci inventory ", "`azci check ", "`azci plan [", "`azci plan -- ", "`azci export ", "`azci cache ",
     "`azci tool ", "`azci node add ", "`azci node ls`", "`azci report", "`azci metrics ", "`azci workaround ", "`azci explain ",
-    "`azci native allow macos`", "`azci secret", "`azci bench ", "`azci trace ", "`azci install git-hook`", "`azci enable --agents`",
-    "`azci install mcp --client", "`azci repos`", "`azci artifacts ",
+    "`azci native allow macos`", "`azci secret", "`azci bench ", "`azci trace ", "`azci run ci:push --on-push`", "`azci watch ",
+    "`azci mcp`", "`azci skill claude", "`azci network create ", "`azci join ", "`azci leave`", "`azci install --ssh ", "`azci uninstall`",
+    "`azci artifacts ",
 ];
 
 const CI_IDS: [&str; 10] = ["install", "run", "watch", "plan", "workflows", "machines", "cache-and-tools", "secrets", "agents", "analysis"];
@@ -155,7 +156,7 @@ fn the_docs_of_the_program_name_every_command_and_each_group_is_what_a_person_do
 
 #[test]
 fn the_docs_of_the_program_have_the_commands_of_the_real_outputs_and_no_command_that_is_not_built() {
-    for gone in ["azci workflow", "azci mesh", "azci join", "azci watch ", "--os "] {
+    for gone in ["azci workflow", "azci mesh", "azci setup", "azci repos", "azci enable", "azci install git-hook", "azci install mcp", "--os "] {
         assert!(!CI_MD.contains(gone), "{gone}");
     }
     assert!(CI_MD.contains("`azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh."));
