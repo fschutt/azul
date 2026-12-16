@@ -47,6 +47,10 @@ export default {
     }
     return withFill(answer, env, ctx);
   },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(pruneHits(env).catch((error) => console.log(`hits: ${error.message}`)));
+  },
 };
 
 async function route(request, env, ctx, pathname) {
@@ -54,21 +58,57 @@ async function route(request, env, ctx, pathname) {
   if (pathname === "/v2/status.json") return status(env, ctx);
   if (pathname === "/v2/pool-list" || pathname === "/v2/pool-list.sig") return poolList(env, pathname.endsWith(".sig"));
   const entry = ENTRY.exec(pathname);
-  if (entry) return entries(env, entry[1]);
+  if (entry) return entries(env, ctx, entry[1]);
   const part = PART.exec(pathname);
   if (part) return blobPart(request, env, ctx, part[1], Number(part[2]));
   return plain(404, "There is no such path.");
 }
 
 // The signed documents of one key. Entries can be replaced and evicted, so they are cached for a minute only.
-async function entries(env, key) {
+async function entries(env, ctx, key) {
   const rows = await query(env, "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", [key]);
   if (rows.length === 0) return plain(404, MISSING);
+  countHit(env, ctx, key);
   // x-azci-stored: the bytes the database keeps for each entry (its files as stored, and its document), in the order of the documents.
   // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and does not ask for the files.
   return new Response(`[${rows.map((row) => row.doc).join(",")}]`, {
     headers: { "content-type": "application/json", "cache-control": "public, max-age=60", "x-azci-stored": rows.map((row) => String(row.bytes)).join(",") },
   });
+}
+
+// One hit of an entry is `n + 1` in the row of (day, key) of a SECOND database that holds the counters and no cache: the key of the
+// entry and the UTC day, no address, no header, no name of a visitor. The Worker holds a write token of that database only (a leak of it
+// can only edit counters) as TURSO_HITS_URL and TURSO_HITS_TOKEN; without them it does not count. The count runs in
+// ctx.waitUntil after the answer is made and its failure is swallowed (one log line): a counter never delays or fails an answer.
+// `azci cache evict` reads the sums of the last 90 days, on the machine of the owner; the cron below
+// takes the rows older than that out.
+async function countHit(env, ctx, key) {
+  if (!env.TURSO_HITS_URL || !env.TURSO_HITS_TOKEN) return;
+  const day = new Date().toISOString().slice(0, 10);
+  ctx.waitUntil(
+    hitsExecute(env, "INSERT INTO hits (day, key, n) VALUES (?1, ?2, 1) ON CONFLICT(day, key) DO UPDATE SET n = n + 1", [day, key]).catch((error) =>
+      console.log(`hits: ${error.message}`),
+    ),
+  );
+}
+
+async function hitsExecute(env, sql, args) {
+  const server = env.TURSO_HITS_URL.trim().replace(/^libsql:/, "https:").replace(/\/+$/, "");
+  const response = await fetch(`${server}/v2/pipeline`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.TURSO_HITS_TOKEN.trim()}` },
+    body: JSON.stringify({ requests: [{ type: "execute", stmt: { sql, args: args.map(argument) } }, { type: "close" }] }),
+  });
+  if (!response.ok) throw new Error(`the counter database answered ${response.status}`);
+  const [answer] = (await response.json()).results;
+  if (answer.type !== "ok") throw new Error(answer.error.message);
+}
+
+// Once a day: the counters of days older than the 90 that count are taken out.
+async function pruneHits(env) {
+  if (!env.TURSO_HITS_URL || !env.TURSO_HITS_TOKEN) return;
+  const oldest = new Date(Date.now() - 90 * 86400 * 1000).toISOString().slice(0, 10);
+  await hitsExecute(env, "DELETE FROM hits WHERE day < ?1", [oldest]);
 }
 
 // One part of a blob. The id is the digest of the whole file, so the part is immutable: the cache of Cloudflare keeps it and
@@ -162,7 +202,7 @@ async function numbers(env) {
 async function status(env, ctx) {
   const data = await numbers(env);
   const percent = await fill(env, ctx);
-  return new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "not counted", ...data }), {
+  return new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "counted for each entry key and day in a second database; azci cache store reads the sums", ...data }), {
     headers: { "content-type": "application/json", "cache-control": `public, max-age=${FRONT_SECONDS}` },
   });
 }
@@ -200,7 +240,7 @@ function page(data, percent) {
 <h1>cache.azlin.io</h1>
 <p>The compile cache of AzCI. When a build compiles a crate of crates.io, AzCI first asks here whether the same compile was made before, with the same compiler, the same sources and the same flags. If it was, AzCI takes the files and saves the compile time.</p>
 <h2>What it does for you</h2>
-<p>It answers requests to read. It keeps no data that a visitor sends. Every entry is signed by a key that the pool list names, and the pool list is signed by the release key. AzCI checks the signatures and the digest of every file before it writes a file, so this host cannot make a build use a wrong file. If this host is slow or down, the build compiles as it always did.</p>
+<p>It answers requests to read. The Worker stores no address and no name of a visitor. For each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, which AzCI uses to evict the entries nobody asks for. Cloudflare, which runs the Worker, may keep request logs of its own with the address and time of a request. Every entry is signed by a key that the pool list names, and the pool list is signed by the release key. AzCI checks the signatures and the digest of every file before it writes a file, so this host cannot make a build use a wrong file. If this host is slow or down, the build compiles as it always did.</p>
 <h2>Now</h2>
 <ul>
 <li>Database in use: ${escaped(full)} of its capacity, counted in stored bytes (the files as zstd parts, not their plain size). Over 80 percent AzCI says so in one line.</li>
@@ -208,7 +248,7 @@ function page(data, percent) {
 <li>Quorum in force: ${escaped(data.quorum)} (the number of signers that must have made the same files). It is 1 while the owner is the only writer.</li>
 <li>Pool list serial: ${data.pool_serial}. Capacity epoch: ${escaped(data.epoch)}.</li>
 <li>Evictions: ${data.evictions}. Entries that save little time go first; the cutoff of the last pass is ${escaped(data.cutoff)}.</li>
-<li>Hits: not counted in this version.</li>
+<li>Hits: counted for each entry key and day, in a second database that holds counters only. AzCI reads the sums of the last 90 days when it evicts, so the entries that nobody asks for go first.</li>
 </ul>
 <h2>The crates with the most entries</h2>
 <table><tr><th>crate</th><th>entries</th><th>slowest compile</th></tr>

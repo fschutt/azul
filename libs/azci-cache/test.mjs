@@ -20,13 +20,16 @@ mkdirSync(folder, { recursive: true });
 
 const fake = spawn("python3", ["-B", "-I", join(here, "fake-cache.py"), join(folder, "cache.sqlite")], { stdio: ["ignore", "pipe", "inherit"] });
 const url = await new Promise((resolve) => fake.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
+// the counter database is a second one (the same fake, another file)
+const counters = spawn("python3", ["-B", "-I", join(here, "fake-cache.py"), join(folder, "hits.sqlite")], { stdio: ["ignore", "pipe", "inherit"] });
+const hitsUrl = await new Promise((resolve) => counters.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
 
-async function sql(token, statements) {
+async function sql(token, statements, base = url) {
   const requests = statements.map(([text, ...args]) => ({
     type: "execute",
     stmt: { sql: text, args: args.map((a) => (typeof a === "number" ? { type: "integer", value: String(a) } : Buffer.isBuffer(a) ? { type: "blob", base64: a.toString("base64") } : { type: "text", value: a })) },
   }));
-  const response = await fetch(`${url}/v2/pipeline`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ requests }) });
+  const response = await fetch(`${base}/v2/pipeline`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ requests }) });
   const { results } = await response.json();
   return results;
 }
@@ -39,6 +42,15 @@ const schema = readFileSync(join(here, "schema.sql"), "utf8")
   .map((s) => s.trim())
   .filter(Boolean);
 for (const result of await sql("write-token", schema.map((s) => [s]))) assert.equal(result.type, "ok", JSON.stringify(result));
+
+const hitsSchema = readFileSync(join(here, "hits-schema.sql"), "utf8")
+  .split("\n")
+  .filter((line) => !line.trimStart().startsWith("--"))
+  .join("\n")
+  .split(";")
+  .map((s) => s.trim())
+  .filter(Boolean);
+for (const result of await sql("write-token", hitsSchema.map((s) => [s]), hitsUrl)) assert.equal(result.type, "ok", JSON.stringify(result));
 
 const key = "33-" + "ab".repeat(24);
 const blob = "33-" + "cd".repeat(24);
@@ -78,8 +90,14 @@ globalThis.caches = {
   },
 };
 let allowed = true;
-const env = { TURSO_READ_URL: url, TURSO_READ_TOKEN: "read-token", CACHE_STORE_MAX_BYTES: "", LIMITER: { limit: async () => ({ success: allowed }) } };
-const ctx = { waitUntil: () => {} };
+const env = { TURSO_HITS_URL: hitsUrl, TURSO_HITS_TOKEN: "write-token", TURSO_READ_URL: url, TURSO_READ_TOKEN: "read-token", CACHE_STORE_MAX_BYTES: "", LIMITER: { limit: async () => ({ success: allowed }) } };
+const pending = [];
+const ctx = { waitUntil: (promise) => pending.push(promise) };
+const settle = async () => {
+  await Promise.all(pending.splice(0));
+};
+const hitRows = async () => (await sql("write-token", [["SELECT day, key, n FROM hits ORDER BY day, key"]], hitsUrl))[0].response.result.rows.map((r) => r.map((c) => c.value));
+const today = new Date().toISOString().slice(0, 10);
 const get = (path, init = {}) => worker.fetch(new Request(`https://cache.azlin.io${path}`, init), env, ctx);
 
 // the entries of a key: the documents of every signer of the pool, never of another namespace
@@ -91,6 +109,54 @@ assert.equal(response.headers.get("x-azci-stored"), "100,100", "the bytes stored
 assert.equal((await get(`/v2/entries/pool/33-${"00".repeat(24)}`)).status, 404);
 assert.equal((await get(`/v2/entries/team/${key}`)).status, 404, "a namespace other than the pool has no route");
 assert.equal((await get(`/v2/entries/pool/${key}%27%20OR%201=1`)).status, 404, "a key with a quote is no key");
+await settle();
+
+// the hits: one row for (day, key) that is counted up, for the one entry that was found; none for a miss or a part of a file; the
+// row holds the key, the day and a number, and no trace of the visitor
+assert.deepEqual(await hitRows(), [[today, key, "1"]]);
+await get(`/v2/entries/pool/${key}`);
+await settle();
+assert.deepEqual(await hitRows(), [[today, key, "2"]], "the second hit of the day is the same row counted up");
+await get(`/v2/blobs/${blob}/0`);
+await settle();
+assert.deepEqual(await hitRows(), [[today, key, "2"]], "a part of a file is no hit");
+// a counter that is gone or refuses does not touch the answer, and a Worker without counter secrets answers as before
+const goodUrl = env.TURSO_HITS_URL;
+env.TURSO_HITS_URL = "http://127.0.0.1:1";
+response = await get(`/v2/entries/pool/${key}`);
+assert.equal(response.status, 200, "a counter that is down is no failed answer");
+await settle();
+env.TURSO_HITS_URL = goodUrl;
+env.TURSO_HITS_TOKEN = "wrong-token";
+assert.equal((await get(`/v2/entries/pool/${key}`)).status, 200);
+await settle();
+delete env.TURSO_HITS_URL;
+assert.equal((await get(`/v2/entries/pool/${key}`)).status, 200);
+await settle();
+env.TURSO_HITS_URL = goodUrl;
+env.TURSO_HITS_TOKEN = "write-token";
+assert.deepEqual(await hitRows(), [[today, key, "2"]], "no hit was counted while the counter failed");
+// rows written for the 226 crates of one build of the azul lock, each found once (a hit that the reader keeps is not asked for again)
+const stats = async () => (await (await fetch(`${hitsUrl}/__stats`)).json());
+await fetch(`${hitsUrl}/__reset`, { method: "POST", body: "{}" });
+for (let n = 0; n < 226; n++) {
+  const crate = "33-" + n.toString(16).padStart(4, "0").repeat(24);
+  await sql("write-token", [["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, 's', '{}', 'c', '1', 1, 1, 1, 0, 1)", crate]]);
+  await get(`/v2/entries/pool/${crate}`);
+}
+await settle();
+const build = await stats();
+console.log(`counters: one build of 226 entries found: ${build.requests} requests, ${build.statements} statements, ${build.rows_written} rows written in the counter database`);
+assert.equal(build.rows_written, 226, "one row written for each entry found");
+// the entries of the measurement go again, with their counts
+await sql("write-token", [["DELETE FROM entries WHERE signer = 's'"]]);
+await sql("write-token", [["DELETE FROM hits WHERE key <> ?1", key]], hitsUrl);
+// the cron takes the rows older than 90 days out and leaves the others
+await sql("write-token", [["INSERT INTO hits (day, key, n) VALUES ('2020-01-01', ?1, 5)", key], ["INSERT INTO hits (day, key, n) VALUES (?1, ?2, 5)", new Date(Date.now() - 89 * 86400 * 1000).toISOString().slice(0, 10), key]], hitsUrl);
+await worker.scheduled({}, env, ctx);
+await settle();
+const left = await hitRows();
+assert.ok(!left.some((r) => r[0] === "2020-01-01") && left.some((r) => r[2] === "5"), JSON.stringify(left.slice(0, 3)));
 assert.equal((await get(`/v2/entries/pool/..%2f..%2fetc`)).status, 404);
 
 // the parts of a file: the stored bytes as they are (zstd or plain, named in a header, never decoded on the way), the number of parts
@@ -138,7 +204,7 @@ const status = await response.json();
 assert.equal(status.entries, 2, "only the pool is counted");
 assert.equal(status.quorum, "1");
 assert.equal(status.fill_percent, 91);
-assert.equal(status.hits, "not counted");
+assert.match(status.hits, /counted for each entry key and day/);
 assert.ok(status.blob_bytes <= status.blob_plain_bytes && status.blob_bytes > 0, "stored bytes are counted next to the plain size");
 assert.deepEqual(status.crates.map((c) => c.crate), ["serde"]);
 response = await get("/");
@@ -166,5 +232,6 @@ assert.equal(response.status, 502);
 assert.equal(response.headers.get("x-azci-cache-fill"), null, "no fill when the database is down");
 
 fake.kill();
+counters.kill();
 rmSync(folder, { recursive: true, force: true });
 console.log("cache worker: all checks passed");
