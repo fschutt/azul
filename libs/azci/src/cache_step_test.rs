@@ -123,12 +123,12 @@ fn a_miss_is_followed_by_a_save_and_the_next_restore_puts_back_the_same_files() 
     assert_eq!(before.len(), 3);
     fs::remove_dir_all(root.join("gen")).unwrap();
 
-    let later = StepRun { now_s: 4_600, ..run.clone() };
+    let later = StepRun { now_s: 11_800, ..run.clone() };
     let second = restore(&spec, &later, &store, &trust, &root);
     assert!(second.hit, "{}", second.line);
     assert_eq!(second.key, first.record.key);
     assert_eq!(second.scope, Scope::Push);
-    assert!(second.line.starts_with("azci step-cache: codegen: hit (scope push, ") && second.line.contains("saved 1 h ago"), "{}", second.line);
+    assert!(second.line.starts_with("azci step-cache: codegen: hit (scope push, ") && second.line.contains("saved 3 h ago"), "{}", second.line);
     assert_eq!(second.files, ["gen/api.txt", "gen/sub/deep.bin", "gen/tool.sh"]);
     assert_eq!(second.outputs(), ["gen"]);
     assert_eq!(snapshot(&root, "gen"), before, "the files are back, byte for byte");
