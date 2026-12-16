@@ -14,9 +14,11 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    thread,
+    time::Duration,
 };
 
 use serde_json::{json, Value};
@@ -77,15 +79,25 @@ pub fn base_version(version: &str) -> &str {
     version.split('+').next().unwrap_or("")
 }
 
+/// Runs `file --version`. A file that was just written is busy for a moment when another thread of this program started a program
+/// at that time (the copy of the write handle lives until that program has started), so a busy file is tried again.
+fn run_version(file: &Path) -> io::Result<Output> {
+    let mut tries = 0;
+    loop {
+        match Command::new(file).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// What a program says with `--version` (`azci 0.1.1` and `azci 0.1.1+g1a2b3c4d5e6f` are both `0.1.1`). It is run, so it must be a file
 /// for this machine.
 pub fn version_of(file: &Path) -> Result<String, String> {
-    let out = Command::new(file)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("{} does not run here ({e}); make it executable, or name its version with --version", file.display()))?;
+    let out = run_version(file).map_err(|e| format!("{} does not run here ({e}); make it executable, or name its version with --version", file.display()))?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
     said.strip_prefix("azci ").filter(|v| valid_version(v)).map(|v| base_version(v).to_string()).ok_or_else(|| format!("{} says {said:?} to --version, not `azci <version>`", file.display()))
 }
@@ -372,7 +384,7 @@ pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, St
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", new.display()))?;
     }
-    let ran = Command::new(&new).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let ran = run_version(&new);
     let said = match ran {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         Ok(out) => {

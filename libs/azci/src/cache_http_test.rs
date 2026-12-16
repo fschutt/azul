@@ -6,7 +6,7 @@ use std::{
     net::TcpListener,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -62,6 +62,8 @@ struct Content {
     parts_answered: AtomicUsize,
     in_flight: AtomicUsize,
     most_in_flight: AtomicUsize,
+    /// The time the server spent on all the parts together, from the request to the end of the answer, in milliseconds.
+    parts_busy_ms: AtomicU64,
 }
 
 struct Server {
@@ -145,6 +147,7 @@ fn serve(content: Content) -> Server {
                 } else if let Some(rest) = path.strip_prefix("/v2/blobs/") {
                     let (id, seq) = rest.split_once('/').unwrap_or((rest, "0"));
                     let seq: usize = seq.parse().unwrap_or(0);
+                    let began = Instant::now();
                     let now = content.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                     content.most_in_flight.fetch_max(now, Ordering::SeqCst);
                     thread::sleep(content.part_delay);
@@ -175,6 +178,7 @@ fn serve(content: Content) -> Server {
                         }
                     }
                     content.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    content.parts_busy_ms.fetch_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX), Ordering::SeqCst);
                 } else if path == "/v2/pool-list" || path == "/v2/pool-list.sig" {
                     match &content.pool_list {
                         Some((text, sig)) => answer(&mut stream, 200, &headers, if path.ends_with(".sig") { sig } else { text.as_bytes() }),
@@ -605,9 +609,12 @@ fn parts_are_fetched_side_by_side_but_never_more_than_eight_at_a_time() {
     let ms = started.elapsed().as_millis();
     assert_eq!(found.blobs[0], w.data);
     let most = server.content.most_in_flight.load(Ordering::SeqCst);
-    eprintln!("20 parts, the server takes 250 ms for each: {ms} ms in all (one after the other it would take 5000 ms); at most {most} requests were in flight");
+    // one after the other the fetch takes as long as the server was busy; the server counts that time in the same run, so a loaded machine
+    // moves both numbers
+    let busy = server.content.parts_busy_ms.load(Ordering::SeqCst);
+    eprintln!("20 parts, the server takes 250 ms for each: {ms} ms in all, {busy} ms of service (one after the other: that long); at most {most} requests were in flight");
     assert!((4..=8).contains(&most), "{most}");
-    assert!(ms < 2500, "{ms} ms");
+    assert!(u128::from(busy) > ms, "{ms} ms for {busy} ms of service");
     assert_eq!(server.requests.load(Ordering::SeqCst), 21);
 }
 

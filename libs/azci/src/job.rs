@@ -414,7 +414,9 @@ impl Store {
         };
         fs::create_dir(job.work())?;
         fs::write(job.dir.join("spec"), spec.to_text())?;
-        fs::write(job.dir.join("queued"), now_ms().to_string())?;
+        let made = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        fs::write(job.dir.join("queued"), made.as_millis().to_string())?;
+        fs::write(job.dir.join("made"), made.as_nanos().to_string())?;
         fs::write(job.log_path(), "")?;
         job.write_state(&State::new(Status::Preparing))?;
         Ok(job)
@@ -444,8 +446,12 @@ impl Job {
         (self.queued_ms().unwrap_or(0), self.made_ns())
     }
 
-    /// When the folder was made, in nanoseconds: the order of two jobs made in one millisecond.
+    /// When the job was made, in nanoseconds: the order of two jobs made in one millisecond. The file `made` holds the reading of the
+    /// clock; a folder without it gives the time the file system kept (a file system keeps it in ticks of a few milliseconds).
     fn made_ns(&self) -> u128 {
+        if let Some(ns) = fs::read_to_string(self.dir.join("made")).ok().and_then(|t| t.trim().parse().ok()) {
+            return ns;
+        }
         let at = fs::metadata(&self.dir).and_then(|m| m.created().or_else(|_| m.modified()));
         at.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
     }

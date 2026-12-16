@@ -227,6 +227,20 @@ mod swap {
     }
 
     #[test]
+    fn a_file_that_is_busy_for_a_moment_is_run_when_it_is_free() {
+        // a program that another thread started holds a copy of the write handle for a moment: the kernel answers "text file busy"
+        let dir = scratch("release-busy");
+        let file = program(&dir, "azci", "0.1.0");
+        let writer = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(writer);
+        });
+        assert_eq!(version_of(&file).unwrap(), "0.1.0");
+        free.join().unwrap();
+    }
+
+    #[test]
     fn the_new_file_takes_the_place_and_the_old_one_stays_beside_it() {
         let dir = scratch("release-install");
         let exe = program(&dir, "azci", "0.1.0");

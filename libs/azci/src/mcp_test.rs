@@ -386,9 +386,11 @@ fn the_third_short_wait_for_the_same_job_is_the_guard_and_does_not_wait() {
     for _ in 0..2 {
         assert!(text_of(&call(&server, "azci_wait", args.clone())).starts_with("still_running: "));
     }
+    // the third asks for 59 seconds: a wait that is made takes them, the guard answers at once; the bound is far from both, so that a
+    // machine that is busy with other work does not tip it
     let began = Instant::now();
-    let third = text_of(&call(&server, "azci_wait", args.clone()));
-    assert!(began.elapsed() < Duration::from_millis(500), "the guard answers at once");
+    let third = text_of(&call(&server, "azci_wait", json!({"jobs": [running.code], "timeout_s": 59})));
+    assert!(began.elapsed() < Duration::from_secs(20), "the guard answers at once: {:?}", began.elapsed());
     assert!(third.starts_with(&format!("still_running. job {}: running, ", running.code)), "{third}");
     assert!(third.contains("call azci_wait with timeout_s 60 or more"), "{third}");
 }

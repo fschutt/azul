@@ -65,6 +65,19 @@ fn jobs_have_codes_and_are_listed_newest_first() {
 }
 
 #[test]
+fn jobs_made_in_a_row_are_listed_in_the_order_they_were_made() {
+    // a file system keeps the time of a folder in ticks of a few milliseconds, so the order rests on the clock reading of the job itself
+    let store = store("row");
+    let made: Vec<Code> = (0..40).map(|_| store.create(&Spec::default()).unwrap().code).collect();
+    let keys: Vec<(u64, u128)> = made.iter().map(|c| store.job(*c).unwrap().order_key()).collect();
+    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "{keys:?}");
+    let listed: Vec<Code> = store.jobs().iter().map(|j| j.code).collect();
+    let mut newest_first = made;
+    newest_first.reverse();
+    assert_eq!(listed, newest_first);
+}
+
+#[test]
 fn a_code_is_read_in_any_case_with_or_without_dashes() {
     let store = store("typed");
     let job = store.create(&Spec::default()).unwrap();
