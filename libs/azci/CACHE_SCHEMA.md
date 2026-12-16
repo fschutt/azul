@@ -25,7 +25,8 @@ pool-list.sig                         its signature
 
 - **id**: `<algorithm number>-<hex digits>`, at most 140 bytes (`33-` and 96 digits today). The algorithm number is part of the
   name, so a stronger hash replaces this one without a clash. A blob is named by the id of its bytes. This is the id string of
-  AzCI itself, not a name made up for the database.
+  AzCI itself, not a name made up for the database. Algorithm 33 is SHA-384 (`libs/crypto/src/ids.rs`, the default hash of public
+  ids), so `33-<hex>` is the `sha384-<hex>` digest of the bytes, and the public folder holds the files as `blobs/33-<hex>`.
 - **key**: the id of what a compile depends on (the sources, the flags, the compiler, the target). An entry is kept under its key
   and its signature covers the key, so an entry cannot be moved to another key.
 - **namespace**: `pool`, the one every machine may read. A private namespace is never uploaded and has no route on the Worker.
@@ -50,7 +51,7 @@ that says what the entry is, each as `name <length>:<value>`; see `entry_text` i
 | `key` | the key the entry is kept under (signed) |
 | `crate`, `version` | the crate and its version (signed) |
 | `target` | the target triple (signed) |
-| `toolchain` | the digest of the compiler and its libraries; empty until the build makes one (signed) |
+| `toolchain` | the id of the digest of the compiler program, its libraries and the `lib/rustlib` folders of the host and of the target (`rustc_toolchain.rs`); the same digest is in the key (signed) |
 | `scope` | the namespace; `pool` (signed) |
 | `producer` | `azci`, `rustc`, `os`, `arch`, `at_s`; `node` is always empty (signed) |
 | `meta` | `profile`, `target_cpu`, `edition`, `in_files`, `in_bytes`, `cores`, `memory` (a bucket), `cpu` (a baseline), `registry` (signed) |

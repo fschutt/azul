@@ -3,7 +3,10 @@
 //! a compile that fails, a secret in the messages) with a rustc that is a shell script.
 
 use super::*;
-use crate::cache::{serve, Transport};
+use crate::{
+    cache::{serve, Transport},
+    cache_trust,
+};
 
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
@@ -193,11 +196,11 @@ fn the_event_log_is_summed_up() {
 const FAKE_RUSTC: &str = r#"#!/bin/sh
 COUNT='@COUNT@'
 if [ "$1" = "-vV" ]; then
-  printf 'rustc 1.80.0 (fake 2024-01-01)\nbinary: rustc\nrelease: 1.80.0\n'
+  printf 'rustc 1.80.0 (fake 2024-01-01)\nbinary: rustc\nrelease: 1.80.0\nhost: x86_64-fake-linux\n'
   exit 0
 fi
 if [ "$1" = "--print" ]; then
-  echo /fake/sysroot
+  echo '@SYSROOT@'
   exit 0
 fi
 name=''; out=''; extra=''; emit=''; depfile=''; src=''; prev=''; ctype=''
@@ -216,7 +219,7 @@ for a in "$@"; do
   prev="$a"
 done
 if [ -n "$depfile" ]; then
-  printf 'x.d: %s\n# env-dep:FAKE_VAR=hello\n' "$src" > "$depfile"
+  printf 'x.d: %s %s\n# env-dep:FAKE_VAR=hello\n' "$src" "$(cat "$(dirname "$COUNT")/extra-inputs" 2>/dev/null)" > "$depfile"
   if [ -f "$(dirname "$COUNT")/envdep" ]; then printf '# env-dep:OUT_DIR=%s\n' "$(cat "$(dirname "$COUNT")/envdep")" >> "$depfile"; fi
   exit 0
 fi
@@ -256,7 +259,15 @@ impl Bench {
         let count = folder.join("count");
         fs::write(&count, "").unwrap();
         let script_path = folder.join("fake-rustc.sh");
-        fs::write(&script_path, FAKE_RUSTC.replace("@COUNT@", &count.display().to_string())).unwrap();
+        // a toolchain of files: the digest of it is part of every key
+        let sysroot = folder.join("sysroot");
+        fs::create_dir_all(sysroot.join("bin")).unwrap();
+        fs::create_dir_all(sysroot.join("lib/rustlib/x86_64-fake-linux/lib")).unwrap();
+        fs::write(sysroot.join("bin/rustc"), "the compiler").unwrap();
+        fs::write(sysroot.join("lib/librustc_driver-fake.so"), "the compiler as a library").unwrap();
+        fs::write(sysroot.join("lib/rustlib/x86_64-fake-linux/lib/libstd-fake.rlib"), "the standard library").unwrap();
+        let fake = FAKE_RUSTC.replace("@COUNT@", &count.display().to_string()).replace("@SYSROOT@", &sysroot.display().to_string());
+        fs::write(&script_path, fake).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -451,6 +462,45 @@ fn another_source_is_another_key() {
 }
 
 #[test]
+fn two_toolchains_that_say_the_same_version_but_hold_other_code_do_not_share_an_entry() {
+    let b = Bench::new("toolchain");
+    let std = b.folder.join("sysroot/lib/rustlib/x86_64-fake-linux/lib/libstd-fake.rlib");
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1);
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1, "the same toolchain: a hit");
+    // the same `rustc -vV` line, another standard library: a miss, a compile and a second entry
+    fs::write(&std, "a standard library built with other flags").unwrap();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2, "another toolchain: compiled");
+    assert_eq!(b.chain.local.keys().len(), 2);
+    // the first one back: the entry of the first is read again, though the file has a new time
+    fs::write(&std, "the standard library").unwrap();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2, "the first toolchain again: a hit");
+    // each entry says which toolchain made it, and the two are not the same
+    let mut seen: Vec<String> = b.chain.local.keys().iter().map(|k| b.chain.local.entry(k).unwrap().unwrap().toolchain).collect();
+    assert!(seen.iter().all(|t| cache::valid_id(t)), "{seen:?}");
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn a_toolchain_that_cannot_be_read_is_no_toolchain_and_the_compile_is_passed_on_with_the_reason() {
+    let b = Bench::new("no-toolchain");
+    fs::remove_file(b.folder.join("sysroot/bin/rustc")).unwrap();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1);
+    assert!(b.chain.local.keys().is_empty());
+    let log = fs::read_to_string(&b.config.log).unwrap();
+    assert!(log.contains("the toolchain: ") && log.contains("holds no bin/rustc"), "{log}");
+}
+
+#[test]
 fn another_scope_does_not_read_the_entry() {
     let mut b = Bench::new("scope");
     assert_eq!(b.run(), 0);
@@ -583,6 +633,156 @@ fn a_peer_that_has_the_entry_saves_the_compile() {
     assert_eq!(other.events(), vec!["hit"]);
     assert!(fs::read_to_string(&other.config.log).unwrap().contains("from node near"));
     assert_eq!(other.chain.local.keys().len(), 1);
+}
+
+/// A store of the internet that has every entry of a key and every file, for the reader of a pool.
+struct Both {
+    entries: Vec<cache::Entry>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl cache::CacheStore for Both {
+    fn label(&self) -> String {
+        "cache.test".to_string()
+    }
+
+    fn trusted(&self) -> bool {
+        false
+    }
+
+    fn entry(&self, _key: &str) -> Result<Option<cache::Entry>, String> {
+        Ok(self.entries.first().cloned())
+    }
+
+    fn entries(&self, _key: &str) -> Result<Vec<cache::Entry>, String> {
+        Ok(self.entries.clone())
+    }
+
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.files.iter().find(|(name, _)| name == id).map(|(_, data)| data.clone()))
+    }
+
+    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
+        Err("read only".to_string())
+    }
+
+    fn put_entry(&self, _key: &str, _entry: &cache::Entry) -> Result<(), String> {
+        Err("read only".to_string())
+    }
+}
+
+/// A machine of its own that compiles the files of `first`: its own cache folder and, when `key_file` is given, its own node key.
+fn machine_of(
+    first: &Bench,
+    name: &str,
+    key_file: Option<&Path>,
+    quorum: usize,
+    pool: Option<cache_trust::Pool>,
+    peers: Vec<Box<dyn cache::CacheStore>>,
+) -> Bench {
+    let mut other = Bench::new(name);
+    other.config.log = other.folder.join("cache/events.log");
+    // the entries of the pool are of the scope of the pool
+    other.config.scope = cache::POOL_SCOPE.to_string();
+    // the same source in the same place is needed for the same key
+    other.source = first.source.clone();
+    other.out_dir = first.out_dir.clone();
+    other.script = first.script.clone();
+    let local = LocalStore::open(&other.folder.join("cache"), 1 << 30).unwrap();
+    other.chain = ChainStore::new(local, peers, false)
+        .with_trust(cache_trust::Trust::new(quorum, key_file.map(Path::to_path_buf), pool.map_or(Err("none".to_string()), Ok)));
+    other
+}
+
+#[test]
+fn a_proc_macro_that_reads_an_untracked_variable_gives_two_machines_two_results_and_the_pool_uses_neither() {
+    // the macro reads something cargo does not track (the name of the host, the time): the key is the same on both machines, the files
+    // are not. The fake compiler puts the content of the file `leak` into its output: that is the variable.
+    let first = Bench::new("untracked");
+    let (key_a, key_b) = (first.folder.join("node-a.key"), first.folder.join("node-b.key"));
+    let (signing_a, signing_b) = (cache_trust::create_node_key(&key_a).unwrap(), cache_trust::create_node_key(&key_b).unwrap());
+    let a = machine_of(&first, "untracked-a", Some(&key_a), 1, None, Vec::new());
+    let b = machine_of(&first, "untracked-b", Some(&key_b), 1, None, Vec::new());
+    let leak = first.folder.join("leak");
+    fs::write(&leak, "host alpha").unwrap();
+    assert_eq!(a.run(), 0);
+    fs::write(&leak, "host beta").unwrap();
+    a.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events(), vec!["miss"], "the machine has no entry of its own");
+    let (keys_a, keys_b) = (a.chain.local.keys(), b.chain.local.keys());
+    assert_eq!((keys_a.len(), keys_b.len()), (1, 1));
+    assert_eq!(keys_a, keys_b, "one key: the variable is no part of it");
+    let key = keys_a[0].clone();
+    let (entry_a, entry_b) = (a.chain.local.entry(&key).unwrap().unwrap(), b.chain.local.entry(&key).unwrap().unwrap());
+    assert_eq!(entry_a.signer.as_ref().unwrap().key_id, signing_a.key_id());
+    assert_eq!(entry_b.signer.as_ref().unwrap().key_id, signing_b.key_id());
+    let files = |entry: &cache::Entry, from: &Bench| -> Vec<(String, Vec<u8>)> {
+        entry.outputs.iter().map(|o| (o.blob.clone(), from.chain.local.blob(&o.blob).unwrap().unwrap())).collect()
+    };
+    let (files_a, files_b) = (files(&entry_a, &a), files(&entry_b, &b));
+    assert_ne!(files_a, files_b, "the two results differ");
+
+    // a third machine reads the pool, two signers asked for: they do not agree, so neither entry is used and the machine compiles
+    let pool = cache_trust::Pool::new(1, 100, &[signing_a.verify_keys(), signing_b.verify_keys()]);
+    let mut all = files_a.clone();
+    all.extend(files_b);
+    let both = Both { entries: vec![entry_a, entry_b], files: all };
+    let c = machine_of(&first, "untracked-c", None, 2, Some(pool), vec![Box::new(both)]);
+    fs::write(&leak, "host gamma").unwrap();
+    first.forget_outputs();
+    let before = first.compiles();
+    assert_eq!(c.run(), 0);
+    assert_eq!(first.compiles(), before + 1, "the machine compiled: no entry of the pool was used");
+    let made = fs::read_to_string(&first.outputs()[2]).unwrap();
+    assert!(made.contains("host gamma") && !made.contains("alpha") && !made.contains("beta"), "{made}");
+    assert_eq!(c.chain.local.usage().bad, 1, "the key is bad here: nobody takes either entry");
+    let log = fs::read_to_string(&c.config.log).unwrap();
+    assert!(log.contains("\tbad\ta\t") && log.contains("not deterministic: compiled"), "{log}");
+    // and the next compile of the key does not take an entry either
+    first.forget_outputs();
+    assert_eq!(c.run(), 0);
+    assert_eq!(first.compiles(), before + 2);
+}
+
+#[test]
+fn source_date_epoch_is_part_of_the_key_when_it_is_set_and_the_clock_and_the_time_zone_are_not() {
+    // measured on the build box (a crate set of 23 rlibs and 2 proc macros built twice, five minutes apart, with another SOURCE_DATE_EPOCH, TZ
+    // and host name): no file of a registry crate differs. rustc does not read the variable; a crate that does is another key.
+    let mut b = Bench::new("source-date-epoch");
+    let key = |b: &Bench| prepare(&b.config, &b.args()).unwrap().key;
+    let unset = key(&b);
+    for (name, value) in [("TZ", "Asia/Tokyo"), ("HOSTNAME", "build-box-2"), ("LANG", "de_DE.UTF-8")] {
+        b.config.env.push((name.to_string(), value.to_string()));
+    }
+    assert_eq!(key(&b), unset, "the time zone, the host name and the language are no part of the key");
+    b.config.env.push(("SOURCE_DATE_EPOCH".to_string(), "1700000000".to_string()));
+    let set = key(&b);
+    assert_ne!(set, unset);
+    assert_eq!(key(&b), set, "the same value, the same key");
+    b.config.env.last_mut().unwrap().1 = "1700000001".to_string();
+    assert_ne!(key(&b), set, "another value, another key");
+}
+
+#[test]
+fn a_build_script_that_reads_the_clock_or_the_host_name_changes_the_key_of_the_crate_that_reads_its_output() {
+    // the build script of a crate wrote a file into its OUT_DIR (a build time, a host name) and the crate includes it: the file is an
+    // input of the compile, so a build script that wrote another text is another key. The same text is the same key.
+    let b = Bench::new("build-script");
+    let out = b.folder.join("target/debug/build/a/h1/out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(b.folder.join("envdep"), out.display().to_string()).unwrap();
+    // the dep-info the fake compiler writes lists the source; a file the build script made is listed the way rustc lists an included file
+    fs::write(b.folder.join("extra-inputs"), out.join("built.rs").display().to_string()).unwrap();
+    let key_with = |text: &str| {
+        fs::write(out.join("built.rs"), text).unwrap();
+        fs::write(&b.source, format!("pub fn a() {{}}\ninclude!(\"{}\");\n", out.join("built.rs").display())).unwrap();
+        prepare(&b.config, &b.args()).unwrap().key
+    };
+    let first = key_with("pub const BUILT: &str = \"SOURCE_DATE_EPOCH=1700000000\";\n");
+    assert_eq!(first, key_with("pub const BUILT: &str = \"SOURCE_DATE_EPOCH=1700000000\";\n"), "the same output, the same key");
+    assert_ne!(first, key_with("pub const BUILT: &str = \"SOURCE_DATE_EPOCH=1700000001\";\n"), "another clock");
+    assert_ne!(first, key_with("pub const BUILT: &str = \"host=build-box-2\";\n"), "another host name");
 }
 
 #[test]

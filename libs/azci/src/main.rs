@@ -87,6 +87,7 @@ mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
 mod secrets;
+mod rustc_toolchain;
 mod service;
 mod shell;
 mod speculate;

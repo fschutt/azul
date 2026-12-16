@@ -31,6 +31,7 @@ use crate::{
     node::Node,
     rustc_flags::{crate_of, dropped_lto, Added},
     rustc_measure::Plan,
+    rustc_toolchain,
 };
 
 /// Stderr of one compile that is kept; more is not cached.
@@ -485,6 +486,8 @@ struct Prepared {
     /// that holds any other place. Only the same places share it.
     all_key: String,
     rustc_line: String,
+    /// The digest of the compiler and its libraries (see `rustc_toolchain`): in the key and in the entry.
+    toolchain: String,
     /// The target triple: the `--target` of the call, else the host of the compiler.
     triple: String,
     /// `CARGO_PKG_VERSION` of the crate, as cargo sets it.
@@ -565,6 +568,10 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
     let target = config.env.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").map(|(_, v)| absolute(&root, v).display().to_string());
     let version = run_text(program, &["-vV"])?;
     let sysroot = run_text(program, &["--print", "sysroot"]).unwrap_or_default().trim().to_string();
+    let host = version.lines().find_map(|l| l.strip_prefix("host: ")).map(|h| h.trim().to_string()).unwrap_or_default();
+    let target_triple = call.items.iter().find(|i| i.flag == "--target").and_then(|i| i.value.clone());
+    let toolchain = rustc_toolchain::digest(&config.dir, Path::new(&sysroot), &[host.as_str(), target_triple.as_deref().unwrap_or("")])
+        .map_err(|e| format!("the toolchain: {e}"))?;
     let mut places: Vec<(&str, &str)> = vec![("build", &build), ("root", &root), ("cargo", &cargo), ("sysroot", &sysroot)];
     if let Some(target) = &target {
         places.push(("target", target));
@@ -581,8 +588,10 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
         return Err(format!("{} input files (at most {MOST_INPUTS})", info.files.len()));
     }
 
-    let mut text = String::from("azci-rustc-cache 2\n");
+    let mut text = String::from("azci-rustc-cache 3\n");
     text.push_str(&format!("rustc {}\n", version.replace('\n', "|")));
+    // the same `rustc -vV` over other code (a distribution's build, another standard library) is another toolchain
+    text.push_str(&format!("toolchain {toolchain}\n"));
     // entries of another scope are other entries, not the same key overwritten
     text.push_str(&format!("scope {}\n", config.scope));
     text.push_str(&Added::from_env(rest).key_text());
@@ -607,7 +616,7 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
     let mut pairs: Vec<(String, String)> = config
         .env
         .iter()
-        .filter(|(k, _)| k.starts_with("CARGO_PKG_") || k == "CARGO_CRATE_NAME" || k == "RUSTC_BOOTSTRAP")
+        .filter(|(k, _)| k.starts_with("CARGO_PKG_") || k == "CARGO_CRATE_NAME" || k == "RUSTC_BOOTSTRAP" || k == "SOURCE_DATE_EPOCH")
         .map(|(k, v)| (k.clone(), mapper.store(v)))
         .collect();
     pairs.sort();
@@ -671,13 +680,7 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
         cache::id_of(HashRole::Id, &[raw.as_bytes()])
     };
     let rustc_line = version.lines().next().unwrap_or("").to_string();
-    let triple = call
-        .items
-        .iter()
-        .find(|i| i.flag == "--target")
-        .and_then(|i| i.value.clone())
-        .or_else(|| version.lines().find_map(|l| l.strip_prefix("host: ")).map(|h| h.trim().to_string()))
-        .unwrap_or_default();
+    let triple = target_triple.unwrap_or(host);
     let crate_version = config.env.iter().find(|(k, _)| k == "CARGO_PKG_VERSION").map(|(_, v)| v.clone()).unwrap_or_default();
     let flags: Vec<(String, String)> = call.items.iter().filter_map(|i| Some((i.flag.clone(), i.value.clone()?))).collect();
     let (profile, target_cpu, edition) = cache_meta::profile_of(&flags);
@@ -690,6 +693,7 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
         cargo_key,
         all_key,
         rustc_line,
+        toolchain,
         triple,
         crate_version,
         in_files,
@@ -946,7 +950,7 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         crate_name: p.call.crate_name.clone(),
         version: p.crate_version.chars().take(64).collect(),
         target: p.triple.chars().take(64).collect(),
-        toolchain: String::new(),
+        toolchain: p.toolchain.clone(),
         meta: meta_of(p),
         signer: None,
         scope: config.scope.clone(),
