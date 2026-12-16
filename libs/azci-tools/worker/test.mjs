@@ -183,6 +183,7 @@ async function checkStore() {
   assert.ok(page.includes(`${rows.length} tools.`), "tools.azlin.io /: the count of tools");
   assert.ok(page.includes(`holds ${index.tables.artifacts.rows.length} compiled artifacts`), "tools.azlin.io /: the count of artifacts");
   assert.ok(page.includes('<a href="/tools.txt">'), "tools.azlin.io /: no link to tools.txt");
+  assert.ok(page.includes('<a href="/check">'), "tools.azlin.io /: no link to the CI file checker");
 
   // tools.txt: the same rows as text, one line each, after the comment lines.
   const text = await get("/tools.txt", { "user-agent": "curl/8.5.0" });

@@ -411,4 +411,45 @@ const state = (report, key) => report.jobs.find((job) => job.key === key)?.state
   eq(shown.elements.result.children.at(-1).children[0].textContent, "<script>alert(1)</script>", "text of the file goes in as text");
 }
 
+// --- the Worker: the page and the script are fixed texts, the same for every caller
+{
+  const { default: worker } = await import("./worker.mjs");
+  const hosts = JSON.parse(readFileSync(fileURLToPath(new URL("../install/hosts.json", import.meta.url)), "utf8")).hosts;
+  const installHost = Object.entries(hosts).find(([, program]) => program === "azci")[0];
+  const env = { LIMITER: { limit: async () => ({ success: true }) } };
+  const ctx = { waitUntil: () => {} };
+  const get = (path, init = {}) => worker.fetch(new Request(`https://tools.azlin.io${path}`, init), env, ctx);
+
+  const page = await get("/check");
+  eq(page.status, 200, "GET /check");
+  eq(page.headers.get("content-type"), "text/html; charset=utf-8", "the page is html");
+  eq(page.headers.get("x-content-type-options"), "nosniff", "the page is not sniffed");
+  eq(page.headers.get("set-cookie"), null, "the page sets no cookie");
+  const policy = page.headers.get("content-security-policy");
+  yes(/^default-src 'none'; script-src 'self'; connect-src 'self'/.test(policy) && policy.includes("frame-ancestors 'none'"), "the page runs its own script and asks its own host only");
+  const html = await page.text();
+  yes(html.includes('<script type="module" src="/check.js"></script>') && html.includes('id="check-page"'), "the page loads the script");
+  yes(![...html.matchAll(/<script\b[^>]*>/g)].some((tag) => !tag[0].includes('src="/check.js"')), "no other script, no inline script");
+  yes([...html.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((found) => found[1].startsWith("/")), "no link to another site");
+  yes(!/\son[a-z]+\s*=/i.test(html) && !/javascript:/i.test(html) && !/<(link|img|iframe|object|embed|form)\b/i.test(html), "no handler, no loaded file");
+  for (const text of [
+    "never sent anywhere",
+    "azci check gives the exact answer",
+    `<pre>curl -fsSL https://${installHost}/install.sh | bash</pre>`,
+    `<pre>irm https://${installHost}/install.ps1 | iex</pre>`,
+    "<pre>azci check .github/workflows/ci.yml</pre>",
+    ...Object.values(STATES).slice(0, 5),
+  ]) {
+    yes(html.includes(text), `the page says "${text}"`);
+  }
+  const script = await get("/check.js");
+  eq([script.status, script.headers.get("content-type"), script.headers.get("x-content-type-options")], [200, "text/javascript; charset=utf-8", "nosniff"], "GET /check.js");
+  eq(await script.text(), readFileSync(SCRIPT, "utf8"), "the Worker sends check.mjs as it is");
+  eq(((await (await get("/check.js")).text()).match(/\bfetch\(/g) ?? []).length, 0, "the script calls no fetch itself: the page gives it the one it may use");
+  const origin = (await (await get("/check.js")).text()).match(/https?:\/\/[^\s"'`)]+/g) ?? [];
+  eq(origin.filter((url) => !url.startsWith("https://tools.azlin.io/")), [], "the script names no other host");
+  for (const method of ["POST", "PUT", "DELETE"]) eq((await get("/check", { method, body: "<x>" })).status, 405, `${method} /check`);
+  eq((await get("/check/")).status, 404, "a path that is not the page is not the page");
+}
+
 console.log(`check-test: ok, ${checks} checks; the table is the Rust side of azci check (${TABLE.actions.length} actions, ${TABLE.provides.length} tools, ${TABLE.native.length + TABLE.unavailable.length} programs that are not for WASM)`);

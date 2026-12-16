@@ -18,6 +18,8 @@
 //   GET /                        the front page of the store: why a computer connects here, what this host does, how to
 //                                check it, and the list of the tools
 //   GET /tools.txt               the same list as plain text, one line per tool
+//   GET /check                   a page that tells which jobs of a CI file azci can run: the file is read in the page, never sent
+//   GET /check.js                the one script of that page (check.mjs, made from the Rust side of `azci check`)
 //
 // The same Worker answers on the install hosts of install/hosts.json (ci.azlin.io, proxy.azlin.io):
 //
@@ -45,6 +47,9 @@
 import { Buffer } from "node:buffer";
 import scripts from "./install-scripts.json" with { type: "json" };
 import pins from "../install/check-tools.json" with { type: "json" };
+import hosts from "../install/hosts.json" with { type: "json" };
+import checkScript from "./check-script.json" with { type: "json" };
+import { checkPage } from "./check-page.mjs";
 
 const MOST_BYTES = 1024 * 1024;
 const BLOB = /^\/v1\/blobs\/sha384-([0-9a-f]{96})$/;
@@ -82,6 +87,8 @@ export default {
     }
     if (pathname === "/") return await storeFront(request, env, ctx);
     if (pathname === "/tools.txt") return await storeList(request, env, ctx);
+    if (pathname === "/check") return checkFront();
+    if (pathname === "/check.js") return checkSource();
     try {
       if (pathname === "/v1/index.json") return await index(request, env, ctx);
       const blob = BLOB.exec(pathname);
@@ -169,6 +176,28 @@ async function storeFront(request, env, ctx) {
   });
 }
 
+// GET /check on the store host: the same bytes for every caller. The page runs one script of this host, and its one request is
+// /v1/index.json.
+function checkFront() {
+  const host = Object.entries(hosts.hosts).find(([, program]) => program === "azci")?.[0] ?? "ci.azlin.io";
+  return new Response(checkPage(host), {
+    headers: {
+      ...STORE_HEADERS,
+      "cache-control": "public, max-age=300",
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy":
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    },
+  });
+}
+
+// GET /check.js on the store host: check.mjs as it is.
+function checkSource() {
+  return new Response(checkScript.text, {
+    headers: { ...STORE_HEADERS, "cache-control": "public, max-age=300", "content-type": "text/javascript; charset=utf-8" },
+  });
+}
+
 // GET /tools.txt on the store host.
 async function storeList(request, env, ctx) {
   const found = await listing(request, env, ctx);
@@ -220,6 +249,7 @@ ${rows.join("\n")}
 <body>
 <h1>tools.azlin.io</h1>
 <p>This is the tool store of AzCI. It holds the files that our programs download: compilers, the WebAssembly engine, checkers, the small tools that a build job needs, and the signed files of the install scripts.</p>
+<p>To see which jobs of a CI file azci can run, open <a href="/check">the CI file checker</a>.</p>
 <h2>Why your computer connects here</h2>
 <p>azci downloads a tool when a job or a command needs it and the tool is not in its local cache yet. It keeps the file in the cache and does not download it again. It does not download in the background. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
 <p>The install scripts of azci and azproxy (ci.azlin.io/install.sh and proxy.azlin.io/install.sh) ask this host for a check tool, a signed manifest and the program: <code>GET /install/...</code>. They do that only when you run them.</p>

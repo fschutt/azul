@@ -41,6 +41,9 @@ jobs:
           INSTALL_KEY_FILE: ${{ runner.temp }}/install-public-key.txt
         run: bash prepare-install.sh
 
+      - name: Test the CI file checker, which needs no store and no secret
+        run: node check-test.mjs
+
       - name: Test against the tool store, which is only read
         if: env.HAS_READ_TOKEN == 'true'
         env:
