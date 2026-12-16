@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What a CI runner can say about the workflows of the repository and about the owner's devices. Nothing is run and no node is needed.
-#   P  every workflow file of .github/workflows: `azci inventory` and `azci check --ready --plan` with the tool list of the repository
-#      (libs/azci-tools/tools.json); the check judges a run as a push, so the inputs of a dispatch are empty. rust.yml also with --called.
+#   P  every workflow file of .github/workflows: `azci inventory` and `azci check --plan` with the tool list of the repository
+#      (libs/azci-tools/tools.json); the check judges a run as a push, so the inputs of a dispatch are empty. rust.yml also with the called workflows (the default).
 #   F  the plan of the replay of run 48315972528 (36 jobs, measured wall 3680 s) on GitHub's runners as the model sees them, and on
 #      the devices of the fleet note (networks/fleet-*.toml). All of F is model output, never a measurement.
 #   bash libs/azci/analysis/release_probe.sh <azci> [probe|fleet|all]
@@ -23,17 +23,15 @@ if [ "$PART" = probe ] || [ "$PART" = all ]; then
     name=$(basename "$file" .yml)
     "$AZCI" inventory "$file" > "$OUT/$name.inventory.txt" 2>&1
     echo "PROBE $name inventory exit $?"
-    "$AZCI" check "$file" --ready --plan --manifest "$TOOLS" > "$OUT/$name.check.txt" 2>&1
+    "$AZCI" check "$file" --plan --manifest "$TOOLS" > "$OUT/$name.check.txt" 2>&1
     echo "PROBE $name check exit $?"
-    "$AZCI" check "$file" --ready --manifest "$TOOLS" --json > "$OUT/$name.check.json" 2>&1
+    "$AZCI" check "$file" --manifest "$TOOLS" --json > "$OUT/$name.check.json" 2>&1
     echo "PROBE $name check-json exit $?"
   done
-  "$AZCI" check .github/workflows/rust.yml --ready --plan --called --manifest "$TOOLS" > "$OUT/rust-called.check.txt" 2>&1
+  "$AZCI" check .github/workflows/rust.yml --plan --manifest "$TOOLS" > "$OUT/rust-called.check.txt" 2>&1
   echo "PROBE rust called check exit $?"
-  "$AZCI" check .github/workflows/rust.yml --ready --plan --manifest "$SAMPLE" > "$OUT/rust-sample.check.txt" 2>&1
+  "$AZCI" check .github/workflows/rust.yml --plan --manifest "$SAMPLE" > "$OUT/rust-sample.check.txt" 2>&1
   echo "PROBE rust sample-tools check exit $?"
-  "$AZCI" check .github/workflows/rust.yml --wanted --manifest "$TOOLS" > "$OUT/rust.wanted.txt" 2>&1
-  echo "PROBE rust wanted exit $?"
 fi
 
 if [ "$PART" = fleet ] || [ "$PART" = all ]; then

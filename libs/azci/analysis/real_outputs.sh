@@ -72,8 +72,6 @@ block split "$REPO" split steps.txt -j 2 --metrics-to here
 block inventory "$HERE" inventory "$SAMPLE"
 block check-plain "$HERE" check "$SAMPLE"
 block check-manifest "$HERE" check "$SAMPLE" --manifest "$MANIFEST"
-block check-wanted "$HERE" check "$SAMPLE" --manifest "$MANIFEST" --wanted
-block check-ready "$HERE" check "$SAMPLE" --manifest "$MANIFEST" --ready
 block plan-none "$HERE" plan "$SAMPLE" --manifest "$MANIFEST" --costs "$COSTS"
 block plan-fake "$HERE" plan "$SAMPLE" --manifest "$MANIFEST" --costs "$COSTS" --network "fake:$W/fake-network.toml"
 block plan-command "$HERE" plan -- 'cargo test'

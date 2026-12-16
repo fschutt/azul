@@ -14,8 +14,6 @@ cargo test --profile e2e-dll -p azlin-azci --no-default-features --features test
 echo STEP test
 $B check $W --manifest $M | head -40; echo "exit ${PIPESTATUS[0]}"
 echo STEP check
-$B check $W --manifest $M --wanted | head -30
-echo STEP wanted
 $B inventory $W --called | head -14
 echo STEP inventory-called
 $B inventory $W --called --cargo | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d), 'distinct uses', sum(len(u['jobs']) for u in d), 'job executions')"

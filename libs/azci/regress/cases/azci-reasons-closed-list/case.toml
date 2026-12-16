@@ -10,7 +10,7 @@ mkdir -p nomaster
 echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
 '''
 command = '''
-"$AZCI_BIN" check {case}/flow.yml --manifest {case}/tools.json --wanted
+"$AZCI_BIN" check {case}/flow.yml --manifest {case}/tools.json
 '''
 timeout = 120
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }

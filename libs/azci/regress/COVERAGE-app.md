@@ -10,7 +10,7 @@ its packages), and says so in `[needs]`.
 
 | case | what it holds | guards |
 |---|---|---|
-| azci-check-ready | `check --ready` on a fixed workflow: ready, ready after, needs network, needs secret, needs context | learnings 19.4.1 |
+| azci-check-ready | `check` on a fixed workflow: ready for the WASM lane, after a job, native node, GitHub-only with the secret and the context named | learnings 19.4.1 |
 | azci-check-observed | `check --observed` reads the programs a run started against the reading, `--write-lock` writes the lock | learnings 19.4.1 |
 | azci-export-unresolved | `export` writes one script for each step and a line `unresolved: job J, step N: NAME = text` for what it cannot work out | learnings 19.4.2 |
 | azci-export-local-action | `export` fills the inputs of a local action in its scripts | learnings 19.4.2 |

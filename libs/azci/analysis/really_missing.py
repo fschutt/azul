@@ -3,7 +3,7 @@
 
     python3 -I libs/azci/analysis/really_missing.py <folder of missing_probe.sh> [--name rust.amd64]... [--all-rows]
 
-Reads `<name>.json` (azci check --json --apt --deep) and `function-names.txt` in the folder. For each file it joins, by the key of the job:
+Reads `<name>.json` (azci check --json) and `function-names.txt` in the folder. For each file it joins, by the key of the job:
 the programs, actions and runners that are not ok (`blockers`), what each job needs besides them (`ready.jobs`), and what its apt
 packages are by their files (`apt_deep.jobs`). It writes one row for each really missing thing and, for each row, the jobs and steps it
 blocks, its class, and how many jobs are freed if only that row is solved.
@@ -281,7 +281,7 @@ def analyse(document, functions, shell_gap_names):
                 if program in APT_INSTALLERS:
                     if job in deep:
                         continue
-                    r = row(program + " (the packages are not read)", kind, "?", "run azci check with --apt --deep")
+                    r = row(program + " (the packages are not read)", kind, "?", "run azci check on a machine that reaches the package mirror")
                     needs.add(r)
                     r.jobs.add(job)
                     r.steps += b["steps"]

@@ -701,13 +701,14 @@ program. So the cargo part above is native steps with the wrapper of AzCI, and t
 numbers (`report`) only for jobs it starts in a guest; the `time -v` figures of the native part are not in a report. `check` should say
 that a job needs an artifact, the network, a secret or the context of a run; it does since section 15.
 
-## 15. What a job needs besides its programs: `check --ready`
+## 15. What a job needs besides its programs
 
 `check` said "ok" for a job whose tools are in the store, and the job could still fail at the first step: `wasm32_check` reads the
 bindings tree of another job (`TREE_PATH` unbound without it). `check` now reads five more kinds of need and says for each job
 one of: ready, ready after JOB, needs network, needs secret X, needs context Y. `--json` has the same under the key `ready`
-(the list of ready jobs, the groups, and for each job the state, the tools and the sets `after`, `network`, `secrets`, `context`);
-`--ready` prints the table; the default text has a block "can a job start alone?".
+(the list of ready jobs, the groups, and for each job the state, the tools and the sets `after`, `network`, `secrets`, `context`).
+The text of `check` folds this into one verdict for each job (ready for the WASM lane, needs a store tool, needs a native node,
+GitHub-only) and names every blocker by step number, command or action, reason and fix (`verdict.rs`).
 
 - ready after JOB: a `download-artifact` step (the name or a pattern, also through a local action: `./.github/actions/codegen-tree`
   with its `inputs.os` and its default `path`), or a `${{ needs.JOB.outputs.x }}`, or the whole `needs` context (`toJSON(needs)`).
@@ -966,7 +967,7 @@ because cargo writes `target`, step 5 alone, gain 0.0 s; e2e_headless three step
 ### 19.6 `azci regress`
 
 The runner for our own cases, in the format of `regress/case-format.toml` of the tools side. 19 cases of the app (`libs/azci/regress/cases`, kind
-`fact`), all `ok` on the official Wasmer 7.6.0 in 66 to 91 s (runs 48985065562, 48986246821). They guard: `check --ready` and `--observed`, `export`,
+`fact`), all `ok` on the official Wasmer 7.6.0 in 66 to 91 s (runs 48985065562, 48986246821). They guard: `check` and `--observed`, `export`,
 the workarounds (`workaround prove`), the closed list of reasons, `azci job` (assume, no seed, guest package, GITHUB_ENV, publisher never,
 toolchain approximated, step limit), the trace (records opens, secret paths, cut not used, `__pycache__`), the compile cache in another
 folder, and the ssh control socket. The table is `regress/COVERAGE-app.md`. First run: 15 `ok`, 4 `REGRESSION` (the expected text of four cases was a
@@ -1500,7 +1501,7 @@ Equal:
   workflow has a `macos-15-intel` job, and five of the seven replays have Intel or macOS 13 jobs. The plan of the seven replays before and after (model output, not a measurement; run 49026409127): 350 lines each, 115 differ, the largest makespan moved 1.66 percent. Six of the seven replays differ. Five of them have Intel jobs. The sixth (47498680679) moved by at most 0.3 percent. The base took the replays of its own tip and the new one the replays with the Intel node, so the effect of the node and the effect of the rule are not told apart.
 - `export.rs` and `azci job` write `RUNNER_ARCH` of the job: `X64` for an x64 label, `ARM64` for an arm64 label, that of this machine when `runs-on` names none, and
   none on a machine that is neither (gap 3). A real export of one job on each label wrote the right line (x86_64: run 49026409127; arm64: runs 49025339008 and 49029406404).
-- `check --apt --deep --image ubuntu-22.04-arm` (and `ubuntu-24.04-arm`) reads `binary-arm64/Packages.gz` and `Contents-arm64.gz` of the ports mirror, `ports.ubuntu.com/ubuntu-ports`
+- `check` with a job on `ubuntu-22.04-arm` (and `ubuntu-24.04-arm`) reads `binary-arm64/Packages.gz` and `Contents-arm64.gz` of the ports mirror, `ports.ubuntu.com/ubuntu-ports`
   (gap 4). The images of x64 read the amd64 ones of the archive as before. A test reads a mirror in a folder with an arm image and with an x64 image. A real fetch on arm64 (run 49025339008): 6 index downloads from the ports mirror (`jammy` and `jammy-updates`: `main` and `universe` `binary-arm64/Packages.gz` and `Contents-arm64.gz`), and the cache then held 8 files, 495,952,772 bytes. The same on x64 (run 49026409127) took the amd64 indexes: 8 files, 418,208,920 bytes.
 - Wasmer is pinned for Linux x86_64, Linux aarch64 and Apple silicon (`runtime.rs`), and the tool store names the target of a Wasmer build
   (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`). `bring_build` takes the target as an argument, so no target is written into it.
@@ -1538,7 +1539,7 @@ The reader (`workflow.rs`) is then told the run (`event.rs`): `github.event_name
   given counts as empty and is said in the diagnostics. A file that the event does not start (`on:` does not list it) is said too.
 - **Another event** (`push`, `pull_request`, `schedule`): `github.event.inputs.*` and `inputs.*` are null, so a test of an input is false.
   `--input` with another event than `workflow_dispatch` is an error. Without `--event` and `--input` the reader knows nothing of the run: an `if`
-  that reads the event is not known and the jobs stay, and `--ready` judges the run as a push (`ready.rs`).
+  that reads the event is not known and the jobs stay, and `check` judges the run as a push (`ci:push`, `ready.rs`).
 - **What is left out.** A job or a step whose `if` is false for the run is not read. A job that needs a skipped job is skipped, and so on down the
   chain, unless its own `if` names `always()`, `failure()` or `cancelled()` (GitHub does the same). The report says how many jobs were left out and
   names the first six; the json has them under `skipped`.
