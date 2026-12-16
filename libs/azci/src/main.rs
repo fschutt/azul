@@ -209,20 +209,27 @@ fn command(args: &[String]) -> Result<u8, String> {
     }
     let (via, args) = nodes::take_via(args)?;
     let (nodes, args) = take_nodes(&args)?;
+    let (network, args) = take_network(&args)?;
+    if let Some(asked) = &network {
+        mesh::check_selected(asked)?;
+    }
     if let Some(done) = on_nodes(&store, &nodes, via, &args)? {
         return Ok(done);
     }
     let Some((name, rest)) = args.split_first() else {
         return Ok(no_arguments(store));
     };
+    if let Some(line) = removed_word(name, rest) {
+        return Err(line);
+    }
     match name.as_str() {
-        "setup" => {
+        "__setup" => {
             let wasmer = runner::announced(&store)?;
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
         "gui" => return gui_command(store.clone(), rest),
         "run" => return run_form(&store, rest),
-        "mesh" | "join" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
+        "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => {
             if let Some(hint) = mesh::verbs::hint(rest) {
@@ -230,8 +237,9 @@ fn command(args: &[String]) -> Result<u8, String> {
             }
             node::command(&store, rest)?
         }
-        "install" if rest.iter().any(|a| a == "--ssh") => return mesh::verbs::install(&store, rest),
-        "install" if !rest.first().is_some_and(|a| a == "claude") => return mesh::install_listener(&store, rest),
+        "install" if rest.iter().any(|a| a == "--ssh" || a == "--lan") => return mesh::verbs::install(&store, rest),
+        "__install-service" => return mesh::install_listener(&store, rest),
+        "uninstall" => return uninstall(&store, rest),
         "list" | "remove" => return mesh::verbs::command(&store, name, rest),
         "native" => native::command(&store, rest)?,
         "kvm" => return kvm::command(&store, rest),
@@ -242,7 +250,6 @@ fn command(args: &[String]) -> Result<u8, String> {
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
         "check" => return check::command(rest),
-        "ci" => return ci_run::command(&store, rest),
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
@@ -267,6 +274,9 @@ fn command(args: &[String]) -> Result<u8, String> {
             say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller(), None),
+        "status" if ci_run::run_of(&store, rest).is_some() => {
+            say(&ci_run::status_text(&store, ci_run::run_of(&store, rest))?);
+        }
         "status" => {
             let job = job_named(&store, rest)?;
             if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, job::now_ms(), agent::Advice::Cli) {
@@ -327,12 +337,11 @@ fn command(args: &[String]) -> Result<u8, String> {
             runtime::take(&store, digest, &rest[1..], io::stdin().lock())?;
         }
         "wait" => return follow::wait_command(&store, rest),
+        "watch" if ci_run::run_of(&store, rest).is_some() => return ci_run::watch_run(&store, rest),
         "watch" => return follow::watch_command(&store, rest),
         "skill" => follow::skill("skill", rest)?,
-        "install" => {
-            if rest.first().is_some_and(|a| a == "claude") {
-                eprintln!("AzCI: `azci install claude` is now `azci skill claude`; the old word still works.");
-            }
+        "install" if rest.first().is_some_and(|a| a == "claude") => {
+            eprintln!("AzCI: `azci install claude` is the same as `azci skill claude`.");
             follow::install(rest)?
         }
         "mcp" => return mcp::command(&store, rest),
@@ -342,6 +351,11 @@ fn command(args: &[String]) -> Result<u8, String> {
         "hook-run" => return jobhook::hook_run(&store, rest),
         "logs" => return logs::command(&store, rest),
         "log" => return Err("there is no command \"log\". Did you mean azci logs? azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]".to_string()),
+        "cancel" if ci_run::run_of(&store, rest).is_some() => {
+            let run = ci_run::run_of(&store, rest).ok_or("which run?")?;
+            let stopped = ci_run::cancel_run(&store, run)?;
+            say(&format!("run {run} stopped: {stopped} jobs"));
+        }
         "cancel" => {
             let job = job_named(&store, rest)?;
             let state = runner::cancel(&job)?;
@@ -486,16 +500,21 @@ fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8
     Ok(Zeroizing::new(secrets::pack(&secrets::for_job(wanted, runner)?)))
 }
 
-/// What `azci run` takes as its first word: the CI files of an event or of a workflow file, as `azci ci run` takes them.
+/// What `azci run` takes as its first word: the CI files of an event or of a workflow file.
 fn is_ci_form(word: &str) -> bool {
     word.starts_with("ci:") || word.ends_with(".yml") || word.ends_with(".yaml")
 }
 
 const RUN_FORMS: &str = "azci run takes a command after `--` (azci run -- 'cargo test') or the CI files of an event or of a file (azci run ci:push, azci run .github/workflows/ci.yml)";
 
-/// `azci run`: a command after `--`, or the CI files of an event (`ci:push`) or of a workflow file, which `azci ci run` runs too.
+/// `azci run`: a command after `--`, or the CI files of an event (`ci:push`) or of a workflow file; with `--on-push` every new
+/// commit of the remote runs the files of the event as it arrives.
 fn run_form(store: &Store, args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
+        Some(first) if is_ci_form(first) && args.iter().any(|a| a == "--on-push") => {
+            let rest: Vec<String> = args.iter().filter(|a| *a != "--on-push").cloned().collect();
+            ci_watch::command(store, &rest)
+        }
         Some(first) if is_ci_form(first) => ci_run::run_command(store, args),
         Some(first) if !first.starts_with('-') => Err(RUN_FORMS.to_string()),
         _ => run(store, args, None),
@@ -626,6 +645,58 @@ fn lan_hint(store: &Store, job: &Job) {
     }
 }
 
+/// Takes `-n NAME` and `--network NAME` out of the arguments of `azci run` (not out of the command after `--`): the network that the
+/// jobs run in. The other commands keep their own `--network` (`plan`, `check`) and their own short flags.
+fn take_network(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    let mut args = args.to_vec();
+    if args.first().is_none_or(|a| a != "run") {
+        return Ok((None, args));
+    }
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let Some(at) = args[..end].iter().position(|a| a == "-n" || a == "--network") else {
+        return Ok((None, args));
+    };
+    if at + 1 >= end {
+        return Err("-n needs the name of a network: azci run -n office -- 'cargo test'".to_string());
+    }
+    let name = args.remove(at + 1);
+    args.remove(at);
+    Ok((Some(name), args))
+}
+
+/// The words that other words have taken over: each answers one line that names what to type.
+fn removed_word(name: &str, rest: &[String]) -> Option<String> {
+    let first = rest.first().map(String::as_str);
+    let line = match (name, first) {
+        ("setup", _) => "azci setup is not a command: Wasmer arrives from the tool store by itself when the first job needs it",
+        ("install", first) if first != Some("claude") && !rest.iter().any(|a| a == "--ssh" || a == "--lan") => {
+            "azci install puts azci on another machine (azci install --ssh USER@HOST --key FILE); the service of this machine starts with azci network create NAME or azci join NAME"
+        }
+        ("ci", Some("run")) => "azci ci run is azci run ci:push (azci run FILE.yml for one file)",
+        ("ci", Some("watch")) => "azci ci watch is azci run ci:push --on-push (azci uninstall --watcher takes it away)",
+        ("ci", Some("status")) => "azci ci status is azci status [CODE]",
+        ("ci", Some("cancel")) => "azci ci cancel is azci cancel CODE",
+        ("ci", _) => "azci ci is azci run ci:push, azci status CODE, azci watch CODE and azci cancel CODE",
+        ("remove", _) if rest.iter().any(|a| a == "--service") => "azci remove --service is azci uninstall",
+        _ => return None,
+    };
+    Some(line.to_string())
+}
+
+/// `azci uninstall [--watcher [ci:push|ci:pr] [--remote NAME]] [--json] [--firewall MODE]`: the service of this machine goes with the
+/// rule of its port in the firewall; with `--watcher` the service that runs every new commit of a remote goes.
+fn uninstall(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = args.iter().any(|a| a == "--json");
+    if let Some(at) = args.iter().position(|a| a == "--watcher") {
+        args.remove(at);
+        args.push("--remove".to_string());
+        return ci_watch::command(store, &args);
+    }
+    args.retain(|a| a != "--json");
+    mesh::remove_listener(store, json_out, &args)
+}
+
 /// Takes every `--node <name>` (also `--server` and `--runner`; `secret` has its own `--runner`) out of the arguments
 /// (not out of the command after `--`).
 fn take_nodes(args: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
@@ -709,6 +780,12 @@ fn list(store: &Store, caller: &agent::Caller, node: Option<&str>) {
     list_jobs(store, caller, node);
     if node.is_none() {
         if let Some(line) = mesh::listener_status(store, caller.is_agent()) {
+            say(&line);
+        }
+        if let Some(line) = mesh::network_status() {
+            say(&line);
+        }
+        for line in ci_run::going_lines(store) {
             say(&line);
         }
     }

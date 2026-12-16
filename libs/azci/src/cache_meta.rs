@@ -4,7 +4,7 @@
 //! A row holds the crate name and version, the key, the times that were measured on this machine (the compile in
 //! milliseconds, the hit in milliseconds), sizes, the compiler line, the target, the profile as the arguments give it and
 //! the class of the machine. It holds no host name, no user name and no path. The rows are what `azci cache stats`, the
-//! expected compile time of `azci ci run --dry` and the summary line of a build are made from.
+//! expected compile time of `azci run ci:push --dry` and the summary line of a build are made from.
 //!
 //! A crate that is as quick to compile as to read from the cache is not kept, but its compile is measured and written as a
 //! row all the same: it is a sample, so a plan can say what the crate costs.
@@ -533,7 +533,7 @@ pub fn expected_compile(packages: &[(String, String)], stats: &BTreeMap<(String,
 }
 
 impl Expected {
-    /// The same as JSON, for `azci ci run --dry --json`. `source` says what the numbers are.
+    /// The same as JSON, for `azci run ci:push --dry --json`. `source` says what the numbers are.
     pub fn to_json(&self, cpu: &str) -> Value {
         let slowest: Vec<Value> =
             self.slowest.iter().map(|(n, v, ms, c)| json!({ "crate": n, "version": v, "median_ms": ms, "samples": c })).collect();

@@ -21,6 +21,25 @@ use super::{
     util::s,
 };
 
+/// The tag that a serving machine announces: the program, the name of its network and the short id of it (`azci1:box:home:a1b2c3`).
+pub fn box_tag(network: &str, id: &str) -> String {
+    format!("{BOX_TAG}:{network}:{id}")
+}
+
+/// The network that a tag announces, as its name and short id; `None` for a text that is no tag of a serving machine. A tag
+/// without a network gives two empty texts.
+pub fn parse_tag(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix(BOX_TAG)?;
+    if rest.is_empty() {
+        return Some((String::new(), String::new()));
+    }
+    let mut parts = rest.strip_prefix(':')?.split(':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(name), Some(id), None) if !name.is_empty() && !id.is_empty() => Some((name.to_string(), id.to_string())),
+        _ => None,
+    }
+}
+
 /// What the endpoint does on the local network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lan {
@@ -43,16 +62,23 @@ pub struct Bound {
 
 /// Binds an endpoint with the key of `identity`, on a port the system picks.
 pub async fn bind(identity: &Identity, relay: Option<&str>, lan: Lan) -> Result<Bound, String> {
-    bind_on(identity, relay, lan, None).await
+    bind_on(identity, relay, lan, None, None).await
 }
 
 /// Binds an endpoint on the UDP port `port` of every address of this machine (the listener service: the port stays the same from
 /// one start to the next). A machine without IPv6 binds IPv4 only.
+#[cfg(test)]
 pub async fn bind_at(identity: &Identity, relay: Option<&str>, lan: Lan, port: u16) -> Result<Bound, String> {
-    bind_on(identity, relay, lan, Some(port)).await
+    bind_on(identity, relay, lan, Some(port), None).await
 }
 
-async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Option<u16>) -> Result<Bound, String> {
+/// Binds a serving machine that announces its network on the local network: `port` as in `bind_at` when given, else one the
+/// system picks.
+pub async fn bind_announcing(identity: &Identity, relay: Option<&str>, port: Option<u16>, network: &str, id: &str) -> Result<Bound, String> {
+    bind_on(identity, relay, Lan::Announce, port, Some(box_tag(network, id))).await
+}
+
+async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Option<u16>, tag: Option<String>) -> Result<Bound, String> {
     let mut builder = Endpoint::builder(presets::Minimal).secret_key(identity.secret.clone()).alpns(vec![ALPN.to_vec()]);
     if let Some(port) = port {
         builder = builder
@@ -69,7 +95,7 @@ async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Optio
         }
     };
     if lan == Lan::Announce {
-        let tag = BOX_TAG.parse::<UserData>().map_err(|e| format!("the tag of a box: {e}"))?;
+        let tag = tag.as_deref().unwrap_or(BOX_TAG).parse::<UserData>().map_err(|e| format!("the tag of a box: {e}"))?;
         builder = builder.user_data_for_address_lookup(tag);
     }
     let endpoint = builder.bind().await.map_err(|e| match port {
@@ -88,7 +114,7 @@ async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Optio
                 Some(mdns)
             }
             Err(why) => {
-                lan_note = Some(format!("the search of the local network did not start ({why}); name a machine with --box ID --at IP:PORT"));
+                lan_note = Some(format!("the search of the local network did not start ({why}); name a machine with --at ID@IP:PORT"));
                 None
             }
         }

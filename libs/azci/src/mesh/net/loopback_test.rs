@@ -27,11 +27,12 @@ use crate::{
 
 use super::{
     blobs::{self, BlobStore},
-    client::{self, Direct, Files, Follow},
+    client::{self, Announced, Direct, Files, Follow, JoinWant},
     devices,
     endpoint::{self, Lan},
     exec::{Executor, Finished, Running},
     keys::{self, Identity, DOMAIN_JOIN},
+    network,
     pair::{self, About, Asking, Transcript},
     remote::{follow_in, Setup},
     scratch, signed,
@@ -160,6 +161,15 @@ fn founder_home(name: &str) -> Home {
     let identity = keys::load_or_create(&home).unwrap();
     let owner = keys::create_owner(&home).unwrap();
     devices::found(&home, &owner, &identity, name).unwrap();
+    home
+}
+
+/// A home with a new network of this name: this machine holds the owner key.
+fn founder_home_in(folder: &str, network: &str) -> Home {
+    let home = Home::at(scratch(folder));
+    let identity = keys::load_or_create(&home).unwrap();
+    let owner = keys::create_owner(&home).unwrap();
+    devices::found_named(&home, &owner, &identity, folder, network).unwrap();
     home
 }
 
@@ -359,7 +369,7 @@ async fn only_the_founder_accepts_a_member_forwards_the_request_unchanged_and_a_
         let (handle, _, code, fp) = until("the request at the member", || member_server.waiting().into_iter().next()).await;
         // the member is not the founder: it cannot accept, it can ask
         let error = member_server.decide(&handle, "accept").await.unwrap_err();
-        assert!(error.contains("only the founder"), "{error}");
+        assert!(error.contains("holds the owner key"), "{error}");
         assert_eq!(member_server.waiting().len(), 1, "a refused accept leaves the request open");
         let asked = member_server.decide(&handle, "ask").await.unwrap();
         assert!(asked.contains("founder"), "{asked}");
@@ -664,4 +674,154 @@ async fn a_follower_says_why_a_job_cannot_go_on_and_never_runs_it_here() {
     assert!(record.note.contains("did not answer"), "{}", record.note);
     let written = fs::read_to_string(silent.dir.join("state")).ok().and_then(|text| crate::job::State::parse(&text));
     assert!(written.is_none_or(|state| !state.status.is_final()), "no end was written: the job reads as lost, and the next command asks again");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the network has a name
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_serving_machine_tells_its_network_and_a_join_by_name_and_id_reaches_the_right_one() {
+    let exec = ShellExecutor::new("net1-exec");
+    let node = serve(founder_home_in("net1-lead", "home"), "lead", exec, Duration::from_secs(60)).await;
+    let list = devices::load(&node.home).unwrap().unwrap().list;
+    let (name, short) = ("home", list.short_id());
+
+    // the machine tells which network it serves
+    let home = Home::at(scratch("net1-mac"));
+    let identity = keys::load_or_create(&home).unwrap();
+    let bound = endpoint::bind(&identity, None, Lan::Off).await.unwrap();
+    let conn = endpoint::connect(&bound.endpoint, node.id, &[node.addr]).await.unwrap();
+    let about = client::ask_about(&conn).await.unwrap();
+    assert_eq!((about.name.as_str(), about.id.as_str(), about.members, about.machine.as_str()), (name, short.as_str(), 1, "lead"));
+    assert_eq!(about.device, node.id.to_string());
+    assert!(about.joining_line().starts_with(&format!("Joining home (id {short}) through device ")), "{}", about.joining_line());
+    // a request for another network is refused by the machine itself
+    let why = pair::joiner_side(&conn, &identity, "mac", Some(("office", "000000")), Duration::from_secs(5), &mut |_: &str, _: &str, _: &str| {}).await.unwrap_err();
+    assert!(why.contains("not in office (id 000000)") && why.contains(&format!("in home (id {short})")), "{why}");
+    conn.close(0u32.into(), b"done");
+    bound.endpoint.close().await;
+    assert!(node.server.waiting().is_empty(), "no request waits for a person");
+
+    // another name or another id: the answer says what the machine serves, and the person is asked no question
+    let direct = || Some(Direct { id: node.id, addr: node.addr });
+    let mut asked = 0;
+    for (network, id) in [("office", None), ("home", Some("000000"))] {
+        let want = JoinWant { network: Some(network), id };
+        let why = client::join_with(&home, &identity, &want, Some("mac"), direct(), None, Duration::from_secs(5), &mut |_: &Announced| { asked += 1; Ok(()) }, &mut |_: &str| {}).await.unwrap_err();
+        assert!(why.contains(&format!("that machine is in home (id {short})")), "{network}: {why}");
+    }
+    assert_eq!(asked, 0, "a network that does not match reaches no question");
+    assert!(node.server.waiting().is_empty());
+
+    // a "no" of the person stops the join before the machine is asked
+    let want = JoinWant { network: Some("home"), id: Some(&short) };
+    let why = client::join_with(&home, &identity, &want, Some("mac"), direct(), None, Duration::from_secs(5), &mut |about: &Announced| Err(format!("no to {}", about.name)), &mut |_: &str| {}).await.unwrap_err();
+    assert_eq!(why, "no to home");
+    assert!(node.server.waiting().is_empty());
+
+    // the right name and id: the person accepts on the serving machine, the list comes back and is not kept yet
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let writer = lines.clone();
+    let mut say = move |line: &str| writer.lock().unwrap().push(line.to_string());
+    let mut seen_block = Vec::new();
+    let mut confirm = |about: &Announced| {
+        seen_block.push(about.joining_line());
+        Ok(())
+    };
+    let joiner = client::join_with(&home, &identity, &want, Some("mac"), direct(), None, Duration::from_secs(60), &mut confirm, &mut say);
+    let server = node.server.clone();
+    let person = async {
+        let (handle, ..) = until("the request to join", || server.waiting().into_iter().next()).await;
+        server.decide(&handle, "accept").await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(joiner, person);
+    let signed = joined.unwrap();
+    assert_eq!((signed.list.name.as_str(), signed.list.short_id()), (name, short.clone()));
+    assert!(devices::load(&home).unwrap().is_none(), "join_with leaves the keeping to the caller");
+    assert!(lines.lock().unwrap().join("\n").contains("join home"), "{:?}", lines.lock().unwrap());
+    assert_eq!(seen_block.len(), 1);
+    devices::accept(&home, &signed.envelope).unwrap();
+    assert_eq!(devices::load(&home).unwrap().unwrap().list.name, "home");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_that_leaves_is_taken_out_by_the_machine_with_the_owner_key_and_nobody_else_can_ask_for_it() {
+    let exec = ShellExecutor::new("net2-exec");
+    let node = serve(founder_home_in("net2-lead", "home"), "lead", exec, Duration::from_secs(60)).await;
+    let (mac, mac_id, _) = join_and_accept(&node, "net2-mac").await;
+    let (third, _third_id, _) = join_and_accept(&node, "net2-third").await;
+    assert_eq!(devices::load(&node.home).unwrap().unwrap().list.devices.len(), 3);
+    client::remember(&mac, &node.id.to_string(), &[node.addr]).unwrap();
+    client::remember(&third, &node.id.to_string(), &[node.addr]).unwrap();
+
+    // the message of one machine takes that machine out: epoch 3 is the join of the third, epoch 4 the leaving
+    let bound = endpoint::bind(&mac_id, None, Lan::Off).await.unwrap();
+    client::send_leave(&bound.endpoint, &mac, &mac_id).await.unwrap();
+    bound.endpoint.close().await;
+    let list = devices::load(&node.home).unwrap().unwrap().list;
+    let names: Vec<&str> = list.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["net2-lead", "net2-third"], "{names:?}");
+    assert_eq!(list.epoch, 4);
+    assert!(node.server.said().iter().any(|l| l.contains("net2-mac left the network")), "{:?}", node.server.said());
+
+    // a machine that is out asks again: it is a stranger and the machine refuses it
+    let bound = endpoint::bind(&mac_id, None, Lan::Off).await.unwrap();
+    let why = client::send_leave(&bound.endpoint, &mac, &mac_id).await.unwrap_err();
+    assert!(!why.is_empty(), "{why}");
+    bound.endpoint.close().await;
+    assert_eq!(devices::load(&node.home).unwrap().unwrap().list.devices.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_that_joins_another_network_is_taken_out_of_its_own_and_both_lists_say_so() {
+    let home_node = serve(founder_home_in("net3-home", "home"), "net3-h", ShellExecutor::new("net3-exec-h"), Duration::from_secs(60)).await;
+    let office_node = serve(founder_home_in("net3-office", "office"), "net3-o", ShellExecutor::new("net3-exec-o"), Duration::from_secs(60)).await;
+    let (mover, mover_id, _) = join_and_accept(&office_node, "net3-mover").await;
+    client::remember(&mover, &office_node.id.to_string(), &[office_node.addr]).unwrap();
+    let before = network::summary(&mover).unwrap().unwrap();
+    assert_eq!((before.name.as_str(), before.machines, before.owner_here), ("office", 2, false));
+
+    // the machine asks home; the block names the network and the device that answers
+    let short = devices::load(&home_node.home).unwrap().unwrap().list.short_id();
+    let want = JoinWant { network: Some("home"), id: Some(&short) };
+    let mut block = Vec::new();
+    let mut confirm = |about: &Announced| {
+        block.push(about.joining_line());
+        Ok(())
+    };
+    let mut quiet = |_: &str| {};
+    let joiner = client::join_with(
+        &mover,
+        &mover_id,
+        &want,
+        Some("net3-mover"),
+        Some(Direct { id: home_node.id, addr: home_node.addr }),
+        None,
+        Duration::from_secs(60),
+        &mut confirm,
+        &mut quiet,
+    );
+    let server = home_node.server.clone();
+    let person = async {
+        let (handle, ..) = until("the request to join", || server.waiting().into_iter().next()).await;
+        server.decide(&handle, "accept").await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(joiner, person);
+    let signed = joined.unwrap();
+    assert_eq!(block, [format!("Joining home (id {short}) through device {}...", &home_node.id.to_string()[..8])]);
+
+    // the old network is told, its files go, the files of the new network take their place
+    let bound = endpoint::bind(&mover_id, None, Lan::Off).await.unwrap();
+    client::send_leave(&bound.endpoint, &mover, &mover_id).await.unwrap();
+    bound.endpoint.close().await;
+    network::forget_files(&mover, &before).unwrap();
+    assert!(network::summary(&mover).unwrap().is_none(), "between the two networks the machine is in none");
+    devices::accept(&mover, &signed.envelope).unwrap();
+    let after = network::summary(&mover).unwrap().unwrap();
+    assert_eq!((after.name.as_str(), after.id.as_str(), after.machines), ("home", short.as_str(), 2));
+
+    let office = devices::load(&office_node.home).unwrap().unwrap().list;
+    assert_eq!(office.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["net3-office"], "office lost the machine");
+    let home = devices::load(&home_node.home).unwrap().unwrap().list;
+    assert_eq!(home.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["net3-home", "net3-mover"], "home has it");
 }

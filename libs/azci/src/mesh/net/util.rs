@@ -70,6 +70,11 @@ impl Home {
         self.dir.join("members.json")
     }
 
+    /// The name and the short id of the network, as the last list that this machine kept names them.
+    pub fn network_file(&self) -> PathBuf {
+        self.dir.join("network.json")
+    }
+
     /// The key of the owner: only the founder has it.
     pub fn owner_key_file(&self) -> PathBuf {
         self.dir.join("owner.key")

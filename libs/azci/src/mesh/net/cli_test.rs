@@ -41,11 +41,13 @@ fn the_hidden_word_takes_a_port_only_and_a_network_has_one_verb() {
     let why = command(&store, "__serve", &words("--wat")).unwrap_err();
     assert!(why.contains("takes --port N only"), "{why}");
     let why = command(&store, "network", &words("remove")).unwrap_err();
-    assert!(why.contains("usage: azci network create") && why.contains("no `network remove`"), "{why}");
-    let why = command(&store, "network", &words("create extra")).unwrap_err();
+    assert!(why.contains("usage: azci network remove MACHINE"), "{why}");
+    let why = command(&store, "network", &words("wat")).unwrap_err();
+    assert!(why.contains("azci network create NAME") && why.contains("not `network wat`"), "{why}");
+    let why = command(&store, "network", &words("create a b")).unwrap_err();
     assert!(why.contains("usage: azci network create"), "{why}");
     // asked for JSON, a refusal is one line of JSON and exit code 1
-    assert_eq!(command(&store, "network", &words("create extra --json")), Ok(1));
+    assert_eq!(command(&store, "network", &words("create a b --json")), Ok(1));
 }
 
 #[test]

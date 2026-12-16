@@ -85,7 +85,7 @@ impl Target {
 
 /// The list of this machine's mesh, or the sentence that says it has none.
 pub fn my_list(home: &Home) -> Result<Signed, String> {
-    devices::load(home)?.ok_or_else(|| "this machine is in no mesh: `azci mesh serve` on the first machine founds one, `azci join` on the others".to_string())
+    devices::load(home)?.ok_or_else(|| "this machine is in no network: `azci network create NAME` on the first machine makes one, `azci join NAME` on the others".to_string())
 }
 
 /// The other members, by name.
@@ -134,13 +134,270 @@ pub fn hostname() -> String {
 // joining
 
 /// Where to find a member without the local network's search.
+#[derive(Debug)]
 pub struct Direct {
     pub id: EndpointId,
     pub addr: SocketAddr,
 }
 
-/// Asks the mesh of the machines on the local network to let this machine join, and waits for a person to accept (or
-/// refuse) on one of them. `say` tells the person what is going on. The list that comes back is checked and kept.
+/// Which network a machine asks to join.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct JoinWant<'a> {
+    /// The name of the network, in lower case; `None` takes the first serving machine.
+    pub network: Option<&'a str>,
+    /// The short id that the person typed.
+    pub id: Option<&'a str>,
+}
+
+impl JoinWant<'_> {
+    fn matches(&self, name: &str, id: &str) -> bool {
+        match self.network {
+            None => true,
+            Some(want) => want == name && self.id.is_none_or(|typed| typed == id),
+        }
+    }
+}
+
+/// A network as the machine that serves it tells about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    pub name: String,
+    /// The short id.
+    pub id: String,
+    pub members: usize,
+    /// The name of the machine that answered.
+    pub machine: String,
+    /// The id of the machine that answered, as the connection proved it.
+    pub device: String,
+}
+
+impl Announced {
+    /// The block that shows the person which network a request goes to: `Joining home (id a1b2c3) through device 9c8a62b5...`.
+    pub fn joining_line(&self) -> String {
+        let device: String = self.device.chars().take(8).collect();
+        format!("Joining {} (id {}) through device {device}...", self.name, self.id)
+    }
+
+    fn from_json(answer: &Value, device: String) -> Result<Announced, String> {
+        let name = text(answer, "name")?.to_string();
+        let id = text(answer, "id")?.to_string();
+        if super::names::check(&name).as_deref() != Ok(name.as_str()) || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("the machine told a name or an id of its network that is none".to_string());
+        }
+        Ok(Announced {
+            name,
+            id,
+            members: answer.get("members").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0)),
+            machine: answer.get("machine").and_then(Value::as_str).unwrap_or("").chars().take(MAX_ABOUT * 2).collect(),
+            device,
+        })
+    }
+}
+
+/// Asks a serving machine which network it is in.
+pub async fn ask_about(conn: &Connection) -> Result<Announced, String> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
+    send_json(&mut send, &json!({"t": "about"})).await?;
+    let _ = send.finish();
+    match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
+        Ok(Ok(answer)) if text(&answer, "t") == Ok("about") => Announced::from_json(&answer, conn.remote_id().to_string()),
+        Ok(Ok(answer)) => Err(text(&answer, "why").unwrap_or("an answer that is not about a network").to_string()),
+        Ok(Err(why)) => Err(why),
+        Err(_) => Err("no answer within 10 seconds".to_string()),
+    }
+}
+
+/// The networks of a list of announcements, once each: `home (id a1b2c3), lab (id d4e5f6)`.
+fn networks_line(all: &[(String, String)]) -> String {
+    let mut seen: Vec<&(String, String)> = Vec::new();
+    for one in all {
+        if !seen.contains(&one) && !one.0.is_empty() {
+            seen.push(one);
+        }
+    }
+    seen.iter().map(|(name, id)| format!("{name} (id {id})")).collect::<Vec<_>>().join(", ")
+}
+
+/// One serving machine found on the local network: its id, its addresses, the name and the short id of its network.
+type Found = (EndpointId, Vec<SocketAddr>, String, String);
+
+/// Listens on the local network for serving machines. The machines of the wanted network come first, with every other network
+/// that was announced.
+async fn search_lan(bound: &endpoint::Bound, want: &JoinWant<'_>, say: &mut (dyn FnMut(&str) + Send)) -> Result<(Vec<Found>, Vec<(String, String)>), String> {
+    let Some(mdns) = &bound.mdns else {
+        return Err(bound.lan_note.clone().unwrap_or_else(|| "the search of the local network is off".to_string()));
+    };
+    let mut events = mdns.subscribe().await;
+    say("looking for a serving machine on the local network ...");
+    let deadline = tokio::time::Instant::now() + FIND_BOX;
+    let mut settle: Option<tokio::time::Instant> = None;
+    let (mut found, mut others, mut seen): (Vec<Found>, Vec<(String, String)>, Vec<EndpointId>) = (Vec::new(), Vec::new(), Vec::new());
+    loop {
+        let until = settle.map_or(deadline, |at| at.min(deadline));
+        match tokio::time::timeout_at(until, events.next()).await {
+            Ok(Some(iroh_mdns_address_lookup::DiscoveryEvent::Discovered { endpoint_info, .. })) => {
+                let tag = endpoint_info.data.user_data().and_then(|u| endpoint::parse_tag(AsRef::<str>::as_ref(u)));
+                let Some((name, id)) = tag else { continue };
+                if seen.contains(&endpoint_info.endpoint_id) {
+                    continue;
+                }
+                seen.push(endpoint_info.endpoint_id);
+                if want.matches(&name, &id) {
+                    let addrs: Vec<SocketAddr> = endpoint_info.data.ip_addrs().copied().take(MAX_HINT_ADDRS).collect();
+                    found.push((endpoint_info.endpoint_id, addrs, name, id));
+                    // the machines of the same network that answer a moment later come with it
+                    settle.get_or_insert(tokio::time::Instant::now() + std::time::Duration::from_millis(1500));
+                } else {
+                    others.push((name, id));
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    Ok((found, others))
+}
+
+/// Asks the network that `want` names, on the machines of the local network or on the machine `direct` names, to let this
+/// machine join, and waits for a person to accept (or refuse) on one of them. `confirm` is told which network the machine
+/// serves before anything is asked of the machine: it shows the person the block and returns an error for a "no". `say` tells
+/// the person what is going on. The list that comes back is checked; it is NOT kept (the caller does that, after it has left
+/// the network of this machine, if there is one).
+#[allow(clippy::too_many_arguments)]
+pub async fn join_with(
+    home: &Home,
+    identity: &Identity,
+    want: &JoinWant<'_>,
+    name: Option<&str>,
+    direct: Option<Direct>,
+    relay: Option<&str>,
+    wait: Duration,
+    confirm: &mut (dyn FnMut(&Announced) -> Result<(), String> + Send),
+    say: &mut (dyn FnMut(&str) + Send),
+) -> Result<Signed, String> {
+    let bound = endpoint::bind(identity, relay, if direct.is_some() { Lan::Off } else { Lan::Look }).await?;
+    let my_name = name.map_or_else(hostname, clean_name);
+    let named = direct.is_some();
+    let mut last = "no machine answered".to_string();
+    let mut candidates: Vec<(EndpointId, Vec<SocketAddr>)> = Vec::new();
+    let mut failure: Option<String> = None;
+    if let Some(direct) = direct {
+        candidates.push((direct.id, vec![direct.addr]));
+    } else {
+        match search_lan(&bound, want, say).await {
+            Err(why) => failure = Some(why),
+            Ok((found, others)) => {
+                let wanted = want.network.unwrap_or("a network");
+                let mut ids: Vec<(String, String)> = found.iter().map(|f| (f.2.clone(), f.3.clone())).collect();
+                ids.sort();
+                ids.dedup();
+                if found.is_empty() {
+                    failure = Some(if others.is_empty() {
+                        format!("no machine of {wanted} was found on the local network; name one with --at ID@IP:PORT or --ssh USER@HOST")
+                    } else {
+                        format!("no machine announces {wanted} on the local network; the local network announces: {}", networks_line(&others))
+                    });
+                } else if ids.len() > 1 {
+                    failure = Some(format!("{} networks are called {wanted} on the local network: {}; name one with --id SHORT", ids.len(), networks_line(&ids)));
+                } else {
+                    candidates = found.into_iter().map(|(id, addrs, ..)| (id, addrs)).collect();
+                }
+            }
+        }
+    }
+    let result = if let Some(why) = failure {
+        Err(why)
+    } else {
+        join_candidates(home, identity, want, &my_name, named, candidates, wait, confirm, say, &bound, &mut last).await
+    };
+    bound.endpoint.close().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn join_candidates(
+    home: &Home,
+    identity: &Identity,
+    want: &JoinWant<'_>,
+    my_name: &str,
+    named: bool,
+    candidates: Vec<(EndpointId, Vec<SocketAddr>)>,
+    wait: Duration,
+    confirm: &mut (dyn FnMut(&Announced) -> Result<(), String> + Send),
+    say: &mut (dyn FnMut(&str) + Send),
+    bound: &endpoint::Bound,
+    last: &mut String,
+) -> Result<Signed, String> {
+    for (id, addrs) in candidates.into_iter().take(MAX_CANDIDATES) {
+        say(&format!("found a serving machine ({}), asking it ...", id.fmt_short()));
+        let conn = match endpoint::connect(&bound.endpoint, id, &addrs).await {
+            Ok(conn) => conn,
+            Err(why) => {
+                *last = why;
+                continue;
+            }
+        };
+        let about = match ask_about(&conn).await {
+            Ok(about) => about,
+            Err(why) => {
+                *last = why;
+                conn.close(0u32.into(), b"about");
+                continue;
+            }
+        };
+        if !want.matches(&about.name, &about.id) {
+            conn.close(0u32.into(), b"other network");
+            let wanted = match (want.network, want.id) {
+                (Some(name), Some(id)) => format!("{name} (id {id})"),
+                (Some(name), None) => name.to_string(),
+                _ => "the network you named".to_string(),
+            };
+            let why = format!("that machine is in {} (id {}), not in {wanted}", about.name, about.id);
+            if named {
+                return Err(why);
+            }
+            *last = why;
+            continue;
+        }
+        if let Err(why) = confirm(&about) {
+            conn.close(0u32.into(), b"not confirmed");
+            return Err(why);
+        }
+        let mut shown = false;
+        let mut show = |member: &str, code: &str, fp: &str| {
+            shown = true;
+            say(&format!("asking \"{member}\" to let this machine (\"{my_name}\") join {}.", about.name));
+            say(&format!("  code:         {code}"));
+            say(&format!("  fingerprint:  {fp}"));
+            say(&format!("Compare the code and the fingerprint with what \"{member}\" shows, then accept there (`azci node accept {my_name}`). The request stays open for {} minutes.", wait.as_secs() / 60));
+        };
+        let answer = pair::joiner_side(&conn, identity, my_name, Some((&about.name, &about.id)), wait, &mut show).await;
+        conn.close(0u32.into(), b"joined");
+        match answer {
+            Ok(envelope) => {
+                let list = devices::List::open(&envelope, None)?;
+                if list.name != about.name || list.short_id() != about.id {
+                    return Err(format!("the list that came back is of {} (id {}), not of {} (id {}) that the machine told", list.name, list.short_id(), about.name, about.id));
+                }
+                pair::check_joined(&list, identity, &id.to_string())?;
+                let _ = remember(home, &id.to_string(), &addrs);
+                return Ok(Signed { list, envelope });
+            }
+            Err(why) => {
+                // once the person has seen the request, a "no" or a time-out is the answer, not a reason to try another machine
+                if shown {
+                    return Err(why);
+                }
+                *last = why;
+            }
+        }
+    }
+    Err(last.clone())
+}
+
+/// Asks the machines of the local network to let this machine join: the first network that answers, kept at once. A machine
+/// that is in a network already is refused.
+#[cfg(test)]
 pub async fn join(
     home: &Home,
     identity: &Identity,
@@ -151,90 +408,36 @@ pub async fn join(
     say: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Signed, String> {
     if let Some(current) = devices::load(home)? {
-        let founder = current.list.founder().map_or("?".to_string(), |d| d.name.clone());
-        return Err(format!("this machine is a member of the mesh of {founder} already (epoch {}); `azci mesh forget` first if you want another", current.list.epoch));
+        return Err(format!("this machine is in the network {} already (epoch {}); `azci leave` first if you want another", current.list.name, current.list.epoch));
     }
-    let bound = endpoint::bind(identity, relay, if direct.is_some() { Lan::Off } else { Lan::Look }).await?;
-    let my_name = name.map_or_else(hostname, clean_name);
-    let mut last = "no machine answered".to_string();
-    let mut tried = 0;
-    let mut candidates: Vec<(EndpointId, Vec<SocketAddr>)> = Vec::new();
-    if let Some(direct) = direct {
-        candidates.push((direct.id, vec![direct.addr]));
+    let signed = join_with(home, identity, &JoinWant::default(), name, direct, relay, wait, &mut |_| Ok(()), say).await?;
+    devices::accept(home, &signed.envelope)
+}
+
+/// Tells the machine of the network of `home` that holds the owner key that this machine leaves it: that machine takes it out of
+/// the list. The error says why that machine could not be told.
+pub async fn send_leave(endpoint: &Endpoint, home: &Home, identity: &Identity) -> Result<(), String> {
+    let signed = my_list(home)?;
+    let founder = signed.list.founder().ok_or("the list names no machine with the owner key")?;
+    if founder.id == identity.id_hex() {
+        return Err("this machine holds the owner key of its network".to_string());
     }
-    if let Some(note) = &bound.lan_note {
-        last = note.clone();
-    }
-    let mut events = match &bound.mdns {
-        Some(mdns) => Some(mdns.subscribe().await),
-        None => None,
+    let id = founder.id.parse::<EndpointId>().map_err(s)?;
+    let conn = endpoint::connect(endpoint, id, &hints_of(home, &founder.id)).await?;
+    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
+    let message = super::leave::sign(identity, &signed.list.id(), super::util::now_s())?;
+    send_json(&mut send, &json!({"t": "leave", "leave": message})).await?;
+    let _ = send.finish();
+    let answer = match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
+        Ok(answer) => answer?,
+        Err(_) => return Err(format!("{} did not answer within 10 seconds", founder.name)),
     };
-    if events.is_some() {
-        say("looking for a serving machine on the local network ...");
+    conn.close(0u32.into(), b"left");
+    if text(&answer, "t") == Ok("left") {
+        Ok(())
+    } else {
+        Err(text(&answer, "why").unwrap_or("an answer that is not left").to_string())
     }
-    let deadline = tokio::time::Instant::now() + FIND_BOX;
-    let mut seen: Vec<EndpointId> = Vec::new();
-    let result = loop {
-        if candidates.is_empty() {
-            let Some(stream) = events.as_mut() else { break Err(last) };
-            let next = tokio::time::timeout_at(deadline, stream.next()).await;
-            match next {
-                Ok(Some(iroh_mdns_address_lookup::DiscoveryEvent::Discovered { endpoint_info, .. })) => {
-                    let serving = endpoint_info.data.user_data().is_some_and(|u| AsRef::<str>::as_ref(u) == BOX_TAG);
-                    if serving && !seen.contains(&endpoint_info.endpoint_id) {
-                        seen.push(endpoint_info.endpoint_id);
-                        let addrs: Vec<SocketAddr> = endpoint_info.data.ip_addrs().copied().take(MAX_HINT_ADDRS).collect();
-                        candidates.push((endpoint_info.endpoint_id, addrs));
-                    }
-                }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => break Err(if seen.is_empty() { "no serving machine was found on the local network; start `azci mesh serve` on one, or name it with --box ID --at IP:PORT".to_string() } else { last }),
-            }
-            continue;
-        }
-        let (id, addrs) = candidates.remove(0);
-        tried += 1;
-        if tried > MAX_CANDIDATES {
-            break Err(last);
-        }
-        say(&format!("found a serving machine ({}), asking it ...", id.fmt_short()));
-        let conn = match endpoint::connect(&bound.endpoint, id, &addrs).await {
-            Ok(conn) => conn,
-            Err(why) => {
-                last = why;
-                continue;
-            }
-        };
-        let mut shown = false;
-        let mut show = |member: &str, code: &str, fp: &str| {
-            shown = true;
-            say(&format!("asking \"{member}\" to let this machine (\"{my_name}\") join."));
-            say(&format!("  code:         {code}"));
-            say(&format!("  fingerprint:  {fp}"));
-            say(&format!("Compare the code and the fingerprint with what \"{member}\" shows, then accept there (`azci node accept {my_name}`). The request stays open for {} minutes.", wait.as_secs() / 60));
-        };
-        let answer = pair::joiner_side(&conn, identity, &my_name, wait, &mut show).await;
-        conn.close(0u32.into(), b"joined");
-        match answer {
-            Ok(envelope) => {
-                let list = devices::List::open(&envelope, None)?;
-                pair::check_joined(&list, identity, &id.to_string())?;
-                let signed = devices::accept(home, &envelope)?;
-                let hints: Vec<SocketAddr> = addrs.iter().copied().collect();
-                let _ = remember(home, &id.to_string(), &hints);
-                break Ok(signed);
-            }
-            Err(why) => {
-                // once the person has seen the request, a "no" or a time-out is the answer, not a reason to try another machine
-                if shown {
-                    break Err(why);
-                }
-                last = why;
-            }
-        }
-    };
-    bound.endpoint.close().await;
-    result
 }
 
 // ---------------------------------------------------------------------------------------------------------------

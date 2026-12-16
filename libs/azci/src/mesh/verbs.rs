@@ -47,40 +47,52 @@ pub fn install(store: &Store, args: &[String]) -> Result<u8, String> {
 }
 
 fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Result<u8, String> {
-    let at = args.iter().position(|a| a == "--ssh").ok_or("usage: azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME]")?;
+    const USAGE: &str = "usage: azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME]; azci install --lan USER@NAME --host-key SHA256:FP --key FILE";
+    let by_name = args.iter().any(|a| a == "--lan");
+    let word = if by_name { "--lan" } else { "--ssh" };
+    let at = args.iter().position(|a| a == word).ok_or(USAGE)?;
     if at + 1 >= args.len() {
-        return Err("--ssh needs USER@HOST[:PORT]; usage: azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME]".to_string());
+        return Err(format!("{word} needs a machine; {USAGE}"));
     }
     let target = args.remove(at + 1);
     args.remove(at);
     let mut add = vec![target];
+    if by_name {
+        #[cfg(not(feature = "lan"))]
+        return Err("this build of azci has no search of the local network (the feature lan); azci install --ssh USER@HOST --key FILE puts azci on a machine by its address".to_string());
+        #[cfg(feature = "lan")]
+        add.push("--lan".to_string());
+    }
     add.append(args);
     let node = node::add_node(store, &add)?;
-    // the listener service goes on the machine with the program: its own `azci install`, run there; a machine that cannot keep a
-    // service says why and stays an ssh machine
-    let listener = remote_listener(&node);
+    // the machine joins the network of this one: its service starts with the join; a machine that cannot keep a service says why and
+    // stays an ssh machine
+    let joined = join_network(store, &node);
     let next = format!("azci run --node {} -- 'ls'", node.name);
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "listener": listener.as_ref().ok(), "listener_error": listener.as_ref().err()}).to_string());
+        let (lines, why) = match &joined {
+            Ok(lines) => (Some(lines.clone()), None),
+            Err(why) => (None, Some(why.clone())),
+        };
+        crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": lines, "join_error": why}).to_string());
     } else {
-        match &listener {
-            Ok(lines) => lines.lines().for_each(|line| crate::say(&format!("{}: {line}", node.name))),
-            Err(why) => eprintln!("AzCI: {}: the listener service was not installed: {why}", node.name),
+        match &joined {
+            Ok(lines) => lines.iter().for_each(|line| crate::say(&format!("{}: {line}", node.name))),
+            Err(why) => eprintln!("AzCI: {}: it did not join the network: {why}", node.name),
         }
         crate::say(&format!("Next: {next}"));
     }
     Ok(0)
 }
 
-/// `azci install` on the machine that was installed over ssh: the lines it printed, or why the service was not installed.
-fn remote_listener(node: &Node) -> Result<String, String> {
-    let out = node.azci(&["install".to_string()]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
-    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
-    if out.status.success() {
-        Ok(said(&out.stdout))
-    } else {
-        let why = if out.stderr.is_empty() { said(&out.stdout) } else { said(&out.stderr) };
-        Err(why.lines().next().unwrap_or("it failed").to_string())
+/// The machine that was installed over ssh joins the network of this machine; the lines it printed.
+fn join_network(store: &Store, node: &Node) -> Result<Vec<String>, String> {
+    #[cfg(feature = "mesh")]
+    return super::net::network::bring_over_ssh(store, node);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (store, node);
+        Err("this build of azci has no network".to_string())
     }
 }
 
@@ -220,9 +232,6 @@ fn pick(name: &str, is_ssh: bool, is_mesh: bool, only_ssh: bool, only_mesh: bool
 fn remove(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut args = args.to_vec();
     let json_out = take_flag(&mut args, "--json");
-    if take_flag(&mut args, "--service") {
-        return super::remove_listener(store, json_out, &args);
-    }
     let (only_ssh, only_mesh) = (take_flag(&mut args, "--ssh"), take_flag(&mut args, "--mesh"));
     let [name] = args.as_slice() else { return Err("usage: azci remove NAME [--ssh|--mesh] [--json]".to_string()) };
     let is_ssh = node::names(store).contains(name);
@@ -234,11 +243,11 @@ fn remove(store: &Store, args: &[String]) -> Result<u8, String> {
     #[cfg(feature = "mesh")]
     {
         if kind == "mesh" {
-            let mut revoke = vec!["revoke".to_string(), name.clone()];
+            let mut take_out = vec!["remove".to_string(), name.clone()];
             if json_out {
-                revoke.push("--json".to_string());
+                take_out.push("--json".to_string());
             }
-            return super::net::cli::command(store, "mesh", &revoke);
+            return super::net::cli::command(store, "network", &take_out);
         }
     }
     debug_assert_eq!(kind, "ssh");

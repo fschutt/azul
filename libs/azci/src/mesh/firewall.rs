@@ -1,7 +1,7 @@
 //! The firewall rule of the listener: UDP port N, from the local network only, tagged `azci-listener`.
 //!
-//! `azci install`, `azci network create`, `azci join` and `azci set port N` open the port of the listener in the firewall of this
-//! machine when one is on, and `azci remove --service` closes it again. The rule is one of these, by the firewall of the machine:
+//! `azci network create`, `azci join` and `azci set port N` open the port of the listener in the firewall of this
+//! machine when one is on, and `azci uninstall` closes it again. The rule is one of these, by the firewall of the machine:
 //!
 //! - Linux, ufw: `allow from <subnet> to any port N proto udp comment azci-listener`, one rule for each private network the
 //!   machine has an address in. ufw is the firewall when it is on.
@@ -864,7 +864,7 @@ fn want_rule(sys: &Sys, backend: Backend, port: u16) -> Result<Rule, String> {
             let subnets = sys.subnets();
             if subnets.is_empty() {
                 return Err(format!(
-                    "firewall: {} is on and this machine has no address in a private network (10.x.x.x, 172.16.x.x to 172.31.x.x, 192.168.x.x); azci opens UDP port {port} for such a network only, so connect to one and run azci install again",
+                    "firewall: {} is on and this machine has no address in a private network (10.x.x.x, 172.16.x.x to 172.31.x.x, 192.168.x.x); azci opens UDP port {port} for such a network only, so connect to one and run azci network create NAME or azci join NAME again",
                     backend.word()
                 ));
             }

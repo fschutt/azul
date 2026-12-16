@@ -265,13 +265,15 @@ async fn next(recv: &mut iroh::endpoint::RecvStream, limit: Duration, what: &str
     }
 }
 
-/// The joiner's half, on a connection to a serving machine. `show` is told the member's name, the six digits and the
+/// The joiner's half, on a connection to a serving machine. `network` is the name and the short id of the network that the
+/// person asked for: the machine answers only when it serves that network. `show` is told the member's name, the six digits and the
 /// fingerprint of this machine as soon as they are known; `wait` is how long to wait for the person. Returns the list of
 /// members, as signed; the caller checks it (`devices::accept`, `check_joined`).
 pub async fn joiner_side(
     conn: &Connection,
     identity: &Identity,
     name: &str,
+    network: Option<(&str, &str)>,
     wait: Duration,
     show: &mut (dyn FnMut(&str, &str, &str) + Send),
 ) -> Result<Value, String> {
@@ -284,6 +286,7 @@ pub async fn joiner_side(
         &json!({
             "t": "join", "v": 1, "name": about.name, "os": about.os, "arch": about.arch, "azci": about.azci,
             "suite": identity.verify.suite.0, "keys": hex(&my_keys), "commit": hex(&commit_of(&nonce_j)),
+            "net": network.map(|(name, id)| json!({"name": name, "id": id})),
         }),
     )
     .await?;

@@ -1,8 +1,8 @@
 //! The listener of a machine as a service: the part of azci that takes the jobs of the machines of the network and the requests to
 //! join, kept running by the system (a systemd user unit, a launchd agent or a scheduled task) so that a person never starts it.
 //!
-//! `azci install` writes the unit on this machine, `azci join` and `azci network create` do the same once the machine is in a
-//! network, and `azci remove --service` takes it away. The unit runs the hidden `azci __serve`, which waits until the machine has a
+//! `azci join` and `azci network create` write the unit on this machine once the machine is in a
+//! network, and `azci uninstall` takes it away. The unit runs the hidden `azci __serve`, which waits until the machine has a
 //! network and then serves on the one fixed UDP port (`[mesh] port` of `ci.toml`, [`settings::LISTENER_PORT`] when it says none).
 //! While it serves it renews the file `listening` of the mesh folder every [`BEAT_S`] seconds; `azci status` and `azci list` read
 //! that file to say whether the listener runs and on which port.
@@ -34,7 +34,7 @@ use super::{
 /// The name of the unit, the label of the agent and the name of the task.
 pub const UNIT_NAME: &str = "azci-listener";
 /// The command that takes the service away, as the lines of `install` and `status` print it.
-pub const REMOVE_WORD: &str = "azci remove --service";
+pub const REMOVE_WORD: &str = "azci uninstall";
 /// The listener renews its file this often, in seconds.
 pub const BEAT_S: u64 = 15;
 /// A file that was renewed within this many seconds says the listener runs.
@@ -190,7 +190,7 @@ pub fn remove(env: &Env, unit: &Unit, run: Run, ask: Ask) -> Result<String, Stri
     }
     service::remove(env.manager, env.user_home, unit, run)?;
     clear_beat(env.home);
-    Ok(format!("removed the {} {}; the machines of the network cannot send jobs here until `azci install` is run again", env.manager.word(), unit.name))
+    Ok(format!("removed the {} {}; the machines of the network cannot send jobs here until `azci network create NAME` or `azci join NAME` is run again", env.manager.word(), unit.name))
 }
 
 /// What the machine says about its listener.
@@ -217,8 +217,8 @@ pub fn status_line(manager: Manager, unit: &Unit, state: &State) -> String {
     match (state.installed, state.running) {
         (_, Some(port)) => format!("listener: running on UDP port {port} ({what}); remove it with: {REMOVE_WORD}"),
         (true, None) if state.waiting => format!("listener: installed ({what}), waiting for a network: azci network create, or azci join; it then serves on UDP port {}", state.port),
-        (true, None) => format!("listener: installed ({what}) but not running; `azci install` starts it again, UDP port {}; remove it with: {REMOVE_WORD}", state.port),
-        (false, None) => "listener: not installed; `azci install` makes this machine take the jobs of its network".to_string(),
+        (true, None) => format!("listener: installed ({what}) but not running; `azci join NAME` starts it again, UDP port {}; remove it with: {REMOVE_WORD}", state.port),
+        (false, None) => "listener: not installed; `azci network create NAME` or `azci join NAME` makes this machine take the jobs of its network".to_string(),
     }
 }
 
@@ -272,7 +272,7 @@ pub fn install_here(store: &Store, mode: Mode) -> Result<(Installed, Manager, Un
     })
 }
 
-/// `azci install [--print] [--json] [--firewall ask|yes|no]` on this machine.
+/// `azci __install-service [--print] [--json] [--firewall ask|yes|no]` on this machine: what a machine that was installed over ssh runs.
 pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut args = args.to_vec();
     let mode = firewall::take_mode(&mut args)?;
@@ -281,7 +281,7 @@ pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
         match arg.as_str() {
             "--json" => json_out = true,
             "--print" => print = true,
-            other => return Err(format!("usage: azci install [--print] [--json] [--firewall ask|yes|no] (on this machine); azci install --ssh USER@HOST --key FILE (on another); not {other:?}")),
+            other => return Err(format!("usage: azci __install-service [--print] [--json] [--firewall ask|yes|no]; not {other:?}")),
         }
     }
     if print {
@@ -302,12 +302,12 @@ pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
-/// `azci remove --service [--json] [--firewall ask|yes|no]`: the service goes, and the rule of its port in the firewall.
+/// `azci uninstall [--json] [--firewall ask|yes|no]`: the service goes, and the rule of its port in the firewall.
 pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<u8, String> {
     let mut args = args.to_vec();
     let mode = firewall::take_mode(&mut args)?;
     if let Some(extra) = args.first() {
-        return Err(format!("`azci remove --service` takes --json and --firewall ask|yes|no, not {extra:?}"));
+        return Err(format!("`azci uninstall` takes --json, --watcher and --firewall ask|yes|no, not {extra:?}"));
     }
     let (line, closed) = with_here(store, |env, unit| {
         let line = remove(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
@@ -321,7 +321,7 @@ pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<
         for line in &closed.lines {
             crate::say(&if closed.level == firewall::Level::Blocked { format!("Next: {line}") } else { line.clone() });
         }
-        crate::say("Next: azci install   (puts it back)");
+        crate::say("Next: azci join NAME   (puts it back)");
     }
     Ok(0)
 }

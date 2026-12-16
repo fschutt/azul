@@ -1,11 +1,11 @@
-//! `azci ci watch [ci:push | ci:pr] [--remote origin] [--every S]`: a new commit on the remote is run as it arrives.
+//! `azci run ci:push --on-push [--remote origin] [--every S]`: a new commit on the remote is run as it arrives.
 //!
 //! The watcher asks the remote for its branches (`ci:push`) or its pull requests (`ci:pr`) with `git ls-remote`, which is no call of
-//! a web API and opens no port. A ref that has a new commit gets a run of `azci ci run` for that commit. The run that is still going
+//! a web API and opens no port. A ref that has a new commit gets a run of `azci run` for that commit. The run that is still going
 //! for the earlier commit of the same ref is stopped first. The first look only notes what is there: the commits that exist when
 //! the watch starts are not run.
 //!
-//! `azci ci watch` installs a user service for itself (a systemd unit, a launchd agent or a scheduled task) and says so in one line;
+//! `azci run ci:push --on-push` installs a user service for itself (a systemd unit, a launchd agent or a scheduled task) and says so in one line;
 //! the service runs the hidden `__ci-watch`. `--once` looks once and starts the runs that are due, and `--remove` takes the service
 //! away.
 
@@ -122,7 +122,7 @@ pub trait Git {
 
 /// What starts and stops the runs.
 pub trait Runs {
-    /// Starts `azci ci run` for the commit; the code of the run.
+    /// Starts `azci run ci:EVENT` for the commit; the code of the run.
     fn start(&self, word: &str, sha: &str) -> Result<Code, String>;
     /// Whether the run is still going.
     fn going(&self, run: Code) -> bool;
@@ -147,7 +147,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     let pull_requests = match name.as_str() {
         "push" => false,
         "pull_request" => true,
-        other => return Err(format!("`azci ci watch` follows ci:push and ci:pr, not {other}\nNext: azci ci run ci:{other} runs that event once")),
+        other => return Err(format!("`azci run ci:push --on-push` follows ci:push and ci:pr, not {other}\nNext: azci run ci:{other} runs that event once")),
     };
     let answer = watch.git.ls_remote(&watch.remote, pull_requests).map_err(|why| format!("{}: {why}\nNext: check the remote with `git ls-remote {}`", watch.remote, watch.remote))?;
     let current = parse_refs(&answer, pull_requests);
@@ -267,7 +267,7 @@ impl Runs for RealRuns {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci ci watch [ci:push | ci:pr] [--remote NAME] [--every SECONDS] [--parallel N] [--manifest FILE] [--once | --remove]";
+const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arguments {
@@ -318,7 +318,7 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                 named = true;
                 out.word = word.to_string();
             }
-            other => return Err(format!("{other:?}: `azci ci watch` follows ci:push or ci:pr\n{USAGE}")),
+            other => return Err(format!("{other:?}: `azci run ci:push --on-push` follows ci:push or ci:pr\n{USAGE}")),
         }
     }
     if out.once && out.remove {
@@ -346,7 +346,7 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
         args,
         folder: repo.to_path_buf(),
         env: service::env_for(store, node_dir),
-        about: format!("azci ci watch {} {} in {}", arguments.remote, arguments.word, repo.display()),
+        about: format!("azci run {1} --on-push --remote {0} in {2}", arguments.remote, arguments.word, repo.display()),
     }
 }
 
@@ -357,7 +357,7 @@ fn home_dir() -> Result<PathBuf, String> {
 /// The one line that says what was installed, which port it opens (none) and how to take it away.
 pub fn installed_line(manager: Manager, unit: &Unit, arguments: &Arguments) -> String {
     format!(
-        "installed the {} {}: it looks at {} every {} s and runs {} for each new commit; it opens no port; remove it with: azci ci watch {} --remote {} --remove",
+        "installed the {} {}: it looks at {} every {} s and runs {} for each new commit; it opens no port; remove it with: azci uninstall --watcher {} --remote {}",
         manager.word(),
         unit.name,
         arguments.remote,
@@ -368,7 +368,7 @@ pub fn installed_line(manager: Manager, unit: &Unit, arguments: &Arguments) -> S
     )
 }
 
-/// `azci ci watch ...`
+/// `azci run ci:push --on-push ...` and `azci uninstall --watcher ...`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (arguments, notes) = parse(args)?;
     for note in &notes {
@@ -380,7 +380,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if arguments.once {
         return once(store, &arguments, &repo, &exe);
     }
-    let manager = service::manager_here().ok_or("no service manager on this system\nNext: azci ci watch --once, from a timer of your own")?;
+    let manager = service::manager_here().ok_or("no service manager on this system\nNext: azci run ci:push --on-push --once, from a timer of your own")?;
     let node_dir = crate::nodehome::node_dir()?;
     let unit = unit_of(&arguments, &repo, &exe, store, &node_dir);
     let home = home_dir()?;
@@ -390,7 +390,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     service::install(manager, &home, &unit, &mut service::run_for_real).map_err(|why| {
-        format!("{why}\nNext: azci ci watch {} --remote {} --once looks once, from a timer of your own", arguments.word, arguments.remote)
+        format!("{why}\nNext: azci run {} --on-push --remote {} --once looks once, from a timer of your own", arguments.word, arguments.remote)
     })?;
     crate::say(&installed_line(manager, &unit, &arguments));
     Ok(0)

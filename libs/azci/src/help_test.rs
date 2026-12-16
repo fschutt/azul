@@ -71,7 +71,7 @@ fn reads_as_a_command(line: &str, parsers: bool) -> Result<(), String> {
     let mut args = Vec::new();
     let mut it = words.into_iter();
     while let Some(word) = it.next() {
-        if word == "--node" || word == "--via" {
+        if word == "--node" || word == "--via" || (args.first().is_some_and(|a| a == "run") && (word == "-n" || word == "--network")) {
             it.next();
         } else {
             args.push(word);
@@ -88,9 +88,12 @@ fn reads_as_a_command(line: &str, parsers: bool) -> Result<(), String> {
         return Ok(());
     }
     let read = match cmd.name {
+        "run" if rest.iter().any(|a| a == "--on-push") => {
+            let kept: Vec<String> = rest.iter().filter(|a| *a != "--on-push").cloned().collect();
+            crate::ci_watch::parse(&kept).map(|_| ())
+        }
         "run" if rest.first().is_some_and(|a| crate::is_ci_form(a)) => crate::ci_run::parse(rest).map(|_| ()),
         "run" => crate::parse_run(rest).map(|_| ()),
-        "ci run" => crate::ci_run::parse(rest).map(|_| ()),
         "check" => crate::check::accepts(rest),
         "plan" => crate::plan::accepts(rest),
         "wait" => crate::follow::parse_wait(rest).map(|_| ()),
@@ -132,7 +135,7 @@ static NOT_LISTED: [(&str, &str); 7] = [
 ];
 
 /// The words of the dispatch that exist in a build with the mesh only.
-static MESH_WORDS: [&str; 8] = ["mesh", "join", "requests", "accept", "refuse", "update", "network", "set"];
+static MESH_WORDS: [&str; 9] = ["mesh", "join", "leave", "requests", "accept", "refuse", "update", "network", "set"];
 
 #[test]
 fn every_command_of_the_dispatch_is_in_the_help_and_every_command_in_the_help_exists() {
@@ -296,7 +299,7 @@ fn help_answers_before_anything_runs_and_leaves_a_command_alone() {
     assert_eq!(asked("run --help").unwrap().unwrap(), run);
     assert_eq!(asked("run ci:push -h").unwrap().unwrap(), run);
     assert_eq!(asked("--node box run --help").unwrap().unwrap(), run);
-    assert_eq!(asked("ci run --help").unwrap().unwrap(), command_text(find(&["ci", "run"]).unwrap()));
+    assert_eq!(asked("uninstall --watcher --help").unwrap().unwrap(), command_text(find(&["uninstall"]).unwrap()));
     // the words after `--` are the command of a job
     assert!(asked("run -- grep -h x").is_none());
     assert!(asked("run --json -- cargo --help").is_none());
@@ -449,4 +452,52 @@ fn the_short_help_names_the_window_word_and_says_why_none_opens() {
     }
     assert!(with.lines().all(|l| l.len() <= 80));
     assert!(with.is_ascii());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the words that other words have taken over
+
+fn said(name: &str, rest: &str) -> Option<String> {
+    crate::removed_word(name, &rest.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+}
+
+#[test]
+fn every_removed_spelling_answers_one_line_that_names_the_word_to_type() {
+    for (name, rest, names) in [
+        ("setup", "", "tool store"),
+        ("install", "", "azci install --ssh USER@HOST --key FILE"),
+        ("install", "--print", "azci network create NAME"),
+        ("ci", "run ci:push", "azci run ci:push"),
+        ("ci", "watch", "azci run ci:push --on-push"),
+        ("ci", "watch --remove", "azci uninstall --watcher"),
+        ("ci", "status", "azci status"),
+        ("ci", "cancel abc-defg-hij", "azci cancel CODE"),
+        ("ci", "", "azci watch CODE"),
+        ("remove", "--service", "azci uninstall"),
+    ] {
+        let line = said(name, rest).unwrap_or_else(|| panic!("azci {name} {rest} gives no answer"));
+        assert!(line.contains(names) && line.lines().count() == 1, "azci {name} {rest}: {line}");
+    }
+    // the forms that exist are no removed spelling
+    for (name, rest) in [("install", "--ssh me@box --key k"), ("install", "--lan me@box --key k"), ("install", "claude"), ("remove", "box"), ("remove", "box --ssh"), ("run", "ci:push"), ("status", ""), ("watch", "")] {
+        assert_eq!(said(name, rest), None, "azci {name} {rest}");
+    }
+}
+
+#[test]
+fn n_and_network_are_taken_out_of_azci_run_only() {
+    let take = |text: &str| crate::take_network(&text.split_whitespace().map(str::to_string).collect::<Vec<_>>());
+    let (network, rest) = take("run -n office -- cargo test").unwrap();
+    assert_eq!((network.as_deref(), rest.join(" ")), (Some("office"), "run -- cargo test".to_string()));
+    let (network, rest) = take("run --network office --json -- echo -n x").unwrap();
+    assert_eq!((network.as_deref(), rest.join(" ")), (Some("office"), "run --json -- echo -n x".to_string()));
+    // after `--` the words belong to the command of the job
+    let (network, rest) = take("run -- echo -n x").unwrap();
+    assert_eq!((network, rest.join(" ")), (None, "run -- echo -n x".to_string()));
+    // the other commands keep their own flags: plan and check read --network themselves, logs answers for -n
+    for text in ["plan f.yml --network fake:n.toml", "check f.yml --network none", "logs abc -n 5"] {
+        let (network, rest) = take(text).unwrap();
+        assert_eq!((network, rest.join(" ")), (None, text.to_string()));
+    }
+    assert!(take("run -n").unwrap_err().contains("-n needs the name of a network"));
 }

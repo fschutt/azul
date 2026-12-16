@@ -19,7 +19,7 @@ fn addresses_are_kept_by_id_and_capped() {
 #[test]
 fn the_other_members_are_found_by_name_or_alone() {
     let home = Home::at(scratch("client-targets"));
-    assert!(targets(&home, "x").unwrap_err().contains("in no mesh"));
+    assert!(targets(&home, "x").unwrap_err().contains("in no network"));
     let (owner, me, other) = (Owner::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
     let mut list = devices::found(&home, &owner, &me, "pc").unwrap().list;
     assert!(target_named(&home, &me.id_hex(), None).unwrap_err().contains("only member"));

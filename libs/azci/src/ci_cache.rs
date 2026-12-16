@@ -1,4 +1,4 @@
-//! What `azci ci run` remembers from run to run, and where a job goes because of it.
+//! What `azci run ci:push` remembers from run to run, and where a job goes because of it.
 //!
 //! A job that passed is recorded under its print: a digest of the text of its workflow file, the files of the checkout that it reads (the
 //! other workflow files are left out; a job that takes no checkout reads none, and one with a `sparse-checkout` reads those paths), the digests of the tools it uses, the engine, the version of azci

@@ -195,7 +195,7 @@ fn ci_pr_follows_the_pull_requests_and_ci_push_the_branches() {
 fn another_event_is_not_followed_and_the_next_line_says_how_to_run_it() {
     let (git, runs) = (FakeGit::default(), FakeRuns::default());
     let why = look(&watch(&git, &runs, "ci:schedule"), &mut State::default()).unwrap_err();
-    assert!(why.contains("follows ci:push and ci:pr, not schedule") && why.contains("Next: azci ci run ci:schedule"), "{why}");
+    assert!(why.contains("follows ci:push and ci:pr, not schedule") && why.contains("Next: azci run ci:schedule"), "{why}");
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn the_service_runs_the_hidden_entry_in_the_folder_and_the_line_says_how_to_remo
     let line = installed_line(Manager::Systemd, &unit, &a);
     assert_eq!(
         line,
-        "installed the systemd user unit azci-watch-proj-up-ci-pr: it looks at up every 60 s and runs ci:pr for each new commit; it opens no port; remove it with: azci ci watch ci:pr --remote up --remove"
+        "installed the systemd user unit azci-watch-proj-up-ci-pr: it looks at up every 60 s and runs ci:pr for each new commit; it opens no port; remove it with: azci uninstall --watcher ci:pr --remote up"
     );
     // the arguments of the unit are the arguments of the watch
     assert_eq!(parse(&unit.args[1..]).unwrap().0, a);

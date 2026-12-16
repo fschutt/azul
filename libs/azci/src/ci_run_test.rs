@@ -677,7 +677,7 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
     for bad in ["ci:push a.yml", "ci:push ci:pr", "--parallel 0", "--parallel x", "--parallel", "--wat"] {
         assert!(parse(&words(bad)).is_err(), "{bad}");
     }
-    assert!(parse(&words("--wat")).unwrap_err().contains("usage: azci ci run"));
+    assert!(parse(&words("--wat")).unwrap_err().contains("usage: azci run [ci:push"));
 }
 
 #[test]
@@ -814,9 +814,9 @@ fn a_run_goes_on_until_it_has_a_summary_or_is_cancelled() {
 fn a_run_that_is_not_there_says_how_to_find_the_runs() {
     let store = store_in("nocancel");
     let why = cancel_run(&store, c(3)).unwrap_err();
-    assert_eq!(why, format!("there is no run {}\nNext: azci ci status shows the runs", c(3)));
+    assert_eq!(why, format!("there is no run {}\nNext: azci status shows the runs", c(3)));
     assert_eq!(status_text(&store, Some(c(3))).unwrap_err(), why);
-    assert_eq!(status_text(&store, None).unwrap(), "no runs yet\nNext: azci ci run");
+    assert_eq!(status_text(&store, None).unwrap(), "no runs yet\nNext: azci run ci:push");
 }
 
 #[cfg(unix)]
@@ -868,7 +868,7 @@ fn the_status_lists_the_runs_and_names_the_jobs_of_one() {
     assert!(one.starts_with(&format!("run {}: done (ci:push)\n  build  passed  job {}", c(7), c(214))), "{one}");
     assert!(one.contains(&format!("  test  failed  job {}  step 3 cargo test: exit 101", c(215))), "{one}");
     assert!(one.contains("  mac  blocked  it runs on macOS"), "{one}");
-    assert!(status_text(&store, Some(c(8))).unwrap().ends_with(&format!("Next: azci ci cancel {} stops it", c(8))));
+    assert!(status_text(&store, Some(c(8))).unwrap().ends_with(&format!("Next: azci cancel {} stops it", c(8))));
 }
 
 #[test]
@@ -876,4 +876,49 @@ fn a_run_made_by_the_watcher_has_its_code_given() {
     assert_eq!(parse(&words(&format!("ci:push --ref abc1234 --run {}", c(12)))).unwrap().run, Some(c(12)));
     let why = parse(&words("--run x")).unwrap_err();
     assert!(why.contains("is not a job code"), "{why}");
+}
+
+#[test]
+fn a_run_code_is_told_from_a_job_code_by_its_folder() {
+    let store = store_in("runof");
+    let one = vec![c(40).to_string()];
+    assert_eq!(run_of(&store, &one), None, "no folder");
+    fs::create_dir_all(store.root.join("ci").join(c(40).to_string())).unwrap();
+    assert_eq!(run_of(&store, &one), Some(c(40)));
+    assert_eq!(run_of(&store, &[]), None);
+    assert_eq!(run_of(&store, &words("--json")), None);
+    assert_eq!(run_of(&store, &words("abc")), None);
+}
+
+#[test]
+fn the_status_names_the_runs_that_go_on_and_how_to_follow_or_stop_them() {
+    let store = store_in("goinglines");
+    assert!(going_lines(&store).is_empty());
+    let dir_of = |n: u64| store.root.join("ci").join(c(n).to_string());
+    fs::create_dir_all(dir_of(51)).unwrap();
+    fs::create_dir_all(dir_of(52)).unwrap();
+    fs::write(dir_of(52).join("cancelled"), "").unwrap();
+    assert_eq!(going_lines(&store), [format!("run {0}  running  (azci watch {0} follows it, azci cancel {0} stops it)", c(51))]);
+}
+
+#[test]
+fn watching_a_run_ends_with_the_exit_code_of_its_jobs() {
+    let store = store_in("watchrun");
+    let dir_of = |n: u64| store.root.join("ci").join(c(n).to_string());
+    let (entries, done) = finished();
+    let doc = summary_json(c(61), "ci:push", &entries, &done, 150);
+    fs::create_dir_all(dir_of(61)).unwrap();
+    fs::write(dir_of(61).join("run.json"), serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(watch_run(&store, &[c(61).to_string()]).unwrap(), 1, "a job of the sample failed");
+    fs::create_dir_all(dir_of(62)).unwrap();
+    fs::write(dir_of(62).join("cancelled"), "").unwrap();
+    assert_eq!(watch_run(&store, &[c(62).to_string()]).unwrap(), 130);
+    fs::create_dir_all(dir_of(63)).unwrap();
+    fs::write(dir_of(63).join("run.json"), "{\"jobs\":[{\"id\":\"a\",\"state\":\"passed\"}]}").unwrap();
+    assert_eq!(watch_run(&store, &[c(63).to_string()]).unwrap(), 0);
+    // a run that goes on: the time is out after the first look
+    fs::create_dir_all(dir_of(64)).unwrap();
+    assert_eq!(watch_run(&store, &[c(64).to_string(), "--timeout".to_string(), "1s".to_string()]).unwrap(), crate::follow::STILL_RUNNING);
+    assert!(watch_run(&store, &[c(61).to_string(), c(62).to_string()]).is_err());
+    assert!(watch_run(&store, &[c(61).to_string(), "--hook".to_string(), "x".to_string()]).is_err());
 }

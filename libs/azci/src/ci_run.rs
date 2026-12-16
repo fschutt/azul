@@ -1,4 +1,4 @@
-//! `azci ci run [ci:push | ci:pr | FILE...] [--ref REF] [--parallel N] [--dry] [--json]`: the CI files that an event starts,
+//! `azci run [ci:push | ci:pr | FILE...] [--ref REF] [--parallel N] [--dry] [--json]`: the CI files that an event starts,
 //! run as jobs.
 //!
 //! The plan comes from the files of the checkout (or of `--ref`) and from what `azci check` says of each job. A job that can run
@@ -813,7 +813,7 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci ci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node here] [--parallel N] [--no-cache] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node here] [--parallel N] [--no-cache] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -896,7 +896,7 @@ fn checkout_of(repo: &Path, reference: &str, dir: &Path) -> Result<PathBuf, Stri
             Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
         }
     };
-    let sha = git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| format!("--ref {reference}: {why}\nNext: azci ci run --ref a branch, a tag or a commit that this repository has"))?;
+    let sha = git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| format!("--ref {reference}: {why}\nNext: azci run ci:push --ref a branch, a tag or a commit that this repository has"))?;
     let tree = dir.join("tree");
     git(&["worktree", "add", "--detach", &tree.display().to_string(), &sha])?;
     Ok(tree)
@@ -907,12 +907,12 @@ fn forget_checkout(repo: &Path, tree: &Path) {
     let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "remove", "--force"]).arg(tree).output();
 }
 
-/// `azci ci run ...`
+/// `azci run ci:EVENT ...` and `azci run FILE.yml ...`
 pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
     if options.node.as_deref().is_some_and(|n| n != "here") {
         return Err(format!(
-            "--node {}: `azci ci run` starts its jobs on this machine\nNext: run `azci ci run` on that machine",
+            "--node {}: `azci run ci:push` starts its jobs on this machine\nNext: run `azci run ci:push` on that machine",
             options.node.unwrap_or_default()
         ));
     }
@@ -1080,12 +1080,12 @@ fn stop_workspace(store: &Store, code: Code) -> bool {
     true
 }
 
-/// Stops a run: the `azci job` of each of its jobs, the guest job each has going, and the `azci ci run` that drives them. The number
+/// Stops a run: the `azci job` of each of its jobs, the guest job each has going, and the `azci run` that drives them. The number
 /// of jobs that were stopped.
 pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
     let dir = store.root.join("ci").join(run.to_string());
     if !dir.is_dir() {
-        return Err(format!("there is no run {run}\nNext: azci ci status shows the runs"));
+        return Err(format!("there is no run {run}\nNext: azci status shows the runs"));
     }
     let files: Vec<(String, String)> = fs::read_dir(&dir)
         .into_iter()
@@ -1118,9 +1118,11 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
 pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
     let root = store.root.join("ci");
     let state_of = |dir: &Path| -> (String, Value) {
+        let cancelled = dir.join("cancelled").exists();
         match fs::read_to_string(dir.join("run.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            Some(doc) if cancelled => ("cancelled".to_string(), doc),
             Some(doc) => ("done".to_string(), doc),
-            None if dir.join("cancelled").exists() => ("cancelled".to_string(), Value::Null),
+            None if cancelled => ("cancelled".to_string(), Value::Null),
             None => ("running".to_string(), Value::Null),
         }
     };
@@ -1128,7 +1130,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
     if let Some(run) = run {
         let dir = root.join(run.to_string());
         if !dir.is_dir() {
-            return Err(format!("there is no run {run}\nNext: azci ci status shows the runs"));
+            return Err(format!("there is no run {run}\nNext: azci status shows the runs"));
         }
         let (state, doc) = state_of(&dir);
         let mut lines = vec![format!("run {run}: {state}{}", doc["event"].as_str().map_or(String::new(), |e| format!(" ({e})")))];
@@ -1138,7 +1140,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
             lines.push(format!("  {}  {}{number}{reason}", job["id"].as_str().unwrap_or(""), job["state"].as_str().unwrap_or("")));
         }
         if state == "running" {
-            lines.push(format!("Next: azci ci cancel {run} stops it"));
+            lines.push(format!("Next: azci cancel {run} stops it"));
         }
         return Ok(lines.join("\n"));
     }
@@ -1151,7 +1153,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
         .collect();
     runs.sort_unstable_by(|a, b| b.cmp(a));
     if runs.is_empty() {
-        return Ok("no runs yet\nNext: azci ci run".to_string());
+        return Ok("no runs yet\nNext: azci run ci:push".to_string());
     }
     let lines: Vec<String> = runs
         .iter()
@@ -1169,29 +1171,64 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-/// `azci ci ...`
-pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
-    const USAGE_ALL: &str = "usage: azci ci run [ci:push | ci:pr | FILE.yml...] [--ref REF] [--parallel N] [--no-cache] [--dry] [--json]\n       azci ci watch [ci:push | ci:pr] [--remote NAME] [--every SECONDS] [--once | --remove]\n       azci ci status [CODE]\n       azci ci cancel CODE";
-    match args.split_first() {
-        Some((verb, rest)) if verb == "run" => run_command(store, rest),
-        Some((verb, rest)) if verb == "watch" => crate::ci_watch::command(store, rest),
-        Some((verb, rest)) if verb == "status" => {
-            let run = match rest {
-                [] => None,
-                [n] => Some(Code::read(n)?),
-                _ => return Err(USAGE_ALL.to_string()),
-            };
-            crate::say(&status_text(store, run)?);
-            Ok(0)
+/// The code of a CI run (the one `azci run ci:push` prints) that the first word of `rest` is; `None` for a job code and for words that
+/// are no code. `status`, `watch` and `cancel` answer for a run when it is one.
+pub fn run_of(store: &Store, rest: &[String]) -> Option<Code> {
+    let code = Code::parse(rest.first()?)?;
+    store.root.join("ci").join(code.to_string()).is_dir().then_some(code)
+}
+
+/// The lines of `azci status` for the runs that are going: one line each, at most five.
+pub fn going_lines(store: &Store) -> Vec<String> {
+    let root = store.root.join("ci");
+    let mut going: Vec<(std::time::SystemTime, Code)> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok()?, Code::parse(e.file_name().to_str()?)?)))
+        .filter(|(_, run)| is_going(store, *run))
+        .collect();
+    going.sort_unstable_by(|a, b| b.cmp(a));
+    going.iter().take(5).map(|(_, run)| format!("run {run}  running  (azci watch {run} follows it, azci cancel {run} stops it)")).collect()
+}
+
+/// `azci watch RUN [--timeout T] [--json]`: a line each time the run changes, until it has ended or the time is out. Exit 0 when no job
+/// failed, 1 when one did, 130 for a run that was cancelled, 10 when the time ran out.
+pub fn watch_run(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let args = crate::follow::parse_watch(rest)?;
+    let [run] = args.ids.as_slice() else { return Err("azci watch follows the jobs of one run (azci watch RUN) or any number of jobs (azci watch JOB JOB)".to_string()) };
+    if args.hook.is_some() {
+        return Err("--hook goes with the code of a job: azci watch JOB --hook COMMAND".to_string());
+    }
+    for note in &args.notes {
+        eprintln!("AzCI: {note}");
+    }
+    let dir = store.root.join("ci").join(run.to_string());
+    let began = Instant::now();
+    let mut last = String::new();
+    loop {
+        let text = status_text(store, Some(*run))?;
+        if text != last {
+            if args.json {
+                let state = if is_going(store, *run) { "running" } else if dir.join("cancelled").exists() { "cancelled" } else { "done" };
+                crate::say(&json!({"v": 1, "run": run.to_string(), "state": state, "text": text}).to_string());
+            } else {
+                crate::say(&text);
+            }
+            last = text;
         }
-        Some((verb, rest)) if verb == "cancel" => {
-            let [n] = rest else { return Err(USAGE_ALL.to_string()) };
-            let run = Code::read(n)?;
-            let stopped = cancel_run(store, run)?;
-            crate::say(&format!("run {run} stopped: {stopped} jobs"));
-            Ok(0)
+        if !is_going(store, *run) {
+            if dir.join("cancelled").exists() {
+                return Ok(130);
+            }
+            let doc = fs::read_to_string(dir.join("run.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+            let failed = doc["jobs"].as_array().is_some_and(|jobs| jobs.iter().any(|j| j["state"] == "failed"));
+            return Ok(u8::from(failed));
         }
-        _ => Err(USAGE_ALL.to_string()),
+        if args.timeout.is_some_and(|limit| began.elapsed() >= limit) {
+            return Ok(crate::follow::STILL_RUNNING);
+        }
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

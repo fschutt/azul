@@ -28,7 +28,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     }
 }
 
-/// `azci install` on this machine: the listener service.
+/// The listener service of this machine (`network create` and `join` install it).
 pub fn install_listener(store: &Store, args: &[String]) -> Result<u8, String> {
     #[cfg(feature = "mesh")]
     return listener::install_command(store, args);
@@ -39,7 +39,7 @@ pub fn install_listener(store: &Store, args: &[String]) -> Result<u8, String> {
     }
 }
 
-/// `azci remove --service`: the listener service of this machine goes.
+/// `azci uninstall`: the listener service of this machine goes.
 pub fn remove_listener(store: &Store, json_out: bool, args: &[String]) -> Result<u8, String> {
     #[cfg(feature = "mesh")]
     return listener::remove_command(store, json_out, args);
@@ -48,6 +48,26 @@ pub fn remove_listener(store: &Store, json_out: bool, args: &[String]) -> Result
         let _ = (store, json_out, args);
         Err("this build of azci has no mesh, so it has no listener service".to_string())
     }
+}
+
+/// What `-n NAME` and `--network NAME` accept: the name of the network of this machine and the hosted network of Azlin.
+pub fn check_selected(asked: &str) -> Result<(), String> {
+    #[cfg(feature = "mesh")]
+    return net::network::check_selected(asked);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = asked;
+        Err(format!("This machine is in no network; -n takes the name of the network of this machine or {}", "ci.azlin.io"))
+    }
+}
+
+/// The line `azci status` prints for the network of this machine; `None` for a machine in no network and in a build without the
+/// mesh.
+pub fn network_status() -> Option<String> {
+    #[cfg(feature = "mesh")]
+    return net::network::status_line();
+    #[cfg(not(feature = "mesh"))]
+    None
 }
 
 /// The line `azci status` prints for the listener service; `None` in a build without the mesh, on a system without a service

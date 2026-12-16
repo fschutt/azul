@@ -40,6 +40,7 @@ use super::{
     endpoint,
     exec::{Executor, Finished, Running},
     keys::{Identity, Owner},
+    leave,
     limits::*,
     pair::{self, Asking},
     release,
@@ -143,9 +144,9 @@ pub fn write_decision(home: &Home, handle: &str, verb: &str, from: &str) -> Resu
 impl Server {
     pub fn new(config: Config) -> Result<Arc<Server>, String> {
         let Config { home, identity, owner, name, exec, store, limit_bytes, request_lifetime, quiet } = config;
-        let signed = devices::load(&home)?.ok_or("this machine is in no mesh: found one with `azci mesh serve`, or `azci join`")?;
+        let signed = devices::load(&home)?.ok_or("this machine is in no network: `azci network create NAME` makes one, `azci join NAME` joins one")?;
         if signed.list.find(&identity.id_hex()).is_none() {
-            return Err("this machine is not in the list of members of its mesh any more (the founder removed it?); `azci mesh forget`, then `azci join`".to_string());
+            return Err("this machine is not in the list of members of its network (the machine that holds the owner key took it out); `azci leave`, then `azci join NAME`".to_string());
         }
         if let Some(owner) = &owner {
             if hex(&owner.verify.to_bytes()) != signed.list.owner_keys {
@@ -216,7 +217,7 @@ impl Server {
 
     /// Changes the list (only the founder can) and keeps it, signed. One change at a time.
     pub fn edit_list<T>(&self, change: impl FnOnce(&mut List) -> Result<T, String>) -> Result<(T, Signed), String> {
-        let owner = self.owner.as_ref().ok_or("only the founder changes the list of members")?;
+        let owner = self.owner.as_ref().ok_or("only the machine with the owner key changes the list of members")?;
         let _guard = locked(&self.list_lock);
         let mut list = self.list()?.list;
         let out = change(&mut list)?;
@@ -225,7 +226,7 @@ impl Server {
     }
 
     fn founder_name(&self) -> String {
-        self.list().ok().and_then(|signed| signed.list.founder().map(|d| d.name.clone())).unwrap_or_else(|| "the founder".to_string())
+        self.list().ok().and_then(|signed| signed.list.founder().map(|d| d.name.clone())).unwrap_or_else(|| "the machine with the owner key".to_string())
     }
 
     // -------------------------------------------------------------------------------------------------------
@@ -347,7 +348,7 @@ impl Server {
             self.say(&format!("  compare the code and the fingerprint with the screen of \"{name}\", then:  azci node accept {handle}   or   azci node refuse {handle}"));
         } else {
             let founder = self.founder_name();
-            self.say(&format!("  only the founder ({founder}) accepts. Compare the screens, then:  azci node ask {handle}  (sends it to {founder} with the same code and fingerprint)   or   azci node refuse {handle}"));
+            self.say(&format!("  only {founder}, which holds the owner key, accepts. Compare the screens, then:  azci node ask {handle}  (sends it to {founder} with the same code and fingerprint)   or   azci node refuse {handle}"));
         }
     }
 
@@ -385,7 +386,7 @@ impl Server {
                 }
                 Err(why) => self.say(&format!("the list of members: {why}")),
             },
-            _ => self.say("type `accept NAME`, `refuse NAME`, `ask NAME` (a member that is not the founder), `requests`, `list` or `quit`"),
+            _ => self.say("type `accept NAME`, `refuse NAME`, `ask NAME` (a machine without the owner key), `requests`, `list` or `quit`"),
         }
     }
 
@@ -442,7 +443,7 @@ impl Server {
             }
             "accept" => {
                 if self.owner.is_none() {
-                    return Err(format!("only the founder ({}) accepts; `azci node ask {handle}` sends the request to it", self.founder_name()));
+                    return Err(format!("only {}, which holds the owner key, accepts; `azci node ask {handle}` sends the request to it", self.founder_name()));
                 }
                 let mut request = self.take(handle)?;
                 let device = request.asking.device();
@@ -473,23 +474,23 @@ impl Server {
     /// A member that is not the founder sends the request to the founder: the same code and fingerprint, computed again there.
     async fn ask(self: &Arc<Self>, handle: &str) -> Result<String, String> {
         if self.owner.is_some() {
-            return Err("this machine is the founder: it accepts, it has nobody to ask".to_string());
+            return Err("this machine holds the owner key: it accepts, it has nobody to ask".to_string());
         }
         let (asking, left) = {
             let requests = locked(&self.requests);
             let request = requests.iter().find(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?;
             if request.asked {
-                return Err("the request was sent to the founder already; its answer comes here".to_string());
+                return Err("the request was sent to the machine that holds the owner key already; its answer comes here".to_string());
             }
             (request.asking.clone(), request.deadline.saturating_duration_since(Instant::now()))
         };
         if left.is_zero() {
             return Err("the request expired".to_string());
         }
-        let founder = self.list()?.list.founder().cloned().ok_or("the list has no founder")?;
+        let founder = self.list()?.list.founder().cloned().ok_or("the list names no machine with the owner key")?;
         let endpoint = locked(&self.endpoint).clone().ok_or("this machine is not on the network")?;
-        let id: EndpointId = founder.id.parse().map_err(|e| format!("the id of the founder: {e}"))?;
-        let unreachable = |why: String| format!("the founder {} is not reachable now ({why}); the request stays open until it expires, ask again when it is there", founder.name);
+        let id: EndpointId = founder.id.parse().map_err(|e| format!("the id of the machine with the owner key: {e}"))?;
+        let unreachable = |why: String| format!("{} (the machine that holds the owner key) is not reachable now ({why}); the request stays open until it expires, ask again when it is there", founder.name);
         let conn = endpoint::connect(&endpoint, id, &client::hints_of(&self.home, &founder.id)).await.map_err(&unreachable)?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
         send_json(&mut send, &pair::relay_message(&asking)).await.map_err(&unreachable)?;
@@ -501,8 +502,8 @@ impl Server {
         };
         match text(&seen, "t")? {
             "join-relay-seen" => {}
-            "join-relay-no" => return Err(format!("the founder does not take it: {}", text(&seen, "why").unwrap_or("no reason given"))),
-            _ => return Err("the founder answered something other than a receipt".to_string()),
+            "join-relay-no" => return Err(format!("the machine that holds the owner key refuses it: {}", text(&seen, "why").unwrap_or("no reason given"))),
+            _ => return Err("the machine that holds the owner key answered something other than a receipt".to_string()),
         }
         let reply = {
             let mut requests = locked(&self.requests);
@@ -518,20 +519,20 @@ impl Server {
         tokio::spawn(async move {
             let message = match tokio::time::timeout(left, recv_json(&mut recv)).await {
                 Ok(Ok(message)) => message,
-                Ok(Err(why)) => json!({"t": "join-relay-no", "why": format!("the answer of the founder did not come: {why}")}),
-                Err(_) => json!({"t": "join-relay-no", "why": "the founder did not answer in time"}),
+                Ok(Err(why)) => json!({"t": "join-relay-no", "why": format!("the answer of the machine that holds the owner key did not come: {why}")}),
+                Err(_) => json!({"t": "join-relay-no", "why": "the machine that holds the owner key did not answer in time"}),
             };
             conn.close(0u32.into(), b"done");
             let outcome: Answer = match text(&message, "t") {
                 Ok("join-relay-ok") => match message.get("list") {
                     Some(envelope) => me.take_list(envelope, &joiner),
-                    None => Err("the founder's answer has no list".to_string()),
+                    None => Err("the answer of the machine that holds the owner key has no list".to_string()),
                 },
                 Ok(_) => Err(format!("refused by {founder_name}: {}", text(&message, "why").unwrap_or("no reason given"))),
                 Err(why) => Err(why),
             };
             match &outcome {
-                Ok(_) => me.say(&format!("the founder {founder_name} accepted \"{handle}\"")),
+                Ok(_) => me.say(&format!("{founder_name}, which holds the owner key, accepted \"{handle}\"")),
                 Err(why) => me.say(&format!("\"{handle}\": {why}")),
             }
             if let Some(reply) = reply {
@@ -539,14 +540,14 @@ impl Server {
             }
             let _ = me.take(&handle);
         });
-        Ok(format!("sent \"{}\" to the founder {}: it shows the same code and fingerprint; its answer comes here", asking.about.name, founder.name))
+        Ok(format!("sent \"{}\" to {}, which holds the owner key: it shows the same code and fingerprint; its answer comes here", asking.about.name, founder.name))
     }
 
     /// The list the founder signed, taken in if it is newer, handed on to the joiner if it has the joiner in it.
     fn take_list(&self, envelope: &Value, joiner: &str) -> Answer {
         let (list, _kept) = devices::offer(&self.home, envelope)?;
         if list.find(joiner).is_none() {
-            return Err("the list of the founder does not have the machine".to_string());
+            return Err("the list of the machine that holds the owner key does not have this machine".to_string());
         }
         Ok(envelope.clone())
     }
@@ -650,6 +651,8 @@ impl Server {
         let kind = first.get("t").and_then(Value::as_str).unwrap_or("").to_string();
         let result = if kind == "join" {
             self.join_stream(&conn, &session, &mut send, &mut recv, &first).await
+        } else if kind == "about" {
+            self.about_stream(&mut send).await
         } else if session.device.is_none() {
             conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
             self.say(&format!("refused a {kind:?} request from {}: not a member", short(&session.remote)));
@@ -661,6 +664,7 @@ impl Server {
                 "list-push" => self.list_push_stream(&session, &mut send, &first).await,
                 "release" => self.release_stream(&session, &mut send, &first).await,
                 "join-relay" => self.relay_stream(&conn, &session, &mut send, &first).await,
+                "leave" => self.leave_stream(&session, &mut send, &first).await,
                 "job" => self.job_stream(&conn, &session, &mut send, &mut recv, &first).await,
                 "control" => self.control_stream(&conn, &session, &mut send, &mut recv, &first).await,
                 "get" => blobs::serve_get(&mut send, &first, &session.served).await,
@@ -673,6 +677,31 @@ impl Server {
         }
         let _ = send.finish();
         let _ = tokio::time::timeout(Duration::from_secs(60), send.stopped()).await;
+    }
+
+    /// What a machine that thinks of joining is told: the name and the short id of the network and how many machines are in
+    /// it. A machine that is no member may ask, as it may ask to join.
+    async fn about_stream(&self, send: &mut SendStream) -> Result<(), String> {
+        let signed = self.list()?;
+        let list = &signed.list;
+        let answer = json!({"t": "about", "name": list.name, "id": list.short_id(), "members": list.devices.len(), "machine": self.name});
+        send_json(send, &answer).await
+    }
+
+    /// A member leaves the network: the machine that holds the owner key takes it out of the list and hands the new list to the others.
+    async fn leave_stream(self: &Arc<Self>, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
+        let device = session.device.clone().ok_or("this machine is no member")?;
+        if self.owner.is_none() {
+            return Err("only the machine that holds the owner key takes a machine out of the list: send the message to that machine".to_string());
+        }
+        let envelope = request.get("leave").ok_or("the message has no leave")?;
+        let signed = self.list()?;
+        leave::open(envelope, &device, &signed.list.id(), now_s())?;
+        let (gone, new) = self.edit_list(|list| list.remove(&device.id))?;
+        self.say(&format!("{} left the network; the list of members is at epoch {}", gone.name, new.list.epoch));
+        let epoch = new.list.epoch;
+        self.spawn_push(new, vec![device.id.clone()]);
+        send_json(send, &json!({"t": "left", "epoch": epoch})).await
     }
 
     async fn ping_stream(&self, send: &mut SendStream) -> Result<(), String> {
@@ -756,6 +785,17 @@ impl Server {
             self.say(&format!("refused a request to join from {}: {why}", session.from));
             return send_json(send, &no(&why)).await;
         }
+        if let Some(net) = hello.get("net").filter(|net| !net.is_null()) {
+            let (asked, asked_id) = (text(net, "name").unwrap_or(""), text(net, "id").unwrap_or(""));
+            match self.list() {
+                Ok(signed) if signed.list.name == asked && signed.list.short_id() == asked_id => {}
+                Ok(signed) => {
+                    let why = format!("this machine is in {} (id {}), not in {asked} (id {asked_id})", signed.list.name, signed.list.short_id());
+                    return send_json(send, &no(&why)).await;
+                }
+                Err(why) => return send_json(send, &no(&why)).await,
+            }
+        }
         let about = pair::About::from_json(hello);
         let parsed = (|| -> Result<(u16, Vec<u8>, Vec<u8>), String> {
             let suite = hello.get("suite").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("the request has no suite")?;
@@ -826,7 +866,7 @@ impl Server {
             return send_json(send, &no("this machine is not a member")).await;
         };
         if self.owner.is_none() {
-            return send_json(send, &no("this machine is not the founder")).await;
+            return send_json(send, &no("only the machine that holds the owner key does this")).await;
         }
         let asking = match pair::read_relay(message, conn.remote_id().as_bytes()) {
             Ok(asking) => asking,

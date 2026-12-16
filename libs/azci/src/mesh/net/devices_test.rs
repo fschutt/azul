@@ -95,3 +95,46 @@ fn names_are_made_safe() {
     assert_eq!(clean_name("..."), "machine");
     assert_eq!(clean_name(&"a".repeat(200)).len(), 48);
 }
+
+#[test]
+fn a_network_has_a_name_in_the_signed_list_and_an_id_of_its_owner() {
+    let home = Home::at(scratch("devices-name"));
+    let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let signed = found_named(&home, &owner, &founder, "pc", "home").unwrap();
+    assert_eq!(signed.list.name, "home");
+    let again = load(&home).unwrap().unwrap();
+    assert_eq!(again.list.name, "home");
+    assert_eq!(again.list.short_id().len(), SHORT_ID);
+    assert!(again.list.id().starts_with(&again.list.short_id()) && again.list.id().len() >= 32);
+    assert_eq!(again.list.id(), network_id(&again.list.owner_keys));
+    let info: Value = serde_json::from_slice(&std::fs::read(home.network_file()).unwrap()).unwrap();
+    assert_eq!(info["name"], "home");
+    assert_eq!(info["id"], again.list.short_id().as_str());
+    let other = List::new(&Owner::generate().unwrap(), &founder, "pc");
+    assert_ne!(other.id(), again.list.id(), "another owner is another network");
+    let mut list = again.list.clone();
+    list.add(member("mac")).unwrap();
+    assert_eq!(commit(&home, &owner, &list).unwrap().list.name, "home", "the name goes on in every later list");
+}
+
+#[test]
+fn a_list_without_a_name_is_the_network_mesh_and_a_name_that_is_no_name_is_refused() {
+    let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let list = List::new(&owner, &founder, "pc");
+    let signed_with = |name: Option<Value>| {
+        let mut value: Value = serde_json::from_slice(&list.body()).unwrap();
+        value.as_object_mut().unwrap().remove("name");
+        if let Some(name) = name {
+            value["name"] = name;
+        }
+        let body = serde_json::to_vec(&value).unwrap();
+        let signature = owner.sign(DOMAIN_LIST, &body).unwrap();
+        json!({"v": 1, "body": hex(&body), "sig": hex(&signature)})
+    };
+    assert_eq!(List::open(&signed_with(None), None).unwrap().name, "mesh");
+    assert_eq!(List::open(&signed_with(Some(json!("office"))), None).unwrap().name, "office");
+    for bad in [json!("ci.azlin.io"), json!("a/b"), json!(5), json!("A"), json!("x".repeat(40))] {
+        let why = List::open(&signed_with(Some(bad.clone())), None).unwrap_err();
+        assert!(why.contains("network"), "{bad}: {why}");
+    }
+}

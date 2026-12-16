@@ -43,10 +43,10 @@ fn the_line_names_what_the_port_and_how_to_remove_it() {
     let unit = unit(&Store { root: PathBuf::from("/s") });
     assert_eq!(
         installed_line(Manager::Systemd, &unit, 7477),
-        "installed the systemd user unit azci-listener: this machine takes jobs from the machines of its network on UDP port 7477; remove it with: azci remove --service"
+        "installed the systemd user unit azci-listener: this machine takes jobs from the machines of its network on UDP port 7477; remove it with: azci uninstall"
     );
     let mac = installed_line(Manager::Launchd, &unit, 4000);
-    assert!(mac.starts_with("installed the launchd agent azci-listener:") && mac.contains("on UDP port 4000, and starts when you log in; remove it with: azci remove --service"), "{mac}");
+    assert!(mac.starts_with("installed the launchd agent azci-listener:") && mac.contains("on UDP port 4000, and starts when you log in; remove it with: azci uninstall"), "{mac}");
     assert!(installed_line(Manager::Schtasks, &unit, 1).contains("scheduled task azci-listener"));
     for manager in [Manager::Systemd, Manager::Launchd, Manager::Schtasks] {
         let line = installed_line(manager, &unit, 7477);
@@ -130,7 +130,7 @@ fn the_port_of_the_settings_is_the_port_of_the_line() {
     assert!(done.line.contains("UDP port 4000"), "{}", done.line);
     assert_eq!(done.next.len(), 1, "launchd has no lingering: {:?}", done.next);
     let json: serde_json::Value = serde_json::from_str(&done.json(Manager::Launchd, &unit(&store))).unwrap();
-    assert_eq!((json["v"].as_u64(), json["kind"].as_str(), json["port"].as_u64(), json["remove"].as_str()), (Some(1), Some("listener"), Some(4000), Some("azci remove --service")));
+    assert_eq!((json["v"].as_u64(), json["kind"].as_str(), json["port"].as_u64(), json["remove"].as_str()), (Some(1), Some("listener"), Some(4000), Some("azci uninstall")));
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn the_status_line_says_installed_running_waiting_or_not_installed() {
 
     let before = state(&e, &unit, &mut ask, now_s());
     assert_eq!(before, State { installed: false, running: None, waiting: false, port: 7477 });
-    assert_eq!(status_line(Manager::Systemd, &unit, &before), "listener: not installed; `azci install` makes this machine take the jobs of its network");
+    assert_eq!(status_line(Manager::Systemd, &unit, &before), "listener: not installed; `azci network create NAME` or `azci join NAME` makes this machine take the jobs of its network");
 
     install(&e, &unit, &mut run, &mut ask).unwrap();
     let waiting = state(&e, &unit, &mut ask, now_s());
@@ -192,7 +192,7 @@ fn the_status_line_says_installed_running_waiting_or_not_installed() {
     assert_eq!(up.running, Some(7477));
     assert_eq!(
         status_line(Manager::Systemd, &unit, &up),
-        "listener: running on UDP port 7477 (systemd user unit azci-listener); remove it with: azci remove --service"
+        "listener: running on UDP port 7477 (systemd user unit azci-listener); remove it with: azci uninstall"
     );
 }
 

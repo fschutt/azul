@@ -7,22 +7,29 @@
 //!
 //! ```text
 //! envelope  {"v":1,"body":"<hex of the JSON below>","sig":"<hex of the signature set>"}
-//! body      {"v":1,"epoch":N,"issued":T,"owner":{"suite":3,"keys":"<hex>"},
+//! body      {"v":1,"name":"home","epoch":N,"issued":T,"owner":{"suite":3,"keys":"<hex>"},
 //!            "devices":[{"id":"<64 hex>","name":"pc","role":"founder","suite":3,"keys":"<hex>"}]}
 //! ```
+//!
+//! `name` is the name of the network, chosen by the machine that creates the network (`names.rs` has the rules); a list that has none is the network
+//! `mesh`. The id of the network is a hash of the owner keys: `a1b2c3` is its short form, as `azci network` shows it.
 //!
 //! A machine that joins trusts the owner key of the first list it is given, once, because the person compared the
 //! fingerprint on both screens (see `pair.rs`); from then on a list must be signed by that key.
 //!
 //! The interface of this module, which is what moves into a shared crate later: `Device`, `List` (`new`, `find`, `founder`,
-//! `add`, `remove`, `sign`, `open`), `Signed`, `load`, `found`, `accept` and `commit`. Nothing here knows the network.
+//! `add`, `remove`, `sign`, `open`), `Signed`, `load`, `found`, `accept` and `commit`. No code here opens a connection.
 
-use azul_crypto::sig::VerifyKeys;
+use azul_crypto::{
+    hash::{hash_role, HashRole},
+    sig::VerifyKeys,
+};
 use serde_json::{json, Value};
 
 use super::{
     keys::{self, Identity, Owner, DOMAIN_LIST, MAX_KEYS_BYTES, MAX_SIG_BYTES},
     limits::MAX_DEVICES,
+    names,
     util::{hex, now_s, read_capped, s, unhex, unhex32, write_private, Home},
 };
 
@@ -92,9 +99,22 @@ pub fn clean_name(name: &str) -> String {
     }
 }
 
+/// The digits of a short id.
+pub const SHORT_ID: usize = 6;
+
+/// The id of a network: a hash of the keys of its owner (as the list names them, hex).
+pub fn network_id(owner_keys_hex: &str) -> String {
+    let bytes = unhex(owner_keys_hex, MAX_KEYS_BYTES).unwrap_or_default();
+    let mut data = b"azci-network-id-v1\0".to_vec();
+    data.extend_from_slice(&hash_role(HashRole::Id, &bytes).bytes);
+    hex(&hash_role(HashRole::Id, &data).bytes)
+}
+
 /// The list of members.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct List {
+    /// The name of the network, in lower case.
+    pub name: String,
     pub epoch: u64,
     pub issued: u64,
     /// The keys of the owner: suite and the hex of the bundle.
@@ -115,12 +135,29 @@ impl List {
     /// The list of a new mesh: the founder alone, at epoch 1.
     pub fn new(owner: &Owner, founder: &Identity, name: &str) -> List {
         List {
+            name: names::DEFAULT_NAME.to_string(),
             epoch: 1,
             issued: now_s(),
             owner_suite: owner.verify.suite.0,
             owner_keys: hex(&owner.verify.to_bytes()),
             devices: vec![Device::of(founder, name, ROLE_FOUNDER)],
         }
+    }
+
+    /// The same list under another network name (already checked by `names::check`).
+    pub fn named(mut self, network: &str) -> List {
+        self.name = network.to_string();
+        self
+    }
+
+    /// The id of the network: a hash of the keys of its owner, 64 hex digits.
+    pub fn id(&self) -> String {
+        network_id(&self.owner_keys)
+    }
+
+    /// The first six digits of the id: what a person reads and types.
+    pub fn short_id(&self) -> String {
+        self.id().chars().take(SHORT_ID).collect()
     }
 
     pub fn find(&self, id: &str) -> Option<&Device> {
@@ -154,7 +191,7 @@ impl List {
     pub fn remove(&mut self, key: &str) -> Result<Device, String> {
         let at = self.devices.iter().position(|d| d.id == key || d.name == key).ok_or_else(|| format!("no member {key:?} in the list"))?;
         if self.devices[at].role == ROLE_FOUNDER {
-            return Err("the founder is not removed: it holds the owner key (moving the key to another machine is not built yet)".to_string());
+            return Err("the machine that holds the owner key stays in the list; azci leave on it ends the network".to_string());
         }
         let device = self.devices.remove(at);
         self.epoch += 1;
@@ -165,7 +202,7 @@ impl List {
     fn body(&self) -> Vec<u8> {
         let devices: Vec<Value> = self.devices.iter().map(Device::json).collect();
         serde_json::to_vec(&json!({
-            "v": 1, "epoch": self.epoch, "issued": self.issued,
+            "v": 1, "name": self.name, "epoch": self.epoch, "issued": self.issued,
             "owner": {"suite": self.owner_suite, "keys": self.owner_keys}, "devices": devices,
         }))
         .unwrap_or_default()
@@ -212,7 +249,18 @@ impl List {
             return Err(format!("the list has {} members; the most is {MAX_DEVICES}", devices.len()));
         }
         let devices: Result<Vec<Device>, String> = devices.iter().map(Device::from_json).collect();
-        let list = List { epoch, issued, owner_suite, owner_keys, devices: devices? };
+        let name = match value.get("name") {
+            None => names::DEFAULT_NAME.to_string(),
+            Some(name) => {
+                let name = name.as_str().ok_or("the name of the network in the list is no text")?;
+                let checked = names::check(name).map_err(|why| format!("the name of the network in the list: {why}"))?;
+                if checked != name {
+                    return Err(format!("the name of the network in the list, {name}, is not in lower case"));
+                }
+                checked
+            }
+        };
+        let list = List { name, epoch, issued, owner_suite, owner_keys, devices: devices? };
         if list.devices.iter().filter(|d| d.role == ROLE_FOUNDER).count() != 1 {
             return Err("the list has not exactly one founder".to_string());
         }
@@ -235,12 +283,27 @@ pub fn load(home: &Home) -> Result<Option<Signed>, String> {
 fn save(home: &Home, envelope: &Value) -> Result<(), String> {
     home.ensure()?;
     let text = serde_json::to_vec_pretty(envelope).map_err(s)?;
-    write_private(&home.members_file(), &text)
+    write_private(&home.members_file(), &text)?;
+    // the name and the id of the network, for a person or a script that looks in the folder
+    if let Ok(list) = List::open(envelope, None) {
+        let info = json!({"v": 1, "name": list.name, "id": list.short_id()});
+        write_private(&home.network_file(), &serde_json::to_vec_pretty(&info).map_err(s)?)?;
+    }
+    Ok(())
 }
 
 /// Founds a mesh: the list with `founder` alone, signed by `owner`, kept.
+#[cfg(test)]
 pub fn found(home: &Home, owner: &Owner, founder: &Identity, name: &str) -> Result<Signed, String> {
     let list = List::new(owner, founder, name);
+    let envelope = list.sign(owner)?;
+    save(home, &envelope)?;
+    Ok(Signed { list, envelope })
+}
+
+/// Creates a network of this name: the list with the first machine alone, signed by `owner`, kept.
+pub fn found_named(home: &Home, owner: &Owner, founder: &Identity, machine: &str, network: &str) -> Result<Signed, String> {
+    let list = List::new(owner, founder, machine).named(network);
     let envelope = list.sign(owner)?;
     save(home, &envelope)?;
     Ok(Signed { list, envelope })

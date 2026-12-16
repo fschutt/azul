@@ -467,8 +467,8 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
 
     eprintln!("[3/4] Wasmer on the node");
     // from the tool store of this machine; else the node fetches one itself
-    if !runtime::give(&node, store, os, cpu)? && forward_to_stderr(&node, &["setup".to_string()])? != 0 {
-        return Err("setup failed on the node".to_string());
+    if !runtime::give(&node, store, os, cpu)? && forward_to_stderr(&node, &["__setup".to_string()])? != 0 {
+        return Err("the start of Wasmer failed on the node".to_string());
     }
 
     eprintln!("[4/4] a smoke job");

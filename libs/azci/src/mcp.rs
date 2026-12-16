@@ -44,8 +44,8 @@ pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one
 static TOOLS: [Tool; 5] = [
     Tool {
         name: "azci_run",
-        description: "Starts a shell command as a background job and returns its code and an estimate at once.",
-        schema: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
+        description: "Starts a shell command as a background job in the network of this machine (network names it) and returns its code and an estimate at once.",
+        schema: r#"{"type":"object","properties":{"command":{"type":"string"},"network":{"type":"string"}},"required":["command"]}"#,
     },
     Tool {
         name: "azci_wait",
@@ -157,6 +157,11 @@ impl<'a> Server<'a> {
         };
         if command.len() > MOST_COMMAND_BYTES {
             return Reply::Failed(format!("the command is {} bytes, the most is {MOST_COMMAND_BYTES}: put it in a script of the checkout and run that", command.len()));
+        }
+        if let Some(asked) = args.get("network").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {
+            if let Err(why) = crate::mesh::check_selected(asked.trim()) {
+                return Reply::Failed(why);
+            }
         }
         match self.starter.start(command) {
             Ok(estimate) => Reply::Text(started_text(&estimate)),

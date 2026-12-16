@@ -127,7 +127,7 @@ async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_can
     assert!(!member.is_founder());
     member.add_request(asking(&member, "someone"), None, None).unwrap();
     let error = member.decide("someone", "accept").await.unwrap_err();
-    assert!(error.contains("only the founder"), "{error}");
+    assert!(error.contains("holds the owner key"), "{error}");
     assert_eq!(member.waiting().len(), 1, "the request is still open");
     assert!(member.edit_list(|_| Ok(())).is_err(), "only the founder changes the list");
 }
@@ -136,7 +136,7 @@ async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_can
 fn a_server_needs_a_list_with_its_machine_in_it() {
     let home = Home::at(scratch("serve-nolist"));
     let error = Server::new(config(home, None, Duration::from_secs(1))).err().unwrap();
-    assert!(error.contains("in no mesh"), "{error}");
+    assert!(error.contains("in no network"), "{error}");
     let (owner, other) = (keys::Owner::generate().unwrap(), keys::Identity::generate().unwrap());
     let home = Home::at(scratch("serve-notinlist"));
     devices::found(&home, &owner, &other, "elsewhere").unwrap();

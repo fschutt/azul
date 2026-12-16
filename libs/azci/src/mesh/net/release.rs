@@ -284,7 +284,7 @@ pub fn publish(home: &Home, owner: &Owner, file: &Path, version: &str, target: &
         return Err(format!("{} does not start like a program for {target}", file.display()));
     }
     let id = blobs::id_of_file(file)?;
-    let signed = super::devices::load(home)?.ok_or("this machine is in no mesh")?;
+    let signed = super::devices::load(home)?.ok_or("this machine is in no network")?;
     if hex(&owner.verify.to_bytes()) != signed.list.owner_keys {
         return Err("this is not the owner key of this mesh".to_string());
     }
