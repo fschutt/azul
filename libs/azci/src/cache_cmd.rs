@@ -511,7 +511,7 @@ fn remote_line(config: &Config) -> String {
         Some(until) => format!("marked not reachable for {} more seconds", until - cache::now_s()),
         None => "no failure in the last minute".to_string(),
     };
-    format!("shared cache: {}, a request waits at most {} s, {state}; the host counts the hits of each entry (azci cache evict reads them)", remote.url, remote.seconds)
+    format!("shared cache: {}, a request waits at most {} s (the first request of a process {} s), {state}; the host counts the hits of each entry (azci cache evict reads them)", remote.url, remote.seconds, remote.seconds * cache_http::FIRST_WAIT_FACTOR)
 }
 
 fn env_lines(args: &[String]) -> Result<u8, String> {

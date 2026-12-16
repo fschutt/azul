@@ -48,6 +48,10 @@ struct Content {
     pool_list: Option<(String, Vec<u8>)>,
     fill: Option<u64>,
     delay: Duration,
+    /// Added to the answer of the first request only (a host that was idle).
+    first_delay: Duration,
+    /// The first this many requests are answered with status 503, the others as usual.
+    failing_first: usize,
     /// Added to every answer for a part of a file.
     part_delay: Duration,
     status: Option<u16>,
@@ -110,16 +114,22 @@ fn serve(content: Content) -> Server {
                     }
                     text.push_str(&String::from_utf8_lossy(&buffer[..n]));
                 }
-                r.fetch_add(1, Ordering::SeqCst);
+                let nth = r.fetch_add(1, Ordering::SeqCst);
                 let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
                 p.lock().unwrap().push(path.clone());
                 thread::sleep(content.delay);
+                if nth == 0 {
+                    thread::sleep(content.first_delay);
+                }
                 let mut headers: Vec<(&str, String)> = Vec::new();
                 if let Some(fill) = content.fill {
                     headers.push(("x-azci-cache-fill", fill.to_string()));
                 }
                 if let Some(status) = content.status {
                     return answer(&mut stream, status, &headers, b"no\n");
+                }
+                if nth < content.failing_first {
+                    return answer(&mut stream, 503, &headers, b"no\n");
                 }
                 if let Some(key) = path.strip_prefix("/v2/entries/pool/") {
                     match content.entries.get(key) {
@@ -326,18 +336,64 @@ fn a_slow_host_is_given_up_at_the_timeout_and_the_next_crates_do_not_wait() {
     let chain = w.chain("slow", first);
     assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
     let first_ms = started.elapsed().as_millis();
-    assert!((900..3000).contains(&first_ms), "the timeout is 1 s: {first_ms} ms");
+    assert!((2900..5000).contains(&first_ms), "the wait is 1 s, the first request of a process waits three times that: {first_ms} ms");
     let started = Instant::now();
     for n in 0..10 {
         let chain = w.chain(&format!("slow-{n}"), store(&server.url, &dir, 1));
         assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
     }
     let rest_ms = started.elapsed().as_millis();
-    eprintln!("slow (server answers after 6 s, timeout 1 s): the first lookup took {first_ms} ms; 10 more lookups took {rest_ms} ms; the server saw {} request", server.requests.load(Ordering::SeqCst));
+    eprintln!("slow (server answers after 6 s, timeout 1 s, first request 3 s): the first lookup took {first_ms} ms; 10 more lookups took {rest_ms} ms; the server saw {} request", server.requests.load(Ordering::SeqCst));
     assert!(rest_ms < 500, "{rest_ms} ms");
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     // a minute later the host is asked again
     let later = store(&server.url, &dir, 1).with_clock(Box::new(|| cache::now_s() + BACK_OFF_S + 1));
+    assert!(!later.marked_down());
+}
+
+#[test]
+fn the_first_request_of_a_process_waits_three_times_as_long_so_a_host_that_was_idle_gives_a_hit() {
+    let w = world("late-first", 1000);
+    let mut content = w.content();
+    content.first_delay = Duration::from_secs(2);
+    let server = serve(content);
+    let dir = folder("late-first");
+    // the wait is 1 s; the first answer comes after 2 s and is taken, the files come at once
+    let chain = w.chain("late-first", store(&server.url, &dir, 1));
+    let started = Instant::now();
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().expect("the late answer is a hit");
+    let took = started.elapsed().as_millis();
+    assert_eq!(found.blobs[0], w.data);
+    assert!((1900..3500).contains(&took), "{took} ms");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 2, "the entries once, the file once: no second try was needed");
+    assert!(!dir.join("remote-down").exists());
+}
+
+#[test]
+fn a_request_that_got_an_error_is_made_once_more_and_a_host_that_is_down_is_asked_twice_and_then_left_alone() {
+    let w = world("once-more", 1000);
+    // the first answer is an error, the second is the entry: a hit, no marker, no line
+    let mut content = w.content();
+    content.failing_first = 1;
+    let server = serve(content);
+    let dir = folder("once-more");
+    let flaky = store(&server.url, &dir, 2);
+    assert_eq!(flaky.entries(&w.key).unwrap().len(), 1);
+    assert_eq!((server.requests.load(Ordering::SeqCst), flaky.lines_said()), (1 + 1, 0));
+    assert!(!dir.join("remote-down").exists());
+    // a host that answers errors every time: two requests, one line, the marker, and the next processes do not ask
+    let mut down = w.content();
+    down.failing_first = usize::MAX;
+    let down = serve(down);
+    let dir = folder("once-more-down");
+    assert!(store(&down.url, &dir, 2).entries(&w.key).unwrap().is_empty());
+    assert_eq!(down.requests.load(Ordering::SeqCst), 2);
+    for _ in 0..5 {
+        assert!(store(&down.url, &dir, 2).entries(&w.key).unwrap().is_empty());
+    }
+    assert_eq!(down.requests.load(Ordering::SeqCst), 2, "the marker of the minute keeps the other processes from asking");
+    // a minute later it is asked again
+    let later = store(&down.url, &dir, 2).with_clock(Box::new(|| cache::now_s() + BACK_OFF_S + 1));
     assert!(!later.marked_down());
 }
 
@@ -351,6 +407,7 @@ fn a_host_that_answers_with_an_error_is_marked_down_and_a_strict_build_gets_the_
     let soft = store(&server.url, &dir, 2);
     assert!(soft.entries(&w.key).unwrap().is_empty());
     assert_eq!(soft.lines_said(), 1);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 2, "the request is made once more before the host is marked down");
     assert!(dir.join("remote-down").exists());
     // strict: an error of the lookup, and no marker
     let strict_dir = folder("status-strict");

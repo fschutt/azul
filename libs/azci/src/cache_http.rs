@@ -1,10 +1,12 @@
 //! cache.azlin.io as a store of the compile cache: it only reads. It is a place on the internet, so it is not trusted: everything
 //! it answers is judged (signature, pool list, quorum, file digests, see `cache_trust.rs`) before a file is written here.
 //!
-//! A read from it must never hold a build up. Each request has a short timeout (`AZCI_CACHE_TIMEOUT_S`, 4 s by default, 1 to 30). When
-//! one fails, the crate is compiled, ONE line says that cache.azlin.io was not reachable, and the next minute no process asks
+//! A read from it must never hold a build up. Each request has a short timeout (`AZCI_CACHE_TIMEOUT_S`, 4 s by default, 1 to 30); the
+//! first request of a process waits three times as long, because a host that was idle answers its first request late. A request that
+//! gets no answer within its wait, or that is answered with a status of 500 or more, is made once more while the wait is not used up.
+//! When it fails again, the crate is compiled, ONE line says that cache.azlin.io was not reachable, and the next minute no process asks
 //! it again (a marker file in the cache folder; cargo starts a process for each crate, so a flag in memory would not hold). A
-//! build whose cache is down costs one timeout, not one for each crate.
+//! build whose cache is down costs one wait, not one for each crate.
 //!
 //! No entry or file is written to it from here: `put_entry` and `put_blob` are no-ops, because the only way in is `azci cache store`.
 
@@ -35,6 +37,8 @@ use crate::{
 pub const DEFAULT_URL: &str = "https://cache.azlin.io";
 /// The time one request may take, in seconds, without `AZCI_CACHE_TIMEOUT_S`.
 pub const DEFAULT_SECONDS: u64 = 4;
+/// The first request of a process waits this many times the normal wait (a host that was idle answers it late).
+pub const FIRST_WAIT_FACTOR: u64 = 3;
 /// The least and the most `AZCI_CACHE_TIMEOUT_S` may be.
 pub const LEAST_SECONDS: u64 = 1;
 pub const MOST_SECONDS: u64 = 30;
@@ -138,6 +142,8 @@ pub struct HttpStore {
     manage_pool_list: bool,
     clock: Box<dyn Fn() -> u64>,
     down: Cell<bool>,
+    /// A request of this process was made.
+    asked: Cell<bool>,
     pool_done: Cell<bool>,
     said: Cell<u32>,
     /// The sizes the entries of this run declare for their files: a part is read as long as the file says, and no longer.
@@ -170,6 +176,7 @@ impl HttpStore {
             manage_pool_list,
             clock: Box::new(cache::now_s),
             down: Cell::new(false),
+            asked: Cell::new(false),
             pool_done: Cell::new(false),
             said: Cell::new(0),
             declared: RefCell::new(HashMap::new()),
@@ -295,8 +302,20 @@ impl HttpStore {
             return Ok(None);
         }
         let url = format!("{}{path}", self.remote.url);
-        let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: self.remote.seconds, most, redirects: 0 };
-        let reply = match https::send(&call) {
+        // the first request of a process may wait three times as long; a request that gets no answer (or a status of 500 or more) is made
+        // once more with what is left of its wait, so a host that is down costs one wait and not two
+        let wait = self.remote.seconds * if self.asked.replace(true) { 1 } else { FIRST_WAIT_FACTOR };
+        let started = Instant::now();
+        let mut call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: wait, most, redirects: 0 };
+        let mut sent = https::send(&call);
+        if sent.as_ref().map_or(true, |reply| reply.status >= 500) {
+            let left = wait.saturating_sub(started.elapsed().as_secs_f64().ceil() as u64);
+            if left >= 1 {
+                call.seconds = left;
+                sent = https::send(&call);
+            }
+        }
+        let reply = match sent {
             Ok(reply) => reply,
             Err(why) => {
                 self.failed(&why);
