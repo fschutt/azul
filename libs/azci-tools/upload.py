@@ -15,6 +15,11 @@ Every tool needs a provenance, which goes into the JSON column of that name:
    "patches": [{"file": .., "sha384": .., "upstream": <URL or null>, "why": <one line>}]}
 An empty list of patches means the tool is the original. NULL in the store means it was not
 recorded. Each patch file must be in this repository with that sha384.
+A package that a third party published carries a third key, "publisher":
+  {"name": .., "registry": <https URL of the version>, "released": <YYYY-MM-DD>, "license": .., "upstream_version": ..,
+   "upstream_version_from": "package description" | "program output", "source_url": .., "source_sha256": .., "note": ..}
+The first six are required. source_url and source_sha256 go together, and a license that is copyleft (GPL, LGPL, AGPL, MPL, EPL, CDDL, EUPL)
+needs them. The package must also have passed its smoke test without network: ingest.json says "offline": true.
 
 The column `env` lists the variables a tool takes a secret from, as a JSON list of names:
   ["GH_TOKEN", "GITHUB_TOKEN"]
@@ -77,6 +82,11 @@ STORED_SIZE = "stored_size INTEGER"  # NULL only in a row from before this colum
 ENCODINGS = ("identity", "azc1", "zstd")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MOST_VARIABLES = 32  # of one tool
+PUBLISHER_REQUIRED = ("name", "registry", "released", "license", "upstream_version", "upstream_version_from")
+PUBLISHER_OPTIONAL = ("source_url", "source_sha256", "note")
+VERSION_FROM = ("package description", "program output")
+COPYLEFT = re.compile(r"(?i)gpl|mpl|epl|cddl|eupl")
+LONGEST_LINE = 400  # of one field of the publisher
 NOT_UPLOADED = "Nothing is uploaded before the owner's go (open question T2). This is a dry run: no store is contacted."
 LIST_FORMAT = 1
 SCHEMA = (
@@ -298,6 +308,37 @@ def put(db, key, data):
     return len(parts)
 
 
+def publisher_refusal(pub):
+    """Why the publisher block of a provenance is not good, or None."""
+    if not isinstance(pub, dict):
+        return "it must be an object"
+    missing = [k for k in PUBLISHER_REQUIRED if k not in pub]
+    if missing:
+        return f"it lacks {', '.join(missing)}"
+    unknown = sorted(set(pub) - set(PUBLISHER_REQUIRED) - set(PUBLISHER_OPTIONAL))
+    if unknown:
+        return f"it has a key that is not known: {', '.join(unknown)}"
+    for key, value in pub.items():
+        if not isinstance(value, str) or not value or "\n" in value or len(value) > LONGEST_LINE:
+            return f"{key} must be one line of text, at most {LONGEST_LINE} characters"
+    if not pub["registry"].startswith("https://"):
+        return "registry must be an https URL"
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", pub["released"]):
+        return "released must be a date, YYYY-MM-DD"
+    if pub["upstream_version_from"] not in VERSION_FROM:
+        return f"upstream_version_from must be one of: {', '.join(VERSION_FROM)}"
+    if ("source_url" in pub) != ("source_sha256" in pub):
+        return "source_url and source_sha256 go together"
+    if "source_url" in pub:
+        if not pub["source_url"].startswith("https://"):
+            return "source_url must be an https URL"
+        if not re.fullmatch(r"[0-9a-f]{64}", pub["source_sha256"]):
+            return "source_sha256 must be 64 lower-case hex characters"
+    elif COPYLEFT.search(pub["license"]):
+        return f"the license {pub['license']} is copyleft, so the row needs source_url and source_sha256"
+    return None
+
+
 def provenance(t, label):
     """The tool's provenance as JSON text. Stops the upload when it is missing or not true."""
 
@@ -305,8 +346,15 @@ def provenance(t, label):
         sys.exit(f"{label}: {why}. Nothing was uploaded.")
 
     p = t.get("provenance")
-    if not isinstance(p, dict) or set(p) != {"base", "patches"}:
+    if not isinstance(p, dict) or not {"base", "patches"} <= set(p) <= {"base", "patches", "publisher"}:
         refuse("no provenance with base and patches (make ingest.json with the current ingest.sh)")
+    if "publisher" in p:
+        publisher_problem = publisher_refusal(p["publisher"])
+        if publisher_problem:
+            refuse(f"provenance.publisher: {publisher_problem}")
+        if t.get("offline") is not True:
+            refuse("a package of a third party must pass its smoke test without network, and ingest.json does not say \"offline\": true "
+                   "(ingest.sh needs `sudo -n unshare -n`, which a runner of GitHub has)")
     base = p["base"]
     if not isinstance(base, dict) or set(base) != {"repo", "ref", "commit"} or not (base["repo"] and base["ref"]):
         refuse("provenance.base needs repo, ref and commit (commit may be null)")

@@ -12,6 +12,8 @@
   - the patched Wasmer: bytes with the sha384 that tools.json pins for the target pass; other bytes, and a target without a pin, stop with a message
   - the list: `--dry-run --list FILE` writes every object with its digest and size; an upload without --list is refused; an upload obeys the list and sends nothing
     when one digest is wrong, one size is wrong, one object is missing from the list or from the files, or the files are another ingest of the same tools
+  - the publisher of a package of a third party: a complete block is listed; a missing or false "offline", a copyleft license without its source, a bad
+    date, a URL without TLS, an unknown key and a field of two lines are refused; a tool without a publisher is as it was
 Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
 import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, sys
 
@@ -258,4 +260,67 @@ check(r.returncode != 0 and "This is not the engine that was tested" in r.stderr
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
 check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an engine for a target without a pin is refused")
+
+# 8. the publisher of a package: who published it, the license, the upstream source; a copyleft license needs the source; the smoke test ran without network
+pub_dir = WORK / "out-publisher"
+(pub_dir / "files").mkdir(parents=True, exist_ok=True)
+pub_bytes = b"a package of a third party " * 2000
+(pub_dir / "files" / "make-4.4.2.webc").write_bytes(pub_bytes)
+GOOD = {"name": "icedcoffee", "registry": "https://wasmer.io/icedcoffee/make@4.4.2", "released": "2026-11-04", "license": "GPL-3.0-or-later",
+        "upstream_version": "4.4.1", "upstream_version_from": "package description", "source_url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
+        "source_sha256": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3", "note": "The registry version is 4.4.2; the program reports 4.4.1."}
+
+
+def publisher_run(change=None, offline=True, drop=(), extra=None):
+    """upload.py --dry-run over one package with this publisher block. change edits a copy of the good block; drop names keys that go; extra is merged into the provenance."""
+    block = {k: v for k, v in GOOD.items() if k not in drop}
+    if change:
+        block.update(change)
+    tool = {"name": "make", "version": "4.4.2", "target": "wasm32-wasix", "ok": True, "file": "files/make-4.4.2.webc", "source": "package", "smoke": "{}",
+            "sha256": hashlib.sha256(pub_bytes).hexdigest(), "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": [], "publisher": block, **(extra or {})}}
+    if offline is not None:
+        tool["offline"] = offline
+    (pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+    return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+
+
+code, said = publisher_run()
+check(code == 0 and "make 4.4.2" in said and "1 objects" in said, "a package with a complete publisher block and an offline smoke test is listed")
+code, said = publisher_run(offline=None)
+check(code != 0 and "without network" in said and "Nothing was uploaded" in said, "a package of a third party whose ingest says nothing about the network is refused")
+code, said = publisher_run(offline=False)
+check(code != 0 and "without network" in said and "make 4.4.2" in said, "a package that ran with the network is refused, and the message names it")
+code, said = publisher_run(drop=("source_url", "source_sha256"))
+check(code != 0 and "copyleft" in said and "source_url" in said, "a GPL package without its source is refused")
+code, said = publisher_run(change={"license": "MIT"}, drop=("source_url", "source_sha256", "note"))
+check(code == 0, "a package under a license that is not copyleft needs no source")
+code, said = publisher_run(change={"license": "BSD-3-Clause OR GPL-2.0-or-later"}, drop=("source_url", "source_sha256"))
+check(code != 0 and "copyleft" in said, "a dual license that names the GPL needs the source")
+code, said = publisher_run(drop=("source_sha256",))
+check(code != 0 and "go together" in said, "source_url without source_sha256 is refused")
+code, said = publisher_run(change={"source_sha256": "DD16FB1D" + "0" * 56})
+check(code != 0 and "64 lower-case hex" in said, "a source_sha256 in capitals is refused")
+code, said = publisher_run(change={"source_url": "http://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz"})
+check(code != 0 and "source_url must be an https URL" in said, "a source_url without TLS is refused")
+code, said = publisher_run(change={"registry": "http://wasmer.io/icedcoffee/make@4.4.2"})
+check(code != 0 and "registry must be an https URL" in said, "a registry URL without TLS is refused")
+code, said = publisher_run(change={"released": "4 Nov 2026"})
+check(code != 0 and "YYYY-MM-DD" in said, "a release date that is not YYYY-MM-DD is refused")
+code, said = publisher_run(change={"upstream_version_from": "a guess"})
+check(code != 0 and "upstream_version_from must be one of" in said, "upstream_version_from takes the two known values only")
+code, said = publisher_run(drop=("upstream_version",))
+check(code != 0 and "lacks upstream_version" in said, "a missing required key is named")
+code, said = publisher_run(change={"homepage": "https://example.org"})
+check(code != 0 and "not known: homepage" in said, "a key that is not known is refused")
+code, said = publisher_run(change={"note": "one line\nand another"})
+check(code != 0 and "one line of text" in said, "a field of two lines is refused")
+code, said = publisher_run(change={"note": "x" * 401})
+check(code != 0 and "at most 400 characters" in said, "a field over 400 characters is refused")
+code, said = publisher_run(extra={"offer": {}})
+check(code != 0 and "no provenance with base and patches" in said, "another key in the provenance is still refused")
+tool = {"name": "make", "version": "4.4.2", "target": "wasm32-wasix", "ok": True, "file": "files/make-4.4.2.webc", "source": "package", "smoke": "{}",
+        "sha256": hashlib.sha256(pub_bytes).hexdigest(), "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}}
+(pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+code, said = result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+check(code == 0, "a tool without a publisher block needs no offline result: the rows from before are as they were")
 print("upload-test: all passed")
