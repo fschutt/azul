@@ -1,7 +1,8 @@
 // https://cache.azlin.io, the compile cache of AzCI. The Worker only reads.
 //
-//   GET /v2/entries/pool/<key>      the signed entries kept for one key, a JSON array (one for each signer)
-//   GET /v2/entries/pool/<key>?pull=1  the same answer for a cache that copies the entries of this host: the count of the entry stays as it is
+//   GET /v2/entries/<ecosystem>/<key>  the signed entries kept for one key of one ecosystem (`rust`, `go`, and so on), a JSON array (one
+//                                   for each signer); /v2/entries/pool/<key> is the old name of the path of `rust`
+//   GET /v2/entries/<ecosystem>/<key>?pull=1  the same answer for a cache that copies the entries of this host: the count of the entry stays as it is
 //   GET /v2/index?after=<cursor>&limit=<n>  the entries of the pool, one row for each key and signer, in pages (see `entryIndex`)
 //   GET /v2/blobs/<id>/<seq>        one part of a file, at most 1 MiB of plain bytes; the answer says how many parts the file has
 //                                   (x-azci-parts, kept in each part row, so a part is one row read). The body is the part as it is
@@ -45,7 +46,7 @@ import { Buffer } from "node:buffer";
 import { shell } from "../../azci-site/site.mjs";
 
 const KEY = "[0-9]{1,5}-[0-9a-f]{8,128}";
-const ENTRY = new RegExp(`^/v2/entries/pool/(${KEY})$`);
+const ENTRY = new RegExp(`^/v2/entries/([a-z][a-z0-9]{0,15})/(${KEY})$`);
 const PART = new RegExp(`^/v2/blobs/(${KEY})/([0-9]{1,5})$`);
 const FILL_SECONDS = 60;
 const FRONT_SECONDS = 300;
@@ -126,7 +127,7 @@ async function route(request, env, ctx, pathname) {
   if (pathname === "/v2/pool-list" || pathname === "/v2/pool-list.sig") return poolList(request, env, ctx, pathname.endsWith(".sig"));
   if (pathname === "/v2/index") return entryIndex(request, env, ctx);
   const entry = ENTRY.exec(pathname);
-  if (entry) return entries(request, env, ctx, entry[1]);
+  if (entry) return entries(request, env, ctx, entry[1] === "pool" ? "rust" : entry[1], entry[2]);
   const part = PART.exec(pathname);
   if (part) return blobPart(request, env, ctx, part[1], Number(part[2]));
   return plain(404, "There is no such path.");
@@ -135,13 +136,16 @@ async function route(request, env, ctx, pathname) {
 // The signed documents of one key. Entries can be replaced and evicted, so the Worker keeps them for a minute only (ENTRY_SECONDS), and the
 // answer that there is none too (a reader then compiles; a signer that adds the entry is seen within the minute). A reader checks the
 // signature of every document and the digest of every file, so a document that is a minute old is at most a minute late.
+// A key is the digest of a text that names the ecosystem, so the key of one ecosystem is no key of another; each ecosystem reads the rows of its
+// own, and the copy of the edge cache is kept under the ecosystem as well. A database of before the column holds rust entries only, and the Worker
+// reads it as it did (the rust query runs without the column when the column is absent).
 const ENTRY_SECONDS = 60;
 
 // `?pull=1` comes from a cache that copies the entries of this host: the answer is the same, from the same copy, and the count of the entry stays as
 // it is.
-async function entries(request, env, ctx, key) {
+async function entries(request, env, ctx, ecosystem, key) {
   const pull = new URL(request.url).searchParams.get("pull") === "1";
-  const copy = new Request(`https://cache.azlin.io/v2/entries/pool/${key}`);
+  const copy = new Request(`https://cache.azlin.io/v2/entries/${ecosystem}/${key}`);
   const cached = await caches.default.match(copy);
   if (cached) {
     fromEdge(env);
@@ -149,7 +153,14 @@ async function entries(request, env, ctx, key) {
     if (!pull) countHit(env, ctx, key);
     return conditional(request, cached);
   }
-  const rows = await query(env, "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", [key]);
+  const select = "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1";
+  let rows;
+  try {
+    rows = await query(env, `${select} AND ecosystem = ?2 ORDER BY signer`, [key, ecosystem]);
+  } catch (error) {
+    if (ecosystem !== "rust" || !/no such column/i.test(error.message)) throw error;
+    rows = await query(env, `${select} ORDER BY signer`, [key]);
+  }
   if (rows.length === 0) {
     ctx.waitUntil(caches.default.put(copy, new Response(`${MISSING}\n`, { status: 404, headers: { "cache-control": `public, max-age=${ENTRY_SECONDS}` } })));
     return plain(404, MISSING);
@@ -393,9 +404,14 @@ async function withFill(answer, env, ctx) {
   return new Response(answer.body, { status: answer.status, headers });
 }
 
-// The counts, the crates and the fill: three statements in ONE request to the database.
+// What each ecosystem holds: its entries, the bytes of their files as stored (a file that two ecosystems name counts for both), its ceiling
+// (the setting max_bytes.<ecosystem>, `null` while the capacity alone holds it). A database of before the column answers one line: all entries are rust.
+const ECOSYSTEM_SQL = "SELECT ecosystem, COUNT(*) AS entries, COALESCE(SUM(bytes), 0) AS bytes FROM entries WHERE namespace = 'pool' GROUP BY ecosystem ORDER BY ecosystem";
+const CEILINGS_SQL = "SELECT name, value FROM settings WHERE name LIKE 'max_bytes.%'";
+
+// The counts, the crates, the fill, the ceilings and the ecosystems: five statements in ONE request to the database.
 async function numbers(env, ctx) {
-  const [[counts], crates, settings] = await queryAll(env, [
+  const statements = [
     [
       `SELECT (SELECT COUNT(*) FROM entries WHERE namespace = 'pool') AS entries,
             (SELECT COUNT(*) FROM blob_files) AS blobs, (SELECT COALESCE(SUM(stored), 0) FROM blob_files) AS blob_bytes,
@@ -411,10 +427,24 @@ async function numbers(env, ctx) {
      FROM entries WHERE namespace = 'pool' GROUP BY crate ORDER BY entries DESC, crate LIMIT ${MOST_CRATES_SHOWN}`,
     ],
     [FILL_SQL],
-  ]);
+    [CEILINGS_SQL],
+  ];
+  let answers;
+  let rows;
+  try {
+    answers = await queryAll(env, [...statements, [ECOSYSTEM_SQL]]);
+    rows = answers.pop();
+  } catch (error) {
+    if (!/no such column/i.test(error.message)) throw error;
+    answers = await queryAll(env, statements);
+    rows = [{ ecosystem: "rust", entries: answers[0][0].entries, bytes: 0 }];
+  }
+  const [[counts], crates, settings, ceilings] = answers;
+  const limits = Object.fromEntries(ceilings.map((r) => [r.name.slice("max_bytes.".length), Number(r.value)]));
+  const ecosystems = rows.map((r) => ({ ecosystem: r.ecosystem, entries: r.entries, bytes: r.bytes, ceiling_bytes: limits[r.ecosystem] ?? null }));
   const percent = percentOf(env, settings);
   keepFill(env, ctx, percent);
-  return { data: { ...counts, crates }, percent };
+  return { data: { ...counts, crates, ecosystems }, percent };
 }
 
 // The copy of an answer that the Worker keeps for a minute; the visitor keeps its own copy for FRONT_SECONDS.
@@ -478,7 +508,7 @@ function page(data, percent) {
 <h2>Now</h2>
 <ul>
 <li>${escaped(use)}</li>
-<li>Entries: ${data.entries}. Files: ${data.blobs} (${megabytes(data.blob_plain_bytes)} plain, ${megabytes(data.blob_bytes)} stored bytes, zstd per part).</li>
+<li>Entries: ${data.entries} (${data.ecosystems.map((e) => `${escaped(e.ecosystem)}: ${e.entries}`).join(", ")}). Files: ${data.blobs} (${megabytes(data.blob_plain_bytes)} plain, ${megabytes(data.blob_bytes)} stored bytes, zstd per part).</li>
 <li>Quorum in force: ${escaped(data.quorum)} (the number of signers that must have made the same files). It is 1 while the owner is the only writer.</li>
 <li>Pool list serial: ${data.pool_serial}. Capacity epoch: ${escaped(data.epoch)}.</li>
 <li>Evictions: ${data.evictions}. Entries that save little time go first; the cutoff of the last pass is ${escaped(data.cutoff)}.</li>

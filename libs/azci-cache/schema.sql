@@ -12,8 +12,12 @@ INSERT OR IGNORE INTO settings (name, value) VALUES ('quorum', '1');
 INSERT OR IGNORE INTO settings (name, value) VALUES ('cutoff', '0');
 INSERT OR IGNORE INTO settings (name, value) VALUES ('max_bytes', '0');
 INSERT OR IGNORE INTO settings (name, value) VALUES ('used_bytes', '0');
+-- a ceiling for one ecosystem is the setting max_bytes.<ecosystem> (azci cache set-capacity BYTES --ecosystem NAME); an ecosystem without one
+-- is held by max_bytes alone
 
--- entries/<namespace>/<key>.json: the signed documents of one key, one row for each signer.
+-- entries/<namespace>/<key>.json: the signed documents of one key, one row for each signer. `ecosystem` names the tool that made the files
+-- (`rust` for every entry of before the word, `go`, and so on); `crate` holds the name of the unit. A database of before the column gets it
+-- from `azci cache init-schema` (ALTER TABLE entries ADD COLUMN ecosystem ..., run once), and every row reads `rust` without a copy.
 CREATE TABLE IF NOT EXISTS entries (
   namespace   TEXT    NOT NULL,
   key         TEXT    NOT NULL,
@@ -26,10 +30,12 @@ CREATE TABLE IF NOT EXISTS entries (
   bytes       INTEGER NOT NULL,
   refs        INTEGER NOT NULL DEFAULT 0,
   inserted_at INTEGER NOT NULL,
+  ecosystem   TEXT    NOT NULL DEFAULT 'rust',
   PRIMARY KEY (namespace, key, signer)
 ) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS entries_crate ON entries (namespace, crate, version);
+DROP INDEX IF EXISTS entries_crate;
+CREATE INDEX IF NOT EXISTS entries_unit ON entries (ecosystem, crate, version);
 
 -- which blobs an entry names, to count the references of a blob
 CREATE TABLE IF NOT EXISTS entry_blobs (
@@ -89,6 +95,7 @@ CREATE TABLE IF NOT EXISTS evicted (
   evicted_at     INTEGER NOT NULL,
   reason         TEXT    NOT NULL,
   capacity_epoch INTEGER NOT NULL,
+  ecosystem      TEXT    NOT NULL DEFAULT 'rust',
   PRIMARY KEY (namespace, key, signer, capacity_epoch)
 ) WITHOUT ROWID;
 

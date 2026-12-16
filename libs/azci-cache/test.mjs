@@ -25,6 +25,10 @@ const url = await new Promise((resolve) => fake.stdout.once("data", (chunk) => r
 const counters = spawn("python3", ["-B", "-I", join(here, "fake-cache.py"), join(folder, "hits.sqlite")], { stdio: ["ignore", "pipe", "inherit"] });
 const hitsUrl = await new Promise((resolve) => counters.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
 
+// a database of before the ecosystem column (the third fake): the Worker reads it as it did, and its status names one ecosystem
+const older = spawn("python3", ["-B", "-I", join(here, "fake-cache.py"), join(folder, "older.sqlite")], { stdio: ["ignore", "pipe", "inherit"] });
+const olderUrl = await new Promise((resolve) => older.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
+
 async function sql(token, statements, base = url) {
   const requests = statements.map(([text, ...args]) => ({
     type: "execute",
@@ -54,12 +58,14 @@ const hitsSchema = readFileSync(join(here, "hits-schema.sql"), "utf8")
 for (const result of await sql("write-token", hitsSchema.map((s) => [s]), hitsUrl)) assert.equal(result.type, "ok", JSON.stringify(result));
 
 const key = "33-" + "ab".repeat(24);
+const goKey = "33-" + "ef".repeat(24);
 const blob = "33-" + "cd".repeat(24);
 const big = Buffer.alloc(2 * 1024 * 1024 + 5, 7);
 big[0] = 1;
 big[big.length - 1] = 2;
 const doc = JSON.stringify({ format: 2, key, crate: "serde", version: "1.0.200" });
 const list = "azci-cache-pool-list 1 suite 3\nnamespace pool\nserial 4\nissued 1\nsigner 00 3 00\n";
+const goDoc = JSON.stringify({ format: 2, key: goKey, crate: "github.com/google/uuid", version: "v1.6.0", ecosystem: "go", action: "compile" });
 const sig = Buffer.from([1, 2, 3, 250, 251]);
 const parts = Math.ceil(big.length / 1048576);
 // the parts as the database stores them: the first one zstd (when this Node has it), the others as they are
@@ -77,6 +83,10 @@ const writes = [
   ...storedParts.map((p, seq) => ["INSERT INTO blob_chunks (id, seq, parts, encoding, plain, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", blob, seq, parts, p.encoding, p.plain, p.data]),
   ["INSERT INTO pool_lists (serial, text, sig, stored_at) VALUES (3, 'old list', '00', 1)"],
   ["INSERT INTO pool_lists (serial, text, sig, stored_at) VALUES (4, ?1, ?2, 2)", list, sig.toString("hex")],
+  // the entries of the second ecosystem: one under a key of its own, one under the key of the rust entries (a key of one ecosystem is no key of another)
+  ["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at, ecosystem) VALUES ('pool', ?1, 'signer-a', ?2, 'github.com/google/uuid', 'v1.6.0', 400, 10, 50, 1, 1, 'go')", goKey, goDoc],
+  ["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at, ecosystem) VALUES ('pool', ?1, 'signer-c', ?2, 'github.com/google/uuid', 'v1.6.0', 400, 10, 70, 1, 1, 'go')", key, goDoc],
+  ["INSERT OR REPLACE INTO settings (name, value) VALUES ('max_bytes.go', '500')"],
   ["INSERT OR REPLACE INTO settings (name, value) VALUES ('max_bytes', '1000')"],
   ["INSERT OR REPLACE INTO settings (name, value) VALUES ('used_bytes', '600')"],
   ["INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch) VALUES ('pool', 'k', 's', 'old', '1', 1, 0, 0, 1, 'value', 1)"],
@@ -168,6 +178,22 @@ const left = await hitRows();
 assert.ok(!left.some((r) => r[0] === "2020-01-01") && left.some((r) => r[2] === "5"), JSON.stringify(left.slice(0, 3)));
 assert.equal((await get(`/v2/entries/pool/..%2f..%2fetc`)).status, 404);
 
+// the route names the ecosystem: `pool` is the old name of the path of rust, each ecosystem reads its own entries, and a key of one
+// ecosystem is found under that ecosystem only
+response = await get(`/v2/entries/rust/${key}`);
+assert.deepEqual(await response.json(), [JSON.parse(doc), JSON.parse(doc)], "rust and pool answer the same entries");
+response = await get(`/v2/entries/go/${key}`);
+assert.deepEqual(await response.json(), [JSON.parse(goDoc)], "the go entry under the same key is a row of its own");
+assert.equal(response.headers.get("x-azci-stored"), "70");
+response = await get(`/v2/entries/go/${goKey}`);
+assert.deepEqual(await response.json(), [JSON.parse(goDoc)]);
+assert.equal((await get(`/v2/entries/pool/${goKey}`)).status, 404, "the old path reads rust only");
+assert.equal((await get(`/v2/entries/rust/${goKey}`)).status, 404);
+assert.equal((await get(`/v2/entries/maven/${key}`)).status, 404, "an ecosystem without entries answers an empty key");
+assert.equal((await get(`/v2/entries/Go/${key}`)).status, 404, "an ecosystem is written in lowercase");
+assert.equal((await get(`/v2/entries/${"x".repeat(17)}/${key}`)).status, 404);
+await settle();
+
 // the parts of a file: the stored bytes as they are (zstd or plain, named in a header, never decoded on the way), the number of parts
 // in a header, kept for good
 for (let seq = 0; seq < parts; seq++) {
@@ -210,16 +236,20 @@ store.clear();
 // the status and the front page say what the host holds, and keep private names out
 response = await get("/v2/status.json");
 const status = await response.json();
-assert.equal(status.entries, 2, "only the pool is counted");
+assert.equal(status.entries, 4, "only the pool is counted");
+assert.deepEqual(status.ecosystems, [
+  { ecosystem: "go", entries: 2, bytes: 120, ceiling_bytes: 500 },
+  { ecosystem: "rust", entries: 2, bytes: 200, ceiling_bytes: null },
+]);
 assert.equal(status.quorum, "1");
 assert.equal(status.fill_percent, 91);
 assert.match(status.hits, /counted for each entry key and day/);
 assert.ok(status.blob_bytes <= status.blob_plain_bytes && status.blob_bytes > 0, "stored bytes are counted next to the plain size");
-assert.deepEqual(status.crates.map((c) => c.crate), ["serde"]);
+assert.deepEqual(status.crates.map((c) => c.crate), ["github.com/google/uuid", "serde"]);
 response = await get("/");
 assert.equal(response.status, 200);
 const page = await response.text();
-assert.ok(page.includes("Quorum in force: 1") && page.includes("Database in use: 91 percent") && page.includes("stored bytes") && page.includes("serde"));
+assert.ok(page.includes("Quorum in force: 1") && page.includes("Database in use: 91 percent") && page.includes("stored bytes") && page.includes("serde") && page.includes("go: 2, rust: 2"));
 assert.ok(!page.includes("private_crate"), "no private namespace on the page");
 assert.match(response.headers.get("content-security-policy"), /default-src 'none'/);
 
@@ -234,7 +264,7 @@ await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
 response = await get("/v2/status.json");
 await settle();
 assert.equal(await dbRequests(), 1, "the status reads the counts, the crates and the fill in one request to the database");
-assert.equal(response.headers.get("x-azci-queries"), "3");
+assert.equal(response.headers.get("x-azci-queries"), "5", "counts, crates, fill, ceilings and ecosystems");
 timed(response, "status");
 const statusText = await response.text();
 response = await get("/v2/status.json");
@@ -438,7 +468,7 @@ for (const path of ["/v2/pool-list", "/v2/pool-list.sig"]) {
 for (const path of ["/v2/status.json", "/"]) {
   const { answers, statements } = await ten(path);
   assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")], path);
-  assert.equal(statements, 3, `${path}: the counts, the crates and the fill in one request`);
+  assert.equal(statements, 5, `${path}: the counts, the crates, the fill, the ceilings and the ecosystems in one request`);
 }
 {
   // an answer from the cache never waits for the fill: when the fill is not known the answer leaves without it and the fill is read after
@@ -715,7 +745,29 @@ timed(response, "a database that is down");
   assert.ok(checked > 20, `the scan read the text of the page (${checked} lines)`);
 }
 
+// the database of before the column
+const olderWrites = [
+  ["CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"],
+  ["CREATE TABLE entries (namespace TEXT NOT NULL, key TEXT NOT NULL, signer TEXT NOT NULL, doc TEXT NOT NULL, crate TEXT NOT NULL, version TEXT NOT NULL, compile_ms INTEGER NOT NULL, hit_ms INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL, refs INTEGER NOT NULL DEFAULT 0, inserted_at INTEGER NOT NULL, PRIMARY KEY (namespace, key, signer)) WITHOUT ROWID"],
+  ["CREATE TABLE blob_files (id TEXT PRIMARY KEY, size INTEGER NOT NULL, stored INTEGER NOT NULL, parts INTEGER NOT NULL) WITHOUT ROWID"],
+  ["CREATE TABLE evicted (namespace TEXT NOT NULL, key TEXT NOT NULL, signer TEXT NOT NULL, crate TEXT NOT NULL, version TEXT NOT NULL, bytes INTEGER NOT NULL, hits INTEGER NOT NULL, saved_ms INTEGER NOT NULL, evicted_at INTEGER NOT NULL, reason TEXT NOT NULL, capacity_epoch INTEGER NOT NULL, PRIMARY KEY (namespace, key, signer, capacity_epoch)) WITHOUT ROWID"],
+  ["CREATE TABLE pool_lists (serial INTEGER PRIMARY KEY, text TEXT NOT NULL, sig TEXT NOT NULL, stored_at INTEGER NOT NULL)"],
+  ["INSERT INTO settings (name, value) VALUES ('cutoff', '0'), ('quorum', '1'), ('capacity_epoch', '1')"],
+  ["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, bytes, inserted_at) VALUES ('pool', ?1, 'signer-a', ?2, 'serde', '1.0.200', 9000, 100, 1)", key, doc],
+];
+for (const result of await sql("write-token", olderWrites, olderUrl)) assert.equal(result.type, "ok", JSON.stringify(result));
+store.clear();
+const olderEnv = { ...env, TURSO_READ_URL: olderUrl };
+response = await worker.fetch(new Request(`https://cache.azlin.io/v2/entries/pool/${key}`), olderEnv, ctx);
+assert.deepEqual(await response.json(), [JSON.parse(doc)], "the rust entries of a database without the column are read as before");
+response = await worker.fetch(new Request("https://cache.azlin.io/v2/status.json"), olderEnv, ctx);
+const olderStatus = await response.json();
+assert.equal(olderStatus.entries, 1);
+assert.deepEqual(olderStatus.ecosystems, [{ ecosystem: "rust", entries: 1, bytes: 0, ceiling_bytes: null }]);
+await settle();
+
 fake.kill();
+older.kill();
 counters.kill();
 rmSync(folder, { recursive: true, force: true });
 console.log("cache worker: all checks passed");
