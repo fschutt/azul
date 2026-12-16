@@ -1,5 +1,5 @@
 {
- "about": "The check tool azlin-verify (libs/crypto/examples/azlin_verify.rs) as the store holds it: one row per platform, key (azlin-verify, version, target). The install scripts pin the sha256, the Worker serves the row with the sha384. A platform that is not here has no signed install yet. Built on the Mac of the owner with cargo zigbuild (Linux, static musl) and cargo (macOS), release profile with strip, from the commit of provenance.commit.",
+ "about": "The check tool azlin-verify (libs/crypto/examples/azlin_verify.rs) as the store holds it: one row per platform, key (azlin-verify, version, target). The install scripts pin the sha256, the Worker serves the row with the sha384. A platform that is not here has no signed install yet. Built on the Mac of the owner with cargo zigbuild (Linux static musl, Windows gnu and gnullvm) and cargo (macOS), release profile with strip, from the commit of provenance.commit. The macOS x86_64 file and the two Windows files were built later from master 5087763bd1, where libs/crypto and Cargo.lock are the same as at that commit. A Windows file was not run on Windows.",
  "version": "0.1.0",
  "commit": "9bd87fa4d442e9b2a0e579d481ffe564429734b7",
  "tools": {
@@ -20,6 +20,24 @@
    "size": 530592,
    "sha256": "49092b771e95888cfd48de6d1698edcdc69f40b88992d367606fc80bd6aade81",
    "sha384": "30536e33a54d2e7f25c5dacbf17dc3ab37c42d769779cdfe3282b9622236f0a042b37c290da084f1a577e774eb58db77"
+  },
+  "x86_64-macos": {
+   "target": "x86_64-apple-darwin",
+   "size": 618696,
+   "sha256": "4afa7d8be6343a3155cc6bcad49321a0c64113ad53d36e44a484c20677db424e",
+   "sha384": "eb15d2db8c61683d7fd9b512b4e06155f116678237e3cdcc200589030370f640269a8a7114ac92f9c5579316bbd00061"
+  },
+  "x86_64-windows": {
+   "target": "x86_64-pc-windows-gnu",
+   "size": 3646976,
+   "sha256": "de38526ce02d20c9c6f9e69cba106a18e702659252a7265edfe7131a7d054786",
+   "sha384": "1d559ca95910a4009fb4b911b3f5c923e747bbbc481357ebdbdd6ee6b0a5b2cf41cdbdb9c023594ec9ee18a316d69747"
+  },
+  "aarch64-windows": {
+   "target": "aarch64-pc-windows-gnullvm",
+   "size": 446464,
+   "sha256": "efd2bf08058a96127077265dda3114e5debdf5573ad6884490cf3f33112d0129",
+   "sha384": "a7ded0d1b078e747e326fc1b6a58b17a257b2d07ed614bf677b2d5de9cface080519f9f1d0dce124a8e37610369a1d4f"
   }
  }
 }
