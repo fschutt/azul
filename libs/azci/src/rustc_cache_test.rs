@@ -200,10 +200,11 @@ if [ "$1" = "--print" ]; then
   echo /fake/sysroot
   exit 0
 fi
-name=''; out=''; extra=''; emit=''; depfile=''; src=''; prev=''
+name=''; out=''; extra=''; emit=''; depfile=''; src=''; prev=''; ctype=''
 for a in "$@"; do
   case "$prev" in
     --crate-name) name="$a";;
+    --crate-type) ctype="$a";;
     --out-dir) out="$a";;
     -C) case "$a" in extra-filename=*) extra="${a#extra-filename=}";; esac;;
   esac
@@ -222,12 +223,14 @@ fi
 if [ -z "$emit" ]; then exit 0; fi
 if grep -q FAIL "$src"; then echo 'error: it fails' >&2; exit 1; fi
 echo x >> "$COUNT"
+printf '%s\n' "$*" >> "$(dirname "$COUNT")/calls"
 extraword=''
 if [ -f "$(dirname "$COUNT")/nondeterministic" ]; then extraword="$(wc -l < "$COUNT")"; fi
 body="$name $(cat "$src") $extraword"
 if [ -f "$(dirname "$COUNT")/leak" ]; then body="$body $(cat "$(dirname "$COUNT")/leak")"; fi
 printf 'rlib %s\n' "$body" > "$out/lib$name$extra.rlib"
 printf 'rmeta %s\n' "$body" > "$out/lib$name$extra.rmeta"
+if [ "$ctype" = proc-macro ]; then printf 'dylib %s %s\n' "$body" "$out" > "$out/lib$name$extra.dylib"; fi
 printf '%s/lib%s%s.rlib: %s\n' "$out" "$name" "$extra" "$src" > "$out/$name$extra.d"
 echo "warning: fake compile of $name in $out" >&2
 cat "$src" >&2
@@ -671,4 +674,94 @@ fn the_place_a_result_holds_is_named_with_the_file_and_the_bytes_around_it() {
     let said = place_held(&p, &[b"nothing".to_vec(), b"see /home/u/.cargo/registry/f.rs\x00 here".to_vec()], &names).unwrap();
     assert!(said.starts_with("/home/u/.cargo in b.rlib at byte 4: see /home/u/.cargo/registry/f.rs."), "{said}");
     assert!(place_held(&p, &[b"/work/x and /cargo/y".to_vec()], &names).is_none());
+}
+
+/// The compile of a proc macro `m` in `b`: the library `libm-m1.dylib` next to its source, which holds the build folder.
+fn macro_args(b: &Bench, out_dir: &Path) -> Vec<String> {
+    let mut args = vec![b.script.clone()];
+    args.extend(words(&format!(
+        "--crate-name m --crate-type proc-macro --emit=dep-info,link --out-dir {} -C extra-filename=-m1 --edition=2021 {}",
+        out_dir.display(),
+        b.source.display()
+    )));
+    args
+}
+
+#[test]
+fn a_proc_macro_is_read_for_its_key_and_is_still_no_library_for_the_cache() {
+    let args = words("--crate-name m --crate-type proc-macro --emit=dep-info,link --out-dir /o -C extra-filename=-m1 /w/lib.rs");
+    assert!(parse(&args).unwrap_err().contains("crate type proc-macro"));
+    assert_eq!(parse_for(&args, true).unwrap().crate_name, "m");
+    assert!(is_macro_compile(&[vec!["rustc".to_string()], args.clone()].concat()));
+    assert!(!is_macro_compile(&words(&format!("rustc {LIB}"))));
+    assert!(!is_macro_compile(&words("rustc -vV")));
+    // a crate that lists more than the macro is no macro build
+    assert!(parse_for(&words("--crate-name m --crate-type proc-macro --crate-type lib --emit=link --out-dir /o /w/lib.rs"), true).is_err());
+}
+
+#[test]
+fn the_key_of_a_macro_lies_next_to_its_library_and_only_next_to_a_library() {
+    assert_eq!(macro_key_file(Path::new("/o/libm-m1.dylib")), Some(PathBuf::from("/o/libm-m1.azci-key")));
+    assert_eq!(macro_key_file(Path::new("/o/libm-m1.so")), Some(PathBuf::from("/o/libm-m1.azci-key")));
+    assert_eq!(macro_key_file(Path::new("/o/m-m1.dll")), Some(PathBuf::from("/o/m-m1.azci-key")));
+    assert_eq!(macro_key_file(Path::new("/o/libm-m1.rlib")), None);
+    assert_eq!(macro_key_file(Path::new("/o/noextension")), None);
+    assert_eq!(macro_key(Path::new("/o/does-not-exist.dylib")), None);
+}
+
+#[test]
+fn a_proc_macro_is_compiled_here_with_the_names_for_the_places_and_its_key_is_kept_next_to_it() {
+    let b = Bench::new("macro");
+    assert_eq!(run_with(&b.config, &b.chain, &macro_args(&b, &b.out_dir)), 0);
+    assert_eq!(b.compiles(), 1);
+    // nothing is kept in the cache, and the log says what it always said
+    assert_eq!(b.chain.local.keys().len(), 0);
+    assert!(fs::read_to_string(&b.config.log).unwrap().contains("crate type proc-macro"));
+    // the compile got the flags that give the places their fixed names
+    let calls = fs::read_to_string(b.folder.join("calls")).unwrap();
+    assert!(calls.contains("--remap-path-prefix") && calls.contains("=/work"), "{calls}");
+    // the key is a valid id and lies next to the library
+    let key = macro_key(&b.out_dir.join("libm-m1.dylib")).expect("a key next to the library");
+    assert!(cache::valid_id(&key), "{key}");
+    // the same macro built in another target folder has the same key, and a library with other bytes
+    let other_out = b.folder.join("other/target/debug/deps");
+    fs::create_dir_all(&other_out).unwrap();
+    assert_eq!(run_with(&b.config, &b.chain, &macro_args(&b, &other_out)), 0);
+    let other = macro_key(&other_out.join("libm-m1.dylib")).unwrap();
+    assert_eq!(key, other, "the key is what the macro was made from, not the folder it was built in");
+    let bytes = |dir: &Path| fs::read(dir.join("libm-m1.dylib")).unwrap();
+    assert_ne!(bytes(&b.out_dir), bytes(&other_out), "the two libraries differ in the bytes that hold the build folder");
+}
+
+#[test]
+fn a_crate_that_uses_a_macro_is_keyed_by_the_key_of_the_macro_and_not_by_the_bytes_of_its_library() {
+    let b = Bench::new("macro-user");
+    assert_eq!(run_with(&b.config, &b.chain, &macro_args(&b, &b.out_dir)), 0);
+    let library = b.out_dir.join("libm-m1.dylib");
+    let mut args = b.args();
+    args.push("--extern".to_string());
+    args.push(format!("m={}", library.display()));
+    assert_eq!(run_with(&b.config, &b.chain, &args), 0);
+    assert_eq!(b.compiles(), 2, "the macro and the crate");
+    // the library is built again in another folder: other bytes, the same key next to it
+    b.forget_outputs();
+    fs::write(&library, "a library with the other folder in it\n").unwrap();
+    assert_eq!(run_with(&b.config, &b.chain, &args), 0);
+    assert_eq!(b.compiles(), 2, "a hit: the bytes of the macro library are not in the key");
+    assert!(b.events().iter().any(|e| e == "hit"), "{:?}", b.events());
+    // the macro made from other inputs has another key, and the crate is compiled again
+    let key_file = macro_key_file(&library).unwrap();
+    fs::write(&key_file, format!("{}\n", cache::id_of(HashRole::Id, &[b"another macro"]))).unwrap();
+    b.forget_outputs();
+    assert_eq!(run_with(&b.config, &b.chain, &args), 0);
+    assert_eq!(b.compiles(), 3);
+    // a library without a key next to it is named by its bytes, as before
+    fs::remove_file(&key_file).unwrap();
+    b.forget_outputs();
+    assert_eq!(run_with(&b.config, &b.chain, &args), 0);
+    assert_eq!(b.compiles(), 4);
+    fs::write(&library, "yet another library\n").unwrap();
+    b.forget_outputs();
+    assert_eq!(run_with(&b.config, &b.chain, &args), 0);
+    assert_eq!(b.compiles(), 5);
 }

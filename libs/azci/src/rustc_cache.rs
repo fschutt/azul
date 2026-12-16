@@ -190,7 +190,13 @@ pub struct Call {
 }
 
 /// Reads a command line. `Err` says why it is not a library compile the cache can take.
+#[cfg(test)]
 pub fn parse(args: &[String]) -> Result<Call, String> {
+    parse_for(args, false)
+}
+
+/// [`parse`]; with `macros` a proc macro is read too, for its key (a macro is compiled here and never kept).
+fn parse_for(args: &[String], macros: bool) -> Result<Call, String> {
     let items = items_of(args)?;
     let (mut crate_name, mut out_dir, mut extra) = (None, None, String::new());
     let (mut crate_types, mut emits): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -231,7 +237,8 @@ pub fn parse(args: &[String]) -> Result<Call, String> {
     let library_types = !crate_types.is_empty()
         && crate_types.iter().all(|t| matches!(t.as_str(), "lib" | "rlib" | "staticlib" | "cdylib" | "dylib"));
     let one_rlib = crate_types.len() == 1 && matches!(crate_types[0].as_str(), "lib" | "rlib");
-    if !(one_rlib || (library_types && !links)) {
+    let one_macro = macros && crate_types.len() == 1 && crate_types[0] == "proc-macro";
+    if !(one_rlib || one_macro || (library_types && !links)) {
         return Err(format!("crate type {}", if crate_types.is_empty() { "none".to_string() } else { crate_types.join(",") }));
     }
     if inputs.len() != 1 || !inputs[0].ends_with(".rs") {
@@ -495,8 +502,13 @@ pub fn build_folder(out_dir: &str) -> String {
 
 /// The key of a compile and what goes with it, or the reason it is not cached.
 fn prepare(config: &Config, args: &[String]) -> Result<Prepared, String> {
+    prepare_for(config, args, false)
+}
+
+/// [`prepare`]; with `macros` the compile of a proc macro is prepared too, for its key.
+fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepared, String> {
     let (program, rest) = args.split_first().ok_or("no compiler")?;
-    let call = parse(rest)?;
+    let call = parse_for(rest, macros)?;
     let root = cwd_text()?;
     let cargo = cargo_home(&config.env);
     let out_dir = absolute(&root, &call.out_dir).display().to_string();
@@ -530,8 +542,13 @@ fn prepare(config: &Config, args: &[String]) -> Result<Prepared, String> {
         match (item.flag.as_str(), item.value.as_deref()) {
             ("--extern", Some(value)) => match value.split_once('=') {
                 Some((name, path)) => {
-                    let id = file_digest(&absolute(&root, path))
-                        .map_err(|e| format!("extern {name}: {e}"))?;
+                    let file = absolute(&root, path);
+                    // a proc macro of this build is named by what it was made from: its file holds the build folder
+                    if let Some(made_from) = macro_key(&file) {
+                        text.push_str(&format!("arg --extern {name}=macro {made_from}\n"));
+                        continue;
+                    }
+                    let id = file_digest(&file).map_err(|e| format!("extern {name}: {e}"))?;
                     text.push_str(&format!("arg --extern {name}={id}\n"));
                 }
                 None => text.push_str(&format!("arg --extern {value}\n")),
@@ -946,10 +963,79 @@ fn passthrough(args: &[String]) -> u8 {
     }
 }
 
+/// The libraries a proc macro is built as.
+static MACRO_LIBRARIES: [&str; 3] = ["dylib", "so", "dll"];
+
+/// The file next to the library of a proc macro that holds what the macro was made from: the same name with the extension `azci-key`.
+fn macro_key_file(library: &Path) -> Option<PathBuf> {
+    let extension = library.extension()?.to_str()?;
+    MACRO_LIBRARIES.contains(&extension).then(|| library.with_extension("azci-key"))
+}
+
+/// What the proc macro in `library` was made from, when it was compiled through this wrapper.
+fn macro_key(library: &Path) -> Option<String> {
+    let text = fs::read_to_string(macro_key_file(library)?).ok()?;
+    let key = text.trim();
+    cache::valid_id(key).then(|| key.to_string())
+}
+
+/// Whether a command line (the compiler first) builds a proc macro.
+fn is_macro_compile(args: &[String]) -> bool {
+    items_of(args.get(1..).unwrap_or_default()).is_ok_and(|items| {
+        items
+            .iter()
+            .any(|i| i.flag == "--crate-type" && i.value.as_deref().is_some_and(|v| v.split(',').any(|t| t == "proc-macro")))
+    })
+}
+
+/// Writes the key of a proc macro next to each library the compile made of it.
+fn write_macro_key(p: &Prepared) {
+    let out = absolute(&p.root, &p.call.out_dir);
+    let (name, extra) = (&p.call.crate_name, &p.call.extra);
+    for library in [format!("lib{name}{extra}.dylib"), format!("lib{name}{extra}.so"), format!("{name}{extra}.dll")] {
+        let file = out.join(library);
+        let Some(key_file) = macro_key_file(&file).filter(|_| file.is_file()) else { continue };
+        if let Err(why) = fs::write(&key_file, format!("{}\n", p.key)) {
+            eprintln!("AzCI: compile cache: {}: {why}", key_file.display());
+        }
+    }
+}
+
+/// A proc macro runs on this machine, so it is compiled here and never kept. It gets the names for the places that a cached
+/// library gets: the crates it expands into hold the hash of the macro crate, which covers its file names, and those would
+/// differ with the checkout. Its key is written next to its library, so that a crate that uses the macro is keyed by what the
+/// macro was made from and not by the bytes of a file that holds the build folder (macOS: the debug map of the linker).
+fn macro_compile(config: &Config, args: &[String]) -> u8 {
+    let started = Instant::now();
+    let name = args.iter().position(|a| a == "--crate-name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    let prepared = match prepare_for(config, args, true) {
+        Ok(p) => p,
+        Err(why) => {
+            log_event(config, "skip", &name, started.elapsed().as_millis(), &why);
+            return passthrough(args);
+        }
+    };
+    let code = match run_real(args, &remap_flags(&prepared), false) {
+        Ok((code, _)) => code,
+        Err(why) => {
+            eprintln!("AzCI: {why}");
+            return 1;
+        }
+    };
+    if code == 0 {
+        write_macro_key(&prepared);
+    }
+    log_event(config, "skip", &name, started.elapsed().as_millis(), "crate type proc-macro");
+    code
+}
+
 /// The wrapper with its stores given.
 pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     let started = Instant::now();
     let name = args.iter().position(|a| a == "--crate-name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    if is_macro_compile(args) {
+        return macro_compile(config, args);
+    }
     let prepared = match prepare(config, args) {
         Ok(p) => p,
         Err(why) => {
