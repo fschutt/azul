@@ -14,7 +14,7 @@ routes = [
 CACHE_STORE_MAX_BYTES = ""
 
 [observability]
-enabled = true
+enabled = false
 
 # For each caller address: 2400 requests a minute (a build asks for one entry and a few parts of each crate).
 [[ratelimits]]

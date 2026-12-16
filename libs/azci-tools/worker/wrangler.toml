@@ -11,7 +11,7 @@ routes = [
 ]
 
 [observability]
-enabled = true
+enabled = false
 
 # For each caller address: 1200 requests a minute, about 600 MB of tools. Only a flood
 # gets that far.
