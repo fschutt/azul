@@ -123,3 +123,93 @@ published = "2026-12-02"
 reason = "The owner approves the override of the 14-day cooldown on 2026-12-14. The version is 14 days old on 2026-12-16."
 approved_by = "owner"
 approved = "2026-12-14"
+
+# aws-lc-rs 1.20.0: published 2026-12-12, 4 days old on 2026-12-16.
+[[approved]]
+name = "aws-lc-rs"
+version = "1.20.0"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+published = "2026-12-12"
+reason = "Pulled in by rustls, the TLS of the registry client inside Wasmer, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# bytesize 2.9.0: published 2026-12-12, 4 days old on 2026-12-16.
+[[approved]]
+name = "bytesize"
+version = "2.9.0"
+checksum = "91f31660ea130ce1816a0025f078cc9805aa40e6d4bf9e6f464effaea7c4c6fc"
+published = "2026-12-12"
+reason = "Pulled in by wasmer-cli and wasmer-config, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# console 0.16.8: published 2026-12-07, 9 days old on 2026-12-16.
+[[approved]]
+name = "console"
+version = "0.16.8"
+checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
+published = "2026-12-07"
+reason = "Pulled in by wasmer-cli (dialoguer, indicatif), the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# dialoguer 0.12.1: published 2026-12-07, 9 days old on 2026-12-16.
+[[approved]]
+name = "dialoguer"
+version = "0.12.1"
+checksum = "7d88c1848e5c9f6573b751bc794a8b73a433b3771b962a66916a00fd882d88e6"
+published = "2026-12-07"
+reason = "Pulled in by wasmer-cli, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# object 0.41.1: published 2026-12-08, 8 days old on 2026-12-16.
+[[approved]]
+name = "object"
+version = "0.41.1"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
+published = "2026-12-08"
+reason = "Pulled in by wasmer-compiler and the Cranelift and Singlepass compilers, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# tar 0.4.47: published 2026-12-14, 2 days old on 2026-12-16.
+[[approved]]
+name = "tar"
+version = "0.4.47"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+published = "2026-12-14"
+reason = "Pulled in by wasmer-cli and wasmer-package, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# tracing-serde 0.2.1: published 2026-12-15, 1 days old on 2026-12-16.
+[[approved]]
+name = "tracing-serde"
+version = "0.2.1"
+checksum = "9ce3ac3b993e76bff41d19cde2460435c03546dccdbf77255452bacf9e768bba"
+published = "2026-12-15"
+reason = "Pulled in by tracing-subscriber, the logging of Wasmer, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# wat 1.264.0: published 2026-12-02, 14 days old on 2026-12-16.
+[[approved]]
+name = "wat"
+version = "1.264.0"
+checksum = "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93"
+published = "2026-12-02"
+reason = "Pulled in by wasmer, the reader of .wat modules, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
+
+# which 8.0.7: published 2026-12-04, 12 days old on 2026-12-16.
+[[approved]]
+name = "which"
+version = "8.0.7"
+checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
+published = "2026-12-04"
+reason = "Pulled in by wasmer-compiler, the engine of the feature embedded of azlin-azci. The version the resolver takes; no older release of it is kept in the lock."
+approved_by = "owner"
+approved = "2026-12-16"
