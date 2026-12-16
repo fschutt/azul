@@ -11,8 +11,8 @@ use crate::{
 
 const X86: &str = "x86_64-unknown-linux-gnu";
 const ARM: &str = "aarch64-unknown-linux-gnu";
-/// The twelve features of x86-64-v3, as Linux names them.
-const V3: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt avx avx2 bmi1 bmi2 fma abm";
+/// The features of x86-64-v3, as Linux names them.
+const V3: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt cx16 lahf_lm avx avx2 bmi1 bmi2 f16c fma abm movbe xsave";
 
 /// The bytes of a module of the tests, and what Python's hashlib says of them.
 const MODULE: &[u8] = b"\x00asm a module of the test";
@@ -233,7 +233,7 @@ fn a_cpu_with_avx_and_not_the_rest_of_x86_64_v3_gets_no_file_and_a_file_that_is_
     let fixture = Fixture::new("sandy", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
     let setup = fixture.setup(true);
     let sandy = Machine::new(X86, &flags(SANDY_BRIDGE)).unwrap();
-    assert!(sandy.baselines.is_empty());
+    assert_eq!(sandy.baselines, ["x86-64-v2"], "it runs v2, and the store of this test has a row of v3 only");
     let (done, said) = fixture.put(&setup, &sandy);
     done.unwrap();
     assert_eq!(said, [format!("program: the store has no compiled module for {X86}: it is compiled here")]);

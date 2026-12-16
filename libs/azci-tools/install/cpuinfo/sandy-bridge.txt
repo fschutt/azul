@@ -1,0 +1,3 @@
+processor	: 0
+model name	: Intel Sandy Bridge (the flags of a model, not read from a machine)
+flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm constant_tsc cpuid pni ssse3 cx16 sse4_1 sse4_2 popcnt lahf_lm xsave avx

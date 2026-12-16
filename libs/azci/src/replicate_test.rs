@@ -898,8 +898,8 @@ fn machine(target: &'static str, words: &str) -> Machine {
     Machine::new(target, &flags(words)).unwrap()
 }
 
-const V3: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt avx avx2 bmi1 bmi2 fma abm";
-const V2: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3";
+const V3: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt cx16 lahf_lm avx avx2 bmi1 bmi2 f16c fma abm movbe xsave";
+const V2: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt cx16 lahf_lm";
 
 fn files_in(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder.join("blobs"))
@@ -943,7 +943,7 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
         assert_eq!(fs::read(&found.file).unwrap(), plains[which], "{name}");
         assert_eq!(files_in(&to).len(), 1, "{name}: {:?}", files_in(&to));
     }
-    // an x86 machine that is not a v3 one, or that does not say, takes none: the store has a row of x86-64 and nobody takes it
+    // an x86 machine that is not a v3 one, or that does not say, takes none: the store has rows of v3 and x86-64 and nobody takes the second
     for (name, machine) in [("x86-v2", machine(X86, V2)), ("x86-unknown", machine(X86, ""))] {
         let (to, found) = bring(name, &machine);
         assert!(found.is_none(), "{name}");

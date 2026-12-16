@@ -1,0 +1,3 @@
+processor	: 0
+model name	: an Arm CPU (the flags of a model, not read from a machine)
+Features		: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics
