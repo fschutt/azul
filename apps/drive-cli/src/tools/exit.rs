@@ -46,18 +46,18 @@ pub const CONFIG: i32 = 78;
 pub static TABLE: [(i32, &str, &str); 14] = [
     (OK, "ok", "done"),
     (FAILED, "failed", "failed while running"),
-    (REFUSED, "refused", "a local file is missing or refused; nothing changed"),
-    (TOOL_FAILED, "tool-failed", "a dump or restore tool exited with an error; nothing was uploaded"),
+    (REFUSED, "refused", "a local file is missing or refused, and the command leaves everything as it is"),
+    (TOOL_FAILED, "tool-failed", "a dump or restore tool exited with an error, and the upload is dropped"),
     (STORAGE_FULL, "storage-full", "the drive is full or the object is too large"),
     (EXISTS, "exists", "the object is there already and the command was told to create only"),
     (USAGE, "usage", "wrong arguments"),
-    (INTEGRITY, "integrity", "a checksum or an authentication tag did not match, or the stream is cut"),
-    (NOT_FOUND, "not-found", "the remote object is not there"),
-    (CANNOT_CREATE, "cannot-create", "the target exists and no overwrite was confirmed"),
+    (INTEGRITY, "integrity", "a checksum or an authentication tag differs, or the stream is cut"),
+    (NOT_FOUND, "not-found", "the remote object is missing"),
+    (CANNOT_CREATE, "cannot-create", "the target exists, and an overwrite waits for its confirmation"),
     (IO, "io", "a read or write error on this computer"),
-    (TRY_LATER, "try-later", "the storage did not answer; try again later"),
+    (TRY_LATER, "try-later", "the storage is silent; try again later"),
     (DENIED, "denied", "the credential was refused or has expired, or root is needed"),
-    (CONFIG, "config", "no login, a bad link or key file, or a file that is too open"),
+    (CONFIG, "config", "the login is missing, a link or key file is bad, or a file is too open"),
 ];
 
 /// The code of a failure whose sentence was printed already (a saved job ran a command that

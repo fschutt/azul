@@ -7,8 +7,8 @@ azdrive cloud - the Azlin cloud client: the account and the files of your Azlin 
 
 usage: azdrive cloud [flags] <command> [arguments]
 
-(Unlike the azcloud this program replaced, azdrive cloud sends every request over HTTPS with the
- hybrid key exchange groups only: it has no S3 over iroh and no classical key exchange fallback.)
+(azdrive cloud sends every request over HTTPS, and every connection takes the hybrid key
+ exchange groups: https is its one transport, and iroh is false in this build.)
 
 commands:
   config                         the effective endpoints and folders, and where each value came
@@ -21,20 +21,20 @@ commands:
                                  it holds a secret: --out writes it to a file only you can read)
   join --code-file F | -         this device joins the drive of a code (- reads stdin; a code on the
                                  command line would show in ps and in the shell's history)
-  status                         this device's drive, credentials and node list (no network)
+  status                         this device's drive, credentials and node list (read from the state folder)
   encryption                     whether the drive is encrypted and this device keeps its key
   encrypt --yes [--out F]        encrypts the drive from this device: its keys, and its RECOVERY
                                  CODE, shown once (--out writes it to a file only you can read)
   unlock                         the drive key from this device's own wrap in the bucket
   recover --code-file F | -      this device gets the drive key with the recovery code (F or
-                                 stdin, never the command line)
+                                 stdin; a code on the command line is refused)
   rotate --yes [--out F]         \"I was hacked\": locks the drive down (every other device, key and
                                  link), then a new drive key; the new RECOVERY CODE shows once
   reencrypt [--erase-old-versions --yes]
                                  after rotate: every file into a new object (recommended);
                                  with --erase-old-versions --yes the old versions - the objects the
-                                 old key still opens - are erased for good once it is done, and
-                                 never while a file could not be read (it has no --dry-run)
+                                 old key still opens - are erased for good once it is done; one
+                                 unreadable file keeps them all
   packs [--grace-days D]         the packs small files share: uploads a crash left half done
                                  cleared up, packs under half live repacked, retired packs
                                  deleted D days after they were retired (default 30)
@@ -43,30 +43,31 @@ commands:
                                  (suite 5, ML-KEM-1024); with your Cloudflare account and API
                                  token, set on your mail Worker (default azlin-mail-worker; the
                                  token goes to Cloudflare only). --classic gives the AZD1 key
-                                 (X25519 only) to a Worker that does not read the record
+                                 (X25519 only) to a Worker that reads AZD1 keys only
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)
   info                           the token server's view of the drive
-  refresh                        new credentials and node list now
+  refresh                        new credentials and node list at once
   transport                      which transport requests take (iroh or https) and why
   up <file> [--key K]            uploads a file (default key uploads/<file name>) through the
                                  encryption and the drive index; an Azlin drive is encrypted, so a
-                                 drive this device cannot show to be (a new one, an older one, a
-                                 bucket that hides its key files) is refused: nothing is written
+                                 drive that fails the proof of this device (a new one, one of
+                                 another format, a bucket that hides its key files) is refused:
+                                 the bucket stays as it was
                                  (up, down, ls, rm)
   down <key> <file>              downloads an object (decrypted, a segment at a time)
   ls [prefix]                    lists the files under a prefix
   rm <key>                       deletes a file
-  sync, share                    refused: the command line does not take an Azlin drive through
-                                 the encryption for these yet (AzDrive's sync and Share do)
+  sync, share                    refused: AzDrive's sync and Share take an Azlin drive through
+                                 the encryption
   lockdown --yes                 revokes every other device, key and link of the drive
   lockdown-cancel --code-file F | -
                                  cancels a pending recovery-key lockdown (the recovery code signs)
   restore <prefix> --as-of T     restores objects as they were at T (RFC 3339)
   restore-status <id>            a restore's progress
   gc <prefix> | gc --azlin [--grace-hours H] [--dry-run]
-                                 deletes blobs no sync index names (older than H, default 24)
+                                 deletes blobs outside every sync index (past H hours, default 24)
 
 flags (every one also has an environment variable; flag > environment > config file > default):
   (azdrive cloud as shipped talks to the live token server: --profile, --token-url and --s3-url, their
@@ -87,10 +88,11 @@ flags (every one also has an environment variable; flag > environment > config f
   --azlin-home D    the .azlin folder (AZLIN_HOME; default ~/.azlin)
   --drive ID        which drive of the state folder (default the current one)
   --device-name N   this device's name the first time (AZCLOUD_DEVICE)
-  --no-refresh      do not renew credentials first
+  --no-refresh      use the stored credentials as they are for this run
   --allow-plain-secrets
-                    this computer has no keyring: keep the drive's keys in the state folder's
+                    this computer lacks a keyring: keep the drive's keys in the state folder's
                     secrets file (readable by this user only; any program of this user reads
-                    it). Without it a command that would keep a key there stops and says so
+                    it). A command that would keep a key there stops and says so until this
+                    flag is given
   --json            one JSON object on stdout
 ";

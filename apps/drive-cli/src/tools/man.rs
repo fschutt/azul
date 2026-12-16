@@ -59,7 +59,7 @@ fn command_section(command: &CommandSpec) -> String {
     out
 }
 
-// The title of the group of the cloud commands; there are none without the feature `cloud`.
+// The title of the group of the cloud commands; the feature `cloud` brings them.
 #[cfg(feature = "cloud")]
 use super::spec_cloud::TITLE as CLOUD_TITLE;
 #[cfg(not(feature = "cloud"))]
@@ -77,7 +77,7 @@ pub fn page() -> String {
 back, and runs backups of databases. It is made for scripts, cron jobs, containers and CI. Every \
 command has stable exit codes and, with --json, output a program can read.\n\n\
 Everything that leaves this computer is sealed to a PUBLIC key first. A computer that makes backups \
-holds no key that can open them again. Reading needs the secret key, which stays with the owner.\n\n\
+holds the public key, which seals; the secret key that opens a backup stays with the owner.\n\n\
 Messages are in English. The words after code are stable and are meant for programs.",
     ));
     out.push_str(".SH COMMANDS\n");
@@ -109,7 +109,7 @@ Messages are in English. The words after code are stable and are meant for progr
     for command in all_commands() {
         out.push_str(&command_section(command));
     }
-    out.push_str(".SH ENVIRONMENT\nA flag beats the environment, the environment beats the config file. No variable holds a secret.\n");
+    out.push_str(".SH ENVIRONMENT\nA flag beats the environment, the environment beats the config file. Keys and credentials are files; a variable names the file.\n");
     for (name, meaning) in ENVIRONMENT {
         out.push_str(&format!(".TP\n.B {}\n{}\n", escape(name), escape(meaning)));
     }
@@ -120,9 +120,9 @@ Messages are in English. The words after code are stable and are meant for progr
     out.push_str(".SH FILES\n");
     for (name, text) in [
         ("~/.config/azdrive/link.json", "The login: where the drive is and how to sign in. Mode 0600. The credential may be in a file of its own that the link names; that file is read again at every run."),
-        ("~/.config/azdrive/recipient.pub", "The public key that backups and uploads are sealed to. It is no secret."),
+        ("~/.config/azdrive/recipient.pub", "The public key that backups and uploads are sealed to. It is public."),
         ("~/.config/azdrive/config", "Settings as AZDRIVE_KEY=value lines, for example AZDRIVE_PING_URL. Mode 0600 when it holds a secret."),
-        ("~/.config/azdrive/jobs/NAME.job", "A saved backup, one argument per line. azdrive backup run NAME runs it. Not writable by others."),
+        ("~/.config/azdrive/jobs/NAME.job", "A saved backup, one argument per line. azdrive backup run NAME runs it. Only its owner may write it."),
         ("~/.local/state/azdrive/", "The status file of each backup set (status/SET.json) and the work folders of a run (tmp/), which are removed when the run ends."),
         ("/etc/azdrive/", "The same login, config and jobs for every user of the computer (azdrive login --system). The state goes to /var/lib/azdrive/."),
     ] {
@@ -130,10 +130,10 @@ Messages are in English. The words after code are stable and are meant for progr
     }
     out.push_str(".SH SECURITY\n");
     out.push_str(&paragraphs(
-        "A token, a password or a key is never read from a flag and never written to a log. They are \
-files, and a file that holds one must be mode 0600. A sealed backup can be read only with the secret \
-key. A thief of the computer that made it can add objects with the credential, so give it a \
-credential that cannot read or delete, and keep versions on the bucket.",
+        "A token, a password or a key comes from a file, and a file that holds one must be mode 0600; \
+flags and logs stay clear of secrets. A sealed backup is read with the secret key alone. A thief of \
+the computer that made it can add objects with the credential, so give it a credential that may \
+write only, and keep versions on the bucket.",
     ));
     out
 }

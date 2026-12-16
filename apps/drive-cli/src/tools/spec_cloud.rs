@@ -1,5 +1,5 @@
 //! The rows of `azdrive cloud <command>` in the table of the commands: the account and the files of an
-//! Azlin drive, the verbs of the former `azcloud`. They are in the same table as the others, so the
+//! Azlin drive. They are in the same table as the others, so the
 //! help, the completions, the man page and the reference say them too. The program that runs them is
 //! [`crate::cloud`], with its own flags and its own words for usage (`azdrive cloud --help`); a test
 //! there compares this table with that program.
@@ -9,11 +9,10 @@ use super::spec::{CommandSpec, FlagSpec};
 /// The title of the group in the list of `azdrive --help` and in the reference.
 pub static TITLE: &str = "Azlin cloud drive";
 
-/// What the cloud commands cannot do that the `azcloud` before them could. It is said in the help, in
-/// the reference and in `azdrive cloud --help`.
-pub static LIMITS: &str = "azdrive cloud sends every request over HTTPS with the hybrid key exchange groups \
-only. It has no S3 over iroh and no classical key exchange for a host that takes none of the hybrid \
-groups: the azcloud before it had both.";
+/// The one transport of the cloud commands. It is said in the help, in the reference and in
+/// `azdrive cloud --help`.
+pub static LIMITS: &str = "azdrive cloud sends every request over HTTPS, and every connection takes the \
+hybrid key exchange groups. Its one transport is https; iroh is false in this build.";
 
 const fn switch(long: &'static str, help: &'static str) -> FlagSpec {
     FlagSpec {
@@ -51,10 +50,10 @@ pub static FLAGS: &[FlagSpec] = &[
     valued("azlin-home", "DIR", "the .azlin folder (AZLIN_HOME; default ~/.azlin)"),
     valued("drive", "ID", "which drive of the state folder; default: the current one"),
     valued("device-name", "NAME", "the name of this device, the first time (AZCLOUD_DEVICE)"),
-    switch("no-refresh", "do not renew the credentials first"),
+    switch("no-refresh", "use the stored credentials as they are for this run"),
     switch(
         "allow-plain-secrets",
-        "this computer has no keyring: keep the keys of the drive in the secrets file of the state folder, readable by this user only. Any program of this user reads it. Without the flag a command that would keep a key there stops and says so",
+        "this computer lacks a keyring: keep the keys of the drive in the secrets file of the state folder, readable by this user only (any program of this user reads it). A command that would keep a key there stops and says so until this flag is given",
     ),
 ];
 
@@ -65,8 +64,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         summary: "show the endpoints and folders in use and where each came from",
         usage: "cloud config",
         details: "Shows the endpoints and the folders this run would use, and where each value \
-came from: a flag, the environment, the config file or a built-in default. It asks no server and \
-makes no folder.",
+came from: a flag, the environment, the config file or a built-in default. It works from the \
+settings of this computer and leaves the servers and the folders as they are.",
         flags: &[],
         examples: &["azdrive cloud config", "azdrive cloud config --json"],
     },
@@ -76,7 +75,8 @@ makes no folder.",
         usage: "cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE]",
         details: "Makes a new drive at the token server and encrypts it as it is made. The recovery \
 code is shown once: on the screen, or in the file --recovery-out names, which only you can read. \
-Azlin cannot reset it. A path that cannot be written stops the command before any drive is made.",
+Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
+test stops the command before any drive is made.",
         flags: &[
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
             valued("name", "NAME", "the name of the drive; default Azlin Storage"),
@@ -90,8 +90,8 @@ Azlin cannot reset it. A path that cannot be written stops the command before an
         usage: "cloud invite [--member NAME] [--out FILE]",
         details: "Makes a join code for another device. The code is a secret: whoever has it joins \
 the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that \
-device reads the files too. Without --out the code is printed; with --out it goes into a file that \
-only you can read.",
+device reads the files too. The code is printed, or with --out it goes into a file that only you \
+can read.",
         flags: &[
             valued("member", "NAME", "the member the code is for: a family of tokens of its own"),
             valued("out", "FILE", "write the code into this file instead of printing it"),
@@ -113,7 +113,7 @@ shell, so it is refused there.",
         summary: "show the drive, the credentials and the nodes of this device",
         usage: "cloud status",
         details: "Shows the drive this device is on, until when its credentials last, and the nodes \
-it knows. It reads the state folder and asks no server.",
+it knows. It reads the state folder only.",
         flags: &[],
         examples: &["azdrive cloud status --json"],
     },
@@ -131,8 +131,8 @@ it knows. It reads the state folder and asks no server.",
         summary: "encrypt the drive from this device",
         usage: "cloud encrypt --yes [--out FILE]",
         details: "Makes the keys of the drive on this device and encrypts it. The recovery code is \
-shown once: Azlin cannot reset it. Files that are in the drive already stay as they are. Without \
---yes nothing is done, and the command says what it would do.",
+shown once: keep it, the code alone recovers the drive. Files that are in the drive already stay \
+as they are. Only --yes encrypts; the default says what it would do.",
         flags: &[
             switch("yes", "do it"),
             valued("out", "FILE", "write the recovery code into this file instead of the screen"),
@@ -153,7 +153,7 @@ it in the bucket. Use it when azdrive cloud encryption says locked.",
         summary: "get the drive key with the recovery code",
         usage: "cloud recover --code-file FILE | -",
         details: "This device gets the key of the drive with the recovery code. The code is read \
-from a file, or from standard input with a dash, never from the command line.",
+from a file, or from standard input with a dash; a code on the command line is refused.",
         flags: &[valued("code-file", "FILE", "the file with the recovery code")],
         examples: &["azdrive cloud recover --code-file ./recovery.txt"],
     },
@@ -163,7 +163,7 @@ from a file, or from standard input with a dash, never from the command line.",
         usage: "cloud rotate --yes [--out FILE]",
         details: "For the day you think the drive was taken. It locks the drive down: every other \
 device, key and link is revoked. Then it makes a new drive key. The new recovery code is shown \
-once. Run azdrive cloud reencrypt afterwards. Without --yes nothing is done.",
+once. Run azdrive cloud reencrypt afterwards. The keys change only with --yes.",
         flags: &[
             switch("yes", "do it"),
             valued("out", "FILE", "write the new recovery code into this file instead of the screen"),
@@ -177,8 +177,7 @@ once. Run azdrive cloud reencrypt afterwards. Without --yes nothing is done.",
         details: "Run it after azdrive cloud rotate: every file goes into a new object under the \
 new key.\n\n\
 With --erase-old-versions and --yes the old versions, the objects the old key still opens, are \
-erased for good once every file is done, and never while a file could not be read. The command has \
-no --dry-run.",
+erased for good once every file is done; one unreadable file keeps them all.",
         flags: &[
             switch("erase-old-versions", "erase the old versions when every file is done"),
             switch("yes", "confirm the erasing"),
@@ -202,7 +201,7 @@ after they were retired.",
         details: "Gives the hybrid drop key of the drive (suite 5, ML-KEM-1024) for incoming mail. \
 With your Cloudflare account and a file with an API token the key is set on your mail Worker; the \
 token goes to Cloudflare only.\n\n\
---classic gives the AZD1 key (X25519 only) to a Worker that does not read the record.",
+--classic gives the AZD1 key (X25519 only) to a Worker that reads AZD1 keys only.",
         flags: &[
             switch("classic", "give the AZD1 key, X25519 only"),
             valued("cloudflare-account", "ID", "your Cloudflare account"),
@@ -216,7 +215,7 @@ token goes to Cloudflare only.\n\n\
         summary: "git's remote helper over the drive index",
         usage: "cloud git-remote <remote> <url>",
         details: "Speaks git's remote helper protocol over the drive index. The program \
-git-remote-azlin runs it for git clone azlin::drive://<drive id>; you do not type it.",
+git-remote-azlin runs it for git clone azlin::drive://<drive id>; git starts it.",
         flags: &[],
         examples: &[],
     },
@@ -230,10 +229,10 @@ git-remote-azlin runs it for git clone azlin::drive://<drive id>; you do not typ
     },
     CommandSpec {
         name: "cloud refresh",
-        summary: "get new credentials and the node list now",
+        summary: "get new credentials and the node list at once",
         usage: "cloud refresh",
-        details: "Gets new credentials and the list of nodes from the token server now, not at the \
-next command that finds them due.",
+        details: "Gets new credentials and the list of nodes from the token server at once, ahead of \
+the next command that finds them due.",
         flags: &[],
         examples: &["azdrive cloud refresh"],
     },
@@ -241,8 +240,8 @@ next command that finds them due.",
         name: "cloud transport",
         summary: "show which transport the requests take and why",
         usage: "cloud transport [--parallel N]",
-        details: "Shows how requests reach the drive and why. This program has no S3 over iroh, so \
-it says iroh in this build: false.",
+        details: "Shows how requests reach the drive and why. This program sends every request over \
+https, so it says iroh in this build: false.",
         flags: &[valued("parallel", "N", "how many requests the drive runs at once")],
         examples: &["azdrive cloud transport"],
     },
@@ -250,10 +249,10 @@ it says iroh in this build: false.",
         name: "cloud up",
         summary: "upload a file through the encryption and the drive index",
         usage: "cloud up <file> [--key KEY]",
-        details: "Uploads a file through the encryption and the drive index. The file is never read \
-whole: a big one goes up in parts, and can be resumed. An Azlin drive is encrypted, so a drive that \
-this device cannot show to be (a new one, an older one, a bucket that hides its key files) is \
-refused, and nothing is written.",
+        details: "Uploads a file through the encryption and the drive index. The file is read in \
+parts: a big one goes up in parts, and can be resumed. An Azlin drive is encrypted, so this device \
+first shows that the drive is: a drive that fails the proof (a new one, one of another format, a \
+bucket that hides its key files) is refused, and the bucket stays as it was.",
         flags: &[valued("key", "KEY", "the name in the drive; default uploads/<the name of the file>")],
         examples: &["azdrive cloud up ./report.pdf --key reports/2026.pdf"],
     },
@@ -270,8 +269,8 @@ decrypted a segment at a time.",
         name: "cloud ls",
         summary: "list the files under a prefix",
         usage: "cloud ls [prefix]",
-        details: "Lists the files of the drive whose names start with the prefix; without one, all \
-of them.",
+        details: "Lists the files of the drive whose names start with the prefix; with the prefix \
+left out, all of them.",
         flags: &[],
         examples: &["azdrive cloud ls reports/"],
     },
@@ -285,20 +284,19 @@ of them.",
     },
     CommandSpec {
         name: "cloud sync",
-        summary: "refused: no folder sync through the encryption yet",
+        summary: "refused: the sync of AzDrive takes a folder through the encryption",
         usage: "cloud sync",
-        details: "Refused, and it exits 1. The sync of the command line stored the files of a folder \
-in the clear, and an Azlin drive is always encrypted. The sync of AzDrive goes through the \
-encryption; this one does not yet.",
+        details: "Refused, and it exits 1. An Azlin drive is always encrypted, and the sync of AzDrive \
+goes through the encryption: use the sync of AzDrive for a folder.",
         flags: &[],
         examples: &[],
     },
     CommandSpec {
         name: "cloud share",
-        summary: "refused: no link to a file through the encryption yet",
+        summary: "refused: Share in AzDrive makes a link through the encryption",
         usage: "cloud share",
-        details: "Refused, and it exits 1. A link made here pointed at a file in the clear, and an \
-Azlin drive is always encrypted. Share in AzDrive goes through the encryption; this does not yet.",
+        details: "Refused, and it exits 1. An Azlin drive is always encrypted, and Share in AzDrive \
+goes through the encryption: use Share in AzDrive for a link.",
         flags: &[],
         examples: &[],
     },
@@ -307,7 +305,7 @@ Azlin drive is always encrypted. Share in AzDrive goes through the encryption; t
         summary: "revoke every other device, key and link of the drive",
         usage: "cloud lockdown --yes",
         details: "Revokes every other device, key and public link of the drive at once. This device \
-goes on with new credentials; every other one must join again. Without --yes nothing is done.",
+goes on with new credentials; every other one must join again. Only --yes revokes.",
         flags: &[switch("yes", "do it")],
         examples: &["azdrive cloud lockdown --yes"],
     },
@@ -316,7 +314,7 @@ goes on with new credentials; every other one must join again. Without --yes not
         summary: "cancel a lockdown that waits for the recovery code",
         usage: "cloud lockdown-cancel --code-file FILE | -",
         details: "Cancels a pending lockdown that was made with the recovery key. The recovery code \
-signs the cancel: the token of this device alone cancels nothing. The code is read from a file, or \
+signs the cancel: the token of this device needs that signature. The code is read from a file, or \
 from standard input with a dash.",
         flags: &[valued("code-file", "FILE", "the file with the recovery code")],
         examples: &["azdrive cloud lockdown-cancel --code-file ./recovery.txt"],
@@ -340,15 +338,15 @@ request is queued and its id is printed; azdrive cloud restore-status shows how 
     },
     CommandSpec {
         name: "cloud gc",
-        summary: "delete the blobs that no sync index names",
+        summary: "delete the blobs that sit outside every sync index",
         usage: "cloud gc <prefix> | cloud gc --azlin [--grace-hours HOURS] [--dry-run]",
-        details: "Deletes the blobs under the prefix that no sync index names and that are older \
-than the grace time. With --azlin it takes the two prefixes of the Azlin apps. With --dry-run it \
-says what it would delete and deletes nothing; it is the only command that reads --dry-run.",
+        details: "Deletes the blobs under the prefix that sit outside every sync index and are past \
+the grace time. With --azlin it takes the two prefixes of the Azlin apps. With --dry-run it \
+says what it would delete and keeps every blob; it is the only command that reads --dry-run.",
         flags: &[
             switch("azlin", "the two prefixes of the Azlin apps, instead of one"),
             valued("grace-hours", "HOURS", "keep blobs younger than this; default 24"),
-            switch("dry-run", "say what would be deleted and delete nothing"),
+            switch("dry-run", "say what would be deleted and keep every blob"),
             valued("parallel", "N", "how many requests the drive runs at once"),
         ],
         examples: &["azdrive cloud gc --azlin --dry-run"],
