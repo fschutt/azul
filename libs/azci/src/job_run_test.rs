@@ -660,3 +660,68 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     assert_eq!(report.steps[0].state, StepState::Skipped);
     assert!(report.steps[0].reason.contains("no folder for the directory cache"), "{}", report.steps[0].reason);
 }
+
+const RESTORE_FLOW: &str = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - id: cg
+        run: azci cache step restore codegen --deps api.json --outputs target/codegen
+      - run: echo build
+        if: steps.cg.outputs.hit != 'true'
+      - run: azci cache step save codegen
+        if: success() && steps.cg.outputs.hit != 'true'
+      - run: echo done
+";
+
+#[test]
+fn a_restore_step_is_provided_with_the_line_of_its_restore_and_a_save_step_waits_for_the_end() {
+    let workflow = of(RESTORE_FLOW);
+    let plan = plan(&workflow, job_of(&workflow, "j"), Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    assert!(matches!(&plan.steps[0].act, Act::Restore { step, id } if step.name == "codegen" && id.as_deref() == Some("cg")));
+    assert!(matches!(&plan.steps[2].act, Act::SaveStep { name } if name == "codegen"));
+    let job = job_of(&workflow, "j");
+    let uploads = ready::uploads(&workflow);
+
+    let mut exec = Fake::new("restore-steps", Place::Native, Vec::new());
+    let report = run(&plan, job, &uploads, &mut exec, &Options::default(), &[]);
+    assert_eq!(report.steps[0].state, StepState::Provided);
+    assert_eq!(report.steps[0].reason, "restore codegen: runs ahead of the first step of the job");
+    assert_eq!(report.steps[2].state, StepState::Skipped);
+    assert!(report.steps[2].reason.starts_with("save codegen: after the last step"), "{}", report.steps[2].reason);
+    // only the step that is a command of the job starts a command
+    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
+    assert!(exec.commands[0].ends_with("step.4.sh"), "{:?}", exec.commands);
+
+    // what the restore said is the reason of its step
+    let said = "azci step-cache: codegen: hit (entry of the scope push)".to_string();
+    let options = Options { restored: vec![(1, said.clone())], ..Options::default() };
+    let mut exec = Fake::new("restore-steps-said", Place::Native, Vec::new());
+    let report = run(&plan, job, &uploads, &mut exec, &options, &[]);
+    assert_eq!(report.steps[0].reason, said);
+}
+
+#[test]
+fn restored_outputs_survive_the_checkout_step_and_the_steps_that_follow() {
+    let text = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: cg
+        run: azci cache step restore codegen --deps api.json --outputs target/codegen
+      - run: echo build
+";
+    let workflow = of(text);
+    let plan = plan(&workflow, job_of(&workflow, "j"), Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    let mut exec = Fake::new("restore-survives", Place::Native, Vec::new());
+    let made = exec.work.join("target/codegen/made.txt");
+    fs::create_dir_all(made.parent().unwrap()).unwrap();
+    fs::write(&made, "from the cache").unwrap();
+    let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+    assert_eq!(report.steps[0].state, StepState::Provided);
+    assert_eq!(fs::read_to_string(&made).unwrap(), "from the cache");
+    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
+}
