@@ -385,21 +385,11 @@ async function checkInstall(keyFile, testKey) {
     for (const other of Object.values(hosts.hosts).filter((name) => name !== program)) {
       assert.ok(!page.includes(other), `${host}: the page names ${other}, the program of another host`);
     }
-    if (hosts.builds[program].length === 0) {
-      assert.ok(page.includes(`There is no signed ${program} build yet`), `${host}: the page does not say that there is no build`);
-      for (const id of ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"]) {
-        assert.equal(page.split(`<code>${id}</code>`).length - 1, 1, `${host}: the page names ${id} not once`);
-        const listed = page.slice(page.lastIndexOf("<p>", page.indexOf(`<code>${id}</code>`)));
-        assert.ok(listed.includes(Object.hasOwn(pins.tools, id) ? "cannot download it" : "no signed install"), `${host}: ${id} is in the wrong list`);
-      }
-    } else {
-      // Every platform is named once, in the list that says what it does today.
-      for (const id of ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"]) {
-        assert.equal(page.split(`<code>${id}</code>`).length - 1, 1, `${host}: the page names ${id} not once`);
-        const listed = page.slice(page.lastIndexOf("<p>", page.indexOf(`<code>${id}</code>`)));
-        const says = !Object.hasOwn(pins.tools, id) ? "no signed install" : hosts.builds[program].includes(id) ? "install" : "no build of";
-        assert.ok(listed.startsWith(`<p>`) && listed.includes(says), `${host}: ${id} is in the wrong list`);
-      }
+    // The page lists the platforms that work: those with a build, or, while there is none, those with a check tool.
+    const listedIds = hosts.builds[program].length === 0 ? Object.keys(pins.tools) : hosts.builds[program].filter((id) => Object.hasOwn(pins.tools, id));
+    if (hosts.builds[program].length === 0) assert.ok(page.includes("The check tool of the script runs on these platforms:"), `${host}: the sentence of the check tool list`);
+    for (const id of ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"]) {
+      assert.equal(page.split(`<code>${id}</code>`).length - 1, listedIds.includes(id) ? 1 : 0, `${host}: the page names ${id} in the wrong number`);
     }
     const other = await at(host, "/?q=%3Cx%3E", { ...agents.curl, "user-agent": "<x>" });
     assert.ok((await bytes(other)).equals(Buffer.from(page)), `${host}: the page changes with the request`);

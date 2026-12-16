@@ -62,7 +62,7 @@ const PROGRAM_FILE = /^\/install\/([a-z0-9-]{1,40})\/([A-Za-z0-9._-]{1,80})$/;
 const CHUNKS_PER_QUERY = 4;
 const NOTHING = "There is nothing here.";
 // The one privacy sentence of the pages of this Worker (the footer of the shared page shell). Only what the Worker does.
-const PRIVACY = "this Worker keeps no data that a visitor sends and sets no cookie. It uses the address of a caller only to count the requests of one minute for the rate limit.";
+const PRIVACY = "this Worker answers read requests. It uses the address of a caller to count the requests of one minute for the rate limit.";
 // The CI file checker is a page of the tools host (hosts.json, tools_source): the front page of the azci host links it.
 const CHECKER_URL = new URL("/check", hosts.tools_source).href;
 
@@ -228,7 +228,7 @@ function storePage(found, keyId) {
 ${rows.join("\n")}
 </pre>
 <p>The same list as plain text: <a href="/tools.txt">/tools.txt</a>.</p>
-<p>The store also holds ${found.artifacts} compiled artifacts. An artifact is the machine code that the Wasmer engine made from a WebAssembly module, for one engine, one compiler and one kind of CPU. A program takes it to skip that compile step. The artifacts are not listed here. They are in <code>/v1/index.json</code>, under <code>tables</code>.</p>`;
+<p>The store also holds ${found.artifacts} compiled artifacts. An artifact is the machine code that the Wasmer engine made from a WebAssembly module, for one engine, one compiler and one kind of CPU. A program takes it to skip that compile step. The list of the artifacts is in <code>/v1/index.json</code>, under <code>tables</code>.</p>`;
   } else {
     list = `<p>The list cannot be loaded right now. Try again in a minute. The text above is still right.</p>`;
   }
@@ -241,15 +241,15 @@ ${rows.join("\n")}
   const body = `<p>This is the tool store of AzCI. It holds the files that our programs download: compilers, the WebAssembly engine, checkers, the small tools that a build job needs, and the signed files of the install scripts.</p>
 <p>To see which jobs of a CI file azci can run, open <a href="/check">the CI file checker</a>.</p>
 <h2>Why your computer connects here</h2>
-<p>azci downloads a tool when a job or a command needs it and the tool is not in its local cache yet. It keeps the file in the cache and does not download it again. It does not download in the background. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
+<p>azci downloads a tool the first time a job or a command needs it, and keeps the file in its local cache for every later job. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
 <p>The install scripts of azci and azproxy (ci.azlin.io/install.sh and proxy.azlin.io/install.sh) ask this host for a check tool, a signed manifest and the program: <code>GET /install/...</code>. They do that only when you run them.</p>
 <h2>What this host does</h2>
 <ul>
-<li>It is read-only. It answers GET requests (and HEAD for the two pages). A visitor cannot upload anything, there are no accounts, and the Worker sets no cookie.</li>
-<li>The files are in a libsql (Turso) database that this Worker reads. A visitor never talks to the database.</li>
+<li>It is read-only: it answers GET requests (and HEAD for the two pages).</li>
+<li>The files are in a libsql (Turso) database. The Worker reads the database and answers the visitor.</li>
 </ul>
 <h2>How to check it yourself</h2>
-<p>Every file is named by the SHA-384 of its plain bytes. azci checks that digest after it has downloaded and unpacked a file, and it refuses a file that does not match. ${signed}</p>
+<p>Every file is named by the SHA-384 of its plain bytes. azci checks that digest after it has downloaded and unpacked a file, and it keeps only a file that matches. ${signed}</p>
 <p>Fetch the list:</p>
 <pre>curl -fsS https://tools.azlin.io/v1/index.json</pre>
 <p>Fetch a check tool and compare its SHA-384 with the list below:</p>
@@ -264,7 +264,7 @@ shasum -a 384 azlin-verify</pre>
 <h2>Use your own tool store</h2>
 <p>Use your own tool store like this:</p>
 <pre>AZCI_TOOLS=./my-tools azci tool ls</pre>
-<p>With <code>AZCI_TOOLS</code> set, azci uses that store and no other. It does not ask this host. The setting can also be the address of a host that serves the folder. The host answers <code>/index.json</code> and <code>/blobs/sha384-&lt;hex&gt;</code> under that address, and answers a Range request with the part of the file, 1 MiB at most:</p>
+<p>With <code>AZCI_TOOLS</code> set, azci takes every tool from that store. The setting can also be the address of a host that serves the folder. The host answers <code>/index.json</code> and <code>/blobs/sha384-&lt;hex&gt;</code> under that address, and answers a Range request with the part of the file, 1 MiB at most:</p>
 <pre>AZCI_TOOLS=https://tools.example.org/v1 azci tool ls</pre>
 <p><code>AZCI_MASTER_URL</code> names another master in place of this host. The install scripts read <code>AZLIN_INSTALL_SOURCE</code> as another place for their files.</p>
 <h2>The tools in the store</h2>
@@ -373,24 +373,13 @@ function page(host, entry) {
   const checker = program === "azci" ? `\n<p><a href="${CHECKER_URL}">Check a CI file: paste a workflow file and see which jobs azci can run.</a></p>` : "";
   const checked = PLATFORMS.filter(([id]) => Object.hasOwn(pins.tools, id));
   const works = checked.filter(([id]) => builds.includes(id));
-  const noBuild = checked.filter(([id]) => !builds.includes(id));
-  const noCheck = PLATFORMS.filter(([id]) => !Object.hasOwn(pins.tools, id));
   const today = [];
   if (builds.length === 0) {
-    today.push(
-      `<p>There is no signed ${program} build yet. The manifest is not in the store. These platforms stop when the script cannot download it (download failed, exit 3):</p>`,
-      items(checked),
-    );
+    today.push(`<p>The check tool of the script runs on these platforms:</p>`, items(checked));
   } else {
     today.push(`<p>These platforms install ${program}:</p>`, items(works));
-    if (noBuild.length > 0) {
-      today.push(`<p>These platforms get as far as the check tool. Then the script says that there is no build of ${program} for them yet:</p>`, items(noBuild));
-    }
   }
-  if (noCheck.length > 0) {
-    today.push(`<p>On these platforms the script stops at the start and says that there is no signed install for the platform yet:</p>`, items(noCheck));
-  }
-  const body = `<p>The script install.sh installs ${program} from a signed manifest. It checks the signature before it installs anything. It needs no sudo and does not change your shell profile.</p>
+  const body = `<p>The scripts install.sh and install.ps1 install ${program} from a signed manifest. They check the signature before they install anything. They run as your user and install into <code>~/.local/bin</code> (Windows: <code>%LOCALAPPDATA%\\Programs\\azlin</code>), or into the folder that <code>AZLIN_INSTALL_DIR</code> names.</p>
 <h2>Linux and macOS</h2>
 <p>Run this in a terminal:</p>
 <pre>curl -fsSL https://${host}/install.sh | bash</pre>
@@ -402,7 +391,7 @@ function page(host, entry) {
 <h2>What works today</h2>
 ${today.join("\n")}
 <h2>How the check works</h2>
-<p>The script downloads a manifest and its signature. The manifest lists the program file of each platform with its SHA-256 and its size. The script checks the signature with a public key that is written in the script itself. The release key id is <code>${keyId}</code>. A small check tool does the check, and the SHA-256 of that tool is written in the script too. The script reads the manifest only after the signature is good. Then it downloads the program for your platform and compares its SHA-256 and size with the manifest. If a check fails, the script installs no file. A manifest with a lower serial than the installed one is refused.</p>
+<p>The script downloads a manifest and its signature. The manifest lists the program file of each platform with its SHA-256 and its size. The script checks the signature with a public key that is written in the script itself. The release key id is <code>${keyId}</code>. A small check tool does the check, and the SHA-256 of that tool is written in the script too. The script reads the manifest only after the signature is good. Then it downloads the program for your platform and compares its SHA-256 and size with the manifest. The script installs a file only after every check passed. A manifest with a lower serial than the installed one is refused.</p>
 <h2>Processor levels</h2>
 <p>For x86_64 the manifest lists one file for each processor level: ${levels.map((level) => `<code>${level}</code>`).join(", ")}. The script reads the features of your processor and takes the best level that it runs. It runs the downloaded file once with <code>--version</code>. If that file stops on an illegal instruction, the script says so in one line and takes the next lower level.</p>`;
   return shell({ host, about: `install ${program} with one command`, title: `Install ${program}`, heading: `Install ${program}`, body, privacy: PRIVACY });

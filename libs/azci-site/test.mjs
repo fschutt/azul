@@ -9,6 +9,7 @@
 // target/azci-site-shots. Chrome is found by CHROME, then by its usual places; AZCI_SITE_LAYOUT=skip leaves the browser part out.
 
 import assert from "node:assert/strict";
+import { checkAllowed, negations } from "./negation.mjs";
 import { execFile, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -79,6 +80,12 @@ const cacheWorker = (await import(pathToFileURL(join(folder, "libs", "azci-cache
 const toolsEnv = { TOOL_STORE_URL: "https://store.invalid", TOOL_STORE_TOKEN: "x", LIMITER: limiter };
 const cacheEnv = { TURSO_READ_URL: "https://cache-db.invalid", TURSO_READ_TOKEN: "x", CACHE_STORE_MAX_BYTES: "", LIMITER: limiter };
 
+// The sentences of the pages that report a state of the request or of the data, with the reason each is allowed.
+const ALLOWED = {
+  "needs a tool the store does not have": "the name of a verdict, which azci check prints for a job in the same words",
+  "cannot be told from the file alone": "the name of a verdict, which azci check prints for a job in the same words",
+};
+
 // The pages of the four hosts, and the page of the CI file checker.
 const pages = [
   { name: "tools", host: "tools.azlin.io", path: "/", worker: toolsWorker, env: toolsEnv },
@@ -119,6 +126,15 @@ assert.ok(pages[0].html.includes("<pre>\n") && pages[0].html.includes("<h2>The t
 assert.ok(pages[1].html.includes("Install azci") && pages[2].html.includes("Install azproxy"), "the install pages name their programs");
 assert.ok(pages[3].html.includes("Database in use: 91 percent"), "cache: its own content");
 console.log(`ok: ${pages.length} pages have one style, the same header and footer, no script but the checker's own`);
+
+// The text says what the hosts do. A sentence with a negation is allowed only by name, with the reason.
+const plainList = await toolsWorker.fetch(new Request("https://tools.azlin.io/tools.txt"), toolsEnv, ctx);
+const texts = Object.fromEntries(pages.filter((page) => page.name !== "cache").map((page) => [page.name, page.html]));
+texts["tools.txt"] = (await plainList.text()).split("\n").filter((line) => line.startsWith("#")).map((line) => line.replace(/^#\s*/, "")).join("\n");
+checkAllowed(texts, ALLOWED);
+const said = negations(texts, ALLOWED);
+assert.deepEqual(said, [], `sentences that say what a host does not do:\n${said.join("\n")}`);
+console.log(`ok: no page of tools, ci, proxy or the checker says what a host does not do (${Object.keys(ALLOWED).length} allowed sentences)`);
 
 // The layout, in a browser.
 if (process.env.AZCI_SITE_LAYOUT === "skip") {

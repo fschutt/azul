@@ -433,7 +433,7 @@ const state = (report, key) => report.jobs.find((job) => job.key === key)?.state
   yes([...html.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((found) => found[1].startsWith("/")), "no link to another site");
   yes(!/\son[a-z]+\s*=/i.test(html) && !/javascript:/i.test(html) && !/<(link|img|iframe|object|embed|form)\b/i.test(html), "no handler, no loaded file");
   for (const text of [
-    "never sent anywhere",
+    "stays in your browser",
     "azci check gives the exact answer",
     `<pre>curl -fsSL https://${installHost}/install.sh | bash</pre>`,
     `<pre>irm https://${installHost}/install.ps1 | iex</pre>`,
