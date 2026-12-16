@@ -11,9 +11,8 @@ use std::{
     process::Stdio,
 };
 
-use azlin_secrets::Programs;
-
 use crate::{
+    bundled::Bundled,
     engine::Runtime,
     job::Store,
     node::Node,
@@ -183,7 +182,7 @@ pub fn fetch(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec
         return Ok(Vec::new());
     }
     let setup = Setup::from_env()?;
-    let brought = replicate::bring(&setup, &Programs, names, &folder(store), &mut |line| {
+    let brought = replicate::bring(&setup, &Bundled, names, &folder(store), &mut |line| {
         eprintln!("tools: {line}")
     })?;
     let mut tools = Vec::new();

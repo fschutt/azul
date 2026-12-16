@@ -398,3 +398,21 @@ fn an_arm_image_reads_the_indexes_of_arm64_and_an_amd64_one_does_not_find_them()
     assert!(said.iter().all(|l| l.contains("does not list")), "{said:?}");
     assert!(said.iter().any(|l| l.contains("main/binary-amd64/Packages.gz")), "{said:?}");
 }
+
+#[test]
+fn an_index_file_of_two_gzip_members_is_read_whole_without_a_program() {
+    use std::io::Write;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-gzip-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("two.gz");
+    let mut bytes = Vec::new();
+    for part in ["Package: one\nVersion: 1\n\n", "Package: two\nVersion: 2\n\n"] {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(part.as_bytes()).unwrap();
+        bytes.extend(encoder.finish().unwrap());
+    }
+    fs::write(&file, bytes).unwrap();
+    let index = read_packages(&[file]).unwrap();
+    assert!(index.packages.contains_key("one") && index.packages.contains_key("two"));
+    assert!(lines_of(&folder.join("missing.gz")).is_err());
+}

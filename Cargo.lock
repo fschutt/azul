@@ -827,7 +827,9 @@ dependencies = [
  "azlin-secrets",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-tls",
  "azul-dll",
+ "flate2",
  "iroh",
  "iroh-mdns-address-lookup",
  "libc",
@@ -838,6 +840,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "turso-azul",
+ "ureq",
  "zstd 0.14.5",
 ]
 

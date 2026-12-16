@@ -17,12 +17,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azlin_secrets::{Programs, Transport};
+use azlin_secrets::Transport;
 use azul_crypto::hash::{HashAlg, HashRole, Hasher};
 use serde_json::{json, Map, Value};
 
 use crate::{
     artifact::{self, Compiler, Machine, Want},
+    bundled::Bundled,
     encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
     tools::{self, Database, Tool},
@@ -798,7 +799,6 @@ impl ToolSink for Shelf {
 /// parts. It can only be read.
 pub struct Web {
     url: String,
-    scratch: PathBuf,
     /// `index.json`, once read.
     index: RefCell<Option<Value>>,
 }
@@ -810,7 +810,7 @@ impl Web {
             return Ok(index);
         }
         let url = format!("{}/index.json", self.url);
-        let index = parse_index(&location::fetch(&url, None, &self.scratch)?)?;
+        let index = parse_index(&location::fetch(&url, None)?)?;
         *self.index.borrow_mut() = Some(index.clone());
         Ok(index)
     }
@@ -841,7 +841,7 @@ impl ToolSource for Web {
         let mut data = Vec::new();
         while at < end {
             let last = at.saturating_add(location::LARGEST_PART).min(end) - 1;
-            let part = location::fetch(&url, Some((at, last)), &self.scratch)?;
+            let part = location::fetch(&url, Some((at, last)))?;
             if part.len() as u64 != last - at + 1 {
                 return Err(format!("the tool store ({}): a part arrived with the wrong length", blob_name(digest)?));
             }
@@ -885,7 +885,6 @@ pub fn open<'a>(
         Location::Folder(folder) => Box::new(Shelf::new(folder.clone(), scratch)),
         Location::Web(url) => Box::new(Web {
             url: url.clone(),
-            scratch,
             index: RefCell::new(None),
         }),
     }
@@ -1408,7 +1407,7 @@ pub fn artifact_command(args: &[String]) -> Result<(), String> {
         settings: &settings,
     };
     let setup = Setup::from_env()?;
-    let found = bring_artifact(&setup, &Programs, &want, &machine, &to, &mut |line| crate::say(&line))?
+    let found = bring_artifact(&setup, &Bundled, &want, &machine, &to, &mut |line| crate::say(&line))?
         .ok_or_else(|| {
             let baselines = if machine.baselines.is_empty() {
                 "this CPU has no baseline of the artifacts".to_string()
@@ -1455,8 +1454,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         database.must_exist()?;
     }
     let scratch = Setup::from_env()?.scratch;
-    let reading = open(&source, &Programs, scratch.join("from"));
-    let writing = open(&target, &Programs, scratch.join("to"));
+    let reading = open(&source, &Bundled, scratch.join("from"));
+    let writing = open(&target, &Bundled, scratch.join("to"));
     replicate(reading.as_ref(), writing.as_ref(), &names, &mut |line| crate::say(&line))?;
     if to == "local" {
         crate::say("it is in your local cache");
@@ -1477,7 +1476,7 @@ pub fn fetch(names: &[String]) -> Result<(), String> {
     if names.is_empty() {
         return Err("usage: azci tool fetch <name>...".to_string());
     }
-    let tools = ensure(&Setup::from_env()?, &Programs, names, &mut |line| crate::say(&line))?;
+    let tools = ensure(&Setup::from_env()?, &Bundled, names, &mut |line| crate::say(&line))?;
     for line in tools::table(&tools) {
         crate::say(&line);
     }

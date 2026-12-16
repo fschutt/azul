@@ -6,17 +6,15 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
-use azlin_secrets::Programs;
-
 use crate::{
+    bundled::Bundled,
     engine::{Runtime, WasmerChild},
     job::Store,
     node::Node,
     replicate::{self, Setup},
-    runner::run_tool,
 };
 
 pub const WASMER_VERSION: &str = "7.6.0";
@@ -71,6 +69,27 @@ fn patch_set_file(store: &Store) -> PathBuf {
     folder(store).join("patch-set")
 }
 
+/// The digest of the Wasmer that AzCI took from the tool store, beside it. A Wasmer without it, or with another one than the
+/// manifest pins, is not one of the store's builds and is replaced, never used (see [`is_pinned_build`]).
+fn digest_file(store: &Store) -> PathBuf {
+    folder(store).join("digest")
+}
+
+/// The digest (`sha384:<hex>`) the manifest of this build pins for the Wasmer of this system.
+fn pin_for_here() -> Option<String> {
+    pinned_in(MANIFEST, target(std::env::consts::OS, std::env::consts::ARCH)?)
+}
+
+/// Whether the Wasmer under the data folder is the build the manifest pins: it is there, and the digest kept when it came from
+/// the store is the pinned one. Anything else (a Wasmer put there by an older AzCI, by hand, or from another source) fails
+/// closed: it is not used.
+fn is_pinned_build(store: &Store) -> bool {
+    let Some(pin) = pin_for_here() else {
+        return false;
+    };
+    binary(store).is_file() && fs::read_to_string(digest_file(store)).is_ok_and(|text| text.trim() == pin)
+}
+
 /// The patch set of the Wasmer at `wasmer`, when it is the one AzCI took from the tool store and the record of the store
 /// had every patch with its digest. A Wasmer named in `AZCI_WASMER` has none.
 pub fn patch_set_of(store: &Store, wasmer: &Path) -> Option<String> {
@@ -87,7 +106,7 @@ fn runs(wasmer: &Path) -> bool {
     WasmerChild::new(wasmer).version().is_some()
 }
 
-/// `$AZCI_WASMER`, else AzCI's own Wasmer, which is fetched first if it is not there yet.
+/// `$AZCI_WASMER`, else AzCI's own Wasmer, which is fetched first if it is not there or is not the pinned build of the store.
 /// Says nothing: a job's supervisor and a node call it for every step. A command that the
 /// user types asks [`announced`].
 pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
@@ -100,7 +119,7 @@ pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
         };
     }
     let own = binary(store);
-    if !own.is_file() {
+    if !is_pinned_build(store) {
         fetch(store)?;
     }
     if !runs(&own) {
@@ -170,7 +189,7 @@ fn of_pinned(store: &Store, setup: &Setup, target: &str, manifest: &str) -> Resu
     };
     let tools = store.root.join("tools");
     let wanted = ("wasmer", WASMER_VERSION, target);
-    let brought = replicate::bring_build(setup, &Programs, wanted, &tools, &mut |line| {
+    let brought = replicate::bring_build(setup, &Bundled, wanted, &tools, &mut |line| {
         eprintln!("tools: {line}")
     })?
     .ok_or_else(|| format!("the tool store has no Wasmer {WASMER_VERSION} for {target}"))?;
@@ -187,7 +206,7 @@ fn of_pinned(store: &Store, setup: &Setup, target: &str, manifest: &str) -> Resu
 }
 
 /// Makes `file` the Wasmer of this machine, if it runs here.
-fn install(store: &Store, file: &Path, patches: &[String]) -> Result<(), String> {
+fn install(store: &Store, file: &Path, digest: &str, patches: &[String]) -> Result<(), String> {
     let own = binary(store);
     let failed = |e: std::io::Error| format!("{}: {e}", own.display());
     let beside = store.root.join("wasmer");
@@ -218,7 +237,10 @@ fn install(store: &Store, file: &Path, patches: &[String]) -> Result<(), String>
             let _ = fs::remove_file(patch_set_file(store));
         }
     }
-    fs::rename(&part, &own).map_err(failed)
+    // the digest goes last: a stop in between leaves a Wasmer that is replaced at the next start
+    let _ = fs::remove_file(digest_file(store));
+    fs::rename(&part, &own).map_err(failed)?;
+    fs::write(digest_file(store), format!("{digest}\n")).map_err(failed)
 }
 
 /// Puts a Wasmer under the data folder, from the tool store: the one the manifest pins for this system. The store is the only
@@ -230,7 +252,7 @@ fn fetch(store: &Store) -> Result<(), String> {
     let setup = Setup::from_env()?;
     eprintln!("tools: no Wasmer here yet, getting {WASMER_VERSION} for {target}");
     of_store(store, &setup, target)
-        .and_then(|build| install(store, &build.file, &build.patches))
+        .and_then(|build| install(store, &build.file, &build.digest, &build.patches))
         .map_err(|why| {
             if setup.own.is_some() {
                 format!("{why}\nonly your tool store is asked; AZCI_WASMER names a Wasmer of your own")
@@ -240,15 +262,22 @@ fn fetch(store: &Store) -> Result<(), String> {
         })
 }
 
+/// The SHA-256 of a file as 64 lower-case hex digits, made here with the hash of `azlin-crypto`: for the formats that fix SHA-256
+/// (the digests of a package index, the key of a compiled module). No program is asked.
 pub fn sha256(file: &Path) -> Result<String, String> {
-    // Linux has sha256sum, macOS has shasum.
-    let out = run_tool(Command::new("sha256sum").arg(file))
-        .or_else(|_| run_tool(Command::new("shasum").args(["-a", "256"]).arg(file)))?;
-    String::from_utf8_lossy(&out)
-        .split_whitespace()
-        .next()
-        .map(str::to_string)
-        .ok_or_else(|| "no checksum".to_string())
+    use azul_crypto::hash::{HashAlg, Hasher};
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    let mut input = fs::File::open(file).map_err(failed)?;
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    let mut chunk = vec![0u8; 1 << 20];
+    loop {
+        let n = input.read(&mut chunk).map_err(failed)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&chunk[..n]);
+    }
+    Ok(azul_crypto::vectors::encode_hex(&hasher.finalize().bytes))
 }
 
 /// Which Wasmer this machine would use, without fetching anything: what the program says about itself when it is there, and
@@ -270,7 +299,7 @@ pub fn build_id(store: &Store) -> String {
 
 /// `__has-wasmer`, on a node.
 pub fn has(store: &Store) -> bool {
-    runs(&binary(store))
+    is_pinned_build(store) && runs(&binary(store))
 }
 
 /// `__take-wasmer <digest> [patch line]...`, on a node: the program comes over `from`.
@@ -288,7 +317,7 @@ pub fn take(
     std::io::copy(&mut from.take(LARGEST), &mut file).map_err(failed)?;
     drop(file);
     let kept = match replicate::sha384_of(&sent) {
-        Ok(found) if found == digest => install(store, &sent, patches),
+        Ok(found) if found == digest => install(store, &sent, digest, patches),
         Ok(_) => Err("what arrived of Wasmer does not have its digest".to_string()),
         Err(why) => Err(why),
     };

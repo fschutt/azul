@@ -40,6 +40,8 @@ mod job_run;
 mod lanes;
 #[cfg(feature = "lan")]
 mod lan;
+mod bundled;
+mod https;
 mod keychain;
 mod location;
 mod lost;

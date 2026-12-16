@@ -139,3 +139,39 @@ fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched(
     let linux = of_pinned(&store, &setup, "riscv64-unknown-linux-gnu", manifest).err().unwrap();
     assert_eq!(linux, "no pinned engine for riscv64-unknown-linux-gnu: build one with azci (build + upload)");
 }
+
+#[test]
+fn a_wasmer_that_is_not_the_pinned_build_of_the_store_is_not_used() {
+    let Some(pin) = pin_for_here() else { return };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("azci-runtime-stale-{}", std::process::id()));
+    let store = Store { root };
+    fs::create_dir_all(folder(&store).join("bin")).unwrap();
+    // a Wasmer that something else put there: no digest of the store beside it
+    fs::write(binary(&store), b"#!/bin/sh\necho wasmer 7.6.0\n").unwrap();
+    assert!(!is_pinned_build(&store));
+    assert!(!has(&store));
+    // the digest of another build
+    fs::write(digest_file(&store), format!("sha384:{}\n", "00".repeat(48))).unwrap();
+    assert!(!is_pinned_build(&store));
+    // the digest the manifest pins
+    fs::write(digest_file(&store), format!("{pin}\n")).unwrap();
+    assert!(is_pinned_build(&store));
+    // the digest of the pinned build without the file is no build
+    fs::remove_file(binary(&store)).unwrap();
+    assert!(!is_pinned_build(&store));
+}
+
+#[test]
+fn the_sha256_of_a_file_is_made_without_a_program() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("azci-sha256-{}", std::process::id()));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"abc").unwrap();
+    assert_eq!(sha256(&file).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    fs::write(&file, b"").unwrap();
+    assert_eq!(sha256(&file).unwrap(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert!(sha256(&file.with_extension("missing")).is_err());
+}

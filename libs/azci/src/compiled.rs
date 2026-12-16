@@ -15,11 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azlin_secrets::Programs;
-
 use crate::{
     artifact::{Compiler, Machine, Want, COMPILER_FAMILY, SETTINGS},
     atoms,
+    bundled::Bundled,
     job::{Engine, Store},
     replicate::{self, Setup},
     runtime::{self, WASMER_VERSION},
@@ -114,7 +113,7 @@ fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn
         settings: SETTINGS,
     };
     let folder = on.store.root.join("artifacts");
-    let brought = replicate::bring_artifact(on.setup, &Programs, &want, on.machine, &folder, &mut |line| say(line));
+    let brought = replicate::bring_artifact(on.setup, &Bundled, &want, on.machine, &folder, &mut |line| say(line));
     match brought {
         Ok(Some(found)) => {
             if place(&found.file, &to)? {

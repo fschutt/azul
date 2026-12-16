@@ -1699,7 +1699,7 @@ pub fn catalogue_of(manifests: &[String]) -> Result<Catalogue, String> {
         None => None,
     };
     if let Some((store, name)) = store {
-        let tools = crate::replicate::tools_of(&store, &azlin_secrets::Programs, setup.scratch.join("own"))?;
+        let tools = crate::replicate::tools_of(&store, &crate::bundled::Bundled, setup.scratch.join("own"))?;
         catalogue.overlay(Catalogue::from_store(&tools, name));
     }
     Ok(catalogue)

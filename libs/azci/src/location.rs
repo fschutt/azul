@@ -4,14 +4,13 @@
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     thread,
     time::Duration,
 };
 
-use crate::tools::Database;
+use crate::{https, tools::Database};
 
 /// `azdrive get` ends with this when the drive has no such file.
 const NOT_ON_DRIVE: i32 = 66;
@@ -107,23 +106,6 @@ struct Answer {
     body: Vec<u8>,
 }
 
-/// The status and `Retry-After` of the headers `curl` printed.
-fn read_headers(headers: &str) -> Option<(u16, Option<u64>)> {
-    let mut status = None;
-    let mut wait = None;
-    for line in headers.lines() {
-        if line.starts_with("HTTP/") {
-            status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok());
-            wait = None;
-        } else if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("retry-after") {
-                wait = value.trim().parse().ok();
-            }
-        }
-    }
-    status.map(|status| (status, wait))
-}
-
 /// What a message may say of a store: not its address. The text with the address, and then
 /// the name of the host, replaced by "the tool store".
 pub(crate) fn hidden(text: &str, address: &str) -> String {
@@ -149,69 +131,31 @@ fn file_of(address: &str) -> &str {
     address.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("a file")
 }
 
-/// A double-quoted string of a curl config file.
-fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The config that `curl` reads on its standard input: the address and the part wanted. They
-/// are on no command line, where every user of the machine could read them. An address with
-/// a control character, a space, or a user name or password in it is refused.
-fn curl_config(address: &str, part: Option<(u64, u64)>) -> Result<String, String> {
+/// An address of a tool store with a control character, a space, a quote or a backslash, or with a user name or a password in
+/// it, is refused.
+fn checked(address: &str) -> Result<(), String> {
     if address.chars().any(|c| c.is_control() || c == ' ' || c == '"' || c == '\\') {
         return Err("an address of a tool store may hold no space, quote, backslash or control character".to_string());
     }
     if host_of(address).is_some_and(|host| host.contains('@')) {
         return Err("an address of a tool store holds no user name or password".to_string());
     }
-    let mut config = format!("url = {}\n", quoted(address));
-    if let Some((first, last)) = part {
-        config.push_str(&format!("range = \"{first}-{last}\"\n"));
-    }
-    Ok(config)
+    Ok(())
 }
 
-/// The `curl` of one request. Everything that names the store goes to it on stdin.
-fn curl_command(body: &Path) -> Command {
-    let mut curl = Command::new("curl");
-    curl.args(["--silent", "--show-error", "--max-time", "120", "--max-filesize"])
-        .arg(LARGEST_ANSWER.to_string())
-        .args(["--dump-header", "-", "--output"])
-        .arg(body)
-        .args(["--config", "-"]);
-    curl
-}
-
-/// One GET with the system's `curl`. `part`: the first and the last byte wanted.
-fn request(url: &str, part: Option<(u64, u64)>, scratch: &Path) -> Result<Answer, String> {
-    fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-    let body = scratch.join("answer");
-    // curl writes no file for an empty answer: the last one must not be read again
-    let _ = fs::remove_file(&body);
-    let config = curl_config(url, part)?;
+/// One GET. `part`: the first and the last byte wanted.
+fn request(url: &str, part: Option<(u64, u64)>) -> Result<Answer, String> {
+    checked(url)?;
     let name = file_of(url);
-    let mut child = curl_command(&body)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("curl: no stdin")?;
-    let writer = thread::spawn(move || stdin.write_all(config.as_bytes()));
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-    let _ = writer.join();
-    if !out.status.success() {
-        let said = hidden(String::from_utf8_lossy(&out.stderr).trim(), url);
-        return Err(format!("the tool store ({name}): {said}"));
-    }
-    let (status, wait) = read_headers(&String::from_utf8_lossy(&out.stdout))
-        .ok_or_else(|| format!("the tool store ({name}): no answer"))?;
-    Ok(Answer { status, wait, body: fs::read(&body).unwrap_or_default() })
+    let headers: Vec<(&str, String)> = part.map(|(first, last)| ("Range", format!("bytes={first}-{last}"))).into_iter().collect();
+    let call = https::Call { method: "GET", url, headers: &headers, body: None, seconds: 120, most: LARGEST_ANSWER, redirects: 0 };
+    let reply = https::send(&call).map_err(|said| format!("the tool store ({name}): {}", hidden(said.trim(), url)))?;
+    Ok(Answer { status: reply.status, wait: reply.retry_after, body: reply.body })
 }
 
-/// What is at `url`, or the part of it from byte `first` to byte `last`. A store that says
+/// What is at `url` (asked in the program, with no other program), or the part of it from byte `first` to byte `last`. A store that says
 /// it is asked too often is waited for. No message holds the address.
-pub fn fetch(url: &str, part: Option<(u64, u64)>, scratch: &Path) -> Result<Vec<u8>, String> {
+pub fn fetch(url: &str, part: Option<(u64, u64)>) -> Result<Vec<u8>, String> {
     // http:// only to this machine
     let allowed = ["https://", "http://127.0.0.1:", "http://localhost:"];
     if !allowed.iter().any(|start| url.starts_with(start)) {
@@ -220,7 +164,7 @@ pub fn fetch(url: &str, part: Option<(u64, u64)>, scratch: &Path) -> Result<Vec<
     let wanted = if part.is_some() { 206 } else { 200 };
     let mut tries = 1;
     loop {
-        let answer = request(url, part, scratch)?;
+        let answer = request(url, part)?;
         if answer.status == wanted {
             return Ok(answer.body);
         }

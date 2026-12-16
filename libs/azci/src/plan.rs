@@ -543,7 +543,7 @@ fn local_tools() -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let location = crate::location::Location::Database(crate::tools::Database::File(setup.cache.clone()));
-    match crate::replicate::tools_of(&location, &azlin_secrets::Programs, setup.scratch.join("own")) {
+    match crate::replicate::tools_of(&location, &crate::bundled::Bundled, setup.scratch.join("own")) {
         Ok(tools) => tools.iter().map(|t| t.name.clone()).collect(),
         Err(_) => BTreeSet::new(),
     }

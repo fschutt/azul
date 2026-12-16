@@ -8,13 +8,12 @@
 
 use std::{
     fs,
-    future::Future,
     path::{Path, PathBuf},
-    pin::pin,
-    task::{Context, Poll, Waker},
 };
 
 use turso::{params::Params, Builder, Connection, Database, Value};
+
+use crate::bundled::block_on;
 
 use crate::{
     metrics::{Event, Kind, Sample, FIELDS},
@@ -24,17 +23,6 @@ use crate::{
 
 /// What the table `meta` names as the format.
 pub const FORMAT: &str = "azci.metrics 1";
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(out) = future.as_mut().poll(&mut context) {
-            return out;
-        }
-        std::hint::spin_loop();
-    }
-}
 
 /// The columns of the table `steps`, in the order of [`step_values`].
 static STEP_COLUMNS: [(&str, &str); 41] = [

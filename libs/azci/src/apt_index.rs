@@ -8,15 +8,17 @@
 //! package. It measures; nothing is installed. `docs/ci-mesh-language-caches.md` section 9 has the
 //! design.
 //!
-//! The indexes are downloaded with `curl` and read through `gzip -dc`, as the digests of the
-//! `Release` file say, and kept by digest in a folder next to the tool cache.
+//! The indexes are downloaded with `curl` (the Ubuntu mirrors take no hybrid key exchange group, so
+//! the strict client of the program does not reach them) and read through the gzip decoder of the
+//! program, as the digests of the `Release` file say, and kept by digest in a folder next to the
+//! tool cache.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use serde_json::{json, Value};
@@ -789,16 +791,9 @@ fn fetch_index(base: &str, path: &str, digest: &str, folder: &Path) -> Result<Pa
     Ok(file)
 }
 
-fn lines_of(file: &Path) -> Result<(std::process::Child, BufReader<std::process::ChildStdout>), String> {
-    let mut child = Command::new("gzip")
-        .arg("-dc")
-        .arg(file)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("gzip: {e}"))?;
-    let out = child.stdout.take().ok_or("gzip has no output")?;
-    Ok((child, BufReader::with_capacity(1 << 20, out)))
+fn lines_of(file: &Path) -> Result<BufReader<flate2::read::MultiGzDecoder<fs::File>>, String> {
+    let open = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(open)))
 }
 
 /// The files of a mirror for one image.
@@ -852,9 +847,7 @@ fn load_mirror_from(mirror: &str, image: Image, folder: &Path, say: &mut dyn FnM
 pub fn read_packages(files: &[PathBuf]) -> Result<Index, String> {
     let mut index = Index::default();
     for file in files {
-        let (mut child, reader) = lines_of(file)?;
-        index.read(reader);
-        let _ = child.wait();
+        index.read(lines_of(file)?);
     }
     Ok(index)
 }
@@ -862,12 +855,10 @@ pub fn read_packages(files: &[PathBuf]) -> Result<Index, String> {
 pub fn read_contents_files(files: &[PathBuf], wanted: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in files {
-        let (mut child, reader) = lines_of(file)?;
-        for (package, paths) in read_contents(reader, wanted) {
+        for (package, paths) in read_contents(lines_of(file)?, wanted) {
             // a later file (the updates) replaces what an earlier one has said
             out.insert(package, paths);
         }
-        let _ = child.wait();
     }
     Ok(out)
 }

@@ -27,7 +27,7 @@ fn folder(name: &str) -> PathBuf {
 
 fn sql(file: &Path, statements: &[&str]) -> Vec<String> {
     let statements: Vec<String> = statements.iter().map(|s| s.to_string()).collect();
-    Programs.sqlite(file, &statements).unwrap()
+    Bundled.sqlite(file, &statements).unwrap()
 }
 
 fn chunk(number: usize) -> String {
@@ -66,14 +66,14 @@ fn copy(from: &Location, to: &Location, names: &[&str]) -> Result<Vec<String>, S
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     let mut said = Vec::new();
     let scratch = folder("scratch").join(format!("{:?}", std::thread::current().id()));
-    let from = open(from, &Programs, scratch.join("from"));
-    let to = open(to, &Programs, scratch.join("to"));
+    let from = open(from, &Bundled, scratch.join("from"));
+    let to = open(to, &Bundled, scratch.join("to"));
     replicate(from.as_ref(), to.as_ref(), &names, &mut |line| said.push(line))?;
     Ok(said)
 }
 
 fn tools_in(store: &Location) -> Vec<Tool> {
-    tools_of(store, &Programs, folder("scratch").join("list")).unwrap()
+    tools_of(store, &Bundled, folder("scratch").join("list")).unwrap()
 }
 
 #[test]
@@ -287,11 +287,11 @@ fn the_cache_fills_once_and_an_own_store_is_never_topped_up() {
         master: Some(master_in(&folder)),
         scratch: folder.join("scratch"),
     };
-    let tools = ensure(&setup, &Programs, &names, &mut |_| {}).unwrap();
+    let tools = ensure(&setup, &Bundled, &names, &mut |_| {}).unwrap();
     assert_eq!(tools.len(), 1);
     // the master is not needed any more
     let offline = Setup { master: None, ..setup };
-    ensure(&offline, &Programs, &names, &mut |_| {}).unwrap();
+    ensure(&offline, &Bundled, &names, &mut |_| {}).unwrap();
     // a store of the user's own is the only one asked, whatever the others have
     let empty = folder.join("own.db");
     sql(&empty, &SCHEMA);
@@ -301,7 +301,7 @@ fn the_cache_fills_once_and_an_own_store_is_never_topped_up() {
         master: Some(database(folder.join("master.db"))),
         scratch: folder.join("scratch"),
     };
-    let why = ensure(&own, &Programs, &names, &mut |_| {}).unwrap_err();
+    let why = ensure(&own, &Bundled, &names, &mut |_| {}).unwrap_err();
     assert_eq!(why, "greet is not in your tool store");
 }
 
@@ -324,7 +324,7 @@ fn only_the_build_for_the_target_asked_for_is_fetched() {
     let files = folder.join("files");
     let bring = |version: &str| {
         let build = ("greet", version, "other-target");
-        bring_build(&setup, &Programs, build, &files, &mut |_| {}).unwrap()
+        bring_build(&setup, &Bundled, build, &files, &mut |_| {}).unwrap()
     };
     let brought = bring("1").unwrap();
     assert_eq!(brought.tool.target, "other-target");
@@ -372,7 +372,7 @@ fn a_tool_with_builds_for_other_machines_is_taken_for_this_one_only() {
         scratch: folder.join("scratch"),
     };
     let names = ["greet".to_string()];
-    let tools = ensure(&setup, &Programs, &names, &mut |_| {}).unwrap();
+    let tools = ensure(&setup, &Bundled, &names, &mut |_| {}).unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!((tools[0].version.as_str(), tools[0].target.as_str()), ("1", "wasm32-wasix"));
     // only that build was copied into the cache
@@ -381,12 +381,12 @@ fn a_tool_with_builds_for_other_machines_is_taken_for_this_one_only() {
     assert_eq!(cached[0].target, "wasm32-wasix");
     // and the file that is brought is the one of that build
     let files = folder.join("files");
-    let brought = bring(&setup, &Programs, &names, &files, &mut |_| {}).unwrap();
+    let brought = bring(&setup, &Bundled, &names, &files, &mut |_| {}).unwrap();
     assert_eq!(brought.len(), 1);
     assert_eq!((brought[0].tool.version.as_str(), brought[0].file.as_str()), ("1", "greet.wasm"));
     // a store of the user's own is read the same way
     let own = Setup { own: Some(database(folder.join("master.db"))), master: None, ..setup };
-    let tools = ensure(&own, &Programs, &names, &mut |_| {}).unwrap();
+    let tools = ensure(&own, &Bundled, &names, &mut |_| {}).unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].version, "1");
 }
@@ -404,17 +404,17 @@ fn a_tool_that_a_store_has_only_for_other_machines_is_an_error_that_says_so() {
         master: None,
         scratch: folder.join("scratch"),
     };
-    let why = ensure(&own, &Programs, &names, &mut |_| {}).unwrap_err();
+    let why = ensure(&own, &Bundled, &names, &mut |_| {}).unwrap_err();
     assert!(why.starts_with("greet has no build for this machine ("), "{why}");
     assert!(why.ends_with(") in your tool store: it has riscv64-unknown-linux-gnu"), "{why}");
     // the master is asked, has the tool for no machine of this kind, and nothing is copied
     let cached = Setup { own: None, master: Some(database(file)), ..own };
-    let why = ensure(&cached, &Programs, &names, &mut |_| {}).unwrap_err();
+    let why = ensure(&cached, &Bundled, &names, &mut |_| {}).unwrap_err();
     assert!(why.starts_with("the source has no build of \"greet\" for this machine: it has riscv64-unknown-linux-gnu"), "{why}");
     assert!(!folder.join("cache/tools.db").exists() || tools_in(&database(folder.join("cache/tools.db"))).is_empty());
     // a name the store does not have is still told as before
     let nothing = ["nothing".to_string()];
-    assert_eq!(ensure(&Setup { own: Some(database(folder.join("master.db"))), ..cached }, &Programs, &nothing, &mut |_| {}).unwrap_err(), "nothing is not in your tool store");
+    assert_eq!(ensure(&Setup { own: Some(database(folder.join("master.db"))), ..cached }, &Bundled, &nothing, &mut |_| {}).unwrap_err(), "nothing is not in your tool store");
 }
 
 fn row(value: Value) -> Row {
@@ -621,7 +621,7 @@ fn a_node_keeps_plain_files_whatever_a_store_keeps() {
     let files = folder.join("files");
     let names: Vec<String> = ["plain", "squeezed", "boxed"].iter().map(|n| n.to_string()).collect();
     for _ in 0..2 {
-        let brought = bring(&setup, &Programs, &names, &files, &mut |_| {}).unwrap();
+        let brought = bring(&setup, &Bundled, &names, &files, &mut |_| {}).unwrap();
         assert_eq!(brought.len(), 3);
         for (i, seed) in [1, 2, 3].into_iter().enumerate() {
             assert_eq!(fs::read(blob_of(&files, &digests[i])).unwrap(), payload(seed), "{}", names[i]);
@@ -926,7 +926,7 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
     let key = key();
     let bring = |name: &str, machine: &Machine| {
         let to = folder.join(name);
-        let found = bring_artifact(&setup, &Programs, &want_of(&key), machine, &to, &mut |_| {}).unwrap();
+        let found = bring_artifact(&setup, &Bundled, &want_of(&key), machine, &to, &mut |_| {}).unwrap();
         (to, found)
     };
     // each machine gets its own bytes, plain whatever the store keeps, and no file of another
@@ -959,7 +959,7 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
         "compiler": "llvm", "settings": "o3"
     });
     let to = folder.join("other");
-    let none = bring_artifact(&setup, &Programs, &want_of(&other), &machine(X86, V3), &to, &mut |_| {});
+    let none = bring_artifact(&setup, &Bundled, &want_of(&other), &machine(X86, V3), &to, &mut |_| {});
     assert!(none.unwrap().is_none());
 }
 
@@ -979,7 +979,7 @@ fn an_artifact_with_wrong_bytes_is_refused_and_leaves_no_file() {
     let good = fs::read(&file).unwrap();
     let ask = |name: &str| {
         let to = folder.join(name);
-        let why = bring_artifact(&setup, &Programs, &want_of(&key), &machine(X86, V3), &to, &mut |_| {})
+        let why = bring_artifact(&setup, &Bundled, &want_of(&key), &machine(X86, V3), &to, &mut |_| {})
             .err()
             .unwrap_or_else(|| panic!("{name}: the artifact was taken"));
         assert!(files_in(&to).is_empty(), "{name}: {:?}", files_in(&to));
@@ -1021,7 +1021,7 @@ fn the_cache_takes_only_the_artifact_that_is_taken() {
     };
     let key = key();
     let to = folder.join("x86");
-    let found = bring_artifact(&setup, &Programs, &want_of(&key), &machine(X86, V3), &to, &mut |_| {})
+    let found = bring_artifact(&setup, &Bundled, &want_of(&key), &machine(X86, V3), &to, &mut |_| {})
         .unwrap()
         .unwrap();
     assert_eq!(fs::read(&found.file).unwrap(), plains[0]);
@@ -1031,13 +1031,13 @@ fn the_cache_takes_only_the_artifact_that_is_taken() {
     // the master is not asked again
     let offline = Setup { master: None, ..setup };
     let again = folder.join("again");
-    let found = bring_artifact(&offline, &Programs, &want_of(&key), &machine(X86, V3), &again, &mut |_| {})
+    let found = bring_artifact(&offline, &Bundled, &want_of(&key), &machine(X86, V3), &again, &mut |_| {})
         .unwrap()
         .unwrap();
     assert_eq!(fs::read(&found.file).unwrap(), plains[0]);
     // an arm node that asks the same cache has nothing there and no master to ask
     let arm = folder.join("arm");
-    let none = bring_artifact(&offline, &Programs, &want_of(&key), &machine(ARM, "asimd"), &arm, &mut |_| {});
+    let none = bring_artifact(&offline, &Bundled, &want_of(&key), &machine(ARM, "asimd"), &arm, &mut |_| {});
     assert!(none.unwrap().is_none());
     assert!(files_in(&arm).is_empty());
 }

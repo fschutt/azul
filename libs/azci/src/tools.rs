@@ -7,10 +7,10 @@
 
 use std::path::PathBuf;
 
-use azlin_secrets::{HttpRequest, Programs, Transport, Zeroizing};
+use azlin_secrets::{HttpRequest, Transport, Zeroizing};
 use serde_json::{json, Value};
 
-use crate::{location::Location, replicate};
+use crate::{bundled::Bundled, location::Location, replicate};
 
 /// A longer text from the store is cut off.
 const LONGEST: usize = 300;
@@ -348,7 +348,7 @@ fn show() -> Result<(), String> {
             return Ok(());
         }
     };
-    let tools = replicate::tools_of(&store, &Programs, setup.scratch.join("own"))?;
+    let tools = replicate::tools_of(&store, &Bundled, setup.scratch.join("own"))?;
     if tools.is_empty() {
         crate::say("the tool store is empty");
     }
