@@ -76,6 +76,7 @@ mod password_vault;
 mod profile;
 mod ready;
 mod regress;
+mod remote;
 mod replicate;
 mod runner;
 mod runtime;

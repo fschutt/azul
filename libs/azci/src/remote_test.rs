@@ -1,0 +1,97 @@
+use std::process::Command;
+
+use super::*;
+use crate::job::now_ms;
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("remote-{name}-{}-{}", std::process::id(), now_ms()));
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn job_in(name: &str) -> Job {
+    Store { root: scratch(name) }.create(&Spec { command: "echo hi".to_string(), ..Spec::default() }).unwrap()
+}
+
+#[test]
+fn a_record_keeps_its_words_on_one_line_each() {
+    let record = Record { node: "box".to_string(), job: Some("abc-defg-hij".to_string()), out: Some("dist/out dir".to_string()), note: "box does not answer\nand more".to_string() };
+    let text = record.to_text();
+    assert_eq!(text.lines().count(), 4, "{text}");
+    let back = Record::parse(&text).unwrap();
+    assert_eq!((back.node.as_str(), back.job.as_deref(), back.out.as_deref()), ("box", Some("abc-defg-hij"), Some("dist/out dir")));
+    assert_eq!(back.note, "box does not answer and more");
+    // a job that was not started on the box has no code, and the record needs no other word
+    let bare = Record::parse("node=box\n").unwrap();
+    assert_eq!((bare.job, bare.out, bare.note.as_str()), (None, None, ""));
+    assert_eq!(Record::parse("job=abc\n"), None, "a record names its node");
+    assert_eq!(Record::parse("node=box\njob=\nother=1\n").unwrap().job, None);
+}
+
+#[test]
+fn a_record_is_written_whole_and_read_back_with_the_node_of_the_job() {
+    let job = job_in("write");
+    assert_eq!(node_of(&job), None, "a job of this machine has no record");
+    write(&job, &Record { node: "box".to_string(), ..Record::default() }).unwrap();
+    assert_eq!(node_of(&job).as_deref(), Some("box"));
+    write(&job, &Record { node: "box".to_string(), job: Some("x-1".to_string()), ..Record::default() }).unwrap();
+    assert_eq!(read(&job).unwrap().job.as_deref(), Some("x-1"));
+    let files: Vec<String> = fs::read_dir(&job.dir).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with("remote")).collect();
+    assert_eq!(files, vec!["remote".to_string()], "no half-written part is left: {files:?}");
+}
+
+#[test]
+fn the_files_that_were_sent_are_listed_in_the_job_folder() {
+    let job = job_in("sent");
+    assert!(sent(&job).is_empty());
+    fs::write(job.dir.join("sent"), "a.txt\0dir/b c.txt\0").unwrap();
+    assert_eq!(sent(&job), vec!["a.txt".to_string(), "dir/b c.txt".to_string()]);
+}
+
+#[test]
+fn a_job_for_a_member_is_a_copy_of_the_checkout_with_its_list_and_its_record() {
+    let checkout = scratch("checkout");
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&checkout).args(args).status().unwrap().success(), "git {args:?}");
+    git(&["init", "--quiet"]);
+    fs::create_dir_all(checkout.join("src")).unwrap();
+    fs::write(checkout.join("a.txt"), "one").unwrap();
+    fs::write(checkout.join("src/b.txt"), "two").unwrap();
+    fs::write(checkout.join("untracked.txt"), "three").unwrap();
+    git(&["add", "a.txt", "src/b.txt"]);
+    let store = Store { root: scratch("prepare") };
+    let out = scratch("prepare-out");
+    let job = prepare(&store, "box", &Spec { command: "make".to_string(), ..Spec::default() }, Some(&out), &checkout).unwrap();
+    assert_eq!(fs::read_to_string(job.work().join("src/b.txt")).unwrap(), "two");
+    assert!(!job.work().join("untracked.txt").exists(), "the files git knows, as for any job");
+    assert_eq!(sent(&job), vec!["a.txt".to_string(), "src/b.txt".to_string()]);
+    let record = read(&job).unwrap();
+    assert_eq!((record.node.as_str(), record.job, record.out), ("box", None, Some(out.display().to_string())));
+    assert_eq!(job.state().status, Status::Preparing);
+}
+
+#[test]
+fn only_a_job_whose_follower_ended_with_no_answer_needs_a_new_one() {
+    let job = job_in("needs");
+    let stale = || fs::write(job.dir.join("alive"), (now_ms() - 60_000).to_string()).unwrap();
+    // a job of this machine
+    stale();
+    assert!(!needs_follower(&job));
+    // no code on the box yet: there is nothing to ask for
+    write(&job, &Record { node: "box".to_string(), ..Record::default() }).unwrap();
+    job.write_state(&State::new(Status::Preparing)).unwrap();
+    assert!(!needs_follower(&job));
+    write(&job, &Record { node: "box".to_string(), job: Some("job-0".to_string()), ..Record::default() }).unwrap();
+    // a follower that is there
+    job.write_state(&State::new(Status::Running)).unwrap();
+    job.beat();
+    assert!(!needs_follower(&job));
+    // a follower that is gone: the job reads as lost, and has no end written
+    stale();
+    assert_eq!(job.state().status, Status::Lost);
+    assert!(needs_follower(&job));
+    // an end that was written is the end, also when it is `lost` (the box said so)
+    job.write_state(&State::new(Status::Lost)).unwrap();
+    assert!(!needs_follower(&job));
+    job.write_state(&State::new(Status::Failed)).unwrap();
+    assert!(!needs_follower(&job));
+}

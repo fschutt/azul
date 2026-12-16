@@ -25,7 +25,7 @@
 //! No port is open and no endpoint is made until a mesh command asks for it; nothing runs at program start.
 //!
 //! Modules: `keys` (the key of a machine, the owner key), `devices` (the signed list of members), `pair` (the join protocol),
-//! `signed` (a signed job), `endpoint` (the iroh endpoint), `wire` (frames), `blobs` (files by hash), `exec` (the runner
+//! `signed` (a signed job, and a signed message about one), `remote` (the machine that sent a job follows it), `endpoint` (the iroh endpoint), `wire` (frames), `blobs` (files by hash), `exec` (the runner
 //! behind a seam), `serve` (the serving machine), `client` (this machine's side), `cli` (the words), `limits` (every cap).
 
 pub mod blobs;
@@ -38,6 +38,7 @@ pub mod keys;
 pub mod limits;
 pub mod pair;
 pub mod release;
+pub mod remote;
 pub mod serve;
 pub mod signed;
 pub mod util;

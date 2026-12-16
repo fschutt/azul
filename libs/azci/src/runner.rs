@@ -148,9 +148,14 @@ pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
 
 /// Copies the checkout's files into a job's work folder.
 pub fn copy_checkout(from: &Path, to: &Path) -> Result<(), String> {
-    for name in checkout_files(from)? {
-        let source = from.join(&name);
-        let target = to.join(&name);
+    copy_files(from, to, &checkout_files(from)?)
+}
+
+/// Copies the files `names` below `from` into `to`; a link stays a link.
+pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String> {
+    for name in names {
+        let source = from.join(name);
+        let target = to.join(name);
         let failed = |e: std::io::Error| format!("copying {name}: {e}");
         if let Some(folder) = target.parent() {
             fs::create_dir_all(folder).map_err(failed)?;
@@ -275,39 +280,43 @@ pub fn prepare(
 /// Starts the supervisor of a prepared job. The secrets go to it over its stdin: they are
 /// on no command line, in no environment and in no file.
 pub fn launch(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
-    let spawn = || -> Result<(), String> {
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
-        let log = fs::OpenOptions::new()
-            .append(true)
-            .open(job.log_path())
-            .map_err(|e| e.to_string())?;
-        let mut command = Command::new(me);
-        command
-            .arg("__supervise")
-            .arg(job.code.to_string())
-            .env("AZCI_HOME", &store.root)
-            .envs(crate::nodehome::pairs())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(log);
-        // its own process group: Ctrl-C in this terminal does not reach the job
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        job.beat();
-        let mut supervisor = command.spawn().map_err(|e| format!("starting the job: {e}"))?;
-        // the supervisor reads to the end before it starts the job
-        if let Some(mut stdin) = supervisor.stdin.take() {
-            stdin
-                .write_all(secrets)
-                .map_err(|e| format!("starting the job: {e}"))?;
-        }
-        Ok(())
-    };
-    spawn().map_err(|why| failed(job, why))
+    spawn_process(store, job, "__supervise", secrets, &job.log_path()).map_err(|why| failed(job, why))
+}
+
+/// Starts the process of the hidden verb `verb` for `job`, detached, in a group of its own. What it writes to its error output
+/// is appended to the file `errors`.
+pub fn spawn_process(store: &Store, job: &Job, verb: &str, secrets: &[u8], errors: &Path) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(errors)
+        .map_err(|e| e.to_string())?;
+    let mut command = Command::new(me);
+    command
+        .arg(verb)
+        .arg(job.code.to_string())
+        .env("AZCI_HOME", &store.root)
+        .envs(crate::nodehome::pairs())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(log);
+    // its own process group: Ctrl-C in this terminal does not reach the job
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    job.beat();
+    let mut supervisor = command.spawn().map_err(|e| format!("starting the job: {e}"))?;
+    // the supervisor reads to the end before it starts the job
+    if let Some(mut stdin) = supervisor.stdin.take() {
+        stdin
+            .write_all(secrets)
+            .map_err(|e| format!("starting the job: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Records that a job could not be started.
-fn failed(job: &Job, why: String) -> String {
+pub fn failed(job: &Job, why: String) -> String {
     let mut state = State::new(Status::Failed);
     state.exit = Some(127);
     let _ = job.write_state(&state);

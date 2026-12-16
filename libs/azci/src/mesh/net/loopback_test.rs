@@ -20,7 +20,10 @@ use std::{
 use iroh::EndpointId;
 use serde_json::json;
 
-use crate::job::Spec;
+use crate::{
+    job::{Job, Spec, Status, Store},
+    remote::{self, Record},
+};
 
 use super::{
     blobs::{self, BlobStore},
@@ -30,6 +33,7 @@ use super::{
     exec::{Executor, Finished, Running},
     keys::{self, Identity, DOMAIN_JOIN},
     pair::{self, About, Asking, Transcript},
+    remote::{follow_in, Setup},
     scratch, signed,
     serve::{Config, Server},
     util::{hex, now_s, Home},
@@ -524,4 +528,140 @@ async fn a_detached_job_keeps_its_place_until_it_ends_and_a_cancel_stops_it() {
     let third = third.expect("a place was free again after both jobs were stopped");
     client::cancel_job(&conn, &lap, &box_id, &third, now_s()).await.unwrap();
     conn.close(0u32.into(), b"done");
+}
+
+/// The name of the box in the list of its mesh (the founder is called after its folder).
+fn name_of(node: &Node) -> String {
+    devices::load(&node.home).unwrap().unwrap().list.find(&node.id.to_string()).unwrap().name.clone()
+}
+
+/// A job folder of this machine for a job that runs on `node`, with `text` as its only file.
+fn local_job(name: &str, node: &str, command: &str, text: &str) -> (Store, Job) {
+    let store = Store { root: scratch(name) };
+    let job = store.create(&job(command)).unwrap();
+    fs::write(job.work().join("input.txt"), text).unwrap();
+    fs::write(job.dir.join("sent"), "input.txt\0").unwrap();
+    remote::write(&job, &Record { node: node.to_string(), ..Record::default() }).unwrap();
+    (store, job)
+}
+
+fn setup_of(home: Home, identity: Identity, give_up: Duration) -> Setup {
+    Setup { home, identity, relay: None, lan: Lan::Off, give_up }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_follower_makes_the_job_of_the_box_a_job_of_this_machine() {
+    let exec = ShellExecutor::new("loop7-exec");
+    let box_node = serve(founder_home("loop7-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _) = join_and_accept(&box_node, "mac7").await;
+    // the follower finds the box by its name in the list and the address that was seen when it joined
+    let setup = |give_up| setup_of(home.clone(), keys::load_or_create(&home).unwrap(), give_up);
+    assert_eq!(lap.id_hex(), keys::load_or_create(&home).unwrap().id_hex());
+
+    let (store, passing) = local_job("loop7-a", &name_of(&box_node), "cat input.txt; sleep 1; echo second; mkdir -p out; echo built > out/result.txt", "hello\n");
+    let copy_to = scratch("loop7-copy");
+    remote::write(&passing, &Record { node: name_of(&box_node), out: Some(copy_to.display().to_string()), ..Record::default() }).unwrap();
+    follow_in(&setup(Duration::from_secs(60)), &store, &passing).await.unwrap();
+    let state = passing.state();
+    assert_eq!((state.status, state.exit), (Status::Passed, Some(0)));
+    assert!(state.started_ms > 0 && state.ended_ms >= state.started_ms);
+    assert_eq!(fs::read_to_string(passing.log_path()).unwrap(), "hello\nsecond\n", "the log is the log of the box, byte for byte");
+    assert_eq!(fs::read_to_string(passing.work().join("out/result.txt")).unwrap().trim(), "built");
+    assert_eq!(fs::read_to_string(passing.work().join("input.txt")).unwrap(), "hello\n");
+    assert_eq!(fs::read_to_string(copy_to.join("out/result.txt")).unwrap().trim(), "built", "--out gets the files the job wrote");
+    let record = remote::read(&passing).unwrap();
+    assert_eq!((record.job.as_deref(), record.note.as_str()), (Some("job-0"), ""));
+
+    // the exit code of the job is the job's
+    let (store, failing) = local_job("loop7-b", &name_of(&box_node), "echo bad; exit 7", "x");
+    follow_in(&setup(Duration::from_secs(60)), &store, &failing).await.unwrap();
+    let state = failing.state();
+    assert_eq!((state.status, state.exit), (Status::Failed, Some(7)));
+    assert_eq!(fs::read_to_string(failing.log_path()).unwrap(), "bad\n");
+
+    // a second follower for a job that is followed ends at once and changes nothing
+    let (store, held) = local_job("loop7-c", &name_of(&box_node), "echo held", "x");
+    let lock = fs::File::create(held.dir.join("follow.lock")).unwrap();
+    lock.lock().unwrap();
+    follow_in(&setup(Duration::from_secs(60)), &store, &held).await.unwrap();
+    assert_eq!(held.state().status, Status::Preparing);
+    assert_eq!(exec.started(), 2, "no job was sent for the job that had a follower");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_of_the_job_here_stops_the_job_on_the_box() {
+    let exec = ShellExecutor::new("loop8-exec");
+    let box_node = serve(founder_home("loop8-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, _lap, _) = join_and_accept(&box_node, "mac8").await;
+    let identity = keys::load_or_create(&home).unwrap();
+    let (store, job) = local_job("loop8-a", &name_of(&box_node), "sleep 30", "x");
+    let setup = setup_of(home, identity, Duration::from_secs(60));
+    let follower = follow_in(&setup, &store, &job);
+    let person = async {
+        until("the box to have started the job", || remote::read(&job).and_then(|record| record.job)).await;
+        assert_eq!(job.state().status, Status::Running);
+        // what `azci cancel CODE` does here, as for any job
+        job.request_cancel().unwrap();
+    };
+    let (ended, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(follower, person) }).await.expect("the cancel reached the box");
+    ended.unwrap();
+    assert_eq!(job.state().status, Status::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follower_that_is_started_again_goes_on_from_the_byte_it_has() {
+    let exec = ShellExecutor::new("loop9-exec");
+    let box_node = serve(founder_home("loop9-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _) = join_and_accept(&box_node, "mac9").await;
+    let box_id = box_node.id.to_string();
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let (_endpoint, conn) = dial(&lap, &box_node).await;
+    let code = client::start_detached(&conn, &lap, &box_id, &store, tree_with(&scratch("loop9-tree"), "x"), &job("echo a; echo b"), now_s()).await.unwrap();
+    let box_log = exec.base.join("job-0/log.txt");
+    until("the job to end on the box", || (fs::read_to_string(&box_log).ok()? == "a\nb\n").then_some(())).await;
+    conn.close(0u32.into(), b"done");
+
+    // the first follower was gone after the first line
+    let (local, job) = local_job("loop9-a", &name_of(&box_node), "echo a; echo b", "x");
+    fs::write(job.log_path(), "a\n").unwrap();
+    remote::write(&job, &Record { node: name_of(&box_node), job: Some(code), ..Record::default() }).unwrap();
+    follow_in(&setup_of(home.clone(), lap, Duration::from_secs(60)), &local, &job).await.unwrap();
+    assert_eq!(fs::read_to_string(job.log_path()).unwrap(), "a\nb\n", "no line twice");
+    assert_eq!(job.state().status, Status::Passed);
+    assert_eq!(exec.started(), 1, "the job was not sent again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follower_says_why_a_job_cannot_go_on_and_never_runs_it_here() {
+    let exec = ShellExecutor::new("loop10-exec");
+    let box_node = serve(founder_home("loop10-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, _lap, _) = join_and_accept(&box_node, "mac10").await;
+    let setup = |give_up| setup_of(home.clone(), keys::load_or_create(&home).unwrap(), give_up);
+
+    // a name that is no member
+    let (store, nobody) = local_job("loop10-a", "nobody", "echo no", "x");
+    follow_in(&setup(Duration::from_secs(60)), &store, &nobody).await.unwrap();
+    let state = nobody.state();
+    assert_eq!((state.status, state.exit), (Status::Failed, Some(127)));
+    let log = fs::read_to_string(nobody.log_path()).unwrap();
+    assert!(log.contains("no member called \"nobody\"") && log.contains("Next:"), "{log}");
+
+    // a code that the box never gave
+    let (store, lost) = local_job("loop10-b", &name_of(&box_node), "echo no", "x");
+    remote::write(&lost, &Record { node: name_of(&box_node), job: Some("job-99".to_string()), ..Record::default() }).unwrap();
+    follow_in(&setup(Duration::from_secs(60)), &store, &lost).await.unwrap();
+    assert_eq!(lost.state().status, Status::Failed);
+    let log = fs::read_to_string(lost.log_path()).unwrap();
+    assert!(log.contains("no record"), "{log}");
+    assert_eq!(exec.started(), 0);
+
+    // a box that does not answer: the follower tries for as long as it was told, says so in the record and ends with no answer
+    let (store, silent) = local_job("loop10-c", &name_of(&box_node), "echo no", "x");
+    remote::write(&silent, &Record { node: name_of(&box_node), job: Some("job-0".to_string()), ..Record::default() }).unwrap();
+    client::remember(&home, &box_node.id.to_string(), &[SocketAddr::from(([127, 0, 0, 1], 9))]).unwrap();
+    follow_in(&setup(Duration::from_secs(1)), &store, &silent).await.unwrap();
+    let record = remote::read(&silent).unwrap();
+    assert!(record.note.contains("did not answer"), "{}", record.note);
+    let written = fs::read_to_string(silent.dir.join("state")).ok().and_then(|text| crate::job::State::parse(&text));
+    assert!(written.is_none_or(|state| !state.status.is_final()), "no end was written: the job reads as lost, and the next command asks again");
 }

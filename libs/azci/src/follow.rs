@@ -798,7 +798,9 @@ impl Estimate {
 pub fn estimate(store: &Store, job: &Job, node: &str, slots: u32) -> Estimate {
     let all = store.jobs();
     let me = job.order_key();
-    let position = all.iter().filter(|o| o.order_key() < me && !o.state().status.is_final()).count();
+    // the jobs ahead of this one are those that run on the same node: `here`, or the member of the mesh the job was sent to
+    let on = |o: &Job| crate::remote::node_of(o).unwrap_or_else(|| "here".to_string());
+    let position = all.iter().filter(|o| o.order_key() < me && !o.state().status.is_final() && on(o) == node).count();
     let command = job.spec().command;
     let mut times: Vec<u64> = all
         .iter()

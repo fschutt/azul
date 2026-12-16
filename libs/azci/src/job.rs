@@ -385,6 +385,8 @@ impl Store {
     pub fn job(&self, code: Code) -> Result<Job, String> {
         let job = self.job_at(code);
         if job.dir.is_dir() {
+            // a job on a member of the mesh whose follower ended with no answer is followed again
+            crate::remote::revive(self, &job);
             Ok(job)
         } else {
             Err(format!("there is no job {code}: `azci status` lists the jobs"))
