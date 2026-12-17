@@ -695,7 +695,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     let pool = Trust::from_get(&get, dir).pool().map_err(|why| format!("no pool list to judge the entries by: {why}"))?;
     let own = cache_trust::node_key_path(&get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.key_id().to_string());
     let free_bytes = || crate::system::disk_kb(dir).map(|(_, free)| free.saturating_mul(1024));
-    let print_line = |line: &str| println!("{line}");
+    let print_line = |line: &str| crate::say(line);
     let machine = Machine { pool: pool.ids().into_iter().collect(), own, free_bytes: &free_bytes, limited: &limited, say: &print_line };
     let settings = Settings {
         wanted,
@@ -715,12 +715,12 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     let report = pull(&settings, &machine, &index, &local, &make_chain)?;
     let usage = local.usage().bytes;
     for line in summary_lines(&report, &settings, usage, (machine.free_bytes)()) {
-        println!("{line}");
+        crate::say(&line);
     }
     if !settings.dry && report.fetched + report.here > 0 {
-        println!("{}", toolchain_line(&get, dir));
+        crate::say(&toolchain_line(&get, dir));
     }
-    println!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed));
+    crate::say(&format!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed)));
     Ok(0)
 }
 
