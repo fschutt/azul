@@ -481,11 +481,13 @@ impl Exec for GuestExec<'_> {
 pub struct NativeExec {
     pub work: PathBuf,
     count: usize,
+    /// The first step has said which variables were left out.
+    told: bool,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0 }
+        NativeExec { work, count: 0, told: false }
     }
 }
 
@@ -493,6 +495,42 @@ impl NativeExec {
 pub(crate) fn withheld(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY"].iter().any(|w| upper.contains(w))
+}
+
+/// The names of the variables that reach a step of the native lane, and the beginnings of names that do ([`STEP_PREFIXES`]). The
+/// job sets the rest in the wrapper script of the step (`env:` of the workflow), and this machine names more in [`KEEP_VARIABLE`].
+static STEP_NAMES: [&str; 20] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "CI", "PWD", "CARGO_HOME",
+    "RUSTUP_HOME", "SDKROOT", "DEVELOPER_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+static STEP_PREFIXES: [&str; 5] = ["LC_", "GITHUB_", "RUNNER_", "AZCI_", "XDG_"];
+/// The variable of this machine that lists more names (separated by commas) that reach the steps, also a name that looks like a secret.
+pub static KEEP_VARIABLE: &str = "AZCI_STEP_KEEP";
+
+/// Whether a variable reaches a step of the native lane: a name of the list or one that this machine keeps ([`KEEP_VARIABLE`], in `keep`),
+/// and a name of the list only when it looks like no secret ([`withheld`]).
+pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
+    if keep.is_some_and(|list| list.split(',').map(str::trim).any(|kept| !kept.is_empty() && kept.eq_ignore_ascii_case(name))) {
+        return true;
+    }
+    let upper = name.to_ascii_uppercase();
+    !withheld(name) && (STEP_NAMES.contains(&upper.as_str()) || STEP_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)))
+}
+
+/// The environment of a native step out of the variables of this process: the ones that reach the step, and the names that were left out.
+pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>) -> (Vec<(String, String)>, Vec<String>) {
+    let (kept, left): (Vec<_>, Vec<_>) = vars.into_iter().partition(|(name, _)| step_gets(name, keep));
+    let mut left: Vec<String> = left.into_iter().map(|(name, _)| name).collect();
+    left.sort();
+    (kept, left)
+}
+
+/// The line that tells which variables are left out of the steps, at most eight names.
+pub(crate) fn left_out_text(left: &[String]) -> String {
+    let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+    let more = if left.len() > 8 { format!(" and {} more", left.len() - 8) } else { String::new() };
+    let list = "the steps of this job get the variables of the list (PATH, HOME, GITHUB_*, RUNNER_* and a few more)";
+    format!("AzCI: {list}; left out: {shown}{more}. A step reads one of them when the workflow sets it in env:, or when {KEEP_VARIABLE} names it on this machine")
 }
 
 impl Exec for NativeExec {
@@ -509,13 +547,14 @@ impl Exec for NativeExec {
         let log = self.work.join(WORK).join(format!("log.{}", self.count));
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| e.to_string())?;
-        let mut process = Command::new("bash");
-        process.arg("-c").arg(command).env(step_plan::IN_A_STEP, "1");
-        for (name, _) in std::env::vars() {
-            if withheld(&name) {
-                process.env_remove(&name);
-            }
+        let vars = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
+        let (kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref());
+        if !self.told && !left.is_empty() {
+            eprintln!("{}", left_out_text(&left));
         }
+        self.told = true;
+        let mut process = Command::new("bash");
+        process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
         let began = Instant::now();
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
