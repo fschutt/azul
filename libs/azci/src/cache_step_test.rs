@@ -127,7 +127,7 @@ fn the_save_line_gives_the_mb_stored_and_the_hit_line_the_mb_restored_as_the_hel
     assert!(second.hit, "{}", second.line);
     assert!(second.line.contains(", 3.0 MB restored in "), "{}", second.line);
     let help = crate::cache_help::find("step").unwrap().sentence;
-    assert!(help.contains("MB stored (packed") && help.contains("MB restored (the files unpacked"), "{help}");
+    assert!(help.contains("MB stored (packed)") && help.contains("MB restored (unpacked)"), "{help}");
 }
 
 #[test]
