@@ -8,7 +8,8 @@
 //!
 //! A step is one program and its words: the words go to the program as its argv, started by azci itself, in a cleaned environment, in the work
 //! folder of the job, in a process group of its own that ends at the limit, when the line is shown that the step waits for, and when the
-//! job is cancelled. Every start has a line in the job log and in the file `native-audit` of the store.
+//! job is cancelled. Every start has a line in the job log and in the file `native-audit` of the store. Where the node delegates cgroup v2
+//! to azci, the step runs inside the limits of the module `cgroup`, and the log of the job names them or says `no cgroup limit: WHY`.
 
 use std::{
     collections::BTreeSet,
@@ -29,7 +30,7 @@ use azul_crypto::hash::HashRole;
 use crate::{
     job::{now_ms, Job, Status, Store},
     native::Allowed,
-    private, secrets,
+    cgroup, private, secrets,
 };
 
 /// The word that makes a command a native step.
@@ -484,6 +485,8 @@ pub struct Place {
     pub root: PathBuf,
     pub folders: Vec<PathBuf>,
     pub me: u32,
+    /// Where the cgroups of this node are: the step runs inside limits there. `None` leaves the step outside the cgroups.
+    pub cgroup: Option<cgroup::Source>,
 }
 
 /// What the job around a step gives it.
@@ -523,7 +526,7 @@ enum Ended {
 
 impl Place {
     pub fn of(store: &Store) -> Place {
-        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid() }
+        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: Some(cgroup::Source::here()) }
     }
 
     /// The entry of the list for the step, or the sentence that says what to do.
@@ -586,26 +589,58 @@ impl Place {
         let finder = step.until_line.as_deref().map(|text| Arc::new(Finder::new(text)));
         let (matched, cut) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let path_var = self.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(":");
-        let mut command = Command::new(exec_target(&file, &entry.path));
-        command
-            .args(&step.args)
-            .current_dir(run.work)
-            .env_clear()
-            .env("PATH", path_var)
-            .env("HOME", run.home)
-            .env("TMPDIR", run.home)
-            .env("LANG", "C.UTF-8")
-            .env("TERM", "dumb")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        private::like_the_user(&mut command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.arg0(&entry.name).process_group(0);
-        }
-        let mut child = command.spawn().map_err(|e| format!("{}: {e}", entry.name))?;
+        // the folder of the step in the cgroups of the node, with its limits; a node that gives none says why in the log
+        let group = match self.cgroup.as_ref().map(|source| cgroup::make(source, &run.code)) {
+            Some(Ok(group)) => Some(group),
+            Some(Err(why)) => {
+                let _ = writeln!(log, "azci: {}: {why}", cgroup::DIAGNOSTIC);
+                None
+            }
+            None => None,
+        };
+        let command_in = |group: Option<&cgroup::Group>| -> io::Result<Command> {
+            let mut command = Command::new(exec_target(&file, &entry.path));
+            command
+                .args(&step.args)
+                .current_dir(run.work)
+                .env_clear()
+                .env("PATH", &path_var)
+                .env("HOME", run.home)
+                .env("TMPDIR", run.home)
+                .env("LANG", "C.UTF-8")
+                .env("TERM", "dumb")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            private::like_the_user(&mut command);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.arg0(&entry.name).process_group(0);
+            }
+            if let Some(group) = group {
+                group.enter(&mut command)?;
+            }
+            Ok(command)
+        };
+        let started = command_in(group.as_ref()).and_then(|mut command| command.spawn());
+        let (mut child, group) = match (started, group) {
+            (Ok(child), group) => {
+                for line in group.iter().flat_map(|group| group.lines()) {
+                    let _ = writeln!(log, "{line}");
+                }
+                (child, group)
+            }
+            (Err(e), Some(group)) => {
+                let _ = writeln!(log, "azci: {}: the step could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, group.dir.display());
+                for note in group.end() {
+                    let _ = writeln!(log, "{note}");
+                }
+                let child = command_in(None).and_then(|mut command| command.spawn()).map_err(|e| format!("{}: {e}", entry.name))?;
+                (child, None)
+            }
+            (Err(e), None) => return Err(format!("{}: {e}", entry.name)),
+        };
         let pumps: Vec<_> = [child.stdout.take().map(Pipe::Out), child.stderr.take().map(Pipe::Err)]
             .into_iter()
             .flatten()
@@ -638,6 +673,11 @@ impl Place {
         let drained = Instant::now();
         while pumps.iter().any(|p| !p.is_finished()) && drained.elapsed() < DRAIN {
             thread::sleep(POLL);
+        }
+        if let Some(group) = group {
+            for note in group.end() {
+                let _ = writeln!(log, "{note}");
+            }
         }
         let ms = began.elapsed().as_millis() as u64;
         let seen = matched.load(Ordering::Relaxed);
