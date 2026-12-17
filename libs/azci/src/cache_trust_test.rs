@@ -420,6 +420,71 @@ fn the_pool_list_of_two_files_keeps_the_highest_serial_seen() {
 }
 
 #[test]
+fn a_machine_with_no_epoch_file_refuses_a_list_under_the_serial_of_its_build() {
+    let w = world("pool-built-in", 1);
+    let dir = folder("pool-built-in");
+    let path = dir.join("pool-list");
+    let epoch = dir.join("pool-epoch");
+    let release = w.release.verify_keys();
+    let keys = vec![w.writers[0].verify_keys()];
+    // the list of serial 4 still names a signer who was removed in serial 5
+    let (older, older_sig) = make_pool_list(&w.release.keys, 4, 10, &keys).unwrap();
+    fs::write(&path, &older).unwrap();
+    fs::write(signature_path(&path), &older_sig).unwrap();
+    assert!(!epoch.exists());
+    let why = pool_from_files_over(&path, &epoch, &release, 5).unwrap_err();
+    assert!(why.contains("serial 4") && why.contains("this build requires"), "{why}");
+    assert!(!epoch.exists(), "the epoch file belongs to a list that was taken");
+    // the same list is taken by a build whose lowest serial is 4, and the serial is kept
+    assert_eq!(pool_from_files_over(&path, &epoch, &release, 4).unwrap().epoch, 4);
+    assert_eq!(fs::read_to_string(&epoch).unwrap(), "4");
+    // the list of serial 5 is taken by a build of minimum 5
+    let (current, current_sig) = make_pool_list(&w.release.keys, 5, 10, &keys).unwrap();
+    fs::write(&path, &current).unwrap();
+    fs::write(signature_path(&path), &current_sig).unwrap();
+    assert_eq!(pool_from_files_over(&path, &epoch, &release, 5).unwrap().epoch, 5);
+}
+
+#[test]
+fn a_serial_that_cannot_be_kept_is_an_error_and_not_a_list_that_is_taken() {
+    let w = world("pool-keep", 1);
+    let dir = folder("pool-keep");
+    let path = dir.join("pool-list");
+    let release = w.release.verify_keys();
+    let keys = vec![w.writers[0].verify_keys()];
+    let (text, sig) = make_pool_list(&w.release.keys, 5, 10, &keys).unwrap();
+    fs::write(&path, &text).unwrap();
+    fs::write(signature_path(&path), &sig).unwrap();
+    // the folder of the epoch file is missing
+    let epoch = dir.join("missing").join("pool-epoch");
+    let why = pool_from_files_over(&path, &epoch, &release, 0).unwrap_err();
+    assert!(why.contains("serial 5 of the pool list could not be kept"), "{why}");
+}
+
+#[test]
+fn the_lowest_serial_of_a_build_is_a_number_or_zero() {
+    assert_eq!(least_serial_from(None), 0);
+    assert_eq!(least_serial_from(Some("5")), 5);
+    assert_eq!(least_serial_from(Some(" 7\n")), 7);
+    for bad in ["", "x", "-1", "5 6", "1.5"] {
+        assert_eq!(least_serial_from(Some(bad)), 0, "{bad}");
+    }
+    // the floor is at least what this machine has seen
+    assert_eq!(serial_floor(u64::MAX), u64::MAX);
+    assert!(serial_floor(0) <= serial_floor(9));
+}
+
+#[test]
+fn a_pool_list_that_is_older_than_thirty_days_says_its_age() {
+    let day = 86_400;
+    let pool = Pool::new(3, 1_000, &[]);
+    assert_eq!(pool.age_note(1_000 + 30 * day), None);
+    assert_eq!(pool.age_note(1_000 + 31 * day).as_deref(), Some("the list is 31 days old"));
+    assert_eq!(pool.age_note(500), None);
+    assert_eq!(Pool::new(3, 0, &[]).age_note(100 * day), None);
+}
+
+#[test]
 fn the_pool_list_of_a_file_is_read_with_the_release_key_and_a_build_without_one_says_so() {
     assert_eq!(release_key_from(None).unwrap_err(), "no release key in this build");
     assert_eq!(release_key_from(Some("  ")).unwrap_err(), "no release key in this build");

@@ -21,6 +21,8 @@
 #                    eviction counts the files that name it); the value may stay empty
 #   AZCI             the azci to run (default azci); it must be a release build, which holds the release public key
 #                    (AZCI_RELEASE_PUBLIC_KEY at compile time), or `pool-list verify` and `set-pool-list` report the missing key
+#                    The release build also holds the lowest serial of a pool list that it takes (AZCI_POOL_LEAST_SERIAL at compile
+#                    time, the serial of the list that is current at the release); a machine with a fresh cache folder refuses lists below it
 
 set -eu
 

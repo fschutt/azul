@@ -493,7 +493,7 @@ impl HttpStore {
         let (Ok(Some(text)), Ok(Some(sig))) = (self.get("/v2/pool-list", MOST_POOL_LIST_BYTES as u64), self.get("/v2/pool-list.sig", 1 << 16)) else {
             return;
         };
-        let seen = read_number(&self.dir.join("pool-epoch")).unwrap_or(0);
+        let seen = cache_trust::serial_floor(read_number(&self.dir.join("pool-epoch")).unwrap_or(0));
         match cache_trust::verify_pool_list(&text.body, &sig.body, release, seen) {
             Ok(_) => {
                 if write_whole(&signature, &sig.body).and_then(|()| write_whole(&path, &text.body)).is_err() {
