@@ -848,6 +848,13 @@ pub struct Arguments {
     pub bust: Vec<String>,
 }
 
+impl Arguments {
+    /// Whether a job that passed unchanged is left out of the run. `--no-cache` and `--bust-cache` ask every job to run.
+    pub fn leaves_out_unchanged_jobs(&self) -> bool {
+        !self.no_cache && self.bust.is_empty()
+    }
+}
+
 pub fn parse(args: &[String]) -> Result<Arguments, String> {
     let mut out = Arguments::default();
     let mut it = args.iter();
@@ -1074,7 +1081,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
         dircache: crate::nodehome::node_dir()?.join("dircache"),
         here: "here".to_string(),
     };
-    let use_memory = !options.no_cache;
+    let use_memory = options.leaves_out_unchanged_jobs();
     let choose = |entry: &Entry, free: &[&str]| ci_cache::affinity(&memory, entry, free);
     if options.dry {
         let expected = expected_compile(root, &entries);

@@ -676,6 +676,9 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
     assert_eq!(parse(&words("ci:push --bust-cache codegen,docs")).unwrap().bust, ["codegen", "docs"]);
     assert_eq!(parse(&words("ci:push --bust-cache=all")).unwrap().bust, ["all"]);
     assert!(parse(&words("ci:push --bust-cache")).is_err());
+    assert!(parse(&words("ci:push")).unwrap().leaves_out_unchanged_jobs());
+    assert!(!parse(&words("ci:push --no-cache")).unwrap().leaves_out_unchanged_jobs());
+    assert!(!parse(&words("ci:push --bust-cache=codegen")).unwrap().leaves_out_unchanged_jobs());
     assert_eq!(parse(&words("a.yml b.yml")).unwrap().files, ["a.yml", "b.yml"]);
     assert_eq!(parse(&[]).unwrap(), Arguments::default());
     for bad in ["ci:push a.yml", "ci:push ci:pr", "--parallel 0", "--parallel x", "--parallel", "--wat"] {
