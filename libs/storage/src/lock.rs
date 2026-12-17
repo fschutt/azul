@@ -249,24 +249,26 @@ impl LockDir {
                 ),
             ));
         };
-        fs::create_dir_all(&self.dir).map_err(|e| {
+        crate::durable::create_private_dirs(&self.dir).map_err(|e| {
             LockError::new(
                 LockFailure::Failed,
                 format!("the lock folder {}: {e}", self.dir.display()),
             )
         })?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| {
-                LockError::new(
-                    LockFailure::Failed,
-                    format!("the lock {}: {e}", path.display()),
-                )
-            })?;
+        let file = crate::durable::open_private(
+            &path,
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false),
+        )
+        .map_err(|e| {
+            LockError::new(
+                LockFailure::Failed,
+                format!("the lock {}: {e}", path.display()),
+            )
+        })?;
         loop {
             match try_lock(&file) {
                 Ok(()) => {

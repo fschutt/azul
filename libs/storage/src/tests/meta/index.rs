@@ -778,3 +778,47 @@ fn x_delta_azdrive_sync_3_a_restore_source_that_is_none_says_why() {
     assert_eq!(set.notice(), None);
     assert_eq!(none, RestoreSource::default(), "no source is no source");
 }
+
+/// S653: a device's id and its copy of a drive's index are kept for this user alone.
+#[cfg(unix)]
+#[test]
+fn the_device_id_and_the_cached_index_are_0600_in_folders_of_0700_under_umask_002() {
+    use crate::testing::{mode_bits, under_umask_002};
+
+    fn every_entry_is_private(dir: &std::path::Path, seen: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            *seen += 1;
+            if path.is_dir() {
+                assert_eq!(mode_bits(&path), 0o700, "{}", path.display());
+                every_entry_is_private(&path, seen);
+            } else {
+                assert_eq!(mode_bits(&path), 0o600, "{}", path.display());
+            }
+        }
+    }
+
+    under_umask_002(
+        module_path!(),
+        "the_device_id_and_the_cached_index_are_0600_in_folders_of_0700_under_umask_002",
+        |base| {
+            let cache = base.join("cache");
+            let provider = MetaIndexProvider::new(IndexProfile {
+                cache_root: Some(cache.clone()),
+                ..IndexProfile::in_memory("Laptop")
+            });
+            let bucket: Arc<dyn Drive> = Arc::new(MemoryBucket::new());
+            let key = DriveKey::generate().unwrap();
+            let index = provider
+                .open_index("drive-1", Arc::clone(&bucket), &key)
+                .unwrap();
+            let drive = EncryptedDrive::new(Arc::clone(&bucket), key.clone(), index);
+            drive.put("a.txt", b"a").unwrap();
+            assert_eq!(mode_bits(&cache), 0o700, "the cache root");
+            assert_eq!(mode_bits(&cache.join("device-id")), 0o600, "the device id");
+            let mut seen = 0;
+            every_entry_is_private(&cache, &mut seen);
+            assert!(seen > 2, "the drive's copy is on disk: {seen} entries");
+        },
+    );
+}

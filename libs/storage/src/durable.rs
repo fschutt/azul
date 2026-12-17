@@ -1056,6 +1056,52 @@ pub fn replace_cache(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_probed(path, bytes, Mode::Shared, Durability::Cache, &Unprobed)
 }
 
+/// [`replace_cache`] for a cache that names its user's files or keys (a window's place, a listing,
+/// a pack): the rename only ([`Durability::Cache`]), the file `rw-------` and the folders made on
+/// the way `rwx------` ([`Mode::Private`]).
+///
+/// # Errors
+///
+/// The I/O error that stopped the write (the old file stays then).
+pub fn replace_cache_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_probed(path, bytes, Mode::Private, Durability::Cache, &Unprobed)
+}
+
+/// Opens the file at `path` as `options` says (read, write, append, create, truncate), for this
+/// user alone: a file made here is `rw-------` whatever the umask is, and the folders made above it
+/// are `rwx------` ([`create_private_dirs`]). The way to a lock file, an append-only journal or a
+/// stream that is written piece by piece; a document goes through [`replace`]. A file that is there
+/// keeps the bits it has. On Windows a file made here gets the protected access list of
+/// [`Mode::Private`] before the caller writes to it.
+///
+/// # Errors
+///
+/// The I/O error that stopped it; on Windows also a refusal of the access list (the file made
+/// here is removed again).
+pub fn open_private(path: &Path, options: &std::fs::OpenOptions) -> io::Result<File> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_private_dirs(parent)?;
+    }
+    let mut options = options.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    let existed = path.exists();
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    if !existed {
+        if let Err(e) = make_file_private(path) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+    }
+    Ok(file)
+}
+
 /// Renames the file `path` next to itself as `<name>.damaged-<tag>`, never over a file that has
 /// that name: the bytes of a file that is there and cannot be read stay (the next write does not
 /// replace the only record of them) and its name is free. The new path.
@@ -1158,3 +1204,7 @@ pub fn sweep_temps(dir: &Dir, older_than: Duration) -> usize {
     }
     removed
 }
+
+#[cfg(test)]
+#[path = "durable_test.rs"]
+mod durable_test;
