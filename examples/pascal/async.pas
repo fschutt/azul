@@ -74,11 +74,9 @@ function ZoomButton(const Glyph, Name: string;
   Callback: TAzCallbackFunc<TMapState>): TDom;
 begin
   Result := Caption(Glyph, ZoomButtonCss)
-    .WithCallback(
+    .WithCallback<TMapState>(
       AzEventFilterHover(TAzHoverEventFilter_MouseUp),
-      azul_refany_current,
-      azul_register_callback(
-        TAzCallbackTypedWrapper<TMapState>.Create(Callback)))
+      Callback)
     .WithAccessibilityInfo(
       TAccessibilityInfo.CreateNamed(Name, azPushButton));
 end;

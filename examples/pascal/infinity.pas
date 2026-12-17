@@ -110,11 +110,9 @@ end;
 procedure Listen(Node: TDom; Filter: TAzHoverEventFilter;
   Callback: TAzCallbackFunc<TSheetState>);
 begin
-  Node.WithCallback(
+  Node.WithCallback<TSheetState>(
     AzEventFilterHover(Filter),
-    azul_refany_current,
-    azul_register_callback(
-      TAzCallbackTypedWrapper<TSheetState>.Create(Callback)));
+    Callback);
 end;
 
 function ColumnHeader: TDom;
@@ -170,8 +168,20 @@ end;
 
 function OnScroll(Model: TSheetState;
   Info: TAzCallbackInfo): TAzUpdate;
+var
+  Root: TAzDomId;
+  Node: TAzNodeId;
+  Delta: TAzOptionLogicalPosition;
 begin
-  Result := ScrollBy(Model, Page);
+  Root.inner := 0;
+  Node.inner := 0;
+  Delta := AzCallbackInfoGetScrollDelta(Info, Root, Node);
+  if Delta.Tag = 0 then
+    Exit(azDoNothing);
+  if Delta.Payload_Some.y > 0 then
+    Result := ScrollBy(Model, -Page)
+  else
+    Result := ScrollBy(Model, Page);
 end;
 
 function OnPageDown(Model: TSheetState;

@@ -39,11 +39,9 @@ begin
   Result := TDom.Div_
     .WithCss(ButtonCss)
     .AddChild(TDom.P(Caption))
-    .WithCallback(
+    .WithCallback<TGlState>(
       AzEventFilterHover(TAzHoverEventFilter_MouseUp),
-      azul_refany_current,
-      azul_register_callback(
-        TAzCallbackTypedWrapper<TGlState>.Create(Callback)));
+      Callback);
 end;
 
 function OnRotate(Model: TGlState;

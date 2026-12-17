@@ -35,6 +35,8 @@ type
   TKeyKind = (kyDigit, kyAdd, kySubtract, kyMultiply, kyDivide,
     kyEquals, kyClear, kyInvert, kyPercent);
 
+  TKey = class;
+
   TCalculator = class
     Display: string;
     CurrentValue: Double;
@@ -42,7 +44,11 @@ type
     PendingValue: Double;
     HasPending: Boolean;
     ClearOnNextInput: Boolean;
+    Keys: array of TKey;
     constructor Create;
+    destructor Destroy; override;
+    procedure AddKey(const Caption: string; Kind: TKeyKind;
+      const Css: string);
     procedure InputDigit(const Digit: string);
     procedure SetOperation(Operation: TKeyKind);
     procedure Calculate;
@@ -55,20 +61,68 @@ type
     Calc: TCalculator;
     Kind: TKeyKind;
     Caption: string;
+    Css: string;
+    function Press(Model: TAzRefAny;
+      Info: TAzCallbackInfo): TAzUpdate;
   end;
+
+var
+  NumberFormat: TFormatSettings;
 
 function Shown(Value: Double): string;
 begin
   if (Frac(Value) = 0) and (Abs(Value) < 1e15) then
     Result := IntToStr(Trunc(Value))
   else
-    Result := FloatToStr(Value);
+    Result := FloatToStr(Value, NumberFormat);
 end;
 
 constructor TCalculator.Create;
 begin
   inherited Create;
   Clear;
+  AddKey('C', kyClear, BtnCss);
+  AddKey('+/-', kyInvert, BtnCss);
+  AddKey('%', kyPercent, BtnCss);
+  AddKey('÷', kyDivide, OpCss);
+  AddKey('7', kyDigit, BtnCss);
+  AddKey('8', kyDigit, BtnCss);
+  AddKey('9', kyDigit, BtnCss);
+  AddKey('×', kyMultiply, OpCss);
+  AddKey('4', kyDigit, BtnCss);
+  AddKey('5', kyDigit, BtnCss);
+  AddKey('6', kyDigit, BtnCss);
+  AddKey('-', kySubtract, OpCss);
+  AddKey('1', kyDigit, BtnCss);
+  AddKey('2', kyDigit, BtnCss);
+  AddKey('3', kyDigit, BtnCss);
+  AddKey('+', kyAdd, OpCss);
+  AddKey('0', kyDigit, ZeroCss);
+  AddKey('.', kyDigit, BtnCss);
+  AddKey('=', kyEquals, OpCss);
+end;
+
+destructor TCalculator.Destroy;
+var
+  Key: TKey;
+begin
+  for Key in Keys do
+    Key.Free;
+  inherited Destroy;
+end;
+
+procedure TCalculator.AddKey(const Caption: string;
+  Kind: TKeyKind; const Css: string);
+var
+  Key: TKey;
+begin
+  Key := TKey.Create;
+  Key.Calc := Self;
+  Key.Kind := Kind;
+  Key.Caption := Caption;
+  Key.Css := Css;
+  SetLength(Keys, Length(Keys) + 1);
+  Keys[High(Keys)] := Key;
 end;
 
 procedure TCalculator.InputDigit(const Digit: string);
@@ -82,7 +136,7 @@ begin
     Display := Digit
   else if (Digit <> '.') or (Pos('.', Display) = 0) then
     Display := Display + Digit;
-  CurrentValue := StrToFloatDef(Display, 0.0);
+  CurrentValue := StrToFloatDef(Display, 0.0, NumberFormat);
 end;
 
 procedure TCalculator.SetOperation(Operation: TKeyKind);
@@ -110,6 +164,7 @@ begin
         begin
           Display := 'Error';
           HasPending := False;
+          ClearOnNextInput := True;
           Exit;
         end;
         Value := PendingValue / CurrentValue;
@@ -140,72 +195,46 @@ end;
 procedure TCalculator.Percent;
 begin
   CurrentValue := CurrentValue / 100.0;
-  Display := FloatToStr(CurrentValue);
+  Display := FloatToStr(CurrentValue, NumberFormat);
 end;
 
-function OnKey(Key: TKey; Info: TAzCallbackInfo): TAzUpdate;
+function TKey.Press(Model: TAzRefAny;
+  Info: TAzCallbackInfo): TAzUpdate;
 begin
-  case Key.Kind of
-    kyDigit: Key.Calc.InputDigit(Key.Caption);
-    kyAdd..kyDivide: Key.Calc.SetOperation(Key.Kind);
-    kyEquals: Key.Calc.Calculate;
-    kyClear: Key.Calc.Clear;
-    kyInvert: Key.Calc.InvertSign;
-    kyPercent: Key.Calc.Percent;
+  case Kind of
+    kyDigit: Calc.InputDigit(Caption);
+    kyAdd..kyDivide: Calc.SetOperation(Kind);
+    kyEquals: Calc.Calculate;
+    kyClear: Calc.Clear;
+    kyInvert: Calc.InvertSign;
+    kyPercent: Calc.Percent;
   end;
   Result := azRefreshDom;
 end;
 
-function Button(Calc: TCalculator; const Caption: string;
-  Kind: TKeyKind; const Css: string): TDom;
-var
-  Key: TKey;
+function Button(Key: TKey): TDom;
 begin
-  Key := TKey.Create;
-  Key.Calc := Calc;
-  Key.Kind := Kind;
-  Key.Caption := Caption;
-
   Result := TDom.Div_
-    .WithCss(Css)
-    .AddChild(TDom.P(Caption))
+    .WithCss(Key.Css)
+    .AddChild(TDom.P(Key.Caption))
     .WithCallback(
       AzEventFilterHover(TAzHoverEventFilter_MouseUp),
-      azul_refany_create_owned(Key),
-      azul_register_callback(
-        TAzCallbackTypedWrapper<TKey>.Create(OnKey)));
+      Key.Press);
 end;
 
 function Layout(Model: TCalculator;
   Info: TAzLayoutCallbackInfo): TDom;
 var
   Screen, Buttons: TDom;
+  Key: TKey;
 begin
   Screen := TDom.Div_
     .WithCss(DisplayCss)
     .AddChild(TDom.P(Model.Display));
 
-  Buttons := TDom.Div_
-    .WithCss(ButtonsCss)
-    .AddChild(Button(Model, 'C', kyClear, BtnCss))
-    .AddChild(Button(Model, '+/-', kyInvert, BtnCss))
-    .AddChild(Button(Model, '%', kyPercent, BtnCss))
-    .AddChild(Button(Model, '÷', kyDivide, OpCss))
-    .AddChild(Button(Model, '7', kyDigit, BtnCss))
-    .AddChild(Button(Model, '8', kyDigit, BtnCss))
-    .AddChild(Button(Model, '9', kyDigit, BtnCss))
-    .AddChild(Button(Model, '×', kyMultiply, OpCss))
-    .AddChild(Button(Model, '4', kyDigit, BtnCss))
-    .AddChild(Button(Model, '5', kyDigit, BtnCss))
-    .AddChild(Button(Model, '6', kyDigit, BtnCss))
-    .AddChild(Button(Model, '-', kySubtract, OpCss))
-    .AddChild(Button(Model, '1', kyDigit, BtnCss))
-    .AddChild(Button(Model, '2', kyDigit, BtnCss))
-    .AddChild(Button(Model, '3', kyDigit, BtnCss))
-    .AddChild(Button(Model, '+', kyAdd, OpCss))
-    .AddChild(Button(Model, '0', kyDigit, ZeroCss))
-    .AddChild(Button(Model, '.', kyDigit, BtnCss))
-    .AddChild(Button(Model, '=', kyEquals, OpCss));
+  Buttons := TDom.Div_.WithCss(ButtonsCss);
+  for Key in Model.Keys do
+    Buttons.AddChild(Button(Key));
 
   Result := TDom.Div_
     .WithCss(CalcCss)
@@ -216,6 +245,8 @@ end;
 var
   App: TAzApp<TCalculator>;
 begin
+  NumberFormat := DefaultFormatSettings;
+  NumberFormat.DecimalSeparator := '.';
   App := TAzApp<TCalculator>.Create(TCalculator.Create, Layout);
   App.Run;
 

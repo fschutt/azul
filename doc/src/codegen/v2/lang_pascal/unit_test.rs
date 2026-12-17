@@ -197,3 +197,84 @@ fn the_programs_of_the_css_compiler_say_aas_too() {
         );
     }
 }
+
+/// The `event, data, callback` setters get a typed shortcut of the same name: the event stays, the
+/// pair after it (the model of the running callback, the registered function) is what the
+/// shortcut writes. The declarations sit behind the ones they shorten, and the generic ones carry
+/// the guard of the other smart setters (generic methods are FPC 3.2.0+).
+#[test]
+fn dom_with_callback_has_a_typed_shortcut_with_the_event_in_front() {
+    let src = generated();
+    let declarations = "\
+    function WithCallback(event: TAzEventFilter; data_: TRefAny; callback: TCallback): TDom; overload;
+    function WithCallback(event: TAzEventFilter; Callback: TAzCallbackEvent): TDom; overload;
+    function WithCallback(event: TAzEventFilter; Callback: TAzCallbackProc): TDom; overload;
+    function WithCallback(event: TAzEventFilter; Callback: TAzCallbackInvoker): TDom; overload;
+    {$IF FPC_FULLVERSION >= 30200}
+    function WithCallback<T: class>(event: TAzEventFilter; Callback: TAzCallbackFunc<T>): TDom; overload;
+    {$ENDIF}
+    {$IF FPC_FULLVERSION >= 30200}
+    function WithCallback<T: class>(event: TAzEventFilter; Callback: TAzCallbackModelFunc<T>): TDom; overload;
+    {$ENDIF}
+    {$IF FPC_FULLVERSION >= 30301}
+    function WithCallback<T: class>(event: TAzEventFilter; Callback: TAzCallbackRef<T>): TDom; overload;
+    {$ENDIF}
+    {$IF FPC_FULLVERSION >= 30301}
+    function WithCallback<T: class>(event: TAzEventFilter; Callback: TAzCallbackModelRef<T>): TDom; overload;
+    {$ENDIF}
+";
+    assert!(src.contains(declarations), "TDom does not declare the typed WithCallback shortcuts:\n{}", declarations);
+
+    let typed = "\
+{$IF FPC_FULLVERSION >= 30200}
+function TDom.WithCallback<T>(event: TAzEventFilter; Callback: TAzCallbackFunc<T>): TDom;
+begin
+  FRaw := AzDom_withCallback(FRaw, event, azul_refany_current, azul_register_callback(TAzCallbackTypedWrapper<T>.Create(Callback)));
+  Result := Self;
+end;
+{$ENDIF}
+";
+    assert!(src.contains(typed), "TDom.WithCallback<T> is not the typed shortcut:\n{}", typed);
+
+    let plain = "\
+function TDom.WithCallback(event: TAzEventFilter; Callback: TAzCallbackProc): TDom;
+begin
+  FRaw := AzDom_withCallback(FRaw, event, azul_refany_current, azul_register_callback(TAzCallbackWrapper.Create(Callback)));
+  Result := Self;
+end;
+";
+    assert!(src.contains(plain), "TDom.WithCallback(Event, Proc) is not the plain shortcut:\n{}", plain);
+}
+
+/// A method that takes `self` by pointer and returns no value gets the shortcut too, and hands
+/// `Self` back like the method it shortens (`AddChild`-style chains).
+#[test]
+fn dom_add_callback_has_a_typed_shortcut_that_returns_self() {
+    let typed = "\
+function TDom.AddCallback<T>(event: TAzEventFilter; Callback: TAzCallbackFunc<T>): TDom;
+begin
+  AzDom_addCallback(@FRaw, event, azul_refany_current, azul_register_callback(TAzCallbackTypedWrapper<T>.Create(Callback)));
+  Result := Self;
+end;
+";
+    assert!(generated().contains(typed), "TDom.AddCallback<T> is not the typed shortcut:\n{}", typed);
+}
+
+/// The shortcut is for a selector and a pair: two `RefAny` in front of the callback
+/// (`ThreadPool.CreateThread`) have no selector, and the `With<Event>(data, callback)` setters keep
+/// the text they had (`TButton.OnClick<T>` takes no event).
+#[test]
+fn only_the_event_shape_gets_the_shortcut_and_the_old_setters_keep_their_text() {
+    let src = generated();
+    assert!(!src.contains("function CreateThread<T"), "ThreadPool.CreateThread got a typed shortcut");
+    let on_click = "\
+{$IF FPC_FULLVERSION >= 30200}
+function TButton.OnClick<T>(Callback: TAzButtonOnClickCallbackFunc<T>): TButton;
+begin
+  FRaw := AzButton_withOnClick(FRaw, azul_refany_current, azul_register_buttononclickcallback(TAzButtonOnClickCallbackTypedWrapper<T>.Create(Callback)));
+  Result := Self;
+end;
+{$ENDIF}
+";
+    assert!(src.contains(on_click), "TButton.OnClick<T> changed:\n{}", on_click);
+}

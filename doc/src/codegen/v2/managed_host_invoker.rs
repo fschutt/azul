@@ -370,6 +370,53 @@ pub fn smart_callback_setter_info(func: &super::ir::FunctionDef) -> Option<(Stri
     Some((smart.to_string(), cb_info.callback_wrapper_name.clone()))
 }
 
+/// The other shape of a callback setter: `<name>(self, <selector>, data: RefAny, callback:
+/// <Wrapper>)`, where one argument in front of the data / callback pair says what the callback is
+/// for (`Dom::with_callback(self, event: EventFilter, data, callback)`,
+/// `Dom::add_callback`, `Toast::with_action(self, label, data, on_action)`).
+///
+/// [`smart_callback_setter_info`] does not see these (it wants exactly the pair after `self`), and
+/// its callers name the sibling after the `with_` they strip. A binding that wants the same
+/// shortcut here keeps the name of the method it shortens (`WithCallback<T>(Event, Fn)` next to
+/// `WithCallback(Event, Data, Callback)`), because the selector is the only thing the pair is
+/// missing. Returns the callback wrapper kind (`"Callback"`, ...).
+///
+/// The selector is anything but a `RefAny` or a callback (`ThreadPool::create_thread` takes two
+/// `RefAny`s in front of its callback and has no selector), and the method returns `Self` or
+/// no value, so the sibling can return `Self` as well.
+pub fn smart_event_setter_info(func: &super::ir::FunctionDef) -> Option<String> {
+    use super::ir::FunctionKind;
+    if !matches!(
+        func.kind,
+        FunctionKind::Method | FunctionKind::MethodMut | FunctionKind::DeepCopy
+    ) {
+        return None;
+    }
+    if func.args.len() != 4 {
+        return None;
+    }
+    // allow-api-name: the host-invoker shape is defined as (self, selector, RefAny data,
+    // callback wrapper); the data slot is a RefAny by definition.
+    if func.args[2].type_name != "RefAny" || func.args[1].type_name == "RefAny" {
+        return None;
+    }
+    if func.args[1].callback_info.is_some() {
+        return None;
+    }
+    if func
+        .return_type
+        .as_deref()
+        .is_some_and(|r| r.trim() != func.class_name)
+    {
+        return None;
+    }
+    let cb_info = func.args[3].callback_info.as_ref()?;
+    if func.args[3].type_name != cb_info.callback_wrapper_name {
+        return None;
+    }
+    Some(cb_info.callback_wrapper_name.clone())
+}
+
 /// Map a Rust/IR type name to its cdef C-ABI type name.
 ///
 /// Primitives lower to their `<stdint.h>` / `<stdbool.h>` form; non-primitives

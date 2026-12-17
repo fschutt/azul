@@ -36,6 +36,10 @@
 //!    is a host-invoker kind (shared `smart_callback_setter_info`), an `On<X>` overload set that
 //!    takes a Pascal callback (method pointer, plain function, or typed `<T>` function) and binds
 //!    the model of the running callback / the current app as `data`.
+//!    The event form of the same shortcut (shared `smart_event_setter_info`: `with_callback(self,
+//!    event, data, callback)` and its kin) keeps the name of the method it shortens, takes the event in
+//!    front of the callback and is an overload of it: `.WithCallback<TModel>(Event, OnRotate)` next
+//!    to `.WithCallback(Event, Data, Callback)`.
 //! 7. Provides `function Release: TAz<TypeName>;` — detaches and returns the raw record,
 //!    transferring ownership to the caller (the destructor will no longer call `_delete`).
 //! 8. One `property <Field>` (read + write) per public by-value field (see [`field_props`]):
@@ -70,7 +74,9 @@ use super::{
         field_access_classic::{self as fa, AccessField, FieldKind},
         generator::CodeBuilder,
         ir::{ArgRefKind, CodegenIR, FunctionArg, FunctionDef, FunctionKind, StructDef, TypeCategory},
-        managed_host_invoker::{host_invoker_kinds, smart_callback_setter_info, wrapper_name},
+        managed_host_invoker::{
+            host_invoker_kinds, smart_callback_setter_info, smart_event_setter_info, wrapper_name,
+        },
         managed_lang_helpers::{vec_list, VecItems},
     },
     ffi_type_name, managed, map_type_to_pascal, record_type_name, sanitize_bare_identifier,
@@ -337,9 +343,14 @@ fn emit_wrapper_class_decl(
         }
         let name = unique_method_name(func, &mut emitted);
         let variants = variants_for(func, ir, targets);
-        let overloaded = variants.len() > 1;
+        let event_setter = smart_event_setter(func, ir, targets);
+        let overloaded = variants.len() > 1 || event_setter.is_some();
         for variant in variants {
             emit_method_decl(builder, func, &name, ir, targets, variant, overloaded, &members);
+        }
+        if let Some((_, sig)) = &event_setter {
+            let lead = smart_setter_lead(func, ir, targets, &members);
+            emit_smart_setter_decls(builder, &class_name, &name, sig, &lead);
         }
     }
 
@@ -351,19 +362,7 @@ fn emit_wrapper_class_decl(
             continue;
         }
         let Some(sig) = smart_setter_sig(&kind, ir, targets) else { continue };
-        for (generic, ty, guard) in smart_setter_overloads(&sig) {
-            if let Some(g) = guard {
-                builder.line(g);
-            }
-            let tparams = if generic { "<T: class>" } else { "" };
-            builder.line(&format!(
-                "function {}{}(Callback: {}): {}; overload;",
-                name, tparams, ty, class_name
-            ));
-            if guard.is_some() {
-                builder.line(managed::FUNCREF_GUARD_END);
-            }
-        }
+        emit_smart_setter_decls(builder, &class_name, &name, &sig, &SmartLead::default());
     }
 
     if let Some(decl) = vec_from_list_decl(s, ir, targets) {
@@ -739,6 +738,10 @@ fn emit_wrapper_class_impl(
         for variant in variants_for(func, ir, targets) {
             emit_method_impl(builder, &class_name, func, &name, ir, targets, variant, &members);
         }
+        if let Some((kind, sig)) = smart_event_setter(func, ir, targets) {
+            let lead = smart_setter_lead(func, ir, targets, &members);
+            emit_smart_setter_impl(builder, &class_name, &name, func, &sig, &kind, &lead);
+        }
     }
 
     for func in ir.functions_for_class(&s.name) {
@@ -748,7 +751,7 @@ fn emit_wrapper_class_impl(
             continue;
         }
         let Some(sig) = smart_setter_sig(&kind, ir, targets) else { continue };
-        emit_smart_setter_impl(builder, &class_name, &name, func, &sig, &kind);
+        emit_smart_setter_impl(builder, &class_name, &name, func, &sig, &kind, &SmartLead::default());
     }
 
     emit_vec_from_list_impl(builder, s, ir, targets);
@@ -1040,6 +1043,72 @@ fn smart_setter_overloads(sig: &managed::CallbackSig) -> Vec<(bool, String, Opti
     out
 }
 
+/// The kind and callback signature of the event setter `func` gets next to its own method
+/// (`WithCallback<T>(Event, Fn)`), if it is one: `smart_event_setter_info` found the shape, the
+/// kind is a host-invoker kind, and the method hands `Self` back the way the setters do.
+fn smart_event_setter(
+    func: &FunctionDef,
+    ir: &CodegenIR,
+    targets: &BTreeSet<String>,
+) -> Option<(String, managed::CallbackSig)> {
+    let kind = smart_event_setter_info(func)?;
+    if !matches!(self_plan(func), SelfPlan::InPlace | SelfPlan::FluentVoid) {
+        return None;
+    }
+    let sig = smart_setter_sig(&kind, ir, targets)?;
+    Some((kind, sig))
+}
+
+/// What a smart setter takes in front of its `Callback` parameter: no selector for the
+/// `With<Event>(data, callback)` shape, the selector (`event: TAzEventFilter; `) for the event
+/// shape. A `String` selector is a Pascal `string`, a by-value wrapper selector a wrapper object
+/// (consumed, like everywhere else).
+#[derive(Default)]
+struct SmartLead {
+    /// `event: TAzEventFilter; `, ready to stand in front of `Callback: ...`.
+    params: String,
+    /// The C call's expressions for the selector arguments.
+    call: Vec<String>,
+    /// Wrapper arguments the call takes over.
+    consumed: Vec<String>,
+}
+
+fn smart_setter_lead(func: &FunctionDef, ir: &CodegenIR, targets: &BTreeSet<String>, members: &BTreeSet<String>) -> SmartLead {
+    let visible = visible_user_args(func);
+    let lead = &visible[..visible.len().saturating_sub(2)];
+    if lead.is_empty() {
+        return SmartLead::default();
+    }
+    let variant = if lead.iter().any(|a| is_owned_string_arg(a, ir)) {
+        ArgVariant::Native
+    } else {
+        ArgVariant::Raw
+    };
+    let (call, consumed) = call_arg_exprs(lead, variant, ir, targets, members);
+    SmartLead {
+        params: format!("{}; ", format_arg_list(lead, variant, ir, targets, members)),
+        call,
+        consumed,
+    }
+}
+
+/// The declarations of one smart setter: every overload `smart_setter_overloads` lists.
+fn emit_smart_setter_decls(builder: &mut CodeBuilder, class_name: &str, name: &str, sig: &managed::CallbackSig, lead: &SmartLead) {
+    for (generic, ty, guard) in smart_setter_overloads(sig) {
+        if let Some(g) = guard {
+            builder.line(g);
+        }
+        let tparams = if generic { "<T: class>" } else { "" };
+        builder.line(&format!(
+            "function {}{}({}Callback: {}): {}; overload;",
+            name, tparams, lead.params, ty, class_name
+        ));
+        if guard.is_some() {
+            builder.line(managed::FUNCREF_GUARD_END);
+        }
+    }
+}
+
 fn emit_smart_setter_impl(
     builder: &mut CodeBuilder,
     class_name: &str,
@@ -1047,6 +1116,7 @@ fn emit_smart_setter_impl(
     func: &FunctionDef,
     sig: &managed::CallbackSig,
     kind: &str,
+    lead: &SmartLead,
 ) {
     let plan = self_plan(func);
     let recv = match plan {
@@ -1059,8 +1129,8 @@ fn emit_smart_setter_impl(
         }
         let tparam = if generic { "<T>" } else { "" };
         builder.line(&format!(
-            "function {}.{}{}(Callback: {}): {};",
-            class_name, name, tparam, ty, class_name
+            "function {}.{}{}({}Callback: {}): {};",
+            class_name, name, tparam, lead.params, ty, class_name
         ));
         builder.line("begin");
         builder.indent();
@@ -1076,17 +1146,16 @@ fn emit_smart_setter_impl(
         } else {
             format!("{}.Create(Callback)", managed::wrapper_class(kind))
         };
-        let call = format!(
-            "{}({}, azul_refany_current, {}({}))",
-            func.c_name,
-            recv,
-            managed::register_fn(kind),
-            dispatcher
-        );
+        let mut call_args = vec![recv.to_string()];
+        call_args.extend(lead.call.iter().cloned());
+        call_args.push("azul_refany_current".to_string());
+        call_args.push(format!("{}({})", managed::register_fn(kind), dispatcher));
+        let call = format!("{}({})", func.c_name, call_args.join(", "));
         match plan {
             SelfPlan::InPlace => builder.line(&format!("FRaw := {};", call)),
             _ => builder.line(&format!("{};", call)),
         }
+        emit_consumed(builder, &lead.consumed);
         builder.line("Result := Self;");
         builder.dedent();
         builder.line("end;");
