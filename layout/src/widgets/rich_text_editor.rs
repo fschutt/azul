@@ -1298,6 +1298,13 @@ const fn number_style(indent: u8) -> &'static str {
     }
 }
 
+/// The size of a check item's box at the editor's 14 px default text size, in px: it grows and shrinks with the text (`em` of
+/// [`block_dom_as`]).
+const CHECK_BOX_PX: f32 = 20.0;
+
+/// The room a check item keeps on its left for its box at the editor's 14 px default text size, in px.
+const CHECK_ROOM_PX: f32 = 28.0;
+
 /// One block as ONE child of the host.
 #[allow(clippy::too_many_lines)]
 fn block_dom(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock) -> Dom {
@@ -1411,9 +1418,14 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
             } else {
                 ""
             };
+            // The box and the room it takes are proportional to the text like the indents are (an em of
+            // the editor's 14 px default): in a page scaled to a phone's width, or a zoomed one, the box
+            // keeps its size against the text beside it.
+            let box_px = CHECK_BOX_PX * em;
             let item = with_runs_in(Dom::create_li(), ctx, block, true).with_css(&format!(
                 "{base} {quote_css} display: list-item; list-style-type: none; position: relative; \
-                 padding-left: 28px; margin-left: {}px; margin-bottom: 2px; {checked_css}",
+                 padding-left: {}px; margin-left: {}px; margin-bottom: 2px; {checked_css}",
+                CHECK_ROOM_PX * em,
                 indent_px(check.indent) - 26.0 * em
             ));
             // The box comes AFTER the runs (they keep their child indices),
@@ -1423,13 +1435,14 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
             } else {
                 ("check_box_outline_blank", "Check")
             };
-            let top = ((line - 20.0) / 2.0).max(0.0);
+            let top = ((line - box_px) / 2.0).max(0.0);
             let mut check_box = Dom::create_div()
                 .with_class(AzString::from_const_str(rich_html::ISLAND_CLASS))
                 .with_attribute(AttributeType::ContentEditable(false))
                 .with_css(&format!(
-                    "position: absolute; left: 2px; top: {top}px; width: 20px; height: 20px; \
+                    "position: absolute; left: {}px; top: {top}px; width: {box_px}px; height: {box_px}px; \
                      cursor: pointer; color: {};",
+                    2.0 * em,
                     if check.checked {
                         "system:secondary-text"
                     } else {
@@ -1449,7 +1462,7 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
                     }),
                     ..AccessibilityInfo::default()
                 })
-                .with_child(Dom::create_icon(icon).with_css("font-size: 20px;"));
+                .with_child(Dom::create_icon(icon).with_css(&format!("font-size: {box_px}px;")));
             if continued {
                 // The tail of an item the page before holds: its box is there.
                 return finish_block(ctx, index, item, classes, continued);
@@ -3860,3 +3873,7 @@ mod tests {
 #[cfg(test)]
 #[path = "rich_text_editor_a11y_test.rs"]
 mod a11y_test;
+
+#[cfg(test)]
+#[path = "rich_text_editor_check_box_test.rs"]
+mod check_box_test;
