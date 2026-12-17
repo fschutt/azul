@@ -125,6 +125,26 @@ pub fn hidden_paths() -> Vec<String> {
         .collect()
 }
 
+/// The demo list without the hidden demos and the apps that are not linked. The Demos section of the release page lists the
+/// downloads of this list: an app that no menu names has no link there either.
+pub fn linked_manifest() -> Manifest {
+    let map = site_map();
+    let all = Manifest::embedded();
+    let apps = all.apps.iter().filter(|a| is_linked(&map, a)).cloned().collect();
+    Manifest { apps, ..all }
+}
+
+/// The addresses the sitemap leaves out, each with the pages below it: the hidden demos and the apps that are not linked, the
+/// tools, the old addresses of the blog below /ui, and the old addresses of the site map (`from` of a redirect), which only
+/// forward and carry `noindex`.
+pub fn sitemap_hidden(map: &SiteMap) -> Vec<String> {
+    let mut hidden = hidden_paths();
+    hidden.extend(crate::docgen::tool_pages::paths());
+    hidden.push(crate::docgen::blog::LEGACY_PATH.to_string());
+    hidden.extend(map.redirects.iter().map(|r| r.from.clone()));
+    hidden
+}
+
 /// True when `path` is the page of a hidden demo or a page below it (`/apps/<slug>/releases`).
 pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
     hidden

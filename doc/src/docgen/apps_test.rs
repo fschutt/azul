@@ -11,7 +11,7 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
 }
 
 /// The apps of the demo list that are in no group of the site map: the hidden demos.
-const HIDDEN: [&str; 18] = [
+static HIDDEN: [&str; 18] = [
     "AzWidgets",
     "AzMaps",
     "AzPaint",
@@ -126,6 +126,41 @@ fn a_hidden_demo_is_recognised_by_its_address_and_the_pages_below_it() {
     assert!(is_hidden_path(&hidden, "/apps/paint/releases"));
     assert!(!is_hidden_path(&hidden, "/apps/paintbrush"), "only an address that is the same or below it");
     assert!(!is_hidden_path(&hidden, "/apps/review"));
+}
+
+#[test]
+fn the_sitemap_leaves_out_every_old_address_that_only_forwards() {
+    let map = site_map();
+    let hidden = sitemap_hidden(&map);
+    assert!(!map.redirects.is_empty());
+    for redirect in &map.redirects {
+        assert!(is_hidden_path(&hidden, &redirect.from), "the sitemap would list the old address {}", redirect.from);
+    }
+    for old in ["/apps/passwordmanager", "/apps/passwordmanager/releases", "/apps/passwordmanager/docs"] {
+        assert!(is_hidden_path(&hidden, old), "{old}");
+    }
+    let listed: Vec<String> = ["/apps/passwords", "/apps/passwordmanager", "/apps/passwordmanager/docs"].iter().map(|s| s.to_string()).collect();
+    let listed: Vec<String> = listed.into_iter().filter(|p| !is_hidden_path(&hidden, p)).collect();
+    let xml = map.sitemap_xml(&listed);
+    assert!(xml.contains("/apps/passwords</loc>") && !xml.contains("passwordmanager"), "{xml}");
+}
+
+#[test]
+fn the_release_page_lists_the_downloads_of_the_apps_the_site_shows_and_of_no_hidden_demo() {
+    use crate::dllgen::{demo_apps::demos_section_html, deploy};
+    let map = site_map();
+    let all = manifest();
+    let shown = linked_manifest();
+    let hidden: Vec<&str> = all.apps.iter().filter(|a| !is_linked(&map, a)).map(|a| a.package.as_str()).collect();
+    assert!(hidden.contains(&"AzTerm") && hidden.contains(&"AzERP"), "{hidden:?}");
+    assert_eq!(shown.apps.len() + hidden.len(), all.apps.len());
+    let section = demos_section_html("0.2.0", &shown, deploy::asset_url);
+    for package in &hidden {
+        let name = app(&all, package).display_name().to_string();
+        assert!(!section.contains(&format!(">{}</a>", esc(&name))), "the release page lists the download of {name}");
+    }
+    let builder = app(&all, "AzBuilder").display_name().to_string();
+    assert!(section.contains(&format!(">{}</a>", esc(&builder))), "the release page lists {builder}");
 }
 
 #[test]

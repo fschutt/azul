@@ -904,7 +904,16 @@ fn the_old_addresses_forward_to_pages_of_the_map() {
         .iter()
         .map(|r| (r.from.as_str(), r.to.as_str()))
         .collect();
-    assert_eq!(forwards, [("/ws", "/"), ("/ui/blog", "/blog"), ("/apps/passwordmanager", "/apps/passwords")]);
+    assert_eq!(
+        forwards,
+        [
+            ("/ws", "/"),
+            ("/ui/blog", "/blog"),
+            ("/apps/passwordmanager", "/apps/passwords"),
+            ("/apps/passwordmanager/releases", "/apps/passwords/releases"),
+            ("/apps/passwordmanager/docs", "/apps/passwords/docs"),
+        ]
+    );
 }
 
 #[test]

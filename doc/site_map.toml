@@ -240,10 +240,18 @@ to = "/"
 from = "/ui/blog"
 to = "/blog"
 
-# The app PasswordManager is called Passwords; its address moved with its name.
+# The app PasswordManager is called Passwords; its address moved with its name, and so did the pages below it.
 [[redirect]]
 from = "/apps/passwordmanager"
 to = "/apps/passwords"
+
+[[redirect]]
+from = "/apps/passwordmanager/releases"
+to = "/apps/passwords/releases"
+
+[[redirect]]
+from = "/apps/passwordmanager/docs"
+to = "/apps/passwords/docs"
 
 # ---------------------------------------------------------------------------------------------
 # The groups of apps in the flyover of the Workspace, the drawer and the list of apps, in order, and

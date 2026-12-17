@@ -379,9 +379,13 @@ impl SiteMap {
         for product in &self.products {
             paths.extend(product.pages().filter(|p| !p.external).map(|p| p.path().to_string()));
         }
-        // the pages of the apps are added to the map when the site is built: their addresses are targets of a redirect too
+        // the pages of the apps are added to the map when the site is built: their addresses are targets of a redirect too,
+        // and so are the two pages below each of them
         for entry in self.app_groups.iter().flat_map(|g| g.apps.iter()) {
-            paths.insert(format!("/apps/{}", self.app_slug(&entry.package)));
+            let page = format!("/apps/{}", self.app_slug(&entry.package));
+            paths.insert(format!("{page}/releases"));
+            paths.insert(format!("{page}/docs"));
+            paths.insert(page);
             if let Some(slug) = &entry.slug {
                 let ok = !slug.is_empty()
                     && !slug.starts_with("az")

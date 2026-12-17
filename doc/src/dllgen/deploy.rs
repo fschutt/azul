@@ -2433,8 +2433,9 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
     // <Name>-android-arm64.apk, <Name>-ios-device.app.zip, ...). Every link is written whether or not
     // the file has been published yet (the skeleton build does not have it):
     // scripts/prune_dead_release_links.py drops the ones whose asset is missing at deploy time.
+    // The hidden demos are built and published, and the page lists only the apps that the site shows.
     let demos_section =
-        demo_apps::demos_section_html(version, &demo_apps::Manifest::embedded(), asset_url);
+        demo_apps::demos_section_html(version, &crate::docgen::apps::linked_manifest(), asset_url);
 
     // MIT license tile ahead of the bundled per-platform license texts.
     let mit_card = card(
