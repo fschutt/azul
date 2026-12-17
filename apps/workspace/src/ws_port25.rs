@@ -318,10 +318,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             Answer::Sent { provider, result, at: i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX) }
         }
         Job::Keep { path, text } => {
-            let result = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, text))
+            let result = azul_appkit::update::write_bytes(&path, text.as_bytes())
                 .map_err(|_| Words::new("azworkspace-port25-not-saved"));
             Answer::Kept(result)
         }

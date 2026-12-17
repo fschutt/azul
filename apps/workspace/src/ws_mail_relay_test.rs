@@ -697,3 +697,20 @@ fn every_button_of_the_relay_is_a_button_of_the_mail_tab() {
         assert!(matches!(act(what), Act::Mail(MailAct::Relay(_))));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_relay_settings_file_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_relay_settings_file_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let path = base.join("state").join("relay.json");
+            run(Job::Keep { path: path.clone(), text: "{}".to_string() }, &Limits::default());
+            assert_eq!(mode_bits(&path), 0o600, "the settings file");
+            assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+        },
+    );
+}

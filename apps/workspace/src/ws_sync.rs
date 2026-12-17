@@ -187,7 +187,7 @@ pub(crate) fn load_settings(dir: &Path) -> Vec<Setting> {
 /// on the server, and the next run reads the defaults.
 fn keep_settings(path: &Path, settings: &[Setting]) {
     if let Ok(text) = serde_json::to_vec_pretty(settings) {
-        let _kept = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
+        let _kept = azul_appkit::update::write_bytes(path, &text);
     }
 }
 

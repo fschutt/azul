@@ -299,7 +299,7 @@ pub fn clean_label(label: &str) -> String {
 /// `azworkspace-ssh-key-write-failed` with the folder.
 pub fn write_private_file(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Outcome<PathBuf> {
     let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", dir.display());
-    fs::create_dir_all(dir).map_err(|_| failed())?;
+    azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

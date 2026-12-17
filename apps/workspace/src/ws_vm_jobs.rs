@@ -194,7 +194,7 @@ fn make_key(env: &Env, role: ServerRole, label: &str) -> Outcome<Pending> {
         None => ssh_keys::generate_in_store(&keys, label)?,
     };
     let pending = Pending { key, role };
-    let written = serde_json::to_vec(&pending).ok().map(|bytes| std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(PENDING_FILE), bytes)));
+    let written = serde_json::to_vec(&pending).ok().map(|bytes| azul_appkit::update::write_bytes(&dir.join(PENDING_FILE), &bytes));
     match written {
         Some(Ok(())) => Ok(pending),
         _ => Err(Words::new("azworkspace-ssh-key-write-failed").arg("folder", dir.display())),
