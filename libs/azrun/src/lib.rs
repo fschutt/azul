@@ -21,6 +21,8 @@ pub mod child;
 pub mod engine;
 pub mod gate;
 pub mod http;
+pub mod instance;
+pub mod jobs;
 pub mod limits;
 pub mod logs;
 pub mod mounts;

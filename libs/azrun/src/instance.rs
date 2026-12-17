@@ -1,0 +1,574 @@
+//! One app that runs: a version of a site under its engine.
+//!
+//! A supervisor thread owns the process. It starts the engine on a loopback port, asks the health path until it answers (or the
+//! start time runs out), then watches: the process may end, the health check may fail `fail_after` times in a row, the resident
+//! memory may stay over its limit for ten seconds, or a request may have run over its time (the forwarder asks for a restart,
+//! because one thread of PHP cannot be interrupted). Each of these ends the process and starts a new one after 1, 2, 4, 8, 16 and
+//! then 60 seconds; five failures within ten minutes set the state to failed, and it stays there until the runner starts the
+//! version again.
+//!
+//! A request is admitted only while the state is ready. A draining instance admits none, waits for the requests in flight (at
+//! most the drain time of the site), then ends the process with TERM and, ten seconds later, KILL.
+
+use std::{
+    collections::VecDeque,
+    io::Write,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::json;
+
+use crate::{
+    child::{self, Spawned},
+    engine::{self, Engine, Line},
+    gate::Gate,
+    http,
+    limits::Limits,
+    logs::Logs,
+    mounts::{self, MountPath},
+    plan::Plan,
+    ports::PortPool,
+};
+
+/// What every instance of a runner shares.
+pub struct Context {
+    pub home: PathBuf,
+    pub engine: Engine,
+    pub limits: Limits,
+    pub ports: Arc<PortPool>,
+}
+
+/// What every version of one site shares: its log and its gate.
+pub struct SiteShared {
+    pub logs: Arc<Logs>,
+    pub gate: Arc<Gate>,
+}
+
+/// The state of an instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Starting,
+    Ready,
+    Draining,
+    Stopped,
+    Failed(String),
+}
+
+impl State {
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            State::Starting => "starting",
+            State::Ready => "ready",
+            State::Draining => "draining",
+            State::Stopped => "stopped",
+            State::Failed(_) => "failed",
+        }
+    }
+}
+
+/// Why a request was not passed to the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub retry_after: Option<u64>,
+    pub text: String,
+}
+
+struct Live {
+    state: State,
+    port: Option<u16>,
+    pid: Option<u32>,
+    restarts: u64,
+    last_end: String,
+    since: Instant,
+    last_request: Instant,
+    health_misses: u64,
+    restart_wanted: Option<String>,
+    stopping: bool,
+}
+
+/// One version of a site that runs.
+pub struct Instance {
+    pub plan: Plan,
+    ctx: Arc<Context>,
+    site: Arc<SiteShared>,
+    mounts: Vec<MountPath>,
+    run_dir: PathBuf,
+    secrets_dir: PathBuf,
+    inner: Mutex<Live>,
+    changed: Condvar,
+    inflight: Mutex<usize>,
+    drained: Condvar,
+}
+
+impl std::fmt::Debug for Instance {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Instance({} v{}: {})", self.plan.site, self.plan.version, self.state().word())
+    }
+}
+
+/// A request that the instance has admitted; it counts as in flight until this is dropped.
+pub struct Inflight {
+    instance: Arc<Instance>,
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        let mut count = self.instance.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count = count.saturating_sub(1);
+        drop(count);
+        self.instance.drained.notify_all();
+    }
+}
+
+/// Asks `path` of the app on `port` and returns the status.
+///
+/// # Errors
+///
+/// A sentence when the app does not answer in `timeout` or answers something that is no HTTP.
+pub fn probe(port: u16, host: &str, path: &str, timeout: Duration) -> Result<u16, String> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(|error| format!("connect: {error}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).map_err(|error| format!("write: {error}"))?;
+    let mut reader = std::io::BufReader::new(stream);
+    http::read_answer(&mut reader, 64 * 1024).map(|answer| answer.status).map_err(|error| format!("read: {error:?}"))
+}
+
+impl Instance {
+    /// Makes the run folder and the secret files, and starts the supervisor.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when a folder or a file cannot be made.
+    pub fn start(plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>) -> Result<Arc<Instance>, String> {
+        let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
+        mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
+        let now = Instant::now();
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let instance = Arc::new(Instance {
+            plan,
+            ctx: Arc::clone(ctx),
+            site: Arc::clone(site),
+            mounts,
+            run_dir,
+            secrets_dir,
+            inner: Mutex::new(live),
+            changed: Condvar::new(),
+            inflight: Mutex::new(0),
+            drained: Condvar::new(),
+        });
+        let supervised = Arc::clone(&instance);
+        thread::Builder::new().name(format!("azrun-{}-v{}", instance.plan.site, instance.plan.version)).spawn(move || supervised.supervise()).map_err(|error| format!("cannot start a thread: {error}"))?;
+        Ok(instance)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Live> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_state(&self, state: State) {
+        let mut live = self.lock();
+        live.state = state;
+        live.since = Instant::now();
+        drop(live);
+        self.changed.notify_all();
+    }
+
+    #[must_use]
+    pub fn state(&self) -> State {
+        self.lock().state.clone()
+    }
+
+    /// The loopback port of the app while it is ready.
+    #[must_use]
+    pub fn port(&self) -> Option<u16> {
+        let live = self.lock();
+        if live.state == State::Ready {
+            live.port
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn mounts(&self) -> &[MountPath] {
+        &self.mounts
+    }
+
+    #[must_use]
+    pub fn logs(&self) -> &Arc<Logs> {
+        &self.site.logs
+    }
+
+    #[must_use]
+    pub fn gate(&self) -> &Arc<Gate> {
+        &self.site.gate
+    }
+
+    /// The time since the last request was admitted.
+    #[must_use]
+    pub fn idle_for(&self) -> Duration {
+        self.lock().last_request.elapsed()
+    }
+
+    /// Waits until the state is ready.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when the instance failed or stopped, or the time ran out.
+    pub fn wait_ready(&self, timeout: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        let mut live = self.lock();
+        loop {
+            match &live.state {
+                State::Ready => return Ok(()),
+                State::Failed(why) => return Err(why.clone()),
+                State::Stopped | State::Draining => return Err("the version was stopped".to_string()),
+                State::Starting => {}
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+                return Err(format!("the app was not healthy after {} seconds", timeout.as_secs()));
+            };
+            live = self.changed.wait_timeout(live, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    /// Waits until the state is stopped or failed.
+    #[must_use]
+    pub fn wait_ended(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut live = self.lock();
+        loop {
+            if matches!(live.state, State::Stopped | State::Failed(_)) {
+                return true;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { return false };
+            live = self.changed.wait_timeout(live, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    /// Takes a request, or says why not.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`] with the status, the `Retry-After` and the sentence of the answer.
+    pub fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
+        let mut live = self.lock();
+        match &live.state {
+            State::Ready => {
+                live.last_request = Instant::now();
+                let mut count = self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                *count += 1;
+                Ok(Inflight { instance: Arc::clone(self) })
+            }
+            State::Starting => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string() }),
+            State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string() }),
+            State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}") }),
+        }
+    }
+
+    /// The requests that are in flight.
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        *self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Asks for the process to be ended and started again.
+    pub fn restart(&self, why: &str) {
+        let mut live = self.lock();
+        if live.restart_wanted.is_none() {
+            live.restart_wanted = Some(why.to_string());
+        }
+        drop(live);
+        self.changed.notify_all();
+    }
+
+    /// Ends the process now (TERM, KILL after the grace) and stops the supervisor.
+    pub fn stop(&self) {
+        let mut live = self.lock();
+        live.stopping = true;
+        drop(live);
+        self.changed.notify_all();
+    }
+
+    /// Stops admitting, waits for the requests in flight (at most `seconds`), then stops.
+    pub fn drain(self: &Arc<Instance>, seconds: u64) {
+        {
+            let mut live = self.lock();
+            if matches!(live.state, State::Stopped | State::Failed(_)) {
+                return;
+            }
+            live.state = State::Draining;
+            live.since = Instant::now();
+        }
+        self.changed.notify_all();
+        self.site.logs.line("runner", &format!("v{} drains: no new requests, {} seconds for the ones in flight", self.plan.version, seconds));
+        let this = Arc::clone(self);
+        let _ = thread::Builder::new().name(format!("azrun-drain-v{}", self.plan.version)).spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            let mut count = this.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while *count > 0 {
+                let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+                count = this.drained.wait_timeout(count, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            }
+            drop(count);
+            this.stop();
+        });
+    }
+
+    /// The line that starts `command` for a job of this version (no port).
+    ///
+    /// # Errors
+    ///
+    /// A sentence from the engine line.
+    pub fn job_line(&self, command: &[String]) -> Result<Line, String> {
+        engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, None, command)
+    }
+
+    /// The state as JSON, for `GET /v1/state`.
+    #[must_use]
+    pub fn view(&self) -> serde_json::Value {
+        let live = self.lock();
+        let rss = live.pid.and_then(child::rss_kib);
+        let mut value = json!({
+            "version": self.plan.version,
+            "mode": self.plan.mode.word(),
+            "state": live.state.word(),
+            "port": live.port,
+            "pid": live.pid,
+            "restarts": live.restarts,
+            "last_end": live.last_end,
+            "seconds_in_state": live.since.elapsed().as_secs(),
+            "idle_seconds": live.last_request.elapsed().as_secs(),
+            "health_misses": live.health_misses,
+            "rss_kib": rss,
+            "in_flight": self.in_flight(),
+        });
+        if let State::Failed(why) = &live.state {
+            value["reason"] = json!(why);
+        }
+        value
+    }
+
+    /// Sleeps `how_long` or until something changes; true when the instance is to stop.
+    fn pause(&self, how_long: Duration) -> bool {
+        let mut live = self.lock();
+        if live.stopping {
+            return true;
+        }
+        if live.restart_wanted.is_some() {
+            return false;
+        }
+        live = self.changed.wait_timeout(live, how_long).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        live.stopping
+    }
+
+    fn note(&self, text: &str) {
+        self.site.logs.line("runner", &format!("v{}: {text}", self.plan.version));
+    }
+
+    fn supervise(self: Arc<Instance>) {
+        let limits = self.ctx.limits.clone();
+        let mut failures: VecDeque<Instant> = VecDeque::new();
+        let mut in_a_row = 0usize;
+        loop {
+            if self.lock().stopping {
+                break;
+            }
+            let Some(lease) = self.ctx.ports.lease() else {
+                self.fail(format!("no free port between {} and {}", limits.port_first, limits.port_last));
+                return;
+            };
+            let port = lease.port();
+            let line = match engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &self.plan.run.command) {
+                Ok(line) => line,
+                Err(error) => {
+                    self.fail(format!("cannot start: {error}"));
+                    return;
+                }
+            };
+            self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
+            let started = Instant::now();
+            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes) {
+                Ok(mut spawned) => {
+                    {
+                        let mut live = self.lock();
+                        live.port = Some(port);
+                        live.pid = Some(spawned.pid());
+                        live.health_misses = 0;
+                    }
+                    let outcome = self.watch(&mut spawned, port);
+                    let status = spawned.end(Duration::from_secs(limits.kill_after_seconds));
+                    match outcome {
+                        Outcome::Stop => {
+                            drop(lease);
+                            self.note("stopped");
+                            self.finish(State::Stopped);
+                            return;
+                        }
+                        Outcome::Exited(text) => format!("{text} ({})", child::describe(status)),
+                        Outcome::Restart(text) => text,
+                    }
+                }
+                Err(error) => format!("the engine cannot be started: {error}"),
+            };
+            drop(lease);
+            let was_ready_long = started.elapsed() > Duration::from_secs(60);
+            self.note(&format!("ended: {outcome}"));
+            {
+                let mut live = self.lock();
+                live.port = None;
+                live.pid = None;
+                live.last_end = outcome.clone();
+                live.restarts += 1;
+                live.restart_wanted = None;
+                live.state = State::Starting;
+                live.since = Instant::now();
+            }
+            self.changed.notify_all();
+            let now = Instant::now();
+            // Only a start that did not come to run for a while counts as a failed start; an app that ran well and was restarted once
+            // (a request over its time, a memory limit) begins again with a clean list.
+            if was_ready_long {
+                failures.clear();
+            } else {
+                failures.push_back(now);
+            }
+            while failures.front().is_some_and(|at| now.duration_since(*at) > Duration::from_secs(limits.failed_window_seconds)) {
+                failures.pop_front();
+            }
+            if failures.len() >= limits.failed_starts {
+                self.fail(format!("the app ended {} times in {} minutes; the last time: {outcome}", failures.len(), limits.failed_window_seconds / 60));
+                return;
+            }
+            in_a_row = if was_ready_long { 1 } else { in_a_row + 1 };
+            let wait = limits.restart_wait(in_a_row);
+            self.note(&format!("starts again in {wait} seconds"));
+            let until = Instant::now() + Duration::from_secs(wait);
+            while Instant::now() < until {
+                if self.pause(Duration::from_millis(100)) {
+                    self.finish(State::Stopped);
+                    return;
+                }
+            }
+        }
+        self.finish(State::Stopped);
+    }
+
+    fn finish(&self, state: State) {
+        let mut live = self.lock();
+        live.port = None;
+        live.pid = None;
+        live.state = state;
+        live.since = Instant::now();
+        drop(live);
+        self.changed.notify_all();
+    }
+
+    fn fail(&self, why: String) {
+        self.note(&format!("failed: {why}"));
+        self.finish(State::Failed(why));
+    }
+
+    /// Watches the process until it must end.
+    fn watch(&self, spawned: &mut Spawned, port: u16) -> Outcome {
+        let plan = &self.plan;
+        let began = Instant::now();
+        let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
+        let interval = Duration::from_secs(plan.health.interval_seconds);
+        let mut ready = false;
+        let mut next_probe = Instant::now();
+        let mut misses = 0u64;
+        let mut over_since: Option<Instant> = None;
+        let mut next_memory = Instant::now() + Duration::from_secs(2);
+        let memory_kib = plan.run.limits.memory_mb * 1024;
+        loop {
+            {
+                let mut live = self.lock();
+                if live.stopping {
+                    return Outcome::Stop;
+                }
+                if let Some(why) = live.restart_wanted.take() {
+                    return Outcome::Restart(why);
+                }
+            }
+            match spawned.try_wait() {
+                Ok(Some(_)) => return Outcome::Exited("the process ended on its own".to_string()),
+                Ok(None) => {}
+                Err(error) => return Outcome::Exited(format!("the process cannot be watched: {error}")),
+            }
+            let now = Instant::now();
+            if !ready {
+                if now >= next_probe {
+                    match probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)) {
+                        Ok(status) if plan.health.expect.contains(&status) => {
+                            ready = true;
+                            self.note(&format!("healthy after {:.1} seconds", began.elapsed().as_secs_f32()));
+                            self.set_state(State::Ready);
+                            next_probe = Instant::now() + interval;
+                        }
+                        _ => next_probe = now + Duration::from_millis(250),
+                    }
+                }
+                if !ready && now >= start_by {
+                    return Outcome::Restart(format!("the health path {} did not answer {:?} within {} seconds", plan.health.path, plan.health.expect, plan.run.limits.start_seconds));
+                }
+            } else if now >= next_probe {
+                // A probe waits for its place in the gate, so it never runs beside a job on the database; a busy app is a live app.
+                match self.site.gate.acquire(1, 1000, Duration::from_secs(2)) {
+                    Err(_) => {}
+                    Ok(permit) => {
+                        let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
+                        drop(permit);
+                        match answer {
+                            Ok(status) if plan.health.expect.contains(&status) => misses = 0,
+                            other => {
+                                misses += 1;
+                                self.note(&format!("health check {misses} of {}: {}", plan.health.fail_after, other.map_or_else(|error| error, |status| format!("status {status}"))));
+                            }
+                        }
+                        self.lock().health_misses = misses;
+                        if misses >= plan.health.fail_after {
+                            return Outcome::Restart(format!("the health check failed {misses} times in a row"));
+                        }
+                    }
+                }
+                next_probe = Instant::now() + interval;
+            }
+            if now >= next_memory {
+                next_memory = now + Duration::from_secs(2);
+                match spawned.rss_kib() {
+                    Some(rss) if rss > memory_kib => {
+                        let since = *over_since.get_or_insert(now);
+                        if now.duration_since(since) >= Duration::from_secs(self.ctx.limits.memory_grace_seconds) {
+                            return Outcome::Restart(format!("the app held {} MiB for {} seconds and its limit is {} MiB", rss / 1024, self.ctx.limits.memory_grace_seconds, plan.run.limits.memory_mb));
+                        }
+                    }
+                    _ => over_since = None,
+                }
+            }
+            if self.pause(Duration::from_millis(50)) {
+                return Outcome::Stop;
+            }
+        }
+    }
+}
+
+enum Outcome {
+    Stop,
+    Exited(String),
+    Restart(String),
+}
+
+#[cfg(test)]
+#[path = "instance_test.rs"]
+mod tests;

@@ -1,0 +1,166 @@
+//! The jobs of a version: `every` runs a command on a clock (wp-cron every five minutes, a database backup every six hours),
+//! `after-start` once when the version is live, and `before-switch` before a new version takes over (a snapshot of the database).
+//!
+//! A job is one more process of the engine with the same folders and environment as the app, without a port. It takes its turn at
+//! the gate of the site: a job on a site with an exclusive folder takes every place, so no request and no other job touches the
+//! folder while it runs. A job that runs over its time gets TERM, and KILL after the grace.
+
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+use azlin_sdt::sitemeta_run::{Job, When};
+
+use crate::{child, instance::Instance};
+
+/// How a job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobResult {
+    pub name: String,
+    pub code: Option<i32>,
+    pub timed_out: bool,
+    pub skipped: bool,
+    pub note: String,
+}
+
+impl JobResult {
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.code == Some(0) && !self.timed_out && !self.skipped
+    }
+}
+
+/// The places a job takes at the gate: all of them when a folder is exclusive.
+#[must_use]
+pub fn places_of(instance: &Instance) -> usize {
+    let exclusive = instance.mounts().iter().any(|mount| mount.persist.as_ref().is_some_and(|persist| persist.exclusive));
+    if exclusive {
+        instance.gate().total()
+    } else {
+        1
+    }
+}
+
+/// Runs one job to its end. `cancelled` is asked while the job runs; true ends it.
+pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancelled: &dyn Fn() -> bool) -> JobResult {
+    let name = job.name.clone();
+    let logs = instance.logs();
+    let wait = Duration::from_secs(job.timeout_seconds.max(instance.plan.run.limits.queue_seconds));
+    let permit = match instance.gate().acquire(places_of(instance), 1000, wait) {
+        Ok(permit) => permit,
+        Err(why) => {
+            logs.line("job", &format!("{name}: skipped, the site is busy ({why:?})"));
+            return JobResult { name, code: None, timed_out: false, skipped: true, note: format!("the gate was not free in {} seconds", wait.as_secs()) };
+        }
+    };
+    let line = match instance.job_line(&job.command) {
+        Ok(line) => line,
+        Err(error) => {
+            logs.line("job", &format!("{name}: cannot start: {error}"));
+            return JobResult { name, code: None, timed_out: false, skipped: true, note: error };
+        }
+    };
+    let started = Instant::now();
+    let mut spawned = match child::spawn(&line, logs, &instance.plan.secret_values(), 8192) {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            logs.line("job", &format!("{name}: the engine cannot be started: {error}"));
+            return JobResult { name, code: None, timed_out: false, skipped: true, note: error.to_string() };
+        }
+    };
+    let limit = Duration::from_secs(job.timeout_seconds);
+    let result = loop {
+        match spawned.try_wait() {
+            Ok(Some(status)) => {
+                spawned.kill();
+                break JobResult { name: name.clone(), code: status.code(), timed_out: false, skipped: false, note: child::describe(Some(status)) };
+            }
+            Ok(None) => {}
+            Err(error) => break JobResult { name: name.clone(), code: None, timed_out: false, skipped: false, note: error.to_string() },
+        }
+        if started.elapsed() >= limit || cancelled() {
+            let timed_out = started.elapsed() >= limit;
+            let status = spawned.end(kill_after);
+            break JobResult { name: name.clone(), code: None, timed_out, skipped: false, note: format!("{} ({})", if timed_out { "over its time" } else { "cancelled" }, child::describe(status)) };
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    drop(permit);
+    logs.line("job", &format!("{name}: {} after {:.1} seconds", result.note, started.elapsed().as_secs_f32()));
+    result
+}
+
+/// Runs the jobs of one `when`, in the order of the file, and stops at the first that does not end with 0.
+pub fn run_all(instance: &Arc<Instance>, which: &When, kill_after: Duration, cancelled: &dyn Fn() -> bool) -> Vec<JobResult> {
+    let mut results = Vec::new();
+    for job in instance.plan.run.jobs.iter().filter(|job| &job.when == which) {
+        let result = run_job(instance, job, kill_after, cancelled);
+        let failed = !result.ok();
+        results.push(result);
+        if failed {
+            break;
+        }
+    }
+    results
+}
+
+/// The clock of the jobs of a live version.
+pub struct Schedule {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Schedule {
+    /// Starts the thread that runs the `after-start` jobs once and the `every` jobs on their clock, until [`Schedule::stop`].
+    #[must_use]
+    pub fn start(instance: &Arc<Instance>, kill_after: Duration) -> Arc<Schedule> {
+        let schedule = Arc::new(Schedule { stopped: Mutex::new(false), wake: Condvar::new() });
+        let (thread_schedule, thread_instance) = (Arc::clone(&schedule), Arc::clone(instance));
+        let _ = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || thread_schedule.run(&thread_instance, kill_after));
+        schedule
+    }
+
+    fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn stop(&self) {
+        *self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.wake.notify_all();
+    }
+
+    fn run(&self, instance: &Arc<Instance>, kill_after: Duration) {
+        let cancelled = || self.is_stopped();
+        for result in run_all(instance, &When::AfterStart, kill_after, &cancelled) {
+            if !result.ok() {
+                instance.logs().line("job", &format!("{}: the after-start jobs stop here", result.name));
+            }
+        }
+        let mut next: Vec<(Instant, &Job)> = instance.plan.run.jobs.iter().filter_map(|job| if let When::Every(seconds) = job.when { Some((Instant::now() + Duration::from_secs(seconds), job)) } else { None }).collect();
+        loop {
+            let Some(at) = (0..next.len()).min_by_key(|at| next[*at].0) else { return };
+            let due = next[at].0;
+            {
+                let mut stopped = self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                while !*stopped {
+                    let Some(left) = due.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+                    stopped = self.wake.wait_timeout(stopped, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                }
+                if *stopped {
+                    return;
+                }
+            }
+            let job = next[at].1;
+            let _ = run_job(instance, job, kill_after, &cancelled);
+            if let When::Every(seconds) = job.when {
+                next[at].0 = Instant::now() + Duration::from_secs(seconds);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "jobs_test.rs"]
+mod tests;

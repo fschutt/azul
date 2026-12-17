@@ -8,10 +8,27 @@
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::Duration,
+};
+
+use azlin_sdt::{
+    sitemeta::{self, Mode as SdtMode, Options},
+    sitemeta_run::{Job, When},
+};
+
+use crate::{
+    engine::Engine,
+    gate::Gate,
+    instance::{Context, Instance, SiteShared},
+    limits::Limits,
+    logs::Logs,
+    mounts,
+    plan::{Announce, Mode, Plan},
+    ports::PortPool,
 };
 
 /// A folder that is removed when this is dropped.
@@ -148,6 +165,67 @@ fn serve_one(mut stream: TcpStream) {
         _ => respond(&mut stream, "404 Not Found", &[], b"no such path", true),
     }
 }
+
+// ---- a runner of one site, for the tests of the instance, the jobs, the forwarder and the runner ----
+
+pub struct Rig {
+    pub scratch: Scratch,
+    pub ctx: Arc<Context>,
+    pub site: Arc<SiteShared>,
+}
+
+pub fn test_limits() -> Limits {
+    Limits { restart_waits: [0; 6], failed_starts: 3, kill_after_seconds: 1, memory_grace_seconds: 1, ..Limits::default() }
+}
+
+pub fn rig(limits: Limits) -> Rig {
+    let scratch = Scratch::new("instance");
+    let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let first = probe.local_addr().unwrap().port().min(65_000);
+    drop(probe);
+    let limits = Limits { port_first: first, port_last: first + 29, ..limits };
+    let site = Arc::new(SiteShared { logs: Logs::open(None, &limits), gate: Gate::new(1) });
+    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), limits });
+    Rig { scratch, ctx, site }
+}
+
+pub fn plan(rig: &Rig, version: u64, limits_toml: &str, env_extra: &str) -> Plan {
+    plan_full(rig, version, Mode::Live, limits_toml, "", env_extra)
+}
+
+/// A plan with a mode and more lines in `[run]` and `[run.env]`; the version folder has its `sdt.toml` (author form) and `tree/`.
+pub fn plan_full(rig: &Rig, version: u64, mode: Mode, limits_toml: &str, run_extra: &str, env_extra: &str) -> Plan {
+    let dir = version_dir(rig, version, limits_toml, run_extra, env_extra);
+    let text = std::fs::read_to_string(dir.join("sdt.toml")).unwrap();
+    let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
+    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())] }, &meta).unwrap()
+}
+
+/// Writes the folder of a version (`sdt.toml` in the author's form and an empty `tree/`) and returns it.
+pub fn version_dir(rig: &Rig, version: u64, limits_toml: &str, run_extra: &str, env_extra: &str) -> PathBuf {
+    let dir = rig.scratch.path().join(format!("version-{version}"));
+    std::fs::create_dir_all(dir.join("tree")).unwrap();
+    std::fs::write(dir.join("sdt.toml"), author_toml_full("blog.test", limits_toml, run_extra, env_extra, "")).unwrap();
+    dir
+}
+
+/// The command of a job that does what `mode` says (see `fake_job_entry`).
+pub fn fake_job_command(mode: &str) -> Vec<String> {
+    let mut command = vec![std::env::current_exe().unwrap().display().to_string(), "fake_job_entry".to_string(), "--nocapture".to_string(), "--test-threads".to_string(), "1".to_string()];
+    command.push(format!("jobmode-{mode}"));
+    command
+}
+
+/// A job of a plan.
+pub fn job(name: &str, mode: &str, when: When, timeout_seconds: u64) -> Job {
+    Job { name: name.to_string(), command: fake_job_command(mode), when, timeout_seconds }
+}
+
+pub fn start(rig: &Rig, plan: Plan) -> Arc<Instance> {
+    let mounts = mounts::prepare(&rig.ctx.home, &plan, false, 1000).unwrap();
+    Instance::start(plan, &rig.ctx, &rig.site, mounts).unwrap()
+}
+
 
 /// Runs only when the test program was started as the fake app (`AZRUN_FAKE_APP_PORT` is set); a plain test run returns at once.
 #[test]
