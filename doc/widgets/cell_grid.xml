@@ -22,4 +22,5 @@
   </field>
   <field name="row_heights"/>
   <field name="merges"/>
+  <field name="markers"/>
 </widget>

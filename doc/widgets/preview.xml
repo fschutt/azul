@@ -37,4 +37,5 @@
     </widgets:preview-detail>
   </field>
   <field name="header_end"/>
+  <field name="accessibility_name"/>
 </widget>
