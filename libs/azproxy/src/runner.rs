@@ -4,7 +4,7 @@
 //! answering.
 //!
 //! A look at a place that cannot be reached is followed by a longer wait: `poll-seconds`, then twice that, doubling
-//! up to `backoff-seconds`, and `poll-seconds` again after the first look that works. A file that `azproxy push`
+//! up to `backoff-seconds`, and `poll-seconds` again after the first look that works. A file that `azproxy deploy`
 //! (or `accept`) put in place is taken at once: the loop notices that `state/current` names another version.
 
 use std::{
@@ -79,18 +79,14 @@ impl Runner<'_> {
             Err(failure) if failure.code == "not-connected" && current.is_some() => return self.idle(now, State::Serving, "no place is followed; the version that was pushed answers".to_string()),
             Err(failure) => return self.idle(now, State::Waiting, failure.message),
         };
-        let bridge = match self.store.bridge_key() {
-            Ok(bridge) => bridge,
-            Err(failure) => return self.idle(now, State::Down, failure.message),
-        };
         let pass = if let Source::Url(_) = place.source {
-            LinkSyncer { store: self.store, place: &place, transport: self.transport, bridge: &bridge, limits: self.limits }.pass(now, current.as_deref())
+            LinkSyncer { store: self.store, place: &place, transport: self.transport, limits: self.limits }.pass(now, current.as_deref())
         } else {
             let opened = match drive::open(&place, self.store, now, self.opener) {
                 Ok(opened) => opened,
                 Err(failure) => return self.idle(now, State::Down, failure.message),
             };
-            Syncer { store: self.store, place: &place, drive: opened.drive(), bridge: &bridge, limits: self.limits }.pass(now, current.as_deref())
+            Syncer { store: self.store, place: &place, drive: opened.drive(), limits: self.limits }.pass(now, current.as_deref())
         };
         if let Some(site) = pass.switched.clone() {
             self.shared.set(site);

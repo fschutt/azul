@@ -8,7 +8,7 @@ use super::*;
 
 fn meta(host: &str) -> SiteMeta {
     let text = format!("format = 2\n[site]\nname = \"T\"\nhosts = [\"{host}\"]\nkind = \"static\"\n");
-    sitemeta::parse(&text, &Options { mode: Mode::Author, program_version: "0.1.0".to_string() }, &SdtLimits::default()).unwrap()
+    sitemeta::parse(&text, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &SdtLimits::default()).unwrap()
 }
 
 fn hosts(names: &[&str]) -> Vec<String> {
@@ -24,7 +24,7 @@ fn a_count_is_said_with_its_word_in_the_singular_or_the_plural() {
 
 #[test]
 fn the_lines_that_say_what_was_made_name_the_folder_the_counts_the_root_the_key_and_the_next_command() {
-    let text = made_lines(&Made { from: "docs", to: "docs.sdt", files: 4, variants: 3, size: 10_240, version: 1, root: &[0x7d; 32], publisher: &[0x9f; 32] });
+    let text = made_lines(&Made { from: "docs", to: "docs.sdt", files: 4, variants: 3, size: 10_240, version: 1, root: &[0x7d; 32], publisher: &[0x9f; 32] }, true);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "packaged docs: 4 files, 3 variants, 10 KiB, version 1, root 7d7d7d7d7d7d7d7d");
     assert_eq!(lines[1], format!("a link to this page ends with #pk={}", "9f".repeat(32)));

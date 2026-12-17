@@ -323,14 +323,14 @@ fn the_sheets_show_the_commands_that_do_the_same() {
     ws.deploy_ui.drafts.path = "/work/site".to_string();
     assert!(commands(&ws, &sheet)[0].contains("/work/site"));
     press(&mut ws, deploy(DeployAct::Source(SourceKind::Sdt)));
-    assert!(commands(&ws, &sheet)[0].starts_with("azproxy push /work/site"));
+    assert!(commands(&ws, &sheet)[0].starts_with("azproxy deploy /work/site"));
     let rollout = DeploySheet::Rollout { page: company.clone() };
     open(&mut ws, rollout.clone());
     press(&mut ws, deploy(DeployAct::Percent(50)));
     let line = &commands(&ws, &rollout)[0];
-    assert!(line.starts_with("azproxy rollout 50 --site www.example.org --version 5 --old 4"), "{line}");
+    assert!(line.starts_with("azproxy deploy --percent 50 --site www.example.org --version 5 --old 4"), "{line}");
     let back = commands(&ws, &DeploySheet::RollBack { page: company.clone() });
-    assert!(back[0].starts_with("azproxy rollout 100"), "{back:?}");
+    assert!(back[0].starts_with("azproxy deploy --percent 100"), "{back:?}");
     let preview = commands(&ws, &DeploySheet::Preview { page: company.clone() });
     assert!(preview[0].starts_with("azproxy preview --site www.example.org --version 5"), "{preview:?}");
     assert!(preview[0].contains("--minutes 60"));

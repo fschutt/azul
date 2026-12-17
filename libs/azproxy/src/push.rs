@@ -1,20 +1,22 @@
-//! `azproxy push FILE.sdt` and `azproxy accept FILE`: put one file in front of a proxy by hand, without a link.
+//! `azproxy accept FILE` and the copy that `azproxy deploy` makes to a server: put one file in front of a proxy by hand,
+//! without a link.
 //!
 //! `accept` is the part that runs on the server, as the user the proxy runs as, for one site (`--site HOST`, or the only
 //! site the proxy has; a host that is new makes a new site). It takes a file through the same
-//! checks as a file that came from a link (`adopt.rs`): the key of the proxy opens it, the publisher's key signed it,
-//! it is the same site, it is not older than the live version (`refuse-older`), every block is right. If all of that
+//! checks as a file that came from a link (`adopt.rs`): the signature, the pinned publisher, the digests, the kind, the
+//! same site, a version that is not older than the live one (`refuse-older`). If all of that
 //! holds, the version is decoded, `state/current` names it, and the running proxy switches within a second. A file
-//! that does not hold is refused with the sentence that says why, and the live version keeps answering.
+//! that does not hold is refused with the sentence that says why, and the live version keeps answering. With `--staged`
+//! the site is set to the mode staged first, so the file is kept and nobody sees it until a rollout names it.
 //!
-//! `push` is the part on the owner's computer: it copies the file over ssh into a private folder, hands it to
+//! The copy is the part on the owner's computer: it copies the file over ssh into a private folder, hands it to
 //! `accept` as the user the proxy runs as, and prints what `accept` said. The same checks are made by the same code;
-//! nothing in this file decides what is allowed.
+//! nothing in this file decides what is allowed. The file that `accept` reads is named after the private folder, so two
+//! copies to one site at the same time read two files.
 //!
-//! A pushed file does not change what the follower of a link has seen: its next look at the link is as before. If the
-//! proxy follows a link too, the next look at the link sees a file that is older than the pushed one, and refuses it
-//! by `refuse-older`. A proxy that is pushed to is for a page that has no link, or for the hour in which the link is
-//! down.
+//! A file that is put in place by hand does not change what the follower of a link has seen: its next look at the link is
+//! as before. If the proxy follows a link too, the next look at the link sees a file that is older than the one that was put
+//! there, and refuses it by `refuse-older`.
 
 use std::{io::Write, path::Path};
 
@@ -23,6 +25,7 @@ use azdrive_cli::tools::exit::{self, Failure};
 use crate::{
     adopt::Adopter,
     limits::Limits,
+    plan::{Mode, Plan},
     site::Site,
     status::{Seen, State, Status},
     store::Store,
@@ -46,9 +49,14 @@ pub enum Accepted {
 ///
 /// A failure (2) with the sentence that says why the file is refused, a config failure (78) for a key or a place
 /// file that is damaged, and (74) for a disk that fails.
-pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path) -> Result<Accepted, Failure> {
+pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool) -> Result<Accepted, Failure> {
     store.ensure()?;
-    let bridge = store.bridge_key()?;
+    if staged {
+        Plan::update(store, |plan| {
+            plan.mode = Mode::Staged;
+            Ok(())
+        })?;
+    }
     // A proxy that follows nothing has no place file; the publisher is then pinned by its first version.
     let publisher = match store.place() {
         Ok(place) => place.publisher,
@@ -60,7 +68,7 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path) -> Result<A
         None => None,
     };
     let size = std::fs::metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?.len();
-    let adopter = Adopter { store, bridge: &bridge, limits, publisher, what: "the pushed file", remember: false };
+    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false };
     match adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref())? {
         Outcome::Switched(site) => {
             let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
@@ -94,8 +102,8 @@ pub fn describe(accepted: &Accepted) -> String {
 /// # Errors
 ///
 /// As [`accept`], and (74) when the output cannot be written.
-pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, out: &mut dyn Write) -> Result<(), Failure> {
-    let accepted = accept(store, limits, now, file)?;
+pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool, out: &mut dyn Write) -> Result<(), Failure> {
+    let accepted = accept(store, limits, now, file, staged)?;
     writeln!(out, "{}", describe(&accepted)).map_err(|error| Failure::io("the output", &error))
 }
 
@@ -132,8 +140,14 @@ pub(crate) mod remote_push {
     /// # Errors
     ///
     /// A usage failure (64) for a site that is no host name.
-    pub fn accept_script(stage: &str, instance: &Instance, site: Option<&str>, limits: &[String]) -> Result<String, Failure> {
-        let flags: String = limits.iter().map(|limit| format!(" --limit {}", sh_quote(limit))).collect();
+    pub fn accept_script(stage: &str, instance: &Instance, site: Option<&str>, limits: &[String], staged: bool) -> Result<String, Failure> {
+        let mut flags: String = limits.iter().map(|limit| format!(" --limit {}", sh_quote(limit))).collect();
+        if staged {
+            flags.push_str(" --staged");
+        }
+        // The file the server reads is named after the folder it was copied to, so two copies to one site read two files.
+        let id: String = stage.chars().rev().take_while(char::is_ascii_alphanumeric).collect::<Vec<char>>().into_iter().rev().collect();
+        let incoming = format!("push-{id}.sdt");
         let chosen = site_fragment(site)?;
         let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
         Ok(format!(
@@ -143,10 +157,10 @@ pub(crate) mod remote_push {
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {chosen}\
              $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
-             $SUDO install -m 0600 -o {user} -g {user} \"$STAGE/push.sdt\" \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
+             $SUDO install -m 0600 -o {user} -g {user} \"$STAGE/push.sdt\" \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/push.sdt\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
-             $SUDO rm -f \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
+             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/{incoming}\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
+             $SUDO rm -f \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
@@ -181,7 +195,7 @@ pub(crate) mod remote_push {
     /// not the one that was confirmed (77), a proxy that is not installed, and (2) a file the proxy refused, with its
     /// sentence.
     #[allow(clippy::too_many_arguments)]
-    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, file: &Path, limits: &[String], cap: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, file: &Path, limits: &[String], cap: u64, staged: bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -196,7 +210,7 @@ pub(crate) mod remote_push {
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
         // Before anything is sent: a name that is no host is a failure here and leaves nothing on the server.
-        let script = accept_script(&stage, &record.server()?, site, limits)?;
+        let script = accept_script(&stage, &record.server()?, site, limits, staged)?;
         remote.run_ok(&stage_script(&stage), SCRIPT_SECONDS, "making a private folder on the server")?;
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;

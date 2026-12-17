@@ -93,7 +93,7 @@ pub struct ProxyRecord {
     pub key: PathBuf,
     pub bind: String,
     pub port: u16,
-    /// The public key of the proxy's slot: what a page is sealed to (32 bytes for suite 1, 1,665 for suite 3).
+    /// The public key of the proxy: what names it in a record and a certificate account (32 bytes for suite 1, 1,665 for suite 3).
     pub bridge_public: Vec<u8>,
     /// The program version on the server.
     pub version: String,
@@ -270,8 +270,8 @@ impl Home {
         self.dir.join("folders").join(format!("{host}.txt"))
     }
 
-    /// The file `azproxy deploy` keeps for a site when it is not told where to put it: the newest build, sealed to the proxies of
-    /// the network.
+    /// The file `azproxy deploy` keeps for a site when it is not told where to put it: the newest build of the site, as a `.sdt`
+    /// file that every proxy of the network takes.
     #[must_use]
     pub fn build_file(&self, host: &str) -> PathBuf {
         self.dir.join("builds").join(format!("{host}.sdt"))

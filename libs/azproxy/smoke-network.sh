@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A network of two proxies on one server, against the sshd of a CI runner: the first proxy has the names azproxy has always
 # used, the second is an instance (`install --instance two`). Three sites, each on both proxies: two follow a public link
-# (through the simulator), one is deployed by push. It edits ~/.ssh, adds two users and two services, and opens four ports.
+# (through the simulator), one is deployed by `azproxy deploy`. It edits ~/.ssh, adds two users and two services, and opens four ports.
 # Runners only. It leaves the old smoke (smoke.sh) alone: run it on its own runner, not after it.
 #   bash libs/azproxy/smoke-network.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
 set -euo pipefail
@@ -22,6 +22,13 @@ chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
 sudo systemctl start ssh
 fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
 login="$(id -un)@127.0.0.1"
+
+site_toml() { # folder, host: the sdt.toml that names the host of the folder
+  printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "%s"\nhosts = ["%s"]\nkind = "static"\n' "$2" "$2" > "$1/sdt.toml"
+}
+site_toml "$base/a" a.test
+site_toml "$base/b" b.test
+site_toml "$base/c" c.test
 
 has() { # text, file
   grep -qF -- "$1" "$2" || { echo "FAIL: \"$1\" is not in $2:"; cat "$2"; return 1; }
@@ -151,9 +158,8 @@ has 'network main: 2 of 2 proxies answered' "$base/status0.log"
 echo "== site a.test: one public link, both proxies follow it"
 printf '<h1>a one</h1>' > "$base/a/index.html"
 printf 'docs a' > "$base/a/docs/index.html"
-"$azproxy" package "$base/a" --network main --site a.test --out "$base/linka/a.sdt" --version 1 2>&1 | tee "$base/package-a1.log"
-has 'for the network main (2 proxies, epoch 0)' "$base/package-a1.log"
-has "Next: azproxy push $base/linka/a.sdt --network main --site a.test" "$base/package-a1.log"
+"$azproxy" package "$base/a" "$base/linka/a.sdt" --version 1 2>&1 | tee "$base/package-a1.log"
+has "Next: azproxy deploy $base/linka/a.sdt" "$base/package-a1.log"
 pk_a="$(pk_of "$base/package-a1.log")"
 "$link_sim" --file "$base/linka/a.sdt" --id abcdefghijkl --port "$link_a" > "$base/link-a.log" 2>&1 &
 sim_a=$!
@@ -167,14 +173,14 @@ wait_both a.test '' '<h1>a one</h1>' 120
 [ "$(curl -s -H 'Host: a.test' "http://127.0.0.1:$port1/docs/")" = 'docs a' ] && [ "$(curl -s -H 'Host: a.test' "http://127.0.0.1:$port2/docs/")" = 'docs a' ] || { echo "FAIL: a file of a folder is not the same on both proxies"; exit 1; }
 echo "== a new version of a.test reaches both proxies, each by its own look at the same link"
 printf '<h1>a two</h1>' > "$base/a/index.html"
-"$azproxy" package "$base/a" --network main --site a.test --out "$base/linka/a.sdt" --version 2 2>&1 | tee "$base/package-a2.log"
+"$azproxy" package "$base/a" "$base/linka/a.sdt" --version 2 2>&1 | tee "$base/package-a2.log"
 wait_both a.test '<h1>a one</h1>' '<h1>a two</h1>' 90
 "$azproxy" status --long --network main --site a.test 2>&1 | tee "$base/status-a.log"
 test "$(grep -c 'serving, version 2' "$base/status-a.log")" = 2 || { echo "FAIL: not both proxies say version 2"; cat "$base/status-a.log"; exit 1; }
 
 echo "== site b.test: another public link, the same two proxies"
 printf '<h1>b one</h1>' > "$base/b/index.html"
-"$azproxy" package "$base/b" --network main --site b.test --out "$base/linkb/b.sdt" --version 1 2>&1 | tee "$base/package-b1.log"
+"$azproxy" package "$base/b" "$base/linkb/b.sdt" --version 1 2>&1 | tee "$base/package-b1.log"
 pk_b="$(pk_of "$base/package-b1.log")"
 for _ in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$link_b/l/bcdefghijklm" && break; sleep 0.5; done
 "$azproxy" follow "http://127.0.0.1:$link_b/l/bcdefghijklm$pk_b" --network main --site b.test 2>&1 | tee "$base/follow-b.log"
@@ -183,10 +189,9 @@ settle
 wait_both b.test '' '<h1>b one</h1>' 120
 same_on_both a.test '<h1>a two</h1>'
 
-echo "== site c.test: deployed by push to every proxy of the network (package once)"
+echo "== site c.test: deployed to every proxy of the network (packaged once)"
 printf '<h1>c one</h1>' > "$base/c/index.html"
-"$azproxy" deploy "$base/c" --network main --site c.test --out "$base/c1.sdt" --version 1 2>&1 | tee "$base/deploy-c1.log"
-has 'for the network main (2 proxies, epoch 0)' "$base/deploy-c1.log"
+"$azproxy" deploy "$base/c" --network main --site c.test --version 1 2>&1 | tee "$base/deploy-c1.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-c1.log"
 settle
 wait_both c.test '' '<h1>c one</h1>' 60
@@ -210,34 +215,29 @@ sed -i "s/^ssh-port .*/ssh-port 2/; s/^bridge-public .*/bridge-public $ghost_key
 "$azproxy" network add main ghost 2>&1 | tee "$base/add-ghost.log"
 has 'added ghost' "$base/add-ghost.log"
 printf '<h1>c two</h1>' > "$base/c/index.html"
-if "$azproxy" deploy "$base/c" --network main --site c.test --out "$base/c2.sdt" --version 2 > "$base/deploy-c2.log" 2>&1; then echo "FAIL: a deploy with an unreachable proxy exited 0"; cat "$base/deploy-c2.log"; exit 1; fi
+if "$azproxy" deploy "$base/c" --network main --site c.test --version 2 > "$base/deploy-c2.log" 2>&1; then echo "FAIL: a deploy with an unreachable proxy exited 0"; cat "$base/deploy-c2.log"; exit 1; fi
 cat "$base/deploy-c2.log"
-has 'for the network main (3 proxies, epoch 0)' "$base/deploy-c2.log"
 has 'network main: 2 of 3 proxies took the file; it did not work for ghost' "$base/deploy-c2.log"
 has 'azproxy: ghost: ' "$base/deploy-c2.log"
 wait_both c.test '<h1>c one</h1>' '<h1>c two</h1>' 30
 "$azproxy" network remove main ghost 2>&1 | tee "$base/remove-ghost.log"
 has 'network main: took out ghost. 2 proxies now, epoch 1.' "$base/remove-ghost.log"
 
-echo "== the epoch moved: both members take a file of the new epoch"
+echo "== after a proxy is taken out, both members take the next file"
 printf '<h1>c three</h1>' > "$base/c/index.html"
-"$azproxy" deploy "$base/c" --network main --site c.test --out "$base/c3.sdt" --version 3 2>&1 | tee "$base/deploy-c3.log"
-has 'for the network main (2 proxies, epoch 1)' "$base/deploy-c3.log"
+"$azproxy" deploy "$base/c" --network main --site c.test --version 3 2>&1 | tee "$base/deploy-c3.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-c3.log"
 wait_both c.test '<h1>c two</h1>' '<h1>c three</h1>' 30
 
-echo "== a proxy that is taken out cannot read the next file, and keeps what it has"
+echo "== a proxy that is taken out gets no further file, and keeps what it has"
 "$azproxy" network remove main two 2>&1 | tee "$base/remove-two.log"
 has 'network main: took out two. 1 proxy now, epoch 2.' "$base/remove-two.log"
 has 'azproxy site remove HOST --proxy NAME' "$base/remove-two.log"
 printf '<h1>c four</h1>' > "$base/c/index.html"
-"$azproxy" deploy "$base/c" --network main --site c.test --out "$base/c4.sdt" --version 4 2>&1 | tee "$base/deploy-c4.log"
-has 'for the network main (1 proxy, epoch 2)' "$base/deploy-c4.log"
+"$azproxy" deploy "$base/c" --network main --site c.test --version 4 2>&1 | tee "$base/deploy-c4.log"
 has 'network main: 1 of 1 proxies took the file' "$base/deploy-c4.log"
 for _ in $(seq 1 30); do [ "$(body_of "$port1" c.test)" = '<h1>c four</h1>' ] && break; sleep 1; done
 [ "$(body_of "$port1" c.test)" = '<h1>c four</h1>' ] || { echo "FAIL: the proxy that is in the network did not take the file"; exit 1; }
-if "$azproxy" push "$base/c4.sdt" --proxy two --site c.test > "$base/push-two.log" 2>&1; then echo "FAIL: the proxy that was taken out took a file of the next epoch"; exit 1; fi
-has 'sdt-key-no-slot' "$base/push-two.log"
 [ "$(body_of "$port2" c.test)" = '<h1>c three</h1>' ] || { echo "FAIL: the proxy that was taken out lost the page it had"; exit 1; }
 [ "$(body_of "$port2" a.test)" = '<h1>a two</h1>' ] || { echo "FAIL: the proxy that was taken out lost another site"; exit 1; }
 
@@ -252,4 +252,4 @@ has 'folder        /var/lib/azproxy-two' "$base/status-two.log"
 has "listens on    127.0.0.1:$port1 (plain HTTP" "$base/status-one.log"
 has 'folder        /var/lib/azproxy' "$base/status-one.log"
 hasnt 'azproxy-two' "$base/status-one.log"
-echo "ok: two proxies on one server (the first and an instance), a network of both, three sites on both (two by a public link, one by push), a deploy that went on after an unreachable proxy, and a proxy taken out that could not read the next file, on $login"
+echo "ok: two proxies on one server (the first and an instance), a network of both, three sites on both (two by a public link, one by deploy), a deploy that went on after an unreachable proxy, and a proxy taken out that got no further file, on $login"

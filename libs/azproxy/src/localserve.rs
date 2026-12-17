@@ -1,8 +1,8 @@
-//! `azproxy serve --file PATH`: a page served from this computer for a look, with no server and no network: a throwaway key
-//! of this computer, one site (`local`), the plain listener. It is for debugging.
+//! `azproxy serve --file PATH`: a page served from this computer for a look, with no server and no network: one site (`local`),
+//! the plain listener. It is for debugging.
 //!
-//! `PATH` is a folder (it is packed for the throwaway key, as `package` packs for a server) or a `.sdt` file that is sealed to
-//! the throwaway key of this computer. By default only this computer can reach it. With `--lan` it listens on the address of
+//! `PATH` is a folder (it is packed with the owner key of this computer, as `package` packs it) or a `.sdt` file. By default only
+//! this computer can reach it. With `--lan` it listens on the address of
 //! this computer on the local network, so a phone in the next room can open it. A public address is refused unless `--public`
 //! says that is meant. The router is not touched: how to forward a port is in the help text, not done by the program.
 
@@ -70,7 +70,7 @@ pub fn choose_bind(lan: bool, public: bool, bind: Option<&str>, found: Option<Ip
 /// What is ready to be served.
 #[derive(Debug)]
 pub struct Prepared {
-    /// The state folder (the throwaway key, and the site).
+    /// The state folder (the site).
     pub store: Store,
     pub config: Config,
     pub limits: Limits,
@@ -81,15 +81,14 @@ pub struct Prepared {
     pub packed: bool,
 }
 
-/// Makes the throwaway key when there is none, packs `source` when it is a folder, and puts it live as the site `local`.
+/// Packs `source` when it is a folder, and puts it live as the site `local`.
 ///
 /// # Errors
 ///
-/// The failures of packing a folder (`pages::pack_local`) and of taking a file (a refusal, 2, with the sentence that says why:
-/// a `.sdt` that is sealed to another key does not open here), and (74) for the disk.
+/// The failures of packing a folder (`pages::pack_local`) and of taking a file (a refusal, 2, with the sentence that says why),
+/// and (74) for the disk.
 pub fn prepare(home: &Home, source: &Path, bind: &str, exposure: Exposure, port: u16, now: u64, rng: &mut dyn Rng) -> Result<Prepared, Failure> {
     let state = pages::local_state(home);
-    pages::local_public(home)?;
     let root = Store::new(state.clone());
     let site = root.ensure_site(LOCAL_SITE)?;
     // The same page may be given again with a lower number, or a changed page with the same one: nothing here is a release.
@@ -97,18 +96,21 @@ pub fn prepare(home: &Home, source: &Path, bind: &str, exposure: Exposure, port:
     let packed = source.is_dir();
     let file = if packed {
         let out = state.join("page.sdt");
-        pages::pack_local(home, &LocalRequest { folder: source, out: &out, version: None, name: None, allow: Vec::new(), now }, rng)?;
+        pages::pack_local(home, &LocalRequest { folder: source, out: &out, allow: Vec::new(), now }, rng)?;
         out
     } else {
         source.to_path_buf()
     };
-    let accepted = push::accept(&site, &limits, now, &file).map_err(|failure| {
-        if failure.exit == exit::REFUSED && !packed {
-            Failure::new(failure.exit, &failure.code, format!("{} (a .sdt file is sealed to the servers it was made for: to serve a page here, give the folder: azproxy serve --file FOLDER)", failure.message))
-        } else {
-            failure
+    // The site that is looked at here follows no owner and no earlier page: a file that another key signed, or one of another site, is
+    // served for a look as well, so neither the publisher nor the live version of the last look is kept.
+    for (file, what) in [(site.publisher_file(), "the publisher of the site local"), (site.current_file(), "the live version of the site local")] {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Failure::io(what, &error)),
         }
-    })?;
+    }
+    let accepted = push::accept(&site, &limits, now, &file, false)?;
     let (version, files) = match accepted {
         Accepted::Live { version, files } | Accepted::Staged { version, files } => (version, files),
         Accepted::Same { version } => (version, site_files(&site)),
@@ -127,9 +129,9 @@ pub fn banner(source: &str, prepared: &Prepared, port: u16) -> String {
     let bind = &prepared.config.bind;
     let shown = if bind.contains(':') { format!("[{bind}]") } else { bind.clone() };
     let (mut text, open) = match prepared.config.exposure {
-        Exposure::ThisComputer => (format!("This serves {source} with a throw-away key, for a look on this computer. It is not for the internet.\n"), "Open on this computer:"),
-        Exposure::LocalNetwork => (format!("This serves {source} with a throw-away key, over plain HTTP. It is for debugging, and not for the internet.\n"), "Open on this network:"),
-        Exposure::Public => (format!("This serves {source} with a throw-away key, over plain HTTP, on a PUBLIC address: everything on it travels in plain text. It is for debugging only.\n"), "Open at:"),
+        Exposure::ThisComputer => (format!("This serves {source} , for a look on this computer. It is not for the internet.\n"), "Open on this computer:"),
+        Exposure::LocalNetwork => (format!("This serves {source} , over plain HTTP. It is for debugging, and not for the internet.\n"), "Open on this network:"),
+        Exposure::Public => (format!("This serves {source} , over plain HTTP, on a PUBLIC address: everything on it travels in plain text. It is for debugging only.\n"), "Open at:"),
     };
     text.push_str(&format!("{open}  http://{shown}:{port}/\n"));
     text.push_str(&format!("{} files, version {}.\n", prepared.files, prepared.version));

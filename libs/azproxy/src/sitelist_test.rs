@@ -28,7 +28,7 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
     let (bytes, _) = container(&bench.keys, SITE, version, &[("index.html", page.as_bytes())]);
     let opened = open(bytes, &bench.keys);
     let root = opened.root();
-    crate::site::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
+    crate::fixtures::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
     root
 }
 
@@ -167,7 +167,7 @@ fn the_list_is_one_block_for_each_site_with_a_line_for_each_server_and_ends_with
     let listing = Listing { proxies: vec![proxy("web1", vec![rolling(5)]), proxy("web2", vec![rolling(5)])] };
     assert_eq!(
         listing.text(Some("main"), " --network main"),
-        "a.test   network main   live v7   staged v8 at 5%   2 previews open\n  web1   ok        v7   v8 at 5%   certificate 61 days\n  web2   ok        v7   v8 at 5%   certificate 61 days\nall 2 servers agree\nNext: azproxy rollout 25 --site a.test --version 8 --old 7 --network main   (to undo: rollout 0)\n"
+        "a.test   network main   live v7   staged v8 at 5%   2 previews open\n  web1   ok        v7   v8 at 5%   certificate 61 days\n  web2   ok        v7   v8 at 5%   certificate 61 days\nall 2 servers agree\nNext: azproxy deploy --percent 25 --site a.test --version 8 --old 7 --network main   (to undo: deploy --percent 0)\n"
     );
     assert_eq!(Listing { proxies: Vec::new() }.text(None, ""), "no site on the servers that answered\nNext: azproxy deploy FOLDER --site HOST\n");
 }
@@ -198,11 +198,11 @@ fn what_to_type_next_follows_where_the_site_stands() {
     assert_eq!(one(info("a.test", None)).next_line(None, ""), "Next: azproxy deploy FOLDER --site a.test   (a new version)");
     let mut staged = info("a.test", Some(7));
     staged.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
-    assert_eq!(one(staged.clone()).next_line(None, ""), "Next: azproxy rollout 5 --site a.test --version 8 --old 7");
+    assert_eq!(one(staged.clone()).next_line(None, ""), "Next: azproxy deploy --percent 5 --site a.test --version 8 --old 7");
     staged.live = None;
-    assert_eq!(one(staged).next_line(Some("a.test"), ""), "Next: azproxy rollout 5 --site a.test --version 8");
+    assert_eq!(one(staged).next_line(Some("a.test"), ""), "Next: azproxy deploy --percent 5 --site a.test --version 8");
     for (percent, step) in [(5, 25), (25, 50), (50, 100), (99, 100)] {
-        assert!(one(rolling(percent)).next_line(None, "").starts_with(&format!("Next: azproxy rollout {step} --site a.test --version 8 --old 7")), "{percent}");
+        assert!(one(rolling(percent)).next_line(None, "").starts_with(&format!("Next: azproxy deploy --percent {step} --site a.test --version 8 --old 7")), "{percent}");
     }
     let mut done = rolling(100);
     done.staged = Vec::new();

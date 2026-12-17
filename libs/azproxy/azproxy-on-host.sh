@@ -64,20 +64,21 @@ step "install on $target (the host key is asked on this terminal)"
 step "a network of this one server, and the first version"
 "$azproxy" network create main "$name"
 printf '<h1>one</h1>' > "$base/page/index.html"
+printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "try"\nhosts = ["%s"]\nkind = "static"\n' "$site" > "$base/page/sdt.toml"
 "$azproxy" deploy "$base/page" --site "$site" "${key_args[@]}"
 sleep 3
 test "$(body)" = '<h1>one</h1>' || { echo "the proxy did not answer the first version"; exit 1; }
 
 step "a second version is kept back: visitors still get the first"
 printf '<h1>two</h1>' > "$base/page/index.html"
-"$azproxy" deploy "$base/page"
+"$azproxy" deploy "$base/page" --percent 0
 sleep 3
 test "$(body)" = '<h1>one</h1>' || { echo "the second version was shown at once"; exit 1; }
 "$azproxy" site list
 
 step "5 percent, then everybody, then the way back"
-"$azproxy" rollout 5
-"$azproxy" rollout 100
+"$azproxy" deploy --percent 5
+"$azproxy" deploy --percent 100
 sleep 3
 test "$(body)" = '<h1>two</h1>' || { echo "the second version is not live at 100 percent"; exit 1; }
 "$azproxy" rollback

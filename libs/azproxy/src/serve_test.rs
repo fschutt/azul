@@ -149,7 +149,7 @@ fn the_files_of_the_first_version_become_a_site_when_the_proxy_starts() {
     old.ensure().unwrap();
     let (bytes, written) = container(&keys, SITE, 1, &small_site());
     let name = crate::store::version_name(1, &written.root);
-    crate::site::decode(&open(bytes, &keys), &old.versions_dir().join(&name)).unwrap();
+    crate::fixtures::decode(&open(bytes, &keys), &old.versions_dir().join(&name)).unwrap();
     old.set_current(&name).unwrap();
     std::fs::write(old.place_file(), Place { source: Source::Folder(dir.path().join("drive")), object: "site.sdt".to_string(), publisher: None }.to_text()).unwrap();
     let pki = crate::pki::make(&["example.test"], crate::pki::LONG, 1);

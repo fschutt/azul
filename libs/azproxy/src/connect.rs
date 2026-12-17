@@ -128,7 +128,7 @@ pub fn connect_local(store: &Store, bundle: &Bundle) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The pinned publisher for `--pin-owner` or `--publisher HEX`.
+/// The pinned publisher for `--publisher HEX`.
 ///
 /// # Errors
 ///

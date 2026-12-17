@@ -2,9 +2,8 @@
 //! app. Each is a function with a request value and a result value; none of them prints, reads the environment or asks a
 //! question.
 //!
-//! - [`pack`] makes the `.sdt` file of a folder for the proxies of a network (what `azproxy deploy --no-push` does).
-//! - [`pack_local`] makes one for the throwaway key of this computer, which `azproxy serve --file` opens, so a job that has no
-//!   network still has a `pages.sdt` to look at.
+//! - [`pack`] makes the `.sdt` file of a folder, signed with the owner key of this computer (what `azproxy package` does).
+//! - [`pack_local`] makes one for `azproxy serve --file`, so a job that has no network still has a `pages.sdt` to look at.
 //! - [`push`], [`set_mode`] and [`rollout`] (feature `install`) go to every proxy of a network over ssh, one after the other. A
 //!   proxy that fails does not stop the others: its row says what went wrong, and the call fails only when nothing could be
 //!   tried (an unknown network, a network with no proxy, a site that is no host name).
@@ -15,22 +14,24 @@
 
 use std::path::{Path, PathBuf};
 
-use azdrive_cli::tools::{exit::Failure, perm};
-use azlin_sdt::package as sdt;
+use azdrive_cli::tools::exit::Failure;
+use azlin_sdt::pack::{self as sdt, FixedLedger};
 use azul_crypto::Rng;
 
-use crate::{
-    builds,
-    commands::keygen,
-    home::Home,
-    limits::Limits,
-    package::{self, Packaged, Recipients, Request},
-    store::{valid_site_name, Store},
-};
+use crate::{home::Home, limits::Limits, packager, store::valid_site_name};
 
-/// The paths that look like secrets and are named on purpose get a slash in front.
-fn allowed(paths: &[String]) -> Vec<String> {
-    paths.iter().map(|path| if path.starts_with('/') { path.clone() } else { format!("/{path}") }).collect()
+pub use crate::packager::{Built, FolderRequest as PackRequest};
+
+/// Packs a folder, signed with the owner key of this computer, and writes the build in the list of the builds of each of its hosts,
+/// so that [`rollout`] names it by its number. The hosts, the name and the kind of the site are in the `sdt.toml` of the folder. A
+/// secret that is not named is refused, with the path.
+///
+/// # Errors
+///
+/// A refusal (2) for a folder that fails a check (the message names the file and the way out) or a cap that is passed; (74) for the
+/// disk; (78) for a key file that is damaged.
+pub fn pack(home: &Home, request: &PackRequest<'_>, rng: &mut dyn Rng) -> Result<Built, Failure> {
+    packager::package_folder(home, request, &Limits::default().sdt, rng)
 }
 
 fn site_of(site: &str) -> Result<&str, Failure> {
@@ -41,63 +42,16 @@ fn site_of(site: &str) -> Result<&str, Failure> {
     }
 }
 
-/// What to pack for a network.
-pub struct PackRequest<'a> {
-    /// The folder with the files of the page.
-    pub folder: &'a Path,
-    /// The `.sdt` file to write (replaced when it is there).
-    pub out: &'a Path,
-    /// The network (`azproxy network`): the file is sealed to the key of each of its proxies.
-    pub network: &'a str,
-    /// The site, by its host (`pages.example.org`); the network keeps one id for it.
-    pub site: &'a str,
-    /// The version. `None`: the time now in seconds, which rises with every build.
-    pub version: Option<u64>,
-    /// The name of the page. `None`: the name of the folder.
-    pub name: Option<&'a str>,
-    /// The paths that look like secrets (`.env`, `*.pem`, `id_*`, `.git/`) and go into the page on purpose.
-    pub allow: Vec<String>,
-    /// Seconds since 1970 now.
-    pub now: u64,
-}
-
-/// Packs a folder for the proxies of a network, and writes the build in the list of the builds of the site, so that
-/// [`rollout`] names it by its number. A secret that is not named is refused, with the path.
-///
-/// # Errors
-///
-/// A usage failure (64) for a site that is no host name; a refusal (2) for an unknown network, a network with no proxy, a
-/// folder with a link in it, a secret that is not named or a cap that is passed; (74) for the disk.
-pub fn pack(home: &Home, request: &PackRequest<'_>, rng: &mut dyn Rng) -> Result<Packaged, Failure> {
-    let site = site_of(request.site)?;
-    let asked = Request { folder: request.folder, out: request.out, to: Recipients::Network(request.network), site: Some(site), version: request.version, name: request.name, allow: allowed(&request.allow), block_log2: None, now: request.now };
-    let mut made = package::package(home, &asked, &Limits::default().sdt, rng)?;
-    if let Err(failure) = builds::record(home, site, builds::Build { version: made.version, root: made.root, time: request.now }) {
-        made.notes.push(format!("the build is not in the list of builds of {site} ({}): a rollout cannot name it by its number", failure.message));
-    }
-    Ok(made)
-}
-
 /// The host name of the site that `azproxy serve --file` serves.
 pub const LOCAL_SITE: &str = "local";
 
-/// The state folder of `azproxy serve --file`: the throwaway key of this computer, and the site it serves.
+/// The id of the site that `azproxy serve --file` serves: the same in every version, whatever the folder.
+const LOCAL_SITE_ID: [u8; 16] = *b"azproxy-local-id";
+
+/// The state folder of `azproxy serve --file`: the site it serves.
 #[must_use]
 pub fn local_state(home: &Home) -> PathBuf {
     home.dir().join("serve")
-}
-
-/// The public key of the throwaway key of this computer (the key of the proxy that `serve --file` runs), made when there is
-/// none. It is not the key of any server: a file sealed to it opens only on this computer.
-///
-/// # Errors
-///
-/// A failure (74) for the disk, (78) for a key file that is damaged.
-pub fn local_public(home: &Home) -> Result<Vec<u8>, Failure> {
-    perm::make_private_dir(home.dir())?;
-    let root = local_state(home);
-    keygen(&root, &mut std::io::sink())?;
-    Store::new(root).bridge_public()
 }
 
 /// What to pack for this computer.
@@ -105,42 +59,23 @@ pub struct LocalRequest<'a> {
     pub folder: &'a Path,
     /// The `.sdt` file to write (replaced when it is there).
     pub out: &'a Path,
-    /// The version. `None`: the time now in seconds.
-    pub version: Option<u64>,
-    /// The name of the page. `None`: the name of the folder.
-    pub name: Option<&'a str>,
     pub allow: Vec<String>,
     /// Seconds since 1970 now.
     pub now: u64,
 }
 
-/// Packs a folder for the throwaway key of this computer, signed by the owner key of this computer, for `azproxy serve
-/// --file`. Nothing is written to the list of builds: the file is not for a network.
+/// Packs a folder for `azproxy serve --file`, signed by the owner key of this computer. The version is the time now, and nothing is
+/// written to the list of builds: the file is not for a network.
 ///
 /// # Errors
 ///
-/// As [`pack`], without the network.
-pub fn pack_local(home: &Home, request: &LocalRequest<'_>, rng: &mut dyn Rng) -> Result<Packaged, Failure> {
-    let public = local_public(home)?;
+/// As [`pack`].
+pub fn pack_local(home: &Home, request: &LocalRequest<'_>, rng: &mut dyn Rng) -> Result<sdt::Packaged, Failure> {
     let owner = home.owner_keys(true)?;
-    let site_id = home.site_id("local-serve", Some(LOCAL_SITE), rng)?;
     let generator = format!("azproxy {}", env!("CARGO_PKG_VERSION"));
-    let asked = sdt::Request {
-        folder: request.folder,
-        out: request.out,
-        proxies: vec![public],
-        epoch: 0,
-        site_id,
-        version: request.version,
-        name: request.name,
-        fallback_name: LOCAL_SITE,
-        allow: allowed(&request.allow),
-        block_log2: None,
-        now: request.now,
-        generator: &generator,
-    };
-    let made = sdt::package(&asked, &owner.keys, &Limits::default().sdt, rng).map_err(|error| package::failure(&error))?;
-    Ok(Packaged { files: made.files, bytes: made.bytes, version: made.version, proxies: 1, epoch: 0, site_id: made.site_id, root: made.root, publisher: made.publisher, notes: owner.notes })
+    let asked = sdt::Request { folder: request.folder, out: request.out, version: Some(request.now), allow: &request.allow, now: request.now, generator: &generator, program_version: env!("CARGO_PKG_VERSION") };
+    let mut ledger = FixedLedger { site_id: LOCAL_SITE_ID, highest: None };
+    sdt::pack(&asked, &mut ledger, &owner.keys, &Limits::default().sdt, rng).map_err(|error| packager::failure(&error))
 }
 
 #[cfg(feature = "install")]
@@ -212,7 +147,7 @@ mod remote_pages {
         let mut proxies = Vec::with_capacity(members.members.len());
         for name in &members.members {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let result = pushing::push_remote(ssh, home, name, Some(site), file, &[], cap, rng, &mut out, &mut err);
+            let result = pushing::push_remote(ssh, home, name, Some(site), file, &[], cap, false, rng, &mut out, &mut err);
             proxies.push(report_of(name, result, &out));
         }
         Ok(Report { network: network.to_string(), proxies })

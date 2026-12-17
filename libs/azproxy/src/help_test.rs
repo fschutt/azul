@@ -71,7 +71,7 @@ fn the_overview_and_serve_say_where_the_sites_live_and_where_the_key_stays() {
 
 #[test]
 fn every_command_that_works_on_a_site_has_the_site_flag() {
-    for name in ["follow", "push", "accept", "connect", "package", "cert", "cert-check", "sync", "status"] {
+    for name in ["follow", "accept", "connect", "package", "cert", "cert-check", "sync", "status"] {
         let command = find(name).unwrap();
         assert!(command.flags.iter().any(|flag| flag.name == "site" && flag.value == Some("HOST")), "{name}");
         assert!(command.usage.contains("--site HOST"), "{name}: {}", command.usage);

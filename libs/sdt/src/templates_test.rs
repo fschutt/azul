@@ -7,7 +7,7 @@ use crate::{
 };
 
 fn author(text: &str) -> crate::error::Result<crate::sitemeta::SiteMeta> {
-    parse(text, &Options { mode: Mode::Author, program_version: "0.1.0".to_string() }, &Limits::default())
+    parse(text, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &Limits::default())
 }
 
 #[test]

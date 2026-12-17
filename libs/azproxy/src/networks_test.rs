@@ -86,10 +86,10 @@ fn proxies_are_added_once_and_the_epoch_stays() {
     let (result, out) = go(&home, &["add", "main", "three", "one", "two"]);
     assert_eq!(result.unwrap(), 0);
     assert!(out.starts_with("network main: added three, two. Members already: one. 3 proxies now, epoch 0.\n"), "{out}");
-    assert!(out.contains("A file that was packaged before has no key slot for a proxy that was added"), "{out}");
+    assert!(out.contains("The next deploy to the network puts the file on the proxies that were added too"), "{out}");
     assert_eq!(home.network("main").unwrap().members, ["one", "three", "two"]);
     let (_, again) = go(&home, &["add", "main", "two"]);
-    assert!(again.starts_with("network main: Members already: two. 3 proxies now, epoch 0.\n") && !again.contains("key slot"), "{again}");
+    assert!(again.starts_with("network main: Members already: two. 3 proxies now, epoch 0.\n") && !again.contains("The next deploy to the network"), "{again}");
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_network_has_at_most_fifteen_proxies_and_says_why() {
 }
 
 #[test]
-fn taking_a_proxy_out_raises_the_epoch_and_says_what_it_does_not_do() {
+fn taking_a_proxy_out_raises_the_epoch_and_says_what_the_proxy_keeps() {
     let (_dir, home) = home_with(&["one", "two", "three"]);
     go(&home, &["create", "main", "one", "two", "three"]).0.unwrap();
     let (result, out) = go(&home, &["remove", "main", "two"]);

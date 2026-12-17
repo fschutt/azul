@@ -1,18 +1,22 @@
 //! Taking a file into the proxy: the part of a look that is the same whether the file came from a drive, from a
-//! public link or from `azproxy push`.
+//! public link or from `azproxy deploy`.
 //!
 //! The rules, in the order they are applied:
 //!
-//! 1. The container is opened with the proxy's key: every check of the format (section 2.14 of the spec) and the
-//!    signature, against the publisher's key when one is pinned (by the place file, which for a public link is the
-//!    `pk` of the link, or by the first version this proxy took).
-//! 2. Against the live version: another site id is refused. The same version with the same root is the same file
+//! 1. The file is opened: the shape of the zip and its caps, the signature over the exact bytes of `sdt.toml`, the publisher
+//!    the signature names against the one that is pinned (by the place file, which for a public link is the `pk` of the link,
+//!    or by the first version this proxy took), `min_azproxy` against this program, and the digests of `[files]` against the
+//!    entries. A file of the form that the first version of azproxy made is refused with the command that writes it again.
+//! 2. The kind of the site: a site of the kind wasix needs the app runner, and this proxy serves static sites, so it is refused
+//!    with a sentence that says so.
+//! 3. Against the live version: another site id is refused. The same version with the same build id is the same file
 //!    again. With `refuse-older` (on by default) an older version is refused, and the same version with other
 //!    content is refused too; with it off the proxy serves what it is given as long as the signature is valid.
-//! 3. The index must fit the share of memory of one site (`memory-mb` divided among `sites`); a file with more rows is
-//!    refused, naming both settings.
-//! 4. Every block is checked, then the files are decoded into `versions/<n>-<root>.partial`, the folder is renamed,
-//!    and `state/current` is replaced. Until that last step the old version answers.
+//! 4. The table of the files must fit the share of memory of one site (`memory-mb` divided among `sites`); a file with more rows
+//!    is refused, naming both settings.
+//! 5. Every entry is read once and compared with its digest as it is written into `versions/<n>-<root>.partial` (each file is
+//!    synced), the marker `complete` is written last, the folder is renamed, and `state/current` is replaced. Until that last
+//!    step the old version answers.
 //!
 //! A site in the mode staged ([`crate::plan`]) stops before the last step: the version is decoded and kept, and a
 //! rollout record makes it live. A version that the plan names is not refused for being older than the live one: the
@@ -25,7 +29,12 @@ use std::fs;
 use std::path::Path;
 
 use azdrive_cli::tools::exit::{self, Failure};
-use azlin_sdt::{Container, FileSource, Kind, OpenOptions, SdtError};
+use azlin_sdt::{
+    sdtfile::{self, OpenOptions, SdtFile},
+    sitemeta::Kind as SiteKind,
+    text::unhex,
+    FileSource, Kind, SdtError,
+};
 
 use crate::{
     limits::Limits,
@@ -36,10 +45,19 @@ use crate::{
     sync::Outcome,
 };
 
+/// The bytes of an ETag: the first 16 bytes of a digest, as base64url.
+const ETAG_BYTES: usize = 22;
+
+/// Whether the file starts like the form that the first version of azproxy made.
+pub(crate) fn first_form(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && head == azlin_sdt::prelude::MAGIC
+}
+
 /// Everything taking a file needs.
 pub struct Adopter<'a> {
     pub store: &'a Store,
-    pub bridge: &'a azlin_sdt::BridgeKey,
     pub limits: &'a Limits,
     /// The publisher the place file pins, if it does.
     pub publisher: Option<[u8; 32]>,
@@ -121,19 +139,20 @@ impl Adopter<'_> {
 
     /// Whether the file may replace the live version `live`: `Some` is the answer when it may not (the same file again,
     /// another site, an older version).
-    fn compare(&self, container: &Container<FileSource>, live: Option<&Site>, seen: &Seen) -> Result<Option<Outcome>, Failure> {
+    fn compare(&self, file: &SdtFile, live: Option<&Site>, seen: &Seen) -> Result<Option<Outcome>, Failure> {
         let Some(live) = live else { return Ok(None) };
-        if container.manifest().site_id != live.site_id {
+        let Some(generated) = file.meta.generated.as_ref() else { return Ok(None) };
+        if unhex::<16>(&generated.site_id) != Some(live.site_id) {
             return self.refuse(seen, format!("the file at {} is another site than the one that is live (its site id differs); this site follows one page", self.what)).map(Some);
         }
         // A version that a signed record of the owner names (a rollout, a preview) is wanted: the rule is for files nobody named.
-        let named = Plan::load(self.store)?.names(&container.root());
-        match container.version().cmp(&live.version) {
-            std::cmp::Ordering::Equal if container.root() == live.root => {
+        let named = Plan::load(self.store)?.names(&file.build_id);
+        match generated.version.cmp(&live.version) {
+            std::cmp::Ordering::Equal if file.build_id == live.root => {
                 self.remember(seen)?;
                 Ok(Some(Outcome::Unchanged))
             }
-            std::cmp::Ordering::Less if self.limits.refuse_older && !named => self.refuse(seen, format!("the file is version {} and version {} is live: an older version is refused (the setting refuse-older is on)", container.version(), live.version)).map(Some),
+            std::cmp::Ordering::Less if self.limits.refuse_older && !named => self.refuse(seen, format!("the file is version {} and version {} is live: an older version is refused (the setting refuse-older is on)", generated.version, live.version)).map(Some),
             std::cmp::Ordering::Equal if self.limits.refuse_older && !named => self.refuse(seen, format!("the file is version {} like the live one but holds other content: a version number is used once (the setting refuse-older is on)", live.version)).map(Some),
             _ => Ok(None),
         }
@@ -158,52 +177,63 @@ impl Adopter<'_> {
     /// A failure (74) of the disk.
     pub fn adopt(&self, part: &Path, seen: &Seen, current: Option<&Site>) -> Result<Outcome, Failure> {
         let source = FileSource::open(part).map_err(|error| io_failure(&error))?;
+        if first_form(part) {
+            return self.refuse(seen, format!("the file at {} is of the form that the first version of azproxy made (sealed to a proxy): write it again with azproxy package OLD.sdt NEW.sdt --site HOST (sdt-old-form)", self.what));
+        }
         let pinned = match self.publisher {
             Some(key) => Some(key),
             None => load_publisher(self.store)?,
         };
-        let options = OpenOptions { limits: self.limits.sdt.clone(), publisher: pinned };
-        let container = match Container::open(source, &self.bridge.slot_secret, &options) {
-            Ok(container) => container,
+        let options = OpenOptions { limits: self.limits.sdt.clone(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: pinned };
+        let file = match sdtfile::open(&source, &options) {
+            Ok(file) => file,
             Err(error) => return self.refused_by(seen, &error),
         };
-        if let Some(early) = self.compare(&container, current, seen)? {
+        let Some(generated) = file.meta.generated.clone() else {
+            return self.refuse(seen, "the file has no tables of azproxy package (sdt-toml-missing)".to_string());
+        };
+        if file.meta.site.kind == SiteKind::Wasix {
+            return self.refuse(seen, "kind wasix needs the app runner on this proxy; this proxy serves static sites (sdt-kind-wasix)".to_string());
+        }
+        if let Some(early) = self.compare(&file, current, seen)? {
             return Ok(early);
         }
-        let memory = index_memory(container.manifest().files.iter().map(|row| (row.path.len(), row.content_type.len(), row.etag.len())));
+        let memory = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
+        let rows = generated.files.iter().filter(|(name, _)| name.starts_with("files/")).count();
         if memory > self.limits.site_memory_bytes() {
             return self.refuse(
                 seen,
                 format!(
-                    "the index of the file ({} files) would hold {memory} bytes in memory and a site has {} (memory-mb={} shared by sites={}): raise memory-mb, or lower sites",
-                    container.manifest().files.len(),
+                    "the table of the file ({rows} files) would hold {memory} bytes in memory and a site has {} (memory-mb={} shared by sites={}): raise memory-mb, or lower sites",
                     self.limits.site_memory_bytes(),
                     self.limits.memory_mb,
                     self.limits.sites
                 ),
             );
         }
-        if let Err(error) = container.verify() {
-            return self.refused_by(seen, &error);
-        }
-        let name = version_name(container.version(), &container.root());
+        let name = version_name(generated.version, &file.build_id);
         // A folder of its own for each process and thread: a push and the follower of a link may decode the same file at
         // the same time.
         let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
         let partial = self.store.versions_dir().join(format!("{name}.{}-{thread}.partial", std::process::id()));
         let target = self.store.versions_dir().join(&name);
-        decode(&container, &partial)?;
+        match decode(&file, &source, &partial) {
+            Ok(_) => {}
+            Err(failure) if failure.exit == exit::REFUSED => {
+                let _ = fs::remove_dir_all(&partial);
+                return self.refuse(seen, format!("{} ({})", failure.message, failure.code));
+            }
+            Err(failure) => return Err(failure),
+        }
         let lock = lock_adoption(self.store)?;
         let live = self.live_now()?;
-        if let Some(done) = self.compare(&container, live.as_ref(), seen)? {
+        if let Some(done) = self.compare(&file, live.as_ref(), seen)? {
             let _ = fs::remove_dir_all(&partial);
             return Ok(done);
         }
         let site = put_in_place(&partial, &target)?;
         if pinned.is_none() {
-            if let Some(signer) = container.signed_by() {
-                save_publisher(self.store, &signer)?;
-            }
+            save_publisher(self.store, &file.sig.publisher)?;
         }
         let staged = Plan::load(self.store)?.mode == Mode::Staged;
         if !staged {

@@ -1,9 +1,8 @@
 //! `azproxy network`: the names of the proxies that get the same pages, and the one loop that does a thing for each of
 //! them.
 //!
-//! A network is a list of the proxy records of this computer ([`azlin_sdt::network`]). A page that is packaged for it is
-//! sealed to the key of each proxy, so each proxy reads the one file with its own key and no key is shared. Taking a proxy
-//! out raises the epoch of the network: the next file is sealed under a new key that the proxy cannot read.
+//! A network is a list of the proxy records of this computer ([`azlin_sdt::network`]). A deploy to it puts the one file on
+//! each proxy. Taking a proxy out raises the epoch of the network, and the proxy gets no further file.
 //!
 //! What is done for a network is done for each proxy in turn, one at a time. A proxy that fails does not stop the others:
 //! each failure is a line on `err`, the summary says how many did it, and the exit status is the one of the first failure.
@@ -122,7 +121,7 @@ fn add(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> 
     line.push_str(&format!(" {} now, epoch {}.\n", plural(network.members.len(), "proxy", "proxies"), network.epoch));
     say(out, &line)?;
     if !added.is_empty() {
-        say(out, "A file that was packaged before has no key slot for a proxy that was added. Package each site of the network again.\n")?;
+        say(out, "The next deploy to the network puts the file on the proxies that were added too.\n")?;
         say(out, &format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
     }
     Ok(exit::OK)
@@ -144,8 +143,8 @@ fn remove(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failur
     }
     home.save_network(&network)?;
     say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", taken.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
-    say(out, "The next file of each site is sealed under a new key, and the proxy cannot read it. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
-    say(out, &format!("Next: package every site of the network again: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
+    say(out, "A proxy that is out gets no further file. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
+    say(out, &format!("Next: azproxy site list --network {name}\n"))?;
     if crate::acme::acme_dir(home).is_dir() {
         say(out, &crate::cli::acme_key_left(&taken.join(", "), &format!("azproxy cert HOST --acme --network {name} --new-account")))?;
     }

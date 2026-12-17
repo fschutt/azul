@@ -1,4 +1,22 @@
-# The cut of the `.sdt` container in `azlin-sdt` (version 1 of the format)
+# The cut of the `.sdt` container in `azlin-sdt`
+
+## The zip form (version 2 of the format)
+
+A `.sdt` file that this build makes is a zip file. Its entries, in this order: `sdt.toml` (the signed bytes: the site, its
+hosts, its kind, the routes, the headers, the cache rules, the `[deploy]` table and a `[generated]` table with the version,
+the time, the generator, the site id, the suite, the publisher and the digest of every file), `sdt.sig` (the signature over
+the bytes of `sdt.toml`), then `files/...` sorted by name, then `variants/br/...` and `variants/gzip/...`
+(a compressed copy of a file that gets at least 5 percent smaller; the folder `variants/zstd/` is in the layout and this version
+makes and reads br and gzip). The build id is the digest of `azlin-sdt/v4 build` and the
+bytes of `sdt.toml`; rollout records name it. The reader (`sdtfile`) checks the signature, the table against the entries, and
+every file and every copy against its digest, and applies the caps of `Limits` (entries, bytes, ratio) before it inflates.
+The writer is `sdtfile::write`, the folder checks are `pack`, the converter from the first form is `convert`, and the
+templates are `templates`. The design is `azproxy_sdt_design_2026-12-16.md`, sections 3 to 5.
+
+A proxy reads only this form. The sealed container below is read by `azproxy package OLD.sdt NEW.sdt --site HOST` to make the
+zip form from it, and by nothing else; a proxy that is given it answers `sdt-old-form`.
+
+## The first form (a sealed container, version 1 of the format)
 
 The format is version 1 of the specification (`planning/pages-sdt.md`, sections 2.1 to 2.15). This crate writes and
 reads a part of it. What it does not write or read, it refuses with the code `sdt-not-in-cut` and one sentence. It never

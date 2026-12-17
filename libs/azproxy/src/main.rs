@@ -2,7 +2,7 @@
 //! the program, the time) are read here, once, and handed to the command line as values. It makes no
 //! network call and asks for no secret store at start: the keychain is made here behind a gate that is open
 //! (one command of the person is one explicit action), and no call reaches the keyring until a command needs the
-//! owner's keys (`package`, `connect --pin-owner`).
+//! owner's keys (`keychain::NEEDS_OWNER_KEYS`: `package`, `deploy`, `connect` and the others that sign).
 
 use std::{
     ffi::OsString,

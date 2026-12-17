@@ -3,6 +3,7 @@
 #   composer install --no-dev --optimize-autoloader
 #   php artisan config:clear
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

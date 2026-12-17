@@ -1,86 +1,91 @@
-use azlin_sdt::{network::Network, BridgeKey, Container, OpenOptions, Suite};
+use azlin_sdt::{
+    network::Network,
+    sdtfile::{self, OpenOptions, SdtFile},
+    BridgeKey, Limits as SdtLimits, Suite,
+};
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::home::ProxyRecord;
+use crate::{builds, home::ProxyRecord, store::Store};
 
 struct Bench {
     dir: TempDir,
     folder: PathBuf,
     home: Home,
-    keys: Vec<BridgeKey>,
 }
+
+const SDT_TOML: &str = "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Pages\"\nhosts = [\"pages.test\"]\nkind = \"static\"\n";
 
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-pages");
     let home = Home::new(dir.path().join("home"));
-    let mut keys = Vec::new();
     let mut network = Network::new("main").unwrap();
     for name in ["one", "two"] {
         let bridge = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
         home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
         network.add(name).unwrap();
-        keys.push(bridge);
     }
     home.save_network(&network).unwrap();
     std::fs::create_dir_all(dir.path().join("site")).unwrap();
+    std::fs::write(dir.path().join("site/sdt.toml"), SDT_TOML).unwrap();
     std::fs::write(dir.path().join("site/index.html"), b"<h1>one</h1>").unwrap();
     let folder = dir.path().join("site");
-    Bench { dir, folder, home, keys }
+    Bench { dir, folder, home }
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path, version: u64) -> PackRequest<'a> {
-    PackRequest { folder: &bench.folder, out, network: "main", site: "pages.test", version: Some(version), name: None, allow: Vec::new(), now: 1_800_000_000 }
+    PackRequest { folder: &bench.folder, out, version: Some(version), allow: &[], now: 1_800_000_000 }
+}
+
+/// The file at `path`, opened as a proxy opens it (no key is needed: nothing in it is sealed).
+fn opened(path: &Path) -> SdtFile {
+    sdtfile::open(&std::fs::read(path).unwrap(), &OpenOptions { limits: SdtLimits::default(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None }).unwrap()
 }
 
 #[test]
-fn a_folder_is_packed_for_every_proxy_of_a_network_and_the_build_is_listed_by_its_number() {
+fn a_folder_is_packed_with_the_owner_key_and_the_build_is_listed_by_its_number() {
     let bench = bench();
     let out = bench.dir.path().join("pages.sdt");
-    let made = pack(&bench.home, &request(&bench, &out, 7), &mut OsRng).unwrap();
-    assert_eq!((made.files, made.version, made.proxies), (1, 7, 2));
-    for key in &bench.keys {
-        let container = Container::open(std::fs::read(&out).unwrap(), &key.slot_secret, &OpenOptions::default()).unwrap();
-        assert_eq!((container.version(), container.root()), (7, made.root));
-    }
-    assert_eq!(builds::root_of(&bench.home, "pages.test", 7).unwrap(), made.root);
+    let built = pack(&bench.home, &request(&bench, &out, 7), &mut OsRng).unwrap();
+    let made = &built.made;
+    assert_eq!((made.files, made.version), (1, 7));
+    let file = opened(&out);
+    assert_eq!((file.build_id, file.meta.generated.as_ref().unwrap().version), (made.build_id, 7));
+    assert_eq!(file.sig.publisher, bench.home.owner_keys(false).unwrap().publisher());
+    assert_eq!(builds::root_of(&bench.home, "pages.test", 7).unwrap(), made.build_id);
     let again = pack(&bench.home, &request(&bench, &out, 8), &mut OsRng).unwrap();
-    assert_eq!(again.site_id, made.site_id, "the network keeps one id for the site");
+    assert_eq!(again.made.site_id, made.site_id, "a host keeps one id for its site");
 }
 
 #[test]
-fn a_secret_is_refused_unless_named_and_a_bad_site_or_network_is_refused_before_a_file_is_made() {
+fn a_secret_is_refused_unless_named_and_no_file_is_made_for_a_refusal() {
     let bench = bench();
     std::fs::write(bench.folder.join(".env"), b"KEY=1").unwrap();
     let out = bench.dir.path().join("pages.sdt");
     let refused = pack(&bench.home, &request(&bench, &out, 1), &mut OsRng).unwrap_err();
     assert_eq!((refused.exit, refused.code.as_str()), (2, "sdt-secret-name"));
     assert!(!out.exists());
-    let named = PackRequest { allow: vec![".env".to_string()], ..request(&bench, &out, 1) };
+    let allow = [".env".to_string()];
+    let named = PackRequest { allow: &allow, ..request(&bench, &out, 1) };
     pack(&bench.home, &named, &mut OsRng).unwrap();
     assert!(out.is_file());
-    assert_eq!(pack(&bench.home, &PackRequest { site: "A B", ..request(&bench, &out, 2) }, &mut OsRng).unwrap_err().exit, 64);
-    assert_eq!(pack(&bench.home, &PackRequest { network: "nope", ..request(&bench, &out, 2) }, &mut OsRng).unwrap_err().exit, 2);
 }
 
 #[test]
-fn a_local_pack_opens_with_the_throwaway_key_of_this_computer_and_keeps_it() {
+fn a_local_pack_is_signed_by_the_owner_key_and_the_site_keeps_one_id_and_no_build_is_listed() {
     let bench = bench();
     let out = bench.dir.path().join("local.sdt");
-    let local = LocalRequest { folder: &bench.folder, out: &out, version: Some(4), name: Some("Debug"), allow: Vec::new(), now: 1_800_000_000 };
+    let local = LocalRequest { folder: &bench.folder, out: &out, allow: Vec::new(), now: 1_800_000_000 };
     let made = pack_local(&bench.home, &local, &mut OsRng).unwrap();
-    assert_eq!((made.files, made.version, made.proxies, made.epoch), (1, 4, 1, 0));
-    let key = Store::new(local_state(&bench.home)).bridge_key().unwrap();
-    let container = Container::open(std::fs::read(&out).unwrap(), &key.slot_secret, &OpenOptions::default()).unwrap();
-    assert_eq!((container.version(), container.manifest().name.as_str(), container.root()), (4, "Debug", made.root));
-    assert_eq!(container.signed_by(), Some(bench.home.owner_keys(false).unwrap().publisher()));
-    // The same key the second time, and a file of this key does not open with the key of a proxy.
-    assert_eq!(local_public(&bench.home).unwrap(), Store::new(local_state(&bench.home)).bridge_public().unwrap());
-    let again = pack_local(&bench.home, &LocalRequest { version: Some(5), ..local }, &mut OsRng).unwrap();
-    assert_eq!(again.site_id, made.site_id);
-    assert!(Container::open(std::fs::read(&out).unwrap(), &bench.keys[0].slot_secret, &OpenOptions::default()).is_err());
-    assert!(builds::read(&bench.home, LOCAL_SITE).unwrap().is_empty(), "a local file is in no list of builds");
+    assert_eq!((made.files, made.version), (1, 1_800_000_000));
+    let file = opened(&out);
+    assert_eq!((file.build_id, file.sig.publisher), (made.build_id, bench.home.owner_keys(false).unwrap().publisher()));
+    let again = pack_local(&bench.home, &LocalRequest { now: 1_800_000_005, ..local }, &mut OsRng).unwrap();
+    assert_eq!((again.site_id, again.version), (made.site_id, 1_800_000_005));
+    assert!(builds::read(&bench.home, LOCAL_SITE).unwrap().is_empty() && builds::read(&bench.home, "pages.test").unwrap().is_empty(), "a local file is in no list of builds");
+    assert_eq!(local_state(&bench.home), bench.home.dir().join("serve"));
+    let _ = Store::new(local_state(&bench.home));
 }
 
 #[cfg(feature = "install")]

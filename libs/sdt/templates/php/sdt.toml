@@ -1,5 +1,6 @@
 # A PHP app. The app runner on the proxy starts PHP with the files of the folder app/ and gives it one request at a time.
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

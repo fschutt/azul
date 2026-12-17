@@ -2,6 +2,7 @@
 #   npm init gatsby
 #   npm run build
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

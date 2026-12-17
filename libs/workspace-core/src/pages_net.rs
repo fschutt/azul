@@ -212,7 +212,7 @@ pub struct DeployPlan {
 }
 
 impl DeployPlan {
-    /// `azproxy deploy FOLDER ...` for a folder, `azproxy push FILE ...` for a `.sdt`.
+    /// `azproxy deploy FOLDER ...` for a folder, `azproxy deploy FILE ...` for a `.sdt`.
     #[must_use]
     pub fn command(&self, source: &DeploySource) -> String {
         match source {
@@ -221,10 +221,9 @@ impl DeployPlan {
                 .arg(folder)
                 .flag("--network", &self.site.network)
                 .flag("--site", &self.site.host)
-                .flag("--out", &format!("{}.sdt", self.site.host))
                 .number("--version", self.version)
                 .finish(),
-            DeploySource::Sdt(file) => Line::new("azproxy").word("push").arg(file).flag("--network", &self.site.network).flag("--site", &self.site.host).finish(),
+            DeploySource::Sdt(file) => Line::new("azproxy").word("deploy").arg(file).flag("--network", &self.site.network).flag("--site", &self.site.host).finish(),
         }
     }
 }
@@ -258,10 +257,10 @@ pub struct RolloutPlan {
 }
 
 impl RolloutPlan {
-    /// `azproxy rollout PERCENT --site HOST --version N [--old N] --network NAME`.
+    /// `azproxy deploy --percent PERCENT --site HOST --version N [--old N] --network NAME`.
     #[must_use]
     pub fn command(&self) -> String {
-        let mut line = Line::new("azproxy").word("rollout").word(&self.percent.to_string()).flag("--site", &self.site.host).number("--version", self.new);
+        let mut line = Line::new("azproxy").word("deploy").flag("--percent", &self.percent.to_string()).flag("--site", &self.site.host).number("--version", self.new);
         if let Some(old) = self.old {
             line = line.number("--old", old);
         }

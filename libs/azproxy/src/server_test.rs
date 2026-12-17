@@ -14,7 +14,7 @@ use crate::fixtures::{container, keyset, open, small_site, SITE};
 fn decoded(dir: &TempDir, name: &str, version: u64, files: &[(&str, &[u8])]) -> Site {
     let keys = keyset();
     let (bytes, _) = container(&keys, SITE, version, files);
-    crate::site::decode(&open(bytes, &keys), &dir.path().join(name)).unwrap();
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join(name)).unwrap();
     Site::load(&dir.path().join(name)).unwrap()
 }
 

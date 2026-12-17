@@ -263,7 +263,7 @@ fn the_other_source_asks_for_a_file() {
     open(&mut ws, form.clone());
     press(&mut ws, act(DeployAct::Source(SourceKind::Sdt)));
     let (_, dom) = shown(&ws, &form);
-    assert!(said_on(&dom).contains("azproxy push FILE"), "{}", said_on(&dom));
+    assert!(said_on(&dom).contains("azproxy deploy FILE"), "{}", said_on(&dom));
 }
 
 #[test]
@@ -289,10 +289,10 @@ fn the_rollout_form_offers_the_versions_the_steps_and_the_command() {
         ],
         &["workspace-deploy-percent-30"],
     );
-    assert!(said_on(&dom).contains("azproxy rollout 25"), "{}", said_on(&dom));
+    assert!(said_on(&dom).contains("azproxy deploy --percent 25"), "{}", said_on(&dom));
     press(&mut ws, act(DeployAct::Percent(100)));
     let (_, dom) = shown(&ws, &form);
-    assert!(said_on(&dom).contains("azproxy rollout 100"));
+    assert!(said_on(&dom).contains("azproxy deploy --percent 100"));
 }
 
 #[test]
