@@ -27,13 +27,19 @@ fn rows_heard(log: &mut RefAny) -> Vec<usize> {
     log.downcast_ref::<RowLog>().expect("a RowLog").seen.clone()
 }
 
-/// Rows `first..first + count` of a list, three text cells each.
+/// The text cells of a row.
+const CELLS: usize = 3;
+
+/// The nodes of a row: the row, then each cell as a box with its text.
+const ROW_NODES: usize = 1 + 2 * CELLS;
+
+/// Rows `first..first + count` of a list, `CELLS` text cells each.
 fn rows(first: usize, count: usize) -> ListViewRowVec {
     ListViewRowVec::from_vec(
         (first..first + count)
             .map(|i| ListViewRow {
                 cells: DomVec::from_vec(
-                    (0..3)
+                    (0..CELLS)
                         .map(|c| {
                             Dom::create_text_do_not_use_without_block_level_wrapper(format!("r{i}c{c}"))
                         })
@@ -55,6 +61,11 @@ fn window(first: usize, count: usize, total: usize) -> ListView {
 /// The nodes of a styled list.
 fn nodes(lv: ListView) -> usize {
     StyledDom::create_from_dom(lv.dom()).node_count()
+}
+
+/// The node of row `local` of the window in a [`page`].
+fn row_node(local: usize) -> DomNodeId {
+    node(9 + ROW_NODES * local)
 }
 
 fn node(idx: usize) -> DomNodeId {
@@ -124,7 +135,7 @@ fn a_screen_reader_hears_the_place_of_a_row_in_the_whole_list_and_the_size_of_th
 }
 
 /// A page of a windowed list: the list is node 2, its header 3, the column 4 (> label 5 > text 6),
-/// the rows box 7, the spacer above 8, row `i` of the window at `9 + i`.
+/// the rows box 7, the spacer above 8, row `i` of the window at `9 + ROW_NODES * i` (a row, then its cells with their texts).
 fn page(lv: ListView) -> StyledDom {
     let page = Dom::create_div().with_children(vec![Dom::create_div(), lv.dom(), Dom::create_div()].into());
     StyledDom::create_from_dom(page)
@@ -135,7 +146,7 @@ fn key_in_window(
     local_row: usize,
     key: VirtualKeyCode,
 ) -> (Update, Vec<CallbackChange>) {
-    rv::press(styled, node(9 + local_row), key, &[]).expect("a row carries a key handler")
+    rv::press(styled, row_node(local_row), key, &[]).expect("a row carries a key handler")
 }
 
 fn log_and_list(first: usize, count: usize, total: usize) -> (RefAny, StyledDom) {
@@ -150,7 +161,7 @@ fn a_key_that_stays_in_the_window_moves_the_focus_and_the_selection_as_in_a_whol
     let (mut log, styled) = log_and_list(100, 20, 1_000);
     let (_, changes) = key_in_window(&styled, 5, VirtualKeyCode::Down);
     assert_eq!(rows_heard(&mut log), vec![106], "the row's place in the whole list");
-    assert_eq!(rv::focus_request(&changes), Some(node(9 + 6)));
+    assert_eq!(rv::focus_request(&changes), Some(row_node(6)));
     assert!(rv::prevented(&changes));
 }
 
