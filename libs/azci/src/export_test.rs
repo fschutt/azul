@@ -255,6 +255,13 @@ fn names_and_folders_are_safe() {
     assert!(env_name("A_1").is_ok());
     assert!(env_name("A B").is_err());
     assert!(env_name("1A").is_err());
+    // a name that would carry a command into `export NAME=` is refused with the name quoted in the message
+    for hostile in ["A;touch x;B", "A$(id)", "A`id`", "A\nB=1", "A=B", "A-B", "", "A\u{e9}", "A&B", "A|B", "A B;C"] {
+        let why = env_name(hostile).unwrap_err();
+        assert!(why.contains("is not one a shell can export") && why.contains(&format!("{hostile:?}")), "{why}");
+    }
+    // names such as PATH pass, as they do on GitHub
+    assert!(env_name("PATH").is_ok() && env_name("BASH_ENV").is_ok() && env_name("_A").is_ok());
 }
 
 #[test]
