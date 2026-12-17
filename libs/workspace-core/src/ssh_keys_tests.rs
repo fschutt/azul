@@ -160,3 +160,24 @@ fn a_key_has_a_second_fingerprint_and_an_id_from_the_sha_384_of_its_public_part(
     assert_ne!(key_id(&blob_of_line(&generate("t").unwrap().public_line).unwrap()), id);
 }
 
+
+/// S653: the folder of a private key is `rwx------` all the way up from where it is made.
+#[cfg(unix)]
+#[test]
+fn a_private_key_file_is_0600_in_folders_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    use crate::ssh_keys::write_private_file;
+
+    under_umask_002(
+        module_path!(),
+        "a_private_key_file_is_0600_in_folders_of_0700_under_umask_002",
+        |base| {
+            let dir = base.join("share").join("keys");
+            let path = write_private_file(&dir, "id", "key", b"secret").unwrap();
+            assert_eq!(mode_bits(&path), 0o600, "the key file");
+            assert_eq!(mode_bits(&dir), 0o700, "the key folder");
+            assert_eq!(mode_bits(dir.parent().unwrap()), 0o700, "the folder above it");
+        },
+    );
+}

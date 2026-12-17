@@ -745,13 +745,13 @@ pub fn place(
     now_unix: u64,
 ) -> Result<Registration, String> {
     let paths = places.app(entry.key);
-    std::fs::create_dir_all(&paths.install).map_err(|e| not_writable(&paths.install, &e))?;
+    azul_storage::durable::create_private_dirs(&paths.install).map_err(|e| not_writable(&paths.install, &e))?;
     settle(&paths);
     let next = paths.install.join("next");
     let _ = std::fs::remove_dir_all(&next);
     let program = entry.file_name(places.os);
     let laid_out = (|| -> Result<(), String> {
-        std::fs::create_dir_all(&next).map_err(|e| not_writable(&paths.install, &e))?;
+        azul_storage::durable::create_private_dirs(&next).map_err(|e| not_writable(&paths.install, &e))?;
         copy_verified(verified, &next.join(&program))?;
         #[cfg(unix)]
         {
@@ -759,7 +759,7 @@ pub fn place(
             std::fs::set_permissions(next.join(&program), std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| not_writable(&paths.install, &e))?;
         }
-        std::fs::write(next.join(PROGRAM_HASH_FILE), verified.sha256())
+        write_bytes(&next.join(PROGRAM_HASH_FILE), verified.sha256().as_bytes())
             .map_err(|e| not_writable(&paths.install, &e))?;
         write_json(&next.join(RELEASE_FILE), release).map_err(|e| not_writable(&paths.install, &e))
     })();
@@ -1078,7 +1078,7 @@ fn remove_app(places: &Places, entry: &AppEntry, paths: &AppPaths) -> Result<(),
 fn put_back_marks(marks: Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
     for (file, bytes) in marks {
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            azul_storage::durable::create_private_dirs(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         write_bytes(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
     }
@@ -3984,5 +3984,28 @@ mod model_tests {
             newer_than("2.0.1", "2.0.0") && newer_than("2.1", "2.0.9") && newer_than("10.0", "9.9")
         );
         assert!(!newer_than("2.0", "2.0.0") && !newer_than("1.9.9", "2.0.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_install_tree_and_its_files_are_0700_and_0600_under_umask_002() {
+        use azul_storage::testing::{mode_bits, under_umask_002};
+
+        under_umask_002(
+            module_path!(),
+            "the_install_tree_and_its_files_are_0700_and_0600_under_umask_002",
+            |base| {
+                let p = places(base, Os::Linux);
+                place(&p, writer(), &file_with(base, "v1"), &release("1.0.0"), Channel::Stable, 1).unwrap();
+                let paths = p.app("azwriter");
+                assert_eq!(mode_bits(&base.join(".azlin")), 0o700, "the azlin folder");
+                assert_eq!(mode_bits(&p.install_dir), 0o700, "the apps folder");
+                assert_eq!(mode_bits(&paths.install), 0o700, "the folder of the app");
+                assert_eq!(mode_bits(&paths.current()), 0o700, "the installed version");
+                assert_eq!(mode_bits(&paths.current().join(PROGRAM_HASH_FILE)), 0o600, "the program hash");
+                assert_eq!(mode_bits(&paths.current().join(RELEASE_FILE)), 0o600, "the release file");
+                assert_eq!(mode_bits(&paths.registry), 0o700, "the registry folder");
+            },
+        );
     }
 }

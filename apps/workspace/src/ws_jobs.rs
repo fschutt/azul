@@ -531,7 +531,7 @@ fn read_facts(services: &Services, target: &Target, domain: &str, limits: &Limit
 /// run. A file that cannot be written costs nothing: the next run asks again.
 fn keep_releases(path: &std::path::Path, cache: &ReleaseCache) {
     if let Ok(text) = serde_json::to_vec(cache) {
-        let _kept = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
+        let _kept = azul_appkit::update::write_bytes(path, &text);
     }
 }
 
@@ -592,7 +592,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             WsResult::ApplyLink { domain, result }
         }
         WsJob::SaveText { path, text } => {
-            let saved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
+            let saved = azul_appkit::update::write_bytes(&path, text.as_bytes());
             WsResult::TextSaved(match saved {
                 Ok(()) => Ok(path),
                 Err(_) => Err(Words::new("azworkspace-model-save-failed").arg("path", path.display())),

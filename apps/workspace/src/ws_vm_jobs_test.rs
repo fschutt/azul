@@ -355,3 +355,22 @@ fn a_watch_tick_asks_the_order_page_and_nothing_else() {
     assert_eq!(shop.cart_adds(), 0);
     assert!(shop.requests().iter().all(|r| r.path == "/cart.php"));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_pending_key_file_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_pending_key_file_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let services = Services::sample();
+            let mut env = env_in(&services, "umask");
+            env.dir = base.join("workspace");
+            let Answer::Key(Ok(_)) = run(Job::Key { env: env.clone(), role: ServerRole::Mail, label: "test".to_string() }, &limits()) else { panic!("the job answers with a key") };
+            assert_eq!(mode_bits(&env.dir.join(PENDING_FILE)), 0o600, "the pending key file");
+            assert_eq!(mode_bits(&env.dir), 0o700, "the workspace folder");
+        },
+    );
+}

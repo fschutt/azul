@@ -720,3 +720,21 @@ fn the_state_op_shows_the_step_the_key_and_the_verdict_and_no_secret() {
     assert_eq!(state["step"], "sent");
     assert!(!state.to_string().contains("ticket-token-BBBB2222"));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_port25_note_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_port25_note_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let path = base.join("state").join("port25.json");
+            let answer = run(Job::Keep { path: path.clone(), text: "{}".to_string() }, &Limits::default());
+            assert!(matches!(answer, Answer::Kept(Ok(()))));
+            assert_eq!(mode_bits(&path), 0o600, "the note");
+            assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+        },
+    );
+}

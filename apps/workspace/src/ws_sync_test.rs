@@ -348,3 +348,20 @@ fn the_upload_side_is_read_and_its_trouble_with_the_storage_is_a_line() {
     let keys: Vec<String> = lines(&ws).into_iter().map(|line| line.words.key).collect();
     assert_eq!(keys, vec!["azworkspace-sync-code-credentials", "azworkspace-sync-code-storage-down"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_settings_file_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_settings_file_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let path = base.join("state").join("sync-settings.json");
+            keep_settings(&path, &[]);
+            assert_eq!(mode_bits(&path), 0o600, "the settings file");
+            assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+        },
+    );
+}

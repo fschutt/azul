@@ -880,7 +880,7 @@ pub fn save(dir: &Path, workspace: &Workspace, limits: &Limits) -> Outcome<()> {
     if json.len() > limits.saved_file_bytes {
         return Err(Words::new("azworkspace-model-too-big").arg("path", dir.display()));
     }
-    fs::create_dir_all(dir).map_err(|_| failed())?;
+    azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
     let temporary = dir.join(format!("{FILE}.new"));
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
