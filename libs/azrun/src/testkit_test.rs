@@ -44,6 +44,37 @@ impl Drop for Scratch {
     }
 }
 
+/// The command that starts the fake app: this test program, running the test `fake_app_entry`.
+#[must_use]
+pub fn fake_app_command() -> Vec<String> {
+    vec![std::env::current_exe().unwrap().display().to_string(), "fake_app_entry".to_string(), "--nocapture".to_string(), "--test-threads".to_string(), "1".to_string()]
+}
+
+/// An `sdt.toml` of the author's form for a site that runs the fake app (the port comes in `AZRUN_FAKE_APP_PORT`).
+#[must_use]
+pub fn author_toml(host: &str, limits: &str, extra: &str) -> String {
+    author_toml_env(host, limits, "", extra)
+}
+
+/// [`author_toml`] with more lines in `[run.env]`.
+#[must_use]
+pub fn author_toml_env(host: &str, limits: &str, env_extra: &str, extra: &str) -> String {
+    author_toml_full(host, limits, "", env_extra, extra)
+}
+
+/// [`author_toml_env`] with more lines in `[run]` (`overlap = true`).
+#[must_use]
+pub fn author_toml_full(host: &str, limits: &str, run_extra: &str, env_extra: &str, extra: &str) -> String {
+    let command: Vec<String> = fake_app_command().iter().map(|word| format!("{word:?}")).collect();
+    format!(
+        "format = 2\n[site]\nname = \"Test\"\nhosts = [\"{host}\"]\nkind = \"wasix\"\n[run]\nmodule = \"files/app.wasm\"\ncommand = [{}]\nworkdir = \"/app\"\nsecrets = [\"APP_SECRET\"]\n{run_extra}\nlimits = {{ {limits} }}\n\
+         [run.env]\nAZRUN_FAKE_APP_PORT = \"${{PORT}}\"\nAZRUN_TEST_SECRET = \"${{secret:APP_SECRET}}\"\nHOST_SEEN = \"${{HOST}}\"\n{env_extra}\n\
+         [[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 1\nexclusive = true\n\
+         [health]\npath = \"/health\"\nexpect = [200]\nwait_seconds = 20\ninterval_seconds = 5\nfail_after = 2\n{extra}",
+        command.join(", ")
+    )
+}
+
 fn respond(stream: &mut TcpStream, status: &str, headers: &[(&str, &str)], body: &[u8], with_length: bool) {
     let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
     for (name, value) in headers {

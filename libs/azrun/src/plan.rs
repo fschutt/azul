@@ -1,0 +1,230 @@
+//! What one instance needs to know: the announcement of the proxy (which site, which version, where its files are, which secrets
+//! are set) and the `[run]`, `[health]` and the other tables of the version's `sdt.toml`, read with the reader of azlin-sdt.
+//!
+//! The proxy has checked the file (signature, digests, caps) before it announces it, so azrun reads the `sdt.toml` of the version
+//! folder as the file that was signed. The announcement is JSON with a cap; every name in it is checked again here, because the
+//! socket is the one place where text from outside the program becomes a path and a command.
+
+use std::path::{Component, Path, PathBuf};
+
+use azlin_sdt::{
+    limits::Limits as SdtLimits,
+    sitemeta::{self, Kind, Mode as SdtMode, Options, SiteMeta},
+    sitemeta_run::{Health, Run},
+};
+
+/// How a version takes part: it becomes the live one, it waits to be switched, or it is a preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Starts and becomes the live version as soon as it is healthy.
+    Live,
+    /// Starts and stays until a switch call makes it live.
+    Candidate,
+    /// Starts on the folders its mounts name for a preview and stops after the idle minutes.
+    Preview,
+}
+
+impl Mode {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Live => "live",
+            Mode::Candidate => "candidate",
+            Mode::Preview => "preview",
+        }
+    }
+}
+
+/// The call that announces a version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announce {
+    pub site: String,
+    pub version: u64,
+    /// The folder of the version: `sdt.toml` and `tree/` are in it.
+    pub dir: PathBuf,
+    pub mode: Mode,
+    /// The secrets that are set for the site, by name.
+    pub secrets: Vec<(String, String)>,
+}
+
+/// A host name: lower-case letters, digits, `-` and `.`, at most 253 bytes.
+#[must_use]
+pub fn host_ok(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+        && !host.contains("..")
+        && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+}
+
+fn secret_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.starts_with(|c: char| c.is_ascii_uppercase()) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// A path that is absolute and has no `.` or `..` part.
+#[must_use]
+pub fn plain_absolute(path: &Path) -> bool {
+    path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+}
+
+impl Announce {
+    /// Reads the JSON of the call: `{"site":"HOST","version":N,"dir":"/abs/path","mode":"live","secrets":{"NAME":"value"}}`.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for a call that is no JSON, lacks a key, or holds a name that is not allowed.
+    pub fn from_json(text: &str) -> Result<Announce, String> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("the call is not JSON: {error}"))?;
+        let object = value.as_object().ok_or("the call is a JSON object")?;
+        let site = object.get("site").and_then(|v| v.as_str()).ok_or("the call needs \"site\": the host of the site")?;
+        if !host_ok(site) {
+            return Err(format!("site {site:?} is a host name of lower-case letters, digits, - and ."));
+        }
+        let version = object.get("version").and_then(serde_json::Value::as_u64).ok_or("the call needs \"version\": the number of the version")?;
+        let dir = PathBuf::from(object.get("dir").and_then(|v| v.as_str()).ok_or("the call needs \"dir\": the folder of the version")?);
+        if !plain_absolute(&dir) || dir.as_os_str().len() > 1024 {
+            return Err(format!("dir {} is an absolute path without . and .. parts", dir.display()));
+        }
+        let mode = match object.get("mode").and_then(|v| v.as_str()) {
+            None | Some("live") => Mode::Live,
+            Some("candidate") => Mode::Candidate,
+            Some("preview") => Mode::Preview,
+            Some(other) => return Err(format!("mode {other:?} is live, candidate or preview")),
+        };
+        let mut secrets = Vec::new();
+        if let Some(found) = object.get("secrets") {
+            let map = found.as_object().ok_or("\"secrets\" is an object of names and values")?;
+            if map.len() > 64 {
+                return Err(format!("{} secrets are given and the most is 64", map.len()));
+            }
+            for (name, value) in map {
+                let value = value.as_str().ok_or_else(|| format!("the secret {name} is text"))?;
+                if !secret_name_ok(name) {
+                    return Err(format!("the secret name {name:?} is written with A-Z, 0-9 and _, starting with a letter"));
+                }
+                if value.len() > 4096 || value.contains('\0') {
+                    return Err(format!("the value of the secret {name} is over 4096 bytes or holds a NUL"));
+                }
+                secrets.push((name.clone(), value.to_string()));
+            }
+        }
+        Ok(Announce { site: site.to_string(), version, dir, mode, secrets })
+    }
+
+    /// The JSON of the call, as the proxy writes it.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let secrets: serde_json::Map<String, serde_json::Value> = self.secrets.iter().map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone()))).collect();
+        serde_json::json!({ "site": self.site, "version": self.version, "dir": self.dir.display().to_string(), "mode": self.mode.word(), "secrets": secrets }).to_string()
+    }
+}
+
+/// One version, ready to be started.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub site: String,
+    /// The first host of the site: `${HOST}` and the `Host` of the health check.
+    pub host: String,
+    pub version: u64,
+    pub mode: Mode,
+    pub dir: PathBuf,
+    pub tree: PathBuf,
+    pub run: Run,
+    pub health: Health,
+    pub secrets: Vec<(String, String)>,
+}
+
+impl Plan {
+    /// Reads the `sdt.toml` of the version folder and makes the plan.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when the file cannot be read or parsed, when the site is not of the kind `wasix`, when `tree/` is missing or when a
+    /// secret that `[run]` lists is not set.
+    pub fn load(announce: &Announce, program_version: &str) -> Result<Plan, String> {
+        Plan::load_as(announce, &Options { mode: SdtMode::Built, program_version: program_version.to_string() })
+    }
+
+    /// [`Plan::load`] with the reader's options: `Mode::Author` reads the file in the form an author writes it (a folder that is not
+    /// packaged, and the tests).
+    ///
+    /// # Errors
+    ///
+    /// As [`Plan::load`].
+    pub fn load_as(announce: &Announce, options: &Options) -> Result<Plan, String> {
+        let file = announce.dir.join("sdt.toml");
+        let text = std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let meta = sitemeta::parse(&text, options, &SdtLimits::default()).map_err(|error| error.to_string())?;
+        Plan::from_meta(announce, &meta)
+    }
+
+    /// The plan of a version whose `sdt.toml` is read already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plan::load`].
+    pub fn from_meta(announce: &Announce, meta: &SiteMeta) -> Result<Plan, String> {
+        if meta.site.kind != Kind::Wasix {
+            return Err(format!("{} is of the kind {}, and azrun runs the kind wasix", announce.site, meta.site.kind.word()));
+        }
+        let run = meta.run.clone().ok_or("sdt.toml has no [run] table")?;
+        if !run.server {
+            return Err("[run] server = false (a program that builds files and has no port) is not run by this version of azrun".to_string());
+        }
+        let host = meta.site.hosts.first().cloned().ok_or("sdt.toml names no host")?;
+        if !meta.site.hosts.iter().any(|name| *name == announce.site) {
+            return Err(format!("the site {} is not one of the hosts of this sdt.toml ({})", announce.site, meta.site.hosts.join(", ")));
+        }
+        let tree = announce.dir.join("tree");
+        if !tree.is_dir() {
+            return Err(format!("{} is not a folder: the version needs its tree/ before it is announced", tree.display()));
+        }
+        for name in &run.secrets {
+            if !announce.secrets.iter().any(|(have, _)| have == name) {
+                return Err(format!("the secret {name} is not set for {}: azproxy set --site {} --secret {name} --generate", announce.site, announce.site));
+            }
+        }
+        let secrets: Vec<(String, String)> = announce.secrets.iter().filter(|(name, _)| run.secrets.contains(name)).cloned().collect();
+        let health = meta.health.clone().unwrap_or(Health { path: "/".to_string(), expect: vec![200], wait_seconds: run.limits.start_seconds, interval_seconds: 30, fail_after: 3 });
+        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets })
+    }
+
+    /// The values of the secrets, for the lines of a log to be cleaned of them.
+    #[must_use]
+    pub fn secret_values(&self) -> Vec<String> {
+        self.secrets.iter().map(|(_, value)| value.clone()).collect()
+    }
+}
+
+/// A text with `${HOST}`, `${PORT}` and `${secret:NAME}` filled in. A placeholder that has no value is an error.
+///
+/// # Errors
+///
+/// A sentence naming the placeholder that cannot be filled.
+pub fn expand(text: &str, host: &str, port: Option<u16>, secrets: &[(String, String)]) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let end = after.find('}').ok_or("a ${ without its }")?;
+        let inside = &after[..end];
+        match inside {
+            "HOST" => out.push_str(host),
+            "PORT" => out.push_str(&port.ok_or("${PORT} is used where the program has no port (a job has none)")?.to_string()),
+            _ => {
+                let name = inside.strip_prefix("secret:").ok_or_else(|| format!("${{{inside}}} is no placeholder"))?;
+                let value = secrets.iter().find(|(have, _)| have == name).map(|(_, value)| value).ok_or_else(|| format!("the secret {name} is not set"))?;
+                out.push_str(value);
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "plan_test.rs"]
+mod tests;

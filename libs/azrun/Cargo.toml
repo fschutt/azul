@@ -12,6 +12,10 @@ description = """
 publish = false
 
 [dependencies]
+# The reader of sdt.toml (the tables [run], [health] and the rest), and the random source behind the request ids.
+azlin-sdt = { path = "../sdt" }
+# The state of the runner and its answers are JSON, as they are in azproxy (same version, same features).
+serde_json = "1"
 # kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and
 # version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
 libc = "0.2"

@@ -1,0 +1,167 @@
+//! The folders a version sees: the tree (the files of the version, read only), and the persistent folders of the site, which stay
+//! between versions. A preview runs on what each folder says it wants: a copy that is thrown away (`copy`), the live folder
+//! (`ro`), or an empty folder (`empty`). While no version of the site has ever been live, a preview uses the live folders, so
+//! that the work of the installer stays.
+//!
+//! The persistent folders are made with mode 0750 and files get 0640 from the umask of the service, so the proxy, which is in the
+//! group of the runner, reads the uploads and nobody else does. The guest has no chmod; the folders are as the host made them.
+
+use std::{
+    fs,
+    io,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
+
+use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
+
+use crate::{
+    plan::{Mode, Plan},
+    quota,
+};
+
+/// One folder of a version: the path on the machine and the path the guest sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountPath {
+    pub guest: String,
+    pub host: PathBuf,
+    /// For a persistent folder: its name, quota in MiB and whether the gate keeps other users away while a job holds it.
+    pub persist: Option<Persist>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Persist {
+    pub name: String,
+    pub quota_mb: u64,
+    pub exclusive: bool,
+    /// The live folder of the site, which the quota check looks at (a preview's own copy is not checked).
+    pub live: bool,
+}
+
+/// Makes a folder with mode 0750 (and its parents).
+///
+/// # Errors
+///
+/// The error of the file system.
+pub fn make_private_dir(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o750).create(path)
+}
+
+/// The folder of a persistent mount of the live site: `home/mounts/SITE/NAME`, or `NAME@vN` for a mount whose scope is the version.
+#[must_use]
+pub fn live_folder(home: &Path, site: &str, name: &str, version: u64, per_version: bool) -> PathBuf {
+    let leaf = if per_version { format!("{name}@v{version}") } else { name.to_string() };
+    home.join("mounts").join(site).join(leaf)
+}
+
+/// The folder a preview works on, thrown away when it ends: `home/previews/SITE/vN/NAME`.
+#[must_use]
+pub fn preview_folder(home: &Path, site: &str, version: u64, name: &str) -> PathBuf {
+    home.join("previews").join(site).join(format!("v{version}")).join(name)
+}
+
+/// Copies a folder, at most `max_bytes` of files and `max_entries` entries; a link is skipped.
+///
+/// # Errors
+///
+/// A sentence when the copy would pass a cap, or the error of the file system.
+pub fn copy_tree(from: &Path, to: &Path, max_bytes: u64, max_entries: usize) -> Result<(), String> {
+    let mut bytes = 0u64;
+    let mut entries = 0usize;
+    let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((source, target)) = pending.pop() {
+        make_private_dir(&target).map_err(|error| format!("{}: {error}", target.display()))?;
+        let Ok(read) = fs::read_dir(&source) else { continue };
+        for entry in read.flatten() {
+            entries += 1;
+            if entries > max_entries {
+                return Err(format!("{} holds more than {max_entries} entries: the copy for a preview stops here", from.display()));
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            let destination = target.join(entry.file_name());
+            if kind.is_dir() {
+                pending.push((entry.path(), destination));
+            } else if kind.is_file() {
+                bytes += entry.metadata().map_or(0, |meta| meta.len());
+                if bytes > max_bytes {
+                    return Err(format!("{} holds more than {} MiB: the copy for a preview stops here", from.display(), max_bytes / (1024 * 1024)));
+                }
+                fs::copy(entry.path(), &destination).map_err(|error| format!("{}: {error}", destination.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The folders of a version, made and filled as its mode says. `has_been_live` says whether the site has had a live version.
+///
+/// # Errors
+///
+/// A sentence for a folder that cannot be made or copied.
+pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize) -> Result<Vec<MountPath>, String> {
+    let mut paths = Vec::new();
+    for mount in &plan.run.mounts {
+        match &mount.source {
+            MountSource::Tree => paths.push(MountPath { guest: mount.guest.clone(), host: plan.tree.clone(), persist: None }),
+            MountSource::Persist { name, quota_mb, exclusive, preview, version_scope } => {
+                let live = live_folder(home, &plan.site, name, plan.version, *version_scope);
+                let preview_run = plan.mode == Mode::Preview && has_been_live;
+                let (host, is_live) = if preview_run {
+                    match preview {
+                        PreviewMode::ReadOnly => (live.clone(), false),
+                        PreviewMode::Empty => (preview_folder(home, &plan.site, plan.version, name), false),
+                        PreviewMode::Copy => (preview_folder(home, &plan.site, plan.version, name), false),
+                    }
+                } else {
+                    (live.clone(), true)
+                };
+                if preview_run && *preview == PreviewMode::Copy {
+                    let _ = fs::remove_dir_all(&host);
+                    if live.is_dir() {
+                        copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
+                    }
+                } else if preview_run && *preview == PreviewMode::Empty {
+                    let _ = fs::remove_dir_all(&host);
+                }
+                make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
+                paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, live: is_live }) });
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// Removes what a preview made (its copies and empty folders).
+pub fn drop_preview(home: &Path, site: &str, version: u64) {
+    let _ = fs::remove_dir_all(home.join("previews").join(site).join(format!("v{version}")));
+}
+
+/// Makes the folder of the secrets of a version and writes one 0400 file for each. Returns the folder.
+///
+/// # Errors
+///
+/// A sentence for a folder or a file that cannot be written.
+pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = run_dir.join("secrets");
+    let _ = fs::remove_dir_all(&dir);
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for (name, value) in &plan.secrets {
+        let file = dir.join(name);
+        fs::write(&file, value).map_err(|error| format!("{}: {error}", file.display()))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    // The folder is read by the guest, which runs as the service user: the files are mode 0400 (the guest reads them as the user that owns them) and the folder is not
+    // reachable by anybody else.
+    Ok(dir)
+}
+
+/// The quota check of every persistent folder of the live site. Returns the marker state of each folder.
+#[must_use]
+pub fn check_quotas(paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {
+    paths.iter().filter_map(|path| path.persist.as_ref().filter(|persist| persist.live).map(|persist| (persist.name.clone(), quota::check(&path.host, persist.quota_mb, max_entries)))).collect()
+}
+
+#[cfg(test)]
+#[path = "mounts_test.rs"]
+mod tests;

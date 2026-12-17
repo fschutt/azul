@@ -1,0 +1,118 @@
+use std::os::unix::fs::PermissionsExt;
+
+use azlin_sdt::{
+    sitemeta::{self, Mode as SdtMode, Options},
+    sitemeta_run::{MountSource, PreviewMode},
+};
+
+use super::*;
+use crate::{
+    plan::{Announce, Mode},
+    testkit::{author_toml, Scratch},
+};
+
+fn plan(scratch: &Scratch, mode: Mode, preview: PreviewMode) -> Plan {
+    let dir = scratch.path().join("version");
+    fs::create_dir_all(dir.join("tree")).unwrap();
+    let text = author_toml("blog.test", "memory_mb = 64", "");
+    let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
+    let announce = Announce { site: "blog.test".to_string(), version: 2, dir, mode, secrets: vec![("APP_SECRET".to_string(), "value-of-the-secret".to_string())] };
+    let mut plan = Plan::from_meta(&announce, &meta).unwrap();
+    for mount in &mut plan.run.mounts {
+        if let MountSource::Persist { preview: have, .. } = &mut mount.source {
+            *have = preview;
+        }
+    }
+    plan
+}
+
+fn home(scratch: &Scratch) -> PathBuf {
+    scratch.path().join("home")
+}
+
+#[test]
+fn the_live_version_gets_the_tree_and_the_live_folder_of_each_persistent_mount() {
+    let scratch = Scratch::new("mounts");
+    let plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
+    let paths = prepare(&home(&scratch), &plan, false, 1000).unwrap();
+    assert_eq!(paths.len(), 2);
+    assert_eq!((paths[0].guest.as_str(), paths[0].host.as_path()), ("/app", plan.tree.as_path()));
+    assert_eq!(paths[1].host, home(&scratch).join("mounts/blog.test/db"));
+    assert!(paths[1].host.is_dir());
+    assert_eq!(fs::metadata(&paths[1].host).unwrap().permissions().mode() & 0o777, 0o750);
+    let persist = paths[1].persist.as_ref().unwrap();
+    assert_eq!((persist.name.as_str(), persist.quota_mb, persist.exclusive, persist.live), ("db", 1, true, true));
+}
+
+#[test]
+fn a_preview_copies_the_live_folder_and_the_copy_is_thrown_away() {
+    let scratch = Scratch::new("mounts2");
+    let live_plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
+    let live = prepare(&home(&scratch), &live_plan, false, 1000).unwrap();
+    fs::write(live[1].host.join("posts.sqlite"), b"live data").unwrap();
+    let preview_plan = plan(&scratch, Mode::Preview, PreviewMode::Copy);
+    let preview = prepare(&home(&scratch), &preview_plan, true, 1000).unwrap();
+    assert_ne!(preview[1].host, live[1].host);
+    assert_eq!(fs::read(preview[1].host.join("posts.sqlite")).unwrap(), b"live data");
+    assert!(!preview[1].persist.as_ref().unwrap().live, "a preview's own copy is not checked against the quota");
+    fs::write(preview[1].host.join("posts.sqlite"), b"changed in the preview").unwrap();
+    assert_eq!(fs::read(live[1].host.join("posts.sqlite")).unwrap(), b"live data", "the live folder is not touched");
+    drop_preview(&home(&scratch), "blog.test", 2);
+    assert!(!preview[1].host.exists());
+}
+
+#[test]
+fn a_preview_with_empty_gets_an_empty_folder_and_with_ro_the_live_one() {
+    let scratch = Scratch::new("mounts3");
+    let live = prepare(&home(&scratch), &plan(&scratch, Mode::Live, PreviewMode::Copy), false, 1000).unwrap();
+    fs::write(live[1].host.join("a"), b"x").unwrap();
+    let empty = prepare(&home(&scratch), &plan(&scratch, Mode::Preview, PreviewMode::Empty), true, 1000).unwrap();
+    assert!(empty[1].host.is_dir() && fs::read_dir(&empty[1].host).unwrap().next().is_none());
+    let read_only = prepare(&home(&scratch), &plan(&scratch, Mode::Preview, PreviewMode::ReadOnly), true, 1000).unwrap();
+    assert_eq!(read_only[1].host, live[1].host);
+}
+
+#[test]
+fn a_preview_before_any_version_was_live_works_on_the_live_folders() {
+    let scratch = Scratch::new("mounts4");
+    let first = prepare(&home(&scratch), &plan(&scratch, Mode::Preview, PreviewMode::Copy), false, 1000).unwrap();
+    assert_eq!(first[1].host, home(&scratch).join("mounts/blog.test/db"));
+    assert!(first[1].persist.as_ref().unwrap().live);
+}
+
+#[test]
+fn a_copy_over_its_cap_stops_with_a_sentence() {
+    let scratch = Scratch::new("mounts5");
+    let from = scratch.path().join("from");
+    fs::create_dir_all(&from).unwrap();
+    fs::write(from.join("big"), vec![0u8; 3000]).unwrap();
+    let error = copy_tree(&from, &scratch.path().join("to"), 1000, 100).unwrap_err();
+    assert!(error.contains("stops here"), "{error}");
+    fs::write(from.join("small"), b"x").unwrap();
+    fs::remove_file(from.join("big")).unwrap();
+    let error = copy_tree(&from, &scratch.path().join("to2"), 1000, 0).unwrap_err();
+    assert!(error.contains("entries"), "{error}");
+    copy_tree(&from, &scratch.path().join("to3"), 1000, 100).unwrap();
+    assert_eq!(fs::read(scratch.path().join("to3/small")).unwrap(), b"x");
+}
+
+#[test]
+fn the_secrets_are_files_of_mode_0400_in_a_folder_of_mode_0700() {
+    let scratch = Scratch::new("mounts6");
+    let plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
+    let dir = write_secrets(&scratch.path().join("run"), &plan).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("APP_SECRET")).unwrap(), "value-of-the-secret");
+    assert_eq!(fs::metadata(dir.join("APP_SECRET")).unwrap().permissions().mode() & 0o777, 0o400);
+    assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn the_quota_check_looks_at_the_live_folders_only() {
+    let scratch = Scratch::new("mounts7");
+    let live = prepare(&home(&scratch), &plan(&scratch, Mode::Live, PreviewMode::Copy), false, 1000).unwrap();
+    fs::write(live[1].host.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+    let found = check_quotas(&live, 1000);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1.over);
+    assert!(live[1].host.join(quota::FULL_MARKER).is_file());
+}

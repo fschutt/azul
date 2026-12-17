@@ -1,0 +1,144 @@
+//! The command line of an app: the engine, the package of the tools store, the folders it sees and the environment it gets.
+//!
+//! The line has the shape of the line azci starts a guest with: `wasmer run --cranelift --net --volume HOST:GUEST ... --cwd DIR
+//! --env K=V ... PACKAGE --entrypoint PROGRAM -- ARGS`. `--net` opens the network of the host to the guest; the unit of the service
+//! has no network but the loopback, and that is what makes the flag safe there. A secret is never a word of the line (a command line
+//! can be read by every user of the machine): it is a file under `/run/secrets` of the guest and a variable of the engine's own
+//! environment.
+//!
+//! [`Engine::Direct`] runs the command of `[run]` as a program of the machine itself, with no sandbox. It exists for the tests of
+//! this crate and for a person who tries a plan on a machine that has no engine; `azrun serve` accepts it only with
+//! `--no-sandbox-for-tests`, and the service unit never passes it.
+
+use std::path::{Path, PathBuf};
+
+use azlin_sdt::sitemeta_run::Program;
+
+use crate::{
+    mounts::MountPath,
+    plan::{expand, Plan},
+};
+
+/// Which engine starts an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// Wasmer: `program` is the engine, `tools` the folder with the packages of the tools store (one file for each digest of
+    /// `[run].runtime`, named by the hexadecimal digits), `compiler` is `cranelift`, `llvm` or `singlepass`.
+    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf },
+    /// A program of this machine, without a sandbox.
+    Direct,
+}
+
+/// A process to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub argv: Vec<String>,
+    /// The whole environment of the process (no variable of the runner's own is passed on).
+    pub env: Vec<(String, String)>,
+    pub cwd: Option<PathBuf>,
+}
+
+/// The package file of a runtime: `tools/HEX`.
+#[must_use]
+pub fn package_file(tools: &Path, sha256: &str) -> PathBuf {
+    tools.join(sha256.strip_prefix("sha256-").unwrap_or(sha256))
+}
+
+/// Whether the text of an environment value uses a secret.
+fn uses_secret(text: &str) -> bool {
+    text.contains("${secret:")
+}
+
+/// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `port` is `None` for a job. `secrets_dir` is
+/// the folder with one 0400 file for each secret; `run_dir` is the home of the process (its `HOME` and temporary folder).
+///
+/// # Errors
+///
+/// A sentence for a placeholder that cannot be filled, a package that is not in the tools folder, or a mount that is not usable.
+pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, String> {
+    if command.is_empty() {
+        return Err("the command is empty".to_string());
+    }
+    let mut words = Vec::new();
+    for word in command {
+        words.push(expand(word, &plan.host, port, &[])?);
+    }
+    // Plain variables go on the line as --env; the ones that hold a secret go into the environment of the process.
+    let mut plain: Vec<(String, String)> = Vec::new();
+    let mut hidden: Vec<(String, String)> = Vec::new();
+    for (name, value) in &plan.run.env {
+        // A job has no port: a variable that holds the port of the server is left out of its environment.
+        if port.is_none() && value.contains("${PORT}") {
+            continue;
+        }
+        let filled = expand(value, &plan.host, port, &plan.secrets)?;
+        if uses_secret(value) {
+            hidden.push((name.clone(), filled));
+        } else {
+            plain.push((name.clone(), filled));
+        }
+    }
+    match engine {
+        Engine::Direct => {
+            let mut env = base_env(run_dir);
+            env.extend(plain);
+            env.extend(hidden);
+            Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()) })
+        }
+        Engine::Wasmer { program, tools, compiler, cache } => {
+            let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--net".to_string()];
+            for mount in mounts {
+                argv.push("--volume".to_string());
+                argv.push(format!("{}:{}", mount.host.display(), mount.guest));
+            }
+            argv.push("--volume".to_string());
+            argv.push(format!("{}:/run/secrets", secrets_dir.display()));
+            argv.push("--cwd".to_string());
+            argv.push(plan.run.workdir.clone());
+            for (name, value) in &plain {
+                argv.push("--env".to_string());
+                argv.push(format!("{name}={value}"));
+            }
+            match &plan.run.program {
+                Program::Package { sha256, .. } => {
+                    let file = package_file(tools, sha256);
+                    if !file.is_file() {
+                        return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", sha256, file.display()));
+                    }
+                    argv.push(file.display().to_string());
+                    argv.push("--entrypoint".to_string());
+                    argv.push(words[0].clone());
+                    argv.push("--".to_string());
+                    argv.extend(words[1..].iter().cloned());
+                }
+                Program::Module(path) => {
+                    let file = plan.tree.join(path.strip_prefix("files/").unwrap_or(path));
+                    if !file.is_file() {
+                        return Err(format!("the program {path} is not in the tree of the version"));
+                    }
+                    argv.push(file.display().to_string());
+                    argv.push("--".to_string());
+                    argv.extend(words[1..].iter().cloned());
+                }
+            }
+            let mut env = base_env(run_dir);
+            env.push(("WASMER_CACHE_DIR".to_string(), cache.display().to_string()));
+            env.extend(hidden);
+            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()) })
+        }
+    }
+}
+
+/// The environment every process gets: a path, a home and a temporary folder inside the run folder, and the clock set to UTC.
+fn base_env(run_dir: &Path) -> Vec<(String, String)> {
+    vec![
+        ("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string()),
+        ("HOME".to_string(), run_dir.display().to_string()),
+        ("TMPDIR".to_string(), run_dir.join("tmp").display().to_string()),
+        ("LANG".to_string(), "C.UTF-8".to_string()),
+    ]
+}
+
+#[cfg(test)]
+#[path = "engine_test.rs"]
+mod tests;

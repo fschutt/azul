@@ -942,7 +942,9 @@ dependencies = [
 name = "azlin-azrun"
 version = "0.1.0"
 dependencies = [
+ "azlin-sdt",
  "libc",
+ "serde_json",
 ]
 
 [[package]]

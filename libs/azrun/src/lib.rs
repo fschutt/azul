@@ -17,11 +17,16 @@
 
 #![deny(unsafe_code)]
 
+pub mod child;
+pub mod engine;
 pub mod gate;
 pub mod http;
 pub mod limits;
 pub mod logs;
+pub mod mounts;
+pub mod plan;
 pub mod ports;
+pub mod quota;
 pub mod sys;
 #[cfg(test)]
 #[path = "testkit_test.rs"]
