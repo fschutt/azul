@@ -49,20 +49,6 @@ fn the_large_mappings_are_the_linear_memory() {
 }
 
 #[test]
-fn the_disk_is_read_from_df_on_linux_and_on_macos() {
-    let blocks = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/sda1         30282992  12345678  17000000      43% /\n";
-    assert_eq!(parse_df(blocks, false), Some(Use { total: 30_282_992, used: 12_345_678, free: 17_000_000 }));
-    let inodes = "Filesystem      Inodes  IUsed   IFree IUse% Mounted on\n/dev/sda1      1966080 123456 1842624    7% /\n";
-    assert_eq!(parse_df(inodes, true), Some(Use { total: 1_966_080, used: 123_456, free: 1_842_624 }));
-    let mac = "Filesystem   512-blocks      Used Available Capacity iused      ifree %iused  Mounted on\n/dev/disk3s1s1 965595304 20365264 429201744     5%  406121 2146013559    0%   /\n";
-    assert_eq!(parse_df(mac, true), Some(Use { total: 2_146_419_680, used: 406_121, free: 2_146_013_559 }));
-    // a file system without inodes says so with a dash
-    let none = "Filesystem Inodes IUsed IFree IUse% Mounted on\nfuse 0 0 0 - /x\n";
-    assert_eq!(parse_df(none, true), None);
-    assert_eq!(parse_df("", false), None);
-}
-
-#[test]
 fn ps_writes_times_with_minutes_and_hours() {
     assert_eq!(parse_ps_time("0:01.23"), Some(1230));
     assert_eq!(parse_ps_time("12:03.50"), Some(723_500));

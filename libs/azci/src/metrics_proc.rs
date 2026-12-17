@@ -132,7 +132,7 @@ pub fn big_mappings_kb(smaps: &str, min_kb: u64) -> u64 {
     total
 }
 
-/// A file system as `df -P` tells it: the three numbers before the percentage.
+/// A file system: its size, the part in use and the free part, in blocks of 1024 bytes or in inodes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Use {
     pub total: u64,
@@ -172,24 +172,6 @@ impl Seen {
         }
         sum
     }
-}
-
-/// The last line of `df -Pk <folder>` (blocks of 1024 bytes) or of `df -Pi <folder>` (inodes). On macOS
-/// `df -i` has two more columns after the percentage: the inodes used and free.
-pub fn parse_df(text: &str, inodes: bool) -> Option<Use> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header = lines.next()?;
-    let line = lines.last()?;
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let percent = words.iter().position(|w| w.ends_with('%'))?;
-    let number = |i: usize| words.get(i)?.parse::<u64>().ok();
-    if inodes && header.contains("iused") {
-        // macOS: `512-blocks Used Avail Capacity iused ifree %iused`
-        let (used, free) = (number(percent + 1)?, number(percent + 2)?);
-        return Some(Use { total: used.saturating_add(free), used, free });
-    }
-    let start = percent.checked_sub(3)?;
-    Some(Use { total: number(start)?, used: number(start + 1)?, free: number(start + 2)? })
 }
 
 /// `[[H:]M:]S[.cc]` as `ps` writes a time, in milliseconds.
@@ -268,7 +250,7 @@ impl Reader {
         let clk_tck = if cfg!(target_os = "macos") {
             100
         } else {
-            ask("getconf", &["CLK_TCK"]).and_then(|t| t.trim().parse().ok()).filter(|n| *n > 0).unwrap_or(100)
+            crate::system::clock_ticks().unwrap_or(100)
         };
         Reader::with_root(Path::new("/proc"), pid, work, clk_tck, now_ms)
     }
@@ -400,9 +382,9 @@ impl Reader {
     }
 
     fn read_disk(&mut self) {
-        let folder = self.work.display().to_string();
-        self.blocks = ask("df", &["-Pk", &folder]).and_then(|t| parse_df(&t, false));
-        self.inodes = ask("df", &["-Pi", &folder]).and_then(|t| parse_df(&t, true));
+        let part = |(total, free): (u64, u64)| Use { total, used: total.saturating_sub(free), free };
+        self.blocks = crate::system::disk_kb(&self.work).map(part);
+        self.inodes = crate::system::inodes(&self.work).map(part);
     }
 
     /// Not macOS: nothing to read here.

@@ -82,13 +82,13 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
 pub fn machine(store: &crate::job::Store, engine: &str) -> Value {
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let model = cpu_model(&cpuinfo)
-        .or_else(|| command_output("sysctl", &["-n", "machdep.cpu.brand_string"]))
+        .or_else(|| crate::system::sysctl_text("machdep.cpu.brand_string"))
         .unwrap_or_else(|| "unknown".to_string());
     let logical = std::thread::available_parallelism().map_or(1, usize::from);
     let physical = physical_cores(&cpuinfo)
-        .or_else(|| command_output("sysctl", &["-n", "hw.physicalcpu"]).and_then(|n| n.parse().ok()))
+        .or_else(|| crate::system::sysctl_number("hw.physicalcpu").and_then(|n| usize::try_from(n).ok()))
         .unwrap_or(logical);
-    let kernel = command_output("uname", &["-sr"]).unwrap_or_else(|| "unknown".to_string());
+    let kernel = crate::system::kernel().unwrap_or_else(|| "unknown".to_string());
     json!({
         "cpu_model": model,
         "cores_logical": logical,
