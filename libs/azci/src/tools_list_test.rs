@@ -1,0 +1,320 @@
+//! The signed list of tools and modules: its text, its signature and its serial, the refusals of the guard, and the refresh from
+//! a store that stands for the internet.
+
+use std::cell::{Cell, RefCell};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::cache_trust::Signing;
+
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tools-list-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn row(value: Value) -> Row {
+    value.as_object().unwrap().clone()
+}
+
+fn tool_row(name: &str, digest: &str, env: Value) -> Row {
+    row(json!({"name": name, "version": "1.2", "target": "wasm32-wasix", "digest": digest, "env": env}))
+}
+
+fn module_row(module: &str, cpu: &str, digest: &str) -> Row {
+    row(json!({
+        "module": module, "engine": "7.6.0", "patch_set": "", "compiler": "llvm-23.1.8", "settings": "opt=aggressive",
+        "target": "x86_64-unknown-linux-gnu", "cpu": cpu, "digest": digest
+    }))
+}
+
+const D1: &str = "sha384:aa11bb22cc33dd44";
+const D2: &str = "sha384:bb22cc33dd44ee55";
+const D3: &str = "sha384:cc33dd44ee55ff66";
+const MODULE: &str = "sha384:0123456789abcdef";
+
+fn list(serial: u64, issued_s: u64) -> List {
+    build(
+        &[tool_row("bash", D1, json!("[\"TOKEN\",\"HOST\"]")), tool_row("curl", D2, Value::Null)],
+        &[module_row(MODULE, "x86-64-v3", D3), module_row(MODULE, "x86-64-v2", D1)],
+        serial,
+        issued_s,
+    )
+    .unwrap()
+}
+
+fn signed(release: &Signing, text: &str) -> Vec<u8> {
+    cache_trust::seal_pool_list(release.signing_keys(), text.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_list_is_written_in_order_and_read_back_line_for_line() {
+    let made = list(7, 1_781_234_567);
+    let text = made.text().unwrap();
+    assert!(text.starts_with("azlin-tools-list 1\nnamespace azlin-tools\nserial 7\nissued 1781234567\ntool bash 1.2 wasm32-wasix sha384:aa11bb22cc33dd44 TOKEN,HOST\n"), "{text}");
+    assert!(text.contains("tool curl 1.2 wasm32-wasix sha384:bb22cc33dd44ee55 -\n"), "{text}");
+    assert!(text.contains("module sha384:0123456789abcdef 7.6.0 - llvm-23.1.8 opt=aggressive x86_64-unknown-linux-gnu x86-64-v3 sha384:cc33dd44ee55ff66\n"), "{text}");
+    let back = parse(text.as_bytes(), 0).unwrap();
+    assert_eq!((back.serial, back.issued_s), (7, 1_781_234_567));
+    assert_eq!(back.tools, made.tools);
+    assert_eq!(back.modules, made.modules);
+    assert_eq!(back.text().unwrap(), text, "the text of a list read back is the same text");
+    // the modules stand in the order of their fields: v2 before v3
+    assert!(text.find("x86-64-v2").unwrap() < text.find("x86-64-v3").unwrap());
+}
+
+#[test]
+fn a_field_beyond_what_a_line_carries_is_refused_when_the_list_is_made() {
+    let spaced = build(&[tool_row("a b", D1, Value::Null)], &[], 1, 1).unwrap_err();
+    assert!(spaced.contains("tool a b 1.2 (wasm32-wasix)") && spaced.contains("character"), "{spaced}");
+    let dash = build(&[tool_row("-", D1, Value::Null)], &[], 1, 1).unwrap_err();
+    assert!(dash.contains("single -"), "{dash}");
+    assert!(build(&[], &[], 0, 1).unwrap_err().contains("starts at 1"));
+    let twice = build(&[tool_row("bash", D1, Value::Null), tool_row("bash", D1, Value::Null)], &[], 1, 1).unwrap_err();
+    assert!(twice.contains("stands twice"), "{twice}");
+}
+
+#[test]
+fn a_text_that_is_damaged_is_named_where_it_is_damaged() {
+    let text = list(7, 100).text().unwrap();
+    let cut = |from: &str, to: &str| text.replacen(from, to, 1);
+    assert!(parse(cut("serial 7", "serial x").as_bytes(), 0).unwrap_err().contains("`x` for serial"));
+    assert!(parse(cut("namespace azlin-tools", "namespace other").as_bytes(), 0).unwrap_err().contains("another namespace"));
+    assert!(parse(cut("tool bash", "tool  bash").as_bytes(), 0).unwrap_err().contains("odd field"));
+    assert!(parse(cut("tool bash", "tool bash extra").as_bytes(), 0).unwrap_err().contains("where a tool or module line belongs"));
+    assert!(parse(cut("TOKEN,HOST", "token,HOST").as_bytes(), 0).is_ok(), "a lower case word is a variable name too");
+    assert!(parse(cut("TOKEN,HOST", "TO-KEN").as_bytes(), 0).unwrap_err().contains("names variables"));
+    assert!(parse(text.trim_end().as_bytes(), 0).unwrap_err().contains("line end"));
+    assert!(parse("azlin-tools-list 1\nnamespace azlin-tools\nserial 1\nissued 1\ntool \u{e9} 1 2 3 4\n".as_bytes(), 0).unwrap_err().contains("ASCII"));
+    let long = format!("{text}tool {} 1 t d -\n", "x".repeat(MOST_FIELD + 1));
+    assert!(parse(long.as_bytes(), 0).unwrap_err().contains("odd field"));
+    let doubled = format!("{text}{}", text.lines().nth(4).map(|l| format!("{l}\n")).unwrap());
+    assert!(parse(doubled.as_bytes(), 0).unwrap_err().contains("twice"));
+    let big = vec![b'a'; MOST_LIST_BYTES + 1];
+    assert!(parse(&big, 0).unwrap_err().contains("at most"));
+}
+
+#[test]
+fn a_list_signed_by_the_release_key_is_read_and_a_changed_byte_is_refused() {
+    let release = Signing::generate().unwrap();
+    let text = list(7, 100).text().unwrap();
+    let signature = signed(&release, &text);
+    let read = verify(text.as_bytes(), &signature, &release.verify_keys(), 0).unwrap();
+    assert_eq!(read.serial, 7);
+    let mut flipped = text.clone().into_bytes();
+    let at = flipped.iter().position(|b| *b == b'1').unwrap() + 40;
+    flipped[at] ^= 1;
+    let why = verify(&flipped, &signature, &release.verify_keys(), 0).unwrap_err();
+    assert!(why.contains("signed by the release key"), "{why}");
+    let other = Signing::generate().unwrap();
+    let why = verify(text.as_bytes(), &signature, &other.verify_keys(), 0).unwrap_err();
+    assert!(why.contains("signed by the release key"), "{why}");
+    let why = verify(text.as_bytes(), b"damaged", &release.verify_keys(), 0).unwrap_err();
+    assert!(why.contains("signature of the tools list is malformed"), "{why}");
+}
+
+#[test]
+fn the_serial_goes_up_a_lower_one_is_refused_and_an_equal_one_is_read() {
+    let release = Signing::generate().unwrap();
+    let text = list(7, 100).text().unwrap();
+    let signature = signed(&release, &text);
+    assert!(verify(text.as_bytes(), &signature, &release.verify_keys(), 7).is_ok());
+    assert!(verify(text.as_bytes(), &signature, &release.verify_keys(), 6).is_ok());
+    let why = verify(text.as_bytes(), &signature, &release.verify_keys(), 8).unwrap_err();
+    assert_eq!(why, "the tools list has serial 7, a lower one than the 8 seen");
+}
+
+#[test]
+fn another_kind_of_text_is_refused_by_its_label_even_when_the_release_key_signed_it() {
+    let release = Signing::generate().unwrap();
+    let keys = release.verify_keys();
+    // an install manifest of the release, as make-manifest.sh writes it
+    let manifest = "azlin-install-manifest 2\nprogram azci\nversion 0.1.1\nserial 9\nnext azci --help\nfile x86_64-linux azci-x86_64-linux-x86-64-v2 ab 12 x86-64-v2\n";
+    let why = verify(manifest.as_bytes(), &signed(&release, manifest), &keys, 0).unwrap_err();
+    assert_eq!(why, "the first line of the tools list is `azlin-install-manifest 2`, and `azlin-tools-list 1` belongs there");
+    // a pool list of the compile cache
+    let (pool, pool_signature) = cache_trust::make_pool_list(release.signing_keys(), 3, 100, &[Signing::generate().unwrap().verify_keys()]).unwrap();
+    let why = verify(pool.as_bytes(), &pool_signature, &keys, 0).unwrap_err();
+    assert!(why.starts_with("the first line of the tools list is `azci-cache-pool-list 1 suite 3`"), "{why}");
+    // and a tools list is read as a tools list only
+    let text = list(7, 100).text().unwrap();
+    let why = cache_trust::verify_pool_list(text.as_bytes(), &signed(&release, &text), &keys, 0).unwrap_err();
+    assert!(why.contains("the first line of the pool list is `azlin-tools-list 1`"), "{why}");
+    // an empty text and a text with a first line of odd bytes
+    assert!(verify(b"", b"", &keys, 0).unwrap_err().contains("first line"));
+    assert!(verify(b"\xff\xfe list\n", b"", &keys, 0).unwrap_err().contains("first line"));
+}
+
+fn kept_guard(name: &str, release: &Signing, made: &List, now_s: u64, days: u64) -> (PathBuf, Guard) {
+    let cache = folder(name).join("tools.sqlite.db");
+    keep_signed(&cache, release, made).unwrap();
+    let guard = Guard::kept(&cache, Ok(release.verify_keys()), now_s, days);
+    (cache, guard)
+}
+
+#[test]
+fn a_tool_is_taken_when_a_line_names_its_digest_and_refused_with_the_reason_else() {
+    let release = Signing::generate().unwrap();
+    let (_, guard) = kept_guard("tool", &release, &list(7, 100), 200, 30);
+    assert!(guard.tool(&tool_row("bash", D1, Value::Null)).is_ok());
+    let why = guard.tool(&tool_row("bash", D2, Value::Null)).unwrap_err();
+    assert_eq!(why, "bash 1.2 (wasm32-wasix): the store row sha384:bb22cc33 differs from the signed list (serial 7): refused before the download");
+    let why = guard.tool(&tool_row("sed", D2, Value::Null)).unwrap_err();
+    assert_eq!(why, "sed 1.2 (wasm32-wasix): the signed list (serial 7) lacks this tool: refused before the download");
+    // the variables are the ones of the line, whatever the row of the store says
+    let greedy = tool_row("bash", D1, json!("[\"TOKEN\",\"HOST\",\"SECRET_KEY\"]"));
+    assert_eq!(guard.variables(&greedy), Some(vec!["TOKEN".to_string(), "HOST".to_string()]));
+    assert_eq!(guard.variables(&tool_row("curl", D2, json!("[\"X\"]"))), Some(Vec::new()));
+}
+
+#[test]
+fn the_rows_of_signed_texts_are_left_out_of_the_list_and_judged_by_their_own_signature() {
+    let manifest = row(json!({"name": "azci-install", "version": "9", "target": "manifest", "digest": D1}));
+    let manifest_sig = row(json!({"name": "azci-install", "version": "9", "target": "manifest.sig", "digest": D2}));
+    let kept = row(json!({"name": LIST_NAME, "version": "6", "target": "list", "digest": D3}));
+    let kept_sig = row(json!({"name": LIST_NAME, "version": "6", "target": "list.sig", "digest": D1}));
+    let program = row(json!({"name": "azci", "version": "9", "target": "x86_64-linux", "digest": D2}));
+    let rows = [manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), tool_row("bash", D1, Value::Null)];
+    let made = build(&rows, &[], 7, 100).unwrap();
+    let names: Vec<&str> = made.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["azci", "bash"], "the program files and the tools have lines, the signed texts are left out");
+    let release = Signing::generate().unwrap();
+    let (_, guard) = kept_guard("signed-text", &release, &made, 200, 30);
+    assert!(guard.tool(&manifest).is_ok() && guard.tool(&kept_sig).is_ok());
+    assert!(guard.tool(&program).is_ok());
+    let odd = row(json!({"name": "azci-install", "version": "9", "target": "x86_64-linux", "digest": D2}));
+    assert!(guard.tool(&odd).is_err(), "a row of a name with -install and another target is a tool like the others");
+}
+
+#[test]
+fn a_module_is_placed_when_a_line_names_its_key_and_digest_and_refused_with_the_reason_else() {
+    let release = Signing::generate().unwrap();
+    let (_, guard) = kept_guard("module", &release, &list(7, 100), 200, 30);
+    assert!(guard.module(&module_row(MODULE, "x86-64-v3", D3)).is_ok());
+    let why = guard.module(&module_row(MODULE, "x86-64-v3", D2)).unwrap_err();
+    assert_eq!(why, "the store row sha384:bb22cc33 is absent from the signed list (serial 7)");
+    let why = guard.module(&module_row(MODULE, "x86-64-v4", D3)).unwrap_err();
+    assert_eq!(why, "the signed list (serial 7) lacks a compiled module for x86_64-unknown-linux-gnu, cpu x86-64-v4");
+    let other_module = module_row("sha384:feedfeed", "x86-64-v3", D3);
+    assert!(guard.module(&other_module).unwrap_err().contains("lacks a compiled module"));
+    assert!(guard.modules_off().is_none());
+}
+
+#[test]
+fn a_list_past_the_days_of_the_setting_keeps_its_tools_and_leaves_its_modules_to_the_local_compile() {
+    let release = Signing::generate().unwrap();
+    let day = 86_400;
+    let (_, guard) = kept_guard("stale", &release, &list(7, 1_000), 1_000 + 31 * day, 30);
+    let why = guard.modules_off().unwrap();
+    assert_eq!(why, "the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for modules");
+    assert_eq!(guard.module(&module_row(MODULE, "x86-64-v3", D3)).unwrap_err(), why);
+    assert!(guard.tool(&tool_row("bash", D1, Value::Null)).is_ok());
+    let (_, fresh) = kept_guard("stale-fresh", &release, &list(7, 1_000), 1_000 + 30 * day, 30);
+    assert!(fresh.modules_off().is_none());
+}
+
+#[test]
+fn an_unverified_list_leaves_the_tools_on_their_pins_and_gives_every_module_a_local_compile() {
+    let release = Signing::generate().unwrap();
+    // an empty folder
+    let cache = folder("none").join("tools.sqlite.db");
+    let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
+    assert!(guard.list().is_none());
+    assert_eq!(guard.modules_off().unwrap(), "the signed list of the tool store is absent from this machine");
+    assert!(guard.tool(&tool_row("anything", D1, Value::Null)).is_ok());
+    // files of another key
+    let other = Signing::generate().unwrap();
+    keep_signed(&cache, &other, &list(7, 100)).unwrap();
+    let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
+    assert!(guard.modules_off().unwrap().starts_with("the kept list is refused: the tools list is"));
+    assert!(guard.tool(&tool_row("anything", D1, Value::Null)).is_ok());
+    // a build that holds another key
+    let guard = Guard::kept(&cache, Err("this build holds another key".to_string()), 200, 30);
+    assert!(guard.modules_off().unwrap().contains("this build holds another key"));
+    // a serial file that is higher than the kept list: a replaced list of a lower serial is refused
+    keep_signed(&cache, &release, &list(7, 100)).unwrap();
+    fs::write(Kept::beside(&cache).serial, "9").unwrap();
+    let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
+    assert!(guard.modules_off().unwrap().contains("a lower one than the 9 seen"));
+    assert!(Guard::off().modules_off().is_none());
+}
+
+/// What the master answers at the two addresses of the list, and how often it was asked.
+struct Master {
+    list: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
+    asked: RefCell<Vec<String>>,
+    calls: Cell<u32>,
+}
+
+impl Master {
+    fn with(text: &str, signature: Vec<u8>) -> Master {
+        Master { list: RefCell::new(Some((text.as_bytes().to_vec(), signature))), asked: RefCell::new(Vec::new()), calls: Cell::new(0) }
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.calls.set(self.calls.get() + 1);
+        self.asked.borrow_mut().push(url.to_string());
+        match &*self.list.borrow() {
+            Some((text, _)) if url.ends_with("/tools-list") => Ok(text.clone()),
+            Some((_, signature)) if url.ends_with("/tools-list.sig") => Ok(signature.clone()),
+            _ => Err("status 404".to_string()),
+        }
+    }
+}
+
+#[test]
+fn the_refresh_keeps_a_list_that_verifies_and_looks_again_after_the_poll_time() {
+    let release = Signing::generate().unwrap();
+    let cache = folder("refresh").join("tools.sqlite.db");
+    let text = list(7, 100).text().unwrap();
+    let master = Master::with(&text, signed(&release, &text));
+    let keys = release.verify_keys();
+    assert_eq!(refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, 1_000), None);
+    assert_eq!(*master.asked.borrow(), ["https://tools.test/v1/tools-list", "https://tools.test/v1/tools-list.sig"]);
+    let kept = Kept::beside(&cache);
+    assert_eq!(fs::read_to_string(&kept.list).unwrap(), text);
+    assert_eq!(fs::read_to_string(&kept.serial).unwrap(), "7");
+    assert_eq!(Guard::kept(&cache, Ok(keys.clone()), 1_000, 30).list().unwrap().serial, 7);
+    // inside the poll time the master is left alone
+    assert_eq!(refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, 1_000 + POLL_S - 1), None);
+    assert_eq!(master.calls.get(), 2);
+    // after it the master is asked again, and a higher serial replaces the kept list
+    let newer = list(8, 200).text().unwrap();
+    *master.list.borrow_mut() = Some((newer.as_bytes().to_vec(), signed(&release, &newer)));
+    assert_eq!(refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, 1_000 + POLL_S), None);
+    assert_eq!(master.calls.get(), 4);
+    assert_eq!(fs::read_to_string(&kept.list).unwrap(), newer);
+    assert_eq!(fs::read_to_string(&kept.serial).unwrap(), "8");
+}
+
+#[test]
+fn the_refresh_refuses_a_list_of_another_key_and_a_lower_serial_and_leaves_the_kept_files() {
+    let release = Signing::generate().unwrap();
+    let cache = folder("refuse").join("tools.sqlite.db");
+    let keys = release.verify_keys();
+    let text = list(7, 100).text().unwrap();
+    let good = Master::with(&text, signed(&release, &text));
+    assert_eq!(refresh(&cache, "https://tools.test/v1", &|url| good.fetch(url), &keys, 1_000), None);
+    let kept = Kept::beside(&cache);
+    let before = fs::read(&kept.list).unwrap();
+    // a list that another key signed
+    let other = Signing::generate().unwrap();
+    let forged = list(9, 100).text().unwrap();
+    let master = Master::with(&forged, signed(&other, &forged));
+    let said = refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, 1_000 + POLL_S).unwrap();
+    assert!(said.starts_with("the tools list that the store sent is refused: the tools list is"), "{said}");
+    assert_eq!(fs::read(&kept.list).unwrap(), before);
+    assert_eq!(fs::read_to_string(&kept.serial).unwrap(), "7");
+    // a list of a lower serial that the release key signed
+    let lower = list(6, 100).text().unwrap();
+    let master = Master::with(&lower, signed(&release, &lower));
+    let said = refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, 1_000 + 2 * POLL_S).unwrap();
+    assert!(said.contains("serial 6, a lower one than the 7 seen"), "{said}");
+    assert_eq!(fs::read(&kept.list).unwrap(), before);
+    // a master that answers 404 or fails leaves the kept files as they are and stays silent
+    let empty = Master { list: RefCell::new(None), asked: RefCell::new(Vec::new()), calls: Cell::new(0) };
+    assert_eq!(refresh(&cache, "https://tools.test/v1", &|url| empty.fetch(url), &keys, 1_000 + 3 * POLL_S), None);
+    assert_eq!(fs::read(&kept.list).unwrap(), before);
+}

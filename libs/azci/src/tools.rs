@@ -257,7 +257,7 @@ impl Tool {
 /// More variables than this for one tool are not taken.
 const MOST_VARIABLES: usize = 32;
 
-fn is_variable(name: &str) -> bool {
+pub(crate) fn is_variable(name: &str) -> bool {
     name.len() <= 128
         && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -265,7 +265,7 @@ fn is_variable(name: &str) -> bool {
 
 /// The column `env`: a JSON list of variable names. What is not recorded, or is not a
 /// name, gives nothing.
-fn variables(record: &Value) -> Vec<String> {
+pub(crate) fn variables(record: &Value) -> Vec<String> {
     let list = match record {
         Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
         other => other.clone(),
