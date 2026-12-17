@@ -161,8 +161,8 @@ The test beds run these commands against real systems in CI: an S3 server, Postg
 
 ## Flags every command takes
 
-- `--json`: print one JSON object (a list: JSON lines) on stdout and nothing else
-- `-q, --quiet`: print no summary line and no progress
+- `--json`: print one JSON object (a list: JSON lines) as the whole of stdout
+- `-q, --quiet`: print the result only, and leave out the summary line and the progress
 - `--config FILE`: read the settings from this file (AZDRIVE_KEY=value lines)
 - `--link FILE`: the link file: where the drive is and how to sign in
 - `-h, --help`: show this text
@@ -179,13 +179,13 @@ Upload a file, or standard input, sealed to the public key.
 azdrive put <path|-> <remote> [--plain] [--recipient FILE] [--compress none|deflate]
 ```
 
-Uploads a file, or what arrives on standard input when the path is -. The data is sealed on this computer to a PUBLIC key before it leaves. This computer holds no key that can open it again. The upload is streamed in parts, a part that fails is sent again, and an upload that does not finish leaves no object behind.
+Uploads a file, or what arrives on standard input when the path is -. The data is sealed on this computer to a PUBLIC key before it leaves. This computer holds the public key, which seals; the secret key that opens the data stays with the owner. The upload is streamed in parts, a part that fails is sent again, and an upload that stops half way leaves the drive as it was.
 
-A name that ends in / takes the file name of the path. An object name never starts with .azlin/ (the drive keeps its own files there). With --plain the bytes are stored as they are, for a bucket that is not meant to hold sealed data.
+A name that ends in / takes the file name of the path. A name that starts with .azlin/ is refused (the drive keeps its own files there). With --plain the bytes are stored as they are, for a bucket that holds plain data.
 
 Flags:
 
-- `--plain`: store the bytes as they are, not sealed (no compression either)
+- `--plain`: store the plain bytes as they are: sealing and compression are off
 - `-r, --recipient FILE`: the public key to seal to (a file written by azdrive keygen); default: the one of the login
 - `--compress none|deflate`: compress before sealing; default deflate
 - `--kind WORD`: what the bytes are, for the record inside the object; default raw
@@ -207,14 +207,14 @@ Download an object to a file, or to standard output.
 azdrive get <remote> [<path|->] [--secret-file FILE] [--raw] [--force]
 ```
 
-Downloads an object. A sealed object is opened on this computer with the secret key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and no file is left behind. With - the data goes to standard output. The path is written under a temporary name and renamed when everything checked out.
+Downloads an object. A sealed object is opened on this computer with the secret key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and the partial file is removed. With - the data goes to standard output. The path is written under a temporary name and renamed when everything checked out.
 
-Without a path the file gets the last part of the object name in the current folder. An existing file is never replaced unless --force says so.
+When the path is left out, the file is named by the last part of the object name and lands in the current folder. An existing file is replaced only with --force.
 
 Flags:
 
 - `--secret-file FILE`: the secret key that opens a sealed object (a file written by azdrive keygen)
-- `--raw`: write the stored bytes as they are, do not open them
+- `--raw`: write the stored bytes as they are (a sealed object stays sealed)
 - `--force`: replace the file if it is there
 
 Examples:
@@ -237,7 +237,7 @@ Lists the folders and objects directly under the prefix. With --recursive every 
 Flags:
 
 - `-l, --long`: show the size and the time of each object
-- `--recursive`: list everything below the prefix, not one level
+- `--recursive`: list everything below the prefix, at every depth
 
 Examples:
 
@@ -254,13 +254,13 @@ Delete objects.
 azdrive rm <remote>... [--recursive --yes] [--force]
 ```
 
-Deletes the named objects. A name that ends in / or the flag --recursive deletes everything below it and needs --yes. An object that is not there ends with code 66 unless --force is given. Names that start with .azlin/ are refused.
+Deletes the named objects. A name that ends in / or the flag --recursive deletes everything below it and needs --yes. A missing object ends with code 66, and with --force the command goes on. Names that start with .azlin/ are refused.
 
 Flags:
 
 - `--recursive`: delete everything below the name
 - `--yes`: confirm a delete of a whole prefix
-- `--force`: do not fail for an object that is not there
+- `--force`: go on when an object is missing
 
 Examples:
 
@@ -279,21 +279,21 @@ Back up a database: postgres, mysql, mariadb, sqlite, mongodb, redis.
 azdrive backup db <engine> [<database>] [flags] [-- <flags of the dump tool>]
 ```
 
-Dumps a database with the tool of its engine and uploads the dump, sealed to the public key. The tools are started, never built in: pg_dump, mysqldump or mariadb-dump, sqlite3, mongodump and redis-cli. The dump streams straight into the upload. It is compressed and sealed on this computer. No plain dump is written to disk, except for sqlite and redis, whose tools write a file first.
+Dumps a database with the tool of its engine and uploads the dump, sealed to the public key. The tools are started as separate programs: pg_dump, mysqldump or mariadb-dump, sqlite3, mongodump and redis-cli. The dump streams straight into the upload, compressed and sealed on this computer. Only the tools of sqlite and redis write a file first, and that file is a plain dump on disk.
 
-The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error leaves nothing behind and the command ends with code 10.
+The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error ends the command with code 10, and the upload is dropped.
 
-This computer holds the PUBLIC key only. It can make backups and cannot read them. Restoring needs the secret key that azdrive keygen made.
+This computer holds the PUBLIC key only: it makes backups, and the secret key that azdrive keygen made opens them on another computer.
 
-A password is never put on a command line. Give a file with --password-file (mode 0600), or use what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path of the file.
+A password stays off the command line: give a file with --password-file (mode 0600), or use what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path of the file.
 
 Flags:
 
 - `--host HOST`: the host of the database server; default: what the tool uses
 - `--port PORT`: the port of the database server
 - `--user USER`: the user name for the database
-- `--password-file FILE`: a file with the password and nothing else (mode 0600)
-- `--all`: every database of the server, not one
+- `--password-file FILE`: a file that holds only the password (mode 0600)
+- `--all`: every database of the server
 - `--method backup|dump`: sqlite only: backup (a copy of the file, default) or dump (SQL text)
 - `--set NAME`: the name of the backup set (letters, digits, . _ -); default: the engine and the database
 - `--folder DIR`: the remote folder of all backups; default backups
@@ -323,9 +323,9 @@ Back up what any command prints on standard output.
 azdrive backup command --set NAME [--kind WORD] [flags] -- <command> [args]
 ```
 
-Runs the command after -- and uploads what it prints on standard output, sealed to the public key. Use it for a tool this program does not know: etcdctl snapshot save -, clickhouse-backup, a tar of a folder. A command that exits with an error leaves nothing behind and the command ends with code 10.
+Runs the command after -- and uploads what it prints on standard output, sealed to the public key. Use it for any other tool: etcdctl snapshot save -, clickhouse-backup, a tar of a folder. A command that exits with an error ends this command with code 10, and the upload is dropped.
 
-The command is started as it is, without a shell. Do not put a password in its arguments.
+The command is started directly as a program, with the arguments as written. Keep a password out of its arguments.
 
 Flags:
 
@@ -356,7 +356,7 @@ List the backups of a set.
 azdrive backup list <set> [--folder DIR]
 ```
 
-Lists the backups of a set, newest first, with their size and time. A name that is not a backup name is not shown.
+Lists the backups of a set, newest first, with their size and time. Only the names of backups are shown.
 
 Flags:
 
@@ -379,7 +379,7 @@ azdrive backup prune <set> [--keep-daily N ...] [--dry-run] [--folder DIR]
 
 Keeps the newest backups by the rules and removes the rest. At least one --keep rule is needed. The newest backup always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
 
-With --dry-run nothing is removed and the command says what it would remove.
+With --dry-run the command says what it would remove and leaves every object in place.
 
 Flags:
 
@@ -388,7 +388,7 @@ Flags:
 - `--keep-weekly N`: keep the newest backup of each of the last N weeks
 - `--keep-monthly N`: keep the newest backup of each of the last N months
 - `--keep-yearly N`: keep the newest backup of each of the last N years
-- `--dry-run`: remove nothing, say what would go
+- `--dry-run`: say what would go and leave every object in place
 - `--folder DIR`: the remote folder of all backups; default backups
 
 Examples:
@@ -407,7 +407,7 @@ azdrive backup verify <set|object> [--secret-file FILE] [--folder DIR]
 
 Reads the backup, opens every chunk, and compares the size and the SHA-256 with the sealed trailer. It also checks that the time in the name is the time in the sealed record, which catches an old backup that was put under a new name. With a set name it takes the newest backup of the set.
 
-Opening needs the secret key, so run it on the computer that holds it. Nothing is written to disk.
+Opening needs the secret key, so run it on the computer that holds it. The run leaves the disk as it was.
 
 Flags:
 
@@ -428,7 +428,7 @@ Run a saved backup job.
 azdrive backup run <job>
 ```
 
-Runs the job file <config folder>/jobs/<job>.job. The file holds one argument per line, starting with backup db or backup command, for example the lines backup, db, postgres, shop. A line that starts with # is a comment. The file must not be writable by others, because it says what runs. This is what the scheduler entries of azdrive hook run.
+Runs the job file <config folder>/jobs/<job>.job. The file holds one argument per line, starting with backup db or backup command, for example the lines backup, db, postgres, shop. A line that starts with # is a comment. Only the owner may write the file, because it says what runs. This is what the scheduler entries of azdrive hook run.
 
 Examples:
 
@@ -444,9 +444,9 @@ Show the databases of this computer and the lines that back them up.
 azdrive backup detect [--scan DIR]
 ```
 
-Looks at what this computer has and changes nothing: the dump tools on the search path (pg_dump, mysqldump, mariadb-dump, sqlite3, mongodump, redis-cli), the running services of systemd, the containers of docker and podman that run a database image, and whether the default port of each engine answers on 127.0.0.1 (one connect, nothing sent). For each engine it prints the azdrive backup db line and the azdrive hook install line that would back it up. A word in capitals in a line is yours to replace.
+Looks at what this computer has and leaves it as it is: the dump tools on the search path (pg_dump, mysqldump, mariadb-dump, sqlite3, mongodump, redis-cli), the running services of systemd, the containers of docker and podman that run a database image, and whether the default port of each engine answers on 127.0.0.1 (a connect only). For each engine it prints the azdrive backup db line and the azdrive hook install line that would back it up. A word in capitals in a line is yours to replace.
 
---scan DIR also looks at the first bytes of the files below DIR to find SQLite databases. It does not follow links and stops after 200000 files.
+--scan DIR also looks at the first bytes of the files below DIR to find SQLite databases. It skips links and stops after 200000 files.
 
 Flags:
 
@@ -469,11 +469,11 @@ azdrive restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--ov
 
 Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup.
 
-The backup is read and checked first (every chunk opened, the SHA-256 compared). Nothing reaches a database from a backup that does not check out.
+The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database.
 
-Nothing is overwritten. A database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A database this command made is left as it is when the tool fails, and the message says so.
+An existing target stays as it is: a database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A database this command made is left as it is when the tool fails, and the message says so.
 
-Restoring needs the secret key, which belongs on the owner's computer, not on the backup host. A mysql dump of every database is restored with --one-database, so only the statements of the database named by --to are applied. The restore of mongodb is not in this version: read the backup with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archive.
+Restoring needs the secret key, which belongs on the owner's computer and stays off the backup host. A mysql dump of every database is restored with --one-database, so only the statements of the database named by --to are applied. For mongodb, read the backup with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archive.
 
 Flags:
 
@@ -483,9 +483,9 @@ Flags:
 - `--host HOST`: the database server; default what the tool and its environment say
 - `--port PORT`: the port of the database server
 - `--user USER`: the database user
-- `--password-file FILE`: a file (mode 0600) with the password of the user; it is never an argument
+- `--password-file FILE`: a file (mode 0600) with the password of the user (the password stays out of the arguments)
 - `--folder DIR`: the remote folder of all backups; default backups
-- `--dry-run`: print what would be started and change nothing
+- `--dry-run`: print what would be started and leave everything as it is
 
 Examples:
 
@@ -505,17 +505,17 @@ Run a backup job on a schedule: a systemd timer, launchd or cron.
 azdrive hook install <job> [--every hour|day|week|month] [--at HH:MM] [--yes] [-- backup db ...]
 ```
 
-Puts azdrive backup run <job> on the scheduler of this computer. It uses launchd on a Mac (a property list of /Library/LaunchDaemons for the system, of ~/Library/LaunchAgents for a user), else systemd (a service and a timer) when it is there, else cron: a file of /etc/cron.d for the system, a marked block in the crontab of a user. Everything after -- is the backup and is saved as the job file; without it the job file must be there already.
+Puts azdrive backup run <job> on the scheduler of this computer. It uses launchd on a Mac (a property list of /Library/LaunchDaemons for the system, of ~/Library/LaunchAgents for a user), else systemd (a service and a timer) when it is there, else cron: a file of /etc/cron.d for the system, a marked block in the crontab of a user. Everything after -- is the backup and is saved as the job file; when it is left out, the job file must be there already.
 
-Nothing is changed without --yes. A dry run prints the files and the commands, and ends with the status the real run would end with, a refusal included.
+Only --yes changes the computer. A dry run (the default) prints the files and the commands, and ends with the status the real run would end with, a refusal included.
 
-Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block without the marker belongs to somebody else and is never touched. Running it again changes nothing. azdrive hook uninstall takes it all away. Times are the local time of the computer. The job gets the PATH of the install, so the dump tools are found.
+Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block that lacks the marker belongs to somebody else and stays as it is. Running it again leaves the files as they are. azdrive hook uninstall takes it all away. Times are the local time of the computer. The job gets the PATH of the install, so the dump tools are found.
 
 The job runs from another folder than yours: files in the backup after -- take absolute paths. A user hook of systemd runs only while the user is logged in, unless root runs loginctl enable-linger USER.
 
 Flags:
 
-- `--yes`: do it: write the files and run the commands. Without it only print them
+- `--yes`: do it: write the files and run the commands (the default is to print them)
 - `--every hour|day|week|month`: how often the job runs; default day
 - `--at HH:MM`: the time, in the local time of the computer; default 03:15. For --every hour the minute, like :15
 - `--on DAY`: the weekday (mon to sun) for --every week, the day of the month (1 to 28) for --every month
@@ -541,7 +541,7 @@ Show the installed hooks, their next run and the last backups.
 azdrive hook status [<job>]
 ```
 
-Lists the hooks that azdrive installed, for the whole computer and for the current user: the scheduler, the schedule, whether it is enabled, and for systemd the next and the last run. Below them the last run of each backup set from its status file. Nothing is changed and no root is needed.
+Lists the hooks that azdrive installed, for the whole computer and for the current user: the scheduler, the schedule, whether it is enabled, and for systemd the next and the last run. Below them the last run of each backup set from its status file. It only reads, and a plain user may run it.
 
 Examples:
 
@@ -558,14 +558,14 @@ Take a hook off the scheduler and remove its files.
 azdrive hook uninstall <job> [--system|--user] [--keep-job] [--yes]
 ```
 
-Stops and removes what azdrive hook install made for the job: the timer and the service, the property list of launchd, the file of /etc/cron.d or the block of the crontab, and the job file. A file or block without the azdrive marker is left alone and said. Nothing is changed without --yes. A job that is not installed is not an error: the command says so and ends well.
+Stops and removes what azdrive hook install made for the job: the timer and the service, the property list of launchd, the file of /etc/cron.d or the block of the crontab, and the job file. A file or block that lacks the azdrive marker is left alone and said. Only --yes changes the computer. A job that is installed nowhere ends well, and the command says so.
 
 Flags:
 
 - `--system`: the hook of the whole computer (needs root); the default for root
 - `--user`: the hook of the current user; the default for everyone else
 - `--keep-job`: leave the job file in place
-- `--yes`: do it. Without it only print what would go
+- `--yes`: do it (the default is to print what would go)
 
 Examples:
 
@@ -576,15 +576,15 @@ sudo azdrive hook uninstall nightly --yes
 
 ### `azdrive hook print`
 
-Print the files of a hook without looking at this computer.
+Print the files of a hook from the arguments alone.
 
 ```text
 azdrive hook print <job> [--scheduler systemd|cron|launchd] [--user] [-- backup db ...]
 ```
 
-Prints the text azdrive hook install would write, for a computer you are not on or to keep in a configuration tool. It reads nothing of this computer, starts nothing and writes nothing. The scheduler is systemd unless --scheduler names another.
+Prints the text azdrive hook install would write, for another computer or to keep in a configuration tool. It works from the arguments alone and leaves this computer as it is. The scheduler is systemd, or the one --scheduler names.
 
-With --kubernetes-cronjob, --compose-sidecar or --docker-run it prints a snippet for a container instead: the backup after -- runs inside the container, which holds azdrive and the dump tool of the database. The snippet mounts the login (link.json, the public key and the credentials file) read-only and never holds a secret itself. A compose sidecar runs every period, not at a time of day; for a time of day use --kubernetes-cronjob, or cron on the host with --docker-run.
+With --kubernetes-cronjob, --compose-sidecar or --docker-run it prints a snippet for a container instead: the backup after -- runs inside the container, which holds azdrive and the dump tool of the database. The snippet mounts the login (link.json, the public key and the credentials file) read-only, and the secrets stay in the mounted files. A compose sidecar runs every period; for a time of day use --kubernetes-cronjob, or cron on the host with --docker-run.
 
 Flags:
 
@@ -614,15 +614,15 @@ azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop
 
 ### `azdrive login`
 
-Store the login of this computer (no browser needed).
+Store the login of this computer from a link file.
 
 ```text
 azdrive login --from-link FILE [--credentials FILE] [--recipient FILE] [--prefix P] [--system]
 ```
 
-Reads a link file (the one the Workspace app writes for a server, or one you made) and stores it for this computer with mode 0600. The credential stays in its own file. The public key to seal to is stored with it. The login is checked against the storage unless --no-check is given.
+Reads a link file (the one the Workspace app writes for a server, or one you made) and stores it for this computer with mode 0600. The credential stays in its own file. The public key to seal to is stored with it. The login is checked against the storage; --no-check skips the check.
 
-Nothing secret is ever taken from a flag: the credential is a file, and the file must be mode 0600. Without --system the files go to the folder of the current user, with --system to /etc/azdrive (root).
+A secret comes from a file: the credential is a file, and the file must be mode 0600. The files go to the folder of the current user, or with --system to /etc/azdrive (root).
 
 Flags:
 
@@ -631,7 +631,7 @@ Flags:
 - `-r, --recipient FILE`: the public key file to seal to; default: the one in the link
 - `--prefix PREFIX`: put this in front of every remote name
 - `--system`: store for every user of this computer (root)
-- `--no-check`: do not ask the storage whether the login works
+- `--no-check`: skip the check of the login against the storage
 
 Examples:
 
@@ -647,7 +647,7 @@ Remove the login this tool stored.
 azdrive logout [--system]
 ```
 
-Removes the link file and the credentials file that azdrive login wrote. It removes nothing else.
+Removes the link file and the credentials file that azdrive login wrote. Every other file stays.
 
 Flags:
 
@@ -667,7 +667,7 @@ Show the drive, the keys and when the credential ends.
 azdrive whoami
 ```
 
-Shows where the drive is, which public key backups are sealed to, whether a secret key is set for reading, and when the credential expires. It never shows a secret.
+Shows where the drive is, which public key backups are sealed to, whether a secret key is set for reading, and when the credential expires. It shows these facts and hides every secret.
 
 Examples:
 
@@ -685,7 +685,7 @@ azdrive keygen <name> [--dir DIR] [--force]
 
 Makes a hybrid key pair (X25519 and ML-KEM-1024) with the strongest suite of this version. It writes <name>.key (the SECRET key, mode 0600) and <name>.pub (the public key). Keep the secret key off the servers: it is the only way to read what they seal. Copy the public key to every machine that makes backups.
 
-An existing file is never replaced unless --force says so.
+An existing file is replaced only with --force.
 
 Flags:
 
@@ -751,9 +751,9 @@ azdrive help exit-codes
 
 ## Azlin cloud drive
 
-azdrive cloud sends every request over HTTPS with the hybrid key exchange groups only. It has no S3 over iroh and no classical key exchange for a host that takes none of the hybrid groups: the azcloud before it had both.
+azdrive cloud sends every request over HTTPS, and every connection takes the hybrid key exchange groups. Its one transport is https; iroh is false in this build.
 
-Every `azdrive cloud` command takes these flags, and not the ones above:
+Every `azdrive cloud` command takes these flags instead of the ones above:
 
 - `--json`: print one JSON object on stdout
 - `--config FILE`: the shared config file (AZLIN_CONFIG; default ~/.azlin/config.json)
@@ -770,8 +770,8 @@ Every `azdrive cloud` command takes these flags, and not the ones above:
 - `--azlin-home DIR`: the .azlin folder (AZLIN_HOME; default ~/.azlin)
 - `--drive ID`: which drive of the state folder; default: the current one
 - `--device-name NAME`: the name of this device, the first time (AZCLOUD_DEVICE)
-- `--no-refresh`: do not renew the credentials first
-- `--allow-plain-secrets`: this computer has no keyring: keep the keys of the drive in the secrets file of the state folder, readable by this user only. Any program of this user reads it. Without the flag a command that would keep a key there stops and says so
+- `--no-refresh`: use the stored credentials as they are for this run
+- `--allow-plain-secrets`: this computer lacks a keyring: keep the keys of the drive in the secrets file of the state folder, readable by this user only (any program of this user reads it). A command that would keep a key there stops and says so until this flag is given
 - `-h, --help`: show this text
 
 A flag beats the environment, the environment beats the config file, and the config file beats the default.
@@ -784,7 +784,7 @@ Show the endpoints and folders in use and where each came from.
 azdrive cloud config
 ```
 
-Shows the endpoints and the folders this run would use, and where each value came from: a flag, the environment, the config file or a built-in default. It asks no server and makes no folder.
+Shows the endpoints and the folders this run would use, and where each value came from: a flag, the environment, the config file or a built-in default. It works from the settings of this computer and leaves the servers and the folders as they are.
 
 Examples:
 
@@ -801,7 +801,7 @@ Make a new encrypted drive at the token server.
 azdrive cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE]
 ```
 
-Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Azlin cannot reset it. A path that cannot be written stops the command before any drive is made.
+Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the test stops the command before any drive is made.
 
 Flags:
 
@@ -823,7 +823,7 @@ Make a join code for another device.
 azdrive cloud invite [--member NAME] [--out FILE]
 ```
 
-Makes a join code for another device. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that device reads the files too. Without --out the code is printed; with --out it goes into a file that only you can read.
+Makes a join code for another device. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that device reads the files too. The code is printed, or with --out it goes into a file that only you can read.
 
 Flags:
 
@@ -864,7 +864,7 @@ Show the drive, the credentials and the nodes of this device.
 azdrive cloud status
 ```
 
-Shows the drive this device is on, until when its credentials last, and the nodes it knows. It reads the state folder and asks no server.
+Shows the drive this device is on, until when its credentials last, and the nodes it knows. It reads the state folder only.
 
 Examples:
 
@@ -896,7 +896,7 @@ Encrypt the drive from this device.
 azdrive cloud encrypt --yes [--out FILE]
 ```
 
-Makes the keys of the drive on this device and encrypts it. The recovery code is shown once: Azlin cannot reset it. Files that are in the drive already stay as they are. Without --yes nothing is done, and the command says what it would do.
+Makes the keys of the drive on this device and encrypts it. The recovery code is shown once: keep it, the code alone recovers the drive. Files that are in the drive already stay as they are. Only --yes encrypts; the default says what it would do.
 
 Flags:
 
@@ -933,7 +933,7 @@ Get the drive key with the recovery code.
 azdrive cloud recover --code-file FILE | -
 ```
 
-This device gets the key of the drive with the recovery code. The code is read from a file, or from standard input with a dash, never from the command line.
+This device gets the key of the drive with the recovery code. The code is read from a file, or from standard input with a dash; a code on the command line is refused.
 
 Flags:
 
@@ -953,7 +953,7 @@ Lock the drive down and make a new drive key.
 azdrive cloud rotate --yes [--out FILE]
 ```
 
-For the day you think the drive was taken. It locks the drive down: every other device, key and link is revoked. Then it makes a new drive key. The new recovery code is shown once. Run azdrive cloud reencrypt afterwards. Without --yes nothing is done.
+For the day you think the drive was taken. It locks the drive down: every other device, key and link is revoked. Then it makes a new drive key. The new recovery code is shown once. Run azdrive cloud reencrypt afterwards. The keys change only with --yes.
 
 Flags:
 
@@ -976,7 +976,7 @@ azdrive cloud reencrypt [--erase-old-versions --yes]
 
 Run it after azdrive cloud rotate: every file goes into a new object under the new key.
 
-With --erase-old-versions and --yes the old versions, the objects the old key still opens, are erased for good once every file is done, and never while a file could not be read. The command has no --dry-run.
+With --erase-old-versions and --yes the old versions, the objects the old key still opens, are erased for good once every file is done; one unreadable file keeps them all.
 
 Flags:
 
@@ -1020,7 +1020,7 @@ azdrive cloud mail-drop [--classic] [--cloudflare-account ID --cloudflare-token-
 
 Gives the hybrid drop key of the drive (suite 5, ML-KEM-1024) for incoming mail. With your Cloudflare account and a file with an API token the key is set on your mail Worker; the token goes to Cloudflare only.
 
---classic gives the AZD1 key (X25519 only) to a Worker that does not read the record.
+--classic gives the AZD1 key (X25519 only) to a Worker that reads AZD1 keys only.
 
 Flags:
 
@@ -1043,7 +1043,7 @@ Git's remote helper over the drive index.
 azdrive cloud git-remote <remote> <url>
 ```
 
-Speaks git's remote helper protocol over the drive index. The program git-remote-azlin runs it for git clone azlin::drive://<drive id>; you do not type it.
+Speaks git's remote helper protocol over the drive index. The program git-remote-azlin runs it for git clone azlin::drive://<drive id>; git starts it.
 
 ### `azdrive cloud info`
 
@@ -1063,13 +1063,13 @@ azdrive cloud info
 
 ### `azdrive cloud refresh`
 
-Get new credentials and the node list now.
+Get new credentials and the node list at once.
 
 ```text
 azdrive cloud refresh
 ```
 
-Gets new credentials and the list of nodes from the token server now, not at the next command that finds them due.
+Gets new credentials and the list of nodes from the token server at once, ahead of the next command that finds them due.
 
 Examples:
 
@@ -1085,7 +1085,7 @@ Show which transport the requests take and why.
 azdrive cloud transport [--parallel N]
 ```
 
-Shows how requests reach the drive and why. This program has no S3 over iroh, so it says iroh in this build: false.
+Shows how requests reach the drive and why. This program sends every request over https, so it says iroh in this build: false.
 
 Flags:
 
@@ -1105,7 +1105,7 @@ Upload a file through the encryption and the drive index.
 azdrive cloud up <file> [--key KEY]
 ```
 
-Uploads a file through the encryption and the drive index. The file is never read whole: a big one goes up in parts, and can be resumed. An Azlin drive is encrypted, so a drive that this device cannot show to be (a new one, an older one, a bucket that hides its key files) is refused, and nothing is written.
+Uploads a file through the encryption and the drive index. The file is read in parts: a big one goes up in parts, and can be resumed. An Azlin drive is encrypted, so this device first shows that the drive is: a drive that fails the proof (a new one, one of another format, a bucket that hides its key files) is refused, and the bucket stays as it was.
 
 Flags:
 
@@ -1141,7 +1141,7 @@ List the files under a prefix.
 azdrive cloud ls [prefix]
 ```
 
-Lists the files of the drive whose names start with the prefix; without one, all of them.
+Lists the files of the drive whose names start with the prefix; with the prefix left out, all of them.
 
 Examples:
 
@@ -1167,23 +1167,23 @@ azdrive cloud rm reports/2026.pdf
 
 ### `azdrive cloud sync`
 
-Refused: no folder sync through the encryption yet.
+Refused: the sync of AzDrive takes a folder through the encryption.
 
 ```text
 azdrive cloud sync
 ```
 
-Refused, and it exits 1. The sync of the command line stored the files of a folder in the clear, and an Azlin drive is always encrypted. The sync of AzDrive goes through the encryption; this one does not yet.
+Refused, and it exits 1. An Azlin drive is always encrypted, and the sync of AzDrive goes through the encryption: use the sync of AzDrive for a folder.
 
 ### `azdrive cloud share`
 
-Refused: no link to a file through the encryption yet.
+Refused: Share in AzDrive makes a link through the encryption.
 
 ```text
 azdrive cloud share
 ```
 
-Refused, and it exits 1. A link made here pointed at a file in the clear, and an Azlin drive is always encrypted. Share in AzDrive goes through the encryption; this does not yet.
+Refused, and it exits 1. An Azlin drive is always encrypted, and Share in AzDrive goes through the encryption: use Share in AzDrive for a link.
 
 ### `azdrive cloud lockdown`
 
@@ -1193,7 +1193,7 @@ Revoke every other device, key and link of the drive.
 azdrive cloud lockdown --yes
 ```
 
-Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Without --yes nothing is done.
+Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Only --yes revokes.
 
 Flags:
 
@@ -1213,7 +1213,7 @@ Cancel a lockdown that waits for the recovery code.
 azdrive cloud lockdown-cancel --code-file FILE | -
 ```
 
-Cancels a pending lockdown that was made with the recovery key. The recovery code signs the cancel: the token of this device alone cancels nothing. The code is read from a file, or from standard input with a dash.
+Cancels a pending lockdown that was made with the recovery key. The recovery code signs the cancel: the token of this device needs that signature. The code is read from a file, or from standard input with a dash.
 
 Flags:
 
@@ -1263,19 +1263,19 @@ azdrive cloud restore-status r_123
 
 ### `azdrive cloud gc`
 
-Delete the blobs that no sync index names.
+Delete the blobs that sit outside every sync index.
 
 ```text
 azdrive cloud gc <prefix> | cloud gc --azlin [--grace-hours HOURS] [--dry-run]
 ```
 
-Deletes the blobs under the prefix that no sync index names and that are older than the grace time. With --azlin it takes the two prefixes of the Azlin apps. With --dry-run it says what it would delete and deletes nothing; it is the only command that reads --dry-run.
+Deletes the blobs under the prefix that sit outside every sync index and are past the grace time. With --azlin it takes the two prefixes of the Azlin apps. With --dry-run it says what it would delete and keeps every blob; it is the only command that reads --dry-run.
 
 Flags:
 
 - `--azlin`: the two prefixes of the Azlin apps, instead of one
 - `--grace-hours HOURS`: keep blobs younger than this; default 24
-- `--dry-run`: say what would be deleted and delete nothing
+- `--dry-run`: say what would be deleted and keep every blob
 - `--parallel N`: how many requests the drive runs at once
 
 Examples:
@@ -1286,7 +1286,7 @@ azdrive cloud gc --azlin --dry-run
 
 ## Environment
 
-The same keys work as `AZDRIVE_KEY=value` lines in a config file. No variable holds a secret: keys and credentials are files.
+The same keys work as `AZDRIVE_KEY=value` lines in a config file. Keys and credentials are files, and a variable names the file.
 
 | Variable | What it sets |
 | --- | --- |
@@ -1298,7 +1298,7 @@ The same keys work as `AZDRIVE_KEY=value` lines in a config file. No variable ho
 | `AZDRIVE_SECRET_FILE` | the secret key file that opens sealed objects (for get and restore) |
 | `AZDRIVE_PREFIX` | put this in front of every remote name |
 | `AZDRIVE_JSON` | 1: print JSON, as --json |
-| `AZDRIVE_QUIET` | 1: print no summary and no progress, as --quiet |
+| `AZDRIVE_QUIET` | 1: print the result only, as --quiet |
 | `AZDRIVE_PING_URL` | a healthchecks.io style URL: /start, the URL itself and /fail are called around a backup. It is a secret: keep it in the config file (mode 0600) |
 | `AZDRIVE_PROM_DIR` | write a Prometheus textfile for each backup set here, as --prom-dir |
 
@@ -1310,17 +1310,17 @@ The exit code is the same on every command. A script can act on it. With `--json
 | --- | --- | --- |
 | 0 | `ok` | done |
 | 1 | `failed` | failed while running |
-| 2 | `refused` | a local file is missing or refused; nothing changed |
-| 10 | `tool-failed` | a dump or restore tool exited with an error; nothing was uploaded |
+| 2 | `refused` | a local file is missing or refused, and the command leaves everything as it is |
+| 10 | `tool-failed` | a dump or restore tool exited with an error, and the upload is dropped |
 | 11 | `storage-full` | the drive is full or the object is too large |
 | 12 | `exists` | the object is there already and the command was told to create only |
 | 64 | `usage` | wrong arguments |
-| 65 | `integrity` | a checksum or an authentication tag did not match, or the stream is cut |
-| 66 | `not-found` | the remote object is not there |
-| 73 | `cannot-create` | the target exists and no overwrite was confirmed |
+| 65 | `integrity` | a checksum or an authentication tag differs, or the stream is cut |
+| 66 | `not-found` | the remote object is missing |
+| 73 | `cannot-create` | the target exists, and an overwrite waits for its confirmation |
 | 74 | `io` | a read or write error on this computer |
-| 75 | `try-later` | the storage did not answer; try again later |
+| 75 | `try-later` | the storage is silent; try again later |
 | 77 | `denied` | the credential was refused or has expired, or root is needed |
-| 78 | `config` | no login, a bad link or key file, or a file that is too open |
+| 78 | `config` | the login is missing, a link or key file is bad, or a file is too open |
 
 <!-- END generated by `azdrive help markdown` -->
