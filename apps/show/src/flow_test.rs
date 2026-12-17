@@ -477,6 +477,122 @@ fn slides_moved_in_the_text_keep_their_bubbles_and_their_text() {
     assert_eq!(element_ids(&deck).len(), element_ids(&deck).iter().collect::<BTreeSet<_>>().len());
 }
 
+/// The positions of the rules of `blocks`.
+fn rules_of(blocks: &[FlowBlock]) -> Vec<usize> {
+    blocks.iter().enumerate().filter(|(_, b)| **b == FlowBlock::Rule).map(|(i, _)| i).collect()
+}
+
+#[test]
+fn a_slide_cut_and_pasted_elsewhere_keeps_its_id_its_notes_and_its_bubbles() {
+    let mut deck = deck();
+    deck.slides[1].notes = String::from("say it slowly");
+    deck.slides[2].notes = String::from("a second note");
+    let before = ids(&deck);
+    let image = object_id(&deck, 1, ObjectKind::Image);
+    let table = object_id(&deck, 2, ObjectKind::Table);
+    let shown = project(&deck);
+    let rules = rules_of(&shown);
+    // the text of the second slide goes to the end
+    let mut moved: Vec<FlowBlock> = shown[..rules[0] + 1].to_vec();
+    moved.extend_from_slice(&shown[rules[1] + 1..]);
+    moved.push(FlowBlock::Rule);
+    moved.extend_from_slice(&shown[rules[0] + 1..rules[1]]);
+    let mut grave = Graveyard::default();
+    let report = sync_with(&mut deck, &moved, &mut grave);
+    assert_eq!((report.added, report.removed, report.changed, report.ignored), (0, 0, 0, 0), "{report:?}");
+    assert_eq!(ids(&deck), [before[0], before[2], before[1]]);
+    assert_eq!(deck.slides[1].notes, "a second note");
+    assert_eq!(deck.slides[2].notes, "say it slowly");
+    assert!(deck.slides[2].element(image).is_some());
+    assert!(deck.slides[1].element(table).is_some());
+    assert!(grave.is_empty(), "{:?}", grave.len());
+    check_deck(&deck);
+    assert_eq!(lines(&project(&deck)), lines(&moved));
+}
+
+#[test]
+fn an_undo_of_the_editor_brings_a_deleted_slide_back_with_its_notes_and_its_settings() {
+    let mut deck = deck();
+    deck.slides[2].notes = String::from("a note for the last slide");
+    deck.slides[2].hidden = true;
+    let original = project(&deck);
+    let before = deck.clone();
+    let rules = rules_of(&original);
+    let mut grave = Graveyard::default();
+    // the whole text of the last slide, and the rule before it, is deleted
+    let report = sync_with(&mut deck, &original[..rules[1]], &mut grave);
+    assert_eq!((report.removed, report.slides), (1, 2));
+    assert_eq!(grave.len().0, 1);
+    // the editor's undo hands the old text back
+    let report = sync_with(&mut deck, &original, &mut grave);
+    assert_eq!((report.added, report.removed, report.slides), (1, 0, 3));
+    assert_eq!(deck.slides, before.slides);
+    assert!(grave.is_empty(), "{:?}", grave.len());
+    // the same without a graveyard makes a new slide of the text, as sync does
+    let mut plain = before.clone();
+    sync(&mut plain, &original[..rules[1]]);
+    sync(&mut plain, &original);
+    assert_eq!(plain.slides.len(), 3);
+    assert_ne!(plain.slides[2].id, before.slides[2].id);
+    assert_eq!(plain.slides[2].notes, "");
+}
+
+#[test]
+fn an_undo_of_the_editor_brings_a_deleted_bubble_back_with_its_id() {
+    let mut deck = deck();
+    let image = object_id(&deck, 1, ObjectKind::Image);
+    let kept = deck.slides[1].element(image).expect("the picture").clone();
+    let original = project(&deck);
+    let mut edited = original.clone();
+    let at = lines(&edited).iter().position(|l| *l == format!("[{image}]")).expect("the bubble");
+    edited.remove(at);
+    let mut grave = Graveyard::default();
+    sync_with(&mut deck, &edited, &mut grave);
+    assert!(deck.slides[1].element(image).is_none());
+    assert_eq!(grave.len(), (0, 1));
+    // the bubble comes again on another slide, as a paste after an undo and a cut does
+    let mut elsewhere = original.clone();
+    let to = lines(&elsewhere).iter().position(|l| l == "- three").expect("a line");
+    let bubble = elsewhere.remove(at);
+    elsewhere.insert(to - 1, bubble);
+    let report = sync_with(&mut deck, &elsewhere, &mut grave);
+    assert_eq!(report.ignored, 0);
+    let back = deck.slides[2].element(image).expect("the same id");
+    assert_eq!(back.object_kind(), kept.object_kind());
+    assert_eq!(back.kind, kept.kind);
+    assert!(grave.is_empty(), "{:?}", grave.len());
+    check_deck(&deck);
+    // an id that nothing ever held is still ignored
+    let mut ghost = project(&deck);
+    ghost.push(blocks(&["[99999]"]).remove(0));
+    assert_eq!(sync_with(&mut deck, &ghost, &mut grave).ignored, 1);
+}
+
+#[test]
+fn the_graveyard_keeps_the_newest_slides_and_bubbles_and_no_more() {
+    let mut deck = Deck::new("big", "Big", Theme::office(), SlideSize::Wide);
+    for at in 1..GRAVE_SLIDES * 2 {
+        deck.add_slide(at, LayoutKind::TitleAndContent);
+        say(&mut deck, at, PlaceholderRole::Title, &format!("Slide {at}"));
+    }
+    let last_id = deck.slides.last().expect("a slide").id;
+    let shown = project(&deck);
+    let first = &shown[..rules_of(&shown)[0]];
+    let mut grave = Graveyard::default();
+    let report = sync_with(&mut deck, first, &mut grave);
+    assert_eq!(report.removed, GRAVE_SLIDES * 2 - 1);
+    assert_eq!(grave.len().0, GRAVE_SLIDES);
+    // the newest are the ones kept: the text of the last slide is a slide that comes back
+    let last = &shown[rules_of(&shown).last().expect("a rule") + 1..];
+    let mut again = first.to_vec();
+    again.push(FlowBlock::Rule);
+    again.extend_from_slice(last);
+    let report = sync_with(&mut deck, &again, &mut grave);
+    assert_eq!((report.added, deck.slides.len()), (1, 2));
+    assert_eq!(grave.len().0, GRAVE_SLIDES - 1);
+    assert_eq!(deck.slides[1].id, last_id);
+}
+
 #[test]
 fn the_notes_of_a_slide_are_not_in_the_flow_and_stay() {
     let mut deck = deck();
@@ -575,7 +691,7 @@ fn check_deck(deck: &Deck) {
 fn random_edits_of_the_blocks_leave_a_sound_deck_that_reads_back_as_the_blocks() {
     let pieces = [
         "# A title", "# Another", "## A heading", "plain words", "- a bullet", "||", "---", "<layout: two-content>", "<hidden: true>",
-        "<transition: push 300>", "<section: Part>", "<background: #445566 #aabbcc>", "<nonsense: 1>", "[1]", "[2]", "[3]", "[4 free]", "[77]",
+        "<transition: push 300>", "<section: Part>", "<background: #445566 #aabbcc>", "<nonsense: 1>", "[1]", "[2]", "[3]", "[4 free]", "[77]", "[1 free]",
     ];
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     for round in 0..1500 {
@@ -616,6 +732,63 @@ fn random_edits_of_the_blocks_leave_a_sound_deck_that_reads_back_as_the_blocks()
         let shown = project(&deck);
         let again = deck.clone();
         let second = sync(&mut deck, &shown);
+        assert_eq!(second.changed + second.added + second.removed, 0, "round {round}: {:?}", lines(&shown));
+        assert_eq!(deck, again);
+    }
+}
+
+#[test]
+fn random_edits_in_a_row_with_a_graveyard_keep_every_id_once_and_the_deck_a_fixed_point() {
+    let pieces = [
+        "# A title", "# Another", "plain words", "- a bullet", "||", "---", "---", "<layout: two-content>", "<hidden: true>", "[1]", "[2]",
+        "[3]", "[4 free]", "[1 free]", "[2 free]",
+    ];
+    let mut dice = Dice(0xD1B5_4A32_D192_ED03);
+    let mut deck = deck();
+    let mut grave = Graveyard::default();
+    for round in 0..600 {
+        let mut edited = project(&deck);
+        for _ in 0..1 + dice.below(6) {
+            match dice.below(5) {
+                0 if !edited.is_empty() => {
+                    let at = dice.below(edited.len());
+                    let to = (at + 1 + dice.below(30)).min(edited.len());
+                    edited.drain(at..to);
+                }
+                1 if !edited.is_empty() => {
+                    let at = dice.below(edited.len());
+                    let copy = edited[at].clone();
+                    edited.insert(dice.below(edited.len() + 1), copy);
+                }
+                2 if edited.len() > 1 => {
+                    let (a, b) = (dice.below(edited.len()), dice.below(edited.len()));
+                    edited.swap(a, b);
+                }
+                _ => {
+                    let mut piece = blocks(&[pieces[dice.below(pieces.len())]]);
+                    // a bubble of an element the deck holds or held
+                    if let Some(FlowBlock::Object { element, .. }) = piece.first_mut() {
+                        let known: Vec<u64> = element_ids(&deck).into_iter().chain(grave.elements.iter().map(|e| e.id)).collect();
+                        if !known.is_empty() {
+                            *element = known[dice.below(known.len())];
+                        }
+                    }
+                    edited.insert(dice.below(edited.len() + 1), piece.remove(0));
+                }
+            }
+        }
+        let report = sync_with(&mut deck, &edited, &mut grave);
+        check_deck(&deck);
+        assert_eq!(report.slides, deck.slides.len(), "round {round}");
+        // what is buried is not in the deck
+        let live_slides: BTreeSet<u64> = deck.slides.iter().map(|s| s.id).collect();
+        let live: BTreeSet<u64> = element_ids(&deck).into_iter().collect();
+        assert!(grave.slides.iter().all(|g| !live_slides.contains(&g.slide.id)), "round {round}: a slide is buried and alive");
+        assert!(grave.elements.iter().all(|e| !live.contains(&e.id)), "round {round}: a bubble is buried and alive");
+        assert!(grave.slides.len() <= GRAVE_SLIDES && grave.elements.len() <= GRAVE_ELEMENTS);
+        let shown = project(&deck);
+        let again = deck.clone();
+        let second = sync_with(&mut deck, &shown, &mut grave);
         assert_eq!(second.changed + second.added + second.removed, 0, "round {round}: {:?}", lines(&shown));
         assert_eq!(deck, again);
     }

@@ -15,6 +15,11 @@
 //!   in order between them). A split keeps the id on its first half.
 //! - An object block names its element by id. A bubble that stands on another slide now moves the
 //!   element there; one that appears twice makes a copy; one that is gone deletes the element.
+//! - What a sync takes out of the deck is not lost for good: a [`Graveyard`] keeps the slides that
+//!   left (with their notes and settings) and the bubbles that left their slide, and a later sync
+//!   puts them back when the same blocks, or the bubble's id, come again. That is what an undo of
+//!   the editor does (it hands the old text back and knows nothing of the slide's notes), and what
+//!   a slide cut from one place and pasted in another needs to keep its id.
 //!
 //! Plain Rust (the deck's own types), tested without a window.
 
@@ -37,6 +42,10 @@ use crate::{
 /// The longest middle part of two lists of slides the alignment compares slide against slide
 /// (`old * new`); a longer one is paired in order.
 const MAX_ALIGN_CELLS: usize = 4_000_000;
+
+/// How many slides and how many bubbles a [`Graveyard`] keeps; the oldest are forgotten first.
+const GRAVE_SLIDES: usize = 64;
+const GRAVE_ELEMENTS: usize = 512;
 
 /// One block of the flow document.
 #[derive(Debug, Clone, PartialEq)]
@@ -294,17 +303,89 @@ fn set_directive(doc: &mut SlideDoc, key: &str, value: &str) -> bool {
     }
 }
 
+/// A slide that left the deck, with the blocks it had.
+#[derive(Debug, Clone)]
+struct Grave {
+    blocks: Vec<FlowBlock>,
+    slide: Slide,
+    /// The sync that buried it.
+    round: u64,
+}
+
+/// What syncs took out of the deck and may be asked for again: the slides that left (with their
+/// notes, settings and elements) and the bubbles that left their slide. One belongs to one flow
+/// view; a sync that is given none starts with an empty one.
+#[derive(Debug, Clone, Default)]
+pub struct Graveyard {
+    slides: Vec<Grave>,
+    /// Oldest first.
+    elements: Vec<Element>,
+    round: u64,
+}
+
+impl Graveyard {
+    /// How many slides and bubbles it keeps.
+    #[must_use]
+    pub fn len(&self) -> (usize, usize) {
+        (self.slides.len(), self.elements.len())
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slides.is_empty() && self.elements.is_empty()
+    }
+
+    fn bury_slide(&mut self, blocks: Vec<FlowBlock>, slide: Slide) {
+        if self.slides.len() >= GRAVE_SLIDES {
+            self.slides.remove(0);
+        }
+        self.slides.push(Grave {
+            blocks,
+            slide,
+            round: self.round,
+        });
+    }
+
+    fn bury_element(&mut self, element: Element) {
+        self.elements.retain(|e| e.id != element.id);
+        if self.elements.len() >= GRAVE_ELEMENTS {
+            self.elements.remove(0);
+        }
+        self.elements.push(element);
+    }
+
+    /// The slide that left with exactly these blocks, and whether it left in this very sync (a slide
+    /// that was moved).
+    fn dig_slide(&mut self, blocks: &[FlowBlock]) -> Option<(Slide, bool)> {
+        if blocks.is_empty() {
+            return None;
+        }
+        let at = self.slides.iter().position(|g| g.blocks == blocks)?;
+        let grave = self.slides.remove(at);
+        let ids: BTreeSet<u64> = grave.slide.elements.iter().map(|e| e.id).collect();
+        self.elements.retain(|e| !ids.contains(&e.id));
+        Some((grave.slide, grave.round == self.round))
+    }
+
+    fn dig_element(&mut self, id: u64) -> Option<Element> {
+        let at = self.elements.iter().position(|e| e.id == id)?;
+        Some(self.elements.remove(at))
+    }
+}
+
 /// Where a bubble's element comes from when a slide is written back.
 struct Elements {
     /// What the slides that changed or went gave up, by id.
     pool: BTreeMap<u64, Element>,
     /// A copy of every element that was taken from the pool, for a second bubble of the same id.
     taken: BTreeMap<u64, Element>,
+    grave: Graveyard,
 }
 
 impl Elements {
     /// The element of bubble `id`: the one the pool holds, a copy of it when another bubble took it
-    /// already, a copy of the one a slide that did not change still holds.
+    /// already, a copy of the one a slide that did not change still holds, else the one an earlier
+    /// sync took out of the deck (it comes back with its id).
     fn resolve(&mut self, deck: &mut Deck, id: u64) -> Option<Element> {
         if let Some(element) = self.pool.remove(&id) {
             self.taken.insert(id, element.clone());
@@ -316,7 +397,12 @@ impl Elements {
                 .flat_map(|s| s.elements.iter())
                 .find(|e| e.id == id && e.placeholder.is_none())
                 .cloned()
-        })?;
+        });
+        let Some(source) = source else {
+            let element = self.grave.dig_element(id)?;
+            self.taken.insert(id, element.clone());
+            return Some(element);
+        };
         let mut copy = source;
         mint_all(deck, &mut copy);
         Some(copy)
@@ -376,7 +462,11 @@ fn doc_of_blocks(
                     continue;
                 }
                 match elements.resolve(deck, *element) {
-                    Some(resolved) if *free => doc.free.push(resolved),
+                    // a bubble that stands free stands where its frame says, whatever text it was anchored in
+                    Some(mut resolved) if *free => {
+                        resolved.anchor = None;
+                        doc.free.push(resolved);
+                    }
                     Some(resolved) => doc.columns.last_mut().expect("a column").push(Flow::Object(resolved)),
                     None => report.ignored += 1,
                 }
@@ -519,30 +609,41 @@ fn align(old: &[Vec<FlowBlock>], new: &[&[FlowBlock]]) -> (Vec<Origin>, Vec<usiz
     (origins.into_iter().flatten().collect(), removed)
 }
 
-/// Writes the blocks of the flow document into the deck. See the module's text.
+/// Writes the blocks of the flow document into the deck. See the module's text. What leaves the deck
+/// is gone for good; [`sync_with`] keeps it.
 pub fn sync(deck: &mut Deck, blocks: &[FlowBlock]) -> SyncReport {
+    sync_with(deck, blocks, &mut Graveyard::default())
+}
+
+/// [`sync`] with a [`Graveyard`]: the slides and the bubbles that leave the deck are put in it, and
+/// a slide with the blocks of one that left, or a bubble of an id that left, is taken out of it again
+/// (a slide with its id, notes and settings, a bubble with its id and frame).
+pub fn sync_with(deck: &mut Deck, blocks: &[FlowBlock], graveyard: &mut Graveyard) -> SyncReport {
     let mut report = SyncReport::default();
     let groups = split(blocks, &mut report);
     let old: Vec<Vec<FlowBlock>> = (0..deck.slides.len()).map(|i| project_slide(deck, i)).collect();
-    let (origins, removed) = align(&old, &groups);
+    let (mut origins, removed) = align(&old, &groups);
     let mut elements = Elements {
         pool: BTreeMap::new(),
         taken: BTreeMap::new(),
+        grave: core::mem::take(graveyard),
     };
+    elements.grave.round += 1;
     let mut old_slides: Vec<Option<Slide>> = core::mem::take(&mut deck.slides).into_iter().map(Some).collect();
     // what a slide that changed or went gives up: the elements that are not its placeholders
-    let mut give_up = |slide: &mut Slide| {
+    let give_up = |slide: &mut Slide, pool: &mut BTreeMap<u64, Element>| {
         let (keep, give): (Vec<Element>, Vec<Element>) = core::mem::take(&mut slide.elements)
             .into_iter()
             .partition(|e| e.placeholder.is_some());
         slide.elements = keep;
         for e in give {
-            elements.pool.insert(e.id, e);
+            pool.insert(e.id, e);
         }
     };
     for &k in &removed {
         if let Some(slide) = old_slides[k].as_mut() {
-            give_up(slide);
+            elements.grave.bury_slide(old[k].clone(), slide.clone());
+            give_up(slide, &mut elements.pool);
         }
         old_slides[k] = None;
         report.removed += 1;
@@ -550,23 +651,36 @@ pub fn sync(deck: &mut Deck, blocks: &[FlowBlock]) -> SyncReport {
     for origin in &origins {
         if let (Some(k), false) = (origin.old, origin.same) {
             if let Some(slide) = old_slides[k].as_mut() {
-                give_up(slide);
+                give_up(slide, &mut elements.pool);
             }
         }
     }
-    // the slides in their new order; a rule that was typed made a slide with the default layout
-    for origin in &origins {
+    // the slides in their new order; a rule that was typed made a slide with the default layout, unless
+    // the blocks are those of a slide that left, which comes back as it was
+    for (at, origin) in origins.iter_mut().enumerate() {
         match origin.old {
             Some(k) => {
                 if let Some(slide) = old_slides[k].take() {
                     deck.slides.push(slide);
                 }
             }
-            None => {
-                let at = deck.slides.len();
-                deck.add_slide(at, LayoutKind::TitleAndContent);
-                report.added += 1;
-            }
+            None => match elements.grave.dig_slide(groups[at]) {
+                Some((slide, moved)) => {
+                    if moved {
+                        report.removed = report.removed.saturating_sub(1);
+                    } else {
+                        report.added += 1;
+                    }
+                    let slide = restored(deck, &old_slides, slide, &mut elements.pool);
+                    deck.slides.push(slide);
+                    origin.same = true;
+                }
+                None => {
+                    let at = deck.slides.len();
+                    deck.add_slide(at, LayoutKind::TitleAndContent);
+                    report.added += 1;
+                }
+            },
         }
     }
     let mut stats = Stats::default();
@@ -582,7 +696,34 @@ pub fn sync(deck: &mut Deck, blocks: &[FlowBlock]) -> SyncReport {
     report.plain += stats.plain;
     report.cut += stats.text_cut;
     report.slides = deck.slides.len();
+    // what no bubble took leaves the deck, but not for good
+    let present: BTreeSet<u64> = deck.slides.iter().flat_map(|s| s.elements.iter().map(|e| e.id)).collect();
+    for (_, element) in core::mem::take(&mut elements.pool) {
+        if !present.contains(&element.id) {
+            elements.grave.bury_element(element);
+        }
+    }
+    *graveyard = elements.grave;
     report
+}
+
+/// A slide taken out of the graveyard, fit to stand in the deck again: an element of it that is in the
+/// deck on another slide now (a bubble that was pasted there) is a copy with an id of its own, and the
+/// elements the pool still holds are the slide's.
+fn restored(deck: &mut Deck, waiting: &[Option<Slide>], mut slide: Slide, pool: &mut BTreeMap<u64, Element>) -> Slide {
+    let used: BTreeSet<u64> = deck
+        .slides
+        .iter()
+        .chain(waiting.iter().flatten())
+        .flat_map(|s| s.elements.iter().map(|e| e.id))
+        .collect();
+    for element in &mut slide.elements {
+        pool.remove(&element.id);
+        if used.contains(&element.id) {
+            mint_all(deck, element);
+        }
+    }
+    slide
 }
 
 #[cfg(test)]
