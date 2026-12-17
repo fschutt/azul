@@ -162,6 +162,7 @@ export const TABLE = {
     ["cargo",["cargo"]],
     ["rustc",["rustc","rustdoc"]],
     ["luajit-syntax",["luajit"]],
+    ["gpg-sign",["gpg","gpg2"]],
   ],
   builtins: [
     "cd",

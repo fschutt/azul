@@ -372,6 +372,14 @@
       "smoke": {"args": ["-bl", "/src/examples/lua/hello-world.lua"], "expect": "parses", "mount_source": true}
     },
     {
+      "name": "gpg-sign",
+      "version": "0.1.0",
+      "needed_by": "gpg --import, --detach-sign, --clearsign and --export: the signing of the apt Release file in rust.yml and of the rpm repodata (scripts/build_registry_mirrors.sh); sequoia-openpgp 2.6.0 (LGPL-2.0-or-later), the help names the source",
+      "get": "build",
+      "program": {"crate": "libs/azci-tools/gpg-sign", "bin": "gpg"},
+      "smoke": {"args": ["--version"], "expect": "azci-gpg-sign 0.1.0"}
+    },
+    {
       "name": "diff",
       "version": "0.6.0",
       "needed_by": "run: steps and scripts (11 calls), also cmp",

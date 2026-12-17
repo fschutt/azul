@@ -1,0 +1,21 @@
+id = "tool-gpg-sign"
+title = "the smoke test of tools.json for gpg-sign 0.1.0 still gives what it expects"
+guards = ["gpg-sign"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["gpg-sign"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GPG_SIGN\" -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["azci-gpg-sign 0.1.0"]
+
+[stock]
+result = "unknown"

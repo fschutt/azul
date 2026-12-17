@@ -42,7 +42,7 @@ pub struct Catalogue {
 
 /// The tools a program of a script comes from. The programs of one tool are the ones it
 /// installs: `coreutils` is `ls`, `sort`, `tee` and the rest.
-static PROVIDES: [(&str, &[&str]); 18] = [
+static PROVIDES: [(&str, &[&str]); 19] = [
     ("bash", &["bash", "sh"]),
     (
         "coreutils",
@@ -72,6 +72,7 @@ static PROVIDES: [(&str, &[&str]); 18] = [
     ("cargo", &["cargo"]),
     ("rustc", &["rustc", "rustdoc"]),
     ("luajit-syntax", &["luajit"]),
+    ("gpg-sign", &["gpg", "gpg2"]),
 ];
 
 impl Catalogue {

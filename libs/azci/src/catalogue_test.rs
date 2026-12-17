@@ -54,6 +54,8 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
     assert_eq!(Catalogue::name_for("sha256sum"), Some("coreutils"));
     assert_eq!(Catalogue::name_for("luajit"), Some("luajit-syntax"));
     assert_eq!(Catalogue::name_for("luajit-syntax"), Some("luajit-syntax"));
+    assert_eq!(Catalogue::name_for("gpg"), Some("gpg-sign"));
+    assert_eq!(Catalogue::name_for("gpg2"), Some("gpg-sign"));
     assert_eq!(Catalogue::name_for("brew"), None);
 }
 
