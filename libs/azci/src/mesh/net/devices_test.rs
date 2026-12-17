@@ -153,3 +153,17 @@ fn the_verify_keys_of_the_network_are_those_of_the_members_of_the_current_list()
     commit(&home, &owner, &list).unwrap();
     assert_eq!(member_verify_keys(&home).unwrap(), vec![pc_identity.verify.clone()], "the key of a removed member leaves the list");
 }
+
+#[test]
+fn the_short_id_is_twelve_digits_of_the_network_id_and_is_the_same_in_the_file_of_the_folder() {
+    assert_eq!(SHORT_ID, 12, "48 bits of the id: a look-alike owner key takes long to grind");
+    let home = Home::at(scratch("devices-short-id"));
+    let (owner, first) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let signed = found_named(&home, &owner, &first, "pc", "home").unwrap();
+    let (short, long) = (signed.list.short_id(), signed.list.id());
+    assert_eq!(short.len(), 12);
+    assert_eq!(long.len(), 96, "the id is the 48 bytes of a hash, written in hex");
+    assert!(long.starts_with(&short));
+    let info: Value = serde_json::from_slice(&std::fs::read(home.network_file()).unwrap()).unwrap();
+    assert_eq!(info["id"], short.as_str());
+}

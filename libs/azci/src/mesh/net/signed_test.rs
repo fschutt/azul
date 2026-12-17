@@ -68,14 +68,14 @@ fn a_bad_tree_or_nonce_is_refused() {
 fn a_nonce_is_taken_once_and_remembered_across_a_restart() {
     let file = scratch("signed-nonces").join("nonces.log");
     let mut nonces = Nonces::load(&file, NOW);
-    nonces.take("aa11", NOW + 300, NOW).unwrap();
-    assert!(nonces.take("aa11", NOW + 300, NOW).unwrap_err().contains("sent before"));
-    nonces.take("bb22", NOW + 300, NOW).unwrap();
+    nonces.take("aa11", NOW + 300, NOW, "m1").unwrap();
+    assert!(nonces.take("aa11", NOW + 300, NOW, "m1").unwrap_err().contains("sent before"));
+    nonces.take("bb22", NOW + 300, NOW, "m1").unwrap();
     let mut restarted = Nonces::load(&file, NOW + 10);
-    assert!(restarted.take("aa11", NOW + 300, NOW + 10).is_err(), "a restart does not let a job in a second time");
+    assert!(restarted.take("aa11", NOW + 300, NOW + 10, "m1").is_err(), "a restart does not let a job in a second time");
     // what ran out long ago is forgotten
     let mut later = Nonces::load(&file, NOW + 100_000);
-    later.take("aa11", NOW + 100_300, NOW + 100_000).unwrap();
+    later.take("aa11", NOW + 100_300, NOW + 100_000, "m1").unwrap();
 }
 
 #[test]
@@ -144,4 +144,32 @@ fn a_box_remembers_who_sent_a_job_across_a_restart_and_keeps_the_newest() {
     assert_eq!(senders.of("abc-defg-hij"), None, "the oldest went");
     assert_eq!(senders.of(&format!("job-{}", MAX_SENDERS * 2 - 1)).as_deref(), Some("mac-id"));
     assert!(fs::read_to_string(&file).unwrap().lines().count() <= MAX_SENDERS * 2);
+}
+
+#[test]
+fn a_nonce_line_with_the_largest_number_loads_and_stays_in_the_table() {
+    let file = scratch("signed-nonces-max").join("nonces.log");
+    fs::write(&file, format!("{} aa11 m1\n{} bb22\n", u64::MAX, u64::MAX)).unwrap();
+    let mut nonces = Nonces::load(&file, NOW);
+    assert!(nonces.take("aa11", NOW + 300, NOW, "m1").unwrap_err().contains("sent before"));
+    assert!(nonces.take("bb22", NOW + 300, NOW, "m1").unwrap_err().contains("sent before"), "a line of the first file format has an empty machine");
+    nonces.take("cc33", u64::MAX, NOW + 400, "m1").unwrap();
+}
+
+#[test]
+fn one_machine_has_a_quota_of_nonces_and_the_others_keep_their_places() {
+    let file = scratch("signed-nonces-quota").join("nonces.log");
+    let mut nonces = Nonces::load_with(&file, NOW, 3);
+    for at in 0..3 {
+        nonces.take(&format!("n{at}"), NOW + 300, NOW, "m1").unwrap();
+    }
+    let why = nonces.take("n3", NOW + 300, NOW, "m1").unwrap_err();
+    assert!(why.contains("the most it takes from one machine"), "{why}");
+    nonces.take("o1", NOW + 300, NOW, "m2").unwrap();
+    // the quota is kept across a restart
+    let mut restarted = Nonces::load_with(&file, NOW + 10, 3);
+    assert!(restarted.take("n4", NOW + 310, NOW + 10, "m1").is_err());
+    restarted.take("o2", NOW + 310, NOW + 10, "m2").unwrap();
+    // what ran out is let go first: after the nonces have run out the machine has its quota again
+    restarted.take("n5", NOW + 1000, NOW + 400, "m1").unwrap();
 }

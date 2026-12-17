@@ -101,3 +101,73 @@ fn nothing_is_written_through_a_link() {
     assert!(error.contains("goes through a link"), "{error}");
     assert!(!elsewhere.join("file").exists());
 }
+
+#[test]
+fn a_part_that_goes_out_of_scope_before_its_release_is_taken_away() {
+    let store = BlobStore::open(scratch("blobs-part-guard")).unwrap();
+    let start = store.usage();
+    for _ in 0..20 {
+        let part = Part::new(store.part_path("sha384:aa"));
+        fs::write(part.path(), vec![7u8; 4096]).unwrap();
+        assert_eq!(store.usage(), start + 4096, "the half file is in the store while the transfer runs");
+        drop(part);
+        assert_eq!(store.usage(), start, "a cut transfer leaves the store as it was");
+    }
+    let mut kept = Part::new(store.part_path("sha384:bb"));
+    let at = kept.path().to_path_buf();
+    fs::write(&at, b"whole").unwrap();
+    kept.release();
+    drop(kept);
+    assert!(at.is_file(), "a released part is the file of its name");
+}
+
+#[test]
+fn two_parts_of_one_id_have_names_of_their_own() {
+    let store = BlobStore::open(scratch("blobs-part-names")).unwrap();
+    let first = store.part_path("sha384:aa");
+    let second = store.part_path("sha384:aa");
+    assert_ne!(first, second);
+    assert!(first.to_string_lossy().ends_with(".part"));
+    assert_eq!(first.parent(), Some(store.dir.as_path()));
+}
+
+fn stale_part(dir: &Path, name: &str, bytes: usize) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, vec![1u8; bytes]).unwrap();
+    let old = SystemTime::now() - std::time::Duration::from_secs(PART_STALE_S + 60);
+    fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(old).unwrap();
+    path
+}
+
+#[test]
+fn a_store_that_is_opened_takes_away_the_stale_parts_and_keeps_the_young_ones() {
+    let dir = scratch("blobs-part-sweep");
+    fs::create_dir_all(&dir).unwrap();
+    let stale = stale_part(&dir, "sha384-aa.4242.1111.part", 100);
+    let young = dir.join("sha384-bb.4243.2222.part");
+    fs::write(&young, b"in flight").unwrap();
+    let store = BlobStore::open(dir.clone()).unwrap();
+    assert!(!stale.exists(), "a part that was left alone for ten minutes is what a crash left");
+    assert!(young.exists(), "a part that is written to is a transfer in flight");
+    assert_eq!(store.sweep_parts(SystemTime::now() + std::time::Duration::from_secs(PART_STALE_S + 1)), 1);
+    assert!(!young.exists());
+}
+
+#[test]
+fn trim_takes_the_stale_parts_first_and_a_full_store_takes_jobs_again() {
+    let dir = scratch("blobs-part-trim");
+    fs::create_dir_all(&dir).unwrap();
+    let store = BlobStore { dir: dir.clone() };
+    let id = store.put(&[5u8; 1000]).unwrap();
+    let stale = stale_part(&dir, "sha384-cc.4242.3333.part", 5000);
+    let young = dir.join("sha384-dd.4243.4444.part");
+    fs::write(&young, vec![2u8; 300]).unwrap();
+    assert_eq!(store.usage(), 6300);
+    let keep: HashSet<String> = [id.clone()].into_iter().collect();
+    assert_eq!(store.trim(u64::MAX, &keep), 5000, "the stale part goes even when the store is under its limit");
+    assert!(!stale.exists() && young.exists() && store.has(&id));
+    // the intake of jobs: a stale part of a crash counts against the disk maximum
+    let stale = stale_part(&dir, "sha384-ee.4242.5555.part", 5000);
+    make_room(&store, 100, 2000, &keep).unwrap();
+    assert!(!stale.exists());
+}

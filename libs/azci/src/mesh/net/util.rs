@@ -120,16 +120,33 @@ impl Home {
         self.dir.join("senders.log")
     }
 
-    /// Makes the folder, closed to other users where the system allows it.
+    /// Makes the folder and closes it to other users (mode 0700 on Unix, at every call). An error names the reason the folder stays
+    /// open: the keys in it would be open to the other accounts of the machine.
     pub fn ensure(&self) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
+            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e} (the folder of the keys of this machine has to be closed to other users)", self.dir.display()))?;
         }
         Ok(())
     }
+}
+
+/// A file that holds a key is for this user alone: on Unix an error names the file and its mode when a bit of the group or of
+/// the others is set.
+pub fn check_private(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(format!("{} has the mode {mode:04o}: a key file is for this user alone (`chmod 600 {}` closes it)", path.display(), path.display()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 fn create_private(part: &Path) -> std::io::Result<fs::File> {
