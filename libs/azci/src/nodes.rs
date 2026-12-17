@@ -105,7 +105,11 @@ pub fn resolve_in(store: &Store, name: &str, this: Option<&str>, members: &[Stri
 pub fn resolve(store: &Store, name: &str) -> Result<Resolved, String> {
     // this machine answers to its host name and to its own name in the mesh
     let this = system::host_name().into_iter().chain(mesh::verbs::own_name()).find(|own| own == name);
-    resolve_in(store, name, this.as_deref(), &mesh::verbs::member_names())
+    let found = resolve_in(store, name, this.as_deref(), &mesh::verbs::member_names())?;
+    if matches!(found, Resolved::Ssh(_) | Resolved::SshAndMesh(_)) {
+        crate::node::say_mux_off(store);
+    }
+    Ok(found)
 }
 
 /// `--via ssh|mesh`, taken out of the arguments before `--`.

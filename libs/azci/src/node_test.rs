@@ -175,6 +175,58 @@ fn a_caller_with_its_own_control_socket_keeps_it_and_the_node_adds_none() {
 }
 
 #[test]
+fn a_root_that_fits_keeps_its_sockets_in_its_own_ssh_folder() {
+    let root = Path::new("/home/me/.azlin/ci");
+    assert_eq!(control_folder(root, Some(Path::new("/home/me"))), Ok(PathBuf::from("/home/me/.azlin/ci/ssh")));
+    assert_eq!(mux_off_line(root, Some(Path::new("/home/me"))), None);
+}
+
+#[test]
+fn a_root_too_deep_for_a_socket_gets_a_short_folder_under_the_home_that_one_root_keeps() {
+    let home = Path::new("/home/me");
+    let deep = PathBuf::from(format!("/{}/home", "x".repeat(100)));
+    let folder = control_folder(&deep, Some(home)).unwrap();
+    assert!(folder.starts_with("/home/me/.azlin/ssh/"), "{}", folder.display());
+    assert_eq!(folder.file_name().unwrap().len(), 8, "{}", folder.display());
+    assert_eq!(control_folder(&deep, Some(home)), Ok(folder.clone()), "one root keeps one folder");
+    let other = PathBuf::from(format!("/{}/other", "x".repeat(100)));
+    assert_ne!(control_folder(&other, Some(home)), Ok(folder.clone()), "another root another folder");
+    // the sockets of a node in that folder fit
+    assert!(node_in(None, 22).mux_options(&folder).len() == 3);
+    assert_eq!(mux_off_line(&deep, Some(home)), None);
+}
+
+#[test]
+fn a_root_and_a_home_that_are_both_too_deep_give_one_line_that_says_why_mux_is_off() {
+    let deep = PathBuf::from(format!("/{}/home", "x".repeat(100)));
+    let deep_home = PathBuf::from(format!("/{}", "h".repeat(100)));
+    let line = mux_off_line(&deep, Some(&deep_home)).unwrap();
+    assert!(line.starts_with("ssh mux off: the folders /"), "{line}");
+    assert!(line.contains("too long for the name of a socket (at most 70 bytes)"), "{line}");
+    assert!(!line.contains('\n'), "one line: {line}");
+    let none = mux_off_line(&deep, None).unwrap();
+    assert!(none.starts_with("ssh mux off: ") && none.contains("no home folder"), "{none}");
+}
+
+#[test]
+fn a_node_of_a_deep_store_shares_its_connection_through_the_short_folder() {
+    let Some(home) = user_home() else { return };
+    let keep = scratch("mux-deep");
+    let store = Store { root: keep.to_path_buf() };
+    fs::create_dir_all(store.root.join("nodes")).unwrap();
+    fs::write(store.root.join("nodes").join("n"), "login=me@box\nport=22\nkey=/k\n").unwrap();
+    let node = Node::load(&store, "n").unwrap();
+    let folder = node.control.clone().expect("a folder for the sockets");
+    // the root of a test is too deep for a socket name (a path with `..` in the target folder): the short folder under the home serves
+    if socket_fits(&store.root.join("ssh")) {
+        assert_eq!(folder, store.root.join("ssh"));
+    } else {
+        assert!(folder.starts_with(home.join(".azlin/ssh")), "{}", folder.display());
+    }
+    assert_eq!(node.mux_options(&folder).len(), 3, "{}", folder.display());
+}
+
+#[test]
 fn a_join_ends_with_what_the_probe_of_the_node_said_about_the_device() {
     let vps = "cores=8\nmemory_mb=16384\nos=linux\narch=x64\ntools=git\nkvm=no\nkvm_why=there is no /dev/kvm on this machine\n";
     let boxed = "cores=16\nmemory_mb=65536\nos=linux\narch=x64\ntools=git\nkvm=yes\nkvm_why=/dev/kvm opens for reading and writing by this user\n";

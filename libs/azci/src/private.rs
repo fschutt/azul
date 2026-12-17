@@ -187,7 +187,8 @@ pub fn check_root(root: &Path) -> Result<(), String> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => {
                 if fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                    return Err(format!("{}: a link stands where the folder belongs, and AzCI keeps its files in the folder itself", root.display()));
+                    let real = fs::canonicalize(root).map_or(String::new(), |real| format!("; name the folder itself: {}", real.display()));
+                    return Err(format!("{}: a link stands where the folder belongs, and AzCI keeps its files in the folder itself{real}", root.display()));
                 }
                 return Err(format!("{}: {e}", root.display()));
             }

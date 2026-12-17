@@ -23,6 +23,62 @@ use crate::{
     split::Outcome,
 };
 
+/// The letters of a hash in the name of a control socket (`cm-` and these).
+const SOCKET_LETTERS: usize = 12;
+/// The letters of a hash of the store root in the name of the short folder under the home of the user.
+const FOLDER_LETTERS: usize = 8;
+
+/// The home folder of the user, `None` when `HOME` is empty or missing.
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
+/// Does the name of a control socket in `folder` fit a Unix socket, with the letters that ssh adds while it binds the socket?
+fn socket_fits(folder: &Path) -> bool {
+    folder.join(format!("cm-{}", "x".repeat(SOCKET_LETTERS))).as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH
+}
+
+/// The folder for the control sockets of ssh, for the store at `root`: `<root>/ssh`. A root that is too deep for the name of a socket
+/// gets a folder of 8 letters of a hash of the root under `<home>/.azlin/ssh`, so that one root keeps one folder. `Err` names why no
+/// folder fits.
+pub(crate) fn control_folder(root: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
+    let own = root.join("ssh");
+    if socket_fits(&own) {
+        return Ok(own);
+    }
+    let most = LONGEST_SOCKET_PATH - SSH_SOCKET_SUFFIX - "/cm-".len() - SOCKET_LETTERS;
+    let Some(home) = home else {
+        return Err(format!(
+            "the folder {} is too long for the name of a socket (at most {most} bytes) and this user has no home folder for a shorter one",
+            own.display()
+        ));
+    };
+    let id = id_of(HashRole::Content, &[root.as_os_str().as_encoded_bytes()]);
+    let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
+    let short = home.join(".azlin").join("ssh").join(&hex[..hex.len().min(FOLDER_LETTERS)]);
+    if socket_fits(&short) {
+        Ok(short)
+    } else {
+        Err(format!(
+            "the folders {} and {} are too long for the name of a socket (at most {most} bytes)",
+            own.display(),
+            short.display()
+        ))
+    }
+}
+
+/// The line that says the commands of a node cannot share a connection in this store, with the reason; `None` when a folder fits.
+pub(crate) fn mux_off_line(root: &Path, home: Option<&Path>) -> Option<String> {
+    control_folder(root, home).err().map(|why| format!("ssh mux off: {why}"))
+}
+
+/// Says once for a run, on stderr, that the commands of a node cannot share a connection.
+pub(crate) fn say_mux_off(store: &Store) {
+    if let Some(line) = mux_off_line(&store.root, user_home().as_deref()) {
+        eprintln!("AzCI: {line}");
+    }
+}
+
 /// Where `node add` puts AzCI on the node.
 const THERE: &str = "\"$HOME\"/.local/bin/azci";
 
@@ -97,7 +153,7 @@ impl Node {
         }
         let text = fs::read_to_string(store.root.join("nodes").join(name)).map_err(|_| unknown())?;
         let node = Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))?;
-        Ok(Node { control: Some(store.root.join("ssh")), ..node })
+        Ok(Node { control: control_folder(&store.root, user_home().as_deref()).ok(), ..node })
     }
 
     /// The `-o` words that make the commands of one node share a connection; none when the name of the socket does not fit.
@@ -115,7 +171,7 @@ impl Node {
         let who = format!("{}\0{}\0{}", self.login, self.port, self.key.display());
         let id = id_of(HashRole::Content, &[who.as_bytes()]);
         let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
-        let path = folder.join(format!("cm-{}", &hex[..hex.len().min(12)]));
+        let path = folder.join(format!("cm-{}", &hex[..hex.len().min(SOCKET_LETTERS)]));
         (path.as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH).then_some(path)
     }
 
@@ -538,7 +594,7 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     if !valid_name(&name) {
         return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
     }
-    let node = Node { name, login, port, key, control: Some(store.root.join("ssh")) };
+    let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok() };
 
     eprintln!("[1/4] asking {} what it is", node.login);
     let system = output(&mut node.ssh("uname -sm"))?;

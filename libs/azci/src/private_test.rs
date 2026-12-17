@@ -134,6 +134,7 @@ fn a_link_where_the_folder_belongs_is_refused_by_its_name() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     for why in [check_root(&link).unwrap_err(), open_root(&link).unwrap_err()] {
         assert!(why.starts_with(&format!("{}: a link stands where the folder belongs", link.display())), "{why}");
+        assert!(why.ends_with(&format!("; name the folder itself: {}", fs::canonicalize(&real).unwrap().display())), "{why}");
     }
     assert!(check_root(&real).is_ok());
     let file = folder("link-file");
