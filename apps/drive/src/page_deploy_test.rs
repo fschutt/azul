@@ -205,6 +205,7 @@ fn the_page_has_the_id_and_the_next_number_that_the_command_line_would_give_it()
 
 #[test]
 fn a_list_of_builds_that_is_damaged_stops_the_page_and_one_that_cannot_be_written_is_said_after_it() {
+    let _words = crate::l10n::in_english();
     let bench = bench();
     install(&bench, "web", None);
     let path = builds::file(&bench.home, HOST).unwrap();
@@ -227,6 +228,7 @@ fn a_list_of_builds_that_is_damaged_stops_the_page_and_one_that_cannot_be_writte
 
 #[test]
 fn what_the_packager_noticed_is_said_after_the_next_step_the_first_three_and_how_many_more() {
+    let _words = crate::l10n::in_english();
     let bench = bench();
     install(&bench, "web", None);
     let keyring = MemoryKeyring::new();
