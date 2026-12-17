@@ -43,6 +43,7 @@ pub mod offline;
 pub mod online;
 pub mod pbf;
 pub mod polite;
+mod private_fs;
 pub mod router;
 pub mod simulate;
 pub mod source;
