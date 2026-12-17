@@ -144,3 +144,85 @@ fn a_certificate_authority_that_accepts_and_never_answers_is_given_up_on_in_the_
 fn the_connection_to_a_certificate_authority_has_ten_seconds() {
     assert_eq!(crate::transport::ACME_CONNECT_TIMEOUT, Duration::from_secs(10));
 }
+
+fn link_call(url: &str) -> HttpCall {
+    HttpCall {
+        method: Method::Get,
+        url: url.to_string(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: CallLimits::json(),
+    }
+}
+
+#[test]
+fn the_addresses_of_this_computer_and_of_private_networks_are_told_from_the_public_ones() {
+    for (text, local) in [
+        ("127.0.0.1", true),
+        ("127.255.0.9", true),
+        ("10.1.2.3", true),
+        ("172.16.0.1", true),
+        ("172.31.255.255", true),
+        ("172.32.0.1", false),
+        ("192.168.1.1", true),
+        ("169.254.169.254", true),
+        ("100.64.0.1", true),
+        ("100.128.0.1", false),
+        ("0.0.0.0", true),
+        ("0.1.2.3", true),
+        ("255.255.255.255", true),
+        ("224.0.0.1", true),
+        ("198.18.0.1", true),
+        ("198.20.0.1", false),
+        ("8.8.8.8", false),
+        ("93.184.216.34", false),
+        ("::1", true),
+        ("::", true),
+        ("fe80::1", true),
+        ("fd00::1", true),
+        ("fc00::1", true),
+        ("ff02::1", true),
+        ("::ffff:169.254.169.254", true),
+        ("::ffff:8.8.8.8", false),
+        ("64:ff9b::a9fe:a9fe", true),
+        ("64:ff9b::808:808", false),
+        ("2002:a9fe:a9fe::1", true),
+        ("2002:808:808::1", false),
+        ("2001:4860:4860::8888", false),
+    ] {
+        let ip: std::net::IpAddr = text.parse().unwrap();
+        assert_eq!(crate::transport::is_local_address(ip), local, "{text}");
+    }
+}
+
+#[test]
+fn a_transport_for_links_refuses_a_private_address_when_it_connects_and_names_the_setting() {
+    let transport = UreqTransport::for_links(false);
+    for url in [
+        "https://169.254.169.254/l/abcdefghijkl",
+        "https://10.0.0.1/l/abcdefghijkl",
+        "https://127.0.0.1:9/l/abcdefghijkl",
+        "https://[::1]:9/l/abcdefghijkl",
+        "https://[::ffff:169.254.169.254]/l/abcdefghijkl",
+    ] {
+        let Err(refused) = transport.send(&link_call(url)) else {
+            panic!("{url} is refused");
+        };
+        assert!(refused.contains("an address of this computer or of a private network") && refused.contains("link-private=1") && refused.contains("azproxy set link-private=1 --proxy NAME"), "{url}: {refused}");
+    }
+}
+
+#[test]
+fn a_transport_for_links_that_may_go_private_tries_the_address() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("https://127.0.0.1:{closed}/l/abcdefghijkl");
+    let Err(failed) = UreqTransport::for_links(true).send(&link_call(&url)) else {
+        panic!("nothing listens there");
+    };
+    assert!(!failed.contains("private network"), "the address was tried: {failed}");
+    let Err(refused) = UreqTransport::for_links(false).send(&link_call(&url)) else {
+        panic!("refused");
+    };
+    assert!(refused.contains("private network"), "{refused}");
+}

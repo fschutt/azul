@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, now: 1_800_000_000 }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), now: 1_800_000_000 }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -361,14 +361,14 @@ fn follow_ties_a_proxy_to_a_link_and_sync_takes_the_file_the_link_serves() {
     let (code, out, err) = go(&env, &format!("follow {link} --root {} --site pages.test", root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("connected") && out.contains("(a public link), publisher ") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
-    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    let (code, out, _) = go(&env, &format!("sync --root {} --limit link-private=1", root.display()));
     assert_eq!(code, 0);
     assert!(out.starts_with("waiting: version 0: the link answered 404"), "{out}");
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     sim.put("abcdefghijkl", &bytes);
-    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    let (code, out, _) = go(&env, &format!("sync --root {} --limit link-private=1", root.display()));
     assert_eq!((code, out.as_str()), (0, "serving: version 1: version 1 is live (4 files)\n"));
-    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    let (code, out, _) = go(&env, &format!("sync --root {} --limit link-private=1", root.display()));
     assert_eq!((code, out.starts_with("serving: version 1: ")), (0, true), "{out}");
     assert_eq!(sim.seen().last().unwrap().status, 304, "the second look is one small request");
     let (_, status, _) = go(&env, &format!("status --root {}", root.display()));
@@ -675,7 +675,7 @@ mod cert_acme {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let root = dir.path().join("lib");
-        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-wait 5", "--network main"] {
+        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--network main"] {
             let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
             let name = flag.split(' ').next().unwrap();
             assert_eq!(code, 64, "{flag}: {err}");
@@ -699,6 +699,9 @@ mod cert_acme {
             (format!("cert example.test --acme --root {root} --network b"), "only one of them"),
             ("cert example.test --acme --network main --site other.test".to_string(), "the host is example.test and --site says other.test"),
             ("cert example.test --acme --network main --dns-wait 5".to_string(), "--dns-wait goes with --dns-hook"),
+            ("cert example.test --acme --network main --dns-hook-env TOKEN".to_string(), "--dns-hook-env goes with --dns-hook"),
+            ("cert example.test --acme --network main --dns-hook hook.sh".to_string(), "not looked up in PATH"),
+            ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-hook-env AZPROXY_NO_SUCH_VARIABLE_7".to_string(), "no variable AZPROXY_NO_SUCH_VARIABLE_7"),
             ("cert example.test --acme --network main --wait 0".to_string(), "--wait is from 1 to"),
             ("cert example.test --acme --network main --wait 901".to_string(), "--wait is from 1 to"),
             ("cert example.test --acme --network main --wait soon".to_string(), "--wait is from 1 to"),

@@ -60,8 +60,32 @@ pub struct Env {
     pub ssh_dir: Option<PathBuf>,
     /// The name of this computer (what `announce` says when `--name` is not given).
     pub host_name: Option<String>,
+    /// The variables of the environment of this computer, for the command that `--dns-hook` starts (it gets the ones `--dns-hook-env` names).
+    pub vars: Vars,
     /// Seconds since 1970 now.
     pub now: u64,
+}
+
+/// The variables of the environment, as name and value. Kept in memory only; a printout of them shows the names.
+#[derive(Clone, Default)]
+pub struct Vars(Vec<(String, String)>);
+
+impl Vars {
+    #[must_use]
+    pub fn new(pairs: Vec<(String, String)>) -> Vars {
+        Vars(pairs)
+    }
+
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.0.iter().find(|(have, _)| have == name).map(|(_, value)| value.clone())
+    }
+}
+
+impl std::fmt::Debug for Vars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|(name, _)| name)).finish()
+    }
 }
 
 #[cfg(not(feature = "install"))]
@@ -126,7 +150,7 @@ fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         let _ = writeln!(err, "azproxy: {line}");
     }));
     let opener = S3Opener::default();
-    let transport = UreqTransport::new();
+    let transport = UreqTransport::for_links(limits.link_private);
     let pass = Runner { store: &store, limits: &limits, opener: &opener, transport: &transport, shared: &shared, keeper: None }.step(env.now);
     say(out, &format!("{}: version {}: {}\n", pass.status.state.word(), pass.status.version, pass.status.note))?;
     Ok(match pass.status.state {
@@ -153,7 +177,7 @@ fn serve_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn 
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
     };
-    serve::serve(&store, &config, &limits, &opener, &UreqTransport::new(), &clock, &stop, &mut log)?;
+    serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log)?;
     Ok(exit::OK)
 }
 
@@ -181,7 +205,7 @@ fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Wri
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
     };
-    serve::serve(&prepared.store, &prepared.config, &prepared.limits, &opener, &UreqTransport::new(), &clock, stop, &mut log)?;
+    serve::serve(&prepared.store, &prepared.config, &prepared.limits, &opener, &UreqTransport::for_links(prepared.limits.link_private), &clock, stop, &mut log)?;
     Ok(exit::OK)
 }
 
@@ -605,7 +629,7 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
 }
 
 /// The flags that only mean something with `--acme`.
-static ACME_ONLY_FLAGS: [&str; 10] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-wait", "network"];
+static ACME_ONLY_FLAGS: [&str; 11] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "network"];
 
 /// Where a certificate goes.
 enum CertTarget<'a> {
@@ -657,8 +681,10 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     if parsed.has("dns-hook") {
         return cert_dns_command(parsed, env, host, &target, out, err);
     }
-    if parsed.has("dns-wait") {
-        return Err(Failure::usage("cert: --dns-wait goes with --dns-hook"));
+    for flag in ["dns-wait", "dns-hook-env"] {
+        if parsed.has(flag) {
+            return Err(Failure::usage(format!("cert: --{flag} goes with --dns-hook")));
+        }
     }
     let home = home_of(env)?;
     let ask = acme_owner::Ask {
@@ -711,7 +737,10 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
     }
     let settings = acme::Settings { directory, email: parsed.value("email").map(str::to_string), agree_terms: parsed.has("accept-terms"), dns_wait: wait_of(parsed, "dns-wait", acme::DNS_WAIT_DEFAULT, 0, acme::DNS_WAIT_MAX)? };
     let request = acme::Request { host, scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
-    let mut hook = parsed.value("dns-hook").map(acme::CommandHook::new);
+    let mut hook = match parsed.value("dns-hook") {
+        Some(program) => Some(acme::CommandHook::from_flags(program, &parsed.values("dns-hook-env"), &|name| env.vars.get(name))?),
+        None => None,
+    };
     let dns = hook.as_mut().map(|hook| hook as &mut dyn acme::DnsHook);
     let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));

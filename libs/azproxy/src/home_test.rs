@@ -263,7 +263,7 @@ fn the_servers_of_the_list_are_saved_listed_read_back_and_taken_out() {
     changed.ssh_port = 2222;
     home.save_server(&changed).unwrap();
     assert_eq!(home.server("pages").unwrap().ssh_port, 2222);
-    assert!(!dir.path().join(crate::lock::LOCK_FILE).exists(), "the lock is put back after each write");
+    assert!(!crate::lock::held(dir.path()), "the lock is let go after each write");
     home.remove_server("pages").unwrap();
     assert!(home.server_names().is_empty());
     assert_eq!(home.remove_server("pages").unwrap_err().code, "unknown-server");
@@ -293,7 +293,7 @@ fn a_write_to_the_folder_waits_for_the_program_that_holds_the_lock_and_then_says
     drop(held);
     home.retire_record("web", 5).unwrap();
     assert!(home.names().is_empty());
-    assert!(!dir.path().join(crate::lock::LOCK_FILE).exists());
+    assert!(!crate::lock::held(dir.path()));
 }
 
 #[test]

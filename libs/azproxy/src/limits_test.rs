@@ -150,3 +150,20 @@ fn a_version_keeps_bodies_ready_in_half_of_what_its_site_has_left_after_the_tabl
     assert_eq!(limits.pin_bytes(share), 0, "a table as large as the share leaves no room for bodies");
     assert_eq!(limits.pin_bytes(u64::MAX), 0);
 }
+
+#[test]
+fn a_link_on_a_private_network_is_followed_only_when_the_setting_says_so() {
+    let mut limits = Limits::default();
+    assert!(!limits.link_private);
+    assert_eq!(limits.value_of("link-private"), Some(0));
+    limits.set("link-private", "1").unwrap();
+    assert!(limits.link_private);
+    assert_eq!(limits.value_of("link-private"), Some(1));
+    limits.set("link-private", "0").unwrap();
+    assert!(!limits.link_private);
+    for value in ["2", "yes", "-1", ""] {
+        let error = limits.set("link-private", value).unwrap_err();
+        assert_eq!(error.exit, 64, "{value:?}");
+        assert!(error.message.contains("link-private"), "{}", error.message);
+    }
+}
