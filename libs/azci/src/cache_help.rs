@@ -228,7 +228,7 @@ pub static COMMANDS: [Command; 18] = [
     },
     Command {
         name: "step",
-        sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again.",
+        sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again. The save line gives the MB stored (packed); the hit line gives the MB restored (unpacked).",
         usages: &[
             "restore NAME --deps PATTERN --outputs PATH",
             "restore NAME --deps PATTERN --outputs PATH --bust TEXT",

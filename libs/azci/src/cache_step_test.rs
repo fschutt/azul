@@ -107,6 +107,30 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 #[test]
+fn the_save_line_gives_the_mb_stored_and_the_hit_line_the_mb_restored_as_the_help_says() {
+    let (root, cache) = (checkout("sizes-root"), folder("sizes-cache"));
+    let (signer, trust) = node();
+    let store = LocalStepStore::open(&cache);
+    let spec = codegen();
+    let run = run_in(&root, Scope::Push, 1_000);
+    let first = restore(&spec, &run, &store, &trust, &root);
+    assert!(!first.hit);
+    // 3 MiB of one letter pack to a few KB: the two numbers differ
+    put(&root, "gen/zeros.txt", &"z".repeat(3 << 20));
+    let saved = save(&first.record, &run, &store, Some(&signer)).unwrap();
+    assert!(saved.saved, "{}", saved.line);
+    assert!(saved.bytes < 64 << 10, "{}", saved.bytes);
+    assert!(saved.line.contains(&format!(", {} stored, ", megabytes(saved.bytes))), "{}", saved.line);
+    fs::remove_dir_all(root.join("gen")).unwrap();
+
+    let second = restore(&spec, &run, &store, &trust, &root);
+    assert!(second.hit, "{}", second.line);
+    assert!(second.line.contains(", 3.0 MB restored in "), "{}", second.line);
+    let help = crate::cache_help::find("step").unwrap().sentence;
+    assert!(help.contains("MB stored (packed)") && help.contains("MB restored (unpacked)"), "{help}");
+}
+
+#[test]
 fn a_miss_is_followed_by_a_save_and_the_next_restore_puts_back_the_same_files() {
     let (root, cache) = (checkout("round-root"), folder("round-cache"));
     let (signer, trust) = node();
