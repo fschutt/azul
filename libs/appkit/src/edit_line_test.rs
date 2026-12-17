@@ -63,7 +63,7 @@ extern "C" fn noop(_data: RefAny, _info: CallbackInfo) -> Update {
 #[test]
 fn a_button_made_here_says_the_window_leaves_it_as_it_is() {
     // the window turns a raw button into the theme's button (its face, lip and cast shadow) unless the node says `data-azul-widget="none"`
-    let icon = bare_icon_button("edit", AzString::from("Edit"), RefAny::new(0u8), noop, false, None, 20, "");
+    let icon = bare_icon_button("edit", AzString::from("Edit"), RefAny::new(0u8), noop, None, None, 20, "");
     let key = plain_key("", AzString::from("Key"), RefAny::new(0u8), noop, Vec::new());
     for dom in [icon, key] {
         let said = format!("{:?}", dom.root.get_attribute(AzString::from("data-azul-widget")));
@@ -128,8 +128,19 @@ fn info_of(dom: &Dom) -> &AccessibilityInfo {
 }
 
 #[test]
+fn an_icon_button_that_is_no_toggle_is_announced_with_no_state_of_being_on() {
+    let close = bare_icon_button("close", AzString::from("Close"), RefAny::new(0u8), noop, None, None, 20, "");
+    let info = info_of(&close);
+    for state in [AccessibilityState::CheckedTrue, AccessibilityState::CheckedFalse] {
+        assert!(!info.states.as_slice().contains(&state), "a cross that closes is not on or off: {state:?}");
+    }
+    assert_eq!(info.role, AccessibilityRole::PushButton);
+    assert_eq!(said(info.accessibility_name.clone()), Some(String::from("Close")));
+}
+
+#[test]
 fn an_icon_button_declares_its_name_whether_it_is_on_and_why_it_is_unavailable() {
-    let on = bare_icon_button("format_bold", AzString::from("Bold"), RefAny::new(0u8), noop, true, None, 20, "");
+    let on = bare_icon_button("format_bold", AzString::from("Bold"), RefAny::new(0u8), noop, Some(true), None, 20, "");
     let info = info_of(&on);
     assert!(info.states.as_slice().contains(&AccessibilityState::CheckedTrue), "the lit one is on");
     assert_eq!(said(info.accessibility_name.clone()), Some(String::from("Bold")));
@@ -139,7 +150,7 @@ fn an_icon_button_declares_its_name_whether_it_is_on_and_why_it_is_unavailable()
         AzString::from("Bold"),
         RefAny::new(0u8),
         noop,
-        false,
+        Some(false),
         Some(AzString::from("Select text first")),
         20,
         "",

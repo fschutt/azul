@@ -99,7 +99,7 @@ pub(crate) fn lines_of(place: &nav::Place, contact: Option<&Contact>) -> (Option
 }
 
 /// One button of the band: it runs `action`. A `reason` makes it idle and says why.
-fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bool, reason: Option<&str>, phone: bool) -> Dom {
+fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: Option<bool>, reason: Option<&str>, phone: bool) -> Dom {
     band_button(icon, name, actions::action_ref(app, action), actions::on_action as ButtonOnClickCallbackType, toggled, reason, phone)
 }
 
@@ -115,10 +115,10 @@ pub(crate) fn band(s: &ContactsApp, app: &RefAny, phone: bool, window_width: f32
     let small = small.map_or(Row::Hidden, Row::Text);
     let band = HomeBand::create(ids::BAND.as_str(), small, Row::Text(big), command_bar::<ContactsApp>(app, s, window_width))
         .with_buttons(vec![
-            band_action(app, "person_add", "azcontacts-new-contact", Action::New, false, None, phone),
-            band_action(app, "edit", "azcontacts-edit", Action::Edit, false, idle, phone),
-            band_action(app, "star", "azcontacts-favorite", Action::ToggleFavorite, favorite, idle, phone),
-            band_action(app, "delete", "azcontacts-delete", Action::Delete, false, idle, phone),
+            band_action(app, "person_add", "azcontacts-new-contact", Action::New, None, None, phone),
+            band_action(app, "edit", "azcontacts-edit", Action::Edit, None, idle, phone),
+            band_action(app, "star", "azcontacts-favorite", Action::ToggleFavorite, Some(favorite), idle, phone),
+            band_action(app, "delete", "azcontacts-delete", Action::Delete, None, idle, phone),
         ])
         .with_phone(phone);
     if phone {

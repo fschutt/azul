@@ -88,7 +88,7 @@ pub(crate) fn band(view: &CallView, app: &RefAny, actions: &Actions, phone: bool
     let place = place(view);
     let room_open = view.screen == UiScreen::Room;
     let button = |icon: &str, name: &str, callback: ButtonOnClickCallbackType, reason: Option<&str>| {
-        band_button(icon, name, app.clone(), callback, false, reason, phone)
+        band_button(icon, name, app.clone(), callback, None, reason, phone)
     };
     let link = button(
         "link",

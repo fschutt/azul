@@ -126,7 +126,7 @@ pub(crate) fn location(s: &AppState, app: &RefAny) -> Dom {
 }
 
 /// One button of the band: it runs `action`. With no page open the ones that need a page say why they are idle.
-fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bool, needs_page: Option<&str>, phone: bool) -> Dom {
+fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: Option<bool>, needs_page: Option<&str>, phone: bool) -> Dom {
     band_button(icon, name, action_ref(app, action), on_action as ButtonOnClickCallbackType, toggled, needs_page, phone)
 }
 
@@ -145,10 +145,10 @@ pub(crate) fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -
         command_bar::<AppState>(app, s, window_width),
     )
     .with_buttons(vec![
-        band_action(app, "note_add", "aznotes-new-page", Action::NewPage, false, None, phone),
-        band_action(app, "undo", "aznotes-undo", Action::Command(RichTextCommand::Undo), false, idle, phone),
-        band_action(app, "format_bold", "aznotes-tool-bold", actions::format(RichFormat::Bold), bold, idle, phone),
-        band_action(app, "checklist", "aznotes-tool-checklist", actions::checklist(), checklist, idle, phone),
+        band_action(app, "note_add", "aznotes-new-page", Action::NewPage, None, None, phone),
+        band_action(app, "undo", "aznotes-undo", Action::Command(RichTextCommand::Undo), None, idle, phone),
+        band_action(app, "format_bold", "aznotes-tool-bold", actions::format(RichFormat::Bold), Some(bold), idle, phone),
+        band_action(app, "checklist", "aznotes-tool-checklist", actions::checklist(), Some(checklist), idle, phone),
     ])
     .with_phone(phone);
     if phone {

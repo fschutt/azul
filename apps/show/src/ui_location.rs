@@ -64,7 +64,7 @@ pub(crate) fn where_text(st: &AppState) -> String {
 
 /// One button of the band: it runs `cmd`, a screen reader hears `name`. A button with a `reason` is idle and says why.
 fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, reason: Option<&str>, phone: bool) -> Dom {
-    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, false, reason, phone)
+    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, None, reason, phone)
 }
 
 /// Why the band's new-slide button is idle, as a key of the resources: the deck holds the most slides it can (`limits::MAX_SLIDES`). `None`

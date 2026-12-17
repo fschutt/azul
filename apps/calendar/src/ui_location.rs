@@ -90,7 +90,7 @@ pub(crate) fn place(s: &CalState) -> Place {
 pub(crate) fn band(s: &CalState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let place = place(s);
     let button = |icon: &str, name: &str, callback: ButtonOnClickCallbackType| {
-        band_button(icon, name, app.clone(), callback, false, None, phone)
+        band_button(icon, name, app.clone(), callback, None, None, phone)
     };
     let band = HomeBand::create(
         ids::BAND.as_str(),

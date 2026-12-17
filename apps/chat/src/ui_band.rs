@@ -78,7 +78,7 @@ pub(crate) fn location(s: &ChatApp, app: &RefAny) -> Dom {
 }
 
 /// One button of the band: it runs `action`. A `reason` makes it idle and says why.
-fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bool, reason: Option<&str>, phone: bool) -> Dom {
+fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: Option<bool>, reason: Option<&str>, phone: bool) -> Dom {
     band_button(icon, name, actions::action_ref(app, action), actions::on_action as ButtonOnClickCallbackType, toggled, reason, phone)
         .with_id(ids::band_button(name))
 }
@@ -95,10 +95,10 @@ pub(crate) fn band(s: &ChatApp, app: &RefAny, phone: bool) -> Dom {
     let small = place.small.map_or(Row::Hidden, Row::Text);
     let band = HomeBand::create(ids::BAND.as_str(), small, Row::Text(place.big), search_field(s, app))
         .with_buttons(vec![
-            band_action(app, "add_comment", "azchat-new-conversation", Action::NewConversation, false, None, phone),
-            band_action(app, "call", "azchat-call", Action::Call, false, no_call, phone),
-            band_action(app, "group", "azchat-people", Action::ShowMembers, false, idle, phone),
-            band_action(app, if muted { "notifications_off" } else { "notifications" }, "azchat-mute", Action::ToggleMute, muted, idle, phone),
+            band_action(app, "add_comment", "azchat-new-conversation", Action::NewConversation, None, None, phone),
+            band_action(app, "call", "azchat-call", Action::Call, None, no_call, phone),
+            band_action(app, "group", "azchat-people", Action::ShowMembers, None, idle, phone),
+            band_action(app, if muted { "notifications_off" } else { "notifications" }, "azchat-mute", Action::ToggleMute, Some(muted), idle, phone),
         ])
         .with_phone(phone);
     if phone {

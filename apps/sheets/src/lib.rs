@@ -2512,7 +2512,7 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
         key,
         action_ref(app, action),
         on_action as ButtonOnClickCallbackType,
-        false,
+        None,
         unavailable,
         phone,
     )
@@ -2582,7 +2582,7 @@ fn quick_row(s: &AppState, app: &RefAny) -> Vec<Dom> {
             key,
             action_ref(app, action),
             on_action as ButtonOnClickCallbackType,
-            lit,
+            Some(lit),
             None,
         )
     };

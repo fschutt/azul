@@ -80,7 +80,7 @@ pub fn title_of(place: &nav::Place, selected: Option<&str>) -> String {
 }
 
 /// One button of the band: it runs `command`. A `reason` makes it idle and says why. `name` is the key of the command's words.
-fn band_command(app: &RefAny, icon: &str, name: &str, command: Command, toggled: bool, reason: Option<&str>, phone: bool) -> Dom {
+fn band_command(app: &RefAny, icon: &str, name: &str, command: Command, toggled: Option<bool>, reason: Option<&str>, phone: bool) -> Dom {
     band_button(icon, name, command.click_data(app), Command::on_click(), toggled, reason, phone)
 }
 
@@ -97,10 +97,10 @@ pub fn band(s: &Tasks, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let idle = (!has_task).then_some("aztasks-select-first");
     let band = HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Text(title), command_bar::<Tasks>(app, s, window_width))
         .with_buttons(vec![
-            band_command(app, Command::NewTask.icon(), "aztasks-cmd-new-task", Command::NewTask, false, None, phone),
-            band_command(app, Command::Complete.icon(), "aztasks-cmd-complete", Command::Complete, all_done, idle, phone),
-            band_command(app, Command::Flag.icon(), "aztasks-cmd-flag", Command::Flag, all_flagged, idle, phone),
-            band_command(app, Command::Delete.icon(), "aztasks-cmd-delete", Command::Delete, false, idle, phone),
+            band_command(app, Command::NewTask.icon(), "aztasks-cmd-new-task", Command::NewTask, None, None, phone),
+            band_command(app, Command::Complete.icon(), "aztasks-cmd-complete", Command::Complete, Some(all_done), idle, phone),
+            band_command(app, Command::Flag.icon(), "aztasks-cmd-flag", Command::Flag, Some(all_flagged), idle, phone),
+            band_command(app, Command::Delete.icon(), "aztasks-cmd-delete", Command::Delete, None, idle, phone),
         ])
         .with_phone(phone);
     if phone {

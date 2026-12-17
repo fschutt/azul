@@ -84,7 +84,7 @@ pub(crate) fn band(s: &DriveState, app: &RefAny) -> Dom {
     let phone = s.phone;
     let button = |icon: &str, key: &str, action: Action| {
         let reason = why_not(s, &action);
-        band_button(icon, key, action_ref(app, action), on_action as ButtonOnClickCallbackType, false, reason.as_deref(), phone)
+        band_button(icon, key, action_ref(app, action), on_action as ButtonOnClickCallbackType, None, reason.as_deref(), phone)
     };
     HomeBand::around(ids::BAND.as_str(), location(s, app), command_bar::<DriveState>(app, s, s.window_width))
         .with_buttons(vec![

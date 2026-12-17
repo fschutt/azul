@@ -86,7 +86,7 @@ pub(crate) fn band(s: &MailApp, app: &RefAny, phone: bool, width: f32) -> Dom {
                 name,
                 ui_main::action_ref(app, action),
                 ui_main::on_action as ButtonOnClickCallbackType,
-                false,
+                None,
                 reason,
                 phone,
             )

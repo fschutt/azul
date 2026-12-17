@@ -250,7 +250,7 @@ impl EditLine {
                     name,
                     RefAny::new(FocusRef { id: self.id }),
                     on_pencil as ButtonOnClickCallbackType,
-                    false,
+                    None,
                     None,
                     m.pencil_px,
                     &format!("flex-grow: 0; flex-shrink: 0; margin-right: 2px; min-width: {}px; min-height: {}px;", m.pencil_px + 8, m.min_height_px),
@@ -422,7 +422,8 @@ pub fn home_band_with(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, quick: V
 
 /// An icon button with no face of its own: the glyph in `glyph_px`, no frame, no fill and no underline at rest (the tile of a category under
 /// the pointer), `css` for its size and place. It is a plain button node, so the theme adds no face of its own to it. A screen reader hears
-/// `name` and whether the button is on (`toggled`: a `toggled` one also takes the accent color). A button with a `reason` is dimmed, runs
+/// `name` and, for a button that is a toggle (`toggled` is `Some`), whether it is on: a `Some(true)` one also takes the accent color. A button
+/// that is no toggle (the pencil, a cross that closes, Indent) has `None` and is announced with no state. A button with a `reason` is dimmed, runs
 /// no command and is unavailable: the reason shows while the pointer rests on it, when it is clicked and when it takes the keyboard focus,
 /// and a screen reader reads it as the description.
 #[must_use]
@@ -432,14 +433,14 @@ pub fn bare_icon_button(
     name: AzString,
     data: RefAny,
     callback: ButtonOnClickCallbackType,
-    toggled: bool,
+    toggled: Option<bool>,
     reason: Option<AzString>,
     glyph_px: u32,
     css: &str,
 ) -> Dom {
     let dom = raw_button()
-        .with_css(bare_icon_css(toggled, reason.is_some(), css))
-        .with_accessibility_info(button_info(name, Some(toggled), reason.as_ref()))
+        .with_css(bare_icon_css(toggled == Some(true), reason.is_some(), css))
+        .with_accessibility_info(button_info(name, toggled, reason.as_ref()))
         .with_child(Dom::create_icon(icon).with_css(format!("font-size: {glyph_px}px;")));
     match reason {
         Some(reason) => with_reason(dom, reason),
@@ -559,15 +560,15 @@ pub(crate) fn bare_icon_css(toggled: bool, disabled: bool, css: &str) -> String 
     )
 }
 
-/// One quick-action icon at the end of the search line: a small glyph on the band with no face, [`QUICK_CELL_PX`] square; a `toggled` one
-/// takes the accent color. It runs `callback` with `data`, a screen reader hears `name`; a button with a `reason` is idle and says why.
+/// One quick-action icon at the end of the search line: a small glyph on the band with no face, [`QUICK_CELL_PX`] square; `toggled` is `None`
+/// for a command that is no toggle, else whether it is on (a `Some(true)` one takes the accent color). It runs `callback` with `data`, a screen reader hears `name`; a button with a `reason` is idle and says why.
 #[must_use]
 pub fn quick_icon(
     icon: &str,
     name: &str,
     data: RefAny,
     callback: ButtonOnClickCallbackType,
-    toggled: bool,
+    toggled: Option<bool>,
     reason: Option<&str>,
 ) -> Dom {
     bare_icon_button(
@@ -592,7 +593,7 @@ pub const fn band_button_px(_phone: bool) -> (u32, u32) {
 }
 
 /// One icon button of the band: it runs `callback` with `data`, a screen reader hears `name`. A button with a `reason` is idle and says why;
-/// a `toggled` one is lit. The face is [`BAND_FACE_PX`] square at the least and stands in the middle of its cell of [`BAND_CELL_PX`]: the
+/// `toggled` is `None` for a command that is no toggle, else whether it is on, and a `Some(true)` one is lit. The face is [`BAND_FACE_PX`] square at the least and stands in the middle of its cell of [`BAND_CELL_PX`]: the
 /// margin above and below holds it there (a flex row whose height is only a least height keeps its item at the top); the engine's touch
 /// hit-slop (`azul_layout::hit_slop`) grows the face back to the floor for the finger, so the touch area stays 48 dp.
 #[must_use]
@@ -601,7 +602,7 @@ pub fn band_button(
     name: &str,
     data: RefAny,
     callback: ButtonOnClickCallbackType,
-    toggled: bool,
+    toggled: Option<bool>,
     reason: Option<&str>,
     phone: bool,
 ) -> Dom {

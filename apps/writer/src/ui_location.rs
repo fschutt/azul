@@ -72,7 +72,7 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
 }
 
 /// One button of the band: it runs `cmd`, a screen reader hears `name`. A `toggled` one is lit.
-fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: bool, phone: bool) -> Dom {
+fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: Option<bool>, phone: bool) -> Dom {
     band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, toggled, None, phone)
 }
 
@@ -178,7 +178,11 @@ extern "C" fn on_jump_blur(mut data: RefAny, _info: CallbackInfo, _state: TextIn
 #[must_use]
 pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
     let editor = st.doc().map(|d| &d.editor);
-    let lit = |quick: Quick| flow::quick_state(quick, editor) == SidebarQuickState::On;
+    // a quick action that is no toggle (Indent, Outdent, Quote) says no state; a toggle says whether it is on
+    let lit = |quick: Quick| match flow::quick_state(quick, editor) {
+        SidebarQuickState::Plain => None,
+        state => Some(state == SidebarQuickState::On),
+    };
     let quick = |quick: Quick| band_icon(app, quick.icon(), quick.key(), Command::Quick(quick), lit(quick), phone);
     let small = |quick: Quick| {
         quick_icon(quick.icon(), quick.key(), command(app, Command::Quick(quick)), on_command as ButtonOnClickCallbackType, lit(quick), None)
