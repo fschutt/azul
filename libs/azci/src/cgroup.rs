@@ -318,7 +318,7 @@ fn may_make_in(dir: &Path) -> bool {
 /// whether this user may make a folder in it. Every file stays as it is. An error is the reason that a step runs with no limit or with fewer.
 pub fn look(source: &Source) -> Result<String, String> {
     let Home { base, enabled, .. } = home_of(source, false)?;
-    let absent: Vec<&str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
+    let absent = missing(&enabled);
     if !may_make_in(&base) {
         return Err(format!("{} refuses folders from this user: the unit of this node needs Delegate=pids memory cpu", base.display()));
     }
