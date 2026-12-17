@@ -607,7 +607,25 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
     (StepState::Assumed, format!("assumed: {} from the folder given for it, {total} bytes", names.join(", ")))
 }
 
-/// What `upload-artifact` does with `--collect`: the files go into a folder of the artifact's name.
+/// The first link on the way from `work` to `relative` (the path itself or a folder before it), when there is one.
+fn link_on_the_way(work: &Path, relative: &str) -> Option<PathBuf> {
+    let mut at = work.to_path_buf();
+    for part in relative.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        at.push(part);
+        if fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The reason of a collect that meets a link: a link leads out of the folder of the job, and only the files themselves are copied.
+fn link_reason(path: &str, link: &Path) -> (StepState, String) {
+    (StepState::NotRun, format!("the path {path:?} goes through the link {}: only files and folders of the job are copied, so name the file itself", link.display()))
+}
+
+/// What `upload-artifact` does with `--collect`: the files go into a folder of the artifact's name. A path that is a link, or goes
+/// through one, is refused with the link named, and so is a name that a pattern matches when it is a link.
 fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState, String) {
     if !plain_relative(name) || name.contains('/') {
         return (StepState::NotRun, format!("the artifact name {name:?} is not a folder name"));
@@ -625,6 +643,9 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
         let path = path.trim_end_matches('/');
         match path.rsplit_once('/').map_or(("", path), |(a, b)| (a, b)) {
             (folder, last) if last.contains('*') => {
+                if let Some(link) = link_on_the_way(work, folder) {
+                    return link_reason(path, &link);
+                }
                 let names: Vec<PathBuf> = fs::read_dir(work.join(folder))
                     .into_iter()
                     .flatten()
@@ -632,9 +653,17 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
                     .filter(|e| glob_match(last, &e.file_name().to_string_lossy()))
                     .map(|e| e.path())
                     .collect();
+                if let Some(link) = names.iter().find(|n| fs::symlink_metadata(n).is_ok_and(|meta| meta.file_type().is_symlink())) {
+                    return link_reason(path, link);
+                }
                 sources.extend(names);
             }
-            _ => sources.push(work.join(path)),
+            _ => {
+                if let Some(link) = link_on_the_way(work, path) {
+                    return link_reason(path, &link);
+                }
+                sources.push(work.join(path));
+            }
         }
     }
     if sources.iter().map(|s| bytes_of(s)).sum::<u64>() > MOST_ARTIFACT_BYTES {
