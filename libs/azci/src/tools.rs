@@ -3,7 +3,8 @@
 //!
 //! A store is a database as libs/azci-tools/upload.py fills it: a libsql server or a
 //! local file. Its column `provenance` holds
-//! `{"base":{...},"patches":[{"file","sha384","upstream","why"}]}`.
+//! `{"base":{...},"patches":[{"file","sha384","upstream","why"}],"added":[{"file","sha384","to","why"}]}`. The files of `added` are files of
+//! this project that go into a package; only `patches` make a tool patched.
 
 use std::path::PathBuf;
 

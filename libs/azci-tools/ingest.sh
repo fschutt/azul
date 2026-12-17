@@ -235,9 +235,10 @@ def provenance(t):
     patches = t.get("patches", [])
     if patches and not ("base" in t or "source" in t or "perl_tree" in t):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
-    # a file of ours that goes into a package built from an archive is recorded as a patch that has no upstream
-    patches = patches + [{"file": a["file"], "sha384": a["sha384"], "upstream": None, "why": a["why"]} for a in t.get("added", [])]
+    # a file of ours that goes into a package built from an archive has its own list: it is a file of this project, and a patch changes a program of somebody else
     record = {"base": base, "patches": patches}
+    if t.get("added"):
+        record["added"] = [{"file": a["file"], "sha384": a["sha384"], "to": a["to"], "why": a["why"]} for a in t["added"]]
     if "publisher" in t:  # a package of a third party: who published it, which license, which upstream source
         record["publisher"] = t["publisher"]
     return record

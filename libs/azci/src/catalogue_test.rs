@@ -97,6 +97,17 @@ fn rows_of_a_store_are_built_and_say_whether_they_are_patched() {
 }
 
 #[test]
+fn a_row_of_a_store_that_adds_a_file_and_has_an_empty_patch_list_is_original() {
+    let record = r#"{"base":{"repo":"r","ref":"4.0.0","commit":null},"patches":[],"added":[{"file":"libs/azci-tools/ruby/azci-cwd.rb","sha384":"x","to":"usr/local/lib/azci-cwd.rb","why":"the program starts in PWD"}]}"#;
+    let tool = row("ruby", Provenance::parse(Some(record)));
+    assert_eq!(tool.provenance, Provenance::Original);
+    assert!(tool.warnings().is_empty());
+    let catalogue = Catalogue::from_store(&[tool], "the store");
+    assert!(catalogue.get("ruby").unwrap().patches.is_empty());
+    assert_eq!(catalogue.get("ruby").unwrap().state, State::Built);
+}
+
+#[test]
 fn the_store_wins_over_the_manifest() {
     let mut catalogue = sample();
     let store = Catalogue::from_store(&[row("gh", Provenance::Original)], "the store");
