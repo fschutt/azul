@@ -962,6 +962,44 @@ fn no_session_is_started_in_the_quiet_hours_or_past_the_most_starts_of_an_hour_a
 }
 
 #[test]
+fn jobs_that_end_together_count_each_other_and_a_start_that_fails_gives_its_place_back() {
+    let store = store("wakes-together");
+    let fake = Fake::default();
+    let capped = Config { max_wakes_per_hour: 2, ..Config::default() };
+    let cx = Cx { store: &store, effects: &fake, hook_timeout: secs(5), config: &capped };
+    let jobs: Vec<Job> = (0..5)
+        .map(|n| {
+            let j = job(&store, &format!("j{n}"), Status::Passed, Some(0));
+            write_intent(&store, &j, &resume_all(&format!("s-{n}"))).unwrap();
+            j
+        })
+        .collect();
+    let start = 100 * 3_600_000;
+    let outcomes: Vec<Delivery> = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs.iter().map(|j| scope.spawn(|| deliver(&cx, j, start))).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(fake.resumed(), 2, "five jobs end together and the cap is 2: {outcomes:?}");
+    assert_eq!(outcomes.iter().filter(|o| **o == Delivery::Done).count(), 2, "{outcomes:?}");
+    assert_eq!(outcomes.iter().filter(|o| **o == Delivery::Later).count(), 3, "{outcomes:?}");
+    assert_eq!(wake_times(&store, start).len(), 2, "one line for each start");
+    // a start that fails gives its place back
+    let store = self::store("wakes-failed");
+    let fake = Fake::default();
+    fake.fail_resumes.store(1, Ordering::SeqCst);
+    let capped = Config { max_wakes_per_hour: 1, ..Config::default() };
+    let cx = Cx { store: &store, effects: &fake, hook_timeout: secs(5), config: &capped };
+    let (a, b) = (job(&store, "a", Status::Passed, Some(0)), job(&store, "b", Status::Passed, Some(0)));
+    write_intent(&store, &a, &resume_all("s-1")).unwrap();
+    write_intent(&store, &b, &resume_all("s-2")).unwrap();
+    assert_eq!(deliver(&cx, &a, start), Delivery::Later, "the start failed: it is tried again");
+    assert!(wake_times(&store, start).is_empty(), "the failed start gave its place back");
+    assert_eq!(deliver(&cx, &b, start + 1_000), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    assert_eq!(wake_times(&store, start + 1_000), vec![start + 1_000]);
+}
+
+#[test]
 fn a_lost_job_may_be_set_to_notify_only_and_a_script_still_gets_the_event() {
     let store = store("lost");
     let fake = Fake::default();

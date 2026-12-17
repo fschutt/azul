@@ -738,33 +738,65 @@ fn wakes_path(store: &Store) -> PathBuf {
     store.root.join("hooks").join("wakes")
 }
 
-/// The times (milliseconds) at which azci started a session in the last hour, all jobs.
-fn wakes_in_last_hour(store: &Store, now: u64) -> usize {
+/// The times (milliseconds) at which azci started a session, from the file, in the last hour of `now`.
+fn wake_times(store: &Store, now: u64) -> Vec<u64> {
     let text = fs::read_to_string(wakes_path(store)).unwrap_or_default();
-    text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).filter(|at| now.saturating_sub(*at) < 3_600_000).count()
+    text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).filter(|at| now.saturating_sub(*at) < 3_600_000).collect()
 }
 
-/// Writes down that a session was started; the file keeps the last hour only once it has grown.
-fn record_wake(store: &Store, now: u64) {
-    let path = wakes_path(store);
-    if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
+fn write_wakes(store: &Store, times: &[u64]) -> Result<(), String> {
+    let text: String = times.iter().map(|t| format!("{t}\n")).collect();
+    crate::fsio::write_whole(&wakes_path(store), &text)
+}
+
+/// A start of a session that is written down before the session is started, under the lock of the file, so that jobs which end
+/// together count each other. Kept with `keep` once the session is started; dropped, the line goes again.
+struct Wake<'a> {
+    store: &'a Store,
+    at: u64,
+    kept: bool,
+}
+
+impl Wake<'_> {
+    fn keep(mut self) {
+        self.kept = true;
     }
-    let old = fs::read_to_string(&path).unwrap_or_default();
-    let this = now.to_string();
-    let mut lines: Vec<&str> = old.lines().filter(|l| l.trim().parse::<u64>().is_ok_and(|at| now.saturating_sub(at) < 3_600_000)).collect();
-    lines.push(&this);
-    let _ = write_durable(&path, &format!("{}\n", lines.join("\n")));
 }
 
-/// Why no session may be started now, when that is so: the quiet hours, or as many starts in the last hour as the config allows.
-fn held_by(cx: &Cx, now: u64) -> Option<String> {
+impl Drop for Wake<'_> {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
+        let _ = crate::fsio::locked(&wakes_path(self.store), || {
+            let mut times = wake_times(self.store, self.at);
+            if let Some(place) = times.iter().position(|t| *t == self.at) {
+                times.remove(place);
+            }
+            write_wakes(self.store, &times)
+        });
+    }
+}
+
+/// Writes down that a session is about to be started, or says why a start is held back now: the quiet hours, or as many starts in the
+/// last hour as the config allows. The count and the line are one step under the lock.
+fn reserve_wake<'a>(cx: &Cx<'a>, now: u64) -> Result<Wake<'a>, String> {
     if let Some(quiet) = cx.config.quiet.filter(|q| q.holds(now)) {
-        return Some(format!("it is quiet hours ({})", quiet.text()));
+        return Err(format!("it is quiet hours ({})", quiet.text()));
     }
-    let started = wakes_in_last_hour(cx.store, now);
     let most = cx.config.max_wakes_per_hour as usize;
-    (started >= most).then(|| format!("{started} sessions were started in the last hour, at most {most}"))
+    let held = crate::fsio::locked(&wakes_path(cx.store), || {
+        let mut times = wake_times(cx.store, now);
+        if times.len() >= most {
+            return Ok(Some(format!("{} sessions were started in the last hour, at most {most}", times.len())));
+        }
+        times.push(now);
+        write_wakes(cx.store, &times).map(|()| None)
+    })?;
+    match held {
+        Some(why) => Err(why),
+        None => Ok(Wake { store: cx.store, at: now, kept: false }),
+    }
 }
 
 /// What `deliver` came to.
@@ -790,10 +822,14 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
         action = Some(Action::Notify);
     }
     // a session is not started in the quiet hours or past the most starts of an hour: the wish stays, and nothing is claimed
+    let mut wake = None;
     if action == Some(Action::Resume) {
-        if let Some(why) = held_by(cx, now) {
-            note_once(job, &format!("the session is not woken yet: {why}"));
-            return Delivery::Later;
+        match reserve_wake(cx, now) {
+            Ok(reserved) => wake = Some(reserved),
+            Err(why) => {
+                note_once(job, &format!("the session is not woken yet: {why}"));
+                return Delivery::Later;
+            }
         }
     }
     if fs::rename(intent_path(job), claim_path(job)).is_err() {
@@ -815,7 +851,9 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
         } else {
             match cx.effects.resume(intent.resume, &session, &intent.cwd, &digest, &hooks_dir(job).join("resume.log")) {
                 Ok(()) => {
-                    record_wake(cx.store, now);
+                    if let Some(reserved) = wake.take() {
+                        reserved.keep();
+                    }
                     notes.push(format!("resume: started {}", woken(intent.resume, &session)));
                 }
                 Err(why) if intent.attempts + 1 < MOST_TRIES => {
@@ -1178,15 +1216,16 @@ fn resume_pulse(cx: &Cx, job: &Job, intent: &Intent, done: u32, text: &str, now:
     if done + 1 >= intent.max_resumes {
         return (false, format!("resume not done: {done} wakes were made, and the last of the {} (max_resumes) is for the end of the job", intent.max_resumes));
     }
-    if let Some(why) = held_by(cx, now) {
-        return (false, format!("resume skipped: {why}"));
-    }
+    let wake = match reserve_wake(cx, now) {
+        Ok(reserved) => reserved,
+        Err(why) => return (false, format!("resume skipped: {why}")),
+    };
     if intent.resume == Resume::Claude && cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS) {
         return (false, "resume skipped: the session is working".to_string());
     }
     match cx.effects.resume(intent.resume, &session, &intent.cwd, text, &hooks_dir(job).join("resume.log")) {
         Ok(()) => {
-            record_wake(cx.store, now);
+            wake.keep();
             (true, format!("resume started {} (wake {} of at most {})", woken(intent.resume, &session), done + 1, intent.max_resumes))
         }
         Err(why) => (false, format!("resume could not be started: {why}")),
@@ -1252,11 +1291,11 @@ fn pulses(cx: &Cx, job: &Job, intent: &Intent, now: u64) {
             let active = cx.effects.session_activity_ms(session).unwrap_or(0);
             if now >= active + every * 1000 {
                 pulse.keepalive = now;
-                let note = match held_by(cx, now) {
-                    Some(why) => format!("keepalive skipped: {why}"),
-                    None => match cx.effects.resume(intent.resume, session, &intent.cwd, KEEPALIVE_TEXT, &hooks_dir(job).join("resume.log")) {
+                let note = match reserve_wake(cx, now) {
+                    Err(why) => format!("keepalive skipped: {why}"),
+                    Ok(wake) => match cx.effects.resume(intent.resume, session, &intent.cwd, KEEPALIVE_TEXT, &hooks_dir(job).join("resume.log")) {
                         Ok(()) => {
-                            record_wake(cx.store, now);
+                            wake.keep();
                             "keepalive: a turn was sent to the session".to_string()
                         }
                         Err(why) => format!("keepalive: not sent, {why}"),

@@ -165,13 +165,12 @@ impl Budget {
     }
 
     pub fn spend(&self, now: u64, calls: u32) -> Result<(), String> {
-        let mut lines = self.recent(now);
-        lines.extend(std::iter::repeat(now).take(calls as usize));
-        let text: String = lines.iter().map(|t| format!("{t}\n")).collect();
-        if let Some(parent) = self.file.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        fs::write(&self.file, text).map_err(|e| format!("{}: {e}", self.file.display()))
+        crate::fsio::locked(&self.file, || {
+            let mut lines = self.recent(now);
+            lines.extend(std::iter::repeat(now).take(calls as usize));
+            let text: String = lines.iter().map(|t| format!("{t}\n")).collect();
+            crate::fsio::write_whole(&self.file, &text)
+        })
     }
 }
 
@@ -212,21 +211,22 @@ impl Running {
 
     fn write(&self, entries: &[(u64, u64)]) -> Result<(), String> {
         let text: String = entries.iter().map(|(id, began)| format!("{id} {began}\n")).collect();
-        if let Some(parent) = self.file.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        fs::write(&self.file, text).map_err(|e| format!("{}: {e}", self.file.display()))
+        crate::fsio::write_whole(&self.file, &text)
     }
 
     pub fn add(&self, id: u64, now: u64) -> Result<(), String> {
-        let mut entries = self.entries(now);
-        entries.push((id, now));
-        self.write(&entries)
+        crate::fsio::locked(&self.file, || {
+            let mut entries = self.entries(now);
+            entries.push((id, now));
+            self.write(&entries)
+        })
     }
 
     pub fn remove(&self, id: u64, now: u64) {
-        let entries: Vec<(u64, u64)> = self.entries(now).into_iter().filter(|(there, _)| *there != id).collect();
-        let _ = self.write(&entries);
+        let _ = crate::fsio::locked(&self.file, || {
+            let entries: Vec<(u64, u64)> = self.entries(now).into_iter().filter(|(there, _)| *there != id).collect();
+            self.write(&entries)
+        });
     }
 }
 
