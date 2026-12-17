@@ -482,14 +482,31 @@ mod platform {
 
     extern "C" {
         fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        fn getpriority(which: i32, who: u32) -> i32;
+        fn __errno_location() -> *mut i32;
     }
 
+    /// The nice value of the calling thread; `None` when the system did not answer (-1 is a value as well as the error).
+    pub fn current_nice() -> Option<i32> {
+        // SAFETY: PRIO_PROCESS (0) with who 0 is the calling thread on Linux; the errno of this thread is read and written
+        // through the pointer that libc gives for it.
+        unsafe {
+            *__errno_location() = 0;
+            let nice = getpriority(0, 0);
+            (nice != -1 || *__errno_location() == 0).then_some(nice)
+        }
+    }
+
+    /// A thread that is at the nice value already, or above it, keeps it: raising the priority again is refused by the system.
     pub fn lower(priority: ThreadPriority) -> bool {
         let nice = match priority {
             ThreadPriority::Normal => return true,
             ThreadPriority::Low => 10,
             ThreadPriority::Idle => 19,
         };
+        if current_nice().is_some_and(|now| now >= nice) {
+            return true;
+        }
         // SAFETY: PRIO_PROCESS (0) with who 0 is the calling thread on Linux; plain integers only.
         unsafe { setpriority(0, 0, nice) == 0 }
     }

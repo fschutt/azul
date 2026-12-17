@@ -179,6 +179,23 @@ fn the_normal_priority_is_always_there_and_a_lower_one_is_the_systems_where_it_h
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_that_is_at_a_lower_priority_already_keeps_it_and_the_call_answers_true() {
+    let (idle, low, again, idle_then_normal, nice) = thread::spawn(|| {
+        let idle = apply_thread_priority(ThreadPriority::Idle);
+        // nice 19 is above nice 10: the thread is where the call wants it, and a call that lowers the priority never raises it
+        let low = apply_thread_priority(ThreadPriority::Low);
+        let nice = platform::current_nice();
+        let again = apply_thread_priority(ThreadPriority::Idle);
+        (idle, low, again, apply_thread_priority(ThreadPriority::Normal), nice)
+    })
+    .join()
+    .unwrap();
+    assert!(idle && low && again && idle_then_normal);
+    assert_eq!(nice, Some(19), "the thread keeps the idle priority");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn on_macos_the_scan_thread_runs_at_the_utility_class_and_the_idle_one_at_background() {
