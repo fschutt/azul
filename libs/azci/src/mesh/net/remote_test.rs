@@ -7,7 +7,7 @@ use crate::mesh::net::scratch;
 #[cfg(unix)]
 #[test]
 fn a_link_in_the_work_folder_is_named_in_the_log_and_its_target_stays_out_of_the_out_folder() {
-    let store = Store::open_at(scratch("remote-copy-store")).unwrap();
+    let store = Store::open_at(scratch("remote-copy-store").join("store")).unwrap();
     let job = store.create(&Spec::default()).unwrap();
     let secret = scratch("remote-copy-secret").join("key");
     fs::write(&secret, "the bytes of a file of this machine").unwrap();
@@ -23,7 +23,7 @@ fn a_link_in_the_work_folder_is_named_in_the_log_and_its_target_stays_out_of_the
 
 #[test]
 fn a_file_that_is_gone_from_the_work_folder_is_named_in_the_log() {
-    let store = Store::open_at(scratch("remote-gone-store")).unwrap();
+    let store = Store::open_at(scratch("remote-gone-store").join("store")).unwrap();
     let job = store.create(&Spec::default()).unwrap();
     let out = scratch("remote-gone-out");
     copy_out(&job, &out, &["missing.txt".to_string()]);
