@@ -172,7 +172,8 @@ fn the_command_prints_with_print_and_takes_a_name_of_a_user() {
     assert!(command(&store, &["--user", "Bad Name", "--print"]).unwrap_err().contains("--user takes a name"));
     assert!(command(&store, &["--user"]).unwrap_err().contains("--user takes a name"));
     assert!(command(&store, &["--print", "--other"]).unwrap_err().starts_with("usage: azci native setup --print"));
-    let said = here(&store, "builder");
+    let list = private::check_files(&native_linux::files_of(&store.root));
+    let said = text("builder", &store.root, &list, &Err("the cgroup of the test".to_string()), None, &[]);
     assert!(said.contains("useradd --system --create-home --home-dir /var/lib/builder"), "{said}");
     assert!(said.contains("\nlist file: in order\n"), "{said}");
 }

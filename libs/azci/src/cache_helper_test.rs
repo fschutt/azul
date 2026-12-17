@@ -19,7 +19,7 @@ fn folder(name: &str) -> PathBuf {
     name.hash(&mut hasher);
     let folder = PathBuf::from(format!("../../target/h{:08x}-{}", hasher.finish() as u32, std::process::id()));
     let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(&folder).expect("the test runs in the folder of the package: cargo test starts it there");
     folder
 }
 

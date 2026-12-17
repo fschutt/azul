@@ -413,7 +413,7 @@ jobs:
     let options = Options { keep_going: true, ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
     assert_eq!(report.blockers.len(), 2);
-    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MiB)"), "{}", report.blockers[0].native);
+    assert!(report.blockers[0].native.starts_with(&memory_reason_of_the_flow()), "{}", report.blockers[0].native);
     assert!(report.blockers[1].native.starts_with("unknown, needs a look: exit 1"), "{}", report.blockers[1].native);
     assert_eq!(reasons_text(&report), "memory 1, unknown 1");
     assert!(line(&report).contains("reasons: memory 1, unknown 1"), "{}", line(&report));
@@ -434,8 +434,23 @@ jobs:
         run: echo after
 ";
 
+/// The crate of the cargo step of MEMORY_FLOW that is over the cap of a guest, its heap and the cap, as the built-in lane model has them.
+fn over_cap_of_the_flow() -> (String, u64, u64) {
+    let lanes = LaneModel::built_in();
+    let over = lanes.over_cap(&shell::commands("cargo test -p azul-layout", Shell::Bash));
+    let largest = over.iter().max_by_key(|c| c.peak_mb).unwrap();
+    (largest.name.clone(), largest.peak_mb, lanes.cap_mb)
+}
+
+/// How the report of a step over the memory of a guest begins: the reason `memory` and the crate with its heap.
+fn memory_reason_of_the_flow() -> String {
+    let (name, peak, _) = over_cap_of_the_flow();
+    format!("memory: {name} ({peak} MiB)")
+}
+
 fn memory_sentence_of(number: usize) -> String {
-    format!("step {number} needs about 7828 MiB (azul_layout); a wasm guest has 4096 MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `azci native allow linux cargo`")
+    let (name, peak, cap) = over_cap_of_the_flow();
+    format!("step {number} needs about {peak} MiB ({name}); a wasm guest has {cap} MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `azci native allow linux cargo`")
 }
 
 #[test]
@@ -458,7 +473,7 @@ fn a_guest_step_over_the_memory_of_a_guest_ends_as_not_run_with_the_sentence_and
     assert_eq!(report.blockers.len(), 1);
     assert_eq!(report.blockers[0].number, big.number);
     assert_eq!(report.blockers[0].reason, memory_sentence_of(big.number));
-    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MiB)"), "{}", report.blockers[0].native);
+    assert!(report.blockers[0].native.starts_with(&memory_reason_of_the_flow()), "{}", report.blockers[0].native);
     assert_eq!(reasons_text(&report), "memory 1");
     assert!(text(&report).contains(&memory_sentence_of(big.number)), "{}", text(&report));
 
@@ -493,7 +508,7 @@ fn keep_going_runs_a_step_over_the_memory_of_a_guest_and_the_reason_of_the_step_
     assert!(big.reason.starts_with("exit 101: ") && big.reason.ends_with("; --keep-going runs it in this guest"), "{}", big.reason);
     assert!(big.reason.contains(&memory_sentence_of(big.number)), "{}", big.reason);
     assert_eq!(report.blockers.len(), 1);
-    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MiB)"), "{}", report.blockers[0].native);
+    assert!(report.blockers[0].native.starts_with(&memory_reason_of_the_flow()), "{}", report.blockers[0].native);
 }
 
 #[test]
@@ -506,7 +521,7 @@ fn a_native_place_and_a_step_that_fits_a_guest_run_as_before() {
     let big = report.steps.iter().find(|s| s.label == "test the engine").unwrap();
     assert_eq!(big.state, StepState::Passed);
     assert!(big.reason.is_empty(), "{}", big.reason);
-    assert!(big.lane.starts_with("native because memory: azul_layout (7828 MiB)"), "{}", big.lane);
+    assert!(big.lane.starts_with(&format!("native because {}", memory_reason_of_the_flow())), "{}", big.lane);
     // a crate under the cap fits
     let small = MEMORY_FLOW.replace("cargo test -p azul-layout", "cargo build -p azul-css");
     let workflow = of(&small);

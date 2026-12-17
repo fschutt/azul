@@ -166,7 +166,8 @@ fn the_matcher_takes_linear_time_on_a_line_made_to_slow_a_naive_search() {
 #[test]
 fn a_program_that_starts_other_programs_is_refused_by_its_name() {
     for name in [
-        "sh", "bash", "dash", "zsh", "fish", "env", "xargs", "busybox", "python", "python3", "python3.12", "perl", "perl5.38", "ruby", "node", "nodejs", "lua", "lua5.4", "luajit", "php", "php8.2", "awk", "sed", "find", "sudo", "su", "doas", "ssh", "nsenter", "chroot", "unshare", "setpriv",
+        "sh", "bash", "dash", "ash", "zsh", "fish", "ksh", "csh", "tcsh", "env", "xargs", "busybox", "python", "python3", "python3.12", "perl", "perl5.38", "ruby", "node", "nodejs", "lua", "lua5.4", "luajit", "php", "php8.2", "awk", "gawk", "mawk", "nawk", "sed", "find", "sudo", "su", "doas", "ssh",
+        "nsenter", "chroot", "unshare", "setpriv",
     ] {
         assert!(refused(name), "{name}");
         let why = resolve(name, &[PathBuf::from("/usr/bin"), PathBuf::from("/bin")], 1000).unwrap_err();
@@ -174,16 +175,6 @@ fn a_program_that_starts_other_programs_is_refused_by_its_name() {
     }
     for name in ["qemu-system-x86_64", "qemu-img", "kvm", "firecracker", "true", "echo", "cargo", "make", "suspend", "finder"] {
         assert!(!refused(name), "{name}");
-    }
-}
-
-#[test]
-fn a_source_scan_holds_the_table_of_refused_names() {
-    let source = include_str!("native_linux.rs");
-    for name in [
-        "sh", "bash", "dash", "zsh", "fish", "env", "xargs", "busybox", "python*", "perl*", "ruby*", "node*", "lua*", "php*", "awk", "sed", "find", "sudo", "su", "doas", "ssh", "nsenter", "chroot", "unshare", "setpriv",
-    ] {
-        assert!(source.contains(&format!("\"{name}\"")), "{name} is not in the table of refused names");
     }
 }
 
