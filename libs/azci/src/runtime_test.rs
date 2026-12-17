@@ -178,22 +178,41 @@ fn a_wasmer_is_the_pinned_build_when_its_bytes_have_the_pinned_digest() {
     // the file of the pinned bytes with its digest beside it
     assert!(!is_pinned_build_as(&store, &pin), "the digest file is missing");
     fs::write(digest_file(&store), format!("{pin}\n")).unwrap();
-    assert!(is_pinned_build_as(&store, &pin));
-    assert!(seen_file(&store).is_file(), "the stamp of the hashed file is kept");
-    // a file with an unchanged stamp is accepted on the kept stamp
-    assert!(is_pinned_build_as(&store, &pin));
-    // the file replaced by one of the same length, the old time put back, the digest file and the kept stamp left as they were
+    // a file that changed a second ago is hashed at every start, and its stamp is left out
+    let a_second_after_the_change = |store: &Store| is_pinned_build_at(store, &pin, stamp_of(&binary(store)).unwrap().changed_s + 1);
+    assert!(a_second_after_the_change(&store));
+    assert!(!seen_file(&store).exists(), "the file is too young for a kept stamp");
+    // the file replaced inside the grace window by one of the same length, the old time put back: the bytes are hashed again
     let before = fs::metadata(binary(&store)).unwrap().modified().unwrap();
     let forged = b"#!/bin/sh\necho wasmer 7.6.0 forged!\n";
     assert_eq!(forged.len(), genuine.len());
     fs::remove_file(binary(&store)).unwrap();
     fs::write(binary(&store), forged).unwrap();
     fs::File::options().write(true).open(binary(&store)).unwrap().set_modified(before).unwrap();
-    #[cfg(unix)]
-    assert!(!is_pinned_build_as(&store, &pin), "the change time of the file differs from the kept one, so the bytes are hashed");
+    assert!(!a_second_after_the_change(&store), "the replacement inside the grace window shows in the hash");
+    assert!(!seen_file(&store).exists());
+    // the pinned bytes put back are the pinned build again
+    fs::write(binary(&store), genuine).unwrap();
+    assert!(a_second_after_the_change(&store));
+    // the stamp is kept at a moment more than the grace behind the last change, and a moment at the grace itself is too young
+    let changed = stamp_of(&binary(&store)).unwrap().changed_s;
+    assert!(is_pinned_build_at(&store, &pin, changed + STAMP_GRACE_S));
+    assert!(!seen_file(&store).exists(), "a moment at the grace itself is too young");
+    assert!(is_pinned_build_at(&store, &pin, changed + STAMP_GRACE_S + 1));
+    assert!(fs::read_to_string(seen_file(&store)).unwrap().starts_with(&format!("{STAMP_MARK} {pin} ")), "the stamp of the settled file is kept");
+    // a file with an unchanged stamp is accepted on the kept stamp
+    assert!(is_pinned_build_at(&store, &pin, changed + STAMP_GRACE_S + 1));
+    // a change after the moment is too young
+    assert!(!stamp_of(&binary(&store)).unwrap().is_settled_at(changed - 5));
+    // another file with the stamp of an earlier AzCI (the pin and the stamp, the mark left out) is hashed
+    fs::remove_file(binary(&store)).unwrap();
+    fs::write(binary(&store), forged).unwrap();
+    let old_line = format!("{pin} {}\n", stamp_of(&binary(&store)).unwrap().text);
+    fs::write(seen_file(&store), old_line).unwrap();
+    assert!(!is_pinned_build_at(&store, &pin, changed + 100), "a stamp of the earlier form is hashed again");
     // with the kept stamp removed the bytes are hashed
     let _ = fs::remove_file(seen_file(&store));
-    assert!(!is_pinned_build_as(&store, &pin));
+    assert!(!is_pinned_build_at(&store, &pin, changed + 100));
     // the pinned bytes put back are the pinned build again
     fs::write(binary(&store), genuine).unwrap();
     assert!(is_pinned_build_as(&store, &pin));

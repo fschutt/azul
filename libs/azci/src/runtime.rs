@@ -78,8 +78,8 @@ fn digest_file(store: &Store) -> PathBuf {
     folder(store).join("digest")
 }
 
-/// What the check of the bytes of the Wasmer saw last: the pin and the stamp of the file (see [`stamp_of`]). The file is read again
-/// when the stamp changes.
+/// What the check of the bytes of the Wasmer saw last: the mark, the pin and the stamp of the file (see [`stamp_of`]), kept for a
+/// file that had settled (see [`STAMP_GRACE_S`]). The file is read again when the stamp changes.
 fn seen_file(store: &Store) -> PathBuf {
     folder(store).join("digest-seen")
 }
@@ -89,20 +89,53 @@ fn pin_for_here() -> Option<String> {
     pinned_in(MANIFEST, target(std::env::consts::OS, std::env::consts::ARCH)?)
 }
 
-/// The stamp of a file: its size and the times of its last change, and on Unix its inode and the change time of its inode (the
-/// system sets that time at every write, so a file that was written or replaced has another one).
-fn stamp_of(file: &Path) -> Option<String> {
+/// The seconds that the last change of a file lies behind the moment of keeping its stamp, at least (more than): the rule of git for a
+/// file that is racily clean. The change time of a file has the grain of a clock tick, so a file that is replaced within the tick of
+/// its last change keeps its size, its inode and its change time. A stamp is therefore kept only for a file that changed longer ago
+/// than this; any later replacement has a change time that differs from the kept one by more than this. For a younger file the
+/// bytes are hashed at every start until it is old enough.
+const STAMP_GRACE_S: i64 = 2;
+
+/// The first word of a kept stamp. A stamp kept by an earlier AzCI begins with the pin and differs from every stamp kept under the
+/// rule, so the bytes are hashed once more and the stamp is kept again.
+const STAMP_MARK: &str = "settled-1";
+
+/// The stamp of a file, and the second of its last change.
+struct Stamp {
+    /// Its size and the times of its last change, and on Unix its inode and the change time of its inode (the system sets that time
+    /// at every write, so a file that was written or replaced has another one).
+    text: String,
+    /// The change time on Unix, the modification time elsewhere, in seconds since 1970.
+    changed_s: i64,
+}
+
+impl Stamp {
+    /// Whether the last change of the file lies more than [`STAMP_GRACE_S`] behind `now_s`; a change after `now_s` is too young.
+    fn is_settled_at(&self, now_s: i64) -> bool {
+        now_s.saturating_sub(self.changed_s) > STAMP_GRACE_S
+    }
+}
+
+fn stamp_of(file: &Path) -> Option<Stamp> {
     let meta = fs::metadata(file).ok()?;
-    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some(format!("{} {modified} {} {}.{}", meta.len(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+        Some(Stamp {
+            text: format!("{} {} {} {}.{}", meta.len(), modified.as_nanos(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            changed_s: meta.ctime(),
+        })
     }
     #[cfg(not(unix))]
     {
-        Some(format!("{} {modified}", meta.len()))
+        Some(Stamp { text: format!("{} {}", meta.len(), modified.as_nanos()), changed_s: i64::try_from(modified.as_secs()).ok()? })
     }
+}
+
+/// The seconds since 1970 on the clock of this machine; 0 when the clock lies before 1970, so that every file is too young.
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
 /// Whether the Wasmer under the data folder is the build the manifest pins: it is there, the digest kept when it came from the
@@ -115,9 +148,15 @@ fn is_pinned_build(store: &Store) -> bool {
     is_pinned_build_as(store, &pin)
 }
 
-/// [`is_pinned_build`] for the digest `pin`. The bytes are hashed when the stamp of the file differs from the one kept after the
-/// last hashing; a file with an unchanged stamp is read once.
+/// [`is_pinned_build`] for the digest `pin`, at the moment of this machine's clock.
 fn is_pinned_build_as(store: &Store, pin: &str) -> bool {
+    is_pinned_build_at(store, pin, now_s())
+}
+
+/// [`is_pinned_build`] for the digest `pin`, with the moment `now_s` (seconds since 1970) in which the stamp may be kept. The bytes
+/// are hashed when the stamp of the file differs from the one kept after the last hashing; a file with an unchanged stamp is read
+/// once. The stamp is kept only for a file that is settled at `now_s` (see [`STAMP_GRACE_S`]).
+fn is_pinned_build_at(store: &Store, pin: &str, now_s: i64) -> bool {
     let own = binary(store);
     if !own.is_file() || !fs::read_to_string(digest_file(store)).is_ok_and(|text| text.trim() == pin) {
         return false;
@@ -125,12 +164,16 @@ fn is_pinned_build_as(store: &Store, pin: &str) -> bool {
     let Some(stamp) = stamp_of(&own) else {
         return false;
     };
-    let seen = format!("{pin} {stamp}");
+    let seen = format!("{STAMP_MARK} {pin} {}", stamp.text);
     if fs::read_to_string(seen_file(store)).is_ok_and(|text| text.trim() == seen) {
         return true;
     }
     if replicate::sha384_of(&own).is_ok_and(|found| found == pin) {
-        let _ = crate::private::write(&seen_file(store), format!("{seen}\n"));
+        if stamp.is_settled_at(now_s) {
+            let _ = crate::private::write(&seen_file(store), format!("{seen}\n"));
+        } else {
+            let _ = fs::remove_file(seen_file(store));
+        }
         return true;
     }
     false
