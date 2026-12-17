@@ -16,6 +16,7 @@ command = '''
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "SKIP only on a CI runner: it starts an sshd as root and puts a key in ~/.ssh"; exit 0; }
 [ -x /usr/sbin/sshd ] || { echo "SKIP no /usr/sbin/sshd"; exit 0; }
 sudo -n true 2> /dev/null || { echo "SKIP no sudo without a password"; exit 0; }
+[ -f "${AZCI_TEST_RELEASE_KEY:-}/release.secret" ] || { echo "SKIP AZCI_TEST_RELEASE_KEY names the folder of a test release key (bash libs/azci/release-record.sh key DIR), and AZCI_BIN holds its public half"; exit 0; }
 W="$PWD"
 CP="$HOME/rg"
 pad=$((50 - ${#CP} - 1))
@@ -27,7 +28,9 @@ cat "$W/key.pub" >> ~/.ssh/authorized_keys
 chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
 sudo -n systemctl start ssh
 sudo -n /usr/sbin/sshd -p 2331 -o "SetEnv AZCI_CACHE_DIR=$W/server"
-"$AZCI_BIN" node add "$(id -un)@127.0.0.1:2331" --key "$W/key" --name rg --binary "$AZCI_BIN" 2>&1 | tail -n 2
+cp "$AZCI_BIN" "$W/azci-node"
+bash "$AZCI_CASE/../../../release-record.sh" sign --key "$AZCI_TEST_RELEASE_KEY" "$W/azci-node" > /dev/null
+"$AZCI_BIN" node add "$(id -un)@127.0.0.1:2331" --key "$W/key" --name rg --binary "$W/azci-node" 2>&1 | tail -n 2
 echo "MEASURE cache_folder_chars ${#CP}"
 "$AZCI_BIN" cache sync rg --dir "$CP" 2>&1
 '''
