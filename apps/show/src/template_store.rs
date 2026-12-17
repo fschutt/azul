@@ -1,0 +1,197 @@
+//! Templates in the person's data folder, through the same [`Drive`] as the decks: `show/templates/<id>/template.json`
+//! with the template's pictures beside it under their keys. A template that is listed has its pictures (they are written
+//! first, `template.json` last).
+//!
+//! - [`list_templates`], [`load_template`], [`save_template`]: the folder.
+//! - [`import_template_file`], [`export_template_file`]: a `.azshowtpl` file, the form a template is shipped in.
+//! - [`apply_to_deck`]: a deck takes a template; the template's pictures are copied into the deck's folder under names of
+//!   the deck's own, so a deck stays whole when the template is gone or changed.
+//!
+//! Blocking calls: they run on the storage thread like the deck's own (`storage::run_job`), never in a callback. The
+//! words of a failure are English (a worker has no language).
+
+use std::{collections::BTreeMap, path::Path};
+
+use azul_storage::{Drive, DriveError};
+
+use crate::{
+    limits::MAX_TEMPLATE_BYTES,
+    model::Deck,
+    storage::{export_key, good_media_key, media_key, APP_FOLDER},
+    template::{read_file, slug, write_file, Template, TemplateFile, TEMPLATE_EXTENSION},
+};
+
+/// `show/templates`.
+#[must_use]
+pub fn templates_folder() -> String {
+    format!("{APP_FOLDER}/templates")
+}
+
+/// `show/templates/<id>/template.json`.
+#[must_use]
+pub fn template_key(id: &str) -> String {
+    format!("{}/{id}/template.json", templates_folder())
+}
+
+/// `show/templates/<id>/<media>`, `media` being the key a template names a picture by.
+#[must_use]
+pub fn template_media_key(id: &str, media: &str) -> String {
+    format!("{}/{id}/{media}", templates_folder())
+}
+
+/// The template id of a `show/templates/<id>/template.json` key; `None` for any other key (a picture, a stray file).
+#[must_use]
+pub fn template_id_of(key: &str) -> Option<&str> {
+    let prefix = format!("{}/", templates_folder());
+    let id = key.strip_prefix(prefix.as_str())?.strip_suffix("/template.json")?;
+    (!id.is_empty() && !id.contains('/') && slug(id) == id).then_some(id)
+}
+
+fn why(e: DriveError) -> String {
+    e.to_string()
+}
+
+/// A template as the Template page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateSummary {
+    pub id: String,
+    pub name: String,
+}
+
+/// The templates of the folder, by name. A folder that holds no readable `template.json` is not listed.
+///
+/// # Errors
+/// The words of the drive's failure.
+pub fn list_templates(drive: &dyn Drive) -> Result<Vec<TemplateSummary>, String> {
+    let prefix = format!("{}/", templates_folder());
+    let objects = azul_storage::ops::list_all(drive, &prefix).map_err(why)?;
+    let mut out = Vec::new();
+    for object in objects {
+        let Some(id) = template_id_of(&object.key) else {
+            continue;
+        };
+        if object.size > MAX_TEMPLATE_BYTES as u64 {
+            continue;
+        }
+        let Ok(bytes) = drive.get(&object.key) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let Ok(file) = Template::from_json(&text) else {
+            continue;
+        };
+        out.push(TemplateSummary {
+            id: id.to_string(),
+            name: file.template.name,
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// Writes a template and its pictures (by key) to the folder: the pictures first, `template.json` last.
+///
+/// # Errors
+/// The id is no folder name, or the words of the drive's failure.
+pub fn save_template(drive: &dyn Drive, template: &Template, media: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    if template.id.is_empty() || slug(&template.id) != template.id {
+        return Err(format!("{:?} is no name for a template folder", template.id));
+    }
+    for (key, bytes) in media {
+        let drive_key = template_media_key(&template.id, key);
+        if azul_storage::key::check_path_key(&drive_key).is_err() {
+            return Err(format!("{key:?} is no name for a picture of a template"));
+        }
+        drive.put(&drive_key, bytes).map_err(why)?;
+    }
+    drive.put(&template_key(&template.id), template.to_json().as_bytes()).map_err(why)
+}
+
+/// Reads template `id` and the pictures it names (the ones the folder lacks are left out, the template draws without them).
+///
+/// # Errors
+/// The folder has no such template, or it is no template.
+pub fn load_template(drive: &dyn Drive, id: &str) -> Result<TemplateFile, String> {
+    if slug(id) != id {
+        return Err(format!("{id:?} is no name of a template"));
+    }
+    let bytes = drive.get(&template_key(id)).map_err(why)?;
+    let text = String::from_utf8(bytes).map_err(|e| format!("{id}: {e}"))?;
+    let mut file = Template::from_json(&text)?;
+    // the folder is the template's id
+    file.template.id = id.to_string();
+    let mut total = 0_usize;
+    for key in file.template.media_keys() {
+        let Ok(bytes) = drive.get(&template_media_key(id, &key)) else {
+            continue;
+        };
+        total = total.saturating_add(bytes.len());
+        if total > MAX_TEMPLATE_BYTES {
+            break;
+        }
+        file.media.insert(key, bytes);
+    }
+    Ok(file)
+}
+
+/// Reads a `.azshowtpl` file from outside the data tree and stores it in the folder (a template of the same id is
+/// replaced).
+///
+/// # Errors
+/// The file cannot be read, is no template file, is of a newer version, or the drive fails.
+pub fn import_template_file(drive: &dyn Drive, path: &Path) -> Result<TemplateFile, String> {
+    let bytes = azul_appkit::files::read_outside(path)?;
+    let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = read_file(&text)?;
+    save_template(drive, &file.template, &file.media)?;
+    Ok(file)
+}
+
+/// Writes template `id` and its pictures as one `.azshowtpl` file to `show/exports/`; returns the file's key.
+///
+/// # Errors
+/// There is no such template, its pictures do not fit one file, or the drive fails.
+pub fn export_template_file(drive: &dyn Drive, id: &str) -> Result<String, String> {
+    let file = load_template(drive, id)?;
+    let text = write_file(&file.template, &file.media)?;
+    let key = export_key(&format!("{id}.{TEMPLATE_EXTENSION}"));
+    drive.put(&key, text.as_bytes()).map_err(why)?;
+    Ok(key)
+}
+
+/// What a deck took from a template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// Pictures the template names that its file did not hold: the layouts draw without them.
+    pub missing: usize,
+    /// The pictures copied into the deck's folder (key in the deck, bytes), for the window to decode.
+    pub pictures: Vec<(String, Vec<u8>)>,
+}
+
+/// The deck takes the template: its pictures are written to the deck's folder under names of the deck's
+/// ([`Template::for_deck`]), then the deck takes the copy ([`Deck::apply_template`]). The deck itself is not saved here.
+///
+/// # Errors
+/// The drive fails.
+pub fn apply_to_deck(drive: &dyn Drive, deck: &mut Deck, file: &TemplateFile) -> Result<Applied, String> {
+    let (copy, changed) = file.template.for_deck();
+    let mut pictures = Vec::new();
+    let mut missing = 0;
+    for (old, new) in changed {
+        match file.media.get(&old) {
+            Some(bytes) if good_media_key(&deck.id, &new) => {
+                drive.put(&media_key(&deck.id, &new), bytes).map_err(why)?;
+                pictures.push((new, bytes.clone()));
+            }
+            _ => missing += 1,
+        }
+    }
+    deck.apply_template(&copy);
+    Ok(Applied { missing, pictures })
+}
+
+#[cfg(test)]
+#[path = "template_store_test.rs"]
+mod template_store_test;

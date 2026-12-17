@@ -61,6 +61,7 @@ mod show;
 pub mod storage;
 pub mod structure;
 pub mod template;
+pub mod template_store;
 pub mod text;
 mod text_edit;
 pub mod themes;
