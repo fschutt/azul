@@ -44,7 +44,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--host-key", "FP", "the ssh host key of that machine, written SHA256:FP"),
             ("--key", "FILE", "the ssh key to log in with"),
             ("--name", "NAME", "the name of the machine in the list"),
-            ("--binary", "FILE", "the azci program to copy there (the default is the one running here)"),
+            ("--binary", "FILE", "the azci program to copy there (the default is the one running here); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             JSON,
         ],
         notes: &[
@@ -807,7 +807,7 @@ pub static COMMANDS: &[Cmd] = &[
         flags: &[
             ("--key", "FILE", "the ssh key to log in with"),
             ("--name", "NAME", "the name of the node"),
-            ("--binary", "FILE", "the azci program to copy there"),
+            ("--binary", "FILE", "the azci program to copy there; FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             ("--all", "", "with update: every node"),
             ("--dry-run", "", "with update: say what would happen"),
             ("--for", "DAYS", "with ignore-version: stop the line for that many days"),
@@ -819,7 +819,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--host-key", "SHA256:HASH", "the host key of its sshd; what a machine announces is the name only"),
         ],
         notes: &[
-            "update replaces azci on a node: the sha384 is checked on both sides, a smoke job runs, and the old program stays as ~/.local/bin/azci.prev.",
+            "update replaces azci on a node: the signed record of the file is verified, the sha384 is checked on both sides, a smoke job runs, and the old program stays as ~/.local/bin/azci.prev.",
             "It waits while a job runs there.",
             "A node gets the files that git tracks. Build caches (target and node_modules) stay on the node.",
         ],

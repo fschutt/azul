@@ -410,3 +410,16 @@ fn a_machine_is_compared_with_the_newest_file_of_any_processor_level_of_its_targ
     assert_eq!(by("gnu")["state"], "no-release", "a file of musl is no file of gnu");
     assert_eq!(by("arm")["state"], "no-release", "a file of x86_64 is no file of arm64");
 }
+
+#[test]
+fn the_records_that_members_offered_go_newest_first_whoever_answered_first() {
+    let at = |version: &str, issued: u64| Release { issued, ..release(version) };
+    let offers = vec![(at("0.2.0", 100), "first"), (at("0.3.0", 50), "second"), (at("0.3.0", 90), "third"), (at("0.1.9", 999), "fourth"), (at("0.3.0", 90), "fifth")];
+    let order: Vec<&str> = newest_first(offers).into_iter().map(|(_, from)| from).collect();
+    assert_eq!(order, vec!["third", "fifth", "second", "first", "fourth"], "the higher version, then the later issue, then the order of the answers");
+    // a version with a suffix ranks below the same numbers without it
+    let order: Vec<&str> = newest_first(vec![(at("0.3.0-rc1", 5), "candidate"), (at("0.3.0", 1), "release")]).into_iter().map(|(_, from)| from).collect();
+    assert_eq!(order, vec!["release", "candidate"]);
+    let none: Vec<(Release, ())> = newest_first(Vec::new());
+    assert!(none.is_empty());
+}

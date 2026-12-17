@@ -950,6 +950,8 @@ pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
                 program.arch
             ));
         }
+        // a program goes to a node only with the record that the release key signed for this very file
+        crate::update_record::check(&program)?;
         Ok(program)
     };
     let mut not_done = 0;

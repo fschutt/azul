@@ -71,7 +71,7 @@ pub const MOST_CANDIDATES: usize = 32;
 /// The largest key file read, in bytes.
 const MOST_KEY_FILE_BYTES: usize = 16 << 10;
 /// The largest signature set read, in bytes.
-const MOST_SIG_BYTES: usize = 32 << 10;
+pub(crate) const MOST_SIG_BYTES: usize = 32 << 10;
 /// The public key of the release, as the install scripts carry it, fixed when this program is built.
 static RELEASE_KEY: Option<&str> = option_env!("AZCI_RELEASE_PUBLIC_KEY");
 /// The lowest serial of a pool list that this build takes, as the release scripts carry it. The default is 0, which takes every

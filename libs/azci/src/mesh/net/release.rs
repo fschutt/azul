@@ -4,8 +4,8 @@
 //! only then swaps it for the running one. The old file stays beside it as `azci.prev`.
 //!
 //! A file for x86_64 is made for one processor level (`artifact.rs`), and its kind is the target with the level:
-//! `x86_64-unknown-linux-musl-x86-64-v3`. A member asks for the kinds its processor runs, the best first, and takes the first
-//! record that is newer than its program. When the new file stops on an illegal instruction it asks for the next lower kind.
+//! `x86_64-unknown-linux-musl-x86-64-v3`. A member asks for the kinds its processor runs, the best first, asks every member for each kind,
+//! and takes the newest record that is newer than its program. When the new file stops on an illegal instruction it asks for the next lower kind.
 //!
 //! Nothing is installed by itself: `azci update` shows what is there, `azci update --apply` swaps the file of this machine. A file
 //! that a package manager owns is never touched. Every member that has a record serves it onward, so a machine that cannot reach
@@ -123,6 +123,22 @@ pub fn target_fits(os: &str, arch: &str, target: &str) -> bool {
         "windows" => target.starts_with(&format!("{arch}-pc-windows-")),
         _ => false,
     }
+}
+
+/// The records that members offered, newest first: the higher version goes first, and of two records of one version the later issued
+/// goes first. Equal records keep the order in which the members answered. `T` stands for what the caller keeps
+/// with a record (the member that gave it).
+pub fn newest_first<T>(mut offers: Vec<(Release, T)>) -> Vec<(Release, T)> {
+    offers.sort_by(|(a, _), (b, _)| {
+        if newer(&a.version, &b.version) {
+            std::cmp::Ordering::Less
+        } else if newer(&b.version, &a.version) {
+            std::cmp::Ordering::Greater
+        } else {
+            b.issued.cmp(&a.issued)
+        }
+    });
+    offers
 }
 
 /// Whether version `candidate` is newer than `than`: the numbers before the first `-` or `+` compare one by one (missing ones are 0),

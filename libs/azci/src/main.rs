@@ -126,6 +126,7 @@ mod trace_cmd;
 mod tools;
 mod tools_list;
 mod update;
+mod update_record;
 mod workaround;
 mod workaround_cmd;
 mod workflow;

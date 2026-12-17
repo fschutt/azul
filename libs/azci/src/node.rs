@@ -520,6 +520,12 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
         Some(file) => file,
         None => find_binary(store, os, cpu)?,
     };
+    // a program goes to a node only with the record that the release key signed for this very file
+    let program = crate::update::Program::read(&binary, &crate::replicate::sha384_of)?;
+    if program.os != os || program.arch != cpu {
+        return Err(format!("{} is for {} {}, the node is {os} {cpu}", binary.display(), program.os, program.arch));
+    }
+    crate::update_record::check(&program)?;
 
     eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display());
     let file = fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;

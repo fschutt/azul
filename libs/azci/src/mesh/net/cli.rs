@@ -873,7 +873,7 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
     Ok(0)
 }
 
-/// `azci update --apply`: asks the members, takes the first release for this machine that is newer than this program, checks it and swaps.
+/// `azci update --apply`: asks every member, takes the newest release for this machine that is newer than this program, checks it and swaps.
 fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
@@ -900,44 +900,55 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         let mut notes: Vec<String> = Vec::new();
         let mut failure: Option<String> = None;
         'kinds: for (at, kind) in kinds.iter().enumerate() {
-            for target in &targets {
-                let attempt = async {
+            // every member is asked, and the records are tried newest first: the member that answers first holds a record that is
+            // as old as it is
+            let mut offers: Vec<(release::Release, (Value, usize))> = Vec::new();
+            for (index, target) in targets.iter().enumerate() {
+                let asked = async {
                     let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
                     let Some(envelope) = client::ask_release(&conn, kind).await? else {
                         conn.close(0u32.into(), b"none");
                         return Ok::<_, String>(None);
                     };
                     let found = release::Release::open(&envelope, &pinned)?;
-                    if found.target != *kind || !release::newer(&found.version, current) {
-                        conn.close(0u32.into(), b"none");
-                        return Ok(None);
-                    }
-                    blobs::fetch(&conn, &blob_store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await?;
                     conn.close(0u32.into(), b"done");
                     Ok(Some((found, envelope)))
                 }
                 .await;
-                match attempt {
-                    Ok(Some((found, envelope))) => {
-                        let blob = blob_store.path(&found.id);
-                        match release::install(&blob, &exe, &found) {
-                            Ok(prev) => {
-                                got = Some((found, envelope, target.name.clone(), prev));
-                                break 'kinds;
-                            }
-                            Err(why) if why.contains(release::ILLEGAL_INSTRUCTION) && at + 1 < kinds.len() => {
-                                let _ = std::fs::remove_file(&blob);
-                                eprintln!("AzCI: the file for {kind} stopped on {}; taking {}", release::ILLEGAL_INSTRUCTION, kinds[at + 1]);
-                                continue 'kinds;
-                            }
-                            Err(why) => {
-                                failure = Some(why);
-                                break 'kinds;
-                            }
-                        }
-                    }
-                    Ok(None) => {}
+                match asked {
+                    Ok(Some((found, envelope))) if found.target == *kind && release::newer(&found.version, current) => offers.push((found, (envelope, index))),
+                    Ok(_) => {}
                     Err(why) => notes.push(format!("{}: {why}", target.name)),
+                }
+            }
+            for (found, (envelope, index)) in release::newest_first(offers) {
+                let target = &targets[index];
+                let fetched = async {
+                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
+                    blobs::fetch(&conn, &blob_store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await?;
+                    conn.close(0u32.into(), b"done");
+                    Ok::<_, String>(())
+                }
+                .await;
+                if let Err(why) = fetched {
+                    notes.push(format!("{}: {why}", target.name));
+                    continue;
+                }
+                let blob = blob_store.path(&found.id);
+                match release::install(&blob, &exe, &found) {
+                    Ok(prev) => {
+                        got = Some((found, envelope, target.name.clone(), prev));
+                        break 'kinds;
+                    }
+                    Err(why) if why.contains(release::ILLEGAL_INSTRUCTION) && at + 1 < kinds.len() => {
+                        let _ = std::fs::remove_file(&blob);
+                        eprintln!("AzCI: the file for {kind} stopped on {}; taking {}", release::ILLEGAL_INSTRUCTION, kinds[at + 1]);
+                        continue 'kinds;
+                    }
+                    Err(why) => {
+                        failure = Some(why);
+                        break 'kinds;
+                    }
                 }
             }
         }
