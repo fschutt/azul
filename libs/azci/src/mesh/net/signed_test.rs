@@ -173,3 +173,29 @@ fn one_machine_has_a_quota_of_nonces_and_the_others_keep_their_places() {
     // what ran out is let go first: after the nonces have run out the machine has its quota again
     restarted.take("n5", NOW + 1000, NOW + 400, "m1").unwrap();
 }
+
+#[test]
+fn the_count_of_a_machine_follows_its_nonces_through_a_restart_with_a_repeated_line() {
+    let file = scratch("signed-nonces-count").join("nonces.log");
+    fs::write(&file, format!("{} aa11 m1\n{} aa11 m1\n{} bb22 m1\n{} cc33 m2\n", NOW + 300, NOW + 300, NOW + 300, NOW + 300)).unwrap();
+    let mut nonces = Nonces::load_with(&file, NOW, 3);
+    nonces.take("dd44", NOW + 300, NOW, "m1").unwrap();
+    let why = nonces.take("ee55", NOW + 300, NOW, "m1").unwrap_err();
+    assert!(why.contains("the most it takes from one machine"), "{why}");
+    nonces.take("ff66", NOW + 300, NOW, "m2").unwrap();
+}
+
+#[test]
+fn a_denied_nonce_leaves_the_file_as_it_is_and_a_prune_writes_it_when_nonces_ran_out() {
+    let file = scratch("signed-nonces-prune").join("nonces.log");
+    let mut nonces = Nonces::load_with(&file, NOW, 2);
+    nonces.take("n0", NOW + 300, NOW, "m1").unwrap();
+    nonces.take("n1", NOW + 300, NOW, "m1").unwrap();
+    fs::remove_file(&file).unwrap();
+    assert!(nonces.take("n2", NOW + 300, NOW + 5, "m1").is_err());
+    assert!(!file.exists(), "a call that is denied while every nonce is fresh leaves the file alone");
+    nonces.take("n3", NOW + 2000, NOW + 400, "m1").unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains(" n3 m1"), "{text}");
+}

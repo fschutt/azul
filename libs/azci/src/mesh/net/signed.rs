@@ -311,6 +311,10 @@ pub struct Nonces {
     seen: HashMap<String, (u64, String)>,
     /// The most nonces of one machine the box remembers.
     per_member: usize,
+    /// How many nonces of `seen` each machine holds, so that the quota of a machine is read in one step.
+    counts: HashMap<String, usize>,
+    /// The first time at which a nonce of `seen` is past its skew. A prune up to that time leaves the table as it is.
+    lapse: u64,
 }
 
 impl Nonces {
@@ -320,21 +324,18 @@ impl Nonces {
 
     /// As `load`, with `per_member` as the quota of one machine.
     pub fn load_with(file: &Path, now: u64, per_member: usize) -> Nonces {
-        let mut seen = HashMap::new();
+        let mut nonces = Nonces { file: file.to_path_buf(), seen: HashMap::new(), per_member, counts: HashMap::new(), lapse: u64::MAX };
         let mut dropped = false;
         if let Ok(text) = fs::read_to_string(file) {
             for line in text.lines() {
                 let Some((expires, rest)) = line.split_once(' ') else { continue };
                 let (nonce, member) = rest.split_once(' ').unwrap_or((rest, ""));
                 match expires.parse::<u64>() {
-                    Ok(expires) if expires.saturating_add(SKEW_S) >= now && seen.len() < MAX_NONCES => {
-                        seen.insert(nonce.to_string(), (expires, member.to_string()));
-                    }
+                    Ok(expires) if expires.saturating_add(SKEW_S) >= now && nonces.seen.len() < MAX_NONCES => nonces.insert(nonce, expires, member),
                     _ => dropped = true,
                 }
             }
         }
-        let nonces = Nonces { file: file.to_path_buf(), seen, per_member };
         if dropped {
             let _ = nonces.rewrite();
         }
@@ -349,17 +350,45 @@ impl Nonces {
         write_private(&self.file, text.as_bytes())
     }
 
+    /// Puts a nonce in the table and in the count of its machine.
+    fn insert(&mut self, nonce: &str, expires: u64, member: &str) {
+        if let Some((_, replaced)) = self.seen.insert(nonce.to_string(), (expires, member.to_string())) {
+            if let Some(count) = self.counts.get_mut(&replaced) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        *self.counts.entry(member.to_string()).or_insert(0) += 1;
+        self.lapse = self.lapse.min(expires.saturating_add(SKEW_S));
+    }
+
+    /// Lets go of the nonces that have run out. The answer says whether the table changed.
+    fn prune(&mut self, now: u64) -> bool {
+        if now <= self.lapse {
+            return false;
+        }
+        let size = self.seen.len();
+        self.seen.retain(|_, (e, _)| e.saturating_add(SKEW_S) >= now);
+        self.counts.clear();
+        self.lapse = u64::MAX;
+        for (expires, member) in self.seen.values() {
+            *self.counts.entry(member.clone()).or_insert(0) += 1;
+            self.lapse = self.lapse.min(expires.saturating_add(SKEW_S));
+        }
+        self.seen.len() < size
+    }
+
     /// Takes the nonce of a job or a message of the machine `member`. An error: it was seen already, the machine has used
     /// its quota, or the memory is full.
     pub fn take(&mut self, nonce: &str, expires: u64, now: u64, member: &str) -> Result<(), String> {
         if self.seen.contains_key(nonce) {
             return Err("this job was sent before (its nonce was seen): a job runs once".to_string());
         }
-        let held = |seen: &HashMap<String, (u64, String)>| seen.values().filter(|(_, m)| m == member).count();
-        if held(&self.seen) >= self.per_member || self.seen.len() >= MAX_NONCES {
-            self.seen.retain(|_, (e, _)| e.saturating_add(SKEW_S) >= now);
-            let _ = self.rewrite();
-            if held(&self.seen) >= self.per_member {
+        let held = |nonces: &Nonces| nonces.counts.get(member).copied().unwrap_or(0);
+        if held(self) >= self.per_member || self.seen.len() >= MAX_NONCES {
+            if self.prune(now) {
+                let _ = self.rewrite();
+            }
+            if held(self) >= self.per_member {
                 return Err(format!("the box remembers {} jobs and messages of this machine in the last minutes, the most it takes from one machine", self.per_member));
             }
             if self.seen.len() >= MAX_NONCES {
@@ -372,7 +401,7 @@ impl Nonces {
         let line = format!("{expires} {nonce} {member}\n");
         let mut file = fs::OpenOptions::new().create(true).append(true).open(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
         file.write_all(line.as_bytes()).map_err(s)?;
-        self.seen.insert(nonce.to_string(), (expires, member.to_string()));
+        self.insert(nonce, expires, member);
         Ok(())
     }
 }
