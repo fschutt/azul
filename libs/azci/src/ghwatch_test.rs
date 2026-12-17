@@ -3,11 +3,6 @@ use std::{
     collections::VecDeque,
     path::Path,
     rc::Rc,
-    sync::{
-        atomic::{AtomicU32, Ordering},
-        Arc,
-    },
-    thread,
 };
 
 use serde_json::json;
@@ -15,6 +10,7 @@ use serde_json::json;
 use super::*;
 use crate::scratch::{Held, Scratch};
 use crate::forge::Reply;
+use crate::ledger::HOUR_MS;
 use crate::job::Code;
 
 /// A second of 2023 that is not on the edge of an hour; every time of the tests is this plus a number of milliseconds.
@@ -335,78 +331,6 @@ fn only_success_passes_a_cancelled_run_is_cancelled_and_every_other_end_fails() 
     for status in ["queued", "in_progress", "waiting", "requested", "pending", "unknown"] {
         assert_eq!(RunState { status, conclusion: Some("success") }.end(), None, "{status}: a run that has not completed has not ended");
     }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// the looks of the hour
-
-#[test]
-fn the_looks_of_an_hour_are_a_window_that_slides_and_the_files_of_old_hours_go() {
-    let store = store("ledger");
-    let ledger = Ledger::global(&store);
-    for k in 0..3 {
-        assert_eq!(ledger.take(T0 + k * 1000, 3), Ok(k as u32 + 1));
-    }
-    assert_eq!(ledger.take(T0 + 3000, 3), Err(Full { until_ms: T0 + HOUR_MS, used: 3, failure: None }));
-    assert_eq!(ledger.count(T0 + 3000), 3, "a look that was refused is not counted");
-    // a lower limit than the looks there are waits until enough of them are old, not only the oldest
-    assert_eq!(ledger.room(T0 + 3000, 2).unwrap_err(), Full { until_ms: T0 + 1000 + HOUR_MS, used: 3, failure: None });
-    assert_eq!(ledger.room(T0 + HOUR_MS - 1, 3).unwrap_err().until_ms, T0 + HOUR_MS);
-    assert_eq!(ledger.room(T0 + HOUR_MS, 3), Ok(()), "the first look is an hour old");
-    assert_eq!(ledger.take(T0 + HOUR_MS, 3), Ok(3));
-    // the files of hours that are over are gone after the next take
-    assert_eq!(ledger.take(T0 + 3 * HOUR_MS, 3), Ok(1));
-    let names: Vec<String> = fs::read_dir(store.root.join("watch").join("looks")).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-    assert!(names.iter().all(|n| n == "lock" || n.parse::<u64>().unwrap() + 1 >= (T0 + 3 * HOUR_MS) / HOUR_MS), "{names:?}");
-}
-
-#[test]
-fn five_watches_at_the_same_time_cannot_take_more_places_than_there_are() {
-    let store = Arc::new(store("race"));
-    let taken = Arc::new(AtomicU32::new(0));
-    let handles: Vec<_> = (0..5)
-        .map(|_| {
-            let (store, taken) = (store.clone(), taken.clone());
-            thread::spawn(move || {
-                let ledger = Ledger::global(&store);
-                for k in 0..10 {
-                    if ledger.take(T0 + k, 7).is_ok() {
-                        taken.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-            })
-        })
-        .collect();
-    for handle in handles {
-        handle.join().unwrap();
-    }
-    assert_eq!(taken.load(Ordering::SeqCst), 7, "fifty tries, seven places");
-    assert_eq!(Ledger::global(&store).count(T0 + 10), 7);
-}
-
-#[test]
-fn a_list_of_looks_that_is_in_use_is_waited_for_and_then_the_look_is_not_made() {
-    let store = store("busy");
-    let ledger = Ledger::global(&store);
-    let lock = store.root.join("watch").join("looks").join("lock");
-    fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    let held = crate::fsio::lock_file(&lock).unwrap().unwrap();
-    let full = ledger.take(T0, 5).unwrap_err();
-    assert_eq!(full.until_ms, T0 + BUSY_MS);
-    assert!(full.failure.as_deref().is_some_and(|f| f.contains("in use")), "{full:?}");
-    assert_eq!(ledger.count(T0), 0, "no look was taken while the list was in use");
-    drop(held);
-    assert_eq!(ledger.take(T0, 5), Ok(1));
-    assert!(crate::fsio::lock_file(&lock).unwrap().is_some(), "the lock is released when the look is taken");
-}
-
-#[test]
-fn a_lock_file_that_a_process_left_behind_is_free_at_once() {
-    let store = store("left");
-    let looks = store.root.join("watch").join("looks");
-    fs::create_dir_all(&looks).unwrap();
-    fs::write(looks.join("lock"), "").unwrap();
-    assert_eq!(Ledger::global(&store).take(T0, 5), Ok(1));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

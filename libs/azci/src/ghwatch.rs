@@ -22,7 +22,6 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
-    thread,
     time::Duration,
 };
 
@@ -35,6 +34,7 @@ use crate::{
     clock::now_ms,
     job::{Job, Spec, State, Status, Store},
     jobhook::{self, Clock, Flags, SystemClock},
+    ledger::{Full, Ledger},
     textfmt::{cut, one_line},
 };
 
@@ -64,12 +64,8 @@ const MOST_FAILURES: u32 = 5;
 /// [`BEAT_EVERY_MS`].
 const SLICE: Duration = Duration::from_secs(1);
 const BEAT_EVERY_MS: u64 = 5_000;
-const HOUR_MS: u64 = 3_600_000;
 /// After a 403 or a 429 that does not say when, and when the answer said the calls are used up without saying when they are renewed.
 const HOLD_UNKNOWN_MS: u64 = 15 * 60_000;
-const BUSY_MS: u64 = 5_000;
-const LOCK_TRIES: u32 = 50;
-const LOCK_PAUSE: Duration = Duration::from_millis(20);
 
 pub const FORMS: &str = "a run number (digits only, at most 20) with --repo OWNER/REPO, or exactly https://github.com/OWNER/REPO/actions/runs/NUMBER (optionally followed by /job/NUMBER)";
 
@@ -220,121 +216,6 @@ impl RunState {
             (true, None) => "completed, no conclusion".to_string(),
             (false, _) => self.status.to_string(),
         }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// the looks of the last hour
-
-/// The looks that were made in the last hour, in a folder: a file for each hour of the clock, a line (milliseconds) for each look. The
-/// global one is shared by all the watches of the store, the one of a watch is in its job folder.
-pub struct Ledger {
-    dir: PathBuf,
-}
-
-/// Why a look is not made, and when there is room again.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Full {
-    pub until_ms: u64,
-    pub used: u32,
-    /// The ledger could not be read or written: the cap cannot be kept, so no look is made.
-    pub failure: Option<String>,
-}
-
-/// When the hour has room for one look more: now, or the time at which enough of the looks are an hour old.
-fn room_in(recent: &[u64], now: u64, limit: u32) -> Result<(), Full> {
-    let used = recent.len() as u32;
-    if used < limit {
-        return Ok(());
-    }
-    let mut sorted = recent.to_vec();
-    sorted.sort_unstable();
-    // `used - limit + 1` looks must be an hour old: the youngest of them is at this place
-    let last = sorted.get((used - limit) as usize).copied().unwrap_or(now);
-    Err(Full { until_ms: last + HOUR_MS, used, failure: None })
-}
-
-impl Ledger {
-    pub fn global(store: &Store) -> Ledger {
-        Ledger { dir: store.root.join("watch").join("looks") }
-    }
-
-    pub fn of(job: &Job) -> Ledger {
-        Ledger { dir: job.dir.join("looks") }
-    }
-
-    fn file(&self, hour: u64) -> PathBuf {
-        self.dir.join(hour.to_string())
-    }
-
-    fn recent(&self, now: u64) -> Vec<u64> {
-        let hour = now / HOUR_MS;
-        let mut hours = vec![hour];
-        if hour > 0 {
-            hours.insert(0, hour - 1);
-        }
-        let mut times = Vec::new();
-        for h in hours {
-            let text = fs::read_to_string(self.file(h)).unwrap_or_default();
-            times.extend(text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).filter(|t| t + HOUR_MS > now));
-        }
-        times
-    }
-
-    /// The looks of the last hour.
-    pub fn count(&self, now: u64) -> u32 {
-        self.recent(now).len() as u32
-    }
-
-    /// Whether one look more fits into the hour, without taking it.
-    pub fn room(&self, now: u64, limit: u32) -> Result<(), Full> {
-        room_in(&self.recent(now), now, limit)
-    }
-
-    /// The lock of the folder, waited for up to a second. The system drops it with the process, so a holder that died leaves it free.
-    fn lock(&self) -> Option<fs::File> {
-        fs::create_dir_all(&self.dir).ok()?;
-        let path = self.dir.join("lock");
-        for _ in 0..LOCK_TRIES {
-            match crate::fsio::lock_file(&path) {
-                Ok(Some(file)) => return Some(file),
-                Ok(None) => thread::sleep(LOCK_PAUSE),
-                Err(_) => return None,
-            }
-        }
-        None
-    }
-
-    fn append(&self, now: u64) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let path = self.file(now / HOUR_MS);
-        let mut file = fs::OpenOptions::new().append(true).create(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        writeln!(file, "{now}").map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// Writes down that a look is made now.
-    pub fn record(&self, now: u64) -> Result<(), String> {
-        self.append(now)
-    }
-
-    /// Takes one look of the hour when there is room, counting and writing under a lock so that two watches cannot take the last place
-    /// together: the number of looks of the hour with this one.
-    pub fn take(&self, now: u64, limit: u32) -> Result<u32, Full> {
-        let busy = |why: &str| Full { until_ms: now + BUSY_MS, used: 0, failure: Some(why.to_string()) };
-        let Some(_lock) = self.lock() else { return Err(busy("the list of the looks is in use by another watch, or cannot be written")) };
-        let recent = self.recent(now);
-        room_in(&recent, now, limit)?;
-        self.append(now).map_err(|why| Full { until_ms: now + BUSY_MS, used: 0, failure: Some(why) })?;
-        // the files of hours that are over are not needed any more; nobody appends to them
-        let hour = now / HOUR_MS;
-        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            if let Some(h) = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok()) {
-                if h + 1 < hour {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-        Ok(recent.len() as u32 + 1)
     }
 }
 

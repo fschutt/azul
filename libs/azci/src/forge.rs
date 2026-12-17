@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::job::Store;
+use crate::{job::Store, ledger::{Full, Ledger}};
 
 /// The workflow of the repository that runs one command (`.github/workflows/remote.yml`).
 const WORKFLOW: &str = "remote.yml";
@@ -125,72 +125,47 @@ pub fn names(store: &Store) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------------------------
 // the budget and the runs in flight
 
-/// When AzCI called GitHub for this node in the last hour: one line of seconds for each call.
+/// When AzCI called GitHub for this node in the last hour: the ledger of the node, a line for each call.
 pub struct Budget {
-    file: PathBuf,
+    ledger: Ledger,
     limit: u32,
 }
 
 impl Budget {
     pub fn of(store: &Store, node: &ForgeNode) -> Budget {
-        Budget { file: dir_of(store, &node.name).join("calls"), limit: node.calls_per_hour }
-    }
-
-    fn recent(&self, now: u64) -> Vec<u64> {
-        let text = fs::read_to_string(&self.file).unwrap_or_default();
-        text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).filter(|t| t + HOUR_S > now).collect()
+        Budget { ledger: Ledger::at(&dir_of(store, &node.name).join("ledger")), limit: node.calls_per_hour }
     }
 
     pub fn used(&self, now: u64) -> u32 {
-        self.recent(now).len() as u32
+        self.ledger.count(now * 1000)
     }
 
     /// Whether one more call fits in the hour. The answer is for a look: `spend_if_room` is the check that counts.
     pub fn room(&self, now: u64) -> Result<(), String> {
-        let recent = self.recent(now);
-        if (recent.len() as u32) < self.limit {
-            return Ok(());
-        }
-        Err(self.full(&recent, now))
+        self.ledger.room(now * 1000, self.limit).map_err(|full| self.full(&full, now))
     }
 
-    fn full(&self, recent: &[u64], now: u64) -> String {
-        let oldest = recent.iter().min().copied().unwrap_or(now);
+    fn full(&self, full: &Full, now: u64) -> String {
+        if let Some(why) = &full.failure {
+            return why.clone();
+        }
         format!(
             "AzCI made {} calls to GitHub for this node in the last hour and the limit is {} (calls_per_hour; the login has 5000 an hour, shared with every program that uses it). The oldest call leaves the hour in {} s.",
-            recent.len(),
+            full.used,
             self.limit,
-            (oldest + HOUR_S).saturating_sub(now)
+            (full.until_ms / 1000).saturating_sub(now)
         )
     }
 
     /// Takes `calls` calls from the hour when one more call fits: the check and the write happen under one lock, so that two processes that
     /// look at the same moment leave the last call to one of them. It runs ahead of the call that it counts.
     pub fn spend_if_room(&self, now: u64, calls: u32) -> Result<(), String> {
-        crate::fsio::locked(&self.file, || {
-            let mut lines = self.recent(now);
-            if (lines.len() as u32) >= self.limit {
-                return Err(self.full(&lines, now));
-            }
-            lines.extend(std::iter::repeat_n(now, calls as usize));
-            write_counter(&self.file, &lines.iter().map(|t| format!("{t}\n")).collect::<String>())
-        })
+        self.ledger.take_calls(now * 1000, self.limit, calls).map(|_| ()).map_err(|full| self.full(&full, now))
     }
 
     /// Gives back `calls` calls that `spend_if_room` took at the second given: an answer that is read from the cache is free.
     pub fn refund(&self, now: u64, calls: u32) -> Result<(), String> {
-        crate::fsio::locked(&self.file, || {
-            let mut lines = self.recent(now);
-            for _ in 0..calls {
-                match lines.iter().position(|t| *t == now) {
-                    Some(at) => {
-                        lines.remove(at);
-                    }
-                    None => break,
-                }
-            }
-            write_counter(&self.file, &lines.iter().map(|t| format!("{t}\n")).collect::<String>())
-        })
+        self.ledger.give_back(now * 1000, calls)
     }
 }
 

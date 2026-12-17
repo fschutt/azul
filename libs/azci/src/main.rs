@@ -12,6 +12,7 @@ mod agent;
 mod agentcfg;
 mod cgroup;
 mod jobhook;
+mod ledger;
 mod kvm;
 mod mcp;
 mod bench;
