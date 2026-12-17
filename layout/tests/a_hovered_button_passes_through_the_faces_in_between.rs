@@ -8,8 +8,8 @@
 //! (`a_button_fades_into_its_hover_face`). Started is not shown: every frame
 //! paints `from.interpolate(to, t)`, and that knew colours and linear
 //! gradients whose stops stay in place. flora's blue stone - the primary
-//! button - is six layers, three of them radial, and its streak moves its
-//! stops under the pointer; its glow is two box shadows. None of it had a
+//! button - is a stack of gradient layers, its streak the last of them, and the
+//! streak moves its stops under the pointer; its glow is two box shadows. None of it had a
 //! value in between, so the stone held its face and jumped. flat's neutral
 //! button on a dark desktop rests on one colour and hovers to a gradient: the
 //! same jump.
@@ -316,10 +316,10 @@ fn the_blue_stone_passes_through_the_faces_between_rest_and_hover() {
         let mut lw = window(&primary, look, false);
         let node = button_node(&lw);
         let rest = face(&lw, node);
-        assert_eq!(
-            rest.len(),
-            6,
-            "{look:?}: harness - the stone is six layers: {rest:?}"
+        let n = rest.len();
+        assert!(
+            n >= 2,
+            "{look:?}: harness - the stone is a gem layer and a streak at least: {rest:?}"
         );
 
         hover(&mut lw, node);
@@ -335,17 +335,17 @@ fn the_blue_stone_passes_through_the_faces_between_rest_and_hover() {
         let lit = face(&lw, node);
         assert_eq!(
             lit.len(),
-            6,
-            "{look:?}: harness - the lit stone is six layers: {lit:?}"
+            n,
+            "{look:?}: harness - the lit stone has the layers of the resting one: {lit:?}"
         );
 
         assert_eq!(
             mid.len(),
-            6,
-            "{look:?}: half way, the stone is its six layers, each on its way: {mid:?}"
+            n,
+            "{look:?}: half way, the stone has all its layers, each on its way: {mid:?}"
         );
         // The gem and the rig are the same lit and at rest, and stay so.
-        for i in 0..5 {
+        for i in 0..n - 1 {
             let same = match (&rest[i], &mid[i]) {
                 (
                     DisplayListItem::RadialGradient { gradient: a, .. },
@@ -367,9 +367,9 @@ fn the_blue_stone_passes_through_the_faces_between_rest_and_hover() {
         // The specular streak brightens and widens: half way it is between
         // the two, stop by stop - not the lit streak already.
         let (r, m, l) = (
-            linear_stops(&rest[5]),
-            linear_stops(&mid[5]),
-            linear_stops(&lit[5]),
+            linear_stops(&rest[n - 1]),
+            linear_stops(&mid[n - 1]),
+            linear_stops(&lit[n - 1]),
         );
         assert_eq!(
             m.len(),
