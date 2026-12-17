@@ -13,9 +13,14 @@ use std::{
 };
 
 use azul_storage::testing::TempDir;
+use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned};
 
 use super::*;
-use crate::fixtures::{container, keyset, open, SITE};
+use crate::{
+    fixtures::{container, keyset, open, SITE},
+    pki,
+    tls::{self, Certificates, Policy},
+};
 
 /// The first line that a file of the machine has for `name` (the model of the CPU), or `unknown`.
 fn first_line(file: &str, name: &str) -> String {
@@ -82,6 +87,38 @@ fn drive(addr: SocketAddr, paths: &[String], clients: usize, each: usize, condit
     Outcome { requests: clients * each, seconds: started.elapsed().as_secs_f64(), times }
 }
 
+/// The same requests over TLS 1.3. `config` gives the configuration of the client for each request: one that keeps no session (every
+/// request is a full handshake) or one that keeps the sessions the server gives it (a request may resume one).
+fn drive_tls(addr: SocketAddr, config: &(dyn Fn() -> Arc<ClientConfig> + Sync), paths: &[String], clients: usize, each: usize) -> Outcome {
+    let started = Instant::now();
+    let times: Vec<Duration> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..clients)
+            .map(|client| {
+                scope.spawn(move || {
+                    let mut times = Vec::with_capacity(each);
+                    for n in 0..each {
+                        let path = &paths[(client + n) % paths.len()];
+                        let config = config();
+                        let begun = Instant::now();
+                        let sock = TcpStream::connect(addr).unwrap();
+                        let mut stream = StreamOwned::new(ClientConnection::new(config, ServerName::try_from("example.test".to_string()).unwrap()).unwrap(), sock);
+                        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+                        let mut out = Vec::new();
+                        let _ = stream.read_to_end(&mut out);
+                        times.push(begun.elapsed());
+                        assert!(out.starts_with(b"HTTP/1.1 200 "), "{path}: {}", String::from_utf8_lossy(&out[..out.len().min(80)]));
+                    }
+                    times
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|handle| handle.join().unwrap()).collect()
+    });
+    let mut times = times;
+    times.sort();
+    Outcome { requests: clients * each, seconds: started.elapsed().as_secs_f64(), times }
+}
+
 fn report(kind: &str, how: &str, outcome: &Outcome) {
     let at = |share: f64| outcome.times[((outcome.times.len() as f64 * share).ceil() as usize).saturating_sub(1).min(outcome.times.len() - 1)];
     println!("MEASURED  {kind:<46} {how:<24} {:>8.0} requests/s   p50 {:>7.2} ms   p99 {:>7.2} ms   ({} requests in {:.2} s)", outcome.requests as f64 / outcome.seconds, at(0.5).as_secs_f64() * 1000.0, at(0.99).as_secs_f64() * 1000.0, outcome.requests, outcome.seconds);
@@ -123,5 +160,54 @@ fn edge_bench() {
             listener.join().unwrap();
         }
     }
+    println!("MACHINE   load average after (1, 5, 15 min): {}", load_average());
+}
+
+/// Review finding F7: every request is one connection with its own handshake and its own thread. The same small site over plain HTTP and
+/// over TLS 1.3 (a full handshake for each request; and a client that keeps its sessions, which may resume), so that the share of
+/// the handshake in the time of a request is a number before anything is changed for it.
+#[test]
+#[cfg_attr(not(feature = "loopback-bench"), ignore = "a measurement: cargo test --release -p azlin-azproxy --lib --features loopback-bench -- --nocapture edge_bench_tls")]
+fn edge_bench_tls() {
+    let cpus = thread::available_parallelism().map_or(0, std::num::NonZero::get);
+    println!("MACHINE   cpu: {}, logical cpus: {cpus}, load average before (1, 5, 15 min): {}", first_line("/proc/cpuinfo", "model name"), load_average());
+    println!("MACHINE   one request for each connection (Connection: close), TLS 1.3 with the hybrid policy, the client and the server on this machine, 127.0.0.1");
+    let kind = small_site_kind();
+    let dir = TempDir::new("azproxy-bench");
+    let keys = keyset();
+    let files: Vec<(&str, &[u8])> = kind.files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect();
+    let (bytes, _) = container(&keys, SITE, 1, &files);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    let site = Site::load_with(&dir.path().join("v"), Some(&Limits::default())).unwrap();
+    let sites = Arc::new(Sites::new());
+    sites.add("example.test", Arc::new(Shared::new(Some(site))));
+    let made = pki::make(&["example.test"], pki::LONG, 1);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set("example.test", tls::load(&made.chain_pem, &made.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
+    let server_limits = Limits { per_address: 4096, connections: 256, ..Limits::default() };
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let plain = Server::bind("127.0.0.1", 0, Arc::clone(&sites), server_limits.clone(), Arc::clone(&clock)).unwrap();
+    let secure = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config: tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap(), certificates: Arc::clone(&certificates) }, sites, server_limits, clock).unwrap();
+    let (plain_addr, plain_stop) = (plain.addr(), plain.stop_handle());
+    let (secure_addr, secure_stop) = (secure.addr(), secure.stop_handle());
+    let plain_thread = thread::spawn(move || plain.run());
+    let secure_thread = thread::spawn(move || secure.run());
+    let clients = 4;
+    let each = 300;
+    let resuming = pki::client_config(&made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+    let mut without_session = ClientConfig::clone(&resuming);
+    without_session.resumption = rustls::client::Resumption::disabled();
+    let without_session = Arc::new(without_session);
+    let fresh = move || Arc::clone(&without_session);
+    let same = move || Arc::clone(&resuming);
+    let _ = drive(plain_addr, &kind.paths, clients, 20, None);
+    let _ = drive_tls(secure_addr, &fresh, &kind.paths, clients, 5);
+    report(kind.name, "plain HTTP", &drive(plain_addr, &kind.paths, clients, each * 5, None));
+    report(kind.name, "TLS 1.3, full handshake", &drive_tls(secure_addr, &fresh, &kind.paths, clients, each));
+    report(kind.name, "TLS 1.3, may resume", &drive_tls(secure_addr, &same, &kind.paths, clients, each));
+    plain_stop.stop();
+    secure_stop.stop();
+    plain_thread.join().unwrap();
+    secure_thread.join().unwrap();
     println!("MACHINE   load average after (1, 5, 15 min): {}", load_average());
 }
