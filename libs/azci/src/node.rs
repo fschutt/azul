@@ -71,9 +71,12 @@ impl Node {
             text.lines()
                 .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
         };
+        // the file of a node is read as `node add` wrote it: a login that `node add` would refuse (a leading `-` is an option
+        // for ssh, such as -oProxyCommand=...) makes the file damaged
+        let (login, _) = parse_target(value("login")?).ok()?;
         Some(Node {
             name: name.to_string(),
-            login: value("login")?.to_string(),
+            login,
             port: value("port")?.parse().ok()?,
             key: PathBuf::from(value("key")?),
         })
@@ -112,7 +115,8 @@ impl Node {
         for option in more {
             ssh.args(["-o", option]);
         }
-        ssh.arg(&self.login).arg(script);
+        // `--` ends the options: the login is the host, whatever it starts with
+        ssh.arg("--").arg(&self.login).arg(script);
         ssh
     }
 
@@ -149,16 +153,39 @@ fn forward_to_stderr(node: &Node, args: &[String]) -> Result<u8, String> {
     Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
 }
 
-/// Sends `files` of the folder `from` to the node as a tar stream and starts a job with
-/// them. `secrets` are the job's, packed: they go over ssh's stdin, in front of the files,
-/// so the node needs no key. The result is the job's code on the node.
-pub fn send(
-    node: &Node,
-    spec: &Spec,
-    secrets: &[u8],
-    from: &Path,
-    files: &[String],
-) -> Result<String, String> {
+/// The variables of a job as they go over stdin: `NAME\0value\0...`, the form of the secrets.
+pub(crate) fn pack_variables(variables: &[(String, String)]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    for (name, value) in variables {
+        for part in [name.as_str(), value.as_str()] {
+            packed.extend_from_slice(part.as_bytes());
+            packed.push(0);
+        }
+    }
+    packed
+}
+
+/// The variables that [`pack_variables`] packed; an error names what is wrong with the bytes.
+pub(crate) fn unpack_variables(packed: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let damaged = || "the variables of the job arrived cut".to_string();
+    if !packed.is_empty() && !packed.ends_with(&[0]) {
+        return Err(damaged());
+    }
+    let text = std::str::from_utf8(packed).map_err(|_| damaged())?;
+    let mut parts = text.split_terminator('\0');
+    let mut variables = Vec::new();
+    while let Some(name) = parts.next() {
+        let value = parts.next().ok_or_else(damaged)?;
+        if name.is_empty() || name.contains('=') || name.contains(char::is_control) {
+            return Err(format!("{name:?} is outside the names of variables (letters, digits, underscore)"));
+        }
+        variables.push((name.to_string(), value.to_string()));
+    }
+    Ok(variables)
+}
+
+/// The arguments of `__receive` on the node: the values of the job (variables, secrets) stay out of them and go over stdin.
+pub(crate) fn receive_args(spec: &Spec, secret_bytes: usize, variable_bytes: usize) -> Vec<String> {
     let mut args = vec![
         "__receive".to_string(),
         "--engine".to_string(),
@@ -167,19 +194,35 @@ pub fn send(
     for package in &spec.packages {
         args.extend(["--use".to_string(), package.clone()]);
     }
-    for (name, value) in &spec.variables {
-        args.extend(["--var".to_string(), format!("{name}={value}")]);
-    }
     for used in &spec.tools {
         args.extend(["--tool-file".to_string(), used.to_text()]);
     }
-    if !secrets.is_empty() {
-        args.extend(["--secret-bytes".to_string(), secrets.len().to_string()]);
+    if secret_bytes > 0 {
+        args.extend(["--secret-bytes".to_string(), secret_bytes.to_string()]);
+    }
+    if variable_bytes > 0 {
+        args.extend(["--var-bytes".to_string(), variable_bytes.to_string()]);
     }
     if spec.outputs {
         args.push("--outputs".to_string());
     }
     args.extend(["--".to_string(), spec.command.clone()]);
+    args
+}
+
+/// Sends `files` of the folder `from` to the node as a tar stream and starts a job with
+/// them. `secrets` are the job's, packed, and its variables go the same way: both go over ssh's
+/// stdin, in front of the files, so that the command line of the node stays clear of every value. The result is the job's
+/// code on the node.
+pub fn send(
+    node: &Node,
+    spec: &Spec,
+    secrets: &[u8],
+    from: &Path,
+    files: &[String],
+) -> Result<String, String> {
+    let variables = pack_variables(&spec.variables);
+    let args = receive_args(spec, secrets.len(), variables.len());
 
     let mut tar = Command::new("tar")
         .arg("-C")
@@ -206,6 +249,7 @@ pub fn send(
     let mut there = ssh.stdin.take().ok_or("ssh has no input")?;
     let sent = there
         .write_all(secrets)
+        .and_then(|()| there.write_all(&variables))
         .and_then(|()| io::copy(&mut stream, &mut there));
     drop(there);
     // tar must not wait on a stream nobody reads
@@ -303,17 +347,18 @@ pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("ssh: {e}"))?;
-    let stream = ssh.stdout.take().ok_or("ssh has no output")?;
-    // the files land in the folder of the user: tar makes them with the umask of the user
-    let mut unpack = Command::new("tar");
-    unpack.arg("-xf").arg("-").arg("-C").arg(to).stdin(stream);
-    crate::private::like_the_user(&mut unpack);
-    let unpacked = unpack.status().map_err(|e| format!("tar: {e}"))?;
+    let mut stream = ssh.stdout.take().ok_or("ssh gives the files on a pipe that is missing")?;
+    // the files land in the folder of the user: they come out with the umask of the user
+    let mask = crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077);
+    let unpacked = crate::safe_tar::unpack(&mut stream, to, mask, crate::safe_tar::Limits::default());
+    // what the packer wrote after the last entry is read, so that ssh ends its own way
+    let _ = std::io::copy(&mut std::io::Read::take(&mut stream, 16 << 20), &mut std::io::sink());
+    drop(stream);
     let sent = ssh.wait().map_err(|e| format!("ssh: {e}"))?;
-    if sent.success() && unpacked.success() {
-        Ok(())
-    } else {
-        Err(format!("what job {job} wrote did not arrive from node {}", node.name))
+    match unpacked {
+        Ok(_) if sent.success() => Ok(()),
+        Ok(_) => Err(format!("what job {job} wrote did not arrive from node {}", node.name)),
+        Err(why) => Err(format!("what job {job} wrote from node {} is refused: {why}", node.name)),
     }
 }
 

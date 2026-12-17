@@ -74,3 +74,32 @@ fn the_program_of_a_node_is_named_for_its_system() {
     assert_eq!(program_name("macos", "aarch64"), "azci-aarch64-apple-darwin");
     assert_eq!(program_name("macos", "x86_64"), "azci-x86_64-apple-darwin");
 }
+
+#[test]
+fn the_variables_of_a_job_go_over_stdin_and_the_command_line_shows_no_value() {
+    let mut spec = Spec { command: "make test".to_string(), ..Spec::default() };
+    spec.variables = vec![("TOKEN_KIND".to_string(), "value with a space and a\nnew line".to_string()), ("EMPTY".to_string(), String::new()), ("SIGN".to_string(), "a=b".to_string())];
+    let packed = pack_variables(&spec.variables);
+    assert_eq!(unpack_variables(&packed).unwrap(), spec.variables);
+    let args = receive_args(&spec, 0, packed.len());
+    assert!(args.iter().all(|a| !a.contains("a space") && !a.contains("a=b") && a != "--var"), "{args:?}");
+    assert!(args.windows(2).any(|w| w[0] == "--var-bytes" && w[1] == packed.len().to_string()), "{args:?}");
+    assert!(!receive_args(&spec, 0, 0).contains(&"--var-bytes".to_string()), "a job of an empty set of variables has a stream of zero bytes");
+    assert_eq!(args.last().map(String::as_str), Some("make test"));
+    assert_eq!(unpack_variables(b"").unwrap(), Vec::<(String, String)>::new());
+    for damaged in [&b"NAME\0value"[..], b"NAME\0", b"=x\0v\0", b"A=B\0v\0", b"\0v\0", b"\xff\0v\0"] {
+        assert!(unpack_variables(damaged).is_err(), "{damaged:?}");
+    }
+}
+
+#[test]
+fn a_node_file_with_a_login_that_ssh_reads_as_an_option_is_damaged_and_the_login_follows_two_dashes() {
+    let bad = "login=-oProxyCommand=touch x@h\nport=22\nkey=/k\n";
+    assert!(Node::parse("n", bad).is_none());
+    assert!(Node::parse("n", "login=me@box\nport=22\nkey=/k\n").is_some());
+    let node = Node::parse("n", "login=me@box\nport=2222\nkey=/k\n").unwrap();
+    let args: Vec<String> = node.ssh("true").get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let at = args.iter().position(|a| a == "me@box").unwrap();
+    assert_eq!(args[at - 1], "--", "{args:?}");
+    assert_eq!(args[at + 1], "true");
+}
