@@ -192,7 +192,7 @@ fn move_file(source: &Path, target: &Path, key: String, out: &mut Migration) {
         return;
     }
     if let Some(parent) = target.parent() {
-        if let Err(e) = fs::create_dir_all(parent) {
+        if let Err(e) = durable::create_private_dirs(parent) {
             out.failed.push((key, e.to_string()));
             return;
         }

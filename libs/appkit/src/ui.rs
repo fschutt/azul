@@ -299,6 +299,10 @@ pub fn create_kit_in(
         world.data_var.as_deref(),
         os_dir.clone(),
     );
+    // The root is made before anything moves into it: it is for this user alone.
+    if let Err(e) = make_data_root(&data_root) {
+        eprintln!("[{}] {}: {e}", spec.binary, data_root.display());
+    }
     // One data root for every app: this app's folder from the data folder an
     // older build used (`azul/`, `Azul/`, `AzNotes/`) moves in, once.
     if let Some(os_dir) = os_dir.as_deref() {
@@ -306,9 +310,6 @@ pub fn create_kit_in(
         if !migration.moved.is_empty() || !migration.failed.is_empty() {
             eprintln!("[{}] {}", spec.binary, migration.summary(&data_root));
         }
-    }
-    if let Err(e) = make_data_root(&data_root) {
-        eprintln!("[{}] {}: {e}", spec.binary, data_root.display());
     }
     let drive = LocalDrive::new(&data_root);
     let key = app_key(about.app_folder, SETTINGS_FILE);

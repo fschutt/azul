@@ -61,6 +61,31 @@ fn the_place_of_a_window_is_0600_in_folders_of_0700_under_umask_002() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_legacy_folder_moves_into_a_data_root_and_an_app_folder_of_0700_under_umask_002() {
+    under_umask_002(
+        module_path!(),
+        "a_legacy_folder_moves_into_a_data_root_and_an_app_folder_of_0700_under_umask_002",
+        |base| {
+            let os = base.join("share");
+            let legacy = os.join("azul").join("show").join("deck1");
+            std::fs::create_dir_all(&legacy).unwrap();
+            std::fs::write(legacy.join("deck.json"), b"{}").unwrap();
+            let root = os.join("Azlin");
+            let done = crate::migrate::migrate_app_data(&os, &root, "show");
+            assert_eq!(done.moved, ["show/deck1/deck.json"]);
+            for folder in [
+                root.clone(),
+                root.join("show"),
+                root.join("show").join("deck1"),
+            ] {
+                assert_eq!(mode_bits(&folder), 0o700, "{}", folder.display());
+            }
+        },
+    );
+}
+
 #[cfg(all(unix, feature = "azul"))]
 #[test]
 fn the_data_root_and_the_model_folder_are_0700_under_umask_002() {
