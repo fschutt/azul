@@ -70,3 +70,15 @@ fn the_branch_of_a_checkout_is_read_from_its_head_file() {
     fs::write(root.join(".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
     assert_eq!(current_branch(&root), None);
 }
+
+#[test]
+fn a_workflow_file_that_stands_for_more_nodes_than_its_text_shows_ends_the_selection_with_its_name() {
+    let text = format!(
+        "on: push\nx: &x [{}]\ny: [{}]\njobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n",
+        vec!["1"; 1000].join(","),
+        vec!["*x"; 300].join(",")
+    );
+    let root = checkout("bomb", &[("big.yml", &text)]);
+    let why = select(&root, "push", Some("master")).unwrap_err();
+    assert!(why.contains("big.yml") && why.contains("more than 200000 YAML nodes"), "{why}");
+}

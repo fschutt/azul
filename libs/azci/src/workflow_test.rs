@@ -858,3 +858,25 @@ fn a_step_keeps_the_text_of_its_if_and_a_reading_with_an_output_decides_it() {
     assert_eq!(miss[1], (Tri::True, shown), "a miss keeps the real step");
     assert_eq!(miss[2].1.as_deref(), Some("success() && steps.cg.outputs.hit != 'true'"));
 }
+
+/// A workflow whose anchor is a list of 1000 scalars that 300 aliases use: 300,000 nodes in 3 KB of text.
+fn workflow_with_aliases() -> String {
+    format!(
+        "x: &x [{}]\ny: [{}]\njobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n",
+        vec!["1"; 1000].join(","),
+        vec!["*x"; 300].join(",")
+    )
+}
+
+#[test]
+fn a_workflow_that_stands_for_more_nodes_than_its_text_shows_is_refused_with_its_file_named() {
+    let why = read(&workflow_with_aliases(), "bomb.yml", &Options::default()).unwrap_err();
+    assert!(why.starts_with("bomb.yml: ") && why.contains("more than 200000 YAML nodes"), "{why}");
+    // the same shape inside the budget reads
+    let small = format!(
+        "x: &x [{}]\ny: [{}]\njobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n",
+        vec!["1"; 100].join(","),
+        vec!["*x"; 5].join(",")
+    );
+    assert!(read(&small, "small.yml", &Options::default()).is_ok());
+}

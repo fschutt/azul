@@ -129,6 +129,7 @@ mod update;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
+mod yaml_read;
 
 use std::{
     fs,

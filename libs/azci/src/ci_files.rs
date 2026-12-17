@@ -71,7 +71,7 @@ pub fn select(root: &Path, event: &str, branch: Option<&str>) -> Result<Selectio
             return Err(format!("{shown}: larger than {} MiB", LARGEST_FILE >> 20));
         }
         let text = fs::read_to_string(&file).map_err(|e| format!("{shown}: {e}"))?;
-        let yaml: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{shown}: {e}"))?;
+        let yaml: Yaml = crate::yaml_read::read(&text).map_err(|e| format!("{shown}: {e}"))?;
         match starts(&yaml, event, branch) {
             Start::No(why) => selection.notes.push(format!("{shown}: not started by {event} ({why})")),
             Start::Yes(notes) => {

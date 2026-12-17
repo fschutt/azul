@@ -621,9 +621,12 @@ impl Reader<'_> {
             }
         }
         let Some(text) = found else { return };
-        let Ok(yaml) = serde_yaml::from_str::<Yaml>(&text) else {
-            self.note(format!("{path}: action.yml is not valid YAML"));
-            return;
+        let yaml = match crate::yaml_read::read(&text) {
+            Ok(yaml) => yaml,
+            Err(why) => {
+                self.note(format!("{path}: action.yml is refused: {why}"));
+                return;
+            }
         };
         if !depth_within(&yaml, DEEPEST_YAML) {
             self.note(format!("{path}: action.yml is nested too deep"));
@@ -806,7 +809,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     if text.len() as u64 > LARGEST_FILE {
         return Err(format!("{file}: larger than {} MiB", LARGEST_FILE >> 20));
     }
-    let yaml: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{file}: {e}"))?;
+    let yaml: Yaml = crate::yaml_read::read(text).map_err(|e| format!("{file}: {e}"))?;
     if !depth_within(&yaml, DEEPEST_YAML) {
         return Err(format!("{file}: nested deeper than {DEEPEST_YAML} levels"));
     }
