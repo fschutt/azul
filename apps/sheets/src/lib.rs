@@ -153,7 +153,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 /// The keys AzSheets answers, as the settings page lists them (`Mod` = Cmd
 /// on macOS, Ctrl elsewhere). The window's and the grid's handlers are the
 /// ones that act; this table is what they do.
-pub const SHORTCUTS: [Shortcut; 25] = [
+pub static SHORTCUTS: [Shortcut; 25] = [
     Shortcut::new("azsheets-shortcuts-file", "Mod+S", "azsheets-shortcut-save"),
     Shortcut::new("azsheets-shortcuts-file", "Mod+O", "azsheets-open-workbook"),
     Shortcut::new("azsheets-shortcuts-file", "Mod+N", "azsheets-shortcut-new"),

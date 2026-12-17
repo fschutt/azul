@@ -4,7 +4,7 @@
 use super::*;
 
 /// The widgets whose sources name the keys of the table.
-const WIDGET_SOURCES: [&str; 13] = [
+static WIDGET_SOURCES: [&str; 13] = [
     include_str!("widgets/titlebar.rs"),
     include_str!("widgets/tab_content_toggle.rs"),
     include_str!("widgets/ribbon.rs"),
@@ -22,7 +22,7 @@ const WIDGET_SOURCES: [&str; 13] = [
 
 /// The prefixes of the keys the widgets above say (each widget family has its own: a source holds other `azul-` literals, the
 /// keys of nodes and the names of classes among them).
-const KEY_PREFIXES: [&str; 13] = [
+static KEY_PREFIXES: [&str; 13] = [
     "azul-csd-",
     "azul-tabs-content-",
     "azul-ribbon-reveal-",
