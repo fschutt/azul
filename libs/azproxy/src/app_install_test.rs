@@ -27,7 +27,9 @@ fn elf(machine: u16) -> Vec<u8> {
     bytes
 }
 
-/// `sh -n`: the shell reads the script and says whether it parses, and runs none of it.
+/// `sh -n`: the shell reads the script and says whether it parses, and runs none of it. What the script does on a server (the commands
+/// `useradd`, `usermod`, `systemctl`, the paths under `/etc` and `/usr/local`) is not run by these tests, which only read the script: the
+/// run on a server is the acceptance run of the app runner.
 fn parses(script: &str) {
     let mut child = Command::new("sh").arg("-n").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
@@ -63,9 +65,11 @@ fn the_files_of_the_runner_are_named_for_the_cpu_and_a_missing_one_says_how_to_g
     assert!(find_files(Some(&full), TRIPLE).unwrap_err().message.contains(&format!("there is no wasmer-{TRIPLE}")));
 
     std::fs::write(full.join(format!("wasmer-{TRIPLE}")), elf(0x3e)).unwrap();
+    std::fs::write(full.join("tools").join(".DS_Store"), "x").unwrap();
+    std::fs::write(full.join("tools").join(".b.part"), "x").unwrap();
     let found = find_files(Some(&full), TRIPLE).unwrap();
     assert_eq!(found.azrun, full.join(format!("azrun-{TRIPLE}")));
-    assert_eq!(found.tools, vec![full.join("tools").join("a"), full.join("tools").join("b")], "the packages are taken in the order of their names");
+    assert_eq!(found.tools, vec![full.join("tools").join("a"), full.join("tools").join("b")], "the packages are taken in the order of their names, and a file that starts with a dot is none");
 
     for number in 0..=TOOLS_MAX {
         std::fs::write(full.join("tools").join(format!("p{number:02}")), "x").unwrap();
@@ -92,6 +96,8 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "useradd --system --user-group --home-dir \"$RHOME\" --no-create-home --shell /usr/sbin/nologin azrun",
         "print-unit --engine \"$ENGINE\"",
         "SupplementaryGroups=%s\\n' azrun",
+        "if ! id -nG azproxy | tr ' ' '\\n' | grep -qx azrun; then",
+        "$SUDO usermod -aG azrun azproxy",
         &format!("for H in {} {}; do", tools[0], tools[1]),
         "AZ-ERROR=checksum",
         "AZ-ERROR=binary-does-not-run",
@@ -106,6 +112,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
     let blog_names = Names::new(Some("blog")).unwrap();
     let bare = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &[], &blog, &blog_names);
     parses(&bare);
+    assert!(bare.contains("id -nG azproxy-blog | tr ' ' '\\n' | grep -qx azrun-blog") && bare.contains("$SUDO usermod -aG azrun-blog azproxy-blog"), "the user of each instance joins the group of its own runner\n{bare}");
     for line in ["RHOME=/var/lib/azrun-blog", "UNIT=/etc/systemd/system/azrun-blog.service", "DROPIN_DIR=/etc/systemd/system/azproxy-blog.service.d", "print-unit --instance blog --engine \"$ENGINE\"", "/run/azrun-blog/azrun.sock"] {
         assert!(bare.contains(line), "{line}\n{bare}");
     }
@@ -180,7 +187,44 @@ fn a_runner_program_for_another_cpu_is_refused_before_it_is_copied() {
     assert_eq!(failure.code, "wrong-cpu");
     assert!(failure.message.contains("is built for aarch64 and the server is x86_64"), "{}", failure.message);
     let copies = bench.ssh.copies.lock().unwrap().clone();
-    assert_eq!(copies.len(), 1, "only the program of the proxy was copied: {copies:?}");
+    assert!(copies.is_empty(), "the files are read as soon as the CPU is known, so not even the program of the proxy was copied: {copies:?}");
+    assert_eq!(bench.ssh.scripts.lock().unwrap().len(), 1, "only the question of what the server is was asked");
+}
+
+#[test]
+fn a_folder_that_is_missing_is_refused_before_the_first_connection() {
+    let mut bench = bench(Vec::new(), &[]);
+    let missing = bench.args.runner_files.clone().unwrap().join("none");
+    bench.args.runner_files = Some(missing.clone());
+    let failure = go(&bench).0.unwrap_err();
+    assert_eq!(failure.code, "no-runner-files");
+    assert!(failure.message.contains(&format!("{} is not a folder", missing.display())) && failure.message.contains("--runner-files DIR"), "{}", failure.message);
+    assert!(bench.ssh.scripts.lock().unwrap().is_empty() && bench.ssh.copies.lock().unwrap().is_empty(), "the server was not asked anything");
+
+    bench.args.runner_files = None;
+    let none = go(&bench).0.unwrap_err();
+    assert_eq!(none.code, "no-runner-files", "{}", none.message);
+    assert!(bench.ssh.scripts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_package_file_that_is_missing_stops_the_install_before_anything_is_copied() {
+    let bench = bench(Vec::new(), &[]);
+    let folder = bench.args.runner_files.clone().unwrap();
+    std::fs::remove_file(folder.join(format!("azrun-{TRIPLE}"))).unwrap();
+    let failure = go(&bench).0.unwrap_err();
+    assert!(failure.message.contains(&format!("there is no azrun-{TRIPLE}")), "{}", failure.message);
+    assert!(bench.ssh.copies.lock().unwrap().is_empty(), "{:?}", bench.ssh.copies.lock().unwrap());
+}
+
+#[test]
+fn the_lines_of_a_log_that_come_back_are_plain_text() {
+    let bad = output(0, "SOCKET=none\nRUNNER=failed\nPROXY=active\nLOG=\u{1b}[31mred\u{1b}[0m \u{7}bell\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "");
+    let bench = bench(vec![bad], &[]);
+    let failure = go(&bench).0.unwrap_err();
+    assert!(failure.message.ends_with("Its log:\n[31mred[0m bell"), "{:?}", failure.message);
+    assert!(!failure.message.contains('\u{1b}') && !failure.message.contains('\u{7}'));
+    assert_eq!(plain_line(&"x".repeat(900)).len(), 400);
 }
 
 #[test]

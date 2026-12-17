@@ -6,9 +6,13 @@
 //!    against their SHA-256 after the copy;
 //! 2. the packages of the tools store that sites name in `[run].runtime`: every file of the folder `tools/` is put in the tools folder of
 //!    the runner under its own SHA-256, which is the name the runner looks for;
-//! 3. the user and the group `azrun`, the service, and a drop-in for the unit of the proxy (`SupplementaryGroups=azrun`), so that the proxy
-//!    reaches the socket of the runner and hands it the files of a version;
+//! 3. the user and the group `azrun`, the service, the user of the proxy as a member of that group, and a drop-in for the unit of the proxy
+//!    (`SupplementaryGroups=azrun`), so that the proxy and the programs that run as its user (`azproxy accept`, started over ssh) reach the
+//!    socket of the runner and hand it the files of a version;
 //! 4. the check: the service is active and its socket is there.
+//!
+//! The files are looked at before the server is touched: [`check_folder`] before the first connection, [`prepare`] as soon as the CPU of
+//! the server is known and before anything is copied.
 //!
 //! It can be run again and again: what is as wanted is left alone, and a program that changed restarts the service.
 
@@ -52,9 +56,7 @@ pub struct Files {
 /// A failure (2) that says which file is missing and how to make it, or that the folder `tools/` holds more files than one install puts
 /// in the tools folder.
 pub fn find_files(folder: Option<&Path>, triple: &str) -> Result<Files, Failure> {
-    let Some(folder) = folder else {
-        return Err(Failure::new(exit::REFUSED, "no-runner-files", format!("the runner is installed from a folder that holds azrun-{triple}, wasmer-{triple} and a folder tools with the packages: give it with --runner-files DIR")));
-    };
+    let Some(folder) = folder else { return Err(no_folder(triple)) };
     let find = |name: String, how: &str| -> Result<PathBuf, Failure> {
         let file = folder.join(&name);
         if file.is_file() {
@@ -65,15 +67,71 @@ pub fn find_files(folder: Option<&Path>, triple: &str) -> Result<Files, Failure>
     };
     let azrun = find(format!("azrun-{triple}"), &format!("Build it: cargo build --release --target {triple} -p azlin-azrun, and copy target/{triple}/release/azrun there as azrun-{triple}"))?;
     let engine = find(format!("wasmer-{triple}"), "It is the engine that the tools store holds for this CPU")?;
+    Ok(Files { azrun, engine, tools: tools_of(folder)? })
+}
+
+fn no_folder(triple: &str) -> Failure {
+    Failure::new(exit::REFUSED, "no-runner-files", format!("the runner is installed from a folder that holds azrun-{triple}, wasmer-{triple} and a folder tools with the packages: give it with --runner-files DIR"))
+}
+
+/// The packages of the folder `tools/` of `folder`, in the order of their names. A file whose name starts with a dot (`.DS_Store`, a
+/// partial copy) is no package.
+fn tools_of(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
     let mut tools: Vec<PathBuf> = match std::fs::read_dir(folder.join("tools")) {
-        Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_file()).collect(),
+        Ok(entries) => entries.filter_map(Result::ok).filter(|entry| !entry.file_name().to_string_lossy().starts_with('.')).map(|entry| entry.path()).filter(|path| path.is_file()).collect(),
         Err(_) => Vec::new(),
     };
     tools.sort();
     if tools.len() > TOOLS_MAX {
         return Err(Failure::new(exit::REFUSED, "too-many-tools", format!("{} holds {} packages and one install puts at most {TOOLS_MAX} in the tools folder of the runner", folder.join("tools").display(), tools.len())));
     }
-    Ok(Files { azrun, engine, tools })
+    Ok(tools)
+}
+
+/// What can be said about the folder of the files before the server is asked for its CPU: that it is given, that it is a folder, and that
+/// its packages are not more than one install takes.
+///
+/// # Errors
+///
+/// A failure (2) that names the folder and what to do.
+pub fn check_folder(folder: Option<&Path>) -> Result<(), Failure> {
+    let Some(folder) = folder else { return Err(no_folder("TRIPLE")) };
+    if !folder.is_dir() {
+        return Err(Failure::new(exit::REFUSED, "no-runner-files", format!("{} is not a folder: give the folder that holds azrun-TRIPLE, wasmer-TRIPLE and tools with --runner-files DIR", folder.display())));
+    }
+    tools_of(folder).map(|_| ())
+}
+
+/// The files of the runner for one server, found and checked: the SHA-256 of each, and for the two programs the CPU they are built for.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    files: Files,
+    azrun_sha: String,
+    engine_sha: String,
+    /// The SHA-256 of each package, in the order of `files.tools`.
+    tools: Vec<String>,
+}
+
+/// Looks for the files for the server described by `facts` and reads them once, before anything is copied to the server.
+///
+/// # Errors
+///
+/// As [`find_files`] and the checks of the programs: a file that is missing, built for another CPU or larger than the cap.
+pub fn prepare(folder: Option<&Path>, facts: &Facts) -> Result<Prepared, Failure> {
+    let files = find_files(folder, facts.triple)?;
+    let azrun_sha = digest_of(&files.azrun, Some(facts))?;
+    let engine_sha = digest_of(&files.engine, Some(facts))?;
+    let mut tools = Vec::new();
+    for file in &files.tools {
+        tools.push(digest_of(file, None)?);
+    }
+    Ok(Prepared { files, azrun_sha, engine_sha, tools })
+}
+
+/// A line of a log of the server as one line of plain text: the control characters (a terminal escape in the journal) are taken out, and
+/// a line is at most 400 characters.
+fn plain_line(line: &str) -> String {
+    line.chars().filter(|c| !c.is_control()).take(400).collect()
 }
 
 /// The script that does the install on the server. `stage` holds `azrun`, `wasmer` and `tool-1`, `tool-2`, ... (the packages, in the order of
@@ -145,6 +203,10 @@ if ! $SUDO test -f "$DROPIN_DIR/azrun.conf" || ! $SUDO cmp -s "$STAGE/dropin" "$
   PROXY_RESTART=1
   CHANGED=1
 fi
+if ! id -nG {proxy_user} | tr ' ' '\n' | grep -qx {user}; then
+  $SUDO usermod -aG {user} {proxy_user}
+  CHANGED=1
+fi
 if [ "$RELOAD" = 1 ]; then $SUDO systemctl daemon-reload; fi
 $SUDO systemctl enable {service} >/dev/null 2>&1 || true
 ACTIVE=$(systemctl is-active {service} 2>/dev/null || true)
@@ -173,6 +235,7 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         engine_sha = sh_quote(engine_sha),
         privilege = privilege_line(&user),
         guard = link_guard("\"$RHOME\""),
+        proxy_user = instance.user(),
     )
 }
 
@@ -196,15 +259,9 @@ fn digest_of(file: &Path, program_for: Option<&Facts>) -> Result<String, Failure
 ///
 /// A failure for a file that is missing, wrong for the CPU or too large, a script that did not end well, or a runner that is not active
 /// or has no socket at the end (its log is part of the sentence).
-pub fn run(remote: &Remote, instance: &Instance, folder: Option<&Path>, facts: &Facts, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
+pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
-    let files = find_files(folder, facts.triple)?;
-    let azrun_sha = digest_of(&files.azrun, Some(facts))?;
-    let engine_sha = digest_of(&files.engine, Some(facts))?;
-    let mut tools = Vec::new();
-    for file in &files.tools {
-        tools.push(digest_of(file, None)?);
-    }
+    let Prepared { files, azrun_sha, engine_sha, tools } = prepared;
     let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
     parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server for a private folder")?)?;
     on(&Event::Note(format!("the app runner: copying azrun, the engine and {} package{} to the server", tools.len(), if tools.len() == 1 { "" } else { "s" })));
@@ -214,10 +271,10 @@ pub fn run(remote: &Remote, instance: &Instance, folder: Option<&Path>, facts: &
         remote.copy(file, &format!("{stage}/tool-{}", at + 1))?;
     }
     on(&Event::Note(format!("the app runner: installing the service {}, its user and the group of the proxy", names.service())));
-    let done = remote.run_ok(&runner_script(&stage, &azrun_sha, &engine_sha, &tools, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
+    let done = remote.run_ok(&runner_script(&stage, azrun_sha, engine_sha, tools, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
     let value = |name: &str| pick(&done, name).unwrap_or_default();
     if value("RUNNER") != "active" || value("SOCKET") != "present" || value("PROXY") != "active" {
-        let log: Vec<&str> = done.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
+        let log: Vec<String> = done.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).map(plain_line).collect();
         return Err(Failure::new(
             exit::FAILED,
             "runner-not-running",

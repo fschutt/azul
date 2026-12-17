@@ -676,6 +676,11 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is {what} of {login}; give this one another name with --name")));
         }
     }
+    // The folder of the runner files is looked at before the server is asked anything.
+    let runner_folder = args.runner_files.as_deref().or(beside);
+    if args.runner {
+        crate::app_install::check_folder(runner_folder)?;
+    }
     let target = Target { host: host.to_string(), port: ssh_port, user: user.to_string(), key_path: key, known_hosts: home.known_hosts() };
     let remote = Remote::new(ssh, target);
     remote.validate()?;
@@ -691,6 +696,8 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     on(&Event::step(1, format!("connected to {login}:{ssh_port}, host key {fingerprint}")));
     let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
     let facts = parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server what it is")?)?;
+    // The files of the runner are found and read as soon as the CPU is known: a missing one stops the install before the proxy is copied.
+    let runner_files = if args.runner { Some(crate::app_install::prepare(runner_folder, &facts)?) } else { None };
 
     let binary = find_binary(args.binary.as_deref(), beside, facts.triple)?;
     let bytes = perm::read_capped(&binary, BINARY_MAX)?;
@@ -720,8 +727,8 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string) };
     home.save_record(&configured)?;
-    if args.runner {
-        crate::app_install::run(&remote, &instance, args.runner_files.as_deref().or(beside), &facts, rng, on)?;
+    if let Some(prepared) = &runner_files {
+        crate::app_install::run(&remote, &instance, prepared, rng, on)?;
     }
 
     let control = match pick(&installed, "CONTROL").as_deref() {
