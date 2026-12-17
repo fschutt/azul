@@ -80,3 +80,14 @@ fn placeholders_are_filled_and_a_missing_value_is_named() {
     assert!(expand("${unknown}", "a.test", None, &[]).is_err());
     assert!(expand("a ${ b", "a.test", None, &[]).is_err());
 }
+
+#[test]
+fn the_static_routes_that_read_a_mount_are_in_the_plan_and_those_that_read_the_tree_are_not() {
+    let scratch = Scratch::new("plan");
+    std::fs::create_dir_all(scratch.path().join("tree")).unwrap();
+    let routes = "[[routes.static]]\nprefix = \"/assets/\"\nfrom = \"tree\"\n[[routes.static]]\nprefix = \"/files/\"\nfrom = \"mount:db\"\n";
+    let plan = Plan::from_meta(&announce(scratch.path(), &[("APP_SECRET", "abcdefgh")]), &meta(routes)).unwrap();
+    assert_eq!(plan.statics, vec![MountRoute { prefix: "/files/".to_string(), mount: "db".to_string() }]);
+    let none = Plan::from_meta(&announce(scratch.path(), &[("APP_SECRET", "abcdefgh")]), &meta("")).unwrap();
+    assert!(none.statics.is_empty());
+}

@@ -317,6 +317,7 @@ pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -349,6 +350,49 @@ pub fn write_answer(writer: &mut dyn Write, status: u16, headers: &[(&str, Strin
     writer.write_all(head.as_bytes())?;
     writer.write_all(body)?;
     writer.flush()
+}
+
+/// The head of an answer alone, with `Connection: close` and the given headers (no `Content-Length`: the caller writes it, and a 304 has
+/// none). The body, if there is one, follows.
+///
+/// # Errors
+///
+/// The error of the writer.
+pub fn write_head(writer: &mut dyn Write, status: u16, headers: &[(&str, String)]) -> io::Result<()> {
+    let mut head = format!("HTTP/1.1 {status} {}\r\nConnection: close\r\n", reason(status));
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    writer.write_all(head.as_bytes())?;
+    writer.flush()
+}
+
+/// A path with its percent escapes decoded. `None` for an escape that is cut short or is no hexadecimal pair, for a NUL, and for bytes
+/// that are no UTF-8.
+#[must_use]
+pub fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let pair = bytes.get(at + 1..at + 3)?;
+            let value = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+            if !pair.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(value);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    if out.contains(&0) {
+        return None;
+    }
+    String::from_utf8(out).ok()
 }
 
 /// A plain-text answer. `retry_after` adds the header.

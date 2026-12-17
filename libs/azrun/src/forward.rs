@@ -13,14 +13,18 @@
 //!
 //! The log gets one line for each request: the id, the method, the path (never the query, a cookie or an address), the status, the
 //! milliseconds, the bytes of the body and the version.
+//!
+//! A `GET` or `HEAD` for a path under a static route that reads a persistent folder (`from = "mount:NAME"`) is answered here, from the
+//! file, without a place at the gate and without the app: a plain file of the folder, found without a dotfile, a `..`, a link that
+//! leaves the folder or a name that PHP would run. What is not served this way goes to the app as it came.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use azlin_sdt::rng::{OsRng, Rng};
@@ -308,6 +312,102 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
     Ok(Done { status: answer.status, bytes: sink.count, note, restart })
 }
 
+/// The names that PHP runs: a file of a persistent folder with one of these extensions is never sent as bytes.
+fn runs_as_code(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();
+    matches!(extension.as_str(), "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "pht" | "phps" | "phar" | "inc")
+}
+
+/// The type of a file for the visitor, by its extension. Types that a browser runs on the page of the site (html, svg, js, xml) are sent
+/// as bytes, so a file that a visitor uploaded cannot act as a page of the site.
+fn content_type_of(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "zip" => "application/zip",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A file of a persistent folder that a static route names, opened for one request.
+struct MountFile {
+    file: File,
+    length: u64,
+    etag: String,
+    kind: &'static str,
+}
+
+/// Finds the file that a static route of the version reads for `request`: the longest prefix that the decoded path starts with, the rest
+/// of the path as plain names (none empty, none starting with a dot, no backslash), a plain file inside the folder after its links are
+/// resolved. `None` for everything else, which the app answers.
+fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
+    let path = http::percent_decode(request.path())?;
+    let route = instance.plan.statics.iter().filter(|route| path.starts_with(&route.prefix)).max_by_key(|route| route.prefix.len())?;
+    let relative = &path[route.prefix.len()..];
+    if relative.is_empty() || relative.split('/').any(|part| part.is_empty() || part.starts_with('.') || part.contains('\\')) {
+        return None;
+    }
+    let name = relative.rsplit('/').next()?;
+    if runs_as_code(name) {
+        return None;
+    }
+    let base = instance.mounts().iter().find(|mount| mount.persist.as_ref().is_some_and(|persist| persist.name == route.mount))?.host.clone();
+    // The path is resolved first and must lie inside the folder; a plain file is then opened by its resolved path and must be the file that
+    // was looked at (same device and inode), so a link that is put in place between the two steps cannot change which file is sent.
+    let real = fs::canonicalize(base.join(relative)).ok()?;
+    if !real.starts_with(fs::canonicalize(&base).ok()?) {
+        return None;
+    }
+    let resolved = fs::metadata(&real).ok()?;
+    if !resolved.is_file() {
+        return None;
+    }
+    let file = File::open(&real).ok()?;
+    let opened = file.metadata().ok()?;
+    if (opened.dev(), opened.ino()) != (resolved.dev(), resolved.ino()) {
+        return None;
+    }
+    let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.len(), modified.as_secs(), modified.subsec_nanos());
+    Some(MountFile { file, length: opened.len(), etag, kind: content_type_of(name) })
+}
+
+/// Answers a request from a file of a mount: the file with its type, length and ETag, or a 304 for a visitor that has this ETag already.
+fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer: &mut dyn Write, started: Instant) {
+    let id = request_id(request);
+    let same = |given: &str| given.split(',').any(|tag| tag.trim() == "*" || tag.trim().trim_start_matches("W/") == found.etag.trim_start_matches("W/"));
+    let not_modified = request.header("If-None-Match").is_some_and(same);
+    let mut headers = vec![("ETag", found.etag.clone()), ("X-Content-Type-Options", "nosniff".to_string())];
+    let status = if not_modified { 304 } else { 200 };
+    if !not_modified {
+        headers.push(("Content-Type", found.kind.to_string()));
+        headers.push(("Content-Length", found.length.to_string()));
+    }
+    let mut sent = 0;
+    if http::write_head(writer, status, &headers).is_ok() && status == 200 && request.method == "GET" {
+        sent = io::copy(&mut found.file.take(found.length), writer).unwrap_or(0);
+        let _ = writer.flush();
+    }
+    instance.logs().line("request", &format!("{id} {} {} {status} {}ms {sent}B v{} (mount file)", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version));
+}
+
 /// Serves one request of a visitor. The answer is written to `writer`; `reader` holds the body. Returns whether the body of the
 /// request was read to its end (when it was not, the caller reads and drops what is left before it closes the connection).
 pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
@@ -341,6 +441,12 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return false;
         }
     };
+    if framing == Framing::None && matches!(request.method.as_str(), "GET" | "HEAD") {
+        if let Some(found) = mount_file(&instance, request) {
+            answer_file(&instance, request, found, writer, started);
+            return true;
+        }
+    }
     let run_limits = &instance.plan.run.limits;
     let body_cap = run_limits.body_mb.saturating_mul(1024 * 1024);
     let id = request_id(request);

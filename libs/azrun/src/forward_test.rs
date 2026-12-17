@@ -3,7 +3,7 @@ use std::{io::Cursor, sync::Arc, thread};
 use super::*;
 use crate::{
     http::Request,
-    testkit::{plan, rig, runner, test_limits, Rig},
+    testkit::{plan, plan_with_toml, rig, runner, test_limits, Rig},
 };
 
 /// A runner with one live version of the fake app, ready.
@@ -37,6 +37,122 @@ fn visit(runner: &Runner, request: &Request, body: &[u8]) -> (String, Vec<u8>, b
 
 fn status_of(head: &str) -> u16 {
     head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0)
+}
+
+const FILES_ROUTE: &str = "[[routes.static]]\nprefix = \"/files/\"\nfrom = \"mount:db\"\n";
+
+/// A runner with one live version whose site reads `/files/` from its persistent folder `db`.
+fn live_with_files(rig: &Rig) -> Arc<Runner> {
+    let runner = runner(rig);
+    runner.add(plan_with_toml(rig, 1, "memory_mb = 64", FILES_ROUTE)).unwrap();
+    runner.lookup("blog.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    for _ in 0..200 {
+        if runner.lookup("blog.test", None).is_ok() {
+            return runner;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the version did not become live");
+}
+
+fn files_folder(rig: &Rig) -> PathBuf {
+    rig.ctx.home.join("mounts").join("blog.test").join("db")
+}
+
+fn header_of<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|line| line.strip_prefix(name).and_then(|rest| rest.strip_prefix(": ")))
+}
+
+#[test]
+fn a_file_of_a_mount_route_is_answered_by_the_runner_and_the_app_is_not_asked() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    std::fs::create_dir_all(files_folder(&rig).join("2026/12")).unwrap();
+    std::fs::write(files_folder(&rig).join("2026/12/pic.png"), b"png-bytes").unwrap();
+    std::fs::write(files_folder(&rig).join("two words.txt"), b"plain").unwrap();
+    let (head, body, consumed) = visit(&runner, &request("GET", "/files/2026/12/pic.png?v=3", &[("Host", "blog.test")]), b"");
+    assert_eq!(status_of(&head), 200, "{head}");
+    assert!(consumed);
+    assert_eq!(body, b"png-bytes", "the bytes of the file, not the echo of the app");
+    assert_eq!((header_of(&head, "Content-Type"), header_of(&head, "Content-Length"), header_of(&head, "X-Content-Type-Options")), (Some("image/png"), Some("9"), Some("nosniff")), "{head}");
+    let (head, body, _) = visit(&runner, &request("HEAD", "/files/2026/12/pic.png", &[]), b"");
+    assert_eq!((status_of(&head), header_of(&head, "Content-Length")), (200, Some("9")), "{head}");
+    assert!(body.is_empty(), "a HEAD has no body");
+    let (head, body, _) = visit(&runner, &request("GET", "/files/two%20words.txt", &[]), b"");
+    assert!(status_of(&head) == 200 && body == b"plain" && header_of(&head, "Content-Type") == Some("text/plain; charset=utf-8"), "{head}");
+    runner.shutdown();
+}
+
+#[test]
+fn a_file_has_an_etag_and_a_visitor_that_has_it_gets_a_304() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    std::fs::write(files_folder(&rig).join("a.png"), b"abc").unwrap();
+    let (head, _, _) = visit(&runner, &request("GET", "/files/a.png", &[]), b"");
+    let tag = header_of(&head, "ETag").unwrap_or_default().to_string();
+    assert!(tag.starts_with("W/\"") && tag.ends_with('"'), "{head}");
+    let (head, body, _) = visit(&runner, &request("GET", "/files/a.png", &[("If-None-Match", &tag)]), b"");
+    assert_eq!(status_of(&head), 304, "{head}");
+    assert!(body.is_empty() && header_of(&head, "Content-Length").is_none() && header_of(&head, "ETag") == Some(tag.as_str()), "{head}");
+    let (head, _, _) = visit(&runner, &request("GET", "/files/a.png", &[("If-None-Match", "W/\"other\", *")]), b"");
+    assert_eq!(status_of(&head), 304, "a list with * matches: {head}");
+    let (head, body, _) = visit(&runner, &request("GET", "/files/a.png", &[("If-None-Match", "W/\"other\"")]), b"");
+    assert!(status_of(&head) == 200 && body == b"abc", "{head}");
+    runner.shutdown();
+}
+
+#[test]
+fn what_the_runner_will_not_serve_goes_to_the_app_as_it_came() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    let folder = files_folder(&rig);
+    std::fs::create_dir_all(folder.join("dir")).unwrap();
+    std::fs::write(folder.join(".hidden"), b"h").unwrap();
+    std::fs::write(folder.join("run.php"), b"<?php").unwrap();
+    std::fs::write(folder.join("shell.phtml"), b"<?php").unwrap();
+    std::fs::write(rig.scratch.path().join("outside.txt"), b"outside").unwrap();
+    std::os::unix::fs::symlink(rig.scratch.path().join("outside.txt"), folder.join("link.txt")).unwrap();
+    for target in ["/files/missing.png", "/files/dir", "/files/dir/", "/files/", "/files/.hidden", "/files/run.php", "/files/shell.PHTML", "/files/../outside.txt", "/files/%2e%2e/outside.txt", "/files/a/../../outside.txt", "/files//run.txt", "/files/link.txt", "/files/a%00b", "/files/bad%zz", "/file/a.png"] {
+        let (head, body, _) = visit(&runner, &request("GET", target, &[]), b"");
+        assert!(status_of(&head) == 404 && body == b"no such path", "{target} went to the app, which has no such path: {head} {}", String::from_utf8_lossy(&body));
+    }
+    runner.shutdown();
+}
+
+#[test]
+fn a_method_other_than_get_or_head_to_a_mount_route_goes_to_the_app() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    std::fs::write(files_folder(&rig).join("a.png"), b"abc").unwrap();
+    for method in ["POST", "PUT", "DELETE"] {
+        let (head, body, _) = visit(&runner, &request(method, "/files/a.png", &[]), b"");
+        assert!(status_of(&head) == 404 && body == b"no such path", "{method} went to the app: {head}");
+    }
+    runner.shutdown();
+}
+
+#[test]
+fn the_type_of_a_file_comes_from_its_name_and_an_active_type_is_sent_as_bytes() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    for (name, wanted) in [("a.JPG", "image/jpeg"), ("a.webp", "image/webp"), ("a.pdf", "application/pdf"), ("a.mp4", "video/mp4"), ("a.css", "text/css; charset=utf-8"), ("a.html", "application/octet-stream"), ("a.svg", "application/octet-stream"), ("a.js", "application/octet-stream"), ("a.xml", "application/octet-stream"), ("noext", "application/octet-stream")] {
+        std::fs::write(files_folder(&rig).join(name), b"x").unwrap();
+        let (head, _, _) = visit(&runner, &request("GET", &format!("/files/{name}"), &[]), b"");
+        assert_eq!(header_of(&head, "Content-Type"), Some(wanted), "{name}: {head}");
+    }
+    runner.shutdown();
+}
+
+#[test]
+fn a_file_of_a_mount_route_is_answered_in_the_log_of_the_site() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    std::fs::write(files_folder(&rig).join("a.png"), b"abc").unwrap();
+    visit(&runner, &request("GET", "/files/a.png?secret=1", &[("X-Request-Id", "log-check-1")]), b"");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let lines = instance.logs().tail(50).join("\n");
+    assert!(lines.contains("log-check-1 GET /files/a.png 200") && lines.contains("3B v1") && lines.contains("mount file") && !lines.contains("secret=1"), "{lines}");
+    runner.shutdown();
 }
 
 #[test]

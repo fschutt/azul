@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use azlin_sdt::{
     limits::Limits as SdtLimits,
-    sitemeta::{self, Kind, Mode as SdtMode, Options, SiteMeta},
+    sitemeta::{self, Kind, Mode as SdtMode, Options, SiteMeta, Source},
     sitemeta_run::{Health, Run},
 };
 
@@ -120,6 +120,14 @@ impl Announce {
     }
 }
 
+/// A static route that reads a persistent folder of the site (`from = "mount:NAME"`): the runner answers the files of the folder under
+/// `prefix` itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountRoute {
+    pub prefix: String,
+    pub mount: String,
+}
+
 /// One version, ready to be started.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -133,6 +141,8 @@ pub struct Plan {
     pub run: Run,
     pub health: Health,
     pub secrets: Vec<(String, String)>,
+    /// The static routes that read a persistent folder, in the order of `sdt.toml`.
+    pub statics: Vec<MountRoute>,
 }
 
 impl Plan {
@@ -187,7 +197,12 @@ impl Plan {
         }
         let secrets: Vec<(String, String)> = announce.secrets.iter().filter(|(name, _)| run.secrets.contains(name)).cloned().collect();
         let health = meta.health.clone().unwrap_or(Health { path: "/".to_string(), expect: vec![200], wait_seconds: run.limits.start_seconds, interval_seconds: 30, fail_after: 3 });
-        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets })
+        let statics = meta.routes.statics.iter().filter_map(|route| match &route.from {
+            Source::Mount(name) => Some(MountRoute { prefix: route.prefix.clone(), mount: name.clone() }),
+            Source::Tree => None,
+        });
+        let statics: Vec<MountRoute> = statics.collect();
+        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics })
     }
 
     /// The values of the secrets, for the lines of a log to be cleaned of them.

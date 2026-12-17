@@ -19,6 +19,23 @@ fn a_request_head_is_read_with_its_headers_and_leaves_the_body_unread() {
 }
 
 #[test]
+fn a_path_is_decoded_from_its_percent_escapes_and_a_bad_escape_gives_none() {
+    assert_eq!(percent_decode("/files/a%20b/%C3%A4.png").as_deref(), Some("/files/a b/\u{e4}.png"));
+    assert_eq!(percent_decode("/plain").as_deref(), Some("/plain"));
+    assert_eq!(percent_decode("/a%2fb").as_deref(), Some("/a/b"));
+    for bad in ["/a%", "/a%2", "/a%zz", "/a%00b", "/a%ff%fe"] {
+        assert_eq!(percent_decode(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn the_head_of_an_answer_is_written_alone_and_a_304_has_no_length() {
+    let mut out = Vec::new();
+    write_head(&mut out, 304, &[("ETag", "W/\"1\"".to_string())]).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nETag: W/\"1\"\r\n\r\n");
+}
+
+#[test]
 fn a_head_that_is_not_http_is_refused_with_a_reason_and_never_panics() {
     for (text, why) in [
         ("GET /\r\n\r\n", "request line"),

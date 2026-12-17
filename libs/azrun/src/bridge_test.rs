@@ -83,6 +83,8 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
             ("X-Real-IP", "6.6.6.6"),
             ("Range", "bytes=0-5"),
             ("If-None-Match", "\"abc\""),
+            ("If-Range", "\"abc\""),
+            ("If-Match", "\"abc\""),
             ("Via", "1.1 evil"),
             ("Proxy-Authorization", "x"),
             ("X-Azrun-Site", "other.test"),
@@ -95,10 +97,10 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
     let text = String::from_utf8(body).unwrap();
     assert_eq!(status, 200, "{head}");
     assert!(relayed.body_read && !relayed.refused && relayed.bytes as usize == text.len());
-    for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html"] {
+    for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html", "If-None-Match: \"abc\""] {
         assert!(text.lines().any(|line| line == wanted), "{wanted}: {text}");
     }
-    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-None-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun"] {
+    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun"] {
         assert!(!text.contains(unwanted), "{unwanted} is removed: {text}");
     }
     assert!(text.lines().filter(|line| line.starts_with("X-Request-Id: ")).all(|line| line.len() == 14 + 32), "{text}");

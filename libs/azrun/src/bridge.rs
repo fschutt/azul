@@ -6,9 +6,9 @@
 //! - [`Link`] is the call side of the socket: announce a version, switch, stop, restart, ask for the state and the log.
 //! - [`relay`] passes one request of a visitor to the runner and the answer back. It sets the headers the app needs from what the
 //!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide (`X-Forwarded-*`,
-//!   `Forwarded`, `X-Real-IP`, `Range`, `If-*`, the cookies `azp-bucket` and `azp-preview`), streams the body (a chunked body is
-//!   sent on in chunks, counted against the limit of the site), and shows the page of the site for an answer that the runner made
-//!   itself (it carries `X-Azrun-Refusal`).
+//!   `Forwarded`, `X-Real-IP`, `Range`, the `If-*` headers except `If-None-Match` and `If-Modified-Since`, the cookies `azp-bucket`
+//!   and `azp-preview`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
+//!   the page of the site for an answer that the runner made itself (it carries `X-Azrun-Refusal`).
 
 use std::{
     fs,
@@ -265,7 +265,7 @@ fn drop_from_request(name: &str) -> bool {
         .contains(&lower.as_str())
         || lower.starts_with("x-forwarded-")
         || lower.starts_with("x-azrun-")
-        || lower.starts_with("if-")
+        || (lower.starts_with("if-") && lower != "if-none-match" && lower != "if-modified-since")
         || lower.starts_with("proxy-")
 }
 
