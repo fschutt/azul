@@ -33,7 +33,7 @@ pub struct Template {
 }
 
 /// The sentence that `template list` adds for a template that needs the app runner.
-pub static NEEDS_RUNNER_TEXT: &str = "needs the app runner on the proxy; not deployable yet";
+pub static NEEDS_RUNNER_TEXT: &str = "needs a proxy that has the app runner (azproxy install --runner)";
 
 const DEPLOY_NEXT: &str = "Next: write the host of your site in @DIR@/sdt.toml, then: azproxy package @DIR@ @DIR@.sdt";
 const BUILD_NEXT: &str = "Next: build the site with its own tool (the commands are at the top of @DIR@/sdt.toml), then: azproxy package @DIR@ @DIR@.sdt";

@@ -324,7 +324,7 @@ fn template_list_prints_a_line_for_each_template_and_init_writes_the_folder_and_
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out.lines().count(), 13, "{out}");
     assert!(out.lines().any(|line| line.starts_with("static ") && line.contains(" static ")), "{out}");
-    assert!(out.lines().any(|line| line.starts_with("wordpress  wasix ") && line.ends_with("not deployable yet")), "{out}");
+    assert!(out.lines().any(|line| line.starts_with("wordpress  wasix ") && line.ends_with("(azproxy install --runner)")), "{out}");
     assert!(out.lines().last().unwrap().starts_with("Next: azproxy template init NAME"));
 
     let target = dir.path().join("docs");

@@ -106,7 +106,7 @@ fn the_list_line_says_which_templates_need_the_app_runner() {
     assert_eq!(list_line(find("static").unwrap()), "static     static      a folder of pages that are served as they are");
     let line = list_line(find("wordpress").unwrap());
     assert!(line.starts_with("wordpress  wasix       a WordPress site"), "{line}");
-    assert!(line.ends_with("; needs the app runner on the proxy; not deployable yet"), "{line}");
+    assert!(line.ends_with("; needs a proxy that has the app runner (azproxy install --runner)"), "{line}");
     for template in &TEMPLATES {
         assert_eq!(list_line(template).contains(NEEDS_RUNNER_TEXT), template.needs_runner, "{}", template.name);
         assert!(!list_line(template).contains('\n'));
