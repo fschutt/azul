@@ -1,11 +1,8 @@
 require "azul"
 
-alias Info = Azul::CallbackInfo
-
 TOTAL_ROWS   = 1_000_000
 ROW_HEIGHT   =        22
-VISIBLE_ROWS =        60
-PAGE_ROWS    =        25
+VISIBLE_ROWS =        48
 COL_WIDTH    =        92
 HEAD_WIDTH   =        52
 
@@ -18,34 +15,31 @@ PRODUCTS = %w(
 )
 REGIONS = %w(North South East West Central)
 
+SHEET_WIDTH = HEAD_WIDTH + COL_LABELS.size * COL_WIDTH
+
 CORNER_CSS =
-  "width:#{HEAD_WIDTH}px;min-width:#{HEAD_WIDTH}px;" +
+  "box-sizing:border-box;" +
+    "width:#{HEAD_WIDTH}px;min-width:#{HEAD_WIDTH}px;" +
     "height:24px;line-height:24px;" +
     "border-right:1px solid #9aa2ae;background:#d3d8e0;"
 
 TITLE_CSS =
-  "width:#{COL_WIDTH}px;min-width:#{COL_WIDTH}px;" +
+  "box-sizing:border-box;" +
+    "width:#{COL_WIDTH}px;min-width:#{COL_WIDTH}px;" +
     "height:24px;line-height:24px;padding-left:6px;" +
     "font-size:11px;font-weight:bold;color:#33404f;" +
     "overflow:hidden;border-right:1px solid #9aa2ae;"
 
 NUMBER_CSS =
-  "width:#{HEAD_WIDTH}px;min-width:#{HEAD_WIDTH}px;" +
+  "box-sizing:border-box;" +
+    "width:#{HEAD_WIDTH}px;min-width:#{HEAD_WIDTH}px;" +
     "height:#{ROW_HEIGHT}px;line-height:#{ROW_HEIGHT}px;" +
     "text-align:center;font-size:11px;color:#444444;" +
     "background:#eceff4;border-right:1px solid #b6bcc6;" +
     "border-bottom:1px solid #d7dbe2;"
 
 class Sheet
-  property first_row = 0
-end
-
-def click
-  Azul::EventFilter::Hover.new(Azul::HoverEventFilter::MouseUp)
-end
-
-def scroll
-  Azul::EventFilter::Hover.new(Azul::HoverEventFilter::Scroll)
+  getter total_rows = TOTAL_ROWS
 end
 
 def hash2(row, col)
@@ -73,7 +67,8 @@ def row_css(band)
 end
 
 def cell_css(align)
-  "width:#{COL_WIDTH}px;min-width:#{COL_WIDTH}px;" +
+  "box-sizing:border-box;" +
+    "width:#{COL_WIDTH}px;min-width:#{COL_WIDTH}px;" +
     "height:#{ROW_HEIGHT}px;line-height:#{ROW_HEIGHT}px;" +
     "padding-left:6px;padding-right:6px;font-size:12px;" +
     "color:#1f2933;text-align:#{align};overflow:hidden;" +
@@ -100,56 +95,45 @@ def column_header
   header
 end
 
-def sheet_rows(data)
+def sheet_row(row)
+  band = row.even? ? "#ffffff" : "#f6f8fb"
+  line = Azul::Dom.div
+    .with_css(row_css(band))
+    .with_child(cell((row + 1).to_s, NUMBER_CSS))
+  COL_LABELS.size.times do |col|
+    align = col >= 3 ? "right" : "left"
+    line.add_child(cell(cell_text(row, col), cell_css(align)))
+  end
+  line
+end
+
+def sheet_rows(first_row, count)
   grid = Azul::Dom.div
-  last = Math.min(data.first_row + VISIBLE_ROWS, TOTAL_ROWS)
-  (data.first_row...last).each do |row|
-    band = row.even? ? "#ffffff" : "#f6f8fb"
-    line = Azul::Dom.div
-      .with_css(row_css(band))
-      .with_child(cell((row + 1).to_s, NUMBER_CSS))
-    COL_LABELS.size.times do |col|
-      align = col >= 3 ? "right" : "left"
-      line.add_child(cell(cell_text(row, col), cell_css(align)))
-    end
-    grid.add_child(line)
+  count.times do |offset|
+    grid.add_child(sheet_row(first_row + offset))
   end
   grid
 end
 
-def scroll_by(data, rows)
-  last_first = TOTAL_ROWS - VISIBLE_ROWS
-  first = (data.first_row + rows).clamp(0, last_first)
-  return Azul::Update::DoNothing if first == data.first_row
-  data.first_row = first
-  Azul::Update::RefreshDom
-end
+def render_rows(data, info)
+  total = data.total_rows
+  scroll_y = Math.max(info.scroll_offset.y, 0.0_f32)
+  first_row = Math.min((scroll_y / ROW_HEIGHT).to_i, total - 1)
+  count = Math.min(VISIBLE_ROWS, total - first_row)
 
-def on_scroll(data, info)
-  delta = info.get_scroll_delta(
-    Azul::DomId.new,
-    Azul::NodeId.new(0)
+  materialized = Azul::LogicalRect.new(
+    Azul::LogicalPosition.new(0, first_row * ROW_HEIGHT),
+    Azul::LogicalSize.new(SHEET_WIDTH, count * ROW_HEIGHT)
   )
-  return Azul::Update::DoNothing unless delta
-  scroll_by(data, delta.y > 0 ? -PAGE_ROWS : PAGE_ROWS)
-end
-
-def on_page_down(data, info)
-  scroll_by(data, PAGE_ROWS)
-end
-
-def on_page_up(data, info)
-  scroll_by(data, -PAGE_ROWS)
-end
-
-def pager_button(text, data, callback)
-  cell(
-    text,
-    "padding:2px 10px;margin-right:6px;" +
-    "background:#ffffff;color:#33404f;" +
-    "border:1px solid #b6bcc6;font-size:11px;" +
-    "cursor:pointer;"
-  ).with_callback(click, data, callback)
+  virtual_rect = Azul::LogicalRect.new(
+    Azul::LogicalPosition.new(0, 0),
+    Azul::LogicalSize.new(SHEET_WIDTH, total * ROW_HEIGHT)
+  )
+  Azul::VirtualViewReturn.with_dom(
+    sheet_rows(first_row, count),
+    materialized,
+    virtual_rect
+  )
 end
 
 def layout(data, info)
@@ -160,30 +144,21 @@ def layout(data, info)
     "font-size:13px;font-weight:bold;"
   )
 
-  viewport = Azul::Dom.div
-    .with_css(
-      "flex-grow:1;overflow-y:auto;overflow-x:hidden;" +
-      "background:#ffffff;"
-    )
-    .with_callback(scroll, data, ->on_scroll(Sheet, Info))
-    .with_child(sheet_rows(data))
+  viewport = Azul::Dom.virtual_view(
+    data,
+    ->render_rows(Sheet, Azul::VirtualViewCallbackInfo)
+  ).with_css(
+    "display:flex;flex-grow:1;overflow-y:auto;" +
+    "overflow-x:hidden;background:#ffffff;"
+  )
 
-  range = "rows #{data.first_row + 1} - " +
-          "#{data.first_row + VISIBLE_ROWS} of #{TOTAL_ROWS}"
-  status = Azul::Dom.div
-    .with_css(
-      "display:flex;flex-direction:row;align-items:center;" +
-      "padding:4px 12px;background:#f1f3f6;" +
-      "border-top:1px solid #c9ced6;color:#55606e;" +
-      "font-size:11px;"
-    )
-    .with_child(
-      pager_button("Prev", data, ->on_page_up(Sheet, Info))
-    )
-    .with_child(
-      pager_button("Next", data, ->on_page_down(Sheet, Info))
-    )
-    .with_child(Azul::Dom.p_with_text(range))
+  status = cell(
+    "Ready   -   only the visible band of cells " +
+    "exists in the DOM",
+    "padding:4px 12px;background:#f1f3f6;" +
+    "border-top:1px solid #c9ced6;color:#55606e;" +
+    "font-size:11px;"
+  )
 
   Azul::Dom.body
     .with_css(
@@ -200,5 +175,8 @@ end
 window = Azul::WindowCreateOptions.new(
   ->layout(Sheet, Azul::LayoutCallbackInfo)
 )
+window.window_state.title = "Infinity - 1M row spreadsheet"
+size = window.window_state.size
+size.dimensions = Azul::LogicalSize.new(SHEET_WIDTH + 18, 620)
 app = Azul::App.new(Sheet.new, Azul::AppConfig.new)
 app.run(window)

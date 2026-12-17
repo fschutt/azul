@@ -1,108 +1,202 @@
 require "azul"
+require "json"
 
-alias Info = Azul::CallbackInfo
+DATA_PATH =
+  File.join(__DIR__, "..", "assets", "testdata.json")
+
+BODY_CSS =
+  "background:linear-gradient(blue,black);padding:10px;"
+
+IMAGE_CSS =
+  "flex-grow:1;border-radius:50px;box-sizing:border-box;" +
+    "box-shadow:0px 0px 10px black;"
+
+BUTTON_CSS = "margin-top:50px;margin-left:50px;"
+
+struct Dataset
+  include JSON::Serializable
+
+  getter coordinates : Array(Array(Array(Array(Float32))))
+end
 
 class State
-  property rotation_deg = 0.0
-  property step_deg = 15.0
+  property rotation_deg = 0.0_f32
+  property fill_to_upload : Azul::TessellatedSvgNode?
+  property stroke_to_upload : Azul::TessellatedSvgNode?
+  property fill_gpu : Azul::TessellatedGPUSvgNode?
+  property stroke_gpu : Azul::TessellatedGPUSvgNode?
+
+  def initialize(@fill_to_upload, @stroke_to_upload)
+  end
 end
 
-def click
-  Azul::EventFilter::Hover.new(Azul::HoverEventFilter::MouseUp)
+def project(point)
+  x = ((point[0] - 13.804483_f32) * 50000 + 700) * 2
+  y = ((point[1] - 51.05274_f32) * 50000 + 700) * 2
+  Azul::SvgPoint.new(x, y)
 end
 
-def button(text, data, callback)
-  Azul::Dom.div
-    .with_css(
-      "padding:6px 14px;margin-right:8px;" +
-      "background:#2d3f5e;color:white;" +
-      "border:1px solid #4a6a9e;font-size:12px;" +
-      "cursor:pointer;"
-    )
-    .with_child(Azul::Dom.p_with_text(text))
-    .with_callback(click, data, callback)
+def ring_path(ring)
+  items = ring.each_cons(2).map do |(from, to)|
+    line = Azul::SvgLine.new(project(from), project(to))
+    element = Azul::SvgPathElement::Line.new(line)
+    element.as(Azul::SvgPathElement)
+  end
+  Azul::SvgPath.new(items.to_a)
 end
 
-def on_rotate(data, info)
-  turned = data.rotation_deg + data.step_deg
-  data.rotation_deg = turned % 360.0
-  Azul::Update::RefreshDom
+def parse_multipolygons(text)
+  Array(Dataset).from_json(text).map do |dataset|
+    rings = dataset.coordinates[0].map do |ring|
+      ring_path(ring)
+    end
+    Azul::SvgMultiPolygon.new(rings)
+  end
+rescue error : JSON::ParseException
+  STDERR.puts "Error parsing JSON: #{error.message}"
+  [] of Azul::SvgMultiPolygon
 end
 
-def on_faster(data, info)
-  data.step_deg = Math.min(90.0, data.step_deg + 5.0)
-  Azul::Update::RefreshDom
+def fill_nodes(multipolygons)
+  style = Azul::SvgFillStyle.new
+  multipolygons.map do |polygon|
+    polygon.tessellate_fill(style)
+  end
 end
 
-def on_slower(data, info)
-  data.step_deg = Math.max(5.0, data.step_deg - 5.0)
-  Azul::Update::RefreshDom
+def stroke_nodes(multipolygons)
+  style = Azul::SvgStrokeStyle.new
+  style.line_width = 4.0
+  multipolygons.map do |polygon|
+    polygon.tessellate_stroke(style)
+  end
+end
+
+def null_image(size)
+  Azul::ImageRef.null_image(
+    size.width,
+    size.height,
+    Azul::RawImageFormat::R8,
+    Bytes.empty
+  )
+end
+
+def fill_transforms(rotation_deg)
+  translate = Azul::StyleTransformTranslate2D.new(
+    Azul::PixelValue.percent(50.0),
+    Azul::PixelValue.percent(50.0)
+  )
+  [
+    Azul::StyleTransform::Translate.new(translate),
+    Azul::StyleTransform::Rotate.new(
+      Azul::AngleValue.deg(rotation_deg)
+    ),
+  ] of Azul::StyleTransform
+end
+
+def stroke_transforms(rotation_deg)
+  [
+    Azul::StyleTransform::Rotate.new(
+      Azul::AngleValue.deg(rotation_deg)
+    ),
+  ] of Azul::StyleTransform
+end
+
+def draw_texture(data, info, size)
+  gl_context = info.gl_context || return
+  fill = data.fill_gpu || return
+  stroke = data.stroke_gpu || return
+  rotation_deg = data.rotation_deg
+
+  texture = Azul::Texture.allocate_rgba8(
+    gl_context,
+    size,
+    Azul::ColorU.from_str("#ffffffef")
+  )
+  texture.clear
+  texture.draw_tesselated_svg_gpu_node(
+    fill.clone,
+    size,
+    Azul::ColorU.from_str("#cc00cc"),
+    fill_transforms(rotation_deg)
+  )
+  texture.draw_tesselated_svg_gpu_node(
+    stroke.clone,
+    size,
+    Azul::ColorU.from_str("#158DE3"),
+    stroke_transforms(rotation_deg)
+  )
+  texture.apply_fxaa
+  Azul::ImageRef.gl_texture(texture)
+end
+
+def render_texture(data, info)
+  size = info.bounds.physical_size
+  draw_texture(data, info, size) || null_image(size)
+end
+
+def upload_buffers(data, info)
+  fill = data.fill_to_upload || return
+  stroke = data.stroke_to_upload || return
+  data.fill_to_upload = nil
+  data.stroke_to_upload = nil
+  gl_context = info.gl_context || return
+  data.fill_gpu =
+    Azul::TessellatedGPUSvgNode.new(fill, gl_context.clone)
+  data.stroke_gpu =
+    Azul::TessellatedGPUSvgNode.new(stroke, gl_context)
+end
+
+def animate(data, info)
+  data.rotation_deg += 1.0
+  Azul::TimerCallbackReturn.new(
+    Azul::Update::RefreshDom,
+    Azul::TerminateTimer::Continue
+  )
+end
+
+def startup_window(data, info)
+  upload_buffers(data, info)
+  timer = Azul::Timer.new(
+    data,
+    ->animate(State, Azul::TimerCallbackInfo),
+    info.system_time_fn
+  )
+  info.add_timer(Azul::TimerId.unique, timer)
+  Azul::Update::DoNothing
 end
 
 def layout(data, info)
-  rotation = data.rotation_deg.round.to_i
-  step = data.step_deg.round.to_i
-
-  title = Azul::Dom.div
-    .with_css(
-      "color:white;font-size:22px;" +
-      "margin-bottom:16px;"
-    )
-    .with_child(
-      Azul::Dom.p_with_text("OpenGL Integration Demo")
-    )
-
-  quad = Azul::Dom.div
-    .with_css(
-      "width:160px;height:160px;background:#39c0ed;" +
-      "border-radius:12px;" +
-      "box-shadow:0px 0px 24px rgba(0,0,0,0.6);" +
-      "transform:rotate(#{rotation}deg);"
-    )
-
-  stage = Azul::Dom.div
-    .with_css(
-      "flex-grow:1;min-height:280px;border-radius:10px;" +
-      "background:#222222;display:flex;" +
-      "align-items:center;justify-content:center;" +
-      "margin-bottom:16px;"
-    )
-    .with_child(quad)
-
-  status = "#{rotation} deg   step #{step} deg"
-  readout = Azul::Dom.div
-    .with_css("color:#9fb0c4;font-size:12px;")
-    .with_child(Azul::Dom.p_with_text(status))
-
-  controls = Azul::Dom.div
-    .with_css(
-      "display:flex;flex-direction:row;" +
-      "align-items:center;"
-    )
-    .with_child(
-      button("Rotate", data, ->on_rotate(State, Info))
-    )
-    .with_child(
-      button("Faster", data, ->on_faster(State, Info))
-    )
-    .with_child(
-      button("Slower", data, ->on_slower(State, Info))
-    )
-    .with_child(readout)
+  callback = Azul::RenderImageCallback.new(
+    ->render_texture(State, Azul::RenderImageCallbackInfo)
+  )
+  button = Azul::Button.new("Button drawn on top of OpenGL!")
+    .dom
+    .with_css(BUTTON_CSS)
+  source = Azul::ImageRef.callback(callback.to_core, data)
+  image = Azul::Dom.image(source)
+    .with_css(IMAGE_CSS)
+    .with_child(button)
 
   Azul::Dom.body
-    .with_css(
-      "display:flex;flex-direction:column;height:100%;" +
-      "padding:20px;background:#16213e;" +
-      "font-family:sans-serif;"
-    )
-    .with_child(title)
-    .with_child(stage)
-    .with_child(controls)
+    .with_css(BODY_CSS)
+    .with_child(image)
 end
+
+multipolygons = parse_multipolygons(File.read(DATA_PATH))
+fill = fill_nodes(multipolygons)
+stroke = stroke_nodes(multipolygons)
+state = State.new(
+  Azul::TessellatedSvgNode.from_nodes(fill),
+  Azul::TessellatedSvgNode.from_nodes(stroke)
+)
 
 window = Azul::WindowCreateOptions.new(
   ->layout(State, Azul::LayoutCallbackInfo)
 )
-app = Azul::App.new(State.new, Azul::AppConfig.new)
+window.window_state.flags.frame = Azul::WindowFrame::Maximized
+window.create_callback = Azul::Callback.new(
+  ->startup_window(State, Azul::CallbackInfo)
+)
+app = Azul::App.new(state, Azul::AppConfig.new)
 app.run(window)

@@ -3,7 +3,30 @@ import Azul
 final class WidgetShowcase {
     var progressValue: Float = 25
     var checkboxChecked = false
+    var activeTab = 0
+    var selectedRow = 0
+    var expandedNodes: UInt32 = 3
+    var selectedNode = 2
+    var sortColumn = 0
 }
+
+let files = [
+    ["report.pdf", "120 KB", "PDF"],
+    ["photo.png", "2.4 MB", "Image"],
+    ["notes.txt", "4 KB", "Text"],
+    ["archive.zip", "88 MB", "Archive"],
+    ["slides.key", "12 MB", "Slides"],
+    ["budget.numbers", "340 KB", "Sheet"],
+    ["logo.svg", "18 KB", "Vector"],
+    ["readme.md", "2 KB", "Text"],
+]
+
+let columns = ["Name", "Size", "Type"]
+
+let treeLabels = [
+    "Home", "Documents", "report.pdf", "photo.png",
+    "notes.txt", "Downloads", "azul-0.2.0.tar.gz",
+]
 
 let spacing = "margin-bottom:10px;"
 let contentStyle =
@@ -32,6 +55,10 @@ func large(
     let button = RibbonButton(icon, label: label)
         .withArrow(arrow)
     return .largeButton(button)
+}
+
+func big(_ icon: String, _ label: String) -> RibbonItem {
+    large(icon, label, .none)
 }
 
 func column(_ items: [RibbonItem]) -> RibbonItem {
@@ -98,10 +125,109 @@ func homeTab() -> RibbonTab {
         .withGroup(editing)
 }
 
-func ribbon() -> Dom {
-    Ribbon([homeTab()])
+func insertTab() -> RibbonTab {
+    let tables = RibbonGroup("Tables")
+        .withItem(large("grid_on", "Table", .menu))
+    let illustrations = RibbonGroup("Illustrations")
+        .withItem(big("image", "Pictures"))
+        .withItem(big("insert_chart", "Chart"))
+        .withItem(large("category", "Shapes", .menu))
+
+    return RibbonTab("INSERT")
+        .withGroup(tables)
+        .withGroup(illustrations)
+}
+
+func viewTab() -> RibbonTab {
+    let views = RibbonGroup("Views")
+        .withItem(big("article", "Read Mode"))
+        .withItem(big("description", "Print Layout"))
+        .withItem(big("public", "Web Layout"))
+    let zoom = RibbonGroup("Zoom")
+        .withItem(big("zoom_in", "Zoom"))
+        .withItem(big("fit_screen", "One Page"))
+
+    return RibbonTab("VIEW")
+        .withGroup(views)
+        .withGroup(zoom)
+}
+
+func ribbon(_ data: WidgetShowcase) -> Dom {
+    Ribbon([homeTab(), insertTab(), viewTab()])
         .withAppButton(RibbonAppButton("FILE"))
+        .withActiveTab(data.activeTab)
+        .withOnTabClick(data, cb: onTabClick)
         .dom()
+}
+
+func bit(_ node: Int) -> UInt32 {
+    1 << node
+}
+
+func before(_ a: Int, _ b: Int, _ column: Int) -> Bool {
+    let (x, y) = (files[a][column], files[b][column])
+    if x == y {
+        return a < b
+    }
+    return x.utf8.lexicographicallyPrecedes(y.utf8)
+}
+
+func sortedOrder(_ column: Int) -> [Int] {
+    files.indices.sorted { before($0, $1, column) }
+}
+
+func listRow(_ index: Int) -> ListViewRow {
+    let cells = files[index].map { Dom.spanWithText($0) }
+    return ListViewRow(cells: cells, height: nil)
+}
+
+func fileList(_ data: WidgetShowcase) -> Dom {
+    let rows = sortedOrder(data.sortColumn).map(listRow)
+    return ListView(columns)
+        .withRows(rows)
+        .withSortedBy(data.sortColumn)
+        .withOnRowClick(data, onRowClick: onListRowClick)
+        .withOnColumnClick(
+            data,
+            onColumnClick: onListColumnClick)
+        .dom()
+        .withCss("flex-grow: 1; overflow-y: auto;")
+}
+
+func treeNode(
+    _ data: WidgetShowcase,
+    _ index: Int
+) -> TreeViewNode {
+    let isOpen = data.expandedNodes & bit(index) != 0
+    return TreeViewNode(treeLabels[index])
+        .withExpanded(isOpen)
+        .withSelected(index == data.selectedNode)
+}
+
+func fileTree(_ data: WidgetShowcase) -> Dom {
+    let documents = treeNode(data, 1)
+        .withChild(treeNode(data, 2))
+        .withChild(treeNode(data, 3))
+        .withChild(treeNode(data, 4))
+    let downloads = treeNode(data, 5)
+        .withChild(treeNode(data, 6))
+    let root = treeNode(data, 0)
+        .withChild(documents)
+        .withChild(downloads)
+    return TreeView(root)
+        .withOnNodeClick(data, callback: onTreeNodeClick)
+        .withOnNodeToggle(data, callback: onTreeNodeToggle)
+        .dom()
+        .withCss("width: 200px; margin-right: 10px;")
+}
+
+func browser(_ data: WidgetShowcase) -> Dom {
+    Dom.div()
+        .withCss(
+            "display: flex; flex-direction: row; " +
+            "height: 150px; margin-bottom: 10px;")
+        .withChild(fileTree(data))
+        .withChild(fileList(data))
 }
 
 func layout(
@@ -150,10 +276,11 @@ func layout(
         .withChild(textInput)
         .withChild(colorInput)
         .withChild(numberInput)
+        .withChild(browser(data))
 
     return Dom.body()
         .withCss(pageStyle)
-        .withChild(ribbon())
+        .withChild(ribbon(data))
         .withChild(content)
 }
 
@@ -168,6 +295,62 @@ func onButtonClick(
     return .refreshDom
 }
 
+func onTabClick(
+    _ data: WidgetShowcase,
+    _ info: CallbackInfo,
+    _ index: Int
+) -> Update {
+    data.activeTab = index
+    return .refreshDom
+}
+
+func onListRowClick(
+    _ data: WidgetShowcase,
+    _ info: CallbackInfo,
+    _ state: ListViewState,
+    _ row: Int
+) -> Update {
+    data.selectedRow = row
+    return .refreshDom
+}
+
+func onListColumnClick(
+    _ data: WidgetShowcase,
+    _ info: CallbackInfo,
+    _ state: ListViewState,
+    _ column: Int
+) -> Update {
+    data.sortColumn = column
+    return .refreshDom
+}
+
+func onTreeNodeClick(
+    _ data: WidgetShowcase,
+    _ info: CallbackInfo,
+    _ node: Int
+) -> Update {
+    data.selectedNode = node
+    data.expandedNodes ^= bit(node)
+    return .refreshDom
+}
+
+func onTreeNodeToggle(
+    _ data: WidgetShowcase,
+    _ info: CallbackInfo,
+    _ node: Int,
+    _ expand: Bool
+) -> Update {
+    if node >= 32 {
+        return .doNothing
+    }
+    if expand {
+        data.expandedNodes |= bit(node)
+    } else {
+        data.expandedNodes &= ~bit(node)
+    }
+    return .refreshDom
+}
+
 func onCheckboxToggle(
     _ data: WidgetShowcase,
     _ info: CallbackInfo,
@@ -178,5 +361,10 @@ func onCheckboxToggle(
 }
 
 let window = WindowCreateOptions(layout)
+let state = window.windowState
+state.title = "Azul Widgets"
+state.size.dimensions.width = 900
+state.size.dimensions.height = 620
+
 let app = App(WidgetShowcase(), AppConfig())
 app.run(window)

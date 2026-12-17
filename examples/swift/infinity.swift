@@ -1,13 +1,10 @@
 import Foundation
 import Azul
 
-typealias Handler = (SheetState, CallbackInfo) -> Update
-
-let visibleRows = 60
+let visibleRows = 48
 let rowHeight = 22
 let colWidth = 92
 let rowHeadWidth = 52
-let pageRows = 25
 
 let colLabels = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L",
@@ -21,27 +18,23 @@ let products = [
     "Bracket", "Spindle", "Coupler", "Sleeve",
 ]
 let regions = ["North", "South", "East", "West", "Central"]
+let sheetWidth =
+    Float(rowHeadWidth + colLabels.count * colWidth)
 
 let headerStyle =
     "display:flex;flex-direction:row;" +
     "background:#dfe3ea;" +
     "border-bottom:1px solid #9aa2ae;"
-let pagerStyle =
-    "padding:2px 10px;margin-right:6px;" +
-    "background:#ffffff;color:#33404f;" +
-    "border:1px solid #b6bcc6;font-size:11px;" +
-    "cursor:pointer;"
 let titleStyle =
     "padding:8px 12px;background:#217346;color:white;" +
     "font-size:13px;font-weight:bold;"
 let viewportStyle =
-    "flex-grow:1;overflow-y:auto;overflow-x:hidden;" +
-    "background:#ffffff;"
+    "display:flex;flex-grow:1;overflow-y:auto;" +
+    "overflow-x:hidden;background:#ffffff;"
 let statusStyle =
-    "display:flex;flex-direction:row;" +
-    "align-items:center;padding:4px 12px;" +
-    "background:#f1f3f6;border-top:1px solid #c9ced6;" +
-    "color:#55606e;font-size:11px;"
+    "padding:4px 12px;background:#f1f3f6;" +
+    "border-top:1px solid #c9ced6;color:#55606e;" +
+    "font-size:11px;"
 let pageStyle =
     "display:flex;flex-direction:column;height:100%;" +
     "margin:0;padding:0;font-family:sans-serif;" +
@@ -49,16 +42,17 @@ let pageStyle =
 
 final class SheetState {
     let totalRows = 1000000
-    var firstRow = 0
 }
 
 func cornerStyle(_ width: Int) -> String {
+    "box-sizing:border-box;" +
     "width:\(width)px;min-width:\(width)px;height:24px;" +
     "line-height:24px;border-right:1px solid #9aa2ae;" +
     "background:#d3d8e0;"
 }
 
 func titleCellStyle(_ width: Int) -> String {
+    "box-sizing:border-box;" +
     "width:\(width)px;min-width:\(width)px;height:24px;" +
     "line-height:24px;padding-left:6px;font-size:11px;" +
     "font-weight:bold;color:#33404f;overflow:hidden;" +
@@ -71,6 +65,7 @@ func rowStyle(_ height: Int, _ band: String) -> String {
 }
 
 func rowHeadStyle(_ width: Int, _ height: Int) -> String {
+    "box-sizing:border-box;" +
     "width:\(width)px;min-width:\(width)px;" +
     "height:\(height)px;line-height:\(height)px;" +
     "text-align:center;font-size:11px;color:#444444;" +
@@ -83,6 +78,7 @@ func dataCellStyle(
     _ height: Int,
     _ align: String
 ) -> String {
+    "box-sizing:border-box;" +
     "width:\(width)px;min-width:\(width)px;" +
     "height:\(height)px;line-height:\(height)px;" +
     "padding-left:6px;padding-right:6px;" +
@@ -148,61 +144,37 @@ func sheetRow(_ index: Int) -> Dom {
         .withChildren(cells)
 }
 
-func sheetRows(_ data: SheetState) -> Dom {
-    let end = min(data.firstRow + visibleRows, data.totalRows)
-    return Dom.div()
-        .withChildren((data.firstRow..<end).map(sheetRow))
+func sheetRows(_ firstRow: Int, _ count: Int) -> Dom {
+    let rows = (firstRow..<firstRow + count).map(sheetRow)
+    return Dom.div().withChildren(rows)
 }
 
-func scrollBy(_ data: SheetState, _ rows: Int) -> Update {
-    let last = data.totalRows - visibleRows
-    let first = max(0, min(last, data.firstRow + rows))
-    if first == data.firstRow {
-        return .doNothing
-    }
-    data.firstRow = first
-    return .refreshDom
-}
-
-func onScroll(
+func renderRows(
     _ data: SheetState,
-    _ info: CallbackInfo
-) -> Update {
-    guard let delta = info.getScrollDelta(
-        DomId(inner: 0),
-        NodeId(inner: 0)
-    ) else {
-        return .doNothing
-    }
-    return scrollBy(data, delta.y > 0 ? -pageRows : pageRows)
-}
+    _ info: VirtualViewCallbackInfo
+) -> VirtualViewReturn {
+    let total = data.totalRows
+    let scrollY = max(info.scrollOffset.y, 0)
+    let topRow = Int(scrollY / Float(rowHeight))
+    let firstRow = min(topRow, total - 1)
+    let count = min(visibleRows, total - firstRow)
 
-func onPageDown(
-    _ data: SheetState,
-    _ info: CallbackInfo
-) -> Update {
-    scrollBy(data, pageRows)
-}
-
-func onPageUp(
-    _ data: SheetState,
-    _ info: CallbackInfo
-) -> Update {
-    scrollBy(data, -pageRows)
-}
-
-func pagerButton(
-    _ text: String,
-    _ data: SheetState,
-    _ callback: @escaping Handler
-) -> Dom {
-    Dom.div()
-        .withCss(pagerStyle)
-        .withChild(Dom.pWithText(text))
-        .withCallback(
-            .hover(.mouseUp),
-            data: data,
-            callback: callback)
+    let materialized = LogicalRect(
+        origin: LogicalPosition(
+            x: 0,
+            y: Float(firstRow * rowHeight)),
+        size: LogicalSize(
+            width: sheetWidth,
+            height: Float(count * rowHeight)))
+    let virtualRect = LogicalRect(
+        origin: LogicalPosition(x: 0, y: 0),
+        size: LogicalSize(
+            width: sheetWidth,
+            height: Float(total * rowHeight)))
+    return VirtualViewReturn.withDom(
+        sheetRows(firstRow, count),
+        materialized: materialized,
+        virtualRect: virtualRect)
 }
 
 func layout(
@@ -211,27 +183,15 @@ func layout(
 ) -> Dom {
     let caption = "Sheet1  -  \(data.totalRows) rows x " +
         "\(colLabels.count) columns"
-    let title = Dom.div()
-        .withCss(titleStyle)
-        .withChild(Dom.pWithText(caption))
+    let title = cell(caption, titleStyle)
 
-    let viewport = Dom.div()
+    let viewport = Dom.virtualView(data, callback: renderRows)
         .withCss(viewportStyle)
-        .withCallback(
-            .hover(.scroll),
-            data: data,
-            callback: onScroll)
-        .withChild(sheetRows(data))
 
-    let firstShown = data.firstRow + 1
-    let lastShown = data.firstRow + visibleRows
-    let range = "rows \(firstShown) - \(lastShown) " +
-        "of \(data.totalRows)"
-    let status = Dom.div()
-        .withCss(statusStyle)
-        .withChild(pagerButton("Prev", data, onPageUp))
-        .withChild(pagerButton("Next", data, onPageDown))
-        .withChild(Dom.pWithText(range))
+    let status = cell(
+        "Ready   -   only the visible band of cells " +
+        "exists in the DOM",
+        statusStyle)
 
     return Dom.body()
         .withCss(pageStyle)
@@ -242,5 +202,10 @@ func layout(
 }
 
 let window = WindowCreateOptions(layout)
+let state = window.windowState
+state.title = "Infinity - 1M row spreadsheet"
+state.size.dimensions.width = sheetWidth + 18
+state.size.dimensions.height = 620
+
 let app = App(SheetState(), AppConfig())
 app.run(window)

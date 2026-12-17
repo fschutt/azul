@@ -6,10 +6,10 @@ import std.range : zip;
 
 enum totalRows = 1_000_000;
 enum rowHeight = 22;
-enum visibleRows = 60;
-enum pageRows = 25;
+enum visibleRows = 48;
 enum colWidth = 92;
 enum headWidth = 52;
+enum sheetWidth = headWidth + colLabels.length * colWidth;
 
 immutable colLabels = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"
@@ -27,12 +27,14 @@ immutable regions = [
 ];
 
 enum cornerCss = format(
+    "box-sizing:border-box;" ~
     "width:%1$dpx;min-width:%1$dpx;height:24px;" ~
     "line-height:24px;border-right:1px solid #9aa2ae;" ~
     "background:#d3d8e0;",
     headWidth);
 
 enum titleCss = format(
+    "box-sizing:border-box;" ~
     "width:%1$dpx;min-width:%1$dpx;height:24px;" ~
     "line-height:24px;padding-left:6px;font-size:11px;" ~
     "font-weight:bold;color:#33404f;overflow:hidden;" ~
@@ -40,6 +42,7 @@ enum titleCss = format(
     colWidth);
 
 enum numberCss = format(
+    "box-sizing:border-box;" ~
     "width:%1$dpx;min-width:%1$dpx;height:%2$dpx;" ~
     "line-height:%2$dpx;text-align:center;" ~
     "font-size:11px;color:#444444;background:#eceff4;" ~
@@ -58,6 +61,7 @@ string rowCss(string band)
 string cellCss(string alignment)
 {
     return format(
+        "box-sizing:border-box;" ~
         "width:%1$dpx;min-width:%1$dpx;height:%2$dpx;" ~
         "line-height:%2$dpx;padding-left:6px;" ~
         "padding-right:6px;font-size:12px;color:#1f2933;" ~
@@ -69,19 +73,7 @@ string cellCss(string alignment)
 
 final class SheetState
 {
-    int firstRow;
-}
-
-alias Callback = Update function(SheetState, CallbackInfo);
-
-EventFilter click()
-{
-    return EventFilter.hover(HoverEventFilter.mouseUp);
-}
-
-EventFilter scroll()
-{
-    return EventFilter.hover(HoverEventFilter.scroll);
+    int total = totalRows;
 }
 
 uint hash2(uint row, uint col)
@@ -131,65 +123,48 @@ Dom columnHeader()
     return header;
 }
 
-Dom sheetRows(SheetState data)
+Dom sheetRow(int row)
+{
+    auto band = row % 2 == 0 ? "#ffffff" : "#f6f8fb";
+    auto line = Dom.div()
+        .withCss(rowCss(band))
+        .withChild(cell((row + 1).to!string, numberCss));
+    foreach (col; 0 .. colLabels.length)
+    {
+        auto alignment = col >= 3 ? "right" : "left";
+        auto text = cellText(row, col);
+        line.addChild(cell(text, cellCss(alignment)));
+    }
+    return line;
+}
+
+Dom sheetRows(int firstRow, int count)
 {
     auto grid = Dom.div();
-    auto end = min(data.firstRow + visibleRows, totalRows);
-    foreach (row; data.firstRow .. end)
-    {
-        auto band = row % 2 == 0 ? "#ffffff" : "#f6f8fb";
-        auto line = Dom.div()
-            .withCss(rowCss(band))
-            .withChild(cell((row + 1).to!string, numberCss));
-        foreach (col; 0 .. colLabels.length)
-        {
-            auto alignment = col >= 3 ? "right" : "left";
-            auto text = cellText(row, col);
-            line.addChild(cell(text, cellCss(alignment)));
-        }
-        grid.addChild(line);
-    }
+    foreach (row; firstRow .. firstRow + count)
+        grid.addChild(sheetRow(row));
     return grid;
 }
 
-Update scrollBy(SheetState data, int rows)
+VirtualViewReturn renderRows(
+    SheetState data, VirtualViewCallbackInfo info)
 {
-    auto last = totalRows - visibleRows;
-    auto first = max(0, min(last, data.firstRow + rows));
-    if (first == data.firstRow)
-        return Update.doNothing;
-    data.firstRow = first;
-    return Update.refreshDom;
-}
+    auto total = data.total;
+    auto scrollY = max(info.scrollOffset.y, 0.0f);
+    auto topRow = cast(int)(scrollY / rowHeight);
+    auto firstRow = min(topRow, total - 1);
+    auto count = min(visibleRows, total - firstRow);
 
-Update onScroll(SheetState data, CallbackInfo info)
-{
-    auto delta = info.getScrollDelta(DomId(0), NodeId(0));
-    if (delta.isNull)
-        return Update.doNothing;
-    auto up = delta.get.y > 0;
-    return scrollBy(data, up ? -pageRows : pageRows);
-}
-
-Update onPageDown(SheetState data, CallbackInfo info)
-{
-    return scrollBy(data, pageRows);
-}
-
-Update onPageUp(SheetState data, CallbackInfo info)
-{
-    return scrollBy(data, -pageRows);
-}
-
-Dom pagerButton(string text, SheetState data, Callback callback)
-{
-    return cell(
-            text,
-            "padding:2px 10px;margin-right:6px;" ~
-            "background:#ffffff;color:#33404f;" ~
-            "border:1px solid #b6bcc6;font-size:11px;" ~
-            "cursor:pointer;")
-        .withCallback(click(), data, callback);
+    auto materialized = LogicalRect(
+        LogicalPosition(0, firstRow * rowHeight),
+        LogicalSize(sheetWidth, count * rowHeight));
+    auto virtualRect = LogicalRect(
+        LogicalPosition(0, 0),
+        LogicalSize(sheetWidth, total * rowHeight));
+    return VirtualViewReturn.withDom(
+        sheetRows(firstRow, count),
+        materialized,
+        virtualRect);
 }
 
 Dom layout(SheetState data, LayoutCallbackInfo info)
@@ -201,27 +176,17 @@ Dom layout(SheetState data, LayoutCallbackInfo info)
         "padding:8px 12px;background:#217346;color:white;" ~
         "font-size:13px;font-weight:bold;");
 
-    auto viewport = Dom.div()
+    auto viewport = Dom.virtualView(data, &renderRows)
         .withCss(
-            "flex-grow:1;overflow-y:auto;overflow-x:hidden;" ~
-            "background:#ffffff;")
-        .withCallback(scroll(), data, &onScroll)
-        .withChild(sheetRows(data));
+            "display:flex;flex-grow:1;overflow-y:auto;" ~
+            "overflow-x:hidden;background:#ffffff;");
 
-    auto status = Dom.div()
-        .withCss(
-            "display:flex;flex-direction:row;" ~
-            "align-items:center;padding:4px 12px;" ~
-            "background:#f1f3f6;" ~
-            "border-top:1px solid #c9ced6;color:#55606e;" ~
-            "font-size:11px;")
-        .withChild(pagerButton("Prev", data, &onPageUp))
-        .withChild(pagerButton("Next", data, &onPageDown))
-        .withChild(Dom.pWithText(format(
-            "rows %d - %d of %d",
-            data.firstRow + 1,
-            data.firstRow + visibleRows,
-            totalRows)));
+    auto status = cell(
+        "Ready   -   only the visible band of cells " ~
+        "exists in the DOM",
+        "padding:4px 12px;background:#f1f3f6;" ~
+        "border-top:1px solid #c9ced6;color:#55606e;" ~
+        "font-size:11px;");
 
     return Dom.body()
         .withCss(
@@ -237,6 +202,9 @@ Dom layout(SheetState data, LayoutCallbackInfo info)
 void main()
 {
     auto window = WindowCreateOptions(&layout);
+    window.windowState.title = "Infinity - 1M row spreadsheet";
+    window.windowState.size.dimensions =
+        LogicalSize(sheetWidth + 18, 620);
     auto app = App(new SheetState, AppConfig());
     app.run(window);
 }

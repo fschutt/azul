@@ -1,116 +1,209 @@
 import Foundation
 import Azul
 
-typealias Handler = (OpenGlState, CallbackInfo) -> Update
+let dataPath = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("assets/testdata.json")
+    .path
+
+let pageStyle =
+    "background:linear-gradient(blue,black);padding:10px;"
+let imageStyle =
+    "flex-grow:1;border-radius:50px;box-sizing:border-box;" +
+    "box-shadow:0px 0px 10px black;"
+let buttonStyle = "margin-top:50px;margin-left:50px;"
+
+struct Dataset: Decodable {
+    let coordinates: [[[[Float]]]]
+}
 
 final class OpenGlState {
-    var rotationDeg = 0.0
-    var stepDeg = 15.0
+    var rotationDeg: Float = 0
+    var fillToUpload: TessellatedSvgNode?
+    var strokeToUpload: TessellatedSvgNode?
+    var fillGpu: TessellatedGPUSvgNode?
+    var strokeGpu: TessellatedGPUSvgNode?
+
+    init(fill: TessellatedSvgNode, stroke: TessellatedSvgNode) {
+        fillToUpload = fill
+        strokeToUpload = stroke
+    }
 }
 
-let buttonStyle =
-    "padding:6px 14px;margin-right:8px;" +
-    "background:#2d3f5e;color:white;" +
-    "border:1px solid #4a6a9e;font-size:12px;" +
-    "cursor:pointer;"
-let titleStyle =
-    "color:white;font-size:22px;margin-bottom:16px;"
-let quadStyle =
-    "width:160px;height:160px;background:#39c0ed;" +
-    "border-radius:12px;" +
-    "box-shadow:0px 0px 24px rgba(0,0,0,0.6);" +
-    "transform:rotate(%.0fdeg);"
-let stageStyle =
-    "flex-grow:1;min-height:280px;border-radius:10px;" +
-    "background:#222222;display:flex;" +
-    "align-items:center;justify-content:center;" +
-    "margin-bottom:16px;"
-let controlsStyle =
-    "display:flex;flex-direction:row;" +
-    "align-items:center;"
-let statusStyle = "color:#9fb0c4;font-size:12px;"
-let pageStyle =
-    "display:flex;flex-direction:column;height:100%;" +
-    "padding:20px;background:#16213e;" +
-    "font-family:sans-serif;"
+func project(_ point: [Float]) -> SvgPoint {
+    let x = ((point[0] - 13.804483) * 50000 + 700) * 2
+    let y = ((point[1] - 51.05274) * 50000 + 700) * 2
+    return SvgPoint(x: x, y: y)
+}
 
-func button(
-    _ text: String,
+func ringPath(_ ring: [[Float]]) -> SvgPath {
+    let points = ring.map(project)
+    let items = zip(points, points.dropFirst()).map {
+        SvgPathElement.line(SvgLine(start: $0, end: $1))
+    }
+    return SvgPath(items)
+}
+
+func parseMultipolygons(_ path: String) -> [SvgMultiPolygon] {
+    do {
+        let url = URL(fileURLWithPath: path)
+        let datasets = try JSONDecoder().decode(
+            [Dataset].self,
+            from: Data(contentsOf: url))
+        return datasets.map {
+            SvgMultiPolygon($0.coordinates[0].map(ringPath))
+        }
+    } catch {
+        fputs("Error parsing JSON: \(error)\n", stderr)
+        return []
+    }
+}
+
+func fillNodes(
+    _ polygons: [SvgMultiPolygon]
+) -> [TessellatedSvgNode] {
+    let style = SvgFillStyle()
+    return polygons.map { $0.tessellateFill(style) }
+}
+
+func strokeNodes(
+    _ polygons: [SvgMultiPolygon]
+) -> [TessellatedSvgNode] {
+    var style = SvgStrokeStyle()
+    style.lineWidth = 4
+    return polygons.map { $0.tessellateStroke(style) }
+}
+
+func nullImage(_ size: PhysicalSizeU32) -> ImageRef {
+    ImageRef.nullImage(
+        Int(size.width),
+        height: Int(size.height),
+        format: .r8,
+        tag: [])
+}
+
+func fillTransforms(_ rotationDeg: Float) -> [StyleTransform] {
+    let translate = StyleTransformTranslate2D(
+        x: PixelValue.percent(50),
+        y: PixelValue.percent(50))
+    return [
+        .translate(translate),
+        .rotate(AngleValue.deg(rotationDeg)),
+    ]
+}
+
+func strokeTransforms(
+    _ rotationDeg: Float
+) -> [StyleTransform] {
+    [.rotate(AngleValue.deg(rotationDeg))]
+}
+
+func drawTexture(
     _ data: OpenGlState,
-    _ callback: @escaping Handler
-) -> Dom {
-    Dom.div()
-        .withCss(buttonStyle)
-        .withChild(Dom.pWithText(text))
-        .withCallback(
-            .hover(.mouseUp),
-            data: data,
-            callback: callback)
+    _ info: RenderImageCallbackInfo,
+    _ size: PhysicalSizeU32
+) -> ImageRef? {
+    guard let glContext = info.glContext,
+        let fill = data.fillGpu,
+        let stroke = data.strokeGpu
+    else {
+        return nil
+    }
+
+    let texture = Texture.allocateRgba8(
+        glContext,
+        size: size,
+        background: ColorU.fromStr("#ffffffef"))
+    texture.clear()
+    _ = texture.drawTesselatedSvgGpuNode(
+        fill.copy(),
+        size: size,
+        color: ColorU.fromStr("#cc00cc"),
+        transforms: fillTransforms(data.rotationDeg))
+    _ = texture.drawTesselatedSvgGpuNode(
+        stroke.copy(),
+        size: size,
+        color: ColorU.fromStr("#158DE3"),
+        transforms: strokeTransforms(data.rotationDeg))
+    _ = texture.applyFxaa()
+    return ImageRef.glTexture(texture)
 }
 
-func onRotate(
+func renderTexture(
+    _ data: OpenGlState,
+    _ info: RenderImageCallbackInfo
+) -> ImageRef {
+    let size = info.bounds.physicalSize
+    return drawTexture(data, info, size) ?? nullImage(size)
+}
+
+func uploadBuffers(_ data: OpenGlState, _ info: CallbackInfo) {
+    guard let fill = data.fillToUpload,
+        let stroke = data.strokeToUpload
+    else {
+        return
+    }
+    data.fillToUpload = nil
+    data.strokeToUpload = nil
+
+    guard let gl = info.glContext else {
+        return
+    }
+    data.fillGpu = TessellatedGPUSvgNode(fill, gl: gl.copy())
+    data.strokeGpu = TessellatedGPUSvgNode(stroke, gl: gl)
+}
+
+func animate(
+    _ data: OpenGlState,
+    _ info: TimerCallbackInfo
+) -> TimerCallbackReturn {
+    data.rotationDeg += 1
+    return TimerCallbackReturn(
+        .refreshDom,
+        shouldTerminate: .continue)
+}
+
+func startupWindow(
     _ data: OpenGlState,
     _ info: CallbackInfo
 ) -> Update {
-    let turned = data.rotationDeg + data.stepDeg
-    let wrapped = turned.truncatingRemainder(dividingBy: 360)
-    data.rotationDeg = wrapped
-    return .refreshDom
-}
-
-func onFaster(
-    _ data: OpenGlState,
-    _ info: CallbackInfo
-) -> Update {
-    data.stepDeg = min(90, data.stepDeg + 5)
-    return .refreshDom
-}
-
-func onSlower(
-    _ data: OpenGlState,
-    _ info: CallbackInfo
-) -> Update {
-    data.stepDeg = max(5, data.stepDeg - 5)
-    return .refreshDom
+    uploadBuffers(data, info)
+    let timer = Azul.Timer(
+        data,
+        callback: animate,
+        getSystemTimeFn: info.systemTimeFn)
+    info.addTimer(TimerId.unique(), timer)
+    return .doNothing
 }
 
 func layout(
     _ data: OpenGlState,
     _ info: LayoutCallbackInfo
 ) -> Dom {
-    let title = Dom.div()
-        .withCss(titleStyle)
-        .withChild(Dom.pWithText("OpenGL Integration Demo"))
-
-    let quad = Dom.div()
-        .withCss(String(format: quadStyle, data.rotationDeg))
-
-    let stage = Dom.div()
-        .withCss(stageStyle)
-        .withChild(quad)
-
-    let status = String(
-        format: "%.0f deg   step %.0f deg",
-        data.rotationDeg,
-        data.stepDeg)
-    let readout = Dom.div()
-        .withCss(statusStyle)
-        .withChild(Dom.pWithText(status))
-
-    let controls = Dom.div()
-        .withCss(controlsStyle)
-        .withChild(button("Rotate", data, onRotate))
-        .withChild(button("Faster", data, onFaster))
-        .withChild(button("Slower", data, onSlower))
-        .withChild(readout)
+    let callback = RenderImageCallback(renderTexture)
+    let button = Button("Button drawn on top of OpenGL!")
+        .dom()
+        .withCss(buttonStyle)
+    let core = callback.toCore()
+    let source = ImageRef.callback(core, data: data)
+    let image = Dom.image(source)
+        .withCss(imageStyle)
+        .withChild(button)
 
     return Dom.body()
         .withCss(pageStyle)
-        .withChild(title)
-        .withChild(stage)
-        .withChild(controls)
+        .withChild(image)
 }
 
+let polygons = parseMultipolygons(dataPath)
+let state = OpenGlState(
+    fill: TessellatedSvgNode.fromNodes(fillNodes(polygons)),
+    stroke: TessellatedSvgNode.fromNodes(strokeNodes(polygons)))
+
 let window = WindowCreateOptions(layout)
-let app = App(OpenGlState(), AppConfig())
+window.windowState.flags.frame = .maximized
+window.createCallback = Callback(startupWindow)
+
+let app = App(state, AppConfig())
 app.run(window)
