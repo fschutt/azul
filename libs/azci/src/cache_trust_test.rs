@@ -480,10 +480,28 @@ fn a_serial_that_cannot_be_kept_is_an_error_and_not_a_list_that_is_taken() {
     let (text, sig) = make_pool_list(&w.release.keys, 5, 10, &keys).unwrap();
     fs::write(&path, &text).unwrap();
     fs::write(signature_path(&path), &sig).unwrap();
-    // the folder of the epoch file is missing
+    // the folder of the epoch file is missing: it is made, and the serial is kept in it
     let epoch = dir.join("missing").join("pool-epoch");
-    let why = pool_from_files_over(&path, &epoch, &release, 0).unwrap_err();
-    assert!(why.contains("writing the serial 5 of the pool list failed"), "{why}");
+    assert_eq!(pool_from_files_over(&path, &epoch, &release, 0).unwrap().epoch, 5);
+    assert_eq!(fs::read_to_string(&epoch).unwrap(), "5");
+    // the folder of the epoch file takes no new file: the serial fails to be kept, the list is refused and no epoch file is there
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sealed = dir.join("sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o500)).unwrap();
+        // a user who may write to a sealed folder anyway (root) has no folder of this kind
+        let sealed_for_this_user = fs::write(sealed.join("probe"), b"").is_err();
+        let epoch = sealed.join("pool-epoch");
+        let result = pool_from_files_over(&path, &epoch, &release, 0);
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).unwrap();
+        if sealed_for_this_user {
+            let why = result.unwrap_err();
+            assert!(why.contains("writing the serial 5 of the pool list failed"), "{why}");
+            assert!(!epoch.exists(), "no epoch file belongs to a list that was refused");
+        }
+    }
 }
 
 #[test]
