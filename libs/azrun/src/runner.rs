@@ -1,0 +1,416 @@
+//! The sites of a runner and the versions that run for each of them.
+//!
+//! The proxy announces a version (`announce`), the runner starts it, and the version becomes live when the proxy says so (`switch`)
+//! or, for a version announced as `live`, as soon as it is healthy. A switch runs the `before-switch` jobs of the new version
+//! (a snapshot of the database), flips the pointer, and lets the old version drain: no new requests, the requests in flight end, then
+//! TERM and KILL. A version whose `[run]` says `overlap = true` leaves the old one running, to be stopped by the proxy later.
+//!
+//! One housekeeping thread stops previews that nobody asked for, removes the versions that ended, and checks the quotas of the
+//! persistent folders of live versions.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use azlin_sdt::{
+    pack::AZPROXY_VERSION,
+    sitemeta::{Mode as SdtMode, Options},
+    sitemeta_run::When,
+};
+use serde_json::{json, Value};
+
+use crate::{
+    gate::Gate,
+    instance::{Context, Instance, Refusal, SiteShared, State},
+    jobs::{self, Schedule},
+    logs::Logs,
+    mounts,
+    plan::{Announce, Mode, Plan},
+};
+
+/// A call that could not be done: the status and the sentence of the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiError {
+    pub status: u16,
+    pub text: String,
+}
+
+impl ApiError {
+    #[must_use]
+    pub fn new(status: u16, text: impl Into<String>) -> ApiError {
+        ApiError { status, text: text.into() }
+    }
+}
+
+struct Site {
+    shared: Arc<SiteShared>,
+    live: Option<u64>,
+    had_live: bool,
+    /// The version that was announced last as `live` and has not been switched to yet.
+    wanted_live: Option<u64>,
+    versions: BTreeMap<u64, Arc<Instance>>,
+    schedule: Option<(u64, Arc<Schedule>)>,
+}
+
+/// The sites of one runner.
+pub struct Runner {
+    ctx: Arc<Context>,
+    sdt_mode: SdtMode,
+    sites: Mutex<BTreeMap<String, Site>>,
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn running(instance: &Instance) -> bool {
+    matches!(instance.state(), State::Starting | State::Ready)
+}
+
+impl Runner {
+    /// Makes the runner and starts its housekeeping thread. `sdt_mode` is how the `sdt.toml` of a version is read: `Built` for the
+    /// files the proxy has checked, `Author` for a folder that is not packaged.
+    #[must_use]
+    pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
+        let runner = Arc::new(Runner { ctx, sdt_mode, sites: Mutex::new(BTreeMap::new()), stopped: Mutex::new(false), wake: Condvar::new() });
+        let housekeeping = Arc::clone(&runner);
+        let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
+        runner
+    }
+
+    #[must_use]
+    pub fn context(&self) -> &Arc<Context> {
+        &self.ctx
+    }
+
+    /// Reads the version folder the call names and starts the version.
+    ///
+    /// # Errors
+    ///
+    /// 400 for a version folder that cannot be read, 409 for a version number that runs with other files, 429 when the site or the
+    /// runner runs as many versions as the limits allow, 500 for a folder or a process that cannot be made.
+    pub fn announce(self: &Arc<Runner>, announce: &Announce) -> Result<Value, ApiError> {
+        let plan = Plan::load_as(announce, &Options { mode: self.sdt_mode, program_version: AZPROXY_VERSION.to_string() }).map_err(|text| ApiError::new(400, text))?;
+        self.add(plan)
+    }
+
+    /// Starts the version of a plan (the call [`Runner::announce`] makes after it has read the folder).
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::announce`].
+    pub fn add(self: &Arc<Runner>, plan: Plan) -> Result<Value, ApiError> {
+        let limits = &self.ctx.limits;
+        let mut sites = locked(&self.sites);
+        let running_total: usize = sites.values().map(|site| site.versions.values().filter(|instance| running(instance)).count()).sum();
+        let site = match sites.get_mut(&plan.site) {
+            Some(site) => site,
+            None => {
+                let logs = Logs::open(Some(self.ctx.home.join("logs").join(&plan.site)), limits);
+                let gate = Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1));
+                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared { logs, gate }), live: None, had_live: false, wanted_live: None, versions: BTreeMap::new(), schedule: None })
+            }
+        };
+        if let Some(existing) = site.versions.get(&plan.version) {
+            if running(existing) || existing.state() == State::Draining {
+                if existing.plan.dir != plan.dir {
+                    return Err(ApiError::new(409, format!("version {} of {} runs from {} and the call names {}: a version number names one set of files", plan.version, plan.site, existing.plan.dir.display(), plan.dir.display())));
+                }
+                if plan.mode == Mode::Live {
+                    site.wanted_live = Some(plan.version);
+                    self.activate_when_ready(&plan.site, plan.version, Arc::clone(existing));
+                }
+                return Ok(existing.view());
+            }
+            site.versions.remove(&plan.version);
+        }
+        let running_here = site.versions.values().filter(|instance| running(instance)).count();
+        if running_here >= limits.instances_per_site {
+            return Err(ApiError::new(429, format!("{} already runs {running_here} versions and the most is {}: stop one with azrun stop or wait for a preview to end", plan.site, limits.instances_per_site)));
+        }
+        if running_total >= limits.instances {
+            return Err(ApiError::new(429, format!("this runner already runs {running_total} versions and the most is {}: stop a preview first", limits.instances)));
+        }
+        if site.shared.gate.total() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
+            site.shared = Arc::new(SiteShared { logs: Arc::clone(&site.shared.logs), gate: Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)) });
+        }
+        let paths = mounts::prepare(&self.ctx.home, &plan, site.had_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
+        let (site_name, version, mode) = (plan.site.clone(), plan.version, plan.mode);
+        let instance = Instance::start(plan, &self.ctx, &site.shared, paths).map_err(|text| ApiError::new(500, text))?;
+        site.shared.logs.line("runner", &format!("v{version} announced as {}", mode.word()));
+        site.versions.insert(version, Arc::clone(&instance));
+        if mode == Mode::Live {
+            site.wanted_live = Some(version);
+        }
+        let view = instance.view();
+        drop(sites);
+        if mode == Mode::Live {
+            self.activate_when_ready(&site_name, version, instance);
+        }
+        Ok(view)
+    }
+
+    /// A thread that waits for a version announced as live to be healthy, then switches to it.
+    fn activate_when_ready(self: &Arc<Runner>, site: &str, version: u64, instance: Arc<Instance>) {
+        let runner = Arc::clone(self);
+        let site = site.to_string();
+        let wait = Duration::from_secs(instance.plan.run.limits.start_seconds + 60);
+        let _ = thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || {
+            if let Err(why) = instance.wait_ready(wait) {
+                instance.logs().line("runner", &format!("v{version} did not become live: {why}"));
+                return;
+            }
+            let still_wanted = locked(&runner.sites).get(&site).is_some_and(|entry| entry.wanted_live == Some(version));
+            if still_wanted {
+                if let Err(error) = runner.switch(&site, version) {
+                    instance.logs().line("runner", &format!("v{version} is healthy and the switch failed: {}", error.text));
+                }
+            }
+        });
+    }
+
+    /// Makes a ready version the live one of its site.
+    ///
+    /// # Errors
+    ///
+    /// 404 for an unknown site or version, 409 for a version that is not ready, 424 when a `before-switch` job of the version does
+    /// not end with 0 (the old version stays live).
+    pub fn switch(self: &Arc<Runner>, site_name: &str, version: u64) -> Result<Value, ApiError> {
+        let (instance, shared) = {
+            let sites = locked(&self.sites);
+            let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+            let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
+            if site.live == Some(version) {
+                return Ok(instance.view());
+            }
+            (Arc::clone(instance), Arc::clone(&site.shared))
+        };
+        if instance.state() != State::Ready {
+            return Err(ApiError::new(409, format!("version {version} of {site_name} is {}, and a version is switched to when it is ready", instance.state().word())));
+        }
+        let kill_after = Duration::from_secs(self.ctx.limits.kill_after_seconds);
+        let results = jobs::run_all(&instance, &When::BeforeSwitch, kill_after, &|| false);
+        if let Some(bad) = results.iter().find(|result| !result.ok()) {
+            shared.logs.line("runner", &format!("v{version}: the job {} did not end with 0 ({}); the live version stays", bad.name, bad.note));
+            return Err(ApiError::new(424, format!("the job {} before the switch did not end with 0 ({}); the live version of {site_name} stays", bad.name, bad.note)));
+        }
+        let mut sites = locked(&self.sites);
+        let site = sites.get_mut(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        if instance.state() != State::Ready {
+            return Err(ApiError::new(409, format!("version {version} of {site_name} ended while its jobs ran")));
+        }
+        let before = site.live.replace(version);
+        site.had_live = true;
+        if site.wanted_live == Some(version) {
+            site.wanted_live = None;
+        }
+        if let Some((_, old_schedule)) = site.schedule.take() {
+            old_schedule.stop();
+        }
+        site.schedule = Some((version, Schedule::start(&instance, kill_after)));
+        shared.logs.line("runner", &format!("v{version} is live"));
+        if let Some(old) = before.and_then(|number| site.versions.get(&number)).filter(|_| instance.plan.mode != Mode::Preview) {
+            if !instance.plan.run.overlap {
+                old.drain(old.plan.run.limits.drain_seconds);
+            }
+        }
+        Ok(instance.view())
+    }
+
+    /// Stops one version (a version that is live leaves the site without one).
+    ///
+    /// # Errors
+    ///
+    /// 404 for an unknown site or version.
+    pub fn stop_version(&self, site_name: &str, version: u64) -> Result<Value, ApiError> {
+        let mut sites = locked(&self.sites);
+        let site = sites.get_mut(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
+        if site.live == Some(version) {
+            site.live = None;
+            if let Some((_, schedule)) = site.schedule.take() {
+                schedule.stop();
+            }
+        }
+        if site.wanted_live == Some(version) {
+            site.wanted_live = None;
+        }
+        site.shared.logs.line("runner", &format!("v{version} is stopped by a call"));
+        instance.stop();
+        Ok(json!({ "site": site_name, "version": version, "state": "stopping" }))
+    }
+
+    /// Ends the process of a version and starts it again.
+    ///
+    /// # Errors
+    ///
+    /// 404 for an unknown site or version.
+    pub fn restart_version(&self, site_name: &str, version: u64) -> Result<Value, ApiError> {
+        let sites = locked(&self.sites);
+        let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
+        site.shared.logs.line("runner", &format!("v{version} restarts by a call"));
+        instance.restart("restart asked by a call");
+        Ok(instance.view())
+    }
+
+    /// The instance that serves a request: the live version, or the version the proxy names (a preview).
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`] with the status, the `Retry-After` and the sentence for the visitor.
+    pub fn lookup(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
+        let sites = locked(&self.sites);
+        let Some(site) = sites.get(site_name) else {
+            return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment") });
+        };
+        match version {
+            Some(number) => site.versions.get(&number).map(Arc::clone).ok_or_else(|| Refusal { status: 404, retry_after: None, text: format!("{site_name} has no version {number}") }),
+            None => match site.live.and_then(|number| site.versions.get(&number)) {
+                Some(instance) => Ok(Arc::clone(instance)),
+                None => Err(Refusal { status: 503, retry_after: Some(5), text: format!("no version of {site_name} is live yet: it is starting or its first start failed") }),
+            },
+        }
+    }
+
+    /// The state of the runner and of one site or all.
+    ///
+    /// # Errors
+    ///
+    /// 404 when `only` names a site that is not announced.
+    pub fn state(&self, only: Option<&str>) -> Result<Value, ApiError> {
+        let sites = locked(&self.sites);
+        if let Some(name) = only {
+            if !sites.contains_key(name) {
+                return Err(ApiError::new(404, format!("{name} is not announced")));
+            }
+        }
+        let mut list = serde_json::Map::new();
+        for (name, site) in sites.iter().filter(|(name, _)| only.is_none_or(|wanted| wanted == name.as_str())) {
+            let versions: Vec<Value> = site.versions.values().map(|instance| instance.view()).collect();
+            let folders: Vec<Value> = site
+                .versions
+                .get(&site.live.unwrap_or(0))
+                .map(|instance| {
+                    instance
+                        .mounts()
+                        .iter()
+                        .filter_map(|path| path.persist.as_ref().map(|persist| json!({ "name": persist.name, "path": path.host.display().to_string(), "quota_mb": persist.quota_mb, "exclusive": persist.exclusive })))
+                        .collect()
+                })
+                .unwrap_or_default();
+            list.insert(
+                name.clone(),
+                json!({
+                    "live": site.live,
+                    "versions": versions,
+                    "folders": folders,
+                    "gate": { "places": site.shared.gate.total(), "free": site.shared.gate.free(), "waiting": site.shared.gate.waiting() },
+                }),
+            );
+        }
+        Ok(json!({
+            "program": "azrun",
+            "version": crate::VERSION,
+            "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
+            "sites": list,
+        }))
+    }
+
+    /// The last lines of the log of a site.
+    ///
+    /// # Errors
+    ///
+    /// 404 for a site that is not announced.
+    pub fn logs(&self, site_name: &str, lines: usize) -> Result<Vec<String>, ApiError> {
+        let sites = locked(&self.sites);
+        let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        Ok(site.shared.logs.tail(lines))
+    }
+
+    /// Stops every version and waits for the processes (TERM, then KILL after the grace).
+    pub fn shutdown(&self) {
+        *locked(&self.stopped) = true;
+        self.wake.notify_all();
+        let instances: Vec<Arc<Instance>> = {
+            let mut sites = locked(&self.sites);
+            for site in sites.values_mut() {
+                if let Some((_, schedule)) = site.schedule.take() {
+                    schedule.stop();
+                }
+            }
+            sites.values().flat_map(|site| site.versions.values().map(Arc::clone)).collect()
+        };
+        for instance in &instances {
+            instance.stop();
+        }
+        let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
+        for instance in &instances {
+            let _ = instance.wait_ended(wait);
+        }
+    }
+
+    fn housekeeping(self: Arc<Runner>) {
+        let mut next_quota = Instant::now() + Duration::from_secs(60);
+        loop {
+            {
+                let stopped = locked(&self.stopped);
+                if *stopped {
+                    return;
+                }
+                let (stopped, _) = self.wake.wait_timeout(stopped, Duration::from_secs(1)).unwrap_or_else(PoisonError::into_inner);
+                if *stopped {
+                    return;
+                }
+            }
+            let check_quotas = Instant::now() >= next_quota;
+            if check_quotas {
+                next_quota = Instant::now() + Duration::from_secs(60);
+            }
+            self.sweep(check_quotas, Duration::from_secs(self.ctx.limits.idle_minutes * 60));
+        }
+    }
+
+    /// One round of housekeeping: a preview that nobody asked for in `idle` ends, ended versions are forgotten, quotas are checked.
+    pub fn sweep(&self, check_quotas: bool, idle: Duration) {
+        let mut sites = locked(&self.sites);
+        for (name, site) in sites.iter_mut() {
+            let live = site.live;
+            for (number, instance) in &site.versions {
+                if instance.plan.mode == Mode::Preview && Some(*number) != live && instance.state() == State::Ready && instance.idle_for() >= idle && instance.in_flight() == 0 {
+                    site.shared.logs.line("runner", &format!("v{number} is a preview that nobody asked for in {} minutes: it stops", idle.as_secs() / 60));
+                    instance.stop();
+                }
+            }
+            let ended: Vec<u64> = site.versions.iter().filter(|(number, instance)| instance.state() == State::Stopped && Some(**number) != live).map(|(number, _)| *number).collect();
+            for number in ended {
+                if let Some(instance) = site.versions.remove(&number) {
+                    if instance.plan.mode == Mode::Preview {
+                        mounts::drop_preview(&self.ctx.home, name, number);
+                    }
+                }
+            }
+            if site.live.is_some_and(|number| site.versions.get(&number).is_some_and(|instance| instance.state() == State::Stopped)) {
+                site.live = None;
+            }
+            if check_quotas {
+                if let Some(instance) = site.live.and_then(|number| site.versions.get(&number)) {
+                    for (folder, check) in mounts::check_quotas(instance.mounts(), self.ctx.limits.quota_walk_entries) {
+                        if check.over {
+                            site.shared.logs.line("runner", &format!("the folder {folder} holds {} MiB and its quota is over: writes to it are refused until it is below", check.usage.bytes / (1024 * 1024)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "runner_test.rs"]
+mod tests;

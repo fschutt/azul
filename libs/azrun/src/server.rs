@@ -1,0 +1,169 @@
+//! The unix socket of the runner.
+//!
+//! One thread for each connection, at most `connections` at a time (the next one gets a 503 and is closed). A connection carries one
+//! request and one answer and ends with `Connection: close`. A request with `X-Azrun-Site` is a visitor's request and goes to
+//! [`crate::forward`]; every other request is a call and goes to [`crate::api`].
+//!
+//! The socket has mode 0660: the proxy is in the group of the runner and nobody else is. A socket file that nobody listens on (the
+//! runner was killed) is removed at the start; a socket that somebody listens on is left alone and the start fails with that
+//! sentence.
+
+use std::{
+    fs,
+    io::{BufReader, Read},
+    net::Shutdown,
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, PoisonError,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use crate::{
+    api,
+    forward,
+    http::{self, ReadError},
+    runner::Runner,
+};
+
+/// The bytes of a request body that the runner reads and drops after it has refused the request.
+const DRAIN_BYTES: usize = 1024 * 1024;
+
+/// The listening socket, bound.
+///
+/// # Errors
+///
+/// A sentence when another runner listens on the path, or the socket cannot be made.
+pub fn bind(path: &Path) -> Result<UnixListener, String> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    if path.exists() {
+        if UnixStream::connect(path).is_ok() {
+            return Err(format!("{} is in use: another azrun listens on it", path.display()));
+        }
+        fs::remove_file(path).map_err(|error| format!("{}: a socket that nobody listens on cannot be removed: {error}", path.display()))?;
+    }
+    let listener = UnixListener::bind(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660)).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(listener)
+}
+
+/// A server that runs in a thread.
+pub struct Server {
+    path: PathBuf,
+    stopping: Arc<AtomicBool>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Server {
+    /// Starts the accept loop in a thread.
+    #[must_use]
+    pub fn spawn(runner: Arc<Runner>, listener: UnixListener, path: PathBuf) -> Server {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (loop_stopping, loop_runner) = (Arc::clone(&stopping), runner);
+        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || accept_loop(&loop_runner, &listener, &loop_stopping)).ok();
+        Server { path, stopping, thread: Mutex::new(thread) }
+    }
+
+    /// Ends the accept loop and removes the socket file. A call that is being answered finishes.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        // The loop sits in accept: one connection wakes it.
+        let _ = UnixStream::connect(&self.path);
+        let _ = fs::remove_file(&self.path);
+    }
+
+    /// Waits until the accept loop has ended.
+    pub fn wait(&self) {
+        let thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>) {
+    let active = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        if stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(stream) = stream else { continue };
+        let limit = runner.context().limits.connections;
+        if active.fetch_add(1, Ordering::SeqCst) >= limit {
+            active.fetch_sub(1, Ordering::SeqCst);
+            let mut stream = stream;
+            let _ = http::write_text(&mut stream, 503, "the runner has as many connections as it takes: try again in a moment", Some(5));
+            continue;
+        }
+        let counted = Counted(Arc::clone(&active));
+        let connection_runner = Arc::clone(runner);
+        let started = thread::Builder::new().name("azrun-connection".to_string()).spawn(move || {
+            let _counted = counted;
+            connection(&connection_runner, stream);
+        });
+        if started.is_err() {
+            // The closure (and with it the count and the stream) is dropped by the failed spawn.
+            continue;
+        }
+    }
+}
+
+fn connection(runner: &Arc<Runner>, stream: UnixStream) {
+    let limits = &runner.context().limits;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(limits.read_seconds)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let Ok(read_half) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(read_half);
+    let mut writer = &stream;
+    let request = match http::read_request(&mut reader, limits.head_bytes) {
+        Ok(request) => request,
+        Err(ReadError::Closed) => return,
+        Err(ReadError::TooLarge) => {
+            let _ = http::write_text(&mut writer, 431, "the head of the request is too large", None);
+            return;
+        }
+        Err(ReadError::Bad(why)) => {
+            let _ = http::write_text(&mut writer, 400, why, None);
+            return;
+        }
+        Err(error) if error.is_timeout() => {
+            let _ = http::write_text(&mut writer, 408, "the head of the request did not arrive in time", None);
+            return;
+        }
+        Err(_) => return,
+    };
+    let consumed = if request.header("X-Azrun-Site").is_some() { forward::serve(runner, &request, &mut reader, &mut writer) } else { api::handle(runner, &request, &mut reader, &mut writer) };
+    let _ = stream.shutdown(Shutdown::Write);
+    if !consumed {
+        // A refusal is read by the proxy only when the connection is not closed with its body unread (that would reset it).
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+        let mut left = DRAIN_BYTES;
+        let mut buffer = [0u8; 8192];
+        while left > 0 {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => left = left.saturating_sub(count),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "server_test.rs"]
+mod tests;

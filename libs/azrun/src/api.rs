@@ -1,0 +1,114 @@
+//! The calls of the proxy to the runner: JSON over HTTP/1.1 on the unix socket, every path under `/v1/`.
+//!
+//! - `POST /v1/version` announces a version: `{"site":"blog.example.org","version":3,"dir":"/var/lib/azproxy/versions/3-ab12","mode":"live","secrets":{"WP_SECRET":"..."}}`.
+//! - `POST /v1/switch`, `POST /v1/stop` and `POST /v1/restart` take `{"site":"HOST","version":3}`.
+//! - `GET /v1/state` (with `?site=HOST` for one site) is the state of the runner, its sites and versions.
+//! - `GET /v1/logs?site=HOST&lines=N` is the last lines of the log of a site as text.
+//! - `GET /v1/health` answers `{"ok":true}` while the runner takes calls.
+//!
+//! An answer is JSON; a call that could not be done answers `{"error":"a sentence"}` with the status.
+
+use std::io::{BufRead, Write};
+
+use serde_json::{json, Value};
+
+use crate::{
+    http::{self, Framing, ReadError, Request},
+    plan::{host_ok, Announce},
+    runner::{ApiError, Runner},
+};
+
+fn write_json(writer: &mut dyn Write, status: u16, value: &Value) {
+    let _ = http::write_answer(writer, status, &[("Content-Type", "application/json".to_string())], format!("{value}\n").as_bytes());
+}
+
+fn fail(writer: &mut dyn Write, error: &ApiError) {
+    write_json(writer, error.status, &json!({ "error": error.text }));
+}
+
+/// The body of a call: at most `max` bytes.
+fn read_body<R: BufRead>(request: &Request, reader: &mut R, max: usize) -> Result<String, ApiError> {
+    let length = match http::framing(&request.headers) {
+        Ok(Framing::Fixed(length)) => length,
+        Ok(Framing::None) => return Ok(String::new()),
+        Ok(Framing::Chunked) => return Err(ApiError::new(411, "a call has its length in Content-Length")),
+        Err(why) => return Err(ApiError::new(400, why)),
+    };
+    if length > max as u64 {
+        return Err(ApiError::new(413, format!("a call is at most {} KiB", max / 1024)));
+    }
+    let mut bytes = Vec::new();
+    match http::copy_fixed(reader, length, &mut bytes) {
+        Ok(()) => {}
+        Err(ReadError::Bad(why)) => return Err(ApiError::new(400, why)),
+        Err(_) => return Err(ApiError::new(408, "the body of the call did not arrive")),
+    }
+    String::from_utf8(bytes).map_err(|_| ApiError::new(400, "the body of a call is UTF-8 text"))
+}
+
+/// The site and the version of a switch, stop or restart call.
+fn target(text: &str) -> Result<(String, u64), ApiError> {
+    let value: Value = serde_json::from_str(text).map_err(|error| ApiError::new(400, format!("the call is not JSON: {error}")))?;
+    let site = value.get("site").and_then(Value::as_str).ok_or_else(|| ApiError::new(400, "the call needs \"site\": the host of the site"))?;
+    if !host_ok(site) {
+        return Err(ApiError::new(400, format!("site {site:?} is a host name of lower-case letters, digits, - and .")));
+    }
+    let version = value.get("version").and_then(Value::as_u64).ok_or_else(|| ApiError::new(400, "the call needs \"version\": the number of the version"))?;
+    Ok((site.to_string(), version))
+}
+
+fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader: &mut R) -> Result<Result<Value, String>, ApiError> {
+    let path = request.path();
+    let is_post = request.method == "POST";
+    let is_get = request.method == "GET" || request.method == "HEAD";
+    let max = runner.context().limits.call_bytes;
+    match path {
+        "/v1/health" if is_get => Ok(Ok(json!({ "ok": true, "program": "azrun", "version": crate::VERSION }))),
+        "/v1/state" if is_get => runner.state(request.query_value("site")).map(Ok),
+        "/v1/logs" if is_get => {
+            let site = request.query_value("site").ok_or_else(|| ApiError::new(400, "the call needs ?site=HOST"))?;
+            let lines = request.query_value("lines").map_or(Ok(100), |text| text.parse::<usize>().map_err(|_| ApiError::new(400, "lines is a number")))?.clamp(1, 1000);
+            runner.logs(site, lines).map(|list| Err(list.join("\n")))
+        }
+        "/v1/version" if is_post => {
+            let text = read_body(request, reader, max)?;
+            let announce = Announce::from_json(&text).map_err(|why| ApiError::new(400, why))?;
+            runner.announce(&announce).map(Ok)
+        }
+        "/v1/switch" | "/v1/stop" | "/v1/restart" if is_post => {
+            let text = read_body(request, reader, max)?;
+            let (site, version) = target(&text)?;
+            match path {
+                "/v1/switch" => runner.switch(&site, version),
+                "/v1/stop" => runner.stop_version(&site, version),
+                _ => runner.restart_version(&site, version),
+            }
+            .map(Ok)
+        }
+        "/v1/health" | "/v1/state" | "/v1/logs" => Err(ApiError::new(405, format!("{path} is called with GET"))),
+        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" => Err(ApiError::new(405, format!("{path} is called with POST"))),
+        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/state, /v1/logs and /v1/health"))),
+    }
+}
+
+/// Answers one call. Returns whether the body of the call was read to its end.
+pub fn handle<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
+    match route(runner, request, reader) {
+        Ok(Ok(value)) => {
+            write_json(writer, 200, &value);
+            true
+        }
+        Ok(Err(text)) => {
+            let _ = http::write_answer(writer, 200, &[("Content-Type", "text/plain; charset=utf-8".to_string())], format!("{text}\n").as_bytes());
+            true
+        }
+        Err(error) => {
+            fail(writer, &error);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "api_test.rs"]
+mod tests;

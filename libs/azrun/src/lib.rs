@@ -17,8 +17,12 @@
 
 #![deny(unsafe_code)]
 
+pub mod api;
 pub mod child;
+pub mod cli;
+pub mod client;
 pub mod engine;
+pub mod forward;
 pub mod gate;
 pub mod http;
 pub mod instance;
@@ -29,6 +33,8 @@ pub mod mounts;
 pub mod plan;
 pub mod ports;
 pub mod quota;
+pub mod runner;
+pub mod server;
 pub mod sys;
 #[cfg(test)]
 #[path = "testkit_test.rs"]

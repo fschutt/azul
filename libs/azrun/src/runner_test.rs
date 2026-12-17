@@ -1,0 +1,218 @@
+use super::*;
+use crate::{
+    limits::Limits,
+    testkit::{job, plan_full, rig, runner, test_limits, version_dir, Rig},
+};
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    for _ in 0..600 {
+        if condition() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn live_version(runner: &Arc<Runner>, rig: &Rig, version: u64, run_extra: &str) -> Arc<Instance> {
+    runner.add(plan_full(rig, version, Mode::Live, "memory_mb = 64", run_extra, "")).unwrap();
+    let instance = runner.lookup("blog.test", Some(version)).unwrap();
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    wait_until("the version to be live", || runner.state(Some("blog.test")).unwrap()["sites"]["blog.test"]["live"].as_u64() == Some(version));
+    instance
+}
+
+#[test]
+fn a_version_announced_as_live_starts_and_becomes_live_when_it_is_healthy() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    assert_eq!(runner.lookup("blog.test", None).unwrap_err().status, 503, "a site that is not announced");
+    let first = live_version(&runner, &rig, 1, "");
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&first));
+    let state = runner.state(None).unwrap();
+    assert_eq!(state["sites"]["blog.test"]["versions"][0]["state"], "ready");
+    assert_eq!(state["sites"]["blog.test"]["gate"]["places"], 1);
+    assert_eq!(state["sites"]["blog.test"]["folders"][0]["name"], "db");
+    assert_eq!(state["ports"]["leased"], 1);
+    assert!(runner.logs("blog.test", 20).unwrap().iter().any(|line| line.contains("v1 announced as live")));
+    runner.shutdown();
+    assert_eq!(first.state(), State::Stopped);
+    assert_eq!(rig.ctx.ports.leased(), 0);
+}
+
+#[test]
+fn a_new_version_takes_over_and_the_old_one_drains_and_ends() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let second = live_version(&runner, &rig, 2, "");
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&second));
+    assert!(first.wait_ended(Duration::from_secs(20)), "the old version ended: {:?}", first.state());
+    assert_eq!(first.state(), State::Stopped);
+    assert!(runner.logs("blog.test", 50).unwrap().iter().any(|line| line.contains("v1 drains")));
+    runner.sweep(false, Duration::ZERO);
+    assert!(runner.lookup("blog.test", Some(1)).is_err(), "the ended version is forgotten");
+    runner.shutdown();
+}
+
+#[test]
+fn a_version_with_overlap_leaves_the_old_one_running() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "overlap = true");
+    let second = live_version(&runner, &rig, 2, "overlap = true");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!((first.state(), second.state()), (State::Ready, State::Ready));
+    assert!(runner.lookup("blog.test", Some(1)).is_ok(), "the proxy can still ask the old version");
+    runner.stop_version("blog.test", 1).unwrap();
+    assert!(first.wait_ended(Duration::from_secs(10)));
+    runner.shutdown();
+}
+
+#[test]
+fn a_candidate_waits_for_the_switch_call_and_a_version_that_is_not_ready_is_refused() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    runner.add(plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", "AZRUN_FAKE_APP_START_DELAY_MS = \"1500\"")).unwrap();
+    let candidate = runner.lookup("blog.test", Some(2)).unwrap();
+    let error = runner.switch("blog.test", 2).unwrap_err();
+    assert_eq!((error.status, error.text.contains("is starting")), (409, true), "{error:?}");
+    candidate.wait_ready(Duration::from_secs(30)).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&first), "a candidate does not become live by itself");
+    runner.switch("blog.test", 2).unwrap();
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&candidate));
+    assert_eq!(runner.switch("blog.test", 9).unwrap_err().status, 404);
+    assert_eq!(runner.switch("other.test", 1).unwrap_err().status, 404);
+    runner.shutdown();
+}
+
+#[test]
+fn a_job_before_the_switch_that_fails_keeps_the_old_version_live() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut plan = plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", &format!("AZRUN_FAKE_JOB_DIR = \"{}\"", dir.display()));
+    plan.run.jobs = vec![job("snapshot", "fail", When::BeforeSwitch, 20)];
+    runner.add(plan).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    let error = runner.switch("blog.test", 2).unwrap_err();
+    assert_eq!(error.status, 424, "{error:?}");
+    assert!(error.text.contains("snapshot") && error.text.contains("stays"), "{error:?}");
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&first));
+    assert_eq!(first.state(), State::Ready, "the old version was not drained");
+    runner.shutdown();
+}
+
+#[test]
+fn a_before_switch_job_that_ends_with_zero_runs_before_the_flip() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let _first = live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut plan = plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", &format!("AZRUN_FAKE_JOB_DIR = \"{}\"", dir.display()));
+    plan.run.jobs = vec![job("snapshot", "ok", When::BeforeSwitch, 20)];
+    runner.add(plan).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    runner.switch("blog.test", 2).unwrap();
+    assert!(dir.join("ok.ran").exists());
+    runner.shutdown();
+}
+
+#[test]
+fn announcing_a_version_again_returns_it_and_the_same_number_with_other_files_is_refused() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let again = runner.add(plan_full(&rig, 1, Mode::Live, "memory_mb = 64", "", "")).unwrap();
+    assert_eq!(again["version"], 1);
+    assert_eq!(runner.lookup("blog.test", Some(1)).unwrap().view()["pid"], first.view()["pid"], "the process was not started again");
+    let other = version_dir(&rig, 7, "memory_mb = 64", "", "");
+    let mut plan = plan_full(&rig, 1, Mode::Live, "memory_mb = 64", "", "");
+    plan.dir = other;
+    let error = runner.add(plan).unwrap_err();
+    assert_eq!(error.status, 409, "{error:?}");
+    assert!(error.text.contains("one set of files"), "{error:?}");
+    runner.shutdown();
+}
+
+#[test]
+fn a_site_runs_two_versions_at_most_and_the_runner_as_many_as_its_limit() {
+    let rig = rig(Limits { instances: 3, ..test_limits() });
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "overlap = true");
+    live_version(&runner, &rig, 2, "overlap = true");
+    let error = runner.add(plan_full(&rig, 3, Mode::Candidate, "memory_mb = 64", "", "")).unwrap_err();
+    assert_eq!(error.status, 429, "{error:?}");
+    assert!(error.text.contains("already runs 2 versions and the most is 2"), "{error:?}");
+    let one = runner.lookup("blog.test", Some(1)).unwrap();
+    runner.stop_version("blog.test", 1).unwrap();
+    assert!(one.wait_ended(Duration::from_secs(10)));
+    runner.add(plan_full(&rig, 3, Mode::Candidate, "memory_mb = 64", "", "")).unwrap();
+    runner.shutdown();
+}
+
+#[test]
+fn stop_and_restart_calls_act_on_one_version() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let pid = first.view()["pid"].as_u64().unwrap();
+    runner.restart_version("blog.test", 1).unwrap();
+    wait_until("the restart", || first.view()["restarts"].as_u64().unwrap_or(0) >= 1 && first.state() == State::Ready);
+    assert_ne!(first.view()["pid"].as_u64().unwrap(), pid);
+    assert_eq!(runner.restart_version("blog.test", 5).unwrap_err().status, 404);
+    runner.stop_version("blog.test", 1).unwrap();
+    assert!(first.wait_ended(Duration::from_secs(10)));
+    let refusal = runner.lookup("blog.test", None).map(|_| ()).unwrap_err();
+    assert_eq!(refusal.status, 503, "no version is live after the stop: {refusal:?}");
+    assert_eq!(runner.stop_version("other.test", 1).unwrap_err().status, 404);
+    runner.shutdown();
+}
+
+#[test]
+fn a_preview_runs_on_its_own_copy_and_ends_when_nobody_asks_for_it() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    std::fs::write(live.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.join("data.txt"), "live data").unwrap();
+    runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    let preview = runner.lookup("blog.test", Some(2)).unwrap();
+    preview.wait_ready(Duration::from_secs(30)).unwrap();
+    let folder = crate::mounts::preview_folder(&rig.ctx.home, "blog.test", 2, "db");
+    assert_eq!(std::fs::read_to_string(folder.join("data.txt")).unwrap(), "live data", "the preview works on a copy");
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&live), "a preview is not the live version");
+    runner.sweep(false, Duration::ZERO);
+    assert!(preview.wait_ended(Duration::from_secs(10)), "{:?}", preview.state());
+    runner.sweep(false, Duration::ZERO);
+    assert!(runner.lookup("blog.test", Some(2)).is_err());
+    assert!(!folder.exists(), "the copy is thrown away");
+    assert_eq!(live.state(), State::Ready);
+    runner.shutdown();
+}
+
+#[test]
+fn the_state_and_the_log_of_an_unknown_site_are_404() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    assert_eq!(runner.state(Some("nobody.test")).unwrap_err().status, 404);
+    assert_eq!(runner.logs("nobody.test", 5).unwrap_err().status, 404);
+    assert_eq!(runner.state(None).unwrap()["sites"], serde_json::json!({}));
+    runner.shutdown();
+}
+
+#[test]
+fn a_folder_that_is_no_version_is_refused_with_a_sentence() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let dir = rig.scratch.path().join("empty");
+    std::fs::create_dir_all(&dir).unwrap();
+    let error = runner.announce(&Announce { site: "blog.test".to_string(), version: 1, dir, mode: Mode::Live, secrets: vec![] }).unwrap_err();
+    assert_eq!(error.status, 400, "{error:?}");
+    assert!(error.text.contains("sdt.toml"), "{error:?}");
+    runner.shutdown();
+}

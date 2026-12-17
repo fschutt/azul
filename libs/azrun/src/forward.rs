@@ -1,0 +1,412 @@
+//! One request of a visitor, passed to the app and back.
+//!
+//! The proxy sends the request over the unix socket with `X-Azrun-Site` (and `X-Azrun-Version` for a preview). This module reads the
+//! body first, within the `body_mb` of the site (kept in memory up to a cap, in a file of the runner above it), so that a slow
+//! upload never holds a place of the gate. It then takes a place at the gate of the site (a database file is touched by one
+//! request at a time), opens a connection to the loopback port of the app and sends the request with the headers an app behind a
+//! proxy needs: `Host` as the visitor wrote it, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For` as the proxy set it and an
+//! `X-Request-Id`. Hop-by-hop headers and the `X-Azrun-` headers stay behind.
+//!
+//! The answer goes back with `Connection: close`: a body with a length keeps it, a chunked body is decoded and ends with the
+//! connection. `Server` and `X-Powered-By` of the app are dropped. An app that does not answer within `request_seconds` gets a 504
+//! for the visitor and is restarted, because a thread of PHP cannot be interrupted.
+//!
+//! The log gets one line for each request: the id, the method, the path (never the query, a cookie or an address), the status, the
+//! milliseconds, the bytes of the body and the version.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use azlin_sdt::rng::{OsRng, Rng};
+
+use crate::{
+    gate::Denied,
+    http::{self, Framing, ReadError, Request},
+    instance::Instance,
+    logs,
+    mounts,
+    runner::Runner,
+};
+
+/// The answers of an app may have a longer head than the requests of a visitor.
+const ANSWER_HEAD_FACTOR: usize = 4;
+/// Interim answers (`100 Continue`) that are skipped before the real one.
+const MAX_INTERIM: usize = 4;
+
+/// The body of a request: in memory up to a cap, then in a file of the runner that is removed when this is dropped.
+struct Spool {
+    memory: Vec<u8>,
+    memory_cap: usize,
+    file: Option<(PathBuf, File)>,
+    length: u64,
+    dir: PathBuf,
+    name: String,
+    failed: Option<String>,
+}
+
+impl Spool {
+    fn new(dir: PathBuf, memory_cap: usize, name: String) -> Spool {
+        Spool { memory: Vec::new(), memory_cap, file: None, length: 0, dir, name, failed: None }
+    }
+
+    fn spill(&mut self) -> io::Result<()> {
+        mounts::make_private_dir(&self.dir)?;
+        let path = self.dir.join(&self.name);
+        let mut file = OpenOptions::new().create_new(true).read(true).write(true).mode(0o600).open(&path)?;
+        file.write_all(&self.memory)?;
+        self.memory = Vec::new();
+        self.file = Some((path, file));
+        Ok(())
+    }
+
+    fn send(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        match &mut self.file {
+            Some((_, file)) => {
+                file.seek(SeekFrom::Start(0))?;
+                io::copy(file, out).map(|_| ())
+            }
+            None => out.write_all(&self.memory),
+        }
+    }
+}
+
+impl Spool {
+    fn store(&mut self, buffer: &[u8]) -> io::Result<()> {
+        if self.file.is_none() && self.memory.len() + buffer.len() > self.memory_cap {
+            self.spill()?;
+        }
+        match &mut self.file {
+            Some((_, file)) => file.write_all(buffer)?,
+            None => self.memory.extend_from_slice(buffer),
+        }
+        Ok(())
+    }
+}
+
+impl Write for Spool {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        match self.store(buffer) {
+            Ok(()) => {
+                self.length += buffer.len() as u64;
+                Ok(buffer.len())
+            }
+            Err(error) => {
+                self.failed = Some(error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        if let Some((path, _)) = self.file.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// A reader of the app's connection that gives up when the time of the request is over, however slowly the bytes come.
+struct Limited {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for Limited {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buffer)
+    }
+}
+
+/// A writer that counts the bytes it passes on.
+struct Counting<'a> {
+    inner: &'a mut dyn Write,
+    count: u64,
+}
+
+impl Write for Counting<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buffer)?;
+        self.count += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Why a request ends without the answer of the app.
+struct Failure {
+    status: u16,
+    text: String,
+    retry_after: Option<u64>,
+    restart: bool,
+}
+
+impl Failure {
+    fn new(status: u16, text: impl Into<String>) -> Failure {
+        Failure { status, text: text.into(), retry_after: Some(5), restart: false }
+    }
+}
+
+fn hop_by_hop(name: &str) -> bool {
+    ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"].iter().any(|word| name.eq_ignore_ascii_case(word))
+}
+
+/// The id of a request: the one the proxy sent when it is plain, else a random one.
+fn request_id(request: &Request) -> String {
+    if let Some(given) = request.header("X-Request-Id") {
+        if !given.is_empty() && given.len() <= 64 && given.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') {
+            return given.to_string();
+        }
+    }
+    let mut bytes = [0u8; 8];
+    let mut random = OsRng;
+    if random.fill(&mut bytes).is_err() {
+        bytes = (logs::now() ^ u64::from(std::process::id())).to_le_bytes();
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The head that the app gets.
+fn app_head(request: &Request, instance: &Instance, id: &str, length: u64) -> String {
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.target);
+    let host = request.header("Host").map(str::to_string);
+    let forwarded_host = request.header("X-Forwarded-Host").map(str::to_string);
+    head.push_str(&format!("Host: {}\r\n", host.or_else(|| forwarded_host.clone()).unwrap_or_else(|| instance.plan.host.clone())));
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        if hop_by_hop(name) || lower == "content-length" || lower == "expect" || lower == "host" || lower.starts_with("x-azrun-") || lower == "x-request-id" {
+            continue;
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if request.header("X-Forwarded-Proto").is_none() {
+        head.push_str("X-Forwarded-Proto: http\r\n");
+    }
+    if forwarded_host.is_none() {
+        head.push_str(&format!("X-Forwarded-Host: {}\r\n", request.header("Host").unwrap_or(&instance.plan.host)));
+    }
+    head.push_str(&format!("X-Request-Id: {id}\r\nConnection: close\r\n"));
+    if length > 0 || matches!(request.method.as_str(), "POST" | "PUT" | "PATCH") {
+        head.push_str(&format!("Content-Length: {length}\r\n"));
+    }
+    head.push_str("\r\n");
+    head
+}
+
+fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>) {
+    let _ = http::write_text(writer, status, text, retry_after);
+}
+
+/// How an exchange with the app ended after the head of the answer was sent.
+struct Done {
+    status: u16,
+    bytes: u64,
+    note: Option<String>,
+    /// The app held the request over its time: it is restarted.
+    restart: bool,
+}
+
+/// What the answer to the visitor needs of the app's answer: how its body ends.
+enum Body {
+    None,
+    Fixed(u64),
+    Chunked,
+    UntilClose,
+}
+
+fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool, port: u16, writer: &mut dyn Write, deadline: Instant, head_bytes: usize, head_sent: &mut bool) -> Result<Done, Failure> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|error| Failure::new(502, format!("the app does not accept a connection: {error}")))?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(instance.plan.run.limits.request_seconds.max(1))));
+    let sent = (|| {
+        stream.write_all(app_head(request, instance, id, spool.length).as_bytes())?;
+        spool.send(&mut stream)?;
+        stream.flush()
+    })();
+    if let Err(error) = sent {
+        let text = if let Some(why) = &spool.failed { format!("the runner cannot read back the body it kept: {why}") } else { format!("the app closed the connection before it had the request: {error}") };
+        return Err(Failure::new(502, text));
+    }
+    let mut app = BufReader::new(Limited { stream, deadline });
+    let mut answer = None;
+    for _ in 0..MAX_INTERIM {
+        match http::read_answer(&mut app, head_bytes * ANSWER_HEAD_FACTOR) {
+            Ok(found) if (100..200).contains(&found.status) && found.status != 101 => {}
+            Ok(found) => {
+                answer = Some(found);
+                break;
+            }
+            Err(error) if error.is_timeout() => {
+                return Err(Failure { status: 504, text: format!("the app did not answer within {} seconds", instance.plan.run.limits.request_seconds), retry_after: Some(30), restart: true });
+            }
+            Err(ReadError::Closed) => return Err(Failure::new(502, "the app closed the connection without an answer")),
+            Err(ReadError::TooLarge) => return Err(Failure::new(502, format!("the answer of the app has a head over {} KiB", head_bytes * ANSWER_HEAD_FACTOR / 1024))),
+            Err(ReadError::Bad(why)) => return Err(Failure::new(502, format!("the app answered something that is no HTTP: {why}"))),
+            Err(other) => return Err(Failure::new(502, format!("the answer of the app cannot be read: {other:?}"))),
+        }
+    }
+    let Some(answer) = answer else { return Err(Failure::new(502, "the app answered with interim answers only")) };
+    let no_body = request.method == "HEAD" || matches!(answer.status, 204 | 304);
+    let body = if no_body {
+        Body::None
+    } else {
+        match http::framing(&answer.headers) {
+            Ok(Framing::Fixed(length)) => Body::Fixed(length),
+            Ok(Framing::Chunked) => Body::Chunked,
+            Ok(Framing::None) => Body::UntilClose,
+            Err(why) => return Err(Failure::new(502, format!("the app answered with a body length that cannot be read: {why}"))),
+        }
+    };
+    let reason = if !answer.reason.is_empty() && answer.reason.len() <= 64 && answer.reason.bytes().all(|b| (b' '..0x7f).contains(&b)) { answer.reason.clone() } else { http::reason(answer.status).to_string() };
+    let mut head = format!("HTTP/1.1 {} {reason}\r\nConnection: close\r\n", answer.status);
+    for (name, value) in &answer.headers {
+        if hop_by_hop(name) || name.eq_ignore_ascii_case("server") || name.eq_ignore_ascii_case("x-powered-by") {
+            continue;
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    *head_sent = true;
+    writer.write_all(head.as_bytes()).map_err(|error| Failure::new(499, format!("the visitor went away: {error}")))?;
+    let mut sink = Counting { inner: writer, count: 0 };
+    let copied: Result<(), ReadError> = match body {
+        Body::None => Ok(()),
+        Body::Fixed(length) => http::copy_fixed(&mut app, length, &mut sink),
+        Body::Chunked => http::read_chunked(&mut app, u64::MAX, &mut sink).map(|_| ()),
+        Body::UntilClose => io::copy(&mut app, &mut sink).map(|_| ()).map_err(ReadError::Io),
+    };
+    let _ = sink.flush();
+    let (note, restart) = match copied {
+        Ok(()) => (None, false),
+        Err(error) if Instant::now() >= deadline || error.is_timeout() => (Some(format!("the app did not finish its answer within {} seconds", instance.plan.run.limits.request_seconds)), true),
+        Err(error) => (Some(format!("the answer ended early: {error:?}")), false),
+    };
+    Ok(Done { status: answer.status, bytes: sink.count, note, restart })
+}
+
+/// Serves one request of a visitor. The answer is written to `writer`; `reader` holds the body. Returns whether the body of the
+/// request was read to its end (when it was not, the caller reads and drops what is left before it closes the connection).
+pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
+    let started = Instant::now();
+    let limits = &runner.context().limits;
+    let Some(site) = request.header("X-Azrun-Site") else {
+        refuse(writer, 400, "the request has no X-Azrun-Site header", None);
+        return false;
+    };
+    let version = match request.header("X-Azrun-Version") {
+        None => None,
+        Some(text) => match text.parse::<u64>() {
+            Ok(number) => Some(number),
+            Err(_) => {
+                refuse(writer, 400, "X-Azrun-Version is the number of a version", None);
+                return false;
+            }
+        },
+    };
+    let instance = match runner.lookup(site, version) {
+        Ok(instance) => instance,
+        Err(refusal) => {
+            refuse(writer, refusal.status, &refusal.text, refusal.retry_after);
+            return false;
+        }
+    };
+    let framing = match http::framing(&request.headers) {
+        Ok(framing) => framing,
+        Err(why) => {
+            refuse(writer, 400, why, None);
+            return false;
+        }
+    };
+    let run_limits = &instance.plan.run.limits;
+    let body_cap = run_limits.body_mb.saturating_mul(1024 * 1024);
+    let id = request_id(request);
+    let mut spool = Spool::new(runner.context().home.join("spool"), limits.memory_body_bytes, format!("{}-{id}", std::process::id()));
+    let too_large = format!("the body is over {} MiB, the limit of this site", run_limits.body_mb);
+    if framing != Framing::None && request.header("Expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
+        if matches!(framing, Framing::Fixed(length) if length > body_cap) {
+            refuse(writer, 413, &too_large, None);
+            return false;
+        }
+        let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = writer.flush();
+    }
+    let read = match framing {
+        Framing::None => Ok(()),
+        Framing::Fixed(length) if length > body_cap => Err(ReadError::BodyTooLarge),
+        Framing::Fixed(length) => http::copy_fixed(reader, length, &mut spool),
+        Framing::Chunked => http::read_chunked(reader, body_cap, &mut spool).map(|_| ()),
+    };
+    if let Err(error) = read {
+        match error {
+            ReadError::BodyTooLarge => refuse(writer, 413, &too_large, None),
+            ReadError::Bad(why) => refuse(writer, 400, why, None),
+            ReadError::Io(_) if spool.failed.is_some() => refuse(writer, 507, &format!("the runner cannot keep the body of the request: {}", spool.failed.as_deref().unwrap_or("")), Some(30)),
+            error if error.is_timeout() => refuse(writer, 408, "the body of the request did not arrive in time", None),
+            _ => {}
+        }
+        return false;
+    }
+    let inflight = match instance.admit() {
+        Ok(inflight) => inflight,
+        Err(refusal) => {
+            refuse(writer, refusal.status, &refusal.text, refusal.retry_after);
+            return true;
+        }
+    };
+    let queue = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
+    let permit = match instance.gate().acquire(1, queue, Duration::from_secs(run_limits.queue_seconds)) {
+        Ok(permit) => permit,
+        Err(why) => {
+            let text = if why == Denied::QueueFull { "the app is busy and its queue is full: try again in a moment" } else { "the app is busy: try again in a moment" };
+            refuse(writer, 503, text, Some(5));
+            return true;
+        }
+    };
+    let Some(port) = instance.port() else {
+        refuse(writer, 503, "the app is restarting: try again in a moment", Some(5));
+        return true;
+    };
+    let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
+    let mut head_sent = false;
+    let outcome = exchange(&instance, request, &id, &mut spool, port, writer, deadline, limits.head_bytes, &mut head_sent);
+    drop(permit);
+    drop(inflight);
+    let done = match outcome {
+        Ok(done) => done,
+        Err(failure) => {
+            if !head_sent {
+                refuse(writer, failure.status, &failure.text, failure.retry_after);
+            }
+            Done { status: failure.status, bytes: 0, note: Some(failure.text), restart: failure.restart }
+        }
+    };
+    if done.restart {
+        instance.restart("a request ran over its time");
+    }
+    let mut line = format!("{id} {} {} {} {}ms {}B v{}", request.method, request.path(), done.status, started.elapsed().as_millis(), done.bytes, instance.plan.version);
+    if let Some(note) = done.note {
+        line.push_str(&format!(" ({note})"));
+    }
+    instance.logs().line("request", &line);
+    true
+}
+
+#[cfg(test)]
+#[path = "forward_test.rs"]
+mod tests;
