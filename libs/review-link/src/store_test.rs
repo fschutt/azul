@@ -200,3 +200,21 @@ fn a_store_that_cannot_be_read_or_written_still_gives_a_key_and_says_so() {
     assert_ne!(key, [0; 32]);
     assert_eq!(said.len(), 2, "one for reading, one for keeping: {said:?}");
 }
+
+#[cfg(unix)]
+#[path = "../../storage/src/umask_child.rs"]
+mod umask_child;
+
+#[cfg(unix)]
+#[test]
+fn the_phone_file_is_0600_in_folders_of_0700_under_umask_002() {
+    use umask_child::{mode_bits, under_umask_002};
+
+    under_umask_002(module_path!(), "the_phone_file_is_0600_in_folders_of_0700_under_umask_002", |base| {
+        let path = base.join("phone").join("companion.txt");
+        let mut store = FileStore::new(&path);
+        store.save(&everything()).unwrap();
+        assert_eq!(mode_bits(&path), 0o600, "the phone file");
+        assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+    });
+}

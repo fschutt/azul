@@ -141,7 +141,7 @@ impl PhoneStore for FileStore {
     fn save(&mut self, stored: &Stored) -> Result<(), String> {
         use std::io::Write;
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
+            make_private_dirs(dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
         }
         let mut temporary = self.path.clone().into_os_string();
         temporary.push(".new");
@@ -256,6 +256,19 @@ fn from_hex_32(text: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// Makes `dir` and the folders above it that are missing, for this user alone (`rwx------` on Unix,
+/// whatever the umask is).
+fn make_private_dirs(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
 #[cfg(test)]
