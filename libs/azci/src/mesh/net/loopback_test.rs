@@ -974,10 +974,11 @@ async fn a_member_that_the_list_took_out_is_refused_on_the_connection_it_had_ope
     client::ping(&conn).await.unwrap();
     node.server.edit_list(|list| list.remove(&mac.id_hex())).unwrap();
     let why = client::ping(&conn).await.unwrap_err();
-    assert!(!why.is_empty(), "the ping of a machine that is out of the list is refused on its open connection");
+    assert!(why.contains("taken out of the list of members"), "the machine is told the reason: {why}");
     until("the box to say it refused the machine that is out", || node.server.said().iter().any(|l| l.contains("taken out of the list")).then_some(())).await;
     let (_second, again) = dial(&mac, &node).await;
-    assert!(client::ping(&again).await.is_err(), "a new connection of that machine is a stranger's and is refused");
+    let why = client::ping(&again).await.unwrap_err();
+    assert!(why.contains("not a member of the mesh"), "a new connection of that machine is a stranger's and is refused with the reason: {why}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

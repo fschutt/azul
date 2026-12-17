@@ -54,6 +54,18 @@ use super::{
 
 /// The close code of a connection from a machine that is not a member and has no business here.
 const NOT_ALLOWED: u32 = 2;
+/// The longest a refused machine has to read the reason before its connection is closed.
+const REFUSAL_READ: Duration = Duration::from_secs(2);
+
+/// Tells a machine why it is refused, waits until it read the answer, then closes its connection. A connection that is closed first
+/// drops the answer, and the machine says "connection lost" and not the reason.
+async fn refuse(conn: &Connection, send: &mut SendStream, why: &str) -> Result<(), String> {
+    let sent = send_json(send, &json!({"t": "error", "why": why})).await;
+    let _ = send.finish();
+    let _ = tokio::time::timeout(REFUSAL_READ, send.stopped()).await;
+    conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
+    sent
+}
 /// The close code of a connection that is refused because the machine is busy.
 const BUSY: u32 = 3;
 
@@ -778,14 +790,12 @@ impl Server {
         } else if kind == "about" {
             self.about_stream(&mut send).await
         } else if session.device.is_none() {
-            conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
             self.say(&format!("refused a {kind:?} request from {}: not a member", short(&session.remote)));
-            send_json(&mut send, &json!({"t": "error", "why": "this machine is not a member of the mesh"})).await
+            refuse(&conn, &mut send, "this machine is not a member of the mesh").await
         } else if !matches!(self.list_now().map(|signed| signed.list.find(&session.remote).is_some()), Ok(true)) {
             // the list as it is at this stream: a machine that was taken out after its connection came up is refused on that connection
-            conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
             self.say(&format!("refused a {kind:?} request from {}: its machine was taken out of the list", short(&session.remote)));
-            send_json(&mut send, &json!({"t": "error", "why": "this machine was taken out of the list of members of the mesh"})).await
+            refuse(&conn, &mut send, "this machine was taken out of the list of members of the mesh").await
         } else {
             match kind.as_str() {
                 "ping" => self.ping_stream(&mut send).await,
