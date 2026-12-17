@@ -587,4 +587,4 @@ pub fn sync(deck: &mut Deck, blocks: &[FlowBlock]) -> SyncReport {
 
 #[cfg(test)]
 #[path = "flow_test.rs"]
-mod flow_test;
+pub(crate) mod flow_test;

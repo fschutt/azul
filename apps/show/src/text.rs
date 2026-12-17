@@ -49,7 +49,7 @@ pub fn cell_id(element: u64, row: usize, col: usize) -> String {
     format!("{}-{row}-{col}", host_id(element))
 }
 
-fn rich_align(a: Align) -> RichAlign {
+pub(crate) fn rich_align(a: Align) -> RichAlign {
     match a {
         Align::Left => RichAlign::Left,
         Align::Center => RichAlign::Center,
@@ -58,13 +58,49 @@ fn rich_align(a: Align) -> RichAlign {
     }
 }
 
-fn model_align(a: RichAlign) -> Align {
+pub(crate) fn model_align(a: RichAlign) -> Align {
     match a {
         RichAlign::Left => Align::Left,
         RichAlign::Center => Align::Center,
         RichAlign::Right => Align::Right,
         RichAlign::Justify => Align::Justify,
     }
+}
+
+/// The runs of a paragraph as the editor holds them (a slide's run keeps the slide's own font: the
+/// editor's).
+#[must_use]
+pub fn runs_to_rich(runs: &[Run]) -> Vec<RichRun> {
+    runs.iter()
+        .filter(|r| !r.text.is_empty())
+        .map(|r| RichRun {
+            text: AzString::from(r.text.as_str()),
+            link: OptionString::None,
+            formats: RichFormats {
+                bold: r.bold,
+                italic: r.italic,
+                underline: r.underline,
+                strike: r.strike,
+                code: false,
+            },
+            font: RichFont::create(),
+        })
+        .collect()
+}
+
+/// The runs of an editor block as the deck keeps them: the four formats, the empty runs left out.
+#[must_use]
+pub fn runs_from_rich(runs: &[RichRun]) -> Vec<Run> {
+    runs.iter()
+        .filter(|r| !r.text.as_str().is_empty())
+        .map(|r| Run {
+            text: r.text.as_str().to_string(),
+            bold: r.formats.bold,
+            italic: r.formats.italic,
+            underline: r.formats.underline,
+            strike: r.formats.strike,
+        })
+        .collect()
 }
 
 /// The body as a rich-text document: one block per paragraph.
@@ -79,25 +115,7 @@ pub fn to_rich(body: &TextBody) -> RichTextDoc {
             } else {
                 RichBlockKind::Paragraph
             },
-            runs: p
-                .runs
-                .iter()
-                .filter(|r| !r.text.is_empty())
-                .map(|r| RichRun {
-                    text: AzString::from(r.text.as_str()),
-                    link: OptionString::None,
-                    formats: RichFormats {
-                        bold: r.bold,
-                        italic: r.italic,
-                        underline: r.underline,
-                        strike: r.strike,
-                        code: false,
-                    },
-                    // A slide's run keeps the slide's own font: the editor's.
-                    font: RichFont::create(),
-                })
-                .collect::<Vec<RichRun>>()
-                .into(),
+            runs: runs_to_rich(&p.runs).into(),
             align: rich_align(p.align),
             quote_depth: 0,
         })
@@ -126,19 +144,7 @@ pub fn set_from_rich(body: &mut TextBody, doc: &RichTextDoc) -> bool {
                 _ => (false, old_levels.get(i).copied().flatten().unwrap_or(0)),
             };
             Paragraph {
-                runs: block
-                    .runs
-                    .as_ref()
-                    .iter()
-                    .filter(|r| !r.text.as_str().is_empty())
-                    .map(|r| Run {
-                        text: r.text.as_str().to_string(),
-                        bold: r.formats.bold,
-                        italic: r.formats.italic,
-                        underline: r.formats.underline,
-                        strike: r.formats.strike,
-                    })
-                    .collect(),
+                runs: runs_from_rich(block.runs.as_ref()),
                 align: model_align(block.align),
                 bullet,
                 level: level.min(MAX_LEVEL),

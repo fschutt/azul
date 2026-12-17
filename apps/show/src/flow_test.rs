@@ -65,7 +65,7 @@ fn object(deck: &mut Deck, at: usize, after: usize, kind: ObjectKind) -> u64 {
 
 /// Three slides: a title slide, "Alpha" with two bullets and a picture after the first, "Beta" with one
 /// bullet and a table after it and a free shape.
-fn deck() -> Deck {
+pub(crate) fn deck() -> Deck {
     let mut deck = Deck::new("d", "Flow", Theme::office(), SlideSize::Wide);
     say(&mut deck, 0, PlaceholderRole::Title, "Intro");
     say(&mut deck, 0, PlaceholderRole::Subtitle, "Welcome");
@@ -102,7 +102,7 @@ fn element_ids(deck: &Deck) -> Vec<u64> {
 }
 
 /// The id of the one object element of slide `at` of that kind.
-fn object_id(deck: &Deck, at: usize, kind: ObjectKind) -> u64 {
+pub(crate) fn object_id(deck: &Deck, at: usize, kind: ObjectKind) -> u64 {
     deck.slides[at].elements.iter().find(|e| e.object_kind() == Some(kind)).expect("an object").id
 }
 
