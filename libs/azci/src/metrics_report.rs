@@ -396,9 +396,9 @@ fn seconds(ms: u64) -> String {
 
 fn memory(kb: u64) -> String {
     if kb >= 1024 * 1024 {
-        format!("{:.1} GB", kb as f64 / 1024.0 / 1024.0)
+        format!("{:.1} GiB", kb as f64 / 1024.0 / 1024.0)
     } else {
-        format!("{:.0} MB", kb as f64 / 1024.0)
+        format!("{:.0} MiB", kb as f64 / 1024.0)
     }
 }
 

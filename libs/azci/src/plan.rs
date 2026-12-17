@@ -514,7 +514,7 @@ pub(crate) fn this_arch() -> Arch {
     }
 }
 
-/// The memory of this machine in MB, 0 when it cannot be told.
+/// The memory of this machine in MiB, 0 when it cannot be told.
 pub(crate) fn memory_mb() -> u64 {
     if let Ok(text) = fs::read_to_string("/proc/meminfo") {
         let kb = text
@@ -842,7 +842,7 @@ pub struct PlanJob {
     pub compile_steps: usize,
     /// The crates over the cap of a wasm step that its cargo commands compile (with a lane model).
     pub over_cap: Vec<OverCap>,
-    /// The largest heap, in MB on the native compiler, of a crate of the lane table that its cargo commands compile (0: none).
+    /// The largest heap, in MiB on the native compiler, of a crate of the lane table that its cargo commands compile (0: none).
     pub peak_mb: u64,
     /// Seconds of the steps with a cargo command that compiles, from the steps of the cost model. `None`: the model has no
     /// step seconds for this job, or a compiling step of the workflow is not among them: then the whole job counts.
@@ -1283,12 +1283,12 @@ struct NodeState {
     tools: BTreeSet<String>,
     setup_paid: BTreeMap<Os, u64>,
     fetched: BTreeSet<String>,
-    /// The memory the jobs placed here hold while they run: (from, to, MB).
+    /// The memory the jobs placed here hold while they run: (from, to, MiB).
     memory: Vec<(u64, u64, u64)>,
 }
 
 impl NodeState {
-    /// `None` when `need` MB fit beside the jobs that run in `from..to`, else the first second at which one of them lets go
+    /// `None` when `need` MiB fit beside the jobs that run in `from..to`, else the first second at which one of them lets go
     /// of its memory.
     fn memory_clear(&self, from: u64, to: u64, need: u64, capacity: u64) -> Option<u64> {
         let overlapping: Vec<&(u64, u64, u64)> = self.memory.iter().filter(|span| span.0 < to && span.1 > from).collect();
@@ -1411,7 +1411,7 @@ impl Scheduler<'_> {
                         format!(" (and the job runs on {}, this node is {})", arch_name(job.arch), arch_name(node.arch))
                     };
                     return Some(format!(
-                        "{} is over the {} MB of a wasm step: it needs the native lane, a node with {} MB that allows native steps and has the lockdown{arch}",
+                        "{} is over the {} MiB of a wasm step: it needs the native lane, a node with {} MiB that allows native steps and has the lockdown{arch}",
                         crates.join(", "),
                         lanes.cap_mb,
                         lanes.native_memory_mb
@@ -1808,9 +1808,9 @@ fn count(n: usize) -> String {
 
 fn bytes_text(bytes: u64) -> String {
     if bytes >= 1 << 30 {
-        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
     } else if bytes >= 1 << 20 {
-        format!("{} MB", bytes >> 20)
+        format!("{} MiB", bytes >> 20)
     } else {
         "0".to_string()
     }
@@ -1818,9 +1818,9 @@ fn bytes_text(bytes: u64) -> String {
 
 fn memory_text(mb: u64) -> String {
     if mb == 0 {
-        "? GB".to_string()
+        "? GiB".to_string()
     } else {
-        format!("{} GB", mb.div_ceil(1 << 10))
+        format!("{} GiB", mb.div_ceil(1 << 10))
     }
 }
 
@@ -2002,7 +2002,7 @@ impl Plan {
                 *peak = (*peak).max(c.peak_mb);
             }
         }
-        let list: Vec<String> = crates.iter().map(|(name, mb)| format!("{name} ({mb} MB)")).collect();
+        let list: Vec<String> = crates.iter().map(|(name, mb)| format!("{name} ({mb} MiB)")).collect();
         let mut out = format!("{}\n", lanes.line());
         let placed = self.jobs.iter().zip(&self.placed).filter(|(_, p)| p.is_some()).count();
         let scaled = self.jobs.iter().zip(&self.placed).filter(|(j, p)| p.is_some() && j.compile_steps > 0).count();

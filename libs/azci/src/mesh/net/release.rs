@@ -188,7 +188,7 @@ impl Release {
             return Err(format!("{:?} is not the name of a file", release.id));
         }
         if !(MIN_RELEASE_BYTES..=MAX_RELEASE_BYTES).contains(&release.size) {
-            return Err(format!("a release of {} bytes; a file of AzCI is {} to {} MB", release.size, MIN_RELEASE_BYTES >> 20, MAX_RELEASE_BYTES >> 20));
+            return Err(format!("a release of {} bytes; a file of AzCI is {} to {} MiB", release.size, MIN_RELEASE_BYTES >> 20, MAX_RELEASE_BYTES >> 20));
         }
         Ok(release)
     }
@@ -288,7 +288,7 @@ pub fn publish(home: &Home, owner: &Owner, file: &Path, version: &str, target: &
     }
     let meta = fs::metadata(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if !meta.is_file() || !(MIN_RELEASE_BYTES..=MAX_RELEASE_BYTES).contains(&meta.len()) {
-        return Err(format!("{} is not a file of {} to {} MB", file.display(), MIN_RELEASE_BYTES >> 20, MAX_RELEASE_BYTES >> 20));
+        return Err(format!("{} is not a file of {} to {} MiB", file.display(), MIN_RELEASE_BYTES >> 20, MAX_RELEASE_BYTES >> 20));
     }
     let mut head = [0u8; 4];
     fs::File::open(file).and_then(|mut f| f.read_exact(&mut head)).map_err(|e| format!("{}: {e}", file.display()))?;

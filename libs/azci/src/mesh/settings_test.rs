@@ -27,6 +27,10 @@ fn sizes_are_whole_numbers_with_a_unit() {
     assert_eq!(parse_size_mb("512M").unwrap(), 512);
     assert_eq!(parse_size_mb("20G").unwrap(), 20 * 1024);
     assert_eq!(parse_size_mb(" 1T ").unwrap(), 1024 * 1024);
+    assert_eq!(parse_size_mb("512MiB").unwrap(), 512);
+    assert_eq!(parse_size_mb("2GiB").unwrap(), 2048);
+    assert_eq!(parse_size_mb("1TiB").unwrap(), 1024 * 1024);
+    assert_eq!(parse_size_mb("512MB").unwrap(), 512);
     for bad in ["", "abc", "1.5G", "20X", "-1", "99999999999999999999"] {
         assert!(parse_size_mb(bad).is_err(), "{bad:?}");
     }

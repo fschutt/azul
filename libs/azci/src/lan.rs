@@ -394,7 +394,7 @@ pub fn hint_text(suggestion: &Suggestion, estimate: &Estimate) -> String {
     };
     let memory = (device.announced.memory_mb + 512) >> 10;
     format!(
-        "AzCI: {ahead}about {} here, about {} on {} ({}, {} cores, {memory} GB), which runs AzCI on this network.\n\
+        "AzCI: {ahead}about {} here, about {} on {} ({}, {} cores, {memory} GiB), which runs AzCI on this network.\n\
          AzCI: model output: {}; {} is assumed idle and as fast as this machine; nothing was sent there.\n\
          AzCI: to use it, once: azci node add <user>@{} --lan --host-key SHA256:... --key <file>   (the key of its sshd: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub, run there). All of them: azci node discover",
         duration_text(suggestion.here_s),
@@ -496,7 +496,7 @@ pub fn discover_text(devices: &[Device], answers: &dyn Fn(&Device) -> bool, node
         let a = &d.announced;
         let ssh = if a.ssh == 0 { "-".to_string() } else { a.ssh.to_string() };
         text.push_str(&format!(
-            "\n{:<16} {:<8} {:<6} {:>5}  {:>4} GB  {:<15}  {:<4}  {:<6}  {why}",
+            "\n{:<16} {:<8} {:<6} {:>5}  {:>4} GiB  {:<15}  {:<4}  {:<6}  {why}",
             d.name(),
             plan::os_name(a.os),
             plan::arch_name(a.arch),
@@ -595,7 +595,7 @@ pub fn announce_round(
         if known.insert(device.name().to_string()) {
             let a = &device.announced;
             lines.push(format!(
-                "heard {}: {} {}, {} cores, {} GB, {}{}",
+                "heard {}: {} {}, {} cores, {} GiB, {}{}",
                 device.name(),
                 plan::os_name(a.os),
                 plan::arch_name(a.arch),
@@ -660,7 +660,7 @@ pub fn announce(store: &Store, args: &[String]) -> Result<(), String> {
     let announcement = Announcement::of_this_machine(name, ssh);
     let mut source = Mdns::start(Some((&announcement, address)))?;
     crate::say(&format!(
-        "announcing {} on this network: {} {}, {} cores, {} GB, ssh {}, at {address}. Stop it with Ctrl-C",
+        "announcing {} on this network: {} {}, {} cores, {} GiB, ssh {}, at {address}. Stop it with Ctrl-C",
         announcement.name,
         plan::os_name(announcement.os),
         plan::arch_name(announcement.arch),

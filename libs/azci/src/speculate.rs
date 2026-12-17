@@ -49,12 +49,12 @@ pub fn most_trace_bytes_for(value: Option<&str>) -> u64 {
     }
 }
 
-/// A size for a line: megabytes from one, else kilobytes.
+/// A size for a line: mebibytes from one, else kibibytes.
 pub fn size_text(bytes: u64) -> String {
     if bytes >= 1 << 20 {
-        format!("{} MB", bytes >> 20)
+        format!("{} MiB", bytes >> 20)
     } else {
-        format!("{} KB", bytes >> 10)
+        format!("{} KiB", bytes >> 10)
     }
 }
 

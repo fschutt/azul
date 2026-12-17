@@ -247,7 +247,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
             server.say(&format!("created the network {net_name} (id {net_id}): this machine (\"{name}\") holds its owner key ({}).", server.home.owner_key_file().display()));
         }
         server.say(&format!("AzCI machine \"{name}\" is serving as {role}; the list of members is at epoch {epoch}, owner fingerprint {owner_note}."));
-        server.say(&format!("  id {id}, port {port}, disk maximum {} MB ({disk_source})", limit >> 20));
+        server.say(&format!("  id {id}, port {port}, disk maximum {} MiB ({disk_source})", limit >> 20));
         server.say(&format!("  another machine on this network joins with:  azci join {net_name} --lan"));
         server.say(&format!("  without multicast:                         azci join {net_name} --at {id}@{at}:{port}"));
         server.say(&format!("A request to join shows here and in `azci node requests`; it stays open {} minutes and is never accepted by itself.", lifetime.as_secs() / 60));
@@ -567,7 +567,7 @@ fn print_machines(machines: &[Value]) {
             crate::say(&format!("{name:<16} {role:<9} this machine ({}){listening}", short(&text(m, "id"))));
         } else if m.get("online").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!(
-                "{name:<16} {role:<9} online   {} {}, {} cores, disk maximum {} MB, {} MB free, {} job(s) running, azci {}, epoch {}",
+                "{name:<16} {role:<9} online   {} {}, {} cores, disk maximum {} MiB, {} MiB free, {} job(s) running, azci {}, epoch {}",
                 text(m, "os"),
                 text(m, "arch"),
                 number(m, "cores"),

@@ -169,7 +169,7 @@ items = [
 ]
 terminal = [
   "$ azci plan rust.yml --manifest tools.json --costs costs.toml",
-  "not connected to a remote network: jobs can only run on this machine (4 cores, 16 GB)",
+  "not connected to a remote network: jobs can only run on this machine (4 cores, 16 GiB)",
   "231 jobs, 12 levels. 4 can start at once; the other 227 wait for their `needs`.",
   "...",
   "13 jobs can run here, 201 cannot, 8 need a machine that allows native steps",

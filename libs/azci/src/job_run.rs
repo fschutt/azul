@@ -894,8 +894,8 @@ pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Rea
             let peak = largest.entry(c.name.as_str()).or_default();
             *peak = (*peak).max(c.peak_mb);
         }
-        let crates: Vec<String> = largest.iter().map(|(name, mb)| format!("{name} ({mb} MB)")).collect();
-        return Some((Reason::Memory, format!("{} over the {} MB of a wasm instance; {}", crates.join(", "), lanes.cap_mb, lanes.source)));
+        let crates: Vec<String> = largest.iter().map(|(name, mb)| format!("{name} ({mb} MiB)")).collect();
+        return Some((Reason::Memory, format!("{} over the {} MiB of a wasm instance; {}", crates.join(", "), lanes.cap_mb, lanes.source)));
     }
     commands.iter().find_map(check::reason_of_command)
 }

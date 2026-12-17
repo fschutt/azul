@@ -76,15 +76,15 @@ fn over_the_maximum_the_oldest_go_first_and_the_newest_stays() {
     let third = job(&store, Status::Failed, 3 * MB as usize);
     let newest = job(&store, Status::Passed, 3 * MB as usize);
     let swept = sweep(&store, &policy(3, 7), now_ms());
-    assert_eq!(swept.folders, 2, "12 MB held, 7 MB allowed: the two oldest go");
+    assert_eq!(swept.folders, 2, "12 MiB held, 7 MiB allowed: the two oldest go");
     assert_eq!(swept.bytes, 6 * MB);
     assert_eq!(swept.over, Some((12 * MB, 7 * MB)));
     assert!(!has_work(&first) && !has_work(&second));
     assert!(has_work(&third) && has_work(&newest));
     assert!(first.work_removed().expect("a reason").contains("over their maximum"));
     let line = swept.line().expect("a line");
-    assert!(line.starts_with("removed 2 job folders of finished runs, 6 MB"), "{line}");
-    assert!(line.contains("held 12 MB, the maximum is 7 MB ([jobs] max_mb of ci.toml)"), "{line}");
+    assert!(line.starts_with("removed 2 job folders of finished runs, 6 MiB"), "{line}");
+    assert!(line.contains("held 12 MiB, the maximum is 7 MiB ([jobs] max_mb of ci.toml)"), "{line}");
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn the_policy_reads_ci_toml_and_brings_values_into_range() {
     fs::write(store.root.join("ci.toml"), "[jobs]\nkeep_failed = 500\nmax_mb = 100\n").expect("settings");
     let (capped, notes) = Policy::load(&store);
     assert_eq!(capped.keep_failed, 100);
-    assert_eq!(capped.max_bytes, 512 * MB, "the floor of a maximum is 512 MB");
+    assert_eq!(capped.max_bytes, 512 * MB, "the floor of a maximum is 512 MiB");
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].contains("[jobs] keep_failed 500 is over the most, 100"), "{notes:?}");
     assert!(notes[1].contains("[jobs] max_mb"), "{notes:?}");
@@ -180,8 +180,8 @@ fn the_policy_reads_ci_toml_and_brings_values_into_range() {
 
 #[test]
 fn sizes_are_told_in_mb_and_in_gb() {
-    assert_eq!(size_text(300 * MB), "300 MB");
-    assert_eq!(size_text(1181116006), "1.1 GB");
+    assert_eq!(size_text(300 * MB), "300 MiB");
+    assert_eq!(size_text(1181116006), "1.1 GiB");
     let one = Swept { folders: 1, bytes: 2 * MB, over: None };
-    assert_eq!(one.line().as_deref(), Some("removed 1 job folder of finished runs, 2 MB"));
+    assert_eq!(one.line().as_deref(), Some("removed 1 job folder of finished runs, 2 MiB"));
 }

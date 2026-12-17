@@ -1116,7 +1116,7 @@ impl Server {
         if !self.blobs.has(tree) {
             let size = blobs::stat(conn, tree).await?;
             if size > 64 << 20 {
-                return Err(format!("the list of files is {} MB; the most is 64 MB", size >> 20));
+                return Err(format!("the list of files is {} MiB; the most is 64 MiB", size >> 20));
             }
             blobs::make_room(&self.blobs, size, self.limit_bytes, &keep)?;
             blobs::fetch(conn, &self.blobs, &[Want { id: tree.to_string(), size }], &mut |_done: u64, _total: u64| {}).await?;
@@ -1152,7 +1152,7 @@ impl Server {
         let mut all = wants;
         all.extend(tool_wants.iter().cloned());
         if all.iter().any(|w| !self.blobs.has(&w.id)) {
-            self.say(&format!("fetching {} files ({} MB) from the submitter", all.len(), need >> 20));
+            self.say(&format!("fetching {} files ({} MiB) from the submitter", all.len(), need >> 20));
         }
         blobs::fetch(conn, &self.blobs, &all, &mut |_done: u64, _total: u64| {}).await?;
         if let Some(store) = &self.store {
@@ -1204,7 +1204,7 @@ fn list_outputs(finished: &Finished) -> Result<Outputs, String> {
         }
         total = total.saturating_add(meta.len());
         if total > MAX_OUTPUT_BYTES {
-            return Err(format!("the files of the job are over {} GB; none come back", MAX_OUTPUT_BYTES >> 30));
+            return Err(format!("the files of the job are over {} GiB; none come back", MAX_OUTPUT_BYTES >> 30));
         }
         let id = blobs::id_of_file(&path)?;
         #[cfg(unix)]
