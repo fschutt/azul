@@ -19,6 +19,14 @@ fn a_mac_tells_its_memory() {
     assert!(memory_bytes().is_some_and(|bytes| bytes >= 1 << 30));
 }
 
+#[test]
+fn a_signal_is_told_as_its_number_and_its_name() {
+    assert_eq!(signal_text(9), "9 SIGKILL");
+    assert_eq!(signal_text(15), "15 SIGTERM");
+    assert_eq!(signal_text(11), "11 SIGSEGV");
+    assert_eq!(signal_text(64), "64");
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{process::Command, time::Duration};
@@ -50,5 +58,25 @@ mod unix {
         let code = run_limited(&mut command, Duration::from_millis(200), Duration::from_millis(500)).unwrap();
         assert_eq!(code, Some(LIMIT_EXIT));
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_end_of_a_command_is_its_code_the_limit_or_the_signal() {
+        let run = |script: &str, limit_ms: u64| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            run_limited_how(&mut command, Duration::from_millis(limit_ms), Duration::from_secs(5)).unwrap()
+        };
+        assert_eq!(run("exit 7", 20_000), Ended::Code(7));
+        assert_eq!(run("kill -9 $$", 20_000), Ended::Signal(9));
+        assert_eq!(run("kill -15 $$", 20_000), Ended::Signal(15));
+        assert_eq!(run("sleep 30", 300), Ended::Limit);
+    }
+
+    #[test]
+    fn a_command_that_a_signal_ends_answers_none_in_run_limited() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -9 $$"]);
+        assert_eq!(run_limited(&mut command, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), None);
     }
 }

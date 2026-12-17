@@ -35,6 +35,8 @@ pub struct StepRun {
     pub tail: Vec<String>,
     /// The exit code, when the guest gave one.
     pub exit: Option<i32>,
+    /// The limit of the step ended the guest job: AzCI asked it to stop.
+    pub limited: bool,
 }
 
 /// How many lines of the end of a log are kept, and how many bytes are read for them.
@@ -105,6 +107,7 @@ impl Workspace {
         // `ci cancel` looks here for the guest that is going
         let _ = fs::write(self.job.dir.join("current"), job.code.to_string());
         runner::launch(store, &job, &[])?;
+        let mut limited = false;
         let state = match limit_s {
             None => runner::wait(&job),
             Some(limit) => {
@@ -112,6 +115,7 @@ impl Workspace {
                 while !job.state().status.is_final() {
                     if began.elapsed().as_secs() >= limit && !job.cancel_requested() {
                         let _ = job.request_cancel();
+                        limited = true;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -136,6 +140,6 @@ impl Workspace {
         }
         let tail = tail_of(&job.log_path());
         let exit = state.exit;
-        Ok(StepRun { code: job.code, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit })
+        Ok(StepRun { code: job.code, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit, limited })
     }
 }

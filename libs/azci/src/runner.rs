@@ -6,6 +6,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::Duration,
 };
@@ -335,6 +339,48 @@ fn secrets_from_stdin() -> Result<secrets::Values, String> {
     secrets::unpack(&packed)
 }
 
+/// How long the supervisor waits between two beats.
+pub const BEAT_EVERY_MS: u64 = 1_000;
+
+/// Beats for a job on a thread of its own while the supervisor does a long task (compiling the modules of the tools, copying
+/// files, waiting for Wasmer). The thread ends when the value is dropped.
+pub struct Heartbeat {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Heartbeat {
+    pub fn start(job: &Job, every: Duration) -> Heartbeat {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (job, flag) = (job.clone(), stop.clone());
+        let slice = Duration::from_millis(50).min(every);
+        let thread = thread::spawn(move || loop {
+            let mut waited = Duration::ZERO;
+            while waited < every {
+                if flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(slice);
+                waited += slice;
+            }
+            if flag.load(Ordering::Relaxed) {
+                return;
+            }
+            job.beat();
+        });
+        Heartbeat { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The supervisor: runs Wasmer, records how it ended, kills it when asked to.
 pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let values = secrets_from_stdin();
@@ -351,6 +397,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     state.started_ms = now_ms();
     job.beat();
     job.write_state(&state).map_err(|e| e.to_string())?;
+    // the beats go on while the modules are compiled and while Wasmer runs
+    let _heartbeat = Heartbeat::start(job, Duration::from_millis(BEAT_EVERY_MS));
 
     // the files as they are now, to tell afterwards what the job wrote
     let before = job
@@ -450,7 +498,6 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: program.clone() });
                 Sampler::start(child.id(), &job.work(), Duration::from_millis(config.interval_ms), channel.clone())
             });
-            let mut ticks = 0u32;
             let outcome = loop {
                 if job.cancel_requested() {
                     let _ = child.kill();
@@ -459,16 +506,15 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 }
                 match child.try_wait() {
                     Ok(Some(end)) if end.success() => break (Status::Passed, Some(0)),
-                    Ok(Some(end)) => break (Status::Failed, end.code()),
+                    Ok(Some(end)) => {
+                        state.signal = crate::system::signal_of(&end);
+                        break (Status::Failed, end.code());
+                    }
                     Ok(None) => {}
                     Err(why) => {
                         eprintln!("AzCI: waiting for Wasmer: {why}");
                         break (Status::Failed, None);
                     }
-                }
-                ticks = ticks.wrapping_add(1);
-                if ticks % 20 == 0 {
-                    job.beat();
                 }
                 thread::sleep(Duration::from_millis(50));
             };

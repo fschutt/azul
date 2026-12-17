@@ -30,7 +30,7 @@ use crate::{
     metrics_cmd, metrics_flow,
     expr::Tri,
     follow::{self, StepLine},
-    job::{seconds, Code, Spec, Store},
+    job::{seconds, Code, Spec, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
     lanes::{LaneModel, Reason},
     runner, secrets,
@@ -39,6 +39,7 @@ use crate::{
     step_class::{self, Class, Context as ClassContext, PathState},
     step_plan,
     stepwise::{tail_of, Workspace},
+    system::{signal_text, Ended, LIMIT_EXIT},
     tool_use, workaround,
     workflow::{self, Arch, Job, What, Workflow},
 };
@@ -382,6 +383,9 @@ impl Place {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ran {
     pub exit: Option<i32>,
+    /// What ended the command when something other than the command ended it: the limit with its value, a signal with its number and
+    /// name, the loss of the guest job.
+    pub stopped: Option<String>,
     pub ms: u64,
     pub tail: Vec<String>,
 }
@@ -397,6 +401,43 @@ pub trait Exec {
     fn begin(&mut self, _total: usize) {}
     /// A step has ended (also one that was left out): whoever follows the job may be told.
     fn progress(&mut self, _report: &StepReport) {}
+}
+
+/// The limit of a step as the text of a report.
+fn limit_text(limit_s: u64) -> String {
+    format!("the step limit of {limit_s} s ended it")
+}
+
+/// A signal as the text of a report: `signal 9 SIGKILL ended it`.
+fn signal_stop(signal: i32) -> String {
+    format!("signal {} ended it", signal_text(signal))
+}
+
+fn unknown_stop() -> String {
+    "the step ended and its exit code is unknown".to_string()
+}
+
+/// What ended a guest job when something other than the step ended it: the limit of the step, a request to cancel, the loss of the job
+/// (its heartbeat is older than `LOST_AFTER_MS`), or a signal.
+pub fn guest_stop(status: Status, exit: Option<i32>, signal: Option<i32>, limited: bool, limit_s: u64) -> Option<String> {
+    match (status, exit, signal) {
+        (Status::Cancelled, _, _) if limited => Some(limit_text(limit_s)),
+        (Status::Cancelled, _, _) => Some("a request to cancel ended it".to_string()),
+        (Status::Lost, _, _) => Some(format!("the heartbeat of the job stopped for {} s", LOST_AFTER_MS / 1000)),
+        (Status::Failed, None, Some(signal)) => Some(signal_stop(signal)),
+        (Status::Failed, None, None) => Some(unknown_stop()),
+        _ => None,
+    }
+}
+
+/// How a command ended, for the reason of a failed step: its exit code, and what stopped it when something else ended it.
+pub fn end_text(exit: Option<i32>, stopped: Option<&str>) -> String {
+    match (stopped, exit) {
+        (Some(stopped), Some(code)) => format!("{stopped} (exit {code})"),
+        (Some(stopped), None) => stopped.to_string(),
+        (None, Some(code)) => format!("exit {code}"),
+        (None, None) => unknown_stop(),
+    }
 }
 
 /// Each step in a guest of its own, on the folder the steps before it left.
@@ -421,7 +462,8 @@ impl Exec for GuestExec<'_> {
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
-        Ok(Ran { exit, ms: run.wall_ms, tail: run.tail })
+        let stopped = guest_stop(run.state.status, exit, run.state.signal, run.limited, limit_s);
+        Ok(Ran { exit, stopped, ms: run.wall_ms, tail: run.tail })
     }
 
     fn begin(&mut self, total: usize) {
@@ -476,11 +518,17 @@ impl Exec for NativeExec {
         }
         let began = Instant::now();
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
-        let exit = crate::system::run_limited(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
+        let ended = crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
         let _ = fs::remove_file(&log);
-        Ok(Ran { exit, ms, tail })
+        let (exit, stopped) = match ended {
+            Ended::Code(code) => (Some(code), None),
+            Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
+            Ended::Signal(signal) => (None, Some(signal_stop(signal))),
+            Ended::Unknown => (None, Some(unknown_stop())),
+        };
+        Ok(Ran { exit, stopped, ms, tail })
     }
 }
 
@@ -1072,10 +1120,7 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
                 report.state = StepState::Passed;
             } else {
                 report.state = StepState::Failed;
-                report.reason = match ran.exit {
-                    Some(code) => format!("exit {code}: {}", reason_of_failure(&report.tail, exec.place())),
-                    None => format!("ended by a signal or a limit: {}", reason_of_failure(&report.tail, exec.place())),
-                };
+                report.reason = format!("{}: {}", end_text(ran.exit, ran.stopped.as_deref()), reason_of_failure(&report.tail, exec.place()));
             }
         }
         Err(why) => {
