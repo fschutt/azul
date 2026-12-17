@@ -151,8 +151,11 @@ pub fn is_held_open(e: &io::Error) -> bool {
 }
 
 /// Whether another app holds `file` locked against a reader - it is being written. On Unix a shared
-/// lock of ours is asked for without waiting and kept until the file is closed: `flock` is advisory,
-/// so ours stands in nobody's way. Windows' locks are mandatory: a shared lock of ours would deny
+/// lock of ours is asked for with a try that returns at once, and it is let go as soon as the answer
+/// is known: `flock` is advisory, and a program that takes an exclusive lock of the file (`flock -x`,
+/// a daemon, a cron wrapper) is served at once, whatever the length of the read after the probe. A
+/// write that starts after the probe shows in the size and the times, which the reader compares after
+/// its read. Windows' locks are mandatory: a shared lock of ours would deny
 /// every other writer of the file for as long as it is read (a log, a database, a file an editor saves
 /// in place failed with a lock violation while the sync hashed it, AZ-W8), so there none is taken, and
 /// a read of a range another app has locked fails with a lock violation ([`is_held_open`]), which the
@@ -162,10 +165,17 @@ pub fn is_held_open(e: &io::Error) -> bool {
 pub fn held_by_another(file: &File) -> bool {
     #[cfg(unix)]
     {
-        matches!(
-            file.try_lock_shared(),
-            Err(std::fs::TryLockError::WouldBlock)
-        )
+        match file.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Ok(()) => {
+                // The answer is known: the lock of the probe is let go here. A failure to let go
+                // leaves it to the close of the file, which is the end of the read as well.
+                let _ = file.unlock();
+                false
+            }
+            // A disk that lacks locks answers an error: the file is taken as free.
+            Err(_) => false,
+        }
     }
     #[cfg(not(unix))]
     {
