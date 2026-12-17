@@ -171,3 +171,17 @@ fn a_store_without_the_column_has_nothing_recorded() {
     assert_eq!(tools[0].provenance, Provenance::NotRecorded);
     assert!(tools[0].variables.is_empty());
 }
+
+#[test]
+fn the_usage_line_of_a_missing_verb_is_one_ascii_line_that_names_the_help() {
+    for args in [vec![], vec!["nonsense".to_string()], vec!["ls".to_string(), "extra".to_string()]] {
+        let line = command(&args).unwrap_err();
+        assert!(line.is_ascii() && !line.contains('\n'), "{line:?}");
+        assert!(!line.contains(" | azci "), "{line:?}");
+        assert!(line.contains("`azci tool --help`"), "{line:?}");
+    }
+    let help = crate::help::requested(&["tool".to_string(), "--help".to_string()]).unwrap().unwrap();
+    for verb in ["ls", "replicate", "fetch", "pack", "artifact"] {
+        assert!(help.contains(&format!("azci tool {verb}")), "the help of azci tool names {verb}");
+    }
+}
