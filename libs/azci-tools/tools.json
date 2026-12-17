@@ -1321,6 +1321,7 @@
       "fork": {
         "repo": "https://github.com/fschutt/wild",
         "branch": "ci-wip/wasi-chmod",
+        "tag": "azlin-wild-0.11.0-chmod-1",
         "commit": "f6430bed7e7a1c6dd8adb48c6168199e4a29d6fb",
         "base": "https://github.com/wild-linker/wild at 0d47817b995e520e15be98486731089770bf6623"
       },

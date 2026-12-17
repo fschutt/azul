@@ -1,6 +1,9 @@
 ;; Reproduction: a file that a program made on a mounted folder gets the execute bit through fd_chmod.
 ;;   mkdir app && wasmer run fd-chmod.wat --volume ./app:/app && ls -l app/out     (-rwxr-xr-x)
 ;; An engine without the call stops at the start: unknown import wasix_32v1.fd_chmod.
+;; NOTE: the program takes the descriptor 3 as the root folder, with the path app/out below it, as hard-link.wat does. Measured on the box with a test engine (v7.6.0 plus the
+;; eight patches that are not napi plus fd_chmod with the first mask, 17 Dec 2026): fd 3 was the root folder and app/out got -rwxr-xr-x. A run on an engine built from the
+;; patch files of tools.json (a run id) is not recorded yet.
 (module
   (import "wasi_snapshot_preview1" "path_open"
     (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))

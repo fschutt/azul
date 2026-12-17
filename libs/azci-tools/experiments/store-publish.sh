@@ -121,8 +121,10 @@ case "$MODE" in
     check_runs $IDS || exit 1
     sudo apt-get install -y -qq zstd >/dev/null 2>&1
     # Every tool but the patched Wasmer. The engines come from the runs that built and tested them (INGEST_RUNS); store-join.py stops when one is missing.
+    # A row with get "fork" (a program from a pinned commit of our fork, for example wild) has no build path in ingest.sh yet: it is not listed here, so
+    # that it does not end as ok:false and a missing file in the regress run. The row stays in tools.json as the record of what was built and tested.
     NAMES="$(python3 -I -c 'import json,sys
-print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["get"] != "no" and t["name"] != "wasmer"))' libs/azci-tools/tools.json)"
+print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["get"] not in ("no", "fork") and t["name"] != "wasmer"))' libs/azci-tools/tools.json)"
     echo "ingest.sh for: $NAMES"
     # shellcheck disable=SC2086 # word splitting on purpose, globbing is off
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN bash libs/azci-tools/ingest.sh $NAMES > azci-ingest.log 2>&1

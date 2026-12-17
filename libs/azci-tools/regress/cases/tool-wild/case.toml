@@ -18,4 +18,5 @@ exit = 0
 stdout_has = ["Wild 0.11.0 0d47817b995e520e15be98486731089770bf6623-modified"]
 
 [stock]
-result = "unknown"
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-17, upstream release (darwin-arm64), wild-chmod.wasm --version: the module is refused with unknown import wasix_32v1.fd_chmod"
