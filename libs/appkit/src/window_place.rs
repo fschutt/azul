@@ -146,11 +146,12 @@ pub fn load(path: &Path) -> Option<WindowPlace> {
 }
 
 /// Keeps `place` at `path`: written beside it, then moved over it ([`azul_storage::durable::
-/// replace_cache`]), so a crash never leaves half a file. A place is read back with a check
+/// replace_cache_private`]), so a crash never leaves half a file. A place is read back with a check
 /// ([`WindowPlace::parse`]: a file that is no place is none), so it takes the rename only, not a
-/// sync of the disk on every move of the window.
+/// sync of the disk on every move of the window. The file is `rw-------` and the folders made on
+/// the way are `rwx------`.
 pub fn save(path: &Path, place: &WindowPlace) -> std::io::Result<()> {
-    azul_storage::durable::replace_cache(path, place.to_json().as_bytes())
+    azul_storage::durable::replace_cache_private(path, place.to_json().as_bytes())
 }
 
 #[cfg(test)]
