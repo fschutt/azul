@@ -1757,3 +1757,7 @@ mod facade_imports_tests;
 #[cfg(test)]
 #[path = "plain_values_test.rs"]
 mod plain_values_tests;
+
+#[cfg(test)]
+#[path = "transformers_bound_test.rs"]
+mod transformers_bound_tests;
