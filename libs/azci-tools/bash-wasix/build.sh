@@ -4,7 +4,9 @@
 # The tree of wasix-bash holds the generated files (y.tab.c, syntax.c, builtins/builtext.h and the .c file of each builtin)
 # and its own Makefiles, which name clang-19 and the sysroot of an older wasix-libc. This script compiles the same file lists
 # (the OBJS of the top Makefile) with the same defines and include folders, with wasixcc and the sysroot that wasixcc brings.
-# Controls: CC (default wasixcc), AZCI_JOBS (compile jobs, default 2), AZCI_SYNTAX_ONLY=1 (stop after the syntax pass), AZCI_ONLY_LINK=1 (link the object files of an earlier run); WASIXCC_* settings of the caller are kept.
+# Controls: CC (default wasixcc), AZCI_JOBS (compile jobs, default 2), AZCI_SYNTAX_ONLY=1 (stop after the syntax pass), AZCI_ONLY_LINK=1 (link the object files of an earlier run), AZCI_STRICT=1 (an implicit declaration is an error that names the function; the syntax pass then lists every one); WASIXCC_* settings of the caller are kept.
+# A call of a function that no header declares compiles as `int f()`; when the function takes or returns a 64-bit value, wasm-ld only warns
+# "function signature mismatch" and the call traps when it runs. The link step therefore stops with exit 5 when its output holds that warning.
 # Every file of the list is first checked once with -fsyntax-only, so one run shows all errors; then the files are compiled and linked.
 # fork() is declared by the sysroot only when exception handling is off (unistd.h: !__wasm_exception_handling__), and bash forks for every
 # external command, so the default here is WASIXCC_WASM_EXCEPTIONS=no (setjmp then uses asyncify), as the git row does.
@@ -41,9 +43,13 @@ missing=0
 while read -r o; do [ -f "$o.c" ] || { echo "build.sh: no source file $o.c" >&2; missing=1; }; done < objects.list
 [ "$missing" = 0 ] || exit 3
 
+# the warnings of the tree: the old code of bash raises many that name no defect, so they are silenced; with AZCI_STRICT=1 an implicit declaration is an error
+QUIET='-w -Wno-incompatible-function-pointer-types -Wno-implicit-function-declaration -Wno-int-conversion -Wno-deprecated-non-prototype'
+[ -z "${AZCI_STRICT:-}" ] || QUIET='-Werror=implicit-function-declaration -Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-deprecated-non-prototype'
+
 # the defines of every Makefile of the tree; the quotes inside are kept by eval
 # shellcheck disable=SC2089
-DEFS='-O2 -w -Wno-incompatible-function-pointer-types -Wno-implicit-function-declaration -Wno-int-conversion -Wno-deprecated-non-prototype -fno-trapping-math -DPACKAGE=\"bash\" -DLOCALEDIR=\"/usr/local/share/locale\" -DCONF_HOSTTYPE=\"wasm32\" -DCONF_OSTYPE=\"wasi\" -DCONF_MACHTYPE=\"wasm32-wasmer-wasi\" -DCONF_VENDOR=\"wasmer\" -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS'
+DEFS="-O2 $QUIET "'-fno-trapping-math -DPACKAGE=\"bash\" -DLOCALEDIR=\"/usr/local/share/locale\" -DCONF_HOSTTYPE=\"wasm32\" -DCONF_OSTYPE=\"wasi\" -DCONF_MACHTYPE=\"wasm32-wasmer-wasi\" -DCONF_VENDOR=\"wasmer\" -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS'
 
 # the flags of one folder, as its own Makefile has them: its folder, the folder above it, the top folder, include and lib
 flags_of() {
@@ -88,6 +94,13 @@ objs=()
 while read -r o; do objs+=("$o.o"); done < objects.list
 t0=$(date +%s)
 # shell.c is the main program: it is compiled in the link step, as in the Makefile
-eval "\"$CC\" $DEFS $(flags_of .) shell.c \"\${objs[@]}\" -Wl,--max-memory=4294967296 -Wl,-z,stack-size=8388608 -o bash.wasm"
+# the output of the link is kept in link.log: wasm-ld reports a function that two objects declare with different signatures as a warning only
+eval "\"$CC\" $DEFS $(flags_of .) shell.c \"\${objs[@]}\" -Wl,--max-memory=4294967296 -Wl,-z,stack-size=8388608 -o bash.wasm" 2>&1 | tee link.log
+if grep -q 'signature mismatch' link.log; then
+  echo "build.sh: the link reported function signature mismatches (link.log), a call of such a function traps when it runs:" >&2
+  grep -A3 'signature mismatch' link.log | head -n 60 >&2
+  mv bash.wasm bash.wasm.rejected
+  exit 5
+fi
 echo "build.sh: linked in $(( $(date +%s) - t0 )) s: $(wc -c < bash.wasm | tr -d ' ') bytes"
 echo "build.sh: output $(pwd)/bash.wasm"
