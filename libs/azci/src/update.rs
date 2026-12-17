@@ -71,9 +71,26 @@ pub fn cpu() -> String {
     best.unwrap_or_else(|| fallback.to_string())
 }
 
-/// The four lines `azci __facts` adds to the report of a node.
+/// The five lines `azci __facts` adds to the report of a node.
 pub fn facts_lines() -> String {
-    format!("azci={}\ncpu={}\ntarget={}\nproto={PROTO}\n", build(), cpu(), target())
+    format!("azci={}\ncpu={}\ntarget={}\nproto={PROTO}\nsha384={}\n", build(), cpu(), target(), program_sha384())
+}
+
+/// The sha384 of the program that runs, as 96 hex digits; empty when the file cannot be read. `node ls` compares it with the
+/// sha384 of the signed record that `node update` sent.
+pub fn program_sha384() -> String {
+    let own = if cfg!(target_os = "linux") { PathBuf::from("/proc/self/exe") } else { std::env::current_exe().unwrap_or_default() };
+    crate::replicate::sha384_of(&own).map(|digest| digest_word(&digest)).unwrap_or_default()
+}
+
+/// The 96 hex digits of `sha384:<hex>` or `<hex>`, in lower case; empty when the text is another word.
+fn digest_word(text: &str) -> String {
+    let hex = text.trim().trim_start_matches("sha384:");
+    if hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        hex.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
 }
 
 /// How many jobs run on this machine (the answer of `azci __running`).
@@ -92,13 +109,15 @@ fn running_in(table: &str) -> usize {
 // ---------------------------------------------------------------------------------------------------------------
 // what a node reports
 
-/// The four keys of a node's report. A node of an older azci prints none: `azci` is empty and `proto` is 0.
+/// The five keys of a node's report. A node of an older azci prints none: `azci` is empty and `proto` is 0. `sha384` is empty
+/// for a node that prints no such key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reported {
     pub azci: String,
     pub cpu: String,
     pub target: String,
     pub proto: u32,
+    pub sha384: String,
 }
 
 /// A word of a report: letters, digits and `. _ + -`, at most 64 of them. Anything else is not one (a node is another
@@ -120,7 +139,8 @@ pub fn parse_reported(text: &str) -> Reported {
             .map(word)
             .unwrap_or_default()
     };
-    Reported { azci: value("azci"), cpu: value("cpu"), target: value("target"), proto: value("proto").parse().unwrap_or(0) }
+    let digest = text.lines().find_map(|l| l.strip_prefix("sha384=")).map(digest_word).unwrap_or_default();
+    Reported { azci: value("azci"), cpu: value("cpu"), target: value("target"), proto: value("proto").parse().unwrap_or(0), sha384: digest }
 }
 
 /// The processor of a node's report, as the names of an ELF header: `x86_64` or `aarch64`.
@@ -158,6 +178,15 @@ pub enum Verdict {
     TooOld,
 }
 
+/// `judge` for a node that was read: a node whose program has the sha384 of the signed record that `node update` sent counts as
+/// current, whatever its build says.
+pub fn judge_seen(reference: &str, seen: &Seen, proto_min: u32) -> Verdict {
+    match judge(reference, &seen.reported, proto_min) {
+        Verdict::Differs if !seen.sent.is_empty() && seen.reported.sha384 == seen.sent => Verdict::Current,
+        other => other,
+    }
+}
+
 /// The build of this machine is the reference. A build without a commit (`+gunknown`) is never taken as the same.
 pub fn judge(reference: &str, node: &Reported, proto_min: u32) -> Verdict {
     if node.proto < proto_min {
@@ -176,12 +205,14 @@ pub fn judge(reference: &str, node: &Reported, proto_min: u32) -> Verdict {
 // ---------------------------------------------------------------------------------------------------------------
 // the files: what was read of the nodes, and which nodes are left alone
 
-/// What was read of a node and when, and when `azci run` last told about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What was read of a node and when, and when `azci run` last told about it. `sent` is the sha384 of the program that `node update`
+/// put there under a signed record; empty when none was.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
     pub reported: Reported,
     pub read_ms: u64,
     pub told_ms: u64,
+    pub sent: String,
 }
 
 pub type Cache = BTreeMap<String, Seen>;
@@ -219,7 +250,7 @@ fn write_text(file: &Path, text: &str) -> Result<(), String> {
 
 fn seen_line(name: &str, seen: &Seen) -> String {
     let r = &seen.reported;
-    format!("{name}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.azci, r.cpu, r.target, r.proto, seen.read_ms, seen.told_ms)
+    format!("{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.azci, r.cpu, r.target, r.proto, seen.read_ms, seen.told_ms, r.sha384, seen.sent)
 }
 
 fn parse_seen(line: &str) -> Option<(String, Seen)> {
@@ -230,8 +261,14 @@ fn parse_seen(line: &str) -> Option<(String, Seen)> {
         cpu: word(fields.next()?),
         target: word(fields.next()?),
         proto: fields.next()?.parse().ok()?,
+        sha384: String::new(),
     };
-    let seen = Seen { reported, read_ms: fields.next()?.parse().ok()?, told_ms: fields.next()?.parse().ok()? };
+    let mut seen = Seen { reported, read_ms: fields.next()?.parse().ok()?, told_ms: fields.next()?.parse().ok()?, sent: String::new() };
+    // a file of an earlier azci ends after `told_ms`
+    if let Some(digest) = fields.next() {
+        seen.reported.sha384 = digest_word(digest);
+        seen.sent = digest_word(fields.next()?);
+    }
     fields.next().is_none().then_some((name, seen))
 }
 
@@ -283,7 +320,8 @@ pub fn record(store: &Store, reads: &[(String, String)], now: u64) {
         let reported = parse_reported(text);
         let before = cache.get(name);
         let told_ms = before.filter(|s| s.reported.azci == reported.azci).map_or(0, |s| s.told_ms);
-        cache.insert(name.clone(), Seen { reported, read_ms: now, told_ms });
+        let sent = before.map(|s| s.sent.clone()).unwrap_or_default();
+        cache.insert(name.clone(), Seen { reported, read_ms: now, told_ms, sent });
     }
     while cache.len() > MOST_NODES {
         let Some(oldest) = cache.iter().min_by_key(|(_, s)| s.read_ms).map(|(n, _)| n.clone()) else { break };
@@ -396,7 +434,7 @@ pub fn hint_text(
     let mut more = 0usize;
     for name in known {
         let Some(seen) = cache.get_mut(name) else { continue };
-        let verdict = judge(reference, &seen.reported, proto_min);
+        let verdict = judge_seen(reference, seen, proto_min);
         if verdict == Verdict::Current || is_ignored(ignores.get(name), &seen.reported.azci, reference, now) {
             continue;
         }
@@ -465,7 +503,7 @@ pub fn after_failure(store: &Store, name: &str, why: String) -> String {
     let Ok(cache) = load_seen(store) else { return why };
     let Some(seen) = cache.get(name) else { return why };
     let reference = build();
-    if judge(&reference, &seen.reported, PROTO_MIN) == Verdict::Current {
+    if judge_seen(&reference, seen, PROTO_MIN) == Verdict::Current {
         return why;
     }
     format!("{why}\nnode {name} runs {}, this machine runs {reference}: azci node update {name}", shown(&seen.reported))
@@ -475,7 +513,7 @@ pub fn after_failure(store: &Store, name: &str, why: String) -> String {
 pub fn status_word(cache: &Cache, ignores: &BTreeMap<String, Ignore>, name: &str, reference: &str, now: u64) -> String {
     let Some(seen) = cache.get(name) else { return "version not read".to_string() };
     let ignored = is_ignored(ignores.get(name), &seen.reported.azci, reference, now);
-    let word = match judge(reference, &seen.reported, PROTO_MIN) {
+    let word = match judge_seen(reference, seen, PROTO_MIN) {
         Verdict::Current => format!("azci {}", seen.reported.azci),
         Verdict::NoReport => "azci version not reported (an older azci)".to_string(),
         Verdict::Differs => format!("azci {} (differs)", seen.reported.azci),
@@ -645,6 +683,8 @@ pub trait Fleet {
     fn restore(&self, name: &str) -> Result<(), String>;
     /// Deletes `azci.new`.
     fn discard(&self, name: &str);
+    /// Keeps the sha384 of the program that the signed record names for the node: `node ls` takes a node that runs it as current.
+    fn sent(&self, name: &str, sha384: &str);
     /// The job of `node add` that prints a line, with the program there.
     fn smoke(&self, name: &str) -> Result<(), String>;
     /// The check of the folders that the new program makes at its start (`azci.new __store-check`), before the rename: the lines of its
@@ -721,6 +761,7 @@ pub fn update_node(
         None => return Outcome::Failed("cannot tell whether a job runs there".to_string()),
     }
     if fleet.digest(name).as_deref() == Some(program.sha384.as_str()) {
+        fleet.sent(name, &program.sha384);
         return Outcome::Current(format!(
             "the program there is {} already (sha384 {})",
             program.file.display(),
@@ -782,6 +823,7 @@ pub fn update_node(
         let why = if why.starts_with("the smoke job failed") { why } else { format!("the smoke job failed: {why}") };
         return Outcome::Failed(put_back(why));
     }
+    fleet.sent(name, &program.sha384);
     let after = fleet.facts(name).map(|text| parse_reported(&text)).unwrap_or_default();
     let now_runs = if after.azci.is_empty() { format!("sha384 {}", short(&program.sha384)) } else { after.azci.clone() };
     Outcome::Updated(format!(
@@ -892,6 +934,14 @@ impl Fleet for SshFleet<'_> {
     fn discard(&self, name: &str) {
         if let Ok(node) = Node::load(self.store, name) {
             let _ = must(&mut node.ssh(&format!("rm -f {THERE_DIR}/azci.new")), "deleting azci.new");
+        }
+    }
+
+    fn sent(&self, name: &str, sha384: &str) {
+        let Ok(mut cache) = load_seen(self.store) else { return };
+        if let Some(seen) = cache.get_mut(name) {
+            seen.sent = digest_word(sha384);
+            let _ = save_seen(self.store, &cache);
         }
     }
 

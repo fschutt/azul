@@ -26,11 +26,11 @@ fn facts(azci: &str) -> String {
 const OLD_FACTS: &str = "cores=4\nmemory_mb=8000\nos=linux\narch=x64\ntools=\n";
 
 fn reported(azci: &str, proto: u32) -> Reported {
-    Reported { azci: azci.to_string(), cpu: "x86-64-v3".to_string(), target: "x86_64-unknown-linux-musl".to_string(), proto }
+    Reported { azci: azci.to_string(), cpu: "x86-64-v3".to_string(), target: "x86_64-unknown-linux-musl".to_string(), proto, sha384: String::new() }
 }
 
 fn seen(azci: &str, read_ms: u64, told_ms: u64) -> Seen {
-    Seen { reported: reported(azci, 1), read_ms, told_ms }
+    Seen { reported: reported(azci, 1), read_ms, told_ms, sent: String::new() }
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -51,16 +51,28 @@ fn the_build_is_the_version_and_twelve_characters_of_the_commit() {
 }
 
 #[test]
-fn the_report_of_this_machine_has_the_four_keys_and_reads_back() {
+fn the_report_of_this_machine_has_five_keys_and_reads_back() {
     let text = facts_lines();
     let read = parse_reported(&text);
     assert_eq!(read.azci, build());
     assert_eq!(read.cpu, cpu());
     assert_eq!(read.target, target());
     assert_eq!(read.proto, PROTO);
-    for key in ["azci=", "cpu=", "target=", "proto="] {
+    for key in ["azci=", "cpu=", "target=", "proto=", "sha384="] {
         assert!(text.lines().any(|l| l.starts_with(key)), "{key}");
     }
+    assert_eq!(read.sha384, program_sha384());
+    assert_eq!(read.sha384.len(), 96, "the program of a test run can be read");
+}
+
+#[test]
+fn a_sha384_in_a_report_is_96_hex_digits_or_nothing() {
+    let with = |digest: &str| parse_reported(&format!("azci=x\nsha384={digest}\n")).sha384;
+    assert_eq!(with(&"AB".repeat(48)), "ab".repeat(48));
+    assert_eq!(with(&format!("sha384:{}", "cd".repeat(48))), "cd".repeat(48));
+    assert_eq!(with("abc"), "");
+    assert_eq!(with(&"zz".repeat(48)), "");
+    assert_eq!(parse_reported("azci=x\n").sha384, "");
 }
 
 #[test]
@@ -168,7 +180,7 @@ fn a_node_that_is_current_or_never_read_or_not_added_is_not_mentioned() {
 #[test]
 fn a_node_of_an_older_azci_is_told_to_report_nothing() {
     let mut cache = Cache::new();
-    cache.insert("old".to_string(), Seen { reported: Reported::default(), read_ms: 1, told_ms: 0 });
+    cache.insert("old".to_string(), Seen { reported: Reported::default(), read_ms: 1, ..Seen::default() });
     let text = hint_text(&mut cache, &BTreeMap::new(), &names(&["old"]), HERE, 5 * HOUR, 24, PROTO_MIN).unwrap();
     assert!(text.contains("node old does not report its version (an older azci)"), "{text}");
 }
@@ -242,12 +254,35 @@ fn the_list_says_what_was_read_of_each_node() {
     let mut cache = Cache::new();
     cache.insert("same".to_string(), seen(HERE, 1, 0));
     cache.insert("diff".to_string(), seen(BOX, 1, 0));
-    cache.insert("old".to_string(), Seen { reported: Reported::default(), read_ms: 1, told_ms: 0 });
+    cache.insert("old".to_string(), Seen { reported: Reported::default(), read_ms: 1, ..Seen::default() });
     let none = BTreeMap::new();
     assert_eq!(status_word(&cache, &none, "same", HERE, 5), format!("azci {HERE}"));
     assert_eq!(status_word(&cache, &none, "diff", HERE, 5), format!("azci {BOX} (differs)"));
     assert_eq!(status_word(&cache, &none, "old", HERE, 5), "azci version not reported (an older azci)");
     assert_eq!(status_word(&cache, &none, "new", HERE, 5), "version not read");
+}
+
+#[test]
+fn a_node_that_runs_the_program_that_was_sent_is_current_whatever_its_build_says() {
+    let unknown = "0.1.0+gunknown";
+    let mut running = seen(unknown, 1, 0);
+    running.reported.sha384 = new();
+    running.sent = new();
+    let mut other = running.clone();
+    other.sent = old();
+    let mut unsent = running.clone();
+    unsent.sent = String::new();
+    assert_eq!(judge_seen(unknown, &running, PROTO_MIN), Verdict::Current);
+    assert_eq!(judge_seen(unknown, &other, PROTO_MIN), Verdict::Differs);
+    assert_eq!(judge_seen(unknown, &unsent, PROTO_MIN), Verdict::Differs);
+    let mut cache = Cache::new();
+    cache.insert("a".to_string(), running);
+    cache.insert("b".to_string(), other);
+    let none = BTreeMap::new();
+    assert_eq!(status_word(&cache, &none, "a", unknown, 5), format!("azci {unknown}"));
+    assert_eq!(status_word(&cache, &none, "b", unknown, 5), format!("azci {unknown} (differs)"));
+    assert_eq!(hint_text(&mut cache, &none, &names(&["a"]), unknown, 5 * HOUR, 24, PROTO_MIN), None);
+    assert!(hint_text(&mut cache, &none, &names(&["b"]), unknown, 5 * HOUR, 24, PROTO_MIN).is_some());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -258,7 +293,7 @@ fn what_was_read_survives_the_file_and_a_new_build_is_told_again() {
     let store = scratch("record");
     record(&store, &[("box".to_string(), facts(BOX))], 1_000);
     let mut cache = load_seen(&store).unwrap();
-    assert_eq!(cache["box"], Seen { reported: reported(BOX, 1), read_ms: 1_000, told_ms: 0 });
+    assert_eq!(cache["box"], Seen { reported: reported(BOX, 1), read_ms: 1_000, told_ms: 0, sent: String::new() });
     cache.get_mut("box").unwrap().told_ms = 2_000;
     save_seen(&store, &cache).unwrap();
     // the same build read again: the telling is kept
@@ -370,6 +405,25 @@ fn a_failed_send_to_a_node_that_differs_names_the_update() {
     if !build().ends_with("+gunknown") {
         assert_eq!(after_failure(&store, "same", "why".to_string()), "why");
     }
+}
+
+#[test]
+fn the_sha384_of_a_node_and_of_the_sent_program_survive_the_file_and_a_new_read() {
+    let store = scratch("sent");
+    let report = format!("{}sha384={}\n", facts(BOX), new());
+    record(&store, &[("box".to_string(), report.clone())], 1_000);
+    SshFleet { store: &store }.sent("box", &new());
+    record(&store, &[("box".to_string(), report)], 2_000);
+    let cache = load_seen(&store).unwrap();
+    assert_eq!((cache["box"].reported.sha384.as_str(), cache["box"].sent.as_str()), (new().as_str(), new().as_str()));
+    // the line of an earlier azci ends after told_ms
+    fs::write(folder(&store).join("seen.tsv"), "old\t0.1.0\tx86-64\tx86_64-unknown-linux-gnu\t1\t5\t6\n").unwrap();
+    let cache = load_seen(&store).unwrap();
+    assert_eq!(cache["old"].reported.azci, "0.1.0");
+    assert_eq!((cache["old"].reported.sha384.as_str(), cache["old"].sent.as_str()), ("", ""));
+    // a node that was not read has no entry to keep the digest in
+    SshFleet { store: &store }.sent("unread", &new());
+    assert!(!load_seen(&store).unwrap().contains_key("unread"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -498,6 +552,7 @@ struct FakeFleet {
     restore: Result<(), String>,
     smoke: Result<(), String>,
     store_check: Result<(), String>,
+    kept: RefCell<Vec<String>>,
 }
 
 fn next<T: Clone>(queue: &RefCell<VecDeque<T>>) -> T {
@@ -529,6 +584,7 @@ fn fleet() -> FakeFleet {
         restore: Ok(()),
         smoke: Ok(()),
         store_check: Ok(()),
+        kept: RefCell::new(Vec::new()),
     }
 }
 
@@ -565,6 +621,9 @@ impl Fleet for FakeFleet {
     }
     fn discard(&self, _: &str) {
         self.log.borrow_mut().push("discard".to_string());
+    }
+    fn sent(&self, name: &str, sha384: &str) {
+        self.kept.borrow_mut().push(format!("{name} {}", &sha384[..4]));
     }
     fn smoke(&self, _: &str) -> Result<(), String> {
         self.log.borrow_mut().push("smoke".to_string());
@@ -640,6 +699,28 @@ fn a_dry_run_reads_and_changes_nothing() {
     assert!(lines.iter().any(|l| l.contains("send azci-x86_64-unknown-linux-musl (1000 bytes")), "{lines:?}");
     assert!(outcome.is_ok());
     assert!(outcome.text("box").starts_with("box: dry run, nothing was changed\n    "));
+}
+
+#[test]
+fn the_sha384_of_the_sent_program_is_kept_after_an_update_and_for_a_node_that_has_it() {
+    let fleet = fleet();
+    assert!(matches!(update_node(&fleet, "box", &programs, false), Outcome::Updated(_)));
+    assert_eq!(*fleet.kept.borrow(), ["box bbbb"]);
+    let fleet = self::fleet();
+    *fleet.digests.borrow_mut() = VecDeque::from([Some(new())]);
+    assert!(matches!(update_node(&fleet, "box", &programs, false), Outcome::Current(_)));
+    assert_eq!(*fleet.kept.borrow(), ["box bbbb"]);
+}
+
+#[test]
+fn nothing_is_kept_when_the_update_fails_or_is_planned() {
+    let mut failing = fleet();
+    failing.smoke = Err("the smoke job failed".to_string());
+    assert!(matches!(update_node(&failing, "box", &programs, false), Outcome::Failed(_)));
+    assert!(failing.kept.borrow().is_empty());
+    let planned = fleet();
+    assert!(matches!(update_node(&planned, "box", &programs, true), Outcome::Planned(_)));
+    assert!(planned.kept.borrow().is_empty());
 }
 
 #[test]
