@@ -29,7 +29,7 @@ use crate::{
 };
 
 use super::{
-    blobs::{self, BlobStore},
+    blobs::BlobStore,
     network,
     client,
     devices::{self, clean_name},
@@ -931,7 +931,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                 let target = &targets[index];
                 let fetched = async {
                     let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-                    blobs::fetch(&conn, &blob_store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await?;
+                    client::fetch_release(&conn, &blob_store, &found).await?;
                     conn.close(0u32.into(), b"done");
                     Ok::<_, String>(())
                 }

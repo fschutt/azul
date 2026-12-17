@@ -37,6 +37,7 @@ use super::{
     keys::{self, Identity, DOMAIN_JOIN},
     network,
     pair::{self, About, Asking, Transcript},
+    release,
     remote::{follow_in, Setup},
     scratch, signed,
     serve::{Config, Server},
@@ -517,6 +518,40 @@ async fn a_request_that_nobody_answers_expires_and_the_joiner_is_told() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// the file of a release
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_takes_the_file_of_a_release_on_the_connection_that_asked_for_its_record() {
+    let exec = ShellExecutor::new("net2-rel-exec");
+    let kept = founder_home_in("net2-rel-lead", "home");
+    let node = serve(kept.clone(), "lead", exec, Duration::from_secs(60)).await;
+    let (_mac, mac_id, _, _kept) = join_and_accept(&node, "net2-rel-mac").await;
+    // the leader publishes a file as the release for this kind of machine
+    let target = "x86_64-unknown-linux-gnu";
+    let folder = scratch("net2-rel-file");
+    let file = folder.to_path_buf().join("azci-night");
+    let mut bytes = b"\x7fELF".to_vec();
+    bytes.resize(super::limits::MIN_RELEASE_BYTES as usize + 7, 3);
+    std::fs::write(&file, &bytes).unwrap();
+    let owner = keys::load_owner(&node.home).unwrap().unwrap();
+    let (_, published) = release::publish(&node.home, &owner, &file, "0.1.1", target).unwrap();
+
+    // the file is served on the connection that asked for the record
+    let mac_store = BlobStore::open(folder.to_path_buf().join("mac-blobs")).unwrap();
+    let (endpoint, conn) = dial(&mac_id, &node).await;
+    client::fetch_release(&conn, &mac_store, &published).await.unwrap();
+    assert_eq!(std::fs::read(mac_store.path(&published.id)).unwrap(), bytes);
+    conn.close(0u32.into(), b"done");
+
+    // another connection did not ask: the member serves nothing on it
+    let other_store = BlobStore::open(folder.to_path_buf().join("other-blobs")).unwrap();
+    let conn = endpoint::connect(&endpoint, node.id, &[node.addr]).await.unwrap();
+    let want = blobs::Want { id: published.id.clone(), size: published.size };
+    let why = blobs::fetch(&conn, &other_store, &[want], &mut |_: u64, _: u64| {}).await.unwrap_err();
+    assert!(why.contains("does not serve"), "{why}");
+    endpoint.close().await;
+}
+
 // a job that goes on by itself, and the machine that follows it
 
 /// A connection of `identity` to `node`.

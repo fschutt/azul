@@ -30,7 +30,7 @@ use super::{
     keys::Identity,
     limits::*,
     pair::{self, Joined},
-    signed,
+    release, signed,
     util::{s, Home},
     wire::{recv_frame, recv_json, send_json, text, Frame},
 };
@@ -540,6 +540,15 @@ pub async fn ask_release(conn: &Connection, target: &str) -> Result<Option<Value
         Ok(Err(why)) => Err(why),
         Err(_) => Err("no answer within 10 seconds".to_string()),
     }
+}
+
+/// Takes the file of the release that `found` names from the member on `conn`. A member serves the file of its release on the
+/// connection that asked for the record, so the record is asked for on this connection first.
+pub async fn fetch_release(conn: &Connection, store: &BlobStore, found: &release::Release) -> Result<(), String> {
+    if ask_release(conn, &found.target).await?.is_none() {
+        return Err(format!("the member holds no release for {} any more", found.target));
+    }
+    blobs::fetch(conn, store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await
 }
 
 /// Hands a list to the members of it, except `skip` (ids). Each answer is the name of the member and how it went.
