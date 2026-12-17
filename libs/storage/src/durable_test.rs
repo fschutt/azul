@@ -153,10 +153,10 @@ fn a_rename_only_private_cache_is_0600_in_folders_of_0700_under_umask_002() {
 
 #[cfg(unix)]
 #[test]
-fn the_files_of_a_database_are_made_0600_and_a_file_that_is_there_stays_under_umask_002() {
+fn the_files_of_a_database_are_made_empty_and_0600_and_a_file_that_is_there_stays_under_umask_002() {
     under_umask_002(
         module_path!(),
-        "the_files_of_a_database_are_made_0600_and_a_file_that_is_there_stays_under_umask_002",
+        "the_files_of_a_database_are_made_empty_and_0600_and_a_file_that_is_there_stays_under_umask_002",
         |base| {
             let db = base.join("data").join("index.db");
             let log = base.join("data").join("index.db-wal");

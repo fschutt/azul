@@ -783,20 +783,7 @@ fn x_delta_azdrive_sync_3_a_restore_source_that_is_none_says_why() {
 #[cfg(unix)]
 #[test]
 fn the_device_id_and_the_cached_index_are_0600_in_folders_of_0700_under_umask_002() {
-    use crate::testing::{mode_bits, under_umask_002};
-
-    fn every_entry_is_private(dir: &std::path::Path, seen: &mut usize) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            *seen += 1;
-            if path.is_dir() {
-                assert_eq!(mode_bits(&path), 0o700, "{}", path.display());
-                every_entry_is_private(&path, seen);
-            } else {
-                assert_eq!(mode_bits(&path), 0o600, "{}", path.display());
-            }
-        }
-    }
+    use crate::testing::{assert_private_tree, mode_bits, under_umask_002};
 
     under_umask_002(
         module_path!(),
@@ -816,9 +803,9 @@ fn the_device_id_and_the_cached_index_are_0600_in_folders_of_0700_under_umask_00
             drive.put("a.txt", b"a").unwrap();
             assert_eq!(mode_bits(&cache), 0o700, "the cache root");
             assert_eq!(mode_bits(&cache.join("device-id")), 0o600, "the device id");
-            let mut seen = 0;
-            every_entry_is_private(&cache, &mut seen);
-            assert!(seen > 2, "the drive's copy is on disk: {seen} entries");
+            let copy = provider.drive_cache_dir("drive-1").unwrap();
+            assert_eq!(mode_bits(&copy), 0o700, "the folder of the drive's copy");
+            assert_private_tree(&cache);
         },
     );
 }
