@@ -192,7 +192,7 @@ fn fetch_judged(store: &Store, names: &[String], wanted: &mut Wanted, judged: bo
     let setup = Setup::from_env()?;
     let guard = if judged {
         replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
-        replicate::guard_of(&setup, settings::load(store).tools_list_days.unwrap_or(tools_list::LIST_DAYS))
+        replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store)))
     } else {
         Guard::off()
     };

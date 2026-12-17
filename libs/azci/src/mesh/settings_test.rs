@@ -110,3 +110,19 @@ fn the_tools_table_names_where_the_modules_come_from_and_how_long_a_list_serves(
     assert_eq!(parse("[tools]\ncompiled_modules = 3\n", "ci.toml").tools_modules, None);
     assert_eq!(Settings::default().tools_modules, None);
 }
+
+#[test]
+fn the_tools_table_can_require_a_list_and_name_the_days_of_its_tool_lines() {
+    let settings = parse("[tools]\nrequire_list = true\ntool_days = 14\n", "ci.toml");
+    assert_eq!((settings.tools_require_list, settings.tools_tool_days), (Some(true), Some(14)));
+    assert_eq!(parse("[tools]\nrequire_list = false\n", "ci.toml").tools_require_list, Some(false));
+    let odd = parse("[tools]\nrequire_list = \"yes\"\ntool_days = 0\n", "ci.toml");
+    assert_eq!((odd.tools_require_list, odd.tools_tool_days), (None, None));
+    assert_eq!(parse("[tools]\ntool_days = 366\n", "ci.toml").tools_tool_days, None);
+    assert_eq!(parse("[tools]\ntool_days = 365\n", "ci.toml").tools_tool_days, Some(365));
+    assert_eq!((Settings::default().tools_require_list, Settings::default().tools_tool_days), (None, None));
+    // the rules of a node: the modules keep their 30 days, a list is optional by default
+    assert_eq!(crate::tools_list::Rules::of(&Settings::default()), crate::tools_list::Rules::with_days(30));
+    let rules = crate::tools_list::Rules::of(&settings);
+    assert_eq!((rules.list_days, rules.tool_days, rules.require), (30, Some(14), true));
+}

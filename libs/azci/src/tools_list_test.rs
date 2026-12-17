@@ -169,6 +169,67 @@ fn a_tool_is_taken_when_a_line_names_its_digest_and_refused_with_the_reason_else
     assert_eq!(guard.variables(&tool_row("curl", D2, json!("[\"X\"]"))), Some(Vec::new()));
 }
 
+const DAY: u64 = 86_400;
+
+fn required(days: Option<u64>) -> Rules {
+    Rules { list_days: 30, tool_days: days, require: true }
+}
+
+#[test]
+fn a_machine_that_requires_a_list_takes_no_tool_without_one() {
+    let release = Signing::generate().unwrap();
+    // the cache folder has not kept a list yet
+    let cache = folder("require-absent").join("tools.sqlite.db");
+    let row = tool_row("bash", D1, Value::Null);
+    let loose = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules::with_days(30));
+    assert!(loose.tool(&row).is_ok(), "a machine without the setting takes the rows on their digests");
+    let strict = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, required(None));
+    let why = strict.tool(&row).unwrap_err();
+    assert_eq!(
+        why,
+        "bash 1.2 (wasm32-wasix): [tools] require_list is set and the signed list of the tool store is absent from this machine: refused before the download"
+    );
+    // a list that another key signed fails to verify
+    let cache = folder("require-key").join("tools.sqlite.db");
+    keep_signed(&cache, &release, &list(7, 100)).unwrap();
+    let other = Signing::generate().unwrap();
+    let why = Guard::kept_by(&cache, Ok(other.verify_keys()), 200, required(None)).tool(&row).unwrap_err();
+    assert!(why.starts_with("bash 1.2 (wasm32-wasix): [tools] require_list is set and the kept list is refused"), "{why}");
+    // the rows of signed texts still come, so that a newer list can be fetched
+    let kept_sig = self::row(json!({"name": LIST_NAME, "version": "6", "target": "list.sig", "digest": D1}));
+    assert!(strict.tool(&kept_sig).is_ok());
+    // a store of the user's own is the user's choice
+    assert!(Guard::off().tool(&row).is_ok());
+}
+
+#[test]
+fn a_list_that_is_older_than_the_days_for_tools_is_no_reason_to_take_a_tool_on_a_machine_that_requires_one() {
+    let release = Signing::generate().unwrap();
+    let cache = folder("require-old").join("tools.sqlite.db");
+    keep_signed(&cache, &release, &list(7, 100)).unwrap();
+    let keys = release.verify_keys();
+    let listed = tool_row("bash", D1, Value::Null);
+    let unlisted = tool_row("sed", D2, Value::Null);
+    // the list is in date for 30 days: the tools on it pass, the others are refused as before
+    let fresh = Guard::kept_by(&cache, Ok(keys.clone()), 100 + 29 * DAY, required(Some(30)));
+    assert!(fresh.tool(&listed).is_ok());
+    assert!(fresh.tool(&unlisted).unwrap_err().contains("lacks this tool"));
+    // 31 days after the issue every tool is refused, the one on the list too
+    let old = Guard::kept_by(&cache, Ok(keys.clone()), 100 + 31 * DAY, required(Some(30)));
+    for row in [&listed, &unlisted] {
+        let why = old.tool(row).unwrap_err();
+        assert!(why.contains("[tools] require_list is set and the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for tools"), "{why}");
+    }
+    // with the setting off the same old list judges as before, and an empty day count lets a list of any age stand
+    let loose = Guard::kept_by(&cache, Ok(keys.clone()), 100 + 31 * DAY, Rules { list_days: 30, tool_days: Some(30), require: false });
+    assert!(loose.tool(&listed).is_ok());
+    assert!(loose.tool(&unlisted).unwrap_err().contains("lacks this tool"));
+    let unlimited = Guard::kept_by(&cache, Ok(keys), 100 + 400 * DAY, required(None));
+    assert!(unlimited.tool(&listed).is_ok());
+    // the modules follow their own days
+    assert!(old.modules_off().is_some_and(|why| why.contains("a list of 30 days is used for modules")));
+}
+
 #[test]
 fn the_rows_of_signed_texts_are_left_out_of_the_list_and_judged_by_their_own_signature() {
     let manifest = row(json!({"name": "azci-install", "version": "9", "target": "manifest", "digest": D1}));
