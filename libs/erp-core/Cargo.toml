@@ -18,6 +18,9 @@ publish = false
 # features, so no window code comes with it. Its other dependencies (azlin-storage, azlin-appkit-config,
 # azlin-contract, serde) are in the tree already.
 azlin-appkit = { path = "../appkit", default-features = false }
+# The private folder and file of the database (durable::create_private_dirs, open_private): the same
+# crate azlin-appkit builds, so nothing new is compiled.
+azlin-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -28,6 +31,10 @@ serde_json = "1"
 # Linux (turso's sync engine does not compile there).
 turso = { package = "turso-azul", version = "0.7.4", default-features = false }
 aegis = { version = "0.9", features = ["pure-rust"] }
+
+[dev-dependencies]
+# The umask 002 child of a test (azul_storage::testing).
+azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]
 name = "azul_erp_core"
