@@ -1886,6 +1886,18 @@ pub fn accepts(args: &[String]) -> Result<(), String> {
     parse(args).map(|_| ())
 }
 
+/// The lines that tell which machine has `/dev/kvm`, for a report with a step that starts a guest: `ask` gives the nodes that answer and
+/// the names of those that stay silent. A report with no such step has no block.
+fn kvm_block(
+    report: &Report,
+    store: Option<&crate::job::Store>,
+    ask: impl FnOnce(&crate::job::Store) -> (Vec<crate::plan::NodeReport>, Vec<String>),
+) -> Option<Vec<String>> {
+    let store = store.filter(|_| report.findings.iter().any(|f| f.kvm))?;
+    let (reports, silent) = ask(store);
+    Some(crate::plan::kvm_lines(&reports, &silent))
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -1980,6 +1992,11 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         );
         let mut text = verdicts.text(&header);
         text.push('\n');
+        // a step that starts a guest needs a node with /dev/kvm: the nodes are asked, and each says what it answered
+        if let Some(lines) = kvm_block(&report, store.as_ref(), crate::plan::kvm_nodes) {
+            document["kvm_nodes"] = json!(lines);
+            text.push_str(&format!("\n{}\n", lines.join("\n")));
+        }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
         for line in notes.iter().chain(apt_note.iter()).chain(report.diagnostics.iter()) {
             text.push_str(&format!("\nnote: {line}"));

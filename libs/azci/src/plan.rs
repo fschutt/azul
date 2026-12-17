@@ -586,6 +586,32 @@ pub fn slots_here() -> u32 {
     local_report().slots(JOB_CORES)
 }
 
+/// This machine and the nodes of `azci node add`, asked now about `/dev/kvm`: the reports of the nodes that answered, and the names of
+/// those that did not.
+pub fn kvm_nodes(store: &Store) -> (Vec<NodeReport>, Vec<String>) {
+    let asked = RealNetwork::probe(store);
+    let mut reports = asked.reports();
+    if reports.is_empty() {
+        reports.push(local_report());
+    }
+    (reports, asked.silent)
+}
+
+/// The lines that tell which machine has `/dev/kvm`: each node that answered with its answer, each that stayed silent, and the line
+/// that says where a step that starts a guest can go.
+pub fn kvm_lines(reports: &[NodeReport], silent: &[String]) -> Vec<String> {
+    let mut lines = vec!["nodes asked about /dev/kvm:".to_string()];
+    lines.extend(reports.iter().map(|node| format!("  {}: {}", node.name, node.kvm_answer())));
+    lines.extend(silent.iter().map(|name| format!("  {name}: it gave no answer (azci list shows why)")));
+    let with: Vec<&str> = reports.iter().filter(|node| node.kvm).map(|node| node.name.as_str()).collect();
+    lines.push(if with.is_empty() {
+        "  no node has /dev/kvm: a step that starts a guest waits for a machine that passes `azci kvm test`".to_string()
+    } else {
+        format!("  a step that starts a guest goes to: {}", with.join(", "))
+    });
+    lines
+}
+
 /// This machine as a node.
 pub fn local_report() -> NodeReport {
     let cores = thread::available_parallelism().map_or(1, usize::from) as u32;

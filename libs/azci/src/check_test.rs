@@ -869,6 +869,27 @@ fn a_step_that_starts_an_iso_as_a_guest_is_native_for_the_reason_kernel_with_the
 }
 
 #[test]
+fn a_check_with_an_iso_step_lists_the_nodes_that_were_asked_and_what_each_answered() {
+    let store = crate::job::Store { root: checkout().join("target/azci-check-kvm-block") };
+    let facts = |kvm: &str, why: &str| format!("cores=8\nmemory_mb=16384\nos=linux\narch=x64\ntools=git\nkvm={kvm}\nkvm_why={why}\n");
+    let vps = crate::plan::parse_facts("azbuild-vps1", &facts("no", "there is no /dev/kvm: this machine is itself a virtual machine")).unwrap();
+    let report = of("      - run: qemu-system-x86_64 -cdrom azci.iso -boot d\n");
+    let lines = kvm_block(&report, Some(&store), |_| (vec![vps.clone()], vec!["lane2".to_string()])).unwrap();
+    assert_eq!(lines[0], "nodes asked about /dev/kvm:");
+    assert_eq!(lines[1], "  azbuild-vps1: kvm no: there is no /dev/kvm: this machine is itself a virtual machine");
+    assert!(lines[2].starts_with("  lane2: it gave no answer"), "{lines:?}");
+    assert!(lines[3].starts_with("  no node has /dev/kvm"), "{lines:?}");
+    // a node that answered yes is named as the place for the step
+    let boxed = crate::plan::parse_facts("box", &facts("yes", "/dev/kvm opens for reading and writing by this user")).unwrap();
+    let lines = kvm_block(&report, Some(&store), |_| (vec![vps.clone(), boxed.clone()], Vec::new())).unwrap();
+    assert_eq!(lines.last().map(String::as_str), Some("  a step that starts a guest goes to: box"));
+    // a report with no step that starts a guest asks nobody, and so does a check with no store
+    let plain = of("      - run: git status\n");
+    assert!(kvm_block(&plain, Some(&store), |_| panic!("a node was asked")).is_none());
+    assert!(kvm_block(&report, None, |_| panic!("a node was asked")).is_none());
+}
+
+#[test]
 fn a_linux_step_that_starts_an_iso_needs_the_list_of_the_node_and_the_device() {
     let report = of("      - run: '@linux --timeout 600 qemu-system-x86_64 -cdrom azci.iso -boot d'\n");
     let found = finding(&report, "qemu-system-x86_64");
