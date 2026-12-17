@@ -18,8 +18,6 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    thread,
-    time::Duration,
 };
 
 use serde_json::{json, Value};
@@ -80,19 +78,9 @@ pub fn base_version(version: &str) -> &str {
     version.split('+').next().unwrap_or("")
 }
 
-/// Runs `file --version`. A file that was just written is busy for a moment when another thread of this program started a program
-/// at that time (the copy of the write handle lives until that program has started), so a busy file is tried again.
+/// Runs `file --version`. A file that was just written is started again while it is busy (`system::when_free`).
 fn run_version(file: &Path) -> io::Result<Output> {
-    let mut tries = 0;
-    loop {
-        match Command::new(file).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output() {
-            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 40 => {
-                tries += 1;
-                thread::sleep(Duration::from_millis(25));
-            }
-            other => return other,
-        }
-    }
+    crate::system::when_free(|| Command::new(file).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output())
 }
 
 /// What a program says with `--version` (`azci 0.1.1` and `azci 0.1.1+g1a2b3c4d5e6f` are both `0.1.1`). It is run, so it must be a file

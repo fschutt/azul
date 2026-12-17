@@ -4,6 +4,26 @@
 
 use std::path::Path;
 
+/// How many times `when_free` starts again, and how long it waits between two starts.
+const MOST_BUSY_TRIES: u32 = 40;
+const BUSY_WAIT_MS: u64 = 25;
+
+/// Starts a program with `start`, and again while the system answers "Text file busy". A program that was written a moment ago
+/// stays busy until the thread of another test or task that forked in that moment has started its own program, which takes a few
+/// milliseconds.
+pub fn when_free<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match start() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < MOST_BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(BUSY_WAIT_MS));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The size and the free space (what a user can still take) of the disk that holds `folder`, in kilobytes.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
@@ -312,7 +332,7 @@ pub fn run_limited(command: &mut std::process::Command, limit: std::time::Durati
 #[cfg(unix)]
 pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration) -> std::io::Result<Ended> {
     use std::{os::unix::process::CommandExt, time::Instant};
-    let mut child = command.process_group(0).spawn()?;
+    let mut child = when_free(|| command.process_group(0).spawn())?;
     let group = i32::try_from(child.id()).ok();
     let began = Instant::now();
     let mut asked = None;

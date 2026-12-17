@@ -395,19 +395,12 @@ enum Failed {
 }
 
 /// Runs a command and returns what it printed; the first line of what it said when it failed. A program that was just written is
-/// sometimes busy for a moment (another thread was starting a program while it was open): the start is tried again a few times.
+/// started again while it is busy (`system::when_free`).
 fn capture(command: &mut Command, words: &[String]) -> Result<String, Failed> {
-    let mut tries = 0;
-    let out = loop {
-        match command.output() {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Failed::Missing),
-            Err(e) => return Err(Failed::With(format!("{}: {e}", words[0]))),
-            Ok(out) => break out,
-        }
+    let out = match crate::system::when_free(|| command.output()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Failed::Missing),
+        Err(e) => return Err(Failed::With(format!("{}: {e}", words[0]))),
+        Ok(out) => out,
     };
     if out.status.success() {
         let end = out.stdout.len().min(MOST_OUTPUT_BYTES);

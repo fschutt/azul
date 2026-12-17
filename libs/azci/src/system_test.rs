@@ -166,3 +166,46 @@ fn sysctl_gives_a_text_and_a_number_on_macos() {
     assert!(sysctl_number("hw.memsize").is_some_and(|n| n >= 1 << 30));
     assert!(sysctl_text("hw.no_such_name").is_none() && sysctl_number("hw.no_such_name").is_none());
 }
+
+#[test]
+fn a_start_is_tried_again_while_the_system_answers_busy_and_ends_at_once_on_another_error() {
+    use std::io::{Error, ErrorKind};
+    let mut calls = 0;
+    let got = when_free(|| {
+        calls += 1;
+        if calls < 3 { Err(Error::from(ErrorKind::ExecutableFileBusy)) } else { Ok(calls) }
+    });
+    assert_eq!(got.unwrap(), 3);
+    let mut calls = 0;
+    let got: std::io::Result<u32> = when_free(|| {
+        calls += 1;
+        Err(Error::from(ErrorKind::NotFound))
+    });
+    assert_eq!((got.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
+    let mut calls = 0;
+    let got: std::io::Result<u32> = when_free(|| {
+        calls += 1;
+        Err(Error::from(ErrorKind::ExecutableFileBusy))
+    });
+    assert_eq!((got.unwrap_err().kind(), calls), (ErrorKind::ExecutableFileBusy, MOST_BUSY_TRIES + 1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_that_is_open_for_writing_is_run_when_the_writer_is_done() {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-busy-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = folder.join("busy.sh");
+    let mut writer = std::fs::File::create(&script).unwrap();
+    writer.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(writer);
+    });
+    let mut command = std::process::Command::new(&script);
+    let ended = run_limited_how(&mut command, std::time::Duration::from_secs(20), std::time::Duration::from_secs(1));
+    release.join().unwrap();
+    assert!(matches!(ended, Ok(Ended::Code(7))), "{ended:?}");
+}
