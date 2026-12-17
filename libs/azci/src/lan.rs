@@ -830,8 +830,12 @@ pub fn seed_known_hosts(
 }
 
 fn keyscan(host: &str, port: u16) -> Result<String, String> {
+    // a host that starts with `-` would be an option of ssh-keyscan (-f reads a file)
+    if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
+        return Err(format!("{host:?} is empty, starts with a dash or holds a space"));
+    }
     let out = Command::new("ssh-keyscan")
-        .args(["-T", "5", "-p", &port.to_string(), host])
+        .args(["-T", "5", "-p", &port.to_string(), "--", host])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

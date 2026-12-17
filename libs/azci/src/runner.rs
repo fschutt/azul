@@ -177,8 +177,10 @@ pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String
 
 /// Unpacks the tar stream on stdin into a job's work folder.
 pub fn unpack_stdin(to: &Path) -> Result<(), String> {
-    run_tool(Command::new("tar").arg("-xf").arg("-").arg("-C").arg(to).stdin(Stdio::inherit()))
+    // the files of a job are the user's of this node only: the closed umask of the process
+    crate::safe_tar::unpack(std::io::stdin().lock(), to, 0o077, crate::safe_tar::Limits::default())
         .map(|_| ())
+        .map_err(|why| format!("the files of the job are refused: {why}"))
 }
 
 /// The files a job wrote that are to come back.

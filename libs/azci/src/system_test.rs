@@ -80,3 +80,25 @@ mod unix {
         assert_eq!(run_limited(&mut command, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), None);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_group_is_signalled_only_when_its_pid_leads_it_and_is_not_one_of_azci() {
+    use std::os::unix::process::CommandExt;
+    assert!(!kill_group(0), "pid 0 is the group of azci itself");
+    assert!(!kill_group(1), "pid 1 would be kill(-1), every process of the user");
+    assert!(!kill_group(std::process::id()), "the group of azci is left alone");
+    assert!(!kill_group(u32::MAX), "a number above every pid");
+    // a child inside the group of the test: left alone
+    let mut plain = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    assert!(!kill_group(plain.id()));
+    assert!(plain.try_wait().unwrap().is_none(), "the sleep still runs");
+    plain.kill().unwrap();
+    plain.wait().unwrap();
+    // a child that leads its own group: ended with the process it started
+    let mut leader = std::process::Command::new("sh").args(["-c", "sleep 30 & wait"]).process_group(0).spawn().unwrap();
+    assert!(kill_group(leader.id()));
+    let status = leader.wait().unwrap();
+    assert!(!status.success(), "{status}");
+    assert!(!kill_group(leader.id()), "a group that is gone is left alone");
+}

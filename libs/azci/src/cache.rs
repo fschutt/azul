@@ -445,11 +445,27 @@ fn io_error(path: &Path, e: &io::Error) -> String {
 fn write_whole(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
     fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
-    let temp = path.with_extension(format!("tmp{}", std::process::id()));
-    let mut file = fs::File::create(&temp).map_err(|e| io_error(&temp, &e))?;
-    file.write_all(data).map_err(|e| io_error(&temp, &e))?;
+    // a name that only this process knows
+    let mut random = [0u8; 8];
+    azul_crypto::Rng::fill(&mut azul_crypto::rng::OsRng, &mut random).map_err(|_| "the random source of the system failed".to_string())?;
+    let temp = path.with_extension(format!("tmp{}-{}", std::process::id(), azul_crypto::vectors::encode_hex(&random)));
+    write_whole_at(&temp, path, data)
+}
+
+/// Writes `data` to the new file `temp` and puts it in the place of `path`. A link that someone planted at the name of `temp` is
+/// is refused and left where it is.
+fn write_whole_at(temp: &Path, path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(temp).map_err(|e| io_error(temp, &e))?;
+    let written = file.write_all(data).map_err(|e| io_error(temp, &e));
     drop(file);
-    fs::rename(&temp, path).map_err(|e| io_error(path, &e))
+    if let Err(why) = written {
+        let _ = fs::remove_file(temp);
+        return Err(why);
+    }
+    fs::rename(temp, path).map_err(|e| {
+        let _ = fs::remove_file(temp);
+        io_error(path, &e)
+    })
 }
 
 /// How big the cache may be: `AZCI_CACHE_MAX_MB`, else `[disk] max_mb` of ci.toml, else a tenth of the disk `dir` is on.
@@ -944,18 +960,45 @@ impl Transport for SshTransport {
         // in its own thread: the peer may answer before it has read everything
         let data = input.to_vec();
         let writer = std::thread::spawn(move || stdin.write_all(&data));
-        let out = child.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
+        let answer = answer_of(child, &self.node.name, MOST_ANSWER_BYTES);
         let _ = writer.join();
-        if !out.status.success() {
-            let why = String::from_utf8_lossy(&out.stderr);
-            let line = why.lines().last().unwrap_or("no message");
-            return Err(format!("node {}: {line}", self.node.name));
-        }
-        if out.stdout.len() > MOST_ANSWER_BYTES {
-            return Err(format!("node {}: an answer of {} bytes is refused", self.node.name, out.stdout.len()));
-        }
-        Ok(out.stdout)
+        answer
     }
+}
+
+/// The answer of `child` (an ssh to the node `node`): at most `most` bytes are read into memory, and a child that sends more is
+/// ended, so that the memory of this machine stays out of reach of an answer from a node.
+fn answer_of(mut child: std::process::Child, node: &str, most: usize) -> Result<Vec<u8>, String> {
+    let mut stdout = child.stdout.take().ok_or("the output of ssh is missing")?;
+    let mut stderr = child.stderr.take().ok_or("the error output of ssh is missing")?;
+    // the words of a failure: the first 64 KiB are kept, the rest is read and dropped so that the child always finds its pipe read
+    let said = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let _ = (&mut stderr).take(64 << 10).read_to_end(&mut kept);
+        let _ = io::copy(&mut stderr, &mut io::sink());
+        kept
+    });
+    let mut answer = Vec::new();
+    let read = (&mut stdout).take(most as u64 + 1).read_to_end(&mut answer);
+    let over = answer.len() > most;
+    if over {
+        let _ = child.kill();
+    }
+    drop(stdout);
+    let status = child.wait().map_err(|e| format!("ssh: {e}"))?;
+    let why = said.join().unwrap_or_default();
+    if over {
+        return Err(format!("node {node}: an answer of more than {most} bytes is refused"));
+    }
+    if let Err(e) = read {
+        return Err(format!("node {node}: {e}"));
+    }
+    if !status.success() {
+        let why = String::from_utf8_lossy(&why);
+        let line = why.lines().last().unwrap_or("the message is empty");
+        return Err(format!("node {node}: {line}"));
+    }
+    Ok(answer)
 }
 
 /// What a lookup found: the entry and the bytes of its files, each checked against its digest.
