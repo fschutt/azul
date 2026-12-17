@@ -27,6 +27,7 @@ use crate::{
     encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
     tools::{self, Database, Tool},
+    tools_list::{self, Guard},
 };
 
 /// The master tool store. It asks for no token. `AZCI_MASTER_URL` names another.
@@ -1146,6 +1147,28 @@ impl Setup {
     }
 }
 
+/// The judge of the rows of a run: a store of the user's own is the user's choice and passes whole; the master and the cache that
+/// holds its rows are judged by the signed list that this node keeps (`list_days`: how long the modules of a list are used).
+pub fn guard_of(setup: &Setup, list_days: u64) -> Guard {
+    if setup.own.is_some() {
+        Guard::off()
+    } else {
+        Guard::of_node(&setup.cache, list_days)
+    }
+}
+
+/// Asks the master for a newer signed list when the last look is longer ago than [`tools_list::POLL_S`]. A list that is refused is said.
+pub fn refresh_list(setup: &Setup, say: &mut dyn FnMut(String)) {
+    if setup.own.is_some() {
+        return;
+    }
+    let Some(Location::Web(base)) = &setup.master else { return };
+    let Ok(release) = crate::cache_trust::release_key() else { return };
+    if let Some(line) = tools_list::refresh(&setup.cache, base, &|url| location::fetch(url, None), &release, crate::cache::now_s()) {
+        say(line);
+    }
+}
+
 /// The target of the programs that run in a guest: every tool of a store has a build for it, and a row with no target counts as one.
 const GUEST: &str = "wasm32-wasix";
 
@@ -1190,6 +1213,39 @@ pub fn ensure(
     names: &[String],
     say: &mut dyn FnMut(String),
 ) -> Result<Vec<Tool>, String> {
+    ensure_with(setup, transport, names, &Guard::off(), say)
+}
+
+/// The rows of the master that a name has for this machine: at least one has to be named by the signed list (`guard`), else the
+/// reason of the first refusal is the error. A row is copied when a line of the list names it.
+fn judge_rows(from: &dyn ToolSource, names: &[String], here: Option<&str>, guard: &Guard) -> Result<(), String> {
+    let rows = from.tools()?;
+    for name in names {
+        let mut first = None;
+        let mut allowed = false;
+        for row in rows.iter().filter(|row| field(row, "name") == name && fits(field(row, "target"), here)) {
+            match guard.tool(row) {
+                Ok(()) => allowed = true,
+                Err(why) => {
+                    first.get_or_insert(why);
+                }
+            }
+        }
+        if let (false, Some(why)) = (allowed, first) {
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+/// [`ensure`], with the tools of the master judged by the signed list `guard`.
+pub fn ensure_with(
+    setup: &Setup,
+    transport: &dyn Transport,
+    names: &[String],
+    guard: &Guard,
+    say: &mut dyn FnMut(String),
+) -> Result<Vec<Tool>, String> {
     let scratch = |part: &str| setup.scratch.join(part);
     let here = own_target();
     if let Some(own) = &setup.own {
@@ -1213,7 +1269,8 @@ pub fn ensure(
             .ok_or_else(|| format!("{} is not in the local cache", missing.join(", ")))?;
         let from = open_kept(master, transport, scratch("from"), Some(kept_index(&setup.cache)));
         let to = open(&cache, transport, scratch("to"));
-        replicate_rows(from.as_ref(), to.as_ref(), &missing, &|row| fits(field(row, "target"), here), say)?;
+        judge_rows(from.as_ref(), &missing, here, guard)?;
+        replicate_rows(from.as_ref(), to.as_ref(), &missing, &|row| fits(field(row, "target"), here) && guard.tool(row).is_ok(), say)?;
     }
     pick(tools_of(&cache, transport, scratch("own"))?, names, "the local cache", here)
 }
@@ -1254,16 +1311,18 @@ fn shelf_in(setup: &Setup, folder: &Path) -> Result<Shelf, String> {
     Ok(shelf)
 }
 
-/// [`ensure`], and then the file of each tool in `folder`. Of several versions the highest
-/// is taken, of the builds that fit this machine.
-pub fn bring(
+/// [`ensure`], and then the file of each tool in `folder`. Of several versions the highest is taken, of the builds that fit this
+/// machine. The tools are judged by the signed list `guard`: a row is taken when a line of the list names it, and the variables of
+/// a tool are the ones its line of the list names.
+pub fn bring_with(
     setup: &Setup,
     transport: &dyn Transport,
     names: &[String],
     folder: &Path,
+    guard: &Guard,
     say: &mut dyn FnMut(String),
 ) -> Result<Vec<Brought>, String> {
-    ensure(setup, transport, names, say)?;
+    ensure_with(setup, transport, names, guard, say)?;
     let cache = in_cache(setup.cache.clone());
     let from = open(
         setup.own.as_ref().unwrap_or(&cache),
@@ -1275,24 +1334,40 @@ pub fn bring(
     let here = own_target();
     let mut brought = Vec::new();
     for name in names {
-        let row = rows
-            .iter()
-            .filter(|row| field(row, "name") == name && fits(field(row, "target"), here))
-            .max_by_key(|row| order(field(row, "version")))
-            .ok_or_else(|| format!("{name} is not in the tool store"))?;
-        brought.push(lay_out(from.as_ref(), row, &shelf)?);
+        let fitting = || rows.iter().filter(|row| field(row, "name") == name && fits(field(row, "target"), here));
+        let Some(row) = fitting().filter(|row| guard.tool(row).is_ok()).max_by_key(|row| order(field(row, "version"))) else {
+            let why = fitting().find_map(|row| guard.tool(row).err());
+            return Err(why.unwrap_or_else(|| format!("{name} is not in the tool store")));
+        };
+        let mut one = lay_out(from.as_ref(), row, &shelf)?;
+        if let Some(variables) = guard.variables(row) {
+            one.tool.variables = variables;
+        }
+        brought.push(one);
     }
     Ok(brought)
 }
 
-/// Like [`bring`], for exactly one build: this name and version, for this target. `None`
+/// Like [`bring_with`], for exactly one build: this name and version, for this target. `None`
 /// when the store has no such build. Only that build is copied from the master into the
 /// cache, not the builds for other targets.
 pub fn bring_build(
     setup: &Setup,
     transport: &dyn Transport,
+    build: (&str, &str, &str),
+    folder: &Path,
+    say: &mut dyn FnMut(String),
+) -> Result<Option<Brought>, String> {
+    bring_build_with(setup, transport, build, folder, &Guard::off(), say)
+}
+
+/// [`bring_build`], with the row judged by the signed list `guard` before it is copied.
+pub fn bring_build_with(
+    setup: &Setup,
+    transport: &dyn Transport,
     (name, version, target): (&str, &str, &str),
     folder: &Path,
+    guard: &Guard,
     say: &mut dyn FnMut(String),
 ) -> Result<Option<Brought>, String> {
     let wanted = |row: &Row| {
@@ -1315,6 +1390,7 @@ pub fn bring_build(
             let Some(row) = from.tools()?.into_iter().find(|row| wanted(row)) else {
                 return Ok(None);
             };
+            guard.tool(&row)?;
             let to = open(&cache, transport, setup.scratch.join("to"));
             to.prepare()?;
             copy_tool(from.as_ref(), to.as_ref(), &row, say)?;
@@ -1328,7 +1404,12 @@ pub fn bring_build(
     let Some(row) = from.tools()?.into_iter().find(|row| wanted(row)) else {
         return Ok(None);
     };
-    lay_out(from.as_ref(), &row, &shelf_in(setup, folder)?).map(Some)
+    guard.tool(&row)?;
+    let mut one = lay_out(from.as_ref(), &row, &shelf_in(setup, folder)?)?;
+    if let Some(variables) = guard.variables(&row) {
+        one.tool.variables = variables;
+    }
+    Ok(Some(one))
 }
 
 /// A compiled module that was put into a folder.
@@ -1340,7 +1421,7 @@ pub struct Found {
 }
 
 /// The rows of the table `artifacts` of a store.
-fn artifact_rows(store: &dyn ToolStore) -> Result<Vec<Row>, String> {
+pub(crate) fn artifact_rows(store: &dyn ToolStore) -> Result<Vec<Row>, String> {
     Ok(store
         .tables()?
         .into_iter()
@@ -1362,19 +1443,45 @@ pub fn bring_artifact(
     folder: &Path,
     say: &mut dyn FnMut(String),
 ) -> Result<Option<Found>, String> {
-    let chosen = |rows: &[Row]| artifact::choose(rows, want, machine).cloned();
+    bring_artifact_with(setup, transport, want, machine, folder, &Guard::off(), say)
+}
+
+/// The row of the best module for this machine among those that the signed list `guard` names. `Err`: the store has a row for this
+/// machine, and the list refuses every one of them (the reason is of the best row).
+fn pick_artifact(rows: &[Row], want: &Want, machine: &Machine, guard: &Guard) -> Result<Option<Row>, String> {
+    let allowed: Vec<Row> = rows.iter().filter(|row| guard.module(row).is_ok()).cloned().collect();
+    if let Some(row) = artifact::choose(&allowed, want, machine) {
+        return Ok(Some(row.clone()));
+    }
+    match artifact::choose(rows, want, machine) {
+        Some(row) => Err(guard.module(row).err().unwrap_or_default()),
+        None => Ok(None),
+    }
+}
+
+/// [`bring_artifact`], with the rows judged by the signed list `guard`: a module is copied when a line of the list names it.
+pub fn bring_artifact_with(
+    setup: &Setup,
+    transport: &dyn Transport,
+    want: &Want,
+    machine: &Machine,
+    folder: &Path,
+    guard: &Guard,
+    say: &mut dyn FnMut(String),
+) -> Result<Option<Found>, String> {
+    let chosen = |rows: &[Row]| pick_artifact(rows, want, machine, guard);
     let cache = in_cache(setup.cache.clone());
     if setup.own.is_none() {
         let cached = setup.cache.is_file() && {
             let store = open(&cache, transport, setup.scratch.join("own"));
-            chosen(&artifact_rows(store.as_ref())?).is_some()
+            matches!(chosen(&artifact_rows(store.as_ref())?), Ok(Some(_)))
         };
         if !cached {
             let Some(master) = &setup.master else {
                 return Ok(None);
             };
             let from = open_kept(master, transport, setup.scratch.join("from"), Some(kept_index(&setup.cache)));
-            let Some(row) = chosen(&artifact_rows(from.as_ref())?) else {
+            let Some(row) = chosen(&artifact_rows(from.as_ref())?)? else {
                 return Ok(None);
             };
             let schema = from
@@ -1394,7 +1501,7 @@ pub fn bring_artifact(
         transport,
         setup.scratch.join("own"),
     );
-    let Some(row) = chosen(&artifact_rows(from.as_ref())?) else {
+    let Some(row) = chosen(&artifact_rows(from.as_ref())?)? else {
         return Ok(None);
     };
     let digest = checked(field(&row, "digest")).map_err(|why| format!("artifact: {why}"))?;
@@ -1405,6 +1512,42 @@ pub fn bring_artifact(
         cpu: field(&row, "cpu").to_string(),
         file: folder.join(blob_name(digest)?),
     }))
+}
+
+const LIST_USAGE: &str = "usage: azci tool list-text --serial N --out FILE [--issued SECONDS] [--from S]";
+
+/// `azci tool list-text ...`: the text of the signed list of what a store holds (see `tools_list`), written to a file. The counts and the
+/// digest of the text are printed; signing it with the release key is a step of its own.
+pub fn list_text_command(args: &[String]) -> Result<(), String> {
+    let (mut serial, mut issued, mut from, mut out) = (None, None, None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().cloned().ok_or(LIST_USAGE);
+        match arg.as_str() {
+            "--serial" => serial = Some(value()?),
+            "--issued" => issued = Some(value()?),
+            "--from" => from = Some(value()?),
+            "--out" => out = Some(value()?),
+            _ => return Err(LIST_USAGE.to_string()),
+        }
+    }
+    let number = |text: Option<String>, flag: &str| -> Result<Option<u64>, String> {
+        text.map(|t| t.parse::<u64>().map_err(|_| format!("{flag} is a whole number, not {t:?}"))).transpose()
+    };
+    let serial = number(serial, "--serial")?.ok_or(LIST_USAGE)?;
+    let issued = number(issued, "--issued")?.unwrap_or_else(crate::cache::now_s);
+    let out = out.ok_or(LIST_USAGE)?;
+    let source = place(from.as_deref().unwrap_or("master"), "AZCI_FROM_TOKEN")?;
+    let setup = Setup::from_env()?;
+    let store = open(&source, &Bundled, setup.scratch.join("from"));
+    let list = tools_list::build(&store.tools()?, &artifact_rows(store.as_ref())?, serial, issued)?;
+    let text = list.text()?;
+    fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
+    let digest = sha384(|input| input.write_all(text.as_bytes()).map_err(|e| e.to_string()))?;
+    crate::say(&format!("the list: serial {serial}, issued {issued}, {} tool lines, {} module lines, {} bytes", list.tools.len(), list.modules.len(), text.len()));
+    crate::say(&format!("the digest of the text: {digest}"));
+    crate::say(&format!("written to {out}: the release key signs this file, and the text and the signature go to the store"));
+    Ok(())
 }
 
 const ARTIFACT_USAGE: &str = "usage: azci tool artifact --module <sha384:hex> --engine <E> --compiler <C> --settings <S> \

@@ -15,9 +15,11 @@ use crate::{
     bundled::Bundled,
     engine::Runtime,
     job::Store,
+    mesh::settings,
     node::Node,
     replicate::{self, Setup},
     secrets::Wanted,
+    tools_list::{self, Guard},
 };
 
 /// A file sent to a node that is larger than this is refused.
@@ -124,8 +126,8 @@ fn base_besides(names: &[String]) -> Vec<String> {
 /// Wasmer will ask its registry.
 pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
     let mut tools = fetch(store, names, wanted)?;
-    // the base reads no secret: what a row of the store says about its variables is not asked for
-    let brought = fetch(store, &base_besides(names), &mut Wanted::default()).and_then(|brought| {
+    // the base is pinned by digest, and its files are taken from the store as the pins say
+    let brought = fetch_judged(store, &base_besides(names), &mut Wanted::default(), false).and_then(|brought| {
         match brought.iter().find(|used| !is_base(used)) {
             Some(other) => {
                 let pinned = BASE.iter().find(|base| base.tool == other.name).map_or("", |base| base.digest);
@@ -178,11 +180,23 @@ pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBu
 /// The tools behind the names, with their files on this machine. Says what is patched,
 /// before anything runs, and notes in `wanted` which variables they read.
 pub fn fetch(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
+    fetch_judged(store, names, wanted, true)
+}
+
+/// [`fetch`]. `judged`: a tool of the master is taken when the signed list names it (the base of every job is pinned by digest and
+/// stands on its pins).
+fn fetch_judged(store: &Store, names: &[String], wanted: &mut Wanted, judged: bool) -> Result<Vec<Used>, String> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
     let setup = Setup::from_env()?;
-    let brought = replicate::bring(&setup, &Bundled, names, &folder(store), &mut |line| {
+    let guard = if judged {
+        replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
+        replicate::guard_of(&setup, settings::load(store).tools_list_days.unwrap_or(tools_list::LIST_DAYS))
+    } else {
+        Guard::off()
+    };
+    let brought = replicate::bring_with(&setup, &Bundled, names, &folder(store), &guard, &mut |line| {
         eprintln!("tools: {line}")
     })?;
     let mut tools = Vec::new();

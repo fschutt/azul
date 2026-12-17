@@ -366,7 +366,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("fetch") => replicate::fetch(&args[1..]),
         Some("pack") => crate::pack::command(&args[1..]),
         Some("artifact") => replicate::artifact_command(&args[1..]),
-        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> … | azci tool artifact …"
+        Some("list-text") => replicate::list_text_command(&args[1..]),
+        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> … | azci tool artifact … | azci tool list-text --serial N --out FILE"
             .to_string()),
     }
 }
