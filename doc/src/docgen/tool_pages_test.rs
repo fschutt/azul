@@ -418,7 +418,7 @@ fn the_deploy_marks_the_missing_files_of_every_page_that_links_a_release_from_th
     assert!(step.contains("website/release-downloads.json"), "the list of releases and pages is the one the build writes: {step}");
     assert!(step.contains("--releases"), "{step}");
     assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
-    assert!(!step.contains(".html"), "no page is named in the workflow: the pages come from the list: {step}");
+    assert!(!step.contains(".html"), "the workflow hard-codes a page: the pages come from the list: {step}");
     assert!(!step.contains("website/storage") && !step.contains("website/pages") && !step.contains("website/ci/"), "{step}");
     let script = include_str!("../../../scripts/prune_dead_release_links.py");
     assert!(script.contains("--releases"), "the script reads the list");

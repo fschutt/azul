@@ -6817,7 +6817,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
     }
 
     /// D1. The old paragraph told the model the root of a mounted document is
-    /// node 0 and its children are 1, 2, 3. They are not (`<html>` 0, `<body>`
+    /// node 0 and its children are 1, 2, 3. They differ (`<html>` 0, `<body>`
     /// 1, a whitespace run for every newline between two tags), and 44 of 44
     /// id-addressed scenarios of the first batch landed on the page or on
     /// whitespace. The prompt now says: name every node by a selector.
@@ -6841,7 +6841,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             "The root of a mounted document is node 0 and its children follow",
             "use low ids (1, 2, 3)",
             "(or its `node_id` form)",
-            // the schema's own one-line hints must not undo the rule either
+            // the schema's own one-line hints keep to the rule too
             "use Click with node_id",
         ] {
             assert!(
@@ -6859,8 +6859,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
 
         // D2: a CSS override costs 0 passes for a paint-only property and 1 for a
         // geometry one (R3: the runner used to lay out twice, 2); a no-op is exactly 0
-        // (R2: it used to cost what a real change costs); the control is `min` and
-        // nothing else.
+        // (R2: it used to cost what a real change costs); the control is `min` alone.
         assert!(p.contains("0 paint-only / 1 geometry"), "the counter table");
         assert!(p.contains("runs layout: one pass per override"));
         assert!(p.contains("is a no-op: the write is recorded, nothing is laid out"));
@@ -6873,12 +6872,12 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         ] {
             assert!(
                 !p.contains(stale),
-                "the prompt still states what the runner no longer does: `{stale}`"
+                "the prompt still states what the runner stopped doing: `{stale}`"
             );
         }
         assert!(
             p.contains("never put `min_layout_passes` on a recolour"),
-            "a paint-only change spends no layout pass"
+            "a paint-only change spends zero layout passes"
         );
         assert!(p.contains("is `exact_layout_passes: 0`: write it exactly like that"));
         assert!(p.contains("is `min_layout_passes: 1` and nothing more"));
@@ -6901,7 +6900,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         );
         assert!(
             !p.contains("silently treated as \"paint\""),
-            "an unknown `which` is refused now, not read as paint"
+            "an unknown `which` is refused now instead of being read as paint"
         );
 
         // D4 (E2E-R8): the renderer-side counters count what the lists draw, and only the
@@ -6932,10 +6931,10 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         }
         assert!(
             !p.contains("\"images\": \"eq\", \"fonts\": \"le\"}"),
-            "the old leak recipe on counters that never move"
+            "the old leak recipe on counters that stood still"
         );
 
-        // E2E-M2: N idle frames are ONE step, not a quadruple per frame.
+        // E2E-M2: N idle frames are ONE step instead of a quadruple per frame.
         for want in [
             "{\"op\":\"assert_idle_frames\",\"frames\":40,\"step_ms\":16}",
             "ONE step, NOT a snapshot / tick / wait_frame / assert quadruple per frame",
@@ -6955,7 +6954,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             );
         }
 
-        // D8: a window of identical frames must not overlap the scrollbar fade.
+        // D8: a window of identical frames stays clear of the scrollbar fade.
         assert!(p.contains("must not overlap time-driven state"));
         assert!(
             p.contains("`wait_settled` is the other way to that rest: it moves the clock itself")
@@ -7020,8 +7019,8 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
     /// Batch 3, Defect 1, on the real `full.rs`: the schema lines carry the
     /// sentences that used to be cut. `wheel` says which way down is (a raw
     /// notch: NEGATIVE), `scroll` says it too (a programmatic delta: POSITIVE)
-    /// and had no doc at all, `tick_ms` keeps its "WITHOUT sleeping", and no line
-    /// is longer than the cap.
+    /// and lacked a doc entirely, `tick_ms` keeps its "WITHOUT sleeping", and every line
+    /// fits the cap.
     #[test]
     fn b3_d1_the_schema_lines_say_which_way_is_down() {
         let s = parse_schema(&root()).unwrap();
@@ -7029,7 +7028,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         let line = |op: &str| -> String {
             doc.lines()
                 .find(|l| l.starts_with(&format!("- {op} :")))
-                .unwrap_or_else(|| panic!("the prompt does not offer `{op}`"))
+                .unwrap_or_else(|| panic!("the prompt lacks `{op}`"))
                 .to_string()
         };
 
@@ -7060,8 +7059,8 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
     }
 
     /// Batch 3, Defect 1: the prompt itself teaches the wheel's sign and tells the
-    /// model to PROVE a scroll. `delta_y: +120` scrolled nothing, nothing proved
-    /// the scroll, and the line stayed green on a list that never moved.
+    /// model to PROVE a scroll. `delta_y: +120` left the list in place, an unproven
+    /// scroll kept the line green, on a list that stood still.
     #[test]
     fn b3_d1_the_prompt_teaches_the_wheel_sign_and_to_prove_the_scroll() {
         let p = flat_prompt();
@@ -7264,7 +7263,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             "border-width: `border-style: solid`",
             "padding / margin: a painted child",
             "display:none / visibility:hidden: the node must PAINT something itself",
-            // Batch 3, Defect 3: the exact shape, not "wrap it in a frame".
+            // Batch 3, Defect 3: the exact shape instead of "wrap it in a frame".
             "overflow: build exactly this shape. A window-sized frame",
             "holds the node under test at a SMALLER fixed size",
             "so `overflow: visible` shows the child hanging out of the box",
@@ -7275,7 +7274,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             // Batch 3, Defect 4: move the override before giving up.
             "NO node of ANY fixture you can build shows",
             "Before you give up, move the override to the node that CAN show the property",
-            // Defect 2: an `<img>` paints nothing.
+            // Defect 2: an `<img>` paints blank.
             "its placeholder raster is transparent: an `<img>` paints NOTHING until it has a \
              `background-color` or you call `set_node_image` on it",
             "A page whose only content is an `<img>` renders blank white",
@@ -7288,7 +7287,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             // Defect 5: a control that only MOVES boxes reads present damage.
             "and on `assert_changed` (a control that only MOVES boxes is `assert_changed \
              {\"vs\": \"ctl_before\", \"which\": \"present\"}`)",
-            // Defect 6: the name has a form, and one example that does not lean on a family.
+            // Defect 6: the name has a form, and one example that stays clear of a family.
             "of the form <behaviour>_<property>_<fixture>",
             "mouse_move_converges_image_flex_row",
         ] {
@@ -7301,7 +7300,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             "a second `mount` (or `set_node_text`) whose text uses a font stack the first one did \
              not",
             "still write the `eq` assertion AND the `gt` control",
-            // the renderer-side counters move now (R8): no dead family to call apart
+            // the renderer-side counters move now (R8): every family can be called apart
             "(red there means the engine, not the harness)",
             "write the `eq` assertion and the `gt` control as separate calls",
             "noop_width_image_flex_row",
@@ -7659,7 +7658,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         }
 
         // ATTRIBUTION: mechanical where the runner confessed, honestly open
-        // where it did not. Calling an unattributed failure an engine bug is
+        // where it stayed silent. Calling an unattributed failure an engine bug is
         // exactly the false confidence the corpus exists to avoid.
         assert!(f.contains("**HARNESS**"), "{f}");
         assert!(f.contains("SetCopyContent"), "{f}");
@@ -7668,12 +7667,12 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         let engine_at = f.find("**UNATTRIBUTED**").unwrap();
         assert_ne!(harness_at, engine_at);
 
-        // Images: a MISSING capture is not a defect any more, but the report
-        // must still say where the reviewer's images went and that they are not
-        // in git — otherwise the operator looks for them in the wrong place.
+        // Images: a MISSING capture stopped being a defect, but the report
+        // must still say where the reviewer's images went and that git leaves
+        // them out — otherwise the operator looks for them in the wrong place.
         assert!(
             !f.contains("NO `capture_damage_png`"),
-            "a missing image is not a defect: {f}"
+            "a missing image stopped being a defect: {f}"
         );
         assert!(f.contains(TRIAGE_DIR), "{f}");
         assert!(f.contains("`.gitignore` already excludes"), "{f}");

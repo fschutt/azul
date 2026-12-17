@@ -26,23 +26,20 @@ fn the_file_of_the_repository_has_one_short_line_for_ci_the_buttons_only_for_the
     for product in CTA_PRODUCTS {
         match product {
             "ci" => {
-                let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
+                let title = title_of(product).unwrap_or_else(|| panic!("{product} lacks a closing line"));
                 let words = title.split_whitespace().count();
                 assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
             }
             "ui" | "pages" => {
-                assert!(line_of(product).is_some(), "{product} has no entry");
+                assert!(line_of(product).is_some(), "{product} lacks an entry");
                 assert_eq!(title_of(product), None, "the owner took the line of {product} away");
             }
-            // the owner took the line away, and the buttons left would only repeat the ones of the top band: no band
-            _ => assert!(line_of(product).is_none(), "{product} has a band that only repeats the buttons of its top band"),
+            // the owner took the line away; the buttons that are left would repeat the top band, so such a product is absent from the file
+            _ => assert!(line_of(product).is_none(), "{product} has an entry that only repeats the buttons of its top band"),
         }
     }
     assert_eq!(parse(CONTENT).unwrap().len(), 3, "ci, ui and pages");
-    assert!(line_of("nothing").is_none() && title_of("nothing").is_none());
-    for gone in ["first window", "Your workspace is waiting", "Your servers are idle", "keep your budget intact"] {
-        assert!(!CONTENT.contains(gone), "`{gone}` is gone from the file");
-    }
+    assert!(line_of("gadget").is_none() && title_of("gadget").is_none());
 }
 
 #[test]

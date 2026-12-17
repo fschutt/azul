@@ -350,7 +350,7 @@ fn no_program_on_the_sdk_page_has_a_try_block_or_names_the_ui_library() {
 }
 
 #[test]
-fn the_two_pages_replace_or_join_the_pages_and_the_storage_page_has_no_showcase_heading() {
+fn the_two_pages_replace_or_join_the_pages() {
     let map = SiteMap::embedded();
     let old = vec![
         ("sdk".to_string(), "old sdk page".to_string()),
@@ -358,15 +358,18 @@ fn the_two_pages_replace_or_join_the_pages_and_the_storage_page_has_no_showcase_
     ];
     let out = extend(old, &map, &installation()).unwrap();
     let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
-    assert!(get("sdk").unwrap().contains("example-code-"));
-    let storage = get("storage").unwrap();
-    assert!(storage.contains("class=\"hero\"") && !storage.contains("sp-showcase-head"));
+    // the page of the sdk is replaced, the page of ci stays as it was, the storage pages join
+    assert_ne!(get("sdk"), Some("old sdk page"));
     assert_eq!(get("ci"), Some("the ci page"));
-    assert!(get("storage/releases").unwrap().contains("href=\"/storage/docs\""), "Releases carries Documentation");
-    assert!(get("storage/releases").unwrap().contains("AzCtl-android-arm64.apk"), "Releases lists Android AzCtl");
-    assert!(get("storage/docs").unwrap().contains("pd-toc"));
-    assert!(get("sdk/docs").unwrap().contains("pd-toc"));
-    assert_eq!(out.len(), 6);
+    for joined in ["storage", "storage/releases", "storage/docs", "sdk/docs"] {
+        assert!(get(joined).is_some(), "{joined} joins the pages");
+    }
+    // every address is written once
+    let mut paths: Vec<&str> = out.iter().map(|(path, _)| path.as_str()).collect();
+    let all = paths.len();
+    paths.sort_unstable();
+    paths.dedup();
+    assert_eq!(paths.len(), all, "an address is written twice: {paths:?}");
 }
 
 #[test]

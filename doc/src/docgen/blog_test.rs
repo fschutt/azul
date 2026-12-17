@@ -323,16 +323,16 @@ fn preview_pages(worker: &str) -> Vec<(&'static str, String)> {
 fn the_preview_pages_show_what_the_screenshots_are_for() {
     let worker = std::env::var("NOTIFY_PREVIEW_WORKER").unwrap_or_default();
     let pages = preview_pages(&worker);
-    let get = |name: &str| &pages.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no page {name}")).1;
+    let get = |name: &str| &pages.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("page {name} is missing")).1;
     let both = get("blog_video_and_form.html");
     assert_eq!(count(both, "<figure class=\"fl-embed"), 4, "four boxes");
     assert_eq!(count(both, "<form class=\"fl-notify-form\""), 1, "one form");
     let form = get("blog_form_only.html");
     assert_eq!(count(form, "<form class=\"fl-notify-form\""), 1);
-    assert_eq!(count(form, "<figure"), 0, "no box in the post without a video");
+    assert_eq!(count(form, "<figure"), 0, "the post of the form alone has zero boxes");
     let video = get("blog_video_only.html");
     assert_eq!(count(video, "<figure class=\"fl-embed"), 4);
-    assert_eq!(count(video, "<form class=\"fl-notify-form\""), 0, "no form in the post without show-email");
+    assert_eq!(count(video, "<form class=\"fl-notify-form\""), 0, "the post with show-email off has zero forms");
     assert!(get("notify.html").contains("<form class=\"fl-notify-form\""), "the form page has its form");
     assert!(get("popover.html").contains("id=\"notify-pop\""), "the popover");
     assert!(!get("notify.js").is_empty() && !get("notify.css").is_empty());
