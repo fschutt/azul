@@ -6,11 +6,11 @@ use crate::plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS};
 const PROXY: &str = "00112233445566778899aabbccddeeff";
 
 fn page(seq: u64, host: &str, state: PageState) -> Record {
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, body: Body::Page { host: host.to_string(), state } }
+    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Page { host: host.to_string(), state } }
 }
 
 fn limits(seq: u64) -> Record {
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, body: Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] } }
+    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] } }
 }
 
 fn keys() -> (VerifyKeys, SigningKeys) {
@@ -193,12 +193,12 @@ fn the_fingerprint_of_a_proxy_is_32_digits_and_differs_from_proxy_to_proxy() {
 }
 
 fn rollout(seq: u64, new: [u8; 32], old: Option<[u8; 32]>, percent: u8) -> Record {
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, body: Body::Rollout { host: "a.example.org".to_string(), new, old, percent } }
+    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Rollout { host: "a.example.org".to_string(), new, old, percent } }
 }
 
 fn preview(seq: u64, until: &[u64]) -> Record {
     let grants = until.iter().map(|until| PreviewGrant { root: [1; 32], token: [7; HASH_BYTES], until: *until }).collect();
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, body: Body::Preview { host: "a.example.org".to_string(), grants } }
+    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Preview { host: "a.example.org".to_string(), grants } }
 }
 
 #[test]
@@ -298,4 +298,43 @@ fn a_signed_rollout_opens_with_the_owner_key_and_nothing_else() {
     assert_eq!(open(&owner, 1_800_000_000, &entry).unwrap(), record);
     let changed = Entry { line: entry.line.replace("\"percent\":50", "\"percent\":51"), ..entry };
     assert_eq!(open(&owner, 1_800_000_000, &changed).unwrap_err().code, "record-signature");
+}
+
+#[test]
+fn a_record_with_an_end_of_its_own_has_it_after_the_day_it_was_issued_and_reads_back() {
+    let issued = 1_800_000_000;
+    for days in [1u64, 30, 90, 366] {
+        let record = Record { until: Some(issued + days * 86_400), ..page(7, "pages.example.org", PageState::Removed) };
+        let line = record.to_line();
+        assert!(line.contains(&format!("\"issued\":{issued},\"until\":{},\"host\"", issued + days * 86_400)), "{line}");
+        assert_eq!(Record::from_line(&line).unwrap(), record, "{days} days");
+    }
+    let plain = page(7, "pages.example.org", PageState::Removed).to_line();
+    assert!(!plain.contains("until"), "a record with no end of its own keeps the bytes it always had: {plain}");
+    for record in [limits(1), rollout(1, [2; 32], Some([1; 32]), 10), preview(1, &[issued + 600])] {
+        let with_end = Record { until: Some(issued + 86_400), ..record };
+        assert_eq!(Record::from_line(&with_end.to_line()).unwrap(), with_end, "{}", with_end.kind());
+    }
+}
+
+#[test]
+fn the_end_of_a_record_is_from_one_hour_to_366_days_after_it_was_issued_and_is_a_whole_number_in_its_place() {
+    let issued = 1_800_000_000;
+    let at = |until: u64| Record { until: Some(until), ..page(7, "pages.example.org", PageState::Removed) }.to_line();
+    assert!(Record::from_line(&at(issued + MIN_VALID_SECONDS)).is_ok());
+    assert!(Record::from_line(&at(issued + MAX_VALID_SECONDS)).is_ok());
+    for (until, why) in [(issued + MIN_VALID_SECONDS - 1, "a second short of an hour"), (issued, "at once"), (0, "long ago"), (issued + MAX_VALID_SECONDS + 1, "a second over 366 days")] {
+        let refusal = Record::from_line(&at(until)).unwrap_err();
+        assert_eq!(refusal.code, "record-malformed", "{why}: {refusal}");
+        assert!(refusal.text.contains("1 hour") && refusal.text.contains("366 days"), "{}", refusal.text);
+    }
+    let good = at(issued + 86_400);
+    for (line, why) in [
+        (good.replace("\"until\":1800086400", "\"until\":\"1800086400\""), "text"),
+        (good.replace("\"until\":1800086400", "\"until\":-1"), "negative"),
+        (good.replace("\"until\":1800086400,", "").replace("}", ",\"until\":1800086400}"), "not after issued"),
+        (good.replace("\"until\":1800086400,", "\"until\":1800086400,\"until\":1800086400,"), "twice"),
+    ] {
+        assert_eq!(Record::from_line(&line).unwrap_err().code, "record-malformed", "{why}: {line}");
+    }
 }

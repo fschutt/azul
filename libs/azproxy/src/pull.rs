@@ -315,7 +315,7 @@ impl Puller<'_> {
 
     /// Applies the bundle that was downloaded.
     fn take(&self, now: u64, part: &std::path::Path, etag: String, size: u64, known: Option<String>) -> Looked {
-        match control::read_bundle(part).and_then(|text| control::apply(self.store, &text, now)) {
+        match control::read_bundle(part).and_then(|text| control::apply_with(self.store, &text, now, self.limits.record_days)) {
             Ok(report) => {
                 let refused = report.refused - report.replayed;
                 let mut note = format!("a bundle of {size} bytes: {} applied", report.applied);

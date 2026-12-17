@@ -10,6 +10,10 @@
 //! * `limits.txt`: the settings of the last `proxy` record. They are read when the proxy starts, over the built-in
 //!   settings and the settings file, and under the `--limit` flags of the person at the server.
 //!
+//! A record is valid for the setting `record-days` of the proxy (30 days unless the owner changed it) after it was issued, or
+//! until the end it names itself (`until`). An older record is refused with `record-expired`, so a record that was kept
+//! for a long time is not played later; the owner signs it again.
+//!
 //! A record is applied whole or not at all. A refused record changes nothing, takes no `seq`, and is a line in the
 //! report, never a crash. The records of one bundle are taken in order and do not stop each other.
 
@@ -216,21 +220,36 @@ pub fn read_bundle(path: &std::path::Path) -> Result<String, Failure> {
     String::from_utf8(bytes).map_err(|_| Failure::config("bundle-not-text", format!("{} is not text", path.display())))
 }
 
-/// Checks and applies the records of a bundle.
+/// Checks and applies the records of a bundle, with the days of validity that the settings of the proxy name (the file
+/// `limits.txt` of the last `proxy` record, or 30 days).
+///
+/// # Errors
+///
+/// As [`apply_with`].
+pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
+    let mut limits = Limits::default();
+    if load_limits(store, &mut limits).is_err() {
+        limits = Limits::default();
+    }
+    apply_with(store, bundle, now, limits.record_days)
+}
+
+/// Checks and applies the records of a bundle. A record with no end of its own is valid for `record_days` days after it was
+/// issued.
 ///
 /// # Errors
 ///
 /// A refusal (2) for a proxy that trusts no owner key yet, or a bundle that is none; a config failure (78) for a
 /// damaged `seen.txt` or key file; an IO failure (74). A record that is refused is not an error: it is a line of the
 /// report.
-pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
+pub fn apply_with(store: &Store, bundle: &str, now: u64, record_days: u64) -> Result<Report, Failure> {
     let owner = read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
     let proxy = proxy_fingerprint(store)?;
     let entries = records::parse_bundle(bundle).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
     let mut seen = Seen::load(store)?;
     let mut report = Report::default();
     for entry in &entries {
-        match one(store, &owner, &proxy, &seen, now, entry) {
+        match one(store, &owner, &proxy, &seen, now, record_days, entry) {
             Ok((record, said, restart)) => {
                 seen.set(&record.counter(), record.seq);
                 seen.save(store)?;
@@ -259,7 +278,7 @@ pub fn proxy_fingerprint(store: &Store) -> Result<String, Failure> {
 }
 
 /// One record: its checks, and what it does. Nothing is changed unless every check passes.
-fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
+fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, record_days: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
     let record = records::open(owner, now, entry)?;
     if record.proxy != proxy {
         return Err(Refusal::new("record-proxy", "this record is made for another proxy"));
@@ -271,6 +290,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, en
     if record.seq <= have {
         return Err(Refusal::new("record-replayed", format!("seq {} is not above {have}, which was applied already", record.seq)));
     }
+    check_valid(&record, now, record_days)?;
     let apply_failed = |failure: Failure| Refusal::new("record-apply", failure.message);
     let (said, restart) = match &record.body {
         Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now).map_err(apply_failed)?, false),
@@ -282,6 +302,38 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, en
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
     };
     Ok((record, said, restart))
+}
+
+/// How long a record is valid: until the end it names, or `record_days` days after it was issued.
+fn check_valid(record: &Record, now: u64, record_days: u64) -> Result<(), Refusal> {
+    let (ends, why) = match record.until {
+        Some(until) => (until, "the end the record names itself".to_string()),
+        None => (record.issued.saturating_add(record_days.saturating_mul(86_400)), format!("the setting record-days={record_days} of this proxy")),
+    };
+    if now <= ends {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "record-expired",
+        format!(
+            "the record {} seq {} was issued {} ago and ran out {} ago ({why}): the owner signs it again",
+            record.counter(),
+            record.seq,
+            span_words(now.saturating_sub(record.issued)),
+            span_words(now - ends)
+        ),
+    ))
+}
+
+/// A span of seconds in the largest whole unit: `5 minutes`, `3 hours`, `40 days`.
+fn span_words(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0..=119 => (seconds, "second"),
+        120..=7_199 => (seconds / 60, "minute"),
+        7_200..=172_799 => (seconds / 3_600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
 /// The store of the site `host`, which must be there. A record for a site that is not there yet waits: nothing is changed and no

@@ -376,9 +376,9 @@ time it was issued.
 
 * `azproxy trust KEYFILE` (on the server) sets the one owner key a proxy takes records from. Another key is refused unless
   `--replace` is given.
-* `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter and the date (at most a
-  day ahead). A record that fails a check changes nothing, takes no counter, and the others go on. Exit status 0 when
-  every record was applied or was applied before, 2 when one was refused.
+* `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter, the date (at most a
+  day ahead) and its age (see below). A record that fails a check changes nothing, takes no counter, and the others go
+  on. Exit status 0 when every record was applied or was applied before, 2 when one was refused.
 * A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted.
   The proxy stops serving the site within a second. A site that is not there is taken away already.
 * A `proxy` record writes the settings of `limits.txt`. They are read when the proxy starts again: over the built-in
@@ -412,6 +412,13 @@ The owner makes the records on the computer that installed the proxy.
   the bundle and sends nothing: give the file to the server by any means and run `azproxy apply FILE` there.
 * The counter of a record is the time now, or one above the last one issued for the same counter, whichever is more. The
   last ones are in `issued/FINGERPRINT.txt` in the folder of azproxy, written before the bundle leaves.
+* A record is valid for the setting `record-days` of the proxy (from 1 to 366, default 30) after it was issued. An older
+  record is refused as `record-expired`; the line names the record (`page:HOST seq N`), its age and the setting, and the
+  owner signs it again. A record that was applied already stays `record-replayed`, whatever its age, so a bundle that is
+  made again with the records of before is no error. `--valid-days N` (on `deploy`, `site`, `rollback`, `preview` and `set`)
+  gives the signed records an end of their own, from 1 to 366 days from now, in the member `until` right after `issued`.
+  The end is signed with the record. A proxy of an older version refuses such a record as `record-malformed`, so a record
+  with an end is applied by a proxy that reads the end; the command says so when it signs one.
 
 ### The pull of a control link
 

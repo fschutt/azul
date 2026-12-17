@@ -35,11 +35,11 @@ fn trusting() -> Bench {
 }
 
 fn removal(bench: &Bench, seq: u64, host: &str) -> Record {
-    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Page { host: host.to_string(), state: PageState::Removed } }
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Page { host: host.to_string(), state: PageState::Removed } }
 }
 
 fn settings(bench: &Bench, seq: u64, limits: &[(&str, u64)]) -> Record {
-    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Proxy { limits: limits.iter().map(|(name, value)| (name.to_string(), *value)).collect() } }
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Proxy { limits: limits.iter().map(|(name, value)| (name.to_string(), *value)).collect() } }
 }
 
 fn bundle(bench: &Bench, records: &[Record]) -> String {
@@ -232,16 +232,16 @@ fn a_removed_site_does_not_come_back_by_itself_and_the_folder_of_the_dead_is_no_
 }
 
 fn page_state(bench: &Bench, seq: u64, host: &str, state: PageState) -> Record {
-    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Page { host: host.to_string(), state } }
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Page { host: host.to_string(), state } }
 }
 
 fn rollout(bench: &Bench, seq: u64, host: &str, percent: u8) -> Record {
-    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Rollout { host: host.to_string(), new: [2; 32], old: Some([1; 32]), percent } }
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Rollout { host: host.to_string(), new: [2; 32], old: Some([1; 32]), percent } }
 }
 
 fn preview(bench: &Bench, seq: u64, host: &str, until: &[u64]) -> Record {
     let grants = until.iter().enumerate().map(|(at, until)| PreviewGrant { root: [at as u8 + 1; 32], token: token_hash(host, &format!("token{at}")), until: *until }).collect();
-    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Preview { host: host.to_string(), grants } }
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Preview { host: host.to_string(), grants } }
 }
 
 #[test]
@@ -355,4 +355,119 @@ fn a_rollout_and_a_preview_for_one_site_have_counters_of_their_own() {
     assert_eq!((report.applied, report.refused), (3, 0), "{:?}", report.lines);
     let seen = Seen::load(&bench.store).unwrap();
     assert_eq!((seen.get("page:a.example.org"), seen.get("rollout:a.example.org"), seen.get("preview:a.example.org")), (5, 1, 1));
+}
+
+const DAY: u64 = 86_400;
+
+fn aged(bench: &Bench, seq: u64, host: &str, days: u64) -> Record {
+    Record { issued: NOW - days * DAY, ..removal(bench, seq, host) }
+}
+
+#[test]
+fn a_record_is_taken_for_thirty_days_and_refused_after_that_with_its_age_and_the_setting() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    make_site(&bench, "b.example.org");
+    let old = Record { issued: NOW - 30 * DAY - 1, ..removal(&bench, 1, "a.example.org") };
+    let report = apply(&bench.store, &bundle(&bench, &[old]), NOW).unwrap();
+    assert_eq!((report.applied, report.refused, report.replayed), (0, 1, 0), "{:?}", report.lines);
+    let line = &report.lines[0];
+    for word in ["record-expired", "page:a.example.org", "seq 1", "30 days", "record-days=30", "1 second", "the owner signs it again"] {
+        assert!(line.contains(word), "{word}: {line}");
+    }
+    assert!(bench.store.site_names().contains(&"a.example.org".to_string()), "a refused record changes nothing");
+    assert_eq!(Seen::load(&bench.store).unwrap().get("page:a.example.org"), 0, "and takes no counter");
+    // The last second of the thirtieth day is still inside.
+    let edge = Record { issued: NOW - 30 * DAY, ..removal(&bench, 1, "b.example.org") };
+    let report = apply(&bench.store, &bundle(&bench, &[edge]), NOW).unwrap();
+    assert_eq!((report.applied, report.refused), (1, 0), "{:?}", report.lines);
+}
+
+#[test]
+fn the_message_of_an_expired_record_counts_the_age_in_whole_units() {
+    let bench = trusting();
+    for (seq, age, said) in [(1u64, 31 * DAY, "31 days"), (2, 2 * DAY, "2 days"), (3, 40 * DAY + 5 * 3600, "40 days")] {
+        let host = format!("h{seq}.example.org");
+        make_site(&bench, &host);
+        let record = Record { issued: NOW - age, ..removal(&bench, seq, &host) };
+        // The record is read at the clock of the proxy, which here is later than the one that signed it.
+        let report = apply_with(&bench.store, &bundle(&bench, &[record]), NOW, 1).unwrap();
+        let line = &report.lines[0];
+        assert!(line.contains(&format!("was issued {said} ago")) && line.contains("record-days=1"), "{said}: {line}");
+    }
+    assert_eq!(span_words(1), "1 second");
+    assert_eq!(span_words(119), "119 seconds");
+    assert_eq!(span_words(120), "2 minutes");
+    assert_eq!(span_words(7_199), "119 minutes");
+    assert_eq!(span_words(7_200), "2 hours");
+    assert_eq!(span_words(172_799), "47 hours");
+    assert_eq!(span_words(172_800), "2 days");
+}
+
+#[test]
+fn the_days_of_validity_are_the_setting_of_the_proxy() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    make_site(&bench, "b.example.org");
+    let forty = aged(&bench, 1, "a.example.org", 40);
+    let report = apply_with(&bench.store, &bundle(&bench, &[forty]), NOW, 90).unwrap();
+    assert_eq!((report.applied, report.refused), (1, 0), "{:?}", report.lines);
+    // A proxy record that sets record-days is read by the next apply, with no restart.
+    apply(&bench.store, &bundle(&bench, &[settings(&bench, 1, &[("record-days", 7)])]), NOW).unwrap();
+    let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 1, "b.example.org", 8)]), NOW).unwrap();
+    assert_eq!((report.applied, report.refused), (0, 1), "{:?}", report.lines);
+    assert!(report.lines[0].contains("record-expired") && report.lines[0].contains("record-days=7") && report.lines[0].contains("8 days"), "{:?}", report.lines);
+    let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 1, "b.example.org", 7)]), NOW).unwrap();
+    assert_eq!(report.applied, 1, "{:?}", report.lines);
+}
+
+#[test]
+fn a_settings_file_that_is_damaged_leaves_the_days_at_thirty() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    perm::make_private_dir(&dir(&bench.store)).unwrap();
+    fs::write(limits_file(&bench.store), "azproxy-limits 1\nrecord-days 400\n").unwrap();
+    let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 1, "a.example.org", 29)]), NOW).unwrap();
+    assert_eq!(report.applied, 1, "{:?}", report.lines);
+    let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 2, "b.example.org", 31)]), NOW).unwrap();
+    assert!(report.lines[0].contains("record-days=30"), "{:?}", report.lines);
+}
+
+#[test]
+fn a_record_with_an_end_of_its_own_is_valid_until_that_end_whatever_the_days_of_the_proxy_say() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    make_site(&bench, "b.example.org");
+    // Issued 40 days ago, ends tomorrow: valid, although 40 days is over the 30 of the proxy.
+    let long = Record { until: Some(NOW + DAY), ..aged(&bench, 1, "a.example.org", 40) };
+    let report = apply(&bench.store, &bundle(&bench, &[long]), NOW).unwrap();
+    assert_eq!((report.applied, report.refused), (1, 0), "{:?}", report.lines);
+    // Issued two days ago, ended yesterday: refused although it is far inside the 30 days.
+    let short = Record { until: Some(NOW - DAY), ..aged(&bench, 1, "b.example.org", 2) };
+    let report = apply(&bench.store, &bundle(&bench, &[short]), NOW).unwrap();
+    assert_eq!((report.applied, report.refused), (0, 1), "{:?}", report.lines);
+    let line = &report.lines[0];
+    for word in ["record-expired", "page:b.example.org", "seq 1", "was issued 2 days ago", "ran out 24 hours ago", "the end the record names itself"] {
+        assert!(line.contains(word), "{word}: {line}");
+    }
+    // The last second is still inside.
+    let edge = Record { until: Some(NOW), ..aged(&bench, 2, "b.example.org", 2) };
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[edge]), NOW).unwrap().applied, 1);
+}
+
+#[test]
+fn a_record_that_was_applied_stays_replayed_when_it_is_old_and_the_one_that_was_never_applied_is_expired() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let text = bundle(&bench, &[removal(&bench, 1, "a.example.org")]);
+    assert_eq!(apply(&bench.store, &text, NOW).unwrap().applied, 1);
+    let later = apply(&bench.store, &text, NOW + 40 * DAY).unwrap();
+    assert_eq!((later.applied, later.refused, later.replayed), (0, 1, 1), "{:?}", later.lines);
+    assert!(later.lines[0].contains("record-replayed") && !later.lines[0].contains("record-expired"), "{:?}", later.lines);
+    // A bundle that is made again with the records of before holds old records and they are no error: the counts say so.
+    make_site(&bench, "b.example.org");
+    let never = bundle(&bench, &[removal(&bench, 1, "b.example.org")]);
+    let late = apply(&bench.store, &never, NOW + 40 * DAY).unwrap();
+    assert_eq!((late.applied, late.refused, late.replayed), (0, 1, 0), "{:?}", late.lines);
+    assert!(late.lines[0].contains("record-expired"), "{:?}", late.lines);
 }

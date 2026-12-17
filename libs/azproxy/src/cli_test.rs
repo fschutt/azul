@@ -849,7 +849,7 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     assert_eq!(go(&env, &format!("trust {} {root_flag}", other_file.display())).0, 2, "another owner key is refused without --replace");
 
     store.ensure_site("a.example.org").unwrap();
-    let record = |seq: u64, body: Body| Record { proxy: proxy.clone(), seq, issued: env.now, body };
+    let record = |seq: u64, body: Body| Record { proxy: proxy.clone(), seq, issued: env.now, until: None, body };
     let removal = record(1, Body::Page { host: "a.example.org".to_string(), state: PageState::Removed });
     let settings = record(1, Body::Proxy { limits: vec![("poll-seconds".to_string(), 30)] });
     let entries: Vec<_> = [&removal, &settings].iter().map(|record| sign(&secret, record, env.now, &mut OsRng).unwrap()).collect();
@@ -967,6 +967,57 @@ fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_
     let record = open(&public_from_text(&public).unwrap(), env.now, &entries[1]).unwrap();
     assert_eq!(record.body, Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] });
     assert_eq!(record.seq, env.now, "the counter of the proxy is its own");
+}
+
+#[test]
+fn valid_days_gives_the_records_an_end_and_says_that_only_proxies_of_this_version_take_it() {
+    use crate::{
+        home::{Home, ProxyRecord},
+        records::{open, parse_bundle, public_from_text},
+    };
+
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let home = Home::new(dir.path().join("home"));
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    let (_, public, _) = go(&env, "control-key");
+    let public = public_from_text(&public).unwrap();
+    let plain = dir.path().join("plain.txt");
+    let ended = dir.path().join("ended.txt");
+    let (code, out, err) = go(&env, &format!("site remove a.example.org --proxy web --out {}", plain.display()));
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains("the records end"), "{out}");
+    let (code, out, err) = go(&env, &format!("site remove a.example.org --proxy web --valid-days 90 --out {}", ended.display()));
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("the records end 90 days from now") && out.contains("older version refuses a record that has an end"), "{out}");
+    let record_of = |file: &std::path::Path| {
+        let entries = parse_bundle(&std::fs::read_to_string(file).unwrap()).unwrap();
+        open(&public, env.now, &entries[0]).unwrap()
+    };
+    assert_eq!(record_of(&plain).until, None, "a record with no --valid-days has no end of its own");
+    assert_eq!(record_of(&ended).until, Some(env.now + 90 * 86_400));
+    let one = dir.path().join("one.txt");
+    let (code, out, _) = go(&env, &format!("set poll-seconds=30 --proxy web --valid-days 1 --out {}", one.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("the records end 1 day from now"), "{out}");
+    assert_eq!(record_of(&one).until, Some(env.now + 86_400));
+}
+
+#[test]
+fn records_with_an_end_are_applied_by_the_proxy_of_this_computer_and_a_wrong_number_of_days_is_a_usage_failure() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_, store, root_flag) = proxy_that_trusts_this_computer(&dir, &env);
+    store.ensure_site("a.example.org").unwrap();
+    let (code, out, err) = go(&env, &format!("site remove a.example.org {root_flag} --yes --valid-days 366"));
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("the records end 366 days from now") && out.contains("1 applied, 0 refused"), "{out}");
+    assert!(store.site_names().is_empty());
+    for line in ["set poll-seconds=30 --root /x --valid-days 0", "set poll-seconds=30 --root /x --valid-days 367", "set poll-seconds=30 --root /x --valid-days many", "site remove a.example.org --root /x --yes --valid-days 1.5"] {
+        let (code, out, err) = go(&env, line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.contains("--valid-days is a number of days from 1 to 366") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
 }
 
 #[test]

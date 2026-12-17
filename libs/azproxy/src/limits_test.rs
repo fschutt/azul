@@ -167,3 +167,20 @@ fn a_link_on_a_private_network_is_followed_only_when_the_setting_says_so() {
         assert!(error.message.contains("link-private"), "{}", error.message);
     }
 }
+
+#[test]
+fn a_record_is_valid_for_thirty_days_unless_the_setting_says_otherwise() {
+    let mut limits = Limits::default();
+    assert_eq!(limits.record_days, 30);
+    assert_eq!(limits.value_of("record-days"), Some(30));
+    limits.set("record-days", "366").unwrap();
+    assert_eq!(limits.record_days, 366);
+    limits.set("record-days", "1").unwrap();
+    assert_eq!(limits.record_days, 1);
+    for value in ["0", "367", "30d", "-1", ""] {
+        let error = limits.set("record-days", value).unwrap_err();
+        assert_eq!(error.exit, 64, "{value:?}");
+        assert!(error.message.contains("record-days"), "{}", error.message);
+    }
+    assert_eq!(limits.record_days, 1, "a refused value changes nothing");
+}

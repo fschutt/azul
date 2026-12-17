@@ -41,6 +41,9 @@ pub struct Limits {
     /// Follow a link whose host is on this computer or on a private network (a test bed). Off: such a link is refused when its name
     /// resolves, whatever the name says.
     pub link_private: bool,
+    /// The days a signed record is valid after the owner issued it, when the record names no end of its own. An older record is
+    /// refused with `record-expired`, so a record that was kept for a long time cannot be played later.
+    pub record_days: u64,
     /// The memory in MiB that the proxy may use to hold what it serves from memory (the table of the files and the bodies
     /// that are kept ready), for all sites together. Each site has the same share of it (see [`Limits::site_memory_bytes`]), so
     /// the shares never add up to more than this.
@@ -51,7 +54,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, per_address: 8, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, link_private: false, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: 64, per_address: 8, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, link_private: false, record_days: 30, sdt: SdtLimits::default() }
     }
 }
 
@@ -64,7 +67,7 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 16] = [
+pub static SETTINGS: [Setting; 17] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
     Setting { name: "per-address", what: "requests answered at the same moment for one address (an IPv6 address counts by its /64)", least: 1, most: 4096 },
@@ -81,6 +84,7 @@ pub static SETTINGS: [Setting; 16] = [
     Setting { name: "sites", what: "hosts one proxy serves, each its own site with its own follower, versions and certificate", least: 1, most: 256 },
     Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together (the table of the files and the bodies kept ready); each host has the same share", least: 16, most: 65_536 },
     Setting { name: "link-private", what: "1 follows a link whose host is on this computer or on a private network (a test bed), 0 refuses it when the name resolves", least: 0, most: 1 },
+    Setting { name: "record-days", what: "days a signed record is valid after the owner issued it; an older one is refused and signed again", least: 1, most: 366 },
 ];
 
 /// The least memory a site has: the share of one site may not be less than this many bytes. A site whose index is
@@ -122,6 +126,7 @@ impl Limits {
             "sites" => self.sites = wide,
             "memory-mb" => self.memory_mb = number,
             "link-private" => self.link_private = number == 1,
+            "record-days" => self.record_days = number,
             _ => self.renew_days = number,
         }
         Ok(())
@@ -184,7 +189,7 @@ impl Limits {
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 16] {
+    pub fn values(&self) -> [u64; 17] {
         [
             self.header_bytes as u64,
             self.connections as u64,
@@ -202,6 +207,7 @@ impl Limits {
             self.sites as u64,
             self.memory_mb,
             u64::from(self.link_private),
+            self.record_days,
         ]
     }
 
