@@ -6,7 +6,9 @@ use super::*;
 use crate::{
     artifact::SETTINGS,
     atoms::tests::{package_of, two_atoms, FIRST_KEY, FIRST_SHA384, SECOND_KEY, SECOND_SHA384},
+    cache_trust::Signing,
     location::{Folder, Location},
+    tools_list::{keep_signed, List, ModuleLine},
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -95,9 +97,14 @@ impl Fixture {
     }
 
     fn put(&self, setup: &Setup, machine: &Machine) -> (Result<(), String>, Vec<String>) {
+        self.put_judged(setup, machine, &Guard::off())
+    }
+
+    /// [`Fixture::put`], with the modules judged by a signed list.
+    fn put_judged(&self, setup: &Setup, machine: &Machine, guard: &Guard) -> (Result<(), String>, Vec<String>) {
         let mut said = Vec::new();
         let set = patch_set();
-        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: false };
+        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: false, guard };
         let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut Vec::new());
         (done, said)
     }
@@ -107,7 +114,7 @@ impl Fixture {
         let mut said = Vec::new();
         let mut kept = Vec::new();
         let set = patch_set();
-        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: true };
+        let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: true, guard: &Guard::off() };
         let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut kept);
         (done, said, kept)
     }
@@ -421,4 +428,109 @@ fn a_store_of_the_users_that_fails_is_an_error_for_an_atom_too() {
     let why = fixture.put(&fixture.setup(true), &x86()).0.unwrap_err();
     assert!(why.starts_with("pair:first: the compiled module: "), "{why}");
     assert!(!fixture.file_of(FIRST_KEY).exists());
+}
+
+fn module_line(cpu: &str, artifact: &str) -> ModuleLine {
+    ModuleLine {
+        module: MODULE_SHA384.to_string(),
+        engine: WASMER_VERSION.to_string(),
+        patch_set: patch_set(),
+        compiler: "llvm-23.1.8".to_string(),
+        settings: SETTINGS.to_string(),
+        target: X86.to_string(),
+        cpu: cpu.to_string(),
+        artifact: artifact.to_string(),
+    }
+}
+
+/// The master of the fixture as a master that is judged: a list of serial 7 with these lines, issued at 100, kept beside the cache.
+fn judged(fixture: &Fixture, release: &Signing, lines: Vec<ModuleLine>, now_s: u64) -> (Setup, Guard) {
+    let setup = fixture.setup(false);
+    keep_signed(&setup.cache, release, &List { serial: 7, issued_s: 100, tools: Vec::new(), modules: lines }).unwrap();
+    let guard = Guard::kept(&setup.cache, Ok(release.verify_keys()), now_s, 30);
+    (setup, guard)
+}
+
+#[test]
+fn a_module_that_the_signed_list_names_is_placed_from_the_master() {
+    let fixture = Fixture::new("listed", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v3", &fixture.artifact_digest)], 200);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
+    assert_eq!(fs::read(fixture.file()).unwrap(), ARTIFACT);
+}
+
+#[test]
+fn a_module_that_the_list_lacks_is_compiled_here_and_the_cache_of_wasmer_stays_empty() {
+    let fixture = Fixture::new("lacking", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    // the list names the module for the lower baseline only
+    let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v2", &fixture.artifact_digest)], 200);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, [format!("program: no compiled module (the signed list (serial 7) lacks a compiled module for {X86}, cpu x86-64-v3): it is compiled here")]);
+    assert!(!fixture.file().exists(), "the cache of Wasmer holds a file");
+    assert!(!setup.cache.exists(), "the row was copied into the cache of tools");
+}
+
+#[test]
+fn a_row_with_another_digest_than_its_line_is_refused_with_the_digest_of_the_row() {
+    let fixture = Fixture::new("digest", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    let other = format!("sha384:{}", "ab".repeat(48));
+    let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v3", &other)], 200);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    let short: String = fixture.artifact_digest.chars().take(15).collect();
+    assert_eq!(said, [format!("program: no compiled module (the store row {short} is absent from the signed list (serial 7)): it is compiled here")]);
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn an_unverified_list_leaves_every_module_to_the_local_compile() {
+    let fixture = Fixture::new("unverified", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    let setup = fixture.setup(false);
+    // an empty folder
+    let guard = Guard::kept(&setup.cache, Ok(release.verify_keys()), 200, 30);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, ["program: no compiled module (the signed list of the tool store is absent from this machine): it is compiled here"]);
+    // a list that another key signed
+    let other = Signing::generate().unwrap();
+    keep_signed(&setup.cache, &other, &List { serial: 7, issued_s: 100, tools: Vec::new(), modules: vec![module_line("x86-64-v3", &fixture.artifact_digest)] }).unwrap();
+    let guard = Guard::kept(&setup.cache, Ok(release.verify_keys()), 200, 30);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert!(said[0].starts_with("program: no compiled module (the kept list is refused: "), "{said:?}");
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn a_list_issued_over_the_days_ago_gives_its_modules_up() {
+    let fixture = Fixture::new("stale", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v3", &fixture.artifact_digest)], 100 + 31 * 86_400);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, ["program: no compiled module (the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for modules): it is compiled here"]);
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn a_store_of_the_users_own_is_believed_whatever_the_list_says() {
+    let fixture = Fixture::new("own", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let setup = fixture.setup(true);
+    let guard = replicate::guard_of(&setup, 30);
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
 }

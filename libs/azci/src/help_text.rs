@@ -713,6 +713,8 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci mesh set disk-max SIZE", "the most disk that the caches and the files of jobs use"),
             ("azci mesh set relay URL", "a relay of your own"),
             ("azci mesh set relay off", "the relay setting off (the default)"),
+            ("azci mesh set compiled-modules local", "compile every module on this machine"),
+            ("azci mesh set compiled-modules signed", "take the compiled modules that the signed list names (the default)"),
         ],
         sentence: "The mesh of your own machines: the listener, the members and the settings.",
         usages: &[
@@ -723,6 +725,8 @@ pub static COMMANDS: &[Cmd] = &[
             "azci mesh set disk-max 20G",
             "azci mesh set relay URL",
             "azci mesh set relay off",
+            "azci mesh set compiled-modules local",
+            "azci mesh set compiled-modules signed",
         ],
         examples: &[("the members", "azci mesh ls"), ("a disk limit for the caches", "azci mesh set disk-max 20G"), ("the listener in this terminal", "azci mesh serve --port 7480")],
         flags: &[("--name", "NAME", "with serve: the name of this machine when it creates the network mesh"), ("--port", "N", "with serve: a fixed UDP port"), JSON],
@@ -944,6 +948,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci tool replicate --to S", "copy the tools that are missing, or a whole store"),
             ("azci tool pack FILE --encoding E --out FILE", "the packed form of a tool, as a store keeps it"),
             ("azci tool artifact --module HASH --to DIR", "the compiled module of the store for this machine"),
+            ("azci tool list-text --serial N --out FILE", "the text of the signed list of tools and modules, made from the store"),
         ],
         sentence: "Handles the tools of the tool store: the programs that jobs run.",
         usages: &[
@@ -953,6 +958,7 @@ pub static COMMANDS: &[Cmd] = &[
             "azci tool replicate --from S --to S NAME",
             "azci tool pack FILE --encoding zstd --out FILE",
             "azci tool artifact --module sha384:HEX --engine E --compiler C --settings S --to FOLDER",
+            "azci tool list-text --serial N --out FILE",
         ],
         examples: &[
             ("the tools you have", "azci tool ls"),
@@ -961,9 +967,11 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         flags: &[
             ("--to", "S", "with replicate: where to copy to; S is a database file, a folder, drive:FOLDER on your Azlin Drive, a libsql address, local or master"),
-            ("--from", "S", "with replicate: where to copy from; an https address works here"),
+            ("--from", "S", "with replicate and list-text: where to copy from, or to read the rows from; an https address works here"),
             ("--encoding", "E", "with pack: azc1, zstd or identity"),
-            ("--out", "FILE", "with pack: the packed file"),
+            ("--out", "FILE", "with pack: the packed file; with list-text: the text of the list"),
+            ("--serial", "N", "with list-text: the serial of the list, higher with every list"),
+            ("--issued", "SECONDS", "with list-text: the time of issue in seconds since 1970; the time of the call by default"),
             ("--level", "N", "with pack: the compression level"),
             ("--window-log", "N", "with pack: the window of zstd"),
             ("--module", "HASH", "with artifact: the sha384 of the module"),
@@ -978,6 +986,10 @@ pub static COMMANDS: &[Cmd] = &[
             "pack prints one line: the sha384 of the plain file, the stored size and the encoding.",
             "artifact writes the compiled module of the store for the target and the CPU baseline of this machine (x86-64-v3, armv8-neon) into the",
             "folder, with its sha384 checked. A machine takes the artifact of its own target; where the store has none, the module is compiled here.",
+            "A signed list names the tools and the compiled modules of the store. A tool or a module of tools.azlin.io is taken when a line of the list",
+            "names it, and every other module is compiled here. list-text writes the text of that list from the rows of a store (the master by default)",
+            "and prints the counts and the digest of the text; the release key signs the file, and the text and the signature go to the store.",
+            "With compiled_modules = \"local\" under [tools] in ci.toml every module is compiled on this machine; \"signed\" is the default.",
         ],
     },
     Cmd {

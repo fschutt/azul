@@ -22,9 +22,11 @@ use crate::{
     bundled::Bundled,
     engine::Runtime,
     job::{Engine, Store},
+    mesh::settings::{self, ModuleSource},
     replicate::{self, Setup},
     runtime::{self, WASMER_VERSION},
     tool_use::{self, Used},
+    tools_list::{self, Guard},
 };
 
 /// The folder below `compiled/` in which the Cranelift engine of this Wasmer looks for a module. It is fixed for a pinned
@@ -104,6 +106,8 @@ struct Place<'a> {
     /// The engine never works on the stored file: it gets a link to it, and the stored file is checked afterwards
     /// (`artifact_guard`). The binary engine takes the file itself.
     keep: bool,
+    /// The signed list that a module of the store has to be named by.
+    guard: &'a Guard,
 }
 
 /// One module: the file of the engine is named by `sha256` and the store keys the compiled module by `digest` (`sha384:`).
@@ -114,6 +118,10 @@ fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn
         say(format!("{label}: the cache of Wasmer has it"));
         return Ok(());
     }
+    if let Some(why) = on.guard.modules_off() {
+        say(format!("{label}: no compiled module ({why}): it is compiled here"));
+        return Ok(());
+    }
     let want = Want {
         module: digest,
         engine: WASMER_VERSION,
@@ -122,7 +130,7 @@ fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn
         settings: SETTINGS,
     };
     let folder = on.store.root.join("artifacts");
-    let brought = replicate::bring_artifact(on.setup, &Bundled, &want, on.machine, &folder, &mut |line| say(line));
+    let brought = replicate::bring_artifact_with(on.setup, &Bundled, &want, on.machine, &folder, on.guard, &mut |line| say(line));
     match brought {
         Ok(Some(found)) => {
             let put = if on.keep {
@@ -206,8 +214,15 @@ pub fn put(store: &Store, runtime: &dyn Runtime, engine: Engine, used: &Used, sa
         return Ok(Vec::new());
     };
     let setup = Setup::from_env()?;
+    let chosen = settings::load(store);
+    if chosen.tools_modules == Some(ModuleSource::Local) {
+        say(format!("{}: compiled-modules is local: the module is compiled here", used.name));
+        return Ok(Vec::new());
+    }
+    replicate::refresh_list(&setup, say);
+    let guard = replicate::guard_of(&setup, chosen.tools_list_days.unwrap_or(tools_list::LIST_DAYS));
     let mut kept = Vec::new();
-    let on = Place { store, setup: &setup, machine: &machine, cache: &cache, patch_set: &patch_set, keep: runtime.keeps_stored() };
+    let on = Place { store, setup: &setup, machine: &machine, cache: &cache, patch_set: &patch_set, keep: runtime.keeps_stored(), guard: &guard };
     put_in(&on, used, say, &mut kept)?;
     Ok(kept)
 }

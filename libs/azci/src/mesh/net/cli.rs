@@ -694,7 +694,19 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535> [--firewall ask|yes|no]  [--json]".to_string()),
+        [key, value] if key == "compiled-modules" => {
+            if !matches!(value.as_str(), "signed" | "local") {
+                return Err("compiled-modules is signed or local".to_string());
+            }
+            settings::set(store, "tools", "compiled_modules", &format!("\"{value}\""))?;
+            if json_out {
+                crate::say(&json!({"v": 1, "ok": true, "key": "compiled-modules", "value": value, "file": settings::file(store).display().to_string()}).to_string());
+            } else {
+                crate::say(&format!("compiled modules: {value} (written to {})", settings::file(store).display()));
+            }
+            Ok(0)
+        }
+        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535> [--firewall ask|yes|no] | azci set compiled-modules signed|local  [--json]".to_string()),
     }
 }
 

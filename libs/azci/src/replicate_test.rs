@@ -381,7 +381,7 @@ fn a_tool_with_builds_for_other_machines_is_taken_for_this_one_only() {
     assert_eq!(cached[0].target, "wasm32-wasix");
     // and the file that is brought is the one of that build
     let files = folder.join("files");
-    let brought = bring(&setup, &Bundled, &names, &files, &mut |_| {}).unwrap();
+    let brought = bring_with(&setup, &Bundled, &names, &files, &Guard::off(), &mut |_| {}).unwrap();
     assert_eq!(brought.len(), 1);
     assert_eq!((brought[0].tool.version.as_str(), brought[0].file.as_str()), ("1", "greet.wasm"));
     // a store of the user's own is read the same way
@@ -621,7 +621,7 @@ fn a_node_keeps_plain_files_whatever_a_store_keeps() {
     let files = folder.join("files");
     let names: Vec<String> = ["plain", "squeezed", "boxed"].iter().map(|n| n.to_string()).collect();
     for _ in 0..2 {
-        let brought = bring(&setup, &Bundled, &names, &files, &mut |_| {}).unwrap();
+        let brought = bring_with(&setup, &Bundled, &names, &files, &Guard::off(), &mut |_| {}).unwrap();
         assert_eq!(brought.len(), 3);
         for (i, seed) in [1, 2, 3].into_iter().enumerate() {
             assert_eq!(fs::read(blob_of(&files, &digests[i])).unwrap(), payload(seed), "{}", names[i]);
@@ -1176,4 +1176,70 @@ fn the_chunks_of_an_artifact_that_was_replaced_go_and_those_of_the_one_that_stay
     let again = copy(&second, &mine, &[]).unwrap();
     assert!(!again.iter().any(|line| line.starts_with("dropped")), "{again:?}");
     assert_eq!(chunks_of(&db, &format!("zstd:{new}")), "2");
+}
+
+/// The signed list of serial 5, issued at 100, with these tool lines, kept beside the cache of `setup` and read at 200.
+fn judged(setup: &Setup, release: &crate::cache_trust::Signing, tools: Vec<crate::tools_list::ToolLine>) -> Guard {
+    let list = crate::tools_list::List { serial: 5, issued_s: 100, tools, modules: Vec::new() };
+    crate::tools_list::keep_signed(&setup.cache, release, &list).unwrap();
+    Guard::kept(&setup.cache, Ok(release.verify_keys()), 200, 30)
+}
+
+fn greet_line(digest: &str, variables: &[&str]) -> crate::tools_list::ToolLine {
+    crate::tools_list::ToolLine {
+        name: "greet".to_string(),
+        version: "1".to_string(),
+        target: "wasm32-wasix".to_string(),
+        digest: digest.to_string(),
+        variables: variables.iter().map(|v| v.to_string()).collect(),
+    }
+}
+
+#[test]
+fn a_tool_with_another_digest_than_its_line_is_refused_before_a_byte_is_copied() {
+    let folder = folder("listed-tool");
+    let setup = Setup { own: None, cache: folder.join("cache/tools.db"), master: Some(master_in(&folder)), scratch: folder.join("scratch") };
+    let release = crate::cache_trust::Signing::generate().unwrap();
+    let names = ["greet".to_string()];
+    let other = format!("sha384:{}", "ab".repeat(48));
+    let guard = judged(&setup, &release, vec![greet_line(&other, &[])]);
+    let why = ensure_with(&setup, &Bundled, &names, &guard, &mut |_| {}).unwrap_err();
+    assert_eq!(why, "greet 1 (wasm32-wasix): the store row sha384:fdbd8e75 differs from the signed list (serial 5): refused before the download");
+    assert!(!setup.cache.exists(), "the cache of tools was made");
+    // a list that lacks the tool
+    let guard = judged(&setup, &release, Vec::new());
+    let why = ensure_with(&setup, &Bundled, &names, &guard, &mut |_| {}).unwrap_err();
+    assert_eq!(why, "greet 1 (wasm32-wasix): the signed list (serial 5) lacks this tool: refused before the download");
+    assert!(!setup.cache.exists());
+}
+
+#[test]
+fn a_tool_that_a_line_names_is_taken_and_its_variables_are_the_ones_of_the_line() {
+    let folder = folder("listed-ok");
+    let setup = Setup { own: None, cache: folder.join("cache/tools.db"), master: Some(master_in(&folder)), scratch: folder.join("scratch") };
+    let release = crate::cache_trust::Signing::generate().unwrap();
+    let names = ["greet".to_string()];
+    let guard = judged(&setup, &release, vec![greet_line(DIGEST, &["TOKEN"])]);
+    let brought = bring_with(&setup, &Bundled, &names, &folder.join("files"), &guard, &mut |_| {}).unwrap();
+    assert_eq!(brought.len(), 1);
+    assert_eq!(brought[0].tool.variables, ["TOKEN"]);
+    // the cache holds the row: a list of a later serial that drops the tool refuses it at the next use
+    let guard = judged(&setup, &release, Vec::new());
+    let why = bring_with(&setup, &Bundled, &names, &folder.join("files"), &guard, &mut |_| {}).err().unwrap();
+    assert!(why.ends_with("the signed list (serial 5) lacks this tool: refused before the download"), "{why}");
+}
+
+#[test]
+fn one_build_is_judged_by_the_list_before_it_is_copied() {
+    let folder = folder("listed-build");
+    let setup = Setup { own: None, cache: folder.join("cache/tools.db"), master: Some(master_in(&folder)), scratch: folder.join("scratch") };
+    let release = crate::cache_trust::Signing::generate().unwrap();
+    let build = ("greet", "1", "wasm32-wasix");
+    let guard = judged(&setup, &release, Vec::new());
+    let why = bring_build_with(&setup, &Bundled, build, &folder.join("files"), &guard, &mut |_| {}).err().unwrap();
+    assert!(why.contains("lacks this tool"), "{why}");
+    assert!(!setup.cache.exists());
+    let guard = judged(&setup, &release, vec![greet_line(DIGEST, &["A", "B"])]);
+    let brought = bring_build_with(&setup, &Bundled, build, &folder.join("files"), &guard, &mut |_| {}).unwrap().unwrap();
+    assert_eq!(brought.tool.variables, ["A", "B"]);
 }
