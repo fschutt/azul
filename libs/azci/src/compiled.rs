@@ -220,7 +220,7 @@ pub fn put(store: &Store, runtime: &dyn Runtime, engine: Engine, used: &Used, sa
         return Ok(Vec::new());
     }
     replicate::refresh_list(&setup, say);
-    let guard = replicate::guard_of(&setup, chosen.tools_list_days.unwrap_or(tools_list::LIST_DAYS));
+    let guard = replicate::guard_by(&setup, tools_list::Rules::of(&chosen));
     let mut kept = Vec::new();
     let on = Place { store, setup: &setup, machine: &machine, cache: &cache, patch_set: &patch_set, keep: runtime.keeps_stored(), guard: &guard };
     put_in(&on, used, say, &mut kept)?;

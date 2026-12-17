@@ -1150,10 +1150,15 @@ impl Setup {
 /// The judge of the rows of a run: a store of the user's own is the user's choice and passes whole; the master and the cache that
 /// holds its rows are judged by the signed list that this node keeps (`list_days`: how long the modules of a list are used).
 pub fn guard_of(setup: &Setup, list_days: u64) -> Guard {
+    guard_by(setup, tools_list::Rules::with_days(list_days))
+}
+
+/// [`guard_of`] with the rules of the `[tools]` settings of the node.
+pub fn guard_by(setup: &Setup, rules: tools_list::Rules) -> Guard {
     if setup.own.is_some() {
         Guard::off()
     } else {
-        Guard::of_node(&setup.cache, list_days)
+        Guard::of_node_by(&setup.cache, rules)
     }
 }
 

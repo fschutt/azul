@@ -62,6 +62,10 @@ pub struct Settings {
     pub tools_modules: Option<ModuleSource>,
     /// `[tools] list_days`: how many days after its issue the modules of a signed list are used.
     pub tools_list_days: Option<u64>,
+    /// `[tools] tool_days`: how many days after its issue the tool lines of a signed list are used by a machine that requires a list.
+    pub tools_tool_days: Option<u64>,
+    /// `[tools] require_list`: true takes a tool of the store only on a signed list that verified and is in date.
+    pub tools_require_list: Option<bool>,
 }
 
 /// Where the compiled modules of a job come from.
@@ -117,6 +121,16 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match tools.get("list_days").map(toml::Value::as_integer) {
             Some(Some(days)) if (1..=crate::tools_list::MOST_LIST_DAYS as i64).contains(&days) => settings.tools_list_days = Some(days as u64),
             Some(_) => eprintln!("AzCI: {name}: [tools] list_days must be a whole number from 1 to {}, ignored", crate::tools_list::MOST_LIST_DAYS),
+            None => {}
+        }
+        match tools.get("tool_days").map(toml::Value::as_integer) {
+            Some(Some(days)) if (1..=crate::tools_list::MOST_LIST_DAYS as i64).contains(&days) => settings.tools_tool_days = Some(days as u64),
+            Some(_) => eprintln!("AzCI: {name}: [tools] tool_days must be a whole number from 1 to {}, ignored", crate::tools_list::MOST_LIST_DAYS),
+            None => {}
+        }
+        match tools.get("require_list").map(toml::Value::as_bool) {
+            Some(Some(on)) => settings.tools_require_list = Some(on),
+            Some(None) => eprintln!("AzCI: {name}: [tools] require_list must be true or false, ignored"),
             None => {}
         }
     }
