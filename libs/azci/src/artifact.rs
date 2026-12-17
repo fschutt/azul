@@ -154,8 +154,9 @@ pub fn flags_of_sysctl(text: &str) -> Vec<String> {
 /// Apple silicon Mac needs no flags).
 fn cpu_flags() -> Vec<String> {
     if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        let asked = std::process::Command::new("sysctl").args(["-n", "machdep.cpu.features", "machdep.cpu.leaf7_features", "machdep.cpu.extfeatures"]).output();
-        return asked.map(|out| flags_of_sysctl(&String::from_utf8_lossy(&out.stdout))).unwrap_or_default();
+        let asked: Vec<String> =
+            ["machdep.cpu.features", "machdep.cpu.leaf7_features", "machdep.cpu.extfeatures"].iter().filter_map(|name| crate::system::sysctl_text(name)).collect();
+        return flags_of_sysctl(&asked.join(" "));
     }
     let Ok(file) = fs::File::open("/proc/cpuinfo") else {
         return Vec::new();
