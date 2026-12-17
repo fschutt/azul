@@ -330,7 +330,7 @@ fn node_takes_and_gives_null_and_passes_the_resume_result_to_downcast() {
             "get path() { return _optTake(lib.AzOptionFilePath_clone(this._ptr.path), lib.AzOptionFilePath_delete,",
             "set light(v) { const nv = _optIn(OptionString, 'AzOptionString', v, _azString);",
             // The resume callback's result reaches `downcast` as a RefAny.
-            "const ret = fn(_refanyFromPtr(arg0), arg1, _refanyArg(arg2));",
+            "const ret = fn(_refanyFromPtr(arg0), _callbackArg(CallbackInfo, 'AzCallbackInfo', arg1), _refanyArg(arg2));",
             "function _refanyArg(ptr) {",
         ],
     );
