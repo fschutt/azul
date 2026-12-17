@@ -935,7 +935,7 @@ fn ending(state: &State) -> String {
     }
 }
 
-/// `split <steps.txt> --node A --node B …`, and a split with native steps. Without nodes
+/// `split <steps.txt> --node A --node B ...`, and a split with native steps. With zero nodes
 /// the WASM steps run on this machine. What the steps write comes into one job here, and
 /// the native steps run in its folder afterwards.
 fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<u8, String> {

@@ -16,9 +16,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{job::Engine, metrics_flow, runtime, say};
 
-const USAGE: &str = "usage: azci bench machine [--engine E] | azci bench time [--runs N] [--name NAME] [--suite S] [--engine E] \
-                     [--out FILE] -- <command> [args...] | azci bench cost [--prices FILE] [--plan NAME] [--hours H] [--json] \
-                     [--out FILE] [<result.json>...]";
+const USAGE: &str = "usage: azci bench VERB (`azci bench --help` lists the verbs)";
 
 /// The format of the result files. A reader refuses a number it does not know.
 pub const FORMAT: u64 = 1;

@@ -38,8 +38,8 @@ pub enum Location {
 }
 
 impl Location {
-    /// `drive:<folder>` is on the Azlin Drive. `libsql://…` is a database server,
-    /// `https://…` a web store. A path that is a file, or is named like a database, is a
+    /// `drive:<folder>` is on the Azlin Drive. `libsql://...` is a database server,
+    /// `https://...` a web store. A path that is a file, or is named like a database, is a
     /// database. Any other path is a folder.
     pub fn parse(text: &str, token: Option<String>) -> Location {
         if let Some(folder) = text.strip_prefix("drive:") {

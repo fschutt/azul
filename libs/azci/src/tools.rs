@@ -3,7 +3,7 @@
 //!
 //! A store is a database as libs/azci-tools/upload.py fills it: a libsql server or a
 //! local file. Its column `provenance` holds
-//! `{"base":{…},"patches":[{"file","sha384","upstream","why"}]}`.
+//! `{"base":{...},"patches":[{"file","sha384","upstream","why"}]}`.
 
 use std::path::PathBuf;
 
@@ -29,7 +29,7 @@ fn variable(name: &str) -> Option<String> {
 }
 
 impl Database {
-    /// `libsql://…` or `https://…` is a server, anything else a file.
+    /// `libsql://...` or `https://...` is a server, anything else a file.
     pub fn at(address: &str, token: Option<String>) -> Database {
         if address.contains("://") {
             Database::Server {

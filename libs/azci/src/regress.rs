@@ -39,12 +39,7 @@ const MOST_CASES: usize = 2000;
 const TAIL_LINES: usize = 25;
 const MOST_LINE: usize = 240;
 
-const USAGE: &str = "usage: azci regress run [--engine WASMER] [--stock WASMER] [--candidate WASMER] [--case ID]... [--strict] [--json] [--keep]
-       azci regress tools [--engine WASMER] [--case ID]... [--strict] [--json] [--keep]
-       azci regress baseline --update --yes [--engine WASMER] [--case ID]...
-       azci regress list
-  all of them: [--dir regress-folder] [--work folder]
-  The engines default to AZCI_ENGINE_PATCHED (then AZCI_WASMER), AZCI_ENGINE_STOCK and AZCI_ENGINE_CANDIDATE.";
+const USAGE: &str = "usage: azci regress VERB (`azci regress --help` lists the verbs)";
 
 // ---------------------------------------------------------------------------------------------------------------
 // the roles and the verdicts

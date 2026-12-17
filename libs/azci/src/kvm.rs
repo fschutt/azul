@@ -719,7 +719,7 @@ pub fn self_test(root: &Path, path: &OsStr, places: &Places, keep: bool, limit: 
 // ---------------------------------------------------------------------------------------------
 // the commands
 
-const USAGE: &str = "usage: azci kvm test [--json] [--keep] | azci kvm setup --print [--user NAME] | azci kvm teardown --print [--user NAME]";
+const USAGE: &str = "usage: azci kvm VERB (`azci kvm --help` lists the verbs)";
 
 /// A name of a user that the system takes for a new account.
 pub fn valid_user(name: &str) -> bool {

@@ -418,7 +418,7 @@ fn release_hint(home: &Home, open: &[Value], handle: &str) -> Option<String> {
 fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
-    let [who] = args.as_slice() else { return Err(format!("usage: azci node {verb} NAME [--json]  (`azci node requests` lists the names)")) };
+    let [who] = args.as_slice() else { return Err(format!("usage: azci node {verb} NAME [--json] (`azci node --help` lists the verbs, `azci node requests` the names)")) };
     let home = Home::open()?;
     let handle = clean_name(who).replace('.', "-");
     let open = open_requests(&home);
@@ -706,7 +706,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535> [--firewall ask|yes|no] | azci set compiled-modules signed|local  [--json]".to_string()),
+        _ => Err("usage: azci set KEY VALUE (`azci set --help` lists the keys)".to_string()),
     }
 }
 

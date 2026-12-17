@@ -126,7 +126,7 @@ fn a_folder_holds_a_whole_store() {
 #[test]
 fn a_folder_of_a_drive_holds_one_through_azdrive() {
     let folder = folder("drive");
-    // takes `get <remote> <file> …` and `put <file> <remote> …`, like azdrive
+    // takes `get <remote> <file> ...` and `put <file> <remote> ...`, like azdrive
     let script = folder.join("azdrive.sh");
     fs::write(
         &script,

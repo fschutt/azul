@@ -69,7 +69,7 @@ added=$(diff "$base/help-plain.txt" "$base/help-lan.txt" | grep -c '^>' || true)
 if has "$base/help-plain.txt" "node discover" || has "$base/help-plain.txt" "AZCI_LAN"; then fail help-plain "the build without the feature lists it"; else ok "help-plain: the build without the feature lists nothing of it"; fi
 "$plain" node discover > "$base/plain-discover.txt" 2>&1
 code=$?
-{ [ "$code" = 2 ] && has "$base/plain-discover.txt" "usage: azci node add … | azci node ls"; } && ok "plain-discover: exit 2, the old usage line" || fail plain-discover "exit $code: $(cat "$base/plain-discover.txt")"
+{ [ "$code" = 2 ] && has "$base/plain-discover.txt" "usage: azci node VERB"; } && ok "plain-discover: exit 2, the usage line of node" || fail plain-discover "exit $code: $(cat "$base/plain-discover.txt")"
 "$plain" node announce > "$base/plain-announce.txt" 2>&1
 [ "$?" = 2 ] && ok "plain-announce: exit 2" || fail plain-announce "$(cat "$base/plain-announce.txt")"
 

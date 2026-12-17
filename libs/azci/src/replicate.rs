@@ -824,7 +824,7 @@ impl Web {
     }
 
     fn read_only<T>(&self) -> Result<T, String> {
-        Err("a web store can only be read (a libsql server is written libsql://…)".to_string())
+        Err("a web store can only be read (a libsql server is written libsql://HOST)".to_string())
     }
 }
 
@@ -1553,7 +1553,7 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
 const ARTIFACT_USAGE: &str = "usage: azci tool artifact --module <sha384:hex> --engine <E> --compiler <C> --settings <S> \
 [--patch-set <P>] --to <folder>";
 
-/// `azci tool artifact …`: the compiled module for this machine, as a file in a folder. The
+/// `azci tool artifact ...`: the compiled module for this machine, as a file in a folder. The
 /// store is the one of every other command (`AZCI_TOOLS`, else the cache and the master).
 /// Nothing is printed of where the store is.
 pub fn artifact_command(args: &[String]) -> Result<(), String> {
@@ -1608,11 +1608,7 @@ pub fn artifact_command(args: &[String]) -> Result<(), String> {
 
 /// `azci tool replicate [--from <store>] --to <store> [name...]`
 pub fn command(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: azci tool replicate [--from <store>] --to <store> [name...]\n\
-        <store>: a database file (name.db), a folder, drive:<folder> on your Azlin Drive, \
-        the address of a libsql server (its token in AZCI_FROM_TOKEN or AZCI_TO_TOKEN), \
-        an https:// address (to read from), `local` or `master`. Without --from: master, \
-        https://tools.azlin.io. Without names: the whole store.";
+    const USAGE: &str = "usage: azci tool replicate --to S [--from S] [NAME] (`azci tool --help` lists the stores)";
     let (mut from, mut to, mut names) = (None, None, Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {

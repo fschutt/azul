@@ -19,7 +19,7 @@ use crate::{
     workflow::Workflow,
 };
 
-const WORKAROUND_USAGE: &str = "usage: azci workaround ls [--json] | azci workaround prove";
+const WORKAROUND_USAGE: &str = "usage: azci workaround VERB (`azci workaround --help` lists the verbs)";
 const EXPLAIN_USAGE: &str = "usage: azci explain <run>[/<job>] [--json] [--runs <folder>]";
 
 /// The folder where entries of the tool store are put, next to the built-in ones.

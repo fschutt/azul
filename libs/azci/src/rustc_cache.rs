@@ -142,7 +142,7 @@ impl Mapper {
 /// One flag of a rustc command line with its value, and the words it took.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-    /// `--emit`, `-C`, … or `` for the input file.
+    /// `--emit`, `-C`, ... or `` for the input file.
     pub flag: String,
     pub value: Option<String>,
     pub from: usize,

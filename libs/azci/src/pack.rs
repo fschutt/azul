@@ -20,11 +20,7 @@ use crate::{
     replicate,
 };
 
-const USAGE: &str = "usage: azci tool pack <file> --encoding azc1|zstd|identity --out <file> \
-    [--level N] [--window-log N]\n\
-    azc1: segments of 16 MiB, level 1 to 19 (19). zstd: one frame, level 1 to 22 (19), a window of \
-    2^27 (--window-log 10 to 27); a node unpacks both.\n\
-    The answer is one line: the sha384 of the plain file, the stored size, the encoding.";
+const USAGE: &str = "usage: azci tool pack FILE --encoding E --out FILE (`azci tool --help` lists the flags)";
 
 /// How `pack` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +187,7 @@ fn write_and_check(
     Ok(fs::metadata(part).map_err(|e| failed(part, e))?.len())
 }
 
-/// `azci tool pack …`
+/// `azci tool pack ...`
 pub fn command(args: &[String]) -> Result<(), String> {
     let (mut input, mut out, mut encoding) = (None, None, None);
     let (mut level, mut window) = (None, None);

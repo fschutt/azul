@@ -13,7 +13,7 @@ use crate::{
     metrics_report, say,
 };
 
-const METRICS_USAGE: &str = "usage: azci metrics CODE [--since N] [--every K] [--max-bytes B] | azci metrics --jobs <job:since:every:bytes>...";
+const METRICS_USAGE: &str = "usage: azci metrics CODE (`azci metrics --help` lists the forms and the flags)";
 const REPORT_USAGE: &str = "usage: azci report [<run>|<file.sqlite>] [--json] [--html [file.html]] [--runs <folder>]";
 
 /// `azci metrics <job> [--since N] [--every K] [--max-bytes B]`: the records of a job after number N, as lines of JSON

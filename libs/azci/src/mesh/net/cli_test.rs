@@ -56,5 +56,7 @@ fn set_port_refuses_a_port_of_the_system_and_says_the_usage_for_an_unknown_key()
     let why = command(&store, "set", &words("port 80")).unwrap_err();
     assert!(why.contains("not a port"), "{why}");
     let why = command(&store, "set", &words("colour red")).unwrap_err();
-    assert!(why.contains("azci set port"), "{why}");
+    assert!(why.contains("usage: azci set KEY VALUE") && why.contains("`azci set --help`"), "{why}");
+    let help = crate::help::text_of("set");
+    assert!(help.contains("azci set port") && help.contains("azci set disk-max"), "{help}");
 }

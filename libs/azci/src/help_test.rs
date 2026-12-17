@@ -501,3 +501,121 @@ fn n_and_network_are_taken_out_of_azci_run_only() {
     }
     assert!(take("run -n").unwrap_err().contains("-n needs the name of a network"));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the usage lines of the commands with verbs
+
+/// The commands whose usage line points to `--help`, each with the verbs or forms that its help names as `azci COMMAND VERB`.
+static VERBS: &[(&str, &[&str])] = &[
+    ("bench", &["machine", "time", "cost"]),
+    ("forge", &["add", "ls", "run", "status", "wait", "log", "download", "delete"]),
+    ("hooks", &["trust", "pending", "config"]),
+    ("kvm", &["test", "setup", "teardown"]),
+    ("workaround", &["ls", "prove"]),
+    ("node", &["add", "ls", "update", "ignore-version"]),
+    ("set", &["port", "disk-max", "relay", "compiled-modules"]),
+    ("metrics", &["CODE", "--jobs"]),
+    ("trace", &["record", "replay", "static"]),
+    ("regress", &["run", "tools", "baseline", "list"]),
+    ("tool", &["pack", "replicate"]),
+    ("native", &["allow", "forbid"]),
+];
+
+#[test]
+fn the_help_of_each_command_with_verbs_names_every_verb_as_azci_command_verb() {
+    for (command, verbs) in VERBS {
+        let text = asked(&format!("{command} --help")).expect("an answer of the help").expect("a text of the help");
+        for verb in verbs.iter() {
+            assert!(text.contains(&format!("azci {command} {verb}")), "the help of {command} lacks the line of {verb}");
+        }
+    }
+    if cfg!(feature = "lan") {
+        let text = asked("node --help").expect("an answer of the help").expect("a text of the help");
+        for verb in ["discover", "announce"] {
+            assert!(text.contains(&format!("azci node {verb}")), "the help of node lacks the line of {verb}");
+        }
+    }
+}
+
+/// Every file of the source folder, the test files too.
+fn source_files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(folder).expect("the source folder") {
+        let path = entry.expect("an entry of the source folder").path();
+        if path.is_dir() {
+            source_files(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+    found.sort();
+}
+
+/// The text of every string literal of a source file that begins with `usage: azci `, with the line continuations of Rust taken out.
+fn usage_literals(source: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = source[from..].find("\"usage: azci ").map(|n| n + from) {
+        let bytes = source.as_bytes();
+        let mut end = at + 1;
+        while bytes[end] != b'"' {
+            end += if bytes[end] == b'\\' { 2 } else { 1 };
+        }
+        let line = source[..at].matches('\n').count() + 1;
+        found.push((line, source[at + 1..end].replace("\\\n", "")));
+        from = end + 1;
+    }
+    found
+}
+
+#[test]
+fn every_usage_line_of_the_code_is_one_line_and_a_help_that_it_names_exists() {
+    let mut files = Vec::new();
+    source_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut wrong = Vec::new();
+    let mut named = 0;
+    for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.to_string_lossy().ends_with("_test.rs")) {
+        let source = std::fs::read_to_string(file).expect("a source file");
+        for (line, usage) in usage_literals(&source) {
+            let place = format!("{}:{line}", file.display());
+            if usage.contains('\n') || usage.contains("\\n") {
+                wrong.push(format!("{place}: the usage is more than one line"));
+            }
+            if usage.contains(" | azci ") {
+                wrong.push(format!("{place}: the usage joins commands with a bar"));
+            }
+            // "(`azci node --help` lists the verbs)": the help of that command exists
+            if let Some(start) = usage.find("(`azci ") {
+                let words = &usage[start + "(`azci ".len()..];
+                match words.find(" --help`") {
+                    Some(stop) => {
+                        named += 1;
+                        let command: Vec<&str> = words[..stop].split(' ').collect();
+                        if find(&command).is_none() {
+                            wrong.push(format!("{place}: {command:?} names a help that is missing"));
+                        }
+                    }
+                    None => wrong.push(format!("{place}: the usage opens a hint that lacks --help")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "usage lines to fix:\n{}", wrong.join("\n"));
+    assert!(named >= 14, "usage lines that name their help: {named}");
+}
+
+#[test]
+fn every_file_of_the_source_folder_is_plain_ascii() {
+    let mut files = Vec::new();
+    source_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    assert!(files.len() > 100, "files found: {}", files.len());
+    let mut wrong = Vec::new();
+    for file in &files {
+        let bytes = std::fs::read(file).expect("a source file");
+        for (n, line) in bytes.split(|b| *b == b'\n').enumerate() {
+            if let Some(at) = line.iter().position(|b| *b > 127) {
+                wrong.push(format!("{}:{}: byte {} at column {}", file.display(), n + 1, line[at], at + 1));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "bytes over 127 in the source folder:\n{}", wrong.join("\n"));
+}
