@@ -1914,6 +1914,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-review-link",
  "azlin-start-mode",
+ "azlin-storage",
  "azul-dll",
  "serde",
  "serde_json",

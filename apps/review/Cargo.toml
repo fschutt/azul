@@ -11,6 +11,8 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The shared app skeleton: switches, data root, settings.json, About, file jobs on a Thread.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The private scratch folder (durable::create_private_dirs): the crate azlin-appkit builds already.
+azlin-storage = { path = "../../libs/storage" }
 # The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
 azlin-start-mode = { path = "../../libs/start-mode" }
 # serde (derive) and serde_json: both are in Cargo.lock already through azlin-appkit, the same specs. The
@@ -26,6 +28,10 @@ azlin-crypto = { path = "../../libs/crypto" }
 # `azul`): a workspace crate, so Cargo.lock gains the edge from AzReview to it and no external crate. Nothing listens until
 # the user turns the companion on (companion_plug.rs).
 azlin-review-link = { path = "../../libs/review-link", features = ["azul"] }
+
+[dev-dependencies]
+# The umask 002 child of a test (azul_storage::testing).
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 
 [lib]
 name = "azul_review"
