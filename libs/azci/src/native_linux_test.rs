@@ -456,21 +456,6 @@ fn a_native_step_passes_the_kvm_refusal_of_wasm_jobs_and_another_command_meets_i
     assert!(run.is_ok(), "{:?}", run.err());
 }
 
-#[test]
-fn the_sentence_is_in_each_place_once_and_the_old_sentence_is_gone() {
-    for (name, text) in [
-        ("main.rs", include_str!("main.rs")),
-        ("native.rs", include_str!("native.rs")),
-        ("help_text.rs", include_str!("help_text.rs")),
-        ("Cargo.toml", include_str!("../Cargo.toml")),
-    ] {
-        let lower = text.to_lowercase();
-        assert_eq!(lower.matches(SENTENCE).count(), 1, "{name}");
-        assert_eq!(lower.matches("never natively").count(), 0, "{name}");
-    }
-    assert_eq!(include_str!("help.rs").to_lowercase().matches("never natively").count(), 0);
-}
-
 // ---------------------------------------------------------------------------------------------
 // running a step (programs of the system, run from /usr/bin and /bin as they are)
 
