@@ -512,8 +512,9 @@ impl<D: Drive> EncryptedDrive<D> {
     ) -> Result<Option<ObjectSummary>, DriveError> {
         let id = ObjectId::generate().map_err(|e| e.for_key(key))?;
         let hint = FileHint::for_path(key, file.metadata().ok().map(|m| m.len()));
+        // Mode 0600: the ciphertext that waits for a resume is this user's alone, whatever the umask is.
         let mut sink = folder
-            .create_new(piece_name, 0o666)
+            .create_new(piece_name, 0o600)
             .map_err(|e| crate::local::beneath_error(key, e))?;
         // The file is read through a reader that asks `ctl` before every read: the encryption of
         // a 20 GB file is the first long phase of the upload, and a stop pressed there used to be
