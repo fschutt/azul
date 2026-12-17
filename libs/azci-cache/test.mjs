@@ -505,17 +505,17 @@ store.clear();
   await settle();
   await sql("write-token", [["DELETE FROM entries WHERE namespace = 'pool'"]]);
   const rowsOf = [
-    ["10-" + "a1".repeat(8), "5e01", "serde", "1.0.1", 11, 100, 1000],
-    ["10-" + "a1".repeat(8), "5e02", "serde", "1.0.1", 12, 110, 1001],
-    ["10-" + "b2".repeat(8), "5e01", "tokio", "1.2.3", 22, 200, 1002],
-    ["11-" + "c3".repeat(8), "5e01", "syn", "2.0.0", 33, 300, 1003],
-    ["33-" + "d4".repeat(8), "5e02", "libc", "0.2.1", 44, 400, 1004],
+    ["10-" + "a1".repeat(8), "5e01", "serde", "1.0.1", 11, 100, 1000, "rust"],
+    ["10-" + "a1".repeat(8), "5e02", "serde", "1.0.1", 12, 110, 1001, "rust"],
+    ["10-" + "b2".repeat(8), "5e01", "tokio", "1.2.3", 22, 200, 1002, "rust"],
+    ["11-" + "c3".repeat(8), "5e01", "github.com/google/uuid", "v1.6.0", 33, 300, 1003, "go"],
+    ["33-" + "d4".repeat(8), "5e02", "libc", "0.2.1", 44, 400, 1004, "rust"],
   ];
-  const found = ([k, signer, crate, version, bytes, compile, added]) => ({ key: k, signer, crate, version, bytes, compile_ms: compile, added });
+  const found = ([k, signer, crate, version, bytes, compile, added, ecosystem]) => ({ key: k, signer, crate, version, bytes, compile_ms: compile, added, ecosystem });
   await sql(
     "write-token",
-    rowsOf.map(([k, signer, crate, version, bytes, compile, added]) => [
-      "INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?6, 10, ?7, 1, ?8)",
+    rowsOf.map(([k, signer, crate, version, bytes, compile, added, ecosystem]) => [
+      "INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at, ecosystem) VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?6, 10, ?7, 1, ?8, ?9)",
       k,
       signer,
       JSON.stringify({ format: 2, key: k, crate, version }),
@@ -524,6 +524,7 @@ store.clear();
       compile,
       bytes,
       added,
+      ecosystem,
     ]),
   );
   const fresh = async () => {
@@ -567,7 +568,7 @@ store.clear();
   const last = await (await get(`/v2/index?limit=2&after=${rowsOf[3][0]}:5e01`)).json();
   assert.deepEqual(last, { format: 1, count: 1, next: null, entries: [found(rowsOf[4])] }, "the last page has next null");
   // a cursor that is no row (an entry that was removed) still gives the rows that come after it
-  assert.deepEqual((await (await get(`/v2/index?limit=2&after=${rowsOf[0][0]}:5e99`)).json()).entries.map((e) => e.crate), ["tokio", "syn"]);
+  assert.deepEqual((await (await get(`/v2/index?limit=2&after=${rowsOf[0][0]}:5e99`)).json()).entries.map((e) => e.crate), ["tokio", "github.com/google/uuid"]);
   assert.equal((await (await get(`/v2/index?limit=2&after=${rowsOf[4][0]}:5e02`)).json()).count, 0, "after the last row there are none");
 
   // the size of a page: 500 when it is not given, the number set into 1 to 1000, and one normalized page for all the ways to ask for it
@@ -903,6 +904,9 @@ response = await worker.fetch(new Request("https://cache.azlin.io/v2/status.json
 const olderStatus = await response.json();
 assert.equal(olderStatus.entries, 1);
 assert.deepEqual(olderStatus.ecosystems, [{ ecosystem: "rust", entries: 1, bytes: 0, ceiling_bytes: null }]);
+response = await worker.fetch(new Request("https://cache.azlin.io/v2/index"), olderEnv, ctx);
+const olderIndex = await response.json();
+assert.deepEqual(olderIndex.entries.map((e) => [e.crate, e.ecosystem]), [["serde", "rust"]], "the list of a database without the column says rust for every row");
 await settle();
 
 fake.kill();
