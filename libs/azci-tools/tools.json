@@ -344,6 +344,26 @@
       "smoke": {"args": ["-n", "6 * 7"], "expect": "42"}
     },
     {
+      "name": "lua5.4",
+      "version": "5.4.9",
+      "needed_by": "Lua 5.4 scripts: the apt package lua5.4 of scripts/check_widget_snippets.sh (azci check, item 12 of 17 Dec 2026); the interpreter next to luac5.4",
+      "get": "build",
+      "source": {"url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz", "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"},
+      "build": ["make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= lua"],
+      "binary": "src/lua",
+      "smoke": {"args": ["-e", "print(_VERSION .. \" \" .. 6 * 7 .. \" \" .. tostring(pcall(error, \"boom\")))"], "expect": "Lua 5.4 42 false"}
+    },
+    {
+      "name": "luac5.4",
+      "version": "5.4.9",
+      "needed_by": "luac -p, the Lua syntax check of doc/widget_snippets/check_snippets.py and scripts/check.sh when luajit is missing; the apt package lua5.4 (azci check, item 12 of 17 Dec 2026)",
+      "get": "build",
+      "source": {"url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz", "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"},
+      "build": ["make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= luac"],
+      "binary": "src/luac",
+      "smoke": {"args": ["-l", "-p", "/src/examples/lua/hello-world.lua"], "expect": "main <", "mount_source": true}
+    },
+    {
       "name": "diff",
       "version": "0.6.0",
       "needed_by": "run: steps and scripts (11 calls), also cmp",

@@ -1,0 +1,21 @@
+id = "tool-lua5.4"
+title = "the smoke test of tools.json for lua5.4 5.4.9 still gives what it expects"
+guards = ["lua5.4"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["lua5.4"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_LUA5_4\" -- -e 'print(_VERSION .. \" \" .. 6 * 7 .. \" \" .. tostring(pcall(error, \"boom\")))'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["Lua 5.4 42 false"]
+
+[stock]
+result = "unknown"

@@ -4,20 +4,20 @@ packages of rustc and cargo, and the tools that ingest.sh builds (git, awk, jq, 
     gen_tool_cases.py          write the cases
     gen_tool_cases.py --check  exit 1 when a case is missing or differs from what tools.json says (run it after every change of tools.json)
 The cases that are written by hand stay: node (node-hello), wasmer (the engine cases), azul-srcgate (the source gates of azul)."""
-import json, pathlib, shlex, sys
+import json, pathlib, re, shlex, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent
 spec = json.loads((ROOT.parent / "tools.json").read_text())
 BY_HAND = {"node", "wasmer", "azul-srcgate"}
-BUILT = {"git", "awk", "jq", "diff"}
-SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt", "git": 'cp "$AZCI_TOOL_GIT" git'}
+BUILT = {"git", "awk", "jq", "diff", "lua5.4", "luac5.4"}
+SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt", "git": 'cp "$AZCI_TOOL_GIT" git', "luac5.4": "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"}
 # git takes its command from the name of the program and drops a leading "git-": the file git-2.51.0.wasm would be the command "2.51.0.wasm".
 # The case runs a copy that is named git, as the smoke test of ingest.sh does (run_as in tools.json).
 RUN_AS = {"git": "{work}/git"}
 OVERRIDE = {"git": ({"args": ["--version"], "expect": "git version"}, "the smoke of tools.json lists files of a checkout; this case only runs the program")}
 SKIP = {}
-ARGS = {"diff": ["-q", "/w/a.txt", "/w/b.txt"]}
-FLAGS = {"diff": ["--volume", "{work}:/w"]}
+ARGS = {"diff": ["-q", "/w/a.txt", "/w/b.txt"], "luac5.4": ["-l", "-p", "/w/a.lua"]}
+FLAGS = {"diff": ["--volume", "{work}:/w"], "luac5.4": ["--volume", "{work}:/w"]}
 
 
 def q(s):
@@ -34,7 +34,7 @@ def case_for(t):
     if name in OVERRIDE:
         s, note = {**s, **OVERRIDE[name][0]}, OVERRIDE[name][1]
     s.pop("mount_source", None)
-    var = "AZCI_TOOL_" + name.upper().replace("-", "_")
+    var = "AZCI_TOOL_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
     flags = list(s.get("flags", [])) + FLAGS.get(name, [])
     args = ARGS.get(name, s["args"])
     if name in ("rustc", "cargo"):

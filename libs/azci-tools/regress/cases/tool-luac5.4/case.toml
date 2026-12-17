@@ -1,0 +1,22 @@
+id = "tool-luac5.4"
+title = "the smoke test of tools.json for luac5.4 5.4.9 still gives what it expects"
+guards = ["luac5.4"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["luac5.4"]
+network = false
+
+[run]
+setup = "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"
+command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_LUAC5_4\" -- -l -p /w/a.lua"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["main <"]
+
+[stock]
+result = "unknown"
