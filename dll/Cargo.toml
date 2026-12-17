@@ -64,7 +64,11 @@ pyo3-log = { version = "0.13.2", default-features = false, optional = true }
 # Used by feature `php-extension`. Provides closure-to-fnpointer
 # support that standard php-ffi rejects, lifting the host-invoker
 # blocker for the PHP example.
-ext-php-rs = { version = "0.15", default-features = false, optional = true }
+# `runtime` lets the build script of ext-php-rs load libclang itself. The bindgen
+# 0.69 build dependency of turso-sdk-kit-azul switches clang-sys to its runtime
+# mode for the whole build, and in that mode the bindgen of ext-php-rs reads
+# libclang only when its own `runtime` feature is on.
+ext-php-rs = { version = "0.15", default-features = false, features = ["runtime"], optional = true }
 
 # Desktop windowing dependencies
 # tfd (tinyfiledialogs) is for modal panic dialogs on the desktop;
