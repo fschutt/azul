@@ -232,6 +232,8 @@ def provenance(t):
     patches = t.get("patches", [])
     if patches and not ("base" in t or "source" in t):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
+    # a file of ours that goes into a package built from an archive is recorded as a patch that has no upstream
+    patches = patches + [{"file": a["file"], "sha384": a["sha384"], "upstream": None, "why": a["why"]} for a in t.get("added", [])]
     record = {"base": base, "patches": patches}
     if "publisher" in t:  # a package of a third party: who published it, which license, which upstream source
         record["publisher"] = t["publisher"]
@@ -401,9 +403,17 @@ def build_webc(t):
     work = OUT / "work" / t["name"]
     work.mkdir(parents=True, exist_ok=True)
     a = t["archive"]
-    archive = download(a["url"], work / a["url"].rsplit("/", 1)[1], a["sha512"])
+    archive = download(a["url"], work / a["url"].rsplit("/", 1)[1], a.get("sha512") or a["sha256"])
     with tarfile.open(archive) as tar:
         tar.extractall(work, filter="data")
+    for added in t.get("added", []):  # a file of ours, as its sha384 pins it, goes to the place the manifest reads it from
+        source = REPO / added["file"]
+        got = hashlib.sha384(source.read_bytes()).hexdigest()
+        if got != added["sha384"]:
+            raise RuntimeError(f"{added['file']}: its sha384 is {got}, tools.json records {added['sha384']}")
+        target = work / added["to"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     (work / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
     fix_times(work)
     path = OUT / "files" / f"{t['name']}-{t['version']}.webc"

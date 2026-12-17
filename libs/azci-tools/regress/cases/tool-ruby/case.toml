@@ -1,0 +1,21 @@
+id = "tool-ruby"
+title = "the smoke test of tools.json for ruby 4.0.0 still gives what it expects"
+guards = ["ruby"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["ruby"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_RUBY\" --entrypoint ruby -- -e 'puts RUBY_VERSION'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["4.0.0"]
+
+[stock]
+result = "unknown"

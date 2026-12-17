@@ -114,6 +114,7 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | luajit-syntax | tool-luajit-syntax | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/luajit-syntax for wasm32-wasip1 (it parses a file as LuaJIT source, the syntax check of `luajit -bl FILE`) |
 | gpg-sign | tool-gpg-sign | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/gpg-sign for wasm32-wasip1 (the signing verbs of gpg with sequoia-openpgp, LGPL-2.0-or-later) |
 | createrepo-c | tool-createrepo-c | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/createrepo for wasm32-wasmer-wasi with the WASIX rustc of the pinned archive and wasixcc (the rpm repodata of `createrepo_c DIR`, rpmrepo_metadata 0.9.1) |
+| ruby | tool-ruby | generated from the smoke of tools.json; the archive of ruby.wasm 2026-12-17-a (sha256 6c24914c...) with our manifest: the commands ruby and gem, and the file azci-cwd.rb that RUBYOPT loads |
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
