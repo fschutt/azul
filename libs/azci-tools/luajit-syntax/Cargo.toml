@@ -1,0 +1,20 @@
+[package]
+name = "azci-luajit-syntax"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "The syntax check of `luajit -bl FILE` for the tool store: the file is parsed as LuaJIT source with full_moon"
+publish = false
+
+[[bin]]
+name = "luajit-syntax"
+path = "src/main.rs"
+
+[dependencies]
+full_moon = { version = "=3.2.0", default-features = false, features = ["luajit"] }
+
+[profile.release]
+opt-level = "s"
+
+# The crate stands alone: its own Cargo.lock pins the versions that the tool is built from.
+[workspace]
