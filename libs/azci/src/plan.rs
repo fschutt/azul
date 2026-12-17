@@ -2491,9 +2491,8 @@ struct Arguments {
 
 fn parse(args: &[String]) -> Result<Arguments, String> {
     let mut out = Arguments { called: true, ..Arguments::default() };
-    let mut args = args.iter();
+    let mut args = crate::args::Cursor::new(args);
     while let Some(arg) = args.next() {
-        let mut value = |what: &str| args.next().cloned().ok_or_else(|| format!("{what} needs a value"));
         match arg.as_str() {
             "--" => {
                 let rest: Vec<String> = args.cloned().collect();
@@ -2503,22 +2502,22 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                 out.command = Some(rest.join(" "));
                 break;
             }
-            "--network" => out.network = Some(value("--network")?),
-            "--costs" => out.costs = Some(value("--costs")?),
-            "--savings" => out.savings = Some(value("--savings")?),
-            "--manifest" => out.manifests.push(value("--manifest")?),
+            "--network" => out.network = Some(args.value("--network")?),
+            "--costs" => out.costs = Some(args.value("--costs")?),
+            "--savings" => out.savings = Some(args.value("--savings")?),
+            "--manifest" => out.manifests.push(args.value("--manifest")?),
             "--job-cores" => {
-                let text = value("--job-cores")?;
+                let text = args.value("--job-cores")?;
                 let cores: u32 = text.parse().map_err(|_| format!("{text:?} is not a number of cores"))?;
                 out.job_cores = Some(cores.clamp(1, 256));
             }
-            "--like" => out.like = Some(value("--like")?),
+            "--like" => out.like = Some(args.value("--like")?),
             "--seconds" => {
-                let text = value("--seconds")?;
+                let text = args.value("--seconds")?;
                 out.seconds = Some(text.parse().map_err(|_| format!("{text:?} is not a number of seconds"))?);
             }
             "--model" => {
-                for word in value("--model")?.split(',').filter(|w| !w.is_empty()) {
+                for word in args.value("--model")?.split(',').filter(|w| !w.is_empty()) {
                     match word {
                         "share-setup" => out.share_setup = true,
                         "prefetch" => out.prefetch = true,
@@ -2527,11 +2526,11 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     }
                 }
             }
-            "--lanes" => out.lanes = Some(value("--lanes")?),
+            "--lanes" => out.lanes = Some(args.value("--lanes")?),
             "--no-native-lane" => out.no_native_lane = true,
             "--cache-both" => out.cache_both = true,
             "--wasm-speed-ratio" | "--wasm-heap-ratio" | "--cache-hit-share" => {
-                let text = value(arg)?;
+                let text = args.value(arg)?;
                 let number: f64 = text.parse().map_err(|_| format!("{arg}: {text:?} is not a number"))?;
                 match arg.as_str() {
                     "--wasm-speed-ratio" => out.wasm_speed_ratio = Some(number),
@@ -2539,8 +2538,8 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     _ => out.cache_hit_share = Some(number),
                 }
             }
-            "--event" => out.event = Some(value("--event")?),
-            "--input" => out.inputs.push(value("--input")?),
+            "--event" => out.event = Some(args.value("--event")?),
+            "--input" => out.inputs.push(args.value("--input")?),
             "--steps" => out.steps = true,
             "--skip-unrunnable" => out.skip_unrunnable = true,
             "--assume-runnable" => out.assume = true,

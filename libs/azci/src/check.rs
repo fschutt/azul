@@ -1658,29 +1658,28 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         inputs: Vec::new(),
         bust: Vec::new(),
     };
-    let mut args = args.iter();
+    let mut args = crate::args::Cursor::new(args);
     while let Some(arg) = args.next() {
-        let mut value = |what: &str| args.next().cloned().ok_or_else(|| format!("{what} needs a value"));
         match arg.as_str() {
             "--json" => out.json = true,
-            "--manifest" => out.manifests.push(value("--manifest")?),
-            "--observed" => out.observed = Some(value("--observed")?),
-            "--write-lock" => out.write_lock = Some(value("--write-lock")?),
+            "--manifest" => out.manifests.push(args.value("--manifest")?),
+            "--observed" => out.observed = Some(args.value("--observed")?),
+            "--write-lock" => out.write_lock = Some(args.value("--write-lock")?),
             "--plan" => out.plan = true,
-            "--bust-cache" => out.bust = crate::step_plan::bust_names(&value("--bust-cache")?)?,
+            "--bust-cache" => out.bust = crate::step_plan::bust_names(&args.value("--bust-cache")?)?,
             other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
             "--no-called" => {
                 out.called = false;
                 out.forward.push(arg.clone());
             }
             "--event" => {
-                let name = value("--event")?;
+                let name = args.value("--event")?;
                 out.forward.push(arg.clone());
                 out.forward.push(name.clone());
                 out.event = Some(name);
             }
             "--input" => {
-                let input = value("--input")?;
+                let input = args.value("--input")?;
                 out.forward.push(arg.clone());
                 out.forward.push(input.clone());
                 out.inputs.push(input);
@@ -1688,7 +1687,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             // the options of `plan` that `--plan` passes on
             "--network" | "--costs" | "--savings" | "--job-cores" | "--model" => {
                 out.forward.push(arg.clone());
-                out.forward.push(value(arg)?);
+                out.forward.push(args.value(arg)?);
             }
             "--explain" | "--skip-unrunnable" | "--assume-runnable" => out.forward.push(arg.clone()),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),

@@ -1183,16 +1183,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         update: false,
         yes: false,
     };
-    let mut it = args.iter();
-    let value = |name: &str, it: &mut std::slice::Iter<String>| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+    let mut it = crate::args::Cursor::new(args);
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--engine" => o.engines[0].1 = Some(value(arg, &mut it)?),
-            "--stock" => o.engines[1].1 = Some(value(arg, &mut it)?),
-            "--candidate" => o.engines[2].1 = Some(value(arg, &mut it)?),
-            "--case" => o.cases.push(value(arg, &mut it)?),
-            "--dir" => o.dir = Some(PathBuf::from(value(arg, &mut it)?)),
-            "--work" => o.work = Some(PathBuf::from(value(arg, &mut it)?)),
+            "--engine" => o.engines[0].1 = Some(it.value(arg)?),
+            "--stock" => o.engines[1].1 = Some(it.value(arg)?),
+            "--candidate" => o.engines[2].1 = Some(it.value(arg)?),
+            "--case" => o.cases.push(it.value(arg)?),
+            "--dir" => o.dir = Some(PathBuf::from(it.value(arg)?)),
+            "--work" => o.work = Some(PathBuf::from(it.value(arg)?)),
             "--strict" => o.strict = true,
             "--json" => o.json = true,
             "--keep" => o.keep = true,

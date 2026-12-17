@@ -927,24 +927,23 @@ impl Arguments {
 
 pub fn parse(args: &[String]) -> Result<Arguments, String> {
     let mut out = Arguments::default();
-    let mut it = args.iter();
+    let mut it = crate::args::Cursor::new(args);
     while let Some(arg) = it.next() {
-        let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{what} needs a value"));
         match arg.as_str() {
-            "--ref" => out.reference = Some(value("--ref")?),
-            "--node" => out.node = Some(value("--node")?),
+            "--ref" => out.reference = Some(it.value("--ref")?),
+            "--node" => out.node = Some(it.value("--node")?),
             "--parallel" => {
-                let text = value("--parallel")?;
+                let text = it.value("--parallel")?;
                 let count: usize = text.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("--parallel {text:?}: a number from 1 to {MOST_SLOTS}"))?;
                 out.parallel = Some(count);
             }
-            "--run" => out.run = Some(Code::read(&value("--run")?)?),
+            "--run" => out.run = Some(Code::read(&it.value("--run")?)?),
             "--no-cache" => out.no_cache = true,
-            "--bust-cache" => out.bust = crate::step_plan::bust_names(&value("--bust-cache")?)?,
+            "--bust-cache" => out.bust = crate::step_plan::bust_names(&it.value("--bust-cache")?)?,
             other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
             "--dry" => out.dry = true,
             "--json" => out.json = true,
-            "--manifest" => out.manifests.push(value("--manifest")?),
+            "--manifest" => out.manifests.push(it.value("--manifest")?),
             other if other.starts_with("--") => return Err(format!("unknown option {other}\n{USAGE}")),
             word if word.starts_with("ci:") => {
                 if out.word.replace(word.to_string()).is_some() {

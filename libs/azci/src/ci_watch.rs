@@ -880,19 +880,18 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new() };
     let mut notes = Vec::new();
     let mut named = false;
-    let mut it = args.iter();
+    let mut it = crate::args::Cursor::new(args);
     while let Some(arg) = it.next() {
-        let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{what} needs a value"));
         match arg.as_str() {
             "--remote" => {
-                let remote = value("--remote")?;
+                let remote = it.value("--remote")?;
                 if remote.is_empty() || remote.starts_with('-') || remote.chars().any(|c| c.is_whitespace() || c.is_control()) {
                     return Err(format!("--remote {remote:?}: the name of a remote of this repository"));
                 }
                 out.remote = remote;
             }
             "--every" => {
-                let text = value("--every")?;
+                let text = it.value("--every")?;
                 let seconds: u64 = text.parse().map_err(|_| format!("--every {text:?}: a number of seconds"))?;
                 out.every = seconds.clamp(LEAST_EVERY_S, MOST_EVERY_S);
                 if out.every != seconds {
@@ -900,12 +899,12 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                 }
             }
             "--parallel" | "--manifest" => {
-                let text = value(arg)?;
+                let text = it.value(arg)?;
                 out.extra.push(arg.clone());
                 out.extra.push(text);
             }
             "--accept" => {
-                let text = value("--accept")?;
+                let text = it.value("--accept")?;
                 for account in text.split(',').map(str::trim).filter(|account| !account.is_empty()) {
                     if account.eq_ignore_ascii_case("any") {
                         out.any = true;
