@@ -880,7 +880,7 @@ pub fn shell(script: &str, cwd: &Path, env: &[(String, String)], timeout_s: u64,
     let errors = file.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new("bash");
     command.arg("-c").arg(script).current_dir(cwd).stdin(Stdio::null()).stdout(file).stderr(errors);
-    for (name, _) in std::env::vars() {
+    for name in crate::environment::variable_names() {
         if crate::job_run::withheld(&name) {
             command.env_remove(&name);
         }

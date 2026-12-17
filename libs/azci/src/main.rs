@@ -84,6 +84,7 @@ mod native;
 mod native_linux;
 mod native_setup;
 mod node;
+mod environment;
 mod fsio;
 mod nodehome;
 mod nodes;
@@ -161,12 +162,17 @@ fn main() -> ExitCode {
     let closed = private::close_umask();
     let user = private::user_umask(std::env::var(private::UMASK_VARIABLE).ok().as_deref(), closed);
     std::env::set_var(private::UMASK_VARIABLE, format!("{user:03o}"));
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (args, utf8) = environment::arguments_of(&raw);
     // `RUSTC_WRAPPER=AzCI`: cargo starts `AzCI <rustc> <arguments>`. The cache is on unless `AZCI_RUSTC_CACHE=off`;
     // `AZCI_RUSTC_MEASURE=<file>` alone only measures
     let switch = rustc_cache::switch_of(&|name| std::env::var(name).ok());
     if rustc_cache::is_wrapper_call(&args, switch.as_deref()) {
-        return ExitCode::from(rustc_cache::wrapper(&args));
+        // an argument with bytes outside UTF-8 (a file name in Latin-1) goes to the compiler as it is, and the cache is left out
+        return ExitCode::from(if utf8 { rustc_cache::wrapper(&args) } else { rustc_cache::uncached(&raw) });
+    }
+    if !utf8 {
+        eprintln!("AzCI: an argument has bytes outside UTF-8: they are read as the replacement character U+FFFD");
     }
     match command(&args) {
         Ok(code) => ExitCode::from(code),

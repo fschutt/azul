@@ -1194,3 +1194,19 @@ fn an_entry_left_out_for_being_slower_to_fetch_than_to_compile_is_logged_counted
     eprintln!("{text}");
     assert!(text.contains("1 crates compiled, 1 skipped, slower to fetch than to compile"), "{text}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_call_with_an_argument_outside_utf8_runs_the_compiler_with_the_argument_as_it_came() {
+    use std::os::unix::ffi::OsStringExt;
+    let odd = std::ffi::OsString::from_vec(vec![0x66, 0xFF]);
+    // `sh -c 'test "$1" = "$2"' name A B` ends with 0 when both words are the same bytes
+    let same = [std::ffi::OsString::from("sh"), "-c".into(), "test \"$1\" = \"$2\"".into(), "name".into(), odd.clone(), odd.clone()];
+    assert_eq!(uncached(&same), 0);
+    let other = [std::ffi::OsString::from("sh"), "-c".into(), "test \"$1\" = \"$2\"".into(), "name".into(), odd, "f".into()];
+    assert_eq!(uncached(&other), 1);
+    let exit_seven = [std::ffi::OsString::from("sh"), "-c".into(), "exit 7".into()];
+    assert_eq!(uncached(&exit_seven), 7, "the exit code of the compiler is the answer");
+    assert_eq!(uncached(&[]), 1);
+    assert_eq!(uncached(&[std::ffi::OsString::from("/nonexistent-folder/rustc")]), 1);
+}
