@@ -21,6 +21,23 @@
 //! Tagged-union enums get a tiny helper `object` with static factory
 //! methods per unit variant; payload-bearing variants are left to the
 //! user (`Az<Foo>` Union + `Az<Foo>Variant_<Variant>` payload struct).
+//!
+//! Typed siblings sit next to the calls that take raw C values:
+//!
+//! - A union helper takes its payload as a wrapper object, also when the payload class has no
+//!   native resources: `rotate(payload: AngleValue)` next to
+//!   `rotate(payload: AzAngleValue.ByValue)`. A payload struct made of such value classes is
+//!   also passed as its fields: `translate(x: PixelValue, y: PixelValue)`.
+//! - A Vec class of tagged-union items or of plain structs has
+//!   `of(vararg items: AzItem.ByValue)`.
+//! - A method that takes a borrowed read-only slice has a sibling that takes a Kotlin array:
+//!   `ByteArray` for a slice of bytes, `Array<Wrapper>` for a slice of a class.
+//! - A method that takes the core form of a callback and its `RefAny` data (`ImageRef.callback`)
+//!   has a sibling `callback(callback: <Kind>WithData<T>, data: T)` that registers the callback,
+//!   converts it and wraps the data.
+//! - A struct that owns heap memory and is only its fields (`ListViewRow`) has
+//!   `create(field, ...)` in its companion, which builds it from its field values and takes the
+//!   wrappers it is given over.
 
 use anyhow::Result;
 
@@ -29,8 +46,9 @@ use super::{
         config::CodegenConfig,
         generator::CodeBuilder,
         ir::{
-            ArgRefKind, CallbackTypedefDef, CodegenIR, EnumDef, EnumVariantKind, FieldRefKind,
-            FunctionArg, FunctionDef, FunctionKind, MonomorphizedKind, StructDef, TypeCategory,
+            ArgRefKind, CallbackTypedefDef, CodegenIR, EnumDef, EnumVariantKind, FieldDef,
+            FieldRefKind, FunctionArg, FunctionDef, FunctionKind, MonomorphizedKind, StructDef,
+            TypeCategory,
         },
         lang_java::{functions::native_class_for_class, snake_to_lower_camel},
         managed_host_invoker::{
@@ -38,7 +56,8 @@ use super::{
             wrapper_name, AppFactoryInfo, LayoutCallbackFactoryInfo,
         },
         managed_lang_helpers::{
-            has_delete_function, has_wrapper_class, is_refany_type, takes_self,
+            borrowed_slice_items, has_delete_function, has_wrapper_class, is_refany_type,
+            kind_converting_to, payload_of_value_classes, takes_self, vec_raw_items, VecItems,
         },
     },
     ffi_type_name, kotlin_class_name,
@@ -583,11 +602,15 @@ fn emit_wrapper(
     // Smart factories live inside the companion too, so it is opened
     // even when `static_funcs` is empty.
     let layout_factory_info = layout_callback_factory_info(s, ir);
+    // A struct that owns heap memory and is only its fields (`ListViewRow`)
+    // is built from its field values.
+    let record_fields = owning_record_create_fields(s, &static_funcs, ir, config);
     let needs_companion = !static_funcs.is_empty()
         || vec_elem_type.is_some()
         || layout_factory_info.is_some()
         || is_app_class
-        || window_options_info.is_some();
+        || window_options_info.is_some()
+        || record_fields.is_some();
     if needs_companion {
         builder.line("companion object {");
         builder.indent();
@@ -602,6 +625,9 @@ fn emit_wrapper(
         }
         for func in static_funcs {
             emit_static_factory(builder, &class_name, &ffi_name, func, ir);
+        }
+        if let Some(fields) = &record_fields {
+            emit_kt_owning_record_create(builder, &class_name, &ffi_name, fields, ir);
         }
         if let Some(elem) = vec_elem_type.as_deref() {
             emit_kt_vec_of(builder, s, elem, ir);
@@ -1325,6 +1351,191 @@ fn emit_kt_az_string_conv(pre_call_lines: &mut Vec<String>, raw_name: &str) -> S
     az_name
 }
 
+/// The fields of `s` with their shapes when `create(field, ...)` builds `s` from its field
+/// values (`ListViewRow.create(cells, height)`): the decision of the Java binding
+/// (`lang_java::wrappers::owning_record_shapes`), unless the class already has a static
+/// `create`.
+fn owning_record_create_fields<'a>(
+    s: &'a StructDef,
+    statics: &[&FunctionDef],
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) -> Option<Vec<(&'a FieldDef, super::super::lang_java::wrappers::FieldShape)>> {
+    if statics
+        .iter()
+        .any(|f| idiomatic_method_name(&f.method_name).trim_matches('`') == "create")
+    {
+        return None;
+    }
+    super::super::lang_java::wrappers::owning_record_shapes(s, ir, config)
+}
+
+/// The Kotlin type the `create` argument of field `f` has: what the field's property takes, and a
+/// nullable for an Option field.
+fn kt_record_param_type(
+    f: &FieldDef,
+    shape: &super::super::lang_java::wrappers::FieldShape,
+    ir: &CodegenIR,
+) -> String {
+    use super::super::lang_java::wrappers::FieldShape;
+    if let Some(opt) = kt_option(&f.type_name, ir) {
+        return opt.native();
+    }
+    match shape {
+        FieldShape::Prim { is_bool: true, .. } => "Boolean".to_string(),
+        FieldShape::Prim { jt, .. } => super::jvm_to_kotlin_primitive(jt),
+        FieldShape::Enum { name } => name.clone(),
+        FieldShape::Str { .. } => "kotlin.String".to_string(),
+        FieldShape::Wrapper { ty, .. } => kotlin_class_name(ty, ir),
+        FieldShape::Value { ffi, .. } => ffi.clone(),
+    }
+}
+
+/// `Class.create(field, ...)`: a struct that owns heap memory and is only its fields
+/// (`ListViewRow`), built from its field values in declaration order. It lives in the companion.
+///
+/// The new value lives in memory of its own and `close()` releases it through the type's
+/// `_delete`. Each field is stored the way its property setter stores a new value, minus the
+/// release of an old one: there is none. A wrapper argument is moved in (closed afterwards), a
+/// view of another object's field is deep-copied, a String argument is copied, an Option argument
+/// is a nullable. Every argument is checked before the first one is moved.
+fn emit_kt_owning_record_create(
+    builder: &mut CodeBuilder,
+    class_name: &str,
+    ffi_name: &str,
+    fields: &[(&FieldDef, super::super::lang_java::wrappers::FieldShape)],
+    ir: &CodegenIR,
+) {
+    use super::super::lang_java::wrappers::FieldShape;
+    let names: Vec<String> = fields
+        .iter()
+        .map(|(f, _)| {
+            let camel = snake_to_lower_camel(&f.name);
+            if camel.is_empty() || camel.starts_with(|c: char| c.is_ascii_digit()) {
+                sanitize_kt_identifier(&f.name)
+            } else {
+                sanitize_kt_identifier(&camel)
+            }
+        })
+        .collect();
+    let signature: Vec<String> = fields
+        .iter()
+        .zip(&names)
+        .map(|((f, shape), name)| format!("{}: {}", name, kt_record_param_type(f, shape, ir)))
+        .collect();
+    builder.line(&format!(
+        "/// Builds a {} from its field values, in declaration order. A wrapper argument is \
+         moved in (closed afterwards) and a view of another object's field is deep-copied. A \
+         String argument is copied, and an Option argument is a nullable.",
+        class_name
+    ));
+    builder.line(&format!(
+        "@JvmStatic fun create({}): {} {{",
+        signature.join(", "),
+        class_name
+    ));
+    builder.indent();
+    for ((f, shape), name) in fields.iter().zip(&names) {
+        if kt_option(&f.type_name, ir).is_none() && matches!(shape, FieldShape::Wrapper { .. }) {
+            builder.line(&format!(
+                "check({}.__isOpen()) {{ \"argument is closed or already moved\" }}",
+                name
+            ));
+        }
+    }
+    builder.line(&format!("val __mem = Memory({}().size().toLong())", ffi_name));
+    builder.line("__mem.clear()");
+    builder.line(&format!(
+        "val __ov = Structure.newInstance({ov}::class.java, __mem) as {ov}; __ov.read()",
+        ov = ffi_name
+    ));
+    for (i, ((f, shape), name)) in fields.iter().zip(&names).enumerate() {
+        emit_kt_record_field_store(builder, i, f, shape, name, ir);
+    }
+    builder.line(&format!("return {}(__mem)", class_name));
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// The lines that move the argument `name` into field `f` of the `__ov` overlay in
+/// [`emit_kt_owning_record_create`]; `i` keeps the locals of the fields apart.
+fn emit_kt_record_field_store(
+    builder: &mut CodeBuilder,
+    i: usize,
+    f: &FieldDef,
+    shape: &super::super::lang_java::wrappers::FieldShape,
+    name: &str,
+    ir: &CodegenIR,
+) {
+    use super::super::lang_java::wrappers::FieldShape;
+    let jvm_name = super::kt_ffi_field_name(&f.name);
+    let jf = sanitize_kt_identifier(&jvm_name);
+    let fp = format!("__ov.{}.pointer", jf);
+    if let Some(opt) = kt_option(&f.type_name, ir) {
+        builder.line(&format!("val __new{} = {}", i, opt.into_raw(name)));
+        builder.line(&format!("__new{i}.write()"));
+        builder.line(&format!("val __nb{i} = __new{i}.pointer.getByteArray(0, __new{i}.size())"));
+        builder.line(&format!("{fp}.write(0, __nb{i}, 0, __nb{i}.size)"));
+        return;
+    }
+    match shape {
+        FieldShape::Prim { is_bool: true, .. } => {
+            builder.line(&format!("__ov.{} = (if ({}) 1 else 0).toByte()", jf, name));
+            builder.line(&format!("__ov.writeField(\"{}\")", jvm_name));
+        }
+        FieldShape::Prim { .. } => {
+            builder.line(&format!("__ov.{} = {}", jf, name));
+            builder.line(&format!("__ov.writeField(\"{}\")", jvm_name));
+        }
+        FieldShape::Enum { .. } => {
+            builder.line(&format!("__ov.{} = {}.value", jf, name));
+            builder.line(&format!("__ov.writeField(\"{}\")", jvm_name));
+        }
+        FieldShape::Str { ffi, native, .. } => {
+            builder.line(&format!("val __bytes{i} = {name}.toByteArray(Charsets.UTF_8)"));
+            builder.line(&format!("val __buf{i} = Memory(maxOf(1, __bytes{i}.size).toLong())"));
+            builder.line(&format!("__buf{i}.write(0, __bytes{i}, 0, __bytes{i}.size)"));
+            builder.line(&format!(
+                "val __new{i} = {native}.{ffi}_fromUtf8(__buf{i}, __bytes{i}.size.toLong())"
+            ));
+            builder.line(&format!("val __nb{i} = __new{i}.pointer.getByteArray(0, __new{i}.size())"));
+            builder.line(&format!("{fp}.write(0, __nb{i}, 0, __nb{i}.size)"));
+        }
+        FieldShape::Wrapper {
+            ty,
+            ffi,
+            native,
+            delete,
+            clone,
+        } => {
+            let copy = match (delete, clone) {
+                (None, _) => format!("{name}.ptr.getByteArray(0, __n{i})"),
+                (Some(_), Some(c)) => {
+                    format!("{native}.{c}({name}.ptr).pointer.getByteArray(0, __n{i})")
+                }
+                (Some(_), None) => format!(
+                    "throw IllegalStateException(\"a borrowed {} has no deep copy - pass an \
+                     owned value\")",
+                    kotlin_class_name(ty, ir)
+                ),
+            };
+            builder.line(&format!("val __n{i} = {ffi}().size()"));
+            builder.line(&format!("val __move{i} = {name}.__isMovable()"));
+            builder.line(&format!(
+                "val __nb{i} = if (__move{i}) {name}.ptr.getByteArray(0, __n{i}) else {copy}"
+            ));
+            builder.line(&format!("{fp}.write(0, __nb{i}, 0, __n{i})"));
+            builder.line(&format!("if (__move{i}) {name}.__consume()"));
+        }
+        FieldShape::Value { .. } => {
+            builder.line(&format!("{name}.write()"));
+            builder.line(&format!("val __nb{i} = {name}.pointer.getByteArray(0, {name}.size())"));
+            builder.line(&format!("{fp}.write(0, __nb{i}, 0, __nb{i}.size)"));
+        }
+    }
+}
+
 /// Field properties for every public field of a wrapped struct, on the
 /// same contract as the Java accessors (`lang_java::wrappers::FieldShape`
 /// decides the shape, so both JVM bindings agree):
@@ -1938,8 +2149,9 @@ fn emit_kt_to_string_if_supported(builder: &mut CodeBuilder, s: &StructDef, ir: 
 /// `of(vararg items)`: a Vec built from native items, in the companion. The items are copied
 /// into one native buffer and `copyFromPtr` clones them, so the caller keeps its own items.
 ///
-/// Items are `kotlin.String`s, the Kotlin number of a primitive, or a wrapper class. A Vec
-/// without a `copyFromPtr` export has no `of`.
+/// Items are `kotlin.String`s, the Kotlin number of a primitive, a wrapper class, or the raw JNA
+/// value of a plain struct or a tagged union (`StyleTransformVec.of(vararg AzStyleTransform.ByValue)`).
+/// A Vec without a `copyFromPtr` export has no `of`.
 fn emit_kt_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &CodegenIR) {
     let Some(copy) = ir.functions_for_class(&s.name).find(|f| {
         f.method_name
@@ -2013,11 +2225,10 @@ fn emit_kt_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &Cod
         builder.dedent();
         builder.line("}");
         builder.blank();
-    } else if super::super::managed_lang_helpers::vec_list(s, ir)
-        .is_some_and(|l| matches!(l.items, super::super::managed_lang_helpers::VecItems::Raw(_)))
+    } else if vec_raw_items(s, ir)
         && !ir.find_struct(elem).is_some_and(|e| has_only_static_api(e, ir))
     {
-        // a plain struct without any class: the raw JNA value
+        // a plain struct without any class, or a tagged union: the raw JNA value
         let elem_ffi = ffi_type_name(elem);
         builder.line(&format!(
             "/// A `{}` of clones of the items (the caller keeps its own).",
@@ -2390,6 +2601,8 @@ fn emit_static_factory(
     builder.blank();
 
     emit_kt_typed_data_callback_overload(builder, func, &displayed_return, ir);
+    emit_kt_core_callback_overload(builder, func, &displayed_return, ir);
+    emit_kt_slice_array_overload(builder, func, &displayed_return, ir);
 }
 
 /// A typed overload for every method that takes a `RefAny` data argument
@@ -2470,6 +2683,193 @@ fn emit_kt_typed_data_callback_overload(
     ));
     let ret_kw = if displayed_return == "Unit" { "" } else { "return " };
     builder.line(&format!("{}{}({})", ret_kw, method, forward.join(", ")));
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// A typed overload for a method that takes the core form of a callback and its `RefAny` data
+/// (`ImageRef.callback(core, data)`): the callback wrapper kind that converts itself to that core
+/// form (see [`kind_converting_to`]) has the typed `<Kind>WithData<T>`, so the overload takes that
+/// callback (`::render` resolves to it) and the data object `T` in the places of the two
+/// arguments, registers the callback, converts it and wraps the data inside.
+fn emit_kt_core_callback_overload(
+    builder: &mut CodeBuilder,
+    func: &FunctionDef,
+    displayed_return: &str,
+    ir: &CodegenIR,
+) {
+    let skip = if takes_self(func) { 1 } else { 0 };
+    let args: Vec<&FunctionArg> = func.args.iter().skip(skip).collect();
+    let owned = |a: &FunctionArg| matches!(a.ref_kind, ArgRefKind::Owned);
+    let Some(data_at) = args
+        .iter()
+        .position(|a| owned(a) && is_refany_type(&a.type_name, ir))
+    else {
+        return;
+    };
+    let Some((callback_at, kind, convert)) = args.iter().enumerate().find_map(|(i, a)| {
+        kind_converting_to(a.type_name.trim(), ir)
+            .filter(|_| owned(a))
+            .map(|(kind, convert)| (i, kind, convert))
+    }) else {
+        return;
+    };
+    if callback_at == data_at {
+        return;
+    }
+    let Some(cb) = ir.callback_typedefs.iter().find(|c| wrapper_name(c) == kind) else {
+        return;
+    };
+    if kt_data_typed_sam_shape(cb, ir).is_none() {
+        return;
+    }
+    let mut params = Vec::new();
+    let mut forward = Vec::new();
+    for (j, a) in args.iter().enumerate() {
+        let name = sanitize_kt_identifier(&a.name);
+        if j == data_at {
+            params.push(format!("{}: T", name));
+            forward.push(format!(
+                "{}(__data.pointer)",
+                kotlin_class_name(a.type_name.trim(), ir)
+            ));
+        } else if j == callback_at {
+            params.push(format!("{}: AzulHostInvoker.{}WithData<T>", name, kind));
+            forward.push(format!(
+                "{}(__cb.pointer).{}()",
+                kotlin_class_name(&kind, ir),
+                idiomatic_method_name(&convert)
+            ));
+        } else {
+            params.push(format!("{}: {}", name, kt_user_arg_type(a, ir)));
+            forward.push(name);
+        }
+    }
+    let method = idiomatic_method_name(&func.method_name);
+    let data = sanitize_kt_identifier(&args[data_at].name);
+    let callback = sanitize_kt_identifier(&args[callback_at].name);
+    let receiver = if skip == 0 {
+        format!("{}.", kotlin_class_name(&func.class_name, ir))
+    } else {
+        "this.".to_string()
+    };
+    builder.line(&format!(
+        "/// Typed {}: `{}` is any object, handed back to the callback as `T`; callback",
+        method, data
+    ));
+    builder.line("/// registration, conversion and RefAny wrapping happen inside.");
+    builder.line(&format!(
+        "{}fun <T : Any> {}({}): {} {{",
+        if skip == 0 { "@JvmStatic " } else { "" },
+        method,
+        params.join(", "),
+        displayed_return
+    ));
+    builder.indent();
+    builder.line(&format!("val __data = AzulHostInvoker.refanyCreate({})", data));
+    builder.line(&format!(
+        "val __cb = AzulHostInvoker.register{}({}.javaClass, {})",
+        kind, data, callback
+    ));
+    let ret_kw = if displayed_return == "Unit" { "" } else { "return " };
+    builder.line(&format!("{}{}{}({})", ret_kw, receiver, method, forward.join(", ")));
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// A sibling for a method that takes a borrowed read-only slice (`U8VecRef`,
+/// `TessellatedSvgNodeVecRef`): the slice comes as a Kotlin array (`ByteArray`, `FloatArray`, or an
+/// `Array` of the wrappers of a class) instead of a hand-built `Az<Items>VecRef.ByValue`. The array
+/// is copied into one native buffer that lives for the call; the callee only reads it, so the
+/// caller keeps its items.
+fn emit_kt_slice_array_overload(
+    builder: &mut CodeBuilder,
+    func: &FunctionDef,
+    displayed_return: &str,
+    ir: &CodegenIR,
+) {
+    let skip = if takes_self(func) { 1 } else { 0 };
+    let args: Vec<&FunctionArg> = func.args.iter().skip(skip).collect();
+    let slices: Vec<Option<VecItems>> = args
+        .iter()
+        .map(|a| borrowed_slice_items(a, ir))
+        .collect();
+    if slices.iter().all(Option::is_none) {
+        return;
+    }
+    let mut params = Vec::new();
+    let mut copies: Vec<String> = Vec::new();
+    let mut call = Vec::new();
+    for (a, items) in args.iter().zip(&slices) {
+        let name = sanitize_kt_identifier(&a.name);
+        let stem = name.trim_matches('`').to_string();
+        let slice_ffi = ffi_type_name(a.type_name.trim());
+        let array_type = match items {
+            Some(VecItems::Prim(prim)) => {
+                let (ty, size) = match prim.trim() {
+                    "u8" | "i8" => ("Byte", 1),
+                    "u16" | "i16" => ("Short", 2),
+                    "u32" | "i32" => ("Int", 4),
+                    "u64" | "i64" | "usize" | "isize" => ("Long", 8),
+                    "f32" => ("Float", 4),
+                    _ => ("Double", 8),
+                };
+                copies.push(format!(
+                    "val __{stem}_buf = Memory(maxOf(1L, {name}.size.toLong() * {size}))"
+                ));
+                copies.push(format!("__{stem}_buf.write(0, {name}, 0, {name}.size)"));
+                format!("{ty}Array")
+            }
+            Some(VecItems::Wrapper(item)) => {
+                let item_ffi = ffi_type_name(item);
+                copies.push(format!(
+                    "val __{stem}_sz = Structure.newInstance({item_ffi}::class.java).size()"
+                ));
+                copies.push(format!(
+                    "val __{stem}_buf = Memory(maxOf(1L, {name}.size.toLong() * __{stem}_sz))"
+                ));
+                copies.push(format!("for (__i in {name}.indices) {{"));
+                copies.push(format!(
+                    "    check({name}[__i].__isOpen()) {{ \"closed\" }}"
+                ));
+                copies.push(format!(
+                    "    __{stem}_buf.write(__i.toLong() * __{stem}_sz, {name}[__i].rawPointer().getByteArray(0, __{stem}_sz), 0, __{stem}_sz)"
+                ));
+                copies.push("}".to_string());
+                format!("Array<{}>", kotlin_class_name(item, ir))
+            }
+            _ => {
+                params.push(format!("{}: {}", name, kt_user_arg_type(a, ir)));
+                call.push(name);
+                continue;
+            }
+        };
+        copies.push(format!("val __{stem}_ref = {slice_ffi}.ByValue()"));
+        copies.push(format!("__{stem}_ref.ptr = __{stem}_buf"));
+        copies.push(format!("__{stem}_ref.len = {name}.size.toLong()"));
+        params.push(format!("{name}: {array_type}"));
+        call.push(format!("__{stem}_ref"));
+    }
+    let method = idiomatic_method_name(&func.method_name);
+    builder.line(&format!(
+        "/// {}: the slice arguments come as Kotlin arrays (copied into native memory for the call).",
+        method
+    ));
+    builder.line(&format!(
+        "{}fun {}({}): {} {{",
+        if skip == 0 { "@JvmStatic " } else { "" },
+        method,
+        params.join(", "),
+        displayed_return
+    ));
+    builder.indent();
+    for line in &copies {
+        builder.line(line);
+    }
+    let ret_kw = if displayed_return == "Unit" { "" } else { "return " };
+    builder.line(&format!("{}{}({})", ret_kw, method, call.join(", ")));
     builder.dedent();
     builder.line("}");
     builder.blank();
@@ -2720,6 +3120,8 @@ fn emit_instance_method(
     // typedSam)`) follow the plain method as siblings, never inside it.
     emit_kt_smart_setters(builder, func, &displayed_return, ir);
     emit_kt_typed_data_callback_overload(builder, func, &displayed_return, ir);
+    emit_kt_core_callback_overload(builder, func, &displayed_return, ir);
+    emit_kt_slice_array_overload(builder, func, &displayed_return, ir);
 }
 
 fn emit_union_helper(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
@@ -2819,7 +3221,6 @@ fn emit_union_helper(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
                 let wraps = |a: &FunctionArg| {
                     matches!(a.ref_kind, ArgRefKind::Owned)
                         && has_wrapper_class(a.type_name.trim(), ir)
-                        && has_delete_function(a.type_name.trim(), ir)
                 };
                 if ctor.args.iter().any(wraps) {
                     let wrapper_params: Vec<String> = ctor
@@ -2834,32 +3235,113 @@ fn emit_union_helper(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
                             format!("{}: {}", sanitize_kt_identifier(&a.name), ty)
                         })
                         .collect();
+                    // An owning wrapper is moved in; a wrapper without native resources is
+                    // copied into a by-value overlay first.
+                    let mut copies: Vec<String> = Vec::new();
                     let wrapper_names: Vec<String> = ctor
                         .args
                         .iter()
                         .map(|a| {
                             let name = sanitize_kt_identifier(&a.name);
-                            if wraps(a) {
+                            if !wraps(a) {
+                                name
+                            } else if has_delete_function(a.type_name.trim(), ir) {
                                 format!("{}.__takeRaw()", name)
                             } else {
-                                name
+                                emit_kt_wrapper_class_conv(&mut copies, &name, a.type_name.trim(), ir)
                             }
                         })
                         .collect();
                     builder.line(&format!(
-                        "/** Construct the {}.{} variant from wrapper objects; they are moved into the value. */",
-                        e.name, v.name
+                        "/** Construct the {}.{} variant from wrapper objects; {}. */",
+                        e.name,
+                        v.name,
+                        if copies.is_empty() {
+                            "they are moved into the value"
+                        } else {
+                            "owning ones are moved into the value, the others are copied"
+                        }
                     ));
-                    builder.line(&format!(
-                        "@JvmStatic fun {}({}): {} = {}.{}({})",
-                        idiomatic_method_name(&v.name),
-                        wrapper_params.join(", "),
-                        super::map_kt_return(&e.name, ir),
+                    let call = format!(
+                        "{}.{}({})",
                         super::super::lang_java::functions::native_class_for_func(ctor, ir),
                         super::super::managed_host_invoker::managed_c_symbol(ctor),
                         wrapper_names.join(", ")
-                    ));
+                    );
+                    if copies.is_empty() {
+                        builder.line(&format!(
+                            "@JvmStatic fun {}({}): {} = {}",
+                            idiomatic_method_name(&v.name),
+                            wrapper_params.join(", "),
+                            super::map_kt_return(&e.name, ir),
+                            call
+                        ));
+                    } else {
+                        builder.line(&format!(
+                            "@JvmStatic fun {}({}): {} {{",
+                            idiomatic_method_name(&v.name),
+                            wrapper_params.join(", "),
+                            super::map_kt_return(&e.name, ir)
+                        ));
+                        builder.indent();
+                        for line in &copies {
+                            builder.line(line);
+                        }
+                        builder.line(&format!("return {}", call));
+                        builder.dedent();
+                        builder.line("}");
+                    }
                     builder.blank();
+                }
+                // A payload struct made of value classes (`PixelValue`, `AngleValue`) is also
+                // passed as its fields: one wrapper object each.
+                if let [payload_arg] = ctor.args.as_slice() {
+                    let payload = matches!(payload_arg.ref_kind, ArgRefKind::Owned)
+                        .then(|| payload_of_value_classes(payload_arg.type_name.trim(), ir))
+                        .flatten();
+                    if let Some(payload) = payload {
+                        let payload_ffi = ffi_type_name(&payload.name);
+                        let fields: Vec<(String, String, String)> = payload
+                            .fields
+                            .iter()
+                            .map(|f| {
+                                (
+                                    sanitize_kt_identifier(&f.name),
+                                    kotlin_class_name(f.type_name.trim(), ir),
+                                    ffi_type_name(f.type_name.trim()),
+                                )
+                            })
+                            .collect();
+                        let field_params: Vec<String> = fields
+                            .iter()
+                            .map(|(name, class, _)| format!("{}: {}", name, class))
+                            .collect();
+                        builder.line(&format!(
+                            "/** Construct the {}.{} variant from the fields of its payload. */",
+                            e.name, v.name
+                        ));
+                        builder.line(&format!(
+                            "@JvmStatic fun {}({}): {} {{",
+                            idiomatic_method_name(&v.name),
+                            field_params.join(", "),
+                            super::map_kt_return(&e.name, ir)
+                        ));
+                        builder.indent();
+                        builder.line(&format!("val __payload = {payload_ffi}.ByValue()"));
+                        for (name, _, ffi) in &fields {
+                            builder.line(&format!(
+                                "__payload.{name} = Structure.newInstance({ffi}::class.java, {name}.rawPointer()) as {ffi}"
+                            ));
+                        }
+                        builder.line(&format!(
+                            "return {}.{}(__payload)",
+                            super::super::lang_java::functions::native_class_for_func(ctor, ir),
+                            super::super::managed_host_invoker::managed_c_symbol(ctor)
+                        ));
+                        builder.dedent();
+                        builder.line("}");
+                        builder.blank();
+                    }
                 }
             }
         }
@@ -2929,6 +3411,10 @@ pub(crate) fn kdoc_escape(s: &str) -> String {
         .replace('{', "&#123;")
         .replace('}', "&#125;")
 }
+
+#[cfg(test)]
+#[path = "wrappers_test.rs"]
+mod wrappers_test;
 
 #[cfg(test)]
 mod tests {

@@ -21,6 +21,22 @@
 //! left for the user to construct via the generated `Az<Type>` Union
 //! plus the matching `<Type>Variant_<Variant>` payload struct — see
 //! `types.rs`.)
+//!
+//! Typed siblings sit next to the calls that take raw C values:
+//!
+//! - A union helper takes its payload as a wrapper object, also when the payload class has no
+//!   native resources: `rotate(AngleValue)` next to `rotate(AzAngleValue.ByValue)`. A payload
+//!   struct made of such value classes is also passed as its fields:
+//!   `translate(PixelValue x, PixelValue y)`.
+//! - A Vec class of tagged-union items or of plain structs has `of(AzItem.ByValue... items)`.
+//! - A method that takes a borrowed read-only slice has a sibling that takes a Java array:
+//!   `byte[]` for a slice of bytes, `Wrapper[]` for a slice of a class.
+//! - A method that takes the core form of a callback and its `RefAny` data (`ImageRef.callback`)
+//!   has a sibling `callback(<Kind>WithData<T> callback, T data)` that registers the callback,
+//!   converts it and wraps the data.
+//! - A struct that owns heap memory and is only its fields (`ListViewRow`) has
+//!   `create(field, ...)`, which builds it from its field values and takes the wrappers it is
+//!   given over.
 
 use anyhow::Result;
 
@@ -28,15 +44,19 @@ use super::{
     super::{
         config::CodegenConfig,
         generator::CodeBuilder,
+        field_access::owning_record_fields,
         ir::{
-            ArgRefKind, CodegenIR, EnumDef, EnumVariantKind, FieldRefKind, FunctionArg,
-            FunctionDef, FunctionKind, MonomorphizedKind, StructDef, TypeCategory,
+            ArgRefKind, CodegenIR, EnumDef, EnumVariantKind, FieldDef, FieldRefKind,
+            FunctionArg, FunctionDef, FunctionKind, MonomorphizedKind, StructDef, TypeCategory,
         },
         managed_host_invoker::{
             app_factory_info, layout_callback_factory_info, managed_c_symbol,
             smart_callback_setter_info, AppFactoryInfo,
         },
-        managed_lang_helpers::{has_delete_function, has_wrapper_class, is_refany_type, takes_self},
+        managed_lang_helpers::{
+            borrowed_slice_items, has_delete_function, has_wrapper_class, is_refany_type,
+            kind_converting_to, payload_of_value_classes, takes_self, vec_raw_items, VecItems,
+        },
     },
     derives, emit_file, ffi_type_name, javadoc_escape, map_jvm_type_byvalue,
     managed::data_typed_sam_for_kind, options::jvm_option, sanitize_identifier, snake_to_lower_camel,
@@ -450,7 +470,13 @@ fn emit_wrapper_class(
         };
         emit_wrapper_method(builder, &class_name, func, ir, splice_arg_idx);
         emit_typed_data_callback_overload(builder, &class_name, func, ir, config);
+        emit_core_callback_overload(builder, &class_name, func, ir, config);
+        emit_slice_array_overload(builder, &class_name, func, ir);
     }
+
+    // A struct that owns heap memory and is only its fields (`ListViewRow`)
+    // is built from its field values.
+    emit_owning_record_create(builder, s, &class_name, ir, config);
 
     // Typed get/set/edit accessors for the struct's public fields, so user
     // code never needs `rawPointer()` to change e.g. a window's title.
@@ -1043,6 +1069,229 @@ pub(crate) fn field_pascal(name: &str) -> String {
     match c.next() {
         Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
+    }
+}
+
+/// The fields of `s`, in declaration order and with their JVM shapes, when the JVM bindings
+/// build `s` from its field values (`ListViewRow.create(cells, height)`); `None` for any other
+/// struct.
+///
+/// Which structs those are is the decision of [`owning_record_fields`], shared with the other
+/// bindings. The shapes are the ones the field accessors use, so both JVM bindings read a field
+/// the same way they write it.
+pub(crate) fn owning_record_shapes<'a>(
+    s: &'a StructDef,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) -> Option<Vec<(&'a FieldDef, FieldShape)>> {
+    owning_record_fields(s, ir, config)?;
+    if !struct_has_field_accessors(s, ir) {
+        return None;
+    }
+    s.fields
+        .iter()
+        .map(|f| field_shape(f, ir, config).map(|shape| (f, shape)))
+        .collect()
+}
+
+/// The Java type the `create` argument of field `f` has: what the field's setter takes, and for
+/// an Option field the value itself (null is None).
+fn record_param_type(f: &FieldDef, shape: &FieldShape, ir: &CodegenIR) -> String {
+    if let Some(opt) = jvm_option(&f.type_name, ir) {
+        return opt.value_type();
+    }
+    match shape {
+        FieldShape::Prim { is_bool: true, .. } => "boolean".to_string(),
+        FieldShape::Prim { jt, .. } => jt.clone(),
+        FieldShape::Enum { name } => name.clone(),
+        FieldShape::Str { .. } => "java.lang.String".to_string(),
+        FieldShape::Wrapper { ty, .. } => wrapper_class_name(ty),
+        FieldShape::Value { ffi, .. } => ffi.clone(),
+    }
+}
+
+/// `Class.create(field, ...)`: a struct that owns heap memory and is only its fields
+/// (`ListViewRow`), built from its field values in declaration order.
+///
+/// The new value lives in memory of its own and `close()` releases it through the type's
+/// `_delete`. Each field is stored the way its setter stores a new value, minus the release of an
+/// old one: there is none. A wrapper argument is moved in (closed afterwards), a view of another
+/// object's field is deep-copied, a String argument is copied, an Option argument is the value or
+/// null for None. Every argument is checked before the first one is moved.
+fn emit_owning_record_create(
+    builder: &mut CodeBuilder,
+    s: &StructDef,
+    class_name: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) {
+    let Some(fields) = owning_record_shapes(s, ir, config) else {
+        return;
+    };
+    if ir
+        .functions_for_class(&s.name)
+        .any(|f| idiomatic_method_name(&f.method_name) == "create")
+    {
+        return;
+    }
+    let ov_ty = ffi_type_name(&s.name);
+    let names: Vec<String> = fields
+        .iter()
+        .map(|(f, _)| sanitize_identifier(&f.name))
+        .collect();
+    let signature: Vec<String> = fields
+        .iter()
+        .zip(&names)
+        .map(|((f, shape), name)| format!("{} {}", record_param_type(f, shape, ir), name))
+        .collect();
+    builder.line("/**");
+    builder.line(&format!(
+        " * Builds a {} from its field values, in declaration order.",
+        class_name
+    ));
+    builder.line(" * <p>A wrapper argument is moved in and closed afterwards; a view of another");
+    builder.line(" * object's field is deep-copied. A String argument is copied, and an Option");
+    builder.line(" * argument is the value itself, or null for None.");
+    builder.line(" */");
+    builder.line(&format!(
+        "public static {} create({}) {{",
+        class_name,
+        signature.join(", ")
+    ));
+    builder.indent();
+    for ((f, shape), name) in fields.iter().zip(&names) {
+        if jvm_option(&f.type_name, ir).is_some() || matches!(shape, FieldShape::Prim { .. }) {
+            continue;
+        }
+        builder.line(&format!(
+            "if ({0} == null) throw new NullPointerException(\"{0}\");",
+            name
+        ));
+        if matches!(shape, FieldShape::Wrapper { .. }) {
+            builder.line(&format!(
+                "if (!{}.__isOpen()) throw new IllegalStateException(\"argument is closed or \
+                 already moved\");",
+                name
+            ));
+        }
+    }
+    builder.line(&format!(
+        "com.sun.jna.Memory __mem = new com.sun.jna.Memory(new {}().size());",
+        ov_ty
+    ));
+    builder.line("__mem.clear();");
+    builder.line(&format!(
+        "{ov} __ov = Structure.newInstance({ov}.class, __mem); __ov.read();",
+        ov = ov_ty
+    ));
+    for (i, ((f, shape), name)) in fields.iter().zip(&names).enumerate() {
+        emit_record_field_store(builder, i, f, shape, name, ir);
+    }
+    builder.line(&format!("return new {}(__mem);", class_name));
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// The lines that move the argument `name` into field `f` of the `__ov` overlay in
+/// [`emit_owning_record_create`]; `i` keeps the locals of the fields apart.
+fn emit_record_field_store(
+    builder: &mut CodeBuilder,
+    i: usize,
+    f: &FieldDef,
+    shape: &FieldShape,
+    name: &str,
+    ir: &CodegenIR,
+) {
+    let jf = sanitize_identifier(&f.name);
+    let fp = format!("__ov.{}.getPointer()", jf);
+    if let Some(opt) = jvm_option(&f.type_name, ir) {
+        let ffi = ffi_type_name(f.type_name.trim());
+        builder.line(&format!("{}.ByValue __new{} = {};", ffi, i, opt.into_raw(name)));
+        builder.line(&format!("__new{i}.write();"));
+        builder.line(&format!(
+            "byte[] __nb{i} = __new{i}.getPointer().getByteArray(0, __new{i}.size());"
+        ));
+        builder.line(&format!("{fp}.write(0, __nb{i}, 0, __nb{i}.length);"));
+        return;
+    }
+    match shape {
+        FieldShape::Prim { is_bool: true, .. } => {
+            builder.line(&format!("__ov.{} = (byte) ({} ? 1 : 0);", jf, name));
+            builder.line(&format!("__ov.writeField(\"{}\");", jf));
+        }
+        FieldShape::Prim { .. } => {
+            builder.line(&format!("__ov.{} = {};", jf, name));
+            builder.line(&format!("__ov.writeField(\"{}\");", jf));
+        }
+        FieldShape::Enum { .. } => {
+            builder.line(&format!("__ov.{} = {}.value;", jf, name));
+            builder.line(&format!("__ov.writeField(\"{}\");", jf));
+        }
+        FieldShape::Str { ffi, native, .. } => {
+            builder.line(&format!(
+                "byte[] __bytes{i} = {name}.getBytes(java.nio.charset.StandardCharsets.UTF_8);"
+            ));
+            builder.line(&format!(
+                "com.sun.jna.Memory __buf{i} = new com.sun.jna.Memory(Math.max(1, \
+                 __bytes{i}.length));"
+            ));
+            builder.line(&format!("__buf{i}.write(0, __bytes{i}, 0, __bytes{i}.length);"));
+            builder.line(&format!(
+                "{ffi}.ByValue __new{i} = {native}.INSTANCE.{ffi}_fromUtf8(__buf{i}, \
+                 __bytes{i}.length);"
+            ));
+            builder.line(&format!(
+                "byte[] __nb{i} = __new{i}.getPointer().getByteArray(0, __new{i}.size());"
+            ));
+            builder.line(&format!("{fp}.write(0, __nb{i}, 0, __nb{i}.length);"));
+        }
+        FieldShape::Wrapper {
+            ty,
+            ffi,
+            native,
+            delete,
+            clone,
+        } => {
+            builder.line(&format!("int __n{i} = new {ffi}().size();"));
+            builder.line(&format!("boolean __move{i} = {name}.__isMovable();"));
+            builder.line(&format!("byte[] __nb{i};"));
+            builder.line(&format!("if (__move{i}) {{"));
+            builder.indent();
+            builder.line(&format!("__nb{i} = {name}.rawPointer().getByteArray(0, __n{i});"));
+            builder.dedent();
+            builder.line("} else {");
+            builder.indent();
+            match (delete, clone) {
+                (None, _) => builder.line(&format!(
+                    "__nb{i} = {name}.rawPointer().getByteArray(0, __n{i});"
+                )),
+                (Some(_), Some(c)) => {
+                    builder.line(&format!(
+                        "{ffi}.ByValue __copy{i} = {native}.INSTANCE.{c}({name}.rawPointer());"
+                    ));
+                    builder.line(&format!(
+                        "__nb{i} = __copy{i}.getPointer().getByteArray(0, __n{i});"
+                    ));
+                }
+                (Some(_), None) => builder.line(&format!(
+                    "throw new IllegalStateException(\"a borrowed {} has no deep copy - pass \
+                     an owned value\");",
+                    wrapper_class_name(ty)
+                )),
+            }
+            builder.dedent();
+            builder.line("}");
+            builder.line(&format!("{fp}.write(0, __nb{i}, 0, __n{i});"));
+            builder.line(&format!("if (__move{i}) {name}.__consume();"));
+        }
+        FieldShape::Value { .. } => {
+            builder.line(&format!("{name}.write();"));
+            builder.line(&format!(
+                "byte[] __nb{i} = {name}.getPointer().getByteArray(0, {name}.size());"
+            ));
+            builder.line(&format!("{fp}.write(0, __nb{i}, 0, __nb{i}.length);"));
+        }
     }
 }
 
@@ -1747,8 +1996,9 @@ fn emit_jvm_vec_iterator(
 /// `of(T... items)`: a Vec built from native items. The items are copied into one native
 /// buffer and `copyFromPtr` clones them, so the caller keeps its own items.
 ///
-/// Items are `java.lang.String`s, the Java primitive of a number, or a wrapper class. A Vec
-/// without a `copyFromPtr` export has no `of`.
+/// Items are `java.lang.String`s, the Java primitive of a number, a wrapper class, or the raw JNA
+/// value of a plain struct or a tagged union (`StyleTransformVec.of(AzStyleTransform.ByValue...)`).
+/// A Vec without a `copyFromPtr` export has no `of`.
 fn emit_jvm_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &CodegenIR) {
     let Some(copy) = ir.functions_for_class(&s.name).find(|f| {
         f.method_name
@@ -1827,11 +2077,10 @@ fn emit_jvm_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &Co
         builder.dedent();
         builder.line("}");
         builder.blank();
-    } else if super::super::managed_lang_helpers::vec_list(s, ir)
-        .is_some_and(|l| matches!(l.items, super::super::managed_lang_helpers::VecItems::Raw(_)))
+    } else if vec_raw_items(s, ir)
         && !ir.find_struct(elem).is_some_and(|e| has_only_static_api(e, ir))
     {
-        // a plain struct without any class: the raw JNA value
+        // a plain struct without any class, or a tagged union: the raw JNA value
         let elem_ffi = ffi_type_name(elem);
         builder.line("/**");
         builder.line(&format!(" * A `{}` of clones of the items (the caller keeps its own).", s.name));
@@ -2327,6 +2576,237 @@ fn emit_typed_data_callback_overload(
         data_name,
         sanitize_identifier(&user_args[data_at + 1].name)
     ));
+    let invoke = format!("{}({})", method, call.join(", "));
+    if ret == "void" {
+        builder.line(&format!("{};", invoke));
+    } else {
+        builder.line(&format!("return {};", invoke));
+    }
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// The Java type of a user argument exactly as [`emit_wrapper_method`] declares it.
+fn jvm_param_type(a: &FunctionArg, ir: &CodegenIR) -> String {
+    let owned = matches!(a.ref_kind, ArgRefKind::Owned);
+    if let Some(opt) = owned.then(|| jvm_option(&a.type_name, ir)).flatten() {
+        return opt.value_type();
+    }
+    let t = a.type_name.trim();
+    if owned && ir.find_struct(t).is_some_and(|s| matches!(s.category, TypeCategory::String)) {
+        return "java.lang.String".to_string();
+    }
+    if owned && has_wrapper_class(t, ir) {
+        return wrapper_class_name(t);
+    }
+    if owned {
+        map_jvm_type_byvalue(&a.type_name, ir)
+    } else {
+        "Pointer".to_string()
+    }
+}
+
+/// The user arguments of `func` as [`emit_wrapper_method`] sees them: without the receiver.
+fn jvm_user_args<'a>(func: &'a FunctionDef) -> Vec<&'a FunctionArg> {
+    if takes_self(func) {
+        func.args.iter().skip(1).collect()
+    } else {
+        let class_lower = func.class_name.to_lowercase();
+        func.args
+            .iter()
+            .filter(|a| a.name != class_lower && a.name != "self")
+            .collect()
+    }
+}
+
+/// A typed overload for a method that takes the core form of a callback and its `RefAny` data
+/// (`ImageRef.callback(core, data)`): the callback wrapper kind that converts itself to that core
+/// form (see [`kind_converting_to`]) has the typed `<Kind>WithData<T>`, so the overload takes that
+/// callback and the data object `T` in the places of the two arguments, registers the callback,
+/// converts it and wraps the data inside.
+fn emit_core_callback_overload(
+    builder: &mut CodeBuilder,
+    class_name: &str,
+    func: &FunctionDef,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) {
+    let user_args = jvm_user_args(func);
+    let owned = |a: &FunctionArg| matches!(a.ref_kind, ArgRefKind::Owned);
+    let Some(data_at) = user_args
+        .iter()
+        .position(|a| owned(a) && is_refany_type(a.type_name.trim(), ir))
+    else {
+        return;
+    };
+    let Some((callback_at, kind, convert)) = user_args.iter().enumerate().find_map(|(i, a)| {
+        kind_converting_to(a.type_name.trim(), ir)
+            .filter(|_| owned(a))
+            .map(|(kind, convert)| (i, kind, convert))
+    }) else {
+        return;
+    };
+    if callback_at == data_at || data_typed_sam_for_kind(&kind, ir, config).is_none() {
+        return;
+    }
+    let mut params = Vec::new();
+    let mut call = Vec::new();
+    for (j, a) in user_args.iter().enumerate() {
+        let name = sanitize_identifier(&a.name);
+        if j == data_at {
+            params.push(format!("T {}", name));
+            call.push(format!("new {}(__data.getPointer())", wrapper_class_name(a.type_name.trim())));
+        } else if j == callback_at {
+            params.push(format!("AzulHostInvoker.{}WithData<T> {}", kind, name));
+            call.push(format!(
+                "new {}(__cb.getPointer()).{}()",
+                wrapper_class_name(&kind),
+                idiomatic_method_name(&convert)
+            ));
+        } else {
+            params.push(format!("{} {}", jvm_param_type(a, ir), name));
+            call.push(name);
+        }
+    }
+    let is_static = matches!(
+        func.kind,
+        FunctionKind::Constructor | FunctionKind::StaticMethod | FunctionKind::Default
+    );
+    let ret = jvm_displayed_return(class_name, func, ir);
+    let method = idiomatic_method_name(&func.method_name);
+    let data_name = sanitize_identifier(&user_args[data_at].name);
+    let callback_name = sanitize_identifier(&user_args[callback_at].name);
+    builder.line("/**");
+    builder.line(&format!(
+        " * Typed {}: {{@code {}}} is any Java object, handed back to the callback as its",
+        method, data_name
+    ));
+    builder.line(" * declared type; callback registration, conversion and RefAny wrapping happen inside.");
+    builder.line(" */");
+    builder.line("@SuppressWarnings(\"unchecked\")");
+    builder.line(&format!(
+        "public {}<T> {} {}({}) {{",
+        if is_static { "static " } else { "" },
+        ret,
+        method,
+        params.join(", ")
+    ));
+    builder.indent();
+    builder.line(&format!(
+        "if ({d} == null) throw new NullPointerException(\"{d}\");",
+        d = data_name
+    ));
+    builder.line(&format!("AzRefAny.ByValue __data = AzulHostInvoker.refanyCreate({});", data_name));
+    builder.line(&format!(
+        "{}.ByValue __cb = AzulHostInvoker.register{}((Class<T>) {}.getClass(), {});",
+        ffi_type_name(&kind),
+        kind,
+        data_name,
+        callback_name
+    ));
+    let invoke = format!("{}({})", method, call.join(", "));
+    if ret == "void" {
+        builder.line(&format!("{};", invoke));
+    } else {
+        builder.line(&format!("return {};", invoke));
+    }
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// A sibling for a method that takes a borrowed read-only slice (`U8VecRef`,
+/// `TessellatedSvgNodeVecRef`): the slice comes as a Java array (`byte[]`, `float[]`, or an array of
+/// the wrappers of a class) instead of a hand-built `Az<Items>VecRef.ByValue`. The array is copied
+/// into one native buffer that lives for the call; the callee only reads it, so the caller keeps
+/// its items.
+fn emit_slice_array_overload(
+    builder: &mut CodeBuilder,
+    class_name: &str,
+    func: &FunctionDef,
+    ir: &CodegenIR,
+) {
+    let user_args = jvm_user_args(func);
+    let slices: Vec<Option<VecItems>> = user_args
+        .iter()
+        .map(|a| borrowed_slice_items(a, ir))
+        .collect();
+    if slices.iter().all(Option::is_none) {
+        return;
+    }
+    let mut params = Vec::new();
+    let mut copies: Vec<String> = Vec::new();
+    let mut call = Vec::new();
+    for (a, items) in user_args.iter().zip(&slices) {
+        let name = sanitize_identifier(&a.name);
+        let slice_ffi = ffi_type_name(a.type_name.trim());
+        let array_type = match items {
+            Some(VecItems::Prim(prim)) => {
+                let (ty, size) = match prim.trim() {
+                    "u8" | "i8" => ("byte", 1),
+                    "u16" | "i16" => ("short", 2),
+                    "u32" | "i32" => ("int", 4),
+                    "u64" | "i64" | "usize" | "isize" => ("long", 8),
+                    "f32" => ("float", 4),
+                    _ => ("double", 8),
+                };
+                copies.push(format!(
+                    "com.sun.jna.Memory __{name}_buf = new com.sun.jna.Memory(Math.max(1L, (long) {name}.length * {size}));"
+                ));
+                copies.push(format!("__{name}_buf.write(0, {name}, 0, {name}.length);"));
+                format!("{ty}[]")
+            }
+            Some(VecItems::Wrapper(item)) => {
+                let item_ffi = ffi_type_name(item);
+                copies.push(format!(
+                    "final int __{name}_sz = Structure.newInstance({item_ffi}.class).size();"
+                ));
+                copies.push(format!(
+                    "com.sun.jna.Memory __{name}_buf = new com.sun.jna.Memory(Math.max(1L, (long) {name}.length * __{name}_sz));"
+                ));
+                copies.push(format!("for (int __{name}_i = 0; __{name}_i < {name}.length; __{name}_i++) {{"));
+                copies.push(format!(
+                    "    if (!{name}[__{name}_i].__isOpen()) throw new IllegalStateException(\"closed\");"
+                ));
+                copies.push(format!(
+                    "    __{name}_buf.write((long) __{name}_i * __{name}_sz, {name}[__{name}_i].rawPointer().getByteArray(0, __{name}_sz), 0, __{name}_sz);"
+                ));
+                copies.push("}".to_string());
+                format!("{}[]", wrapper_class_name(item))
+            }
+            _ => {
+                params.push(format!("{} {}", jvm_param_type(a, ir), name));
+                call.push(name);
+                continue;
+            }
+        };
+        copies.push(format!("{slice_ffi}.ByValue __{name}_ref = new {slice_ffi}.ByValue();"));
+        copies.push(format!("__{name}_ref.ptr = __{name}_buf;"));
+        copies.push(format!("__{name}_ref.len = {name}.length;"));
+        params.push(format!("{array_type} {name}"));
+        call.push(format!("__{name}_ref"));
+    }
+    let is_static = matches!(
+        func.kind,
+        FunctionKind::Constructor | FunctionKind::StaticMethod | FunctionKind::Default
+    );
+    let ret = jvm_displayed_return(class_name, func, ir);
+    let method = idiomatic_method_name(&func.method_name);
+    builder.line("/**");
+    builder.line(&format!(" * {}: the slice arguments come as Java arrays (copied into native memory for the call).", method));
+    builder.line(" */");
+    builder.line(&format!(
+        "public {}{} {}({}) {{",
+        if is_static { "static " } else { "" },
+        ret,
+        method,
+        params.join(", ")
+    ));
+    builder.indent();
+    for line in &copies {
+        builder.line(line);
+    }
     let invoke = format!("{}({})", method, call.join(", "));
     if ret == "void" {
         builder.line(&format!("{};", invoke));
@@ -3053,7 +3533,6 @@ fn emit_union_helper(
                 let wraps = |a: &FunctionArg| {
                     matches!(a.ref_kind, ArgRefKind::Owned)
                         && has_wrapper_class(a.type_name.trim(), ir)
-                        && has_delete_function(a.type_name.trim(), ir)
                 };
                 if ctor.args.iter().any(wraps) {
                     let wrapper_params: Vec<String> = ctor
@@ -3068,21 +3547,37 @@ fn emit_union_helper(
                             format!("{} {}", ty, sanitize_identifier(&a.name))
                         })
                         .collect();
+                    // An owning wrapper is moved in; a wrapper without native resources is
+                    // copied into a by-value overlay first.
+                    let mut copies: Vec<String> = Vec::new();
                     let wrapper_names: Vec<String> = ctor
                         .args
                         .iter()
                         .map(|a| {
                             let name = sanitize_identifier(&a.name);
-                            if wraps(a) {
+                            if !wraps(a) {
+                                name
+                            } else if has_delete_function(a.type_name.trim(), ir) {
                                 format!("{}.__takeRaw()", name)
                             } else {
-                                name
+                                let ffi = ffi_type_name(a.type_name.trim());
+                                copies.push(format!(
+                                    "{ffi}.ByValue __{name}_raw = Structure.newInstance({ffi}.ByValue.class, {name}.rawPointer());"
+                                ));
+                                copies.push(format!("__{name}_raw.read();"));
+                                format!("__{name}_raw")
                             }
                         })
                         .collect();
                     builder.line(&format!(
-                        "/** Construct the {}.{} variant from wrapper objects; they are moved into the value. */",
-                        e.name, v.name
+                        "/** Construct the {}.{} variant from wrapper objects; {}. */",
+                        e.name,
+                        v.name,
+                        if copies.is_empty() {
+                            "they are moved into the value"
+                        } else {
+                            "owning ones are moved into the value, the others are copied"
+                        }
                     ));
                     builder.line(&format!(
                         "public static {} {}({}) {{",
@@ -3091,6 +3586,9 @@ fn emit_union_helper(
                         wrapper_params.join(", ")
                     ));
                     builder.indent();
+                    for line in &copies {
+                        builder.line(line);
+                    }
                     builder.line(&format!(
                         "return {}.{}({});",
                         super::functions::native_class_for_func(ctor, ir),
@@ -3100,6 +3598,58 @@ fn emit_union_helper(
                     builder.dedent();
                     builder.line("}");
                     builder.blank();
+                }
+                // A payload struct made of value classes (`PixelValue`, `AngleValue`) is also
+                // passed as its fields: one wrapper object each.
+                if let [payload_arg] = ctor.args.as_slice() {
+                    let payload = matches!(payload_arg.ref_kind, ArgRefKind::Owned)
+                        .then(|| payload_of_value_classes(payload_arg.type_name.trim(), ir))
+                        .flatten();
+                    if let Some(payload) = payload {
+                        let payload_ffi = ffi_type_name(&payload.name);
+                        let fields: Vec<(String, String, String)> = payload
+                            .fields
+                            .iter()
+                            .map(|f| {
+                                (
+                                    sanitize_identifier(&f.name),
+                                    wrapper_class_name(f.type_name.trim()),
+                                    ffi_type_name(f.type_name.trim()),
+                                )
+                            })
+                            .collect();
+                        let field_params: Vec<String> = fields
+                            .iter()
+                            .map(|(name, class, _)| format!("{} {}", class, name))
+                            .collect();
+                        builder.line(&format!(
+                            "/** Construct the {}.{} variant from the fields of its payload. */",
+                            e.name, v.name
+                        ));
+                        builder.line(&format!(
+                            "public static {} {}({}) {{",
+                            super::map_jvm_type_byvalue(&e.name, ir),
+                            idiomatic_method_name(&v.name),
+                            field_params.join(", ")
+                        ));
+                        builder.indent();
+                        builder.line(&format!(
+                            "{payload_ffi}.ByValue __payload = new {payload_ffi}.ByValue();"
+                        ));
+                        for (name, _, ffi) in &fields {
+                            builder.line(&format!(
+                                "__payload.{name} = Structure.newInstance({ffi}.class, {name}.rawPointer());"
+                            ));
+                        }
+                        builder.line(&format!(
+                            "return {}.{}(__payload);",
+                            super::functions::native_class_for_func(ctor, ir),
+                            super::super::managed_host_invoker::managed_c_symbol(ctor),
+                        ));
+                        builder.dedent();
+                        builder.line("}");
+                        builder.blank();
+                    }
                 }
             }
         }
@@ -3175,6 +3725,10 @@ pub(super) fn idiomatic_method_name(method_name: &str) -> String {
         camel
     }
 }
+
+#[cfg(test)]
+#[path = "wrappers_test.rs"]
+mod wrappers_test;
 
 #[cfg(test)]
 mod tests {
