@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azul_appkit::args::AppSpec;
+
 use crate::{
     dictation,
     dwell::{self, Allow},
@@ -50,6 +52,15 @@ pub const HELP: &str = "    --dwell-ms <MS>          How long the pen rests befo
                         --agent-delay-ms <MS>    How long the mock agent takes to answer (this run only)\n    \
                         --agent-auto <on|off>    Whether a dictation that is over asks the agent by itself (this run only)\n    \
                         --symbols <on|off>       Whether the symbol index of the folder is built behind the window (this run only)\n";
+
+/// The heading over [`HELP`] in the usage text.
+pub static HELP_HEADING: &str = "AZREVIEW OPTIONS:";
+
+/// The usage text for `-h` and `--help`: the kit's, then AzReview's own switches.
+#[must_use]
+pub fn usage(spec: &AppSpec) -> String {
+    format!("{}\n{HELP_HEADING}\n{HELP}", azul_appkit::args::help(spec))
+}
 
 /// The switches of AzReview itself.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -298,3 +309,7 @@ pub fn pick_root(
         })
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "switches_test.rs"]
+mod tests;

@@ -1407,8 +1407,14 @@ fn derive_findings(
 
 pub fn run() {
     startup::phase("main");
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand.
+    if azlin_start_mode::asks_for_help(&argv) {
+        azlin_start_mode::print_help(&switches::usage(&SPEC));
+        std::process::exit(azlin_start_mode::EXIT_HELP);
+    }
     // AzReview's own switches first; the kit's parser gets the rest (and refuses what it does not know).
-    let (own, argv) = match switches::Switches::extract(std::env::args().skip(1).collect()) {
+    let (own, argv) = match switches::Switches::extract(argv) {
         Ok(parsed) => parsed,
         Err(why) => {
             eprintln!("{why}");
@@ -1418,9 +1424,10 @@ pub fn run() {
     let args = match AppArgs::parse(&SPEC, argv) {
         Ok(a) => a,
         Err(why) => {
+            // A switch nobody knows: what was wrong, on stderr, with the usage under it.
             eprintln!("{why}");
             if why.contains("USAGE") {
-                eprintln!("\nAZREVIEW OPTIONS:\n{}", switches::HELP);
+                eprintln!("\n{}\n{}", switches::HELP_HEADING, switches::HELP);
             }
             std::process::exit(2);
         }

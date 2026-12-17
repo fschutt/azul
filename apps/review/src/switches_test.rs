@@ -278,3 +278,63 @@ fn a_pause_that_no_dictation_can_mean_is_held_to_what_one_can_and_said() {
     assert_eq!(r.endpoint_ms, 0, "a setting that is no number is the engine's own");
     assert!(r.notes.iter().any(|n| n.contains(KEY_ENDPOINT)), "{:?}", r.notes);
 }
+
+// ---- the usage text of -h and --help ----
+
+/// Every switch of AzReview that `Switches::extract` takes out.
+const OWN_FLAGS: [&str; 10] = [
+    "--dwell-ms",
+    "--dwell-input",
+    "--silence-ms",
+    "--endpoint-ms",
+    "--standby",
+    "--standby-idle-ms",
+    "--agent",
+    "--agent-delay-ms",
+    "--agent-auto",
+    "--symbols",
+];
+
+#[test]
+fn the_usage_is_the_kit_s_text_and_then_every_switch_of_azreview_on_one_line_each() {
+    let text = usage(&crate::SPEC);
+    assert!(text.starts_with(&azul_appkit::args::help(&crate::SPEC)), "{text}");
+    assert!(text.lines().any(|l| l == HELP_HEADING), "{text}");
+    for flag in OWN_FLAGS {
+        let lines: Vec<&str> = text.lines().filter(|l| l.trim_start().split_whitespace().next() == Some(flag)).collect();
+        assert_eq!(lines.len(), 1, "{flag} on one line of the usage: {text}");
+    }
+    assert!(text.contains("--screen") && text.contains("--help"), "the kit's switches stay: {text}");
+}
+
+#[test]
+fn the_usage_is_plain_ascii_in_lines_of_at_most_260_characters_without_the_words_the_help_never_uses() {
+    let text = usage(&crate::SPEC);
+    assert!(text.is_ascii(), "{text}");
+    assert!(text.lines().all(|l| l.len() <= 260), "{text}");
+    let lower = text.to_lowercase();
+    for banned in ["nothing", "it does not", "|---", "| ---"] {
+        assert!(!lower.contains(banned), "{banned:?} in the usage: {text}");
+    }
+}
+
+#[test]
+fn a_switch_nobody_knows_and_a_missing_value_are_errors_and_no_request_for_the_help() {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    for case in [&["--bogus"][..], &["--agent"], &["--dwell-ms", "soon"], &["--size"]] {
+        assert!(!azlin_start_mode::asks_for_help(&words(case)), "{case:?}");
+    }
+    let (_, rest) = Switches::extract(words(&["--bogus"])).expect("the kit refuses it, not this");
+    let why = azul_appkit::args::AppArgs::parse(&crate::SPEC, rest).expect_err("an unknown switch is an error");
+    assert!(why.starts_with("unknown option"), "{why}");
+    assert!(why.contains("USAGE"), "the error carries the usage, which `run` prints on stderr with AzReview's own: {why}");
+    assert!(Switches::extract(words(&["--agent"])).expect_err("a missing value").contains("--agent"));
+}
+
+#[test]
+fn the_help_words_are_found_whether_or_not_a_switch_of_azreview_stands_before_them() {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    for case in [&["--help"][..], &["-h"], &["--dwell-ms", "400", "--help"], &["folder", "-h"]] {
+        assert!(azlin_start_mode::asks_for_help(&words(case)), "{case:?}");
+    }
+}

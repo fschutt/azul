@@ -1900,6 +1900,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-crypto",
  "azlin-review-link",
+ "azlin-start-mode",
  "azul-dll",
  "serde",
  "serde_json",
