@@ -165,7 +165,7 @@ def null_image(size)
 end
 
 def render_image(data, info)
-  size = info.get_bounds.get_physical_size
+  size = HidpiAdjustedBounds.new(info.get_bounds).get_physical_size
   render_texture(data, info, size) || null_image(size)
 end
 
