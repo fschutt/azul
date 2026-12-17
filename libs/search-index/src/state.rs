@@ -114,6 +114,18 @@ pub(crate) fn write(path: &Path, state: &State) -> io::Result<()> {
         text.push('\n');
     }
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, text)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // the file names the user's files: the user only
+        options.mode(0o600);
+    }
+    io::Write::write_all(&mut options.open(&temporary)?, text.as_bytes())?;
     fs::rename(&temporary, path)
 }
+
+#[cfg(test)]
+#[path = "state_test.rs"]
+mod state_test;
