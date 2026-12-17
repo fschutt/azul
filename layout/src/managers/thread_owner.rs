@@ -62,6 +62,13 @@ use super::NodeIdMap;
 /// before it is detached instead of joined.
 pub static ORPHAN_GRACE: core::time::Duration = core::time::Duration::from_secs(2);
 
+/// How long the process waits at its end for the workers of its closed windows to finish after
+/// they were told to stop ([`StoppingWorkers::join_all`]). A worker takes its GPU and device
+/// sessions down before it finishes (a video decoder destroys its Vulkan session), and the exit
+/// runs the destructors of the libraries it calls into: the wait lets it finish first. A worker
+/// that never answers costs the exit this long once, and the process ends without it.
+pub static EXIT_WORKER_GRACE: core::time::Duration = core::time::Duration::from_secs(5);
+
 /// Does a thread added by a callback answering `filter` belong to the
 /// callback's node? Only for the callbacks a node's own life drives - mount,
 /// resize, update - never for user input, timers or `BeforeUnmount` (a thread
@@ -117,8 +124,19 @@ impl Orphaned {
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_overdue(&self, now: Option<std::time::Instant>) -> bool {
+        self.is_overdue_after(ORPHAN_GRACE, now)
+    }
+
+    /// Has it had `grace` to stop? Never without a clock.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn is_overdue_after(
+        &self,
+        grace: core::time::Duration,
+        now: Option<std::time::Instant>,
+    ) -> bool {
         match (self.since, now) {
-            (Some(since), Some(now)) => now.saturating_duration_since(since) >= ORPHAN_GRACE,
+            (Some(since), Some(now)) => now.saturating_duration_since(since) >= grace,
             _ => false,
         }
     }
@@ -386,7 +404,28 @@ pub struct StoppingWorkers {
 /// What a [`StoppingWorkers`] keeps behind its lock: each stopping worker's join handle, with when
 /// it was told to stop.
 #[cfg(all(feature = "std", feature = "text_layout"))]
-type StoppingList = Vec<(std::thread::JoinHandle<()>, Orphaned)>;
+type StoppingList = Vec<StoppingWorker>;
+
+/// One worker of a closed window on its way out.
+#[cfg(all(feature = "std", feature = "text_layout"))]
+#[derive(Debug)]
+struct StoppingWorker {
+    handle: std::thread::JoinHandle<()>,
+    told: Orphaned,
+    id: ThreadId,
+}
+
+#[cfg(all(feature = "std", feature = "text_layout"))]
+impl StoppingWorker {
+    /// The worker as a diagnostic names it: its id in the window's thread list and the name of its OS thread.
+    fn describe(&self) -> String {
+        alloc::format!(
+            "{:?} (OS thread \"{}\")",
+            self.id,
+            self.handle.thread().name().unwrap_or("unnamed")
+        )
+    }
+}
 
 #[cfg(all(feature = "std", feature = "text_layout"))]
 impl StoppingWorkers {
@@ -412,12 +451,16 @@ impl StoppingWorkers {
             return;
         }
         let told = Orphaned::now();
-        let mut handles = Vec::new();
-        for thread in threads.values() {
+        let mut workers = Vec::new();
+        for (id, thread) in threads.iter() {
             let _ = thread.send_message(azul_core::task::ThreadSendMsg::TerminateThread);
             if let Ok(mut inner) = thread.ptr.lock() {
                 if let Some(handle) = inner.thread_handle.take() {
-                    handles.push(handle);
+                    workers.push(StoppingWorker {
+                        handle,
+                        told,
+                        id: *id,
+                    });
                 }
             }
         }
@@ -427,41 +470,57 @@ impl StoppingWorkers {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The ones that have stopped meanwhile need no waiting at the end.
-        stopping.retain(|(handle, _)| !handle.is_finished());
-        stopping.extend(handles.into_iter().map(|handle| (handle, told)));
+        stopping.retain(|worker| !worker.handle.is_finished());
+        stopping.extend(workers);
     }
 
     /// Waits, at the end of the app, for the workers of closed windows that
-    /// are still stopping - each up to [`ORPHAN_GRACE`] after it was told, then
-    /// it is left (detached: it ends with the process) - so a closing app lets
-    /// them finish what they write, as a window's close used to. The shells call
-    /// it when `App::run` returns.
+    /// are still stopping - each up to [`EXIT_WORKER_GRACE`] after it was told,
+    /// then it is left (detached: it ends with the process) - so a closing app lets
+    /// them finish what they write and take down, as a window's close used to.
+    /// Every path that ends the process calls it first (`shell2::run::exit_after_workers`),
+    /// and `App::run` calls it when the shell returns.
     pub fn join_all(&self) {
+        drop(self.join_all_within(EXIT_WORKER_GRACE));
+    }
+
+    /// [`Self::join_all`] with the grace given. Returns at once when no worker is left, and as
+    /// soon as the last one has finished; a worker still running `grace` after it was told is
+    /// named on stderr and in the returned list, and the wait ends there.
+    pub fn join_all_within(&self, grace: core::time::Duration) -> Vec<String> {
         let stopping = core::mem::take(
             &mut *self
                 .list
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        for (handle, told) in stopping {
+        let mut unfinished = Vec::new();
+        for worker in stopping {
             loop {
-                if handle.is_finished() {
-                    drop(handle.join());
+                if worker.handle.is_finished() {
+                    drop(worker.handle.join());
                     break;
                 }
-                if told.is_overdue(wall_clock()) || wall_clock().is_none() {
+                if worker.told.is_overdue_after(grace, wall_clock()) || wall_clock().is_none() {
+                    let who = worker.describe();
                     eprintln!(
-                        "[azul][thread] a worker did not stop within {} ms of TerminateThread; the \
+                        "[azul][thread] worker {who} did not stop within {} ms of TerminateThread; the \
                          process ends without it",
-                        ORPHAN_GRACE.as_millis()
+                        grace.as_millis()
                     );
+                    unfinished.push(who);
                     break;
                 }
                 std::thread::sleep(core::time::Duration::from_millis(2));
             }
         }
+        unfinished
     }
 }
+
+#[cfg(all(test, feature = "std", feature = "text_layout"))]
+#[path = "stopping_workers_test.rs"]
+mod stopping_workers_test;
 
 #[cfg(test)]
 mod tests {
