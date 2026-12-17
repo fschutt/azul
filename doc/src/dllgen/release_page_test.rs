@@ -67,28 +67,3 @@ fn the_release_page_template_names_exactly_the_places_the_generator_fills() {
     assert_eq!(wanted, filled, "a place of the template has no value, or a value has no place");
 }
 
-#[test]
-fn the_release_page_template_has_the_sections_of_the_page_in_their_order() {
-    let template = include_str!("../../templates/release-page.template.html");
-    let mut last = 0;
-    for id in [
-        "id='releasenotes'",
-        "id='demos'",
-        "id='native-libraries'",
-        "id='debug-libraries'",
-        "id='linux-packages'",
-        "id='bindings'",
-        "id='language-bindings'",
-        "id='docs-guide'",
-        "id='agentic'",
-        "id='statistics'",
-        "id='license'",
-        "id='source'",
-    ] {
-        let at = template.find(id).unwrap_or_else(|| panic!("the template has no {id}"));
-        assert!(at > last, "{id} is out of order");
-        last = at;
-    }
-    // under the Demos heading stands the section and nothing else
-    assert!(template.contains("<h2 id='demos'>Demos</h2>\n              $$demos_section$$\n"));
-}

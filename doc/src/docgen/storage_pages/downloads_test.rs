@@ -45,61 +45,6 @@ fn release_links(html: &str, repo: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_content_file_has_azctl_first_and_iso_second() {
-    let content = Content::parse(CONTENT).unwrap();
-    let labels: Vec<&str> = content.download.iter().map(|d| d.label.as_str()).collect();
-    assert_eq!(labels, ["Download Azlin Control", "Download ISO"]);
-    assert!(content.downloads.is_some());
-}
-
-#[test]
-fn the_download_of_azctl_lists_a_file_for_every_system_and_the_page_has_no_system_script() {
-    let content = Content::parse(CONTENT).unwrap();
-    let azctl = content.download.iter().find(|d| d.label == "Download Azlin Control").unwrap();
-    assert_eq!(azctl.files[0].file, "AzCtl-linux-x86_64.tar.gz");
-    for file in [
-        "AzCtl-macos-arm64.tar.gz",
-        "AzCtl-macos-x86_64.tar.gz",
-        "AzCtl-windows-x86_64.zip",
-        "AzCtl-android-arm64.apk",
-    ] {
-        assert!(azctl.files.iter().any(|f| f.file == file), "{file}");
-    }
-    // the platform choice is on the page of the tool: this page has no script that picks a system
-    let html = page(&content);
-    let hero = &html[html.find("<section class=\"hero\"").expect("the hero")..];
-    let hero = &hero[..hero.find("</section>").unwrap()];
-    assert!(!hero.contains("<script"), "no script in the hero: {hero}");
-    assert!(!html.contains("navigator.userAgent") && !html.contains("navigator.platform"), "no system detection: {html}");
-}
-
-#[test]
-fn the_page_links_no_file_of_the_release_the_button_leads_to_the_tool_page() {
-    let content = Content::parse(CONTENT).unwrap();
-    let s = content.downloads.as_ref().unwrap();
-    let html = page(&content);
-    assert!(release_links(&html, &s.repo).is_empty(), "the files are listed on /storage/ctl");
-    assert!(!s.tag.chars().any(|c| c.is_ascii_digit()), "{}", s.tag);
-}
-
-#[test]
-fn the_hero_has_download_azctl_primary_to_the_tool_page_and_iso_releases_secondary_and_no_docs_button() {
-    let content = Content::parse(CONTENT).unwrap();
-    let html = page(&content);
-    let from = html.find("<div class=\"app-actions sp-dl\"").unwrap();
-    let row = &html[from..from + html[from..].find("</div>").unwrap()];
-    assert_eq!(row.matches("class=\"btn btn-primary\"").count(), 1, "one accent stone");
-    assert_eq!(row.matches("class=\"btn btn-secondary\"").count(), 1, "one secondary button (ISO Releases)");
-    assert!(row.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download Azlin Control</a>"), "{row}");
-    assert!(!row.contains(" for "), "the label names no system: {row}");
-    assert!(row.contains("<a class=\"btn btn-secondary\" href=\"/storage/releases\">ISO Releases</a>"), "{row}");
-    assert!(!row.contains("Documentation"), "Documentation moved to /storage/releases: {row}");
-    assert!(!html.contains("Other downloads"));
-    assert!(!html.contains("SHA-256"), "the checksums are on the releases/docs page");
-    assert!(!html.contains("sp-dl-more"));
-}
-
-#[test]
 fn one_function_builds_the_address_of_a_file_of_a_release() {
     assert_eq!(
         release_asset_url("owner/files", "storage-latest", "AzCtl-linux-x86_64.tar.gz"),

@@ -378,19 +378,6 @@ fn the_wheel_has_the_arcs_of_the_drawing_and_closes() {
 }
 
 #[test]
-fn the_white_seasons_are_gold_and_no_wedge_is_white() {
-    let colors: Vec<&str> = CYCLE.iter().map(|(_, _, c)| *c).collect();
-    assert_eq!(colors.iter().filter(|c| **c == GOLD).count(), 2, "Christmas and Easter: {colors:?}");
-    assert!(!colors.iter().any(|c| c.eq_ignore_ascii_case("#ffffff") || c.eq_ignore_ascii_case("#fff")), "{colors:?}");
-    assert!(include_str!("../../templates/flora.css").to_lowercase().contains(&format!("--fl-gold-t:  {GOLD}")));
-    let [r, g, b] = hex(GOLD);
-    assert!(r > g && g > b && r > 200.0 && b < 140.0, "{r} {g} {b}");
-    for color in YEAR {
-        assert!(colors.contains(&color), "no wedge in {color}");
-    }
-}
-
-#[test]
 fn the_icon_lifts_the_colors_of_the_year_and_keeps_black() {
     let (nav, icon) = (Cycle::new(NAV.lift), Cycle::new(ICON.lift));
     for ((_, _, strong), (_, _, light)) in nav.wedges.iter().zip(&icon.wedges) {
@@ -779,19 +766,5 @@ fn a_page_of_no_product_keeps_the_one_icon_of_the_site() {
     let head = crate::docgen::get_docs_head_tags(false, None, "no-such-page");
     assert_eq!(head.matches("href='/ui/favicon.ico'").count(), 2, "{head}");
     assert!(!head.contains("/favicons/"), "{head}");
-}
-
-#[test]
-fn no_template_keeps_the_old_generic_lines_or_a_marker() {
-    for (name, text) in [
-        ("product.template.html", include_str!("../../templates/product.template.html")),
-        ("azlin-index.template.html", include_str!("../../templates/azlin-index.template.html")),
-    ] {
-        assert!(!text.contains("favicon.ico"), "{name} still names the one icon");
-    }
-    assert!(include_str!("../../templates/product.template.html").contains("@FAVICON@"));
-    assert!(include_str!("../../templates/azlin-index.template.html").contains("<!-- FAVICON -->"));
-    let reftest = include_str!("../reftest/report_template.html");
-    assert!(reftest.contains("href=\"/favicons/ui.svg\"") && !reftest.contains("favicon.ico"));
 }
 

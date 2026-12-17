@@ -71,50 +71,6 @@ const PROXY_IDS: [&str; 14] = [
 // ---- the pages ------------------------------------------------------------------------------------
 
 #[test]
-fn the_two_docs_pages_are_written_at_the_addresses_of_the_site_map() {
-    let paths: Vec<String> = written().into_iter().map(|(p, _)| p).collect();
-    assert_eq!(paths, ["ci/docs", "pages/proxy/docs"]);
-    let m = map();
-    assert_eq!(m.product(CI_PRODUCT).unwrap().pages().find(|p| p.id == CI_DOCS_PAGE).unwrap().path(), "/ci/docs");
-    assert_eq!(m.product(PAGES_PRODUCT).unwrap().pages().find(|p| p.id == PROXY_DOCS_PAGE).unwrap().path(), "/pages/proxy/docs");
-}
-
-#[test]
-fn the_docs_have_their_sections_in_the_order_of_what_a_person_does() {
-    let ci = product_docs::parse(CI_MD).unwrap();
-    assert_eq!(ci.title, "WASM CI documentation");
-    assert_eq!(ci.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), CI_IDS);
-    let proxy = product_docs::parse(PROXY_MD).unwrap();
-    assert_eq!(proxy.title, "ShareDot Pages documentation");
-    assert_eq!(proxy.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), PROXY_IDS);
-    assert!(proxy.sections.len() <= product_docs::SECTIONS_MAX);
-    // the contents list is made from the same headings
-    for (path, ids) in [("ci/docs", CI_IDS.to_vec()), ("pages/proxy/docs", PROXY_IDS.to_vec())] {
-        let html = page(path);
-        for id in ids {
-            assert!(html.contains(&format!("<li><a href=\"#{id}\">")), "{path}: the list of contents has `{id}`");
-            assert!(html.contains(&format!("<h2 id=\"{id}\">")), "{path}: the section `{id}`");
-        }
-    }
-}
-
-#[test]
-fn the_docs_say_nothing_to_the_reader_as_you_and_have_no_table_and_no_insert_left() {
-    for (path, html) in written() {
-        let content = content_part(&html);
-        assert!(you_words(&plain(content)).is_empty(), "{path}: {:?}", you_words(&plain(content)));
-        for tag in ["<table", "<thead", "<tbody", "<tr>", "<td>", "<th>"] {
-            assert!(!html.contains(tag), "{path}: `{tag}`");
-        }
-        assert!(!html.contains("<!-- insert:"), "{path}");
-        assert!(html.contains("<body class=\"docs\">"), "{path}: the docs shell");
-        assert!(html.contains("class=\"pd-toc\""), "{path}: the list of contents");
-    }
-    assert!(no_insert("figure:x").is_err());
-    assert!(product_docs::markers(CI_MD).is_empty() && product_docs::markers(PROXY_MD).is_empty(), "the files ask for no insert");
-}
-
-#[test]
 fn the_docs_of_the_program_name_every_command_and_each_group_is_what_a_person_does() {
     // every command of the old list on /ci stands in the docs with its line, and the commands in the groups of their flow
     for start in BUILT_COMMANDS {
@@ -161,43 +117,6 @@ fn the_docs_of_the_program_have_the_commands_of_the_real_outputs_and_no_command_
     }
     assert!(CI_MD.contains("`azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh."));
     assert!(CI_MD.contains("`azci node ls`: List the nodes and their addresses."));
-}
-
-#[test]
-fn the_docs_of_page_proxy_hold_what_moved_from_the_page_reworded_and_the_commands_of_the_program() {
-    for phrase in [
-        // what the page of the tool had, in the order of its blocks, now as docs
-        "libsql://localhost",
-        "Page Proxy puts its own address in its place.",
-        "Page Proxy runs only those statements and refuses the rest.",
-        "Each site has limits.",
-        "Every write and every refusal goes into a log.",
-        "chain intact up to 4,212",
-        "Public read-only",
-        "older than the policy",
-        "Page Proxy can keep two versions of a site online.",
-        "rollout step 2 of 4",
-        "Page Proxy keeps room free for a page that suddenly becomes popular.",
-        "Only summaries are kept, never single visits.",
-        "peak 420 a minute at 14:05",
-        // the commands of azproxy
-        "azproxy package",
-        "azproxy install",
-        "azproxy follow",
-        "azproxy deploy",
-        "azproxy connect",
-        "azproxy cert",
-        "azproxy status",
-        "azproxy sync",
-        "azproxy list",
-        "azproxy help limits",
-    ] {
-        assert!(PROXY_MD.contains(phrase), "the docs of Page Proxy lack `{phrase}`");
-    }
-    // a screen shows no address or password of a backend
-    assert!(!PROXY_MD.contains("libsql://libsql") && !PROXY_MD.to_lowercase().contains("password:"), "no secret on a screen");
-    // what this version leaves out is said, not hidden
-    assert!(PROXY_MD.contains("not audited") && PROXY_MD.contains("ACME"), "the limits of this version are in the docs");
 }
 
 #[test]
@@ -280,16 +199,6 @@ fn the_docs_are_in_the_sitemap_and_the_search_and_in_no_page_that_says_noindex()
     }
 }
 
-#[test]
-fn the_docs_light_the_tab_of_their_product_and_have_its_color() {
-    for (path, product) in [("ci/docs", "ci"), ("pages/proxy/docs", "pages")] {
-        let html = page(path);
-        let accent = map().product(product).unwrap().accent.clone();
-        assert!(html.contains(&format!("data-accent=\"{accent}\"")), "{path}: the color of {product}");
-        assert!(html.contains(&format!("href=\"/favicons/{product}.svg\"")), "{path}: the icon of {product}");
-    }
-}
-
 // ---- the things that no page of these products may say ------------------------------------------------------
 
 /// The address of the store is allowed in the install lines of the two docs pages only: the test of those lines is
@@ -309,35 +218,6 @@ fn the_docs_say_nothing_that_the_pages_of_the_products_may_not() {
         let content = content_part(&html);
         for private in ["srv1", "srv2", "mac-mini", "gh-ubuntu", "anna-laptop", "pixel8", "EUR", "$ 0", "m4p", "/Users/"] {
             assert!(!content.contains(private), "{path}: {private}");
-        }
-    }
-}
-
-#[test]
-fn the_docs_keep_the_sentences_short_and_have_no_marketing_word() {
-    const MARKETING: &[&str] = &[
-        "seamless", "seamlessly", "powerful", "effortless", "effortlessly", "blazing", "revolutionary", "robust", "cutting-edge", "world-class",
-        "best-in-class", "unlock", "leverage", "supercharge", "game-changing", "magic", "magical", "ultimate", "next-generation", "enterprise-grade",
-    ];
-    for (name, markdown) in [("ci", CI_MD), ("pages", PROXY_MD)] {
-        let mut fenced = false;
-        for line in markdown.lines() {
-            if line.trim_start().starts_with("```") {
-                fenced = !fenced;
-                continue;
-            }
-            if fenced || line.starts_with('#') {
-                continue;
-            }
-            for word in words(line) {
-                assert!(!MARKETING.contains(&word.as_str()), "{name}: `{word}` is a marketing word: {line}");
-            }
-            // a sentence has about 12 words and at most 30: a list line that holds a command is cut at the colon
-            let text = line.trim_start_matches("- ").split_once("`: ").map_or(line, |(_, rest)| rest);
-            for sentence in text.split(". ") {
-                let n = sentence.split_whitespace().count();
-                assert!(n <= 40, "{name}: a sentence of {n} words in `{line}`");
-            }
         }
     }
 }

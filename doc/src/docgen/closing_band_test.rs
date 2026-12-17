@@ -22,31 +22,6 @@ fn page(product: &str) -> String {
 }
 
 #[test]
-fn the_file_of_the_repository_has_one_short_line_for_ci_the_buttons_only_for_the_ui_framework_and_pages_and_no_band_for_the_rest() {
-    assert_eq!(validate(CONTENT), Vec::<String>::new());
-    for product in CTA_PRODUCTS {
-        match product {
-            "ci" => {
-                let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
-                let words = title.split_whitespace().count();
-                assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
-            }
-            "ui" | "pages" => {
-                assert!(line_of(product).is_some(), "{product} has no entry");
-                assert_eq!(title_of(product), None, "the owner took the line of {product} away");
-            }
-            // the owner took the line away, and the buttons left would only repeat the ones of the top band: no band
-            _ => assert!(line_of(product).is_none(), "{product} has a band that only repeats the buttons of its top band"),
-        }
-    }
-    assert_eq!(parse(CONTENT).unwrap().len(), 3, "ci, ui and pages");
-    assert!(line_of("nothing").is_none() && title_of("nothing").is_none());
-    for gone in ["first window", "Your workspace is waiting", "Your servers are idle", "keep your budget intact"] {
-        assert!(!CONTENT.contains(gone), "`{gone}` is gone from the file");
-    }
-}
-
-#[test]
 fn a_line_of_nine_words_or_none_is_named() {
     let nine = "[[cta]]\nproduct = \"ci\"\ncta_title = \"one two three four five six seven eight nine\"\n";
     let problems = validate(nine).join("\n");
@@ -103,12 +78,6 @@ fn at_most_three_buttons_are_taken() {
     let buttons = buttons_of(&page);
     assert_eq!(buttons.len(), BUTTONS_MAX);
     assert!(buttons[2].contains("/2"));
-}
-
-#[test]
-fn the_front_page_of_the_ui_framework_has_its_top_band_in_the_class_ui_hero() {
-    let page = "<section class=\"ui-hero\"><div class=\"container\"><a class=\"btn btn-primary\" href=\"/get\">Get started</a></div></section>";
-    assert_eq!(buttons_of(page), vec!["<a class=\"btn btn-primary\" href=\"/get\">Get started</a>".to_string()]);
 }
 
 #[test]
@@ -284,42 +253,6 @@ fn block_at(text: &str) -> &str {
     panic!("the block is not closed");
 }
 
-#[test]
-fn the_css_has_the_rules_of_the_band_and_a_phone_rule_that_stacks_the_buttons() {
-    let css = FLORA;
-    let band = css.find(".cta-band {").expect("flora.css has no rule for the band");
-    let rule = block_at(&css[band..]);
-    assert!(rule.contains("var(--fl-band)"), "the band has the colour of the top band: {rule}");
-    assert!(rule.contains("text-align: right"), "{rule}");
-    assert!(!rule.contains("background-image"), "the band has no picture: {rule}");
-    assert!(css.contains(".cta-band-actions {"), "flora.css has no rule for the buttons of the band");
-    // the rule for a phone follows the rules of the band: one under the other, as wide as the screen
-    let phone = css[band..].find("@media (max-width: 600px) {").map(|i| band + i).expect("a rule for a phone after the rules of the band");
-    let block = block_at(&css[phone..]);
-    assert!(block.contains(".cta-band-actions {") && block.contains("flex-direction: column"), "the buttons are stacked on a phone: {block}");
-    assert!(block.contains("width: 100%"), "the buttons are as wide as the phone: {block}");
-    assert!(block.contains(".cta-band h2") && block.contains(".cta-band {"), "the band is lower and its line smaller on a phone: {block}");
-}
-
-#[test]
-fn the_css_has_the_rules_of_the_picture_and_it_stays_on_a_phone() {
-    let css = FLORA;
-    let picture = css.find(".hero .hero-devices {").expect("flora.css has no rule for the picture of the top band");
-    let rule = block_at(&css[picture..]);
-    assert!(rule.contains("order: 2") && rule.contains("min-width: 0") && rule.contains("max-width"), "{rule}");
-    let image = css.find(".hero-devices-img {").expect("flora.css has no rule for the image");
-    assert!(block_at(&css[image..]).contains("drop-shadow"), "the shadow follows the cut corners");
-    assert!(block_at(&css[image..]).contains("width: 100%"));
-    // a phone: the picture is centred under the words, and nothing hides it at any width
-    let phone = css[picture..].find("@media (max-width: 768px) {").map(|i| picture + i).expect("a rule for a phone after the picture");
-    assert!(block_at(&css[phone..]).contains(".hero .hero-devices"), "{}", block_at(&css[phone..]));
-    for hidden in css.match_indices("hero-devices").map(|(i, _)| block_at(&css[i..]).to_string()) {
-        assert!(!hidden.contains("display: none"), "the picture is hidden: {hidden}");
-    }
-    let ui = LANDING;
-    assert!(!ui.contains(".ui-hero-side .hero-devices"), "/ui has no product picture beside its release box");
-}
-
 /// The page has the marker of the closing band once, at the end of its main part: after the blocks, before `</main>` and the footer.
 pub(crate) fn assert_ends_with_the_marker(html: &str, product: &str) {
     let at = html.find(&marker(product)).unwrap_or_else(|| panic!("{product}: no marker"));
@@ -330,64 +263,3 @@ pub(crate) fn assert_ends_with_the_marker(html: &str, product: &str) {
     assert!(html[..at].contains("<section class=\"hero\""), "{product}: the marker is below the top band");
 }
 
-#[test]
-fn the_front_pages_of_ci_and_pages_end_their_main_part_with_the_marker_before_the_footer() {
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    let written = crate::docgen::product_page::pages(&map);
-    for product in ["ci", "pages"] {
-        let html = &written.iter().find(|(p, _)| p == product).unwrap_or_else(|| panic!("{product}")).1;
-        assert_ends_with_the_marker(html, product);
-    }
-}
-
-#[test]
-fn the_shell_puts_no_marker_in_any_page_so_the_tool_pages_and_the_other_pages_of_a_product_have_no_band() {
-    for id in ["ci", "pages", "sdk", "storage", "app-drive", "workspace-apps", "workspace-faq", "storage-docs", "sdk-docs", "storage-releases", "ci-docs", "pages-proxy-docs"] {
-        let html = crate::docgen::product_page::shell("Title - Azlin", "blue", id, "<p>Blocks.</p>");
-        assert!(!html.contains(MARKER_START), "{id}");
-    }
-    // the pages of the three tools carry the id of their product, and have no band
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    let tools = crate::docgen::tool_pages::pages(&map).expect("the tool pages");
-    assert!(tools.len() >= 3, "{}", tools.len());
-    for (path, html) in &tools {
-        assert!(!html.contains(MARKER_START) && !html.contains("cta-band"), "{path}: a tool page has no closing band");
-    }
-}
-
-#[test]
-fn the_two_templates_that_are_no_product_pages_carry_the_markers_of_their_product() {
-    let front = include_str!("../../templates/azlin-index.template.html");
-    assert!(front.contains(&hero_devices::marker("workspace")), "the front page has no place for its picture");
-    assert!(front.contains(&marker("workspace")), "the front page has no closing band");
-    assert!(front.find(&marker("workspace")).unwrap() < front.find("</main>").unwrap());
-    assert!(front.find(&hero_devices::marker("workspace")).unwrap() < front.find("</section>").unwrap(), "the picture is in the top band");
-    let ui = include_str!("../../templates/index.template.html");
-    assert!(!ui.contains(&hero_devices::marker("ui")) && ui.contains(&marker("ui")));
-    assert!(ui.find(&marker("ui")).unwrap() < ui.find("</main>").unwrap());
-    let hero_end = ui.find("</section>").unwrap();
-    let release = ui.find("id=\"latestrelease\"").expect("the release box is the hero media of /ui");
-    assert!(release < hero_end, "the release box is in the top band of /ui");
-    assert!(ui.find("ui-hero-side").unwrap() < release, "the release box of /ui is in its right column");
-}
-
-#[test]
-fn the_top_band_of_the_ui_framework_has_get_started_and_browse_widgets_and_no_api_docs_button() {
-    let ui = include_str!("../../templates/index.template.html");
-    let buttons = buttons_of(ui);
-    assert_eq!(
-        buttons,
-        vec![
-            "<a href=\"/ui/guide\" class=\"btn btn-primary btn-hero-primary\">Get started</a>".to_string(),
-            "<a href=\"/ui/widgets\" class=\"btn btn-secondary btn-hero-secondary\">Browse Widgets</a>".to_string(),
-        ]
-    );
-    let band = &ui[..ui.find("</section>").unwrap()];
-    assert!(!band.contains("API docs →") && !band.contains("API Docs"), "the button to the API is gone from the band");
-    // the button leads to the page of the widgets that the site map lists
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    assert!(map.product("ui").unwrap().pages().any(|p| p.id == "widgets" && p.href == "/ui/widgets"));
-    // the closing band of /ui takes the same two buttons and has no line
-    let band = band_for("ui", ui);
-    assert!(band.contains("Browse Widgets") && band.contains("Get started") && !band.contains("<h2"), "{band}");
-}

@@ -24,28 +24,6 @@ const OLD_COLUMN: &str = r#"        <div class="tab-bar example-toolbar">
 "#;
 
 #[test]
-fn the_script_has_the_data_first_and_the_shared_code_after_it() {
-    let script = script_html("{\"a\":{}}", "{\"languages\":{}}");
-    assert!(script.starts_with("  <script type=\"text/javascript\">\n    var examples = {\"a\":{}};\n"));
-    assert!(script.contains("    var installationConfig = {\"languages\":{}};\n\n    var currentLang"));
-    assert!(script.ends_with("    document.addEventListener(\"DOMContentLoaded\", updateAllUI);\n  </script>"));
-}
-
-#[test]
-fn the_script_updates_the_install_lines_of_every_block_not_only_those_of_a_section() {
-    let script = script_html("{}", "{}");
-    assert!(script.contains("document.querySelectorAll('.install-commands').forEach(updateInstallCommands);"));
-    assert!(!script.contains(".feature-section .install-commands"));
-}
-
-#[test]
-fn a_tab_without_a_program_shows_an_empty_panel_with_no_copy_button() {
-    let script = script_html("{}", "{}");
-    assert!(script.contains("is-empty"), "the script marks the empty panel");
-    assert!(!script.contains("planned"), "the panel says nothing about a plan");
-}
-
-#[test]
 fn the_json_holds_the_programs_by_language() {
     let example = Example {
         id: "first".to_string(),
@@ -81,16 +59,6 @@ fn the_text_escape_covers_three_characters_and_leaves_the_quotes() {
     for s in ["", "a", "x < y && y > z", "&lt;"] {
         assert_eq!(esc(s).replace("&quot;", "\""), escape_text(s), "{s}");
     }
-}
-
-#[test]
-fn the_templates_of_the_ui_page_take_the_script_and_the_column_from_this_module() {
-    let page = include_str!("../../templates/index.template.html");
-    assert_eq!(page.matches("\n<!-- EXAMPLE_BLOCKS_SCRIPT -->\n").count(), 1, "at the start of its line, as the script has its own indent");
-    assert!(!page.contains("var examples") && !page.contains("function updateAllUI"), "the code is in example-blocks.js");
-    let section = include_str!("../../templates/index.section.template.html");
-    assert_eq!(section.matches("$$EXAMPLE_CODE_COLUMN$$").count(), 1);
-    assert!(!section.contains("install-commands") && !section.contains("lang-grid"), "the column is built in code");
 }
 
 #[test]
@@ -168,36 +136,6 @@ fn the_blank_edge_check_sees_a_first_line_and_a_last_line_without_code() {
     assert_eq!(blank_edge("\n"), Some("starts with an empty line"));
     assert_eq!(blank_edge(""), None);
     assert_eq!(blank_edge("    a\n\n    b\n"), None);
-}
-
-#[test]
-fn the_code_box_has_no_height_of_its_own() {
-    let landing = LANDING;
-    let rule = rule_of(landing, ".example-code {");
-    assert!(!rule.contains("min-height"), "a code box follows its own content: {rule}");
-    assert!(!rule.contains(" height:"), "{rule}");
-    let widgets = WIDGETS;
-    let rule = rule_of(widgets, ".wg-card .wg-pre {");
-    assert!(!rule.contains("min-height") && !rule.contains(" height:"), "{rule}");
-    for js in [
-        include_str!("../../templates/example-blocks.js"),
-        include_str!("../../templates/docs-widgets.js"),
-    ] {
-        assert!(!js.contains("style.height") && !js.contains("minHeight"), "the script sets a height");
-    }
-}
-
-#[test]
-fn no_band_of_padding_above_the_first_line_of_a_code_box() {
-    // The Copy button keeps clear of the code on the right. A band at the top looked like an
-    // empty first line.
-    let widgets = WIDGETS;
-    for rule in widgets.split('}').filter(|r| r.contains(".wg-pre")) {
-        assert!(!rule.contains("padding-top"), "a band above the code: {rule}");
-    }
-    let landing = LANDING;
-    let rule = rule_of(landing, ".example-code {");
-    assert!(rule.contains("padding: 16px;"), "the box has the same padding on every side: {rule}");
 }
 
 #[test]

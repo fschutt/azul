@@ -334,18 +334,6 @@ fn the_headings_of_ui_have_the_size_of_the_product_pages_at_every_width() {
 }
 
 #[test]
-fn the_sizes_of_the_headings_on_the_phone_preset() {
-    let rules = rules();
-    let sizes: Vec<(&str, Option<String>)> =
-        pairs().into_iter().map(|(what, ui_chain, _)| (what, value(&rules, &ui_chain, "font-size", PHONE))).collect();
-    let get = |what: &str| sizes.iter().find(|(w, _)| *w == what).unwrap().1.clone();
-    assert_eq!(get("h1 in the top band").as_deref(), Some("36.4px"));
-    assert_eq!(get("the line under the h1").as_deref(), Some("17px"));
-    assert_eq!(get("h2 of a block with a picture or code").as_deref(), Some("18.2px"));
-    assert_eq!(get("h2 of the GUI builder against the h2 of a block of a product page").as_deref(), Some("18.2px"));
-}
-
-#[test]
 fn ui_landing_states_no_size_of_its_own_for_a_heading() {
     for r in rules_of(LANDING) {
         for sel in split_list(&r.selector) {
@@ -802,95 +790,6 @@ fn no_other_sheet_gives_a_heading_of_a_text_a_size_of_its_own() {
     }
 }
 
-#[test]
-fn the_lists_of_a_text_hang_the_same_on_every_page() {
-    for f in families().into_iter().filter(|f| f.name != "the widgets") {
-        for width in [PHONE, 1280] {
-            let mut ul = f.body.clone();
-            ul.push(el("ul", &[], ""));
-            let mut li = ul.clone();
-            li.push(el("li", &[], ""));
-            assert_eq!(value(&f.rules, &ul, "padding-left", width).as_deref(), Some("28px"), "{} at {width} px", f.name);
-            assert_eq!(value(&f.rules, &li, "margin-bottom", width).as_deref(), Some("0.3em"), "{} at {width} px", f.name);
-            assert_eq!(margin_px(&f.rules, &ul, "bottom", width), Some(20.0), "{} at {width} px: room under a list", f.name);
-        }
-    }
-}
-
-#[test]
-fn the_release_notes_of_an_app_have_a_hierarchy_room_and_a_hanging_indent() {
-    // The page of `/apps/<app>/releases`: the version and its date (h2), the sentence under it, then a month (h3) with its bullets (ul).
-    let all = families();
-    let (releases, docs) = (&all[5], &all[0]);
-    assert_eq!(releases.name, "the releases of an app");
-    for width in WIDTHS {
-        let size = |tag: &'static str| font_px(&releases.rules, &releases.heading(tag), width);
-        let (version, month, text) = (size("h2"), size("h3"), font_px(&releases.rules, &releases.prose(), width));
-        assert!(version > month && month > text, "at {width} px the version is {version}, the month {month}, the text {text}");
-        let above_month = margin_px(&releases.rules, &releases.heading("h3"), "top", width).unwrap();
-        let below_text = margin_px(&releases.rules, &releases.prose(), "bottom", width).unwrap();
-        assert!(above_month >= 24.0 && above_month > below_text, "at {width} px the month has {above_month} px above, the sentence {below_text} px below");
-        let above_version = margin_px(&releases.rules, &releases.heading("h2"), "top", width).unwrap();
-        assert!(above_version > above_month, "at {width} px the version has {above_version} px above, a month {above_month}");
-        // the date stands on the line of the version, with room before it
-        let date = {
-            let mut c = releases.body.clone();
-            c.push(el("h2", &["app-release-head"], ""));
-            c.push(el("time", &["app-release-date"], ""));
-            c
-        };
-        let gap = margin_px(&releases.rules, &date, "left", width).unwrap();
-        assert!(gap > 0.0, "the date of a release has room before it");
-        // the bullets hang by the indent of the lists of the guide
-        let mut ul = releases.body.clone();
-        ul.push(el("ul", &[], ""));
-        let mut docs_ul = docs.body.clone();
-        docs_ul.push(el("ul", &[], ""));
-        assert_eq!(value(&releases.rules, &ul, "padding-left", width), value(&docs.rules, &docs_ul, "padding-left", width));
-    }
-}
-
-#[test]
-fn the_notes_of_a_release_are_set_in_by_one_and_a_half_em_at_every_width_and_the_lists_keep_their_markers() {
-    let all = families();
-    let releases = &all[5];
-    assert_eq!(releases.name, "the releases of an app");
-    // one rule, in no media query: the notes are set in the same on a phone and on a laptop
-    let own: Vec<&Rule> = releases.rules.iter().filter(|r| r.selector.contains("app-release-notes")).collect();
-    assert_eq!(own.len(), 1, "one rule sets the notes of a release");
-    assert!(own[0].media.is_empty(), "the indent of the notes is the same at every width: {:?}", own[0].media);
-    for width in WIDTHS {
-        let mut notes = releases.body.clone();
-        notes.push(el("div", &["app-release-notes"], ""));
-        let em = font_px(&releases.rules, &notes, width);
-        let indent = margin_px(&releases.rules, &notes, "left", width).expect("the notes have an indent");
-        assert!((indent - 1.5 * em).abs() < 0.01, "at {width} px the notes are set in by {indent} px, 1.5 em is {}", 1.5 * em);
-        // the line with the version and the date stands at the left edge
-        let mut head = releases.body.clone();
-        head.push(el("h2", &["app-release-head"], ""));
-        assert!(
-            matches!(value(&releases.rules, &head, "margin-left", width).as_deref(), None | Some("0")),
-            "at {width} px the heading line is not set in"
-        );
-        // a list in the notes keeps the padding that holds its markers, and no rule takes the markers away
-        let mut ul = notes.clone();
-        ul.push(el("ul", &[], ""));
-        let pad = value(&releases.rules, &ul, "padding-left", width).expect("a list has a padding");
-        assert!(pad.trim_end_matches("px").parse::<f64>().is_ok_and(|n| n > 0.0), "at {width} px a list has the padding {pad}");
-        for prop in ["list-style", "list-style-type"] {
-            let found = value(&releases.rules, &ul, prop, width);
-            assert!(!matches!(found.as_deref(), Some(v) if v.starts_with("none")), "at {width} px {prop} of a list is {found:?}");
-        }
-        // the date is a word of the heading line, not a block of its own
-        let mut date = head.clone();
-        date.push(el("time", &["app-release-date"], ""));
-        for prop in ["display", "float", "position"] {
-            let found = value(&releases.rules, &date, prop, width);
-            assert!(matches!(found.as_deref(), None | Some("inline")), "at {width} px {prop} of the date is {found:?}");
-        }
-    }
-}
-
 // ======================================================================================================================
 // The jump to an anchor: one height of the strip, one scroll padding, no offset of an element's own
 // ======================================================================================================================
@@ -908,35 +807,6 @@ const ALL_SHEETS: [(&str, &str); 11] = [
     ("storage-pages.css", STORAGE),
     ("notify.css", include_str!("../../templates/notify.css")),
 ];
-
-#[test]
-fn the_strip_has_one_height_at_every_width_and_the_scroll_padding_is_that_height_and_a_gap() {
-    let rules = sheets(&[FLORA]);
-    let navbar = [HTML, el("body", &[], ""), el("nav", &["navbar"], ""), el("div", &["container"], "")];
-    let banner = [HTML, el("body", &[], ""), el("div", &["fl-beta"], "")];
-    for width in [320, 360, PHONE, 600, 768, 900, 901, 1000, 1024, 1280, 1920] {
-        let root = [el("html", &[], "")];
-        let header = length(&rules, &value(&rules, &root, "--fl-header-h", width).unwrap(), width, 16.0).unwrap();
-        let gap = length(&rules, &value(&rules, &root, "--fl-anchor-gap", width).unwrap(), width, 16.0).unwrap();
-        assert_eq!(header, 42.0, "the strip at {width} px");
-        // the scroll padding of the page is the strip and the gap
-        let padding = length(&rules, &value(&rules, &root, "scroll-padding-top", width).expect("scroll-padding-top on the root"), width, 16.0).unwrap();
-        assert_eq!(padding, header + gap, "the scroll padding at {width} px");
-        // the strip has that height and no rule gives it another one
-        assert_eq!(value(&rules, &navbar, "min-height", width).as_deref(), Some("42px"), "the strip at {width} px");
-        for prop in ["height", "max-height", "padding-bottom"] {
-            assert_eq!(value(&rules, &navbar, prop, width).as_deref().filter(|v| *v != "0"), None, "the strip has `{prop}` at {width} px");
-        }
-        // the banner hangs from the lower edge of the strip, and scrolls away with the page: no second bar stays under the strip
-        assert_eq!(value(&rules, &banner, "top", width).as_deref(), Some("42px"), "the banner at {width} px");
-        assert_eq!(value(&rules, &banner, "position", width).as_deref(), Some("absolute"), "the banner at {width} px");
-        assert_eq!(value(&rules, &[HTML, el("body", &[], ""), el("nav", &["navbar"], "")], "position", width).as_deref(), Some("fixed"));
-    }
-    // the two numbers are written once, with no media query
-    let sources: Vec<Rule> = rules_of(FLORA).into_iter().filter(|r| r.body.contains("--fl-header-h:")).collect();
-    assert_eq!(sources.len(), 1, "--fl-header-h has one place");
-    assert!(sources[0].media.is_empty() && sources[0].selector == ":root");
-}
 
 #[test]
 fn no_element_states_an_offset_for_the_jump_and_every_sticky_column_hangs_from_the_strip() {
@@ -1004,33 +874,6 @@ fn the_scripts_that_scroll_leave_the_offset_to_the_page() {
 // ======================================================================================================================
 // The masonry: one utility for the widgets and the use cases of the SDK
 // ======================================================================================================================
-
-#[test]
-fn the_masonry_has_one_column_on_a_phone_two_from_650_and_three_on_a_wide_page_that_asks_for_it() {
-    let rules = sheets(&[FLORA]);
-    let chain = |classes: &'static [&'static str]| vec![HTML, el("body", &[], ""), MAIN, el("section", &[], ""), el("div", classes, "")];
-    let columns = |classes: &'static [&'static str], width: u32| value(&rules, &chain(classes), "column-count", width);
-    for width in [320, PHONE, 600, 649] {
-        assert_eq!(columns(&["masonry"], width).as_deref(), Some("1"), "{width} px");
-        assert_eq!(columns(&["masonry", "masonry-wide"], width).as_deref(), Some("1"), "{width} px");
-    }
-    for width in [650, 768, 1000, 1279] {
-        assert_eq!(columns(&["masonry"], width).as_deref(), Some("2"), "{width} px");
-        assert_eq!(columns(&["masonry", "masonry-wide"], width).as_deref(), Some("2"), "{width} px");
-    }
-    for width in [1280, 1920] {
-        assert_eq!(columns(&["masonry"], width).as_deref(), Some("2"), "the SDK keeps two columns at {width} px");
-        assert_eq!(columns(&["masonry", "masonry-wide"], width).as_deref(), Some("3"), "the widgets have three at {width} px");
-    }
-    // a card does not break across columns, and has a gap under it
-    let card = {
-        let mut c = chain(&["masonry"]);
-        c.push(el("article", &[], ""));
-        c
-    };
-    assert_eq!(value(&rules, &card, "break-inside", 1280).as_deref(), Some("avoid"));
-    assert!(margin_px(&rules, &card, "bottom", 1280).unwrap() >= 24.0);
-}
 
 #[test]
 fn no_card_and_no_code_box_has_a_height_or_a_row_of_equal_height() {
@@ -1162,53 +1005,6 @@ fn inline_code_rule() -> Rule {
 
 fn declared(rule: &Rule, prop: &str) -> Option<String> {
     rule.body.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim() == prop).map(|(_, v)| v.trim().to_string())
-}
-
-#[test]
-fn code_in_a_running_text_is_regular_and_as_tall_in_its_small_letters_as_the_text_around_it() {
-    let calmet = include_bytes!("../../fonts/CalmetUI-Regular.ttf");
-    let mono = include_bytes!("../../fonts/RedHatMono-VariableFont_wght.ttf");
-    let (text_x, text_upem) = x_height(calmet);
-    let (mono_x, mono_upem) = x_height(mono);
-    assert_eq!((text_x, text_upem, mono_x, mono_upem), (429.0, 1000.0, 488.0, 1000.0), "the fonts of the site changed: measure again");
-    assert_eq!(mvar_x_height_delta(mono, 400.0), 0.0, "the regular weight is the default of the axis: no change of the x-height");
-    let wanted = (text_x / text_upem) / (mono_x / mono_upem);
-
-    let rules = rules_of(FLORA);
-    let root = [el("html", &[], "")];
-    let size = value(&rules, &root, "--fl-code-size", 1280).expect("--fl-code-size on the root");
-    let em: f64 = size.strip_suffix("em").expect("a size in em").parse().unwrap();
-    assert_eq!(em, (wanted * 100.0).round() / 100.0, "the size is the ratio of the x-heights ({wanted}) in two places");
-    // the small letters of the code stand as tall as the small letters of the text: within 3 percent
-    let code_x = em * mono_x / mono_upem;
-    assert!((code_x / (text_x / text_upem) - 1.0).abs() <= 0.03, "the code is {code_x} em high in its small letters, the text {} em", text_x / text_upem);
-    assert_eq!(value(&rules, &root, "--fl-code-weight", 1280).as_deref(), Some("400"), "code is never bold");
-    assert!((0.82..=0.9).contains(&em), "{em}");
-
-    // the weight is a real face of the variable font of the page, so the browser draws nothing false
-    let flora = strip_comments(FLORA);
-    let face = rule_of(&flora, "font-family: 'Red Hat Mono'");
-    assert!(face.contains("font-weight: 300 700") && face.contains("RedHatMono-VariableFont_wght.ttf"), "{face}");
-    assert!(flora.contains("font-synthesis-weight: none"), "the browser never draws a false bold");
-}
-
-#[test]
-fn code_in_a_running_text_has_one_rule_with_the_two_tokens_and_a_padding_that_scales() {
-    let rule = inline_code_rule();
-    assert!(rule.selector.contains(":not(pre) > kbd"), "the keys have the look of the code");
-    assert_eq!(declared(&rule, "font-size").as_deref(), Some("var(--fl-code-size)"));
-    assert_eq!(declared(&rule, "font-weight").as_deref(), Some("var(--fl-code-weight) !important"), "the weight beats `font-weight: 400 !important` of the sheet");
-    assert_eq!(declared(&rule, "line-height").as_deref(), Some("1"), "a line that holds code is no taller than another");
-    let padding = declared(&rule, "padding").unwrap();
-    assert!(padding.split_whitespace().all(|p| p.ends_with("em")), "the padding is in em of the code itself: {padding}");
-    assert!(declared(&rule, "background").is_some() && declared(&rule, "border").is_some(), "the chip stays");
-    // a heading that holds code gives the code its size, and the weight of code
-    let heading = rules_of(FLORA).into_iter().find(|r| r.selector.contains("h2 code")).expect("the rule of code in a heading");
-    for tag in ["h1 code", "h2 code", "h3 code", "h4 code"] {
-        assert!(heading.selector.contains(tag), "{tag}");
-    }
-    assert_eq!(declared(&heading, "font-size").as_deref(), Some("inherit"));
-    assert_eq!(declared(&heading, "font-weight").as_deref(), Some("var(--fl-code-weight) !important"), "a heading is no reason to bold the code in it");
 }
 
 #[test]

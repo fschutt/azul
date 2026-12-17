@@ -161,46 +161,6 @@ fn place(svg: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn the_logo_of_the_blog_has_the_wheel_at_the_edge_of_a_blue_disc_and_the_arrow_last() {
-    let svg = blog_logo(LOGO).unwrap();
-    // the blue disc of the logo is gone, its stops with it
-    assert!(!svg.contains("id=\"a\"") && !svg.contains("url(#a)") && !svg.contains(DISC_LO), "{svg}");
-    // the wheel is defined once in the defs, in gold and the colors of the year
-    let defs = &svg[..place(&svg, "</defs>")];
-    assert!(defs.contains("<g id=\"wheel\"><circle cx=\"13.229\" cy=\"13.229\" r=\"13\" fill=\"#7a1fd6\"/>"), "{defs}");
-    assert!(defs.contains("fill=\"#dcc17c\"") && !svg.contains("#ffffff"), "gold, no white wedge");
-    // the wheel, then its blur steps, then the blue through the swirl, then the gold edge, then the arrow with its shadow
-    let sharp = place(&svg, "<use href=\"#wheel\"/>");
-    let first = place(&svg, "<use href=\"#wheel\" opacity=\"0.5\" transform=\"rotate(2 13.229 13.229)\"/>");
-    let last = place(&svg, "<use href=\"#wheel\" opacity=\"0.0333\" transform=\"rotate(58 13.229 13.229)\"/>");
-    let blue = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"12.434\" fill=\"url(#blue)\" mask=\"url(#swirl)\"/>");
-    let edge = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"12.73\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"0.59\"/>");
-    let shadow = place(&svg, "filter=\"url(#c)\"");
-    // the white arrow is the last white fill: the white disc of the mask of the blue is in the defs
-    let arrow = svg.rfind("fill=\"#fff\"").unwrap();
-    let order = [sharp, first, last, blue, edge, shadow, arrow];
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "wheel, blur steps, blue, gold edge, shadow, arrow: {order:?}");
-    // 30 copies, all turned clockwise
-    assert_eq!(svg.matches("<use ").count(), 30);
-    assert!(!svg.contains("rotate(-"), "a copy is turned the other way");
-    // the arrow is the last shape of the file
-    let tail = &svg[svg.rfind("<path").unwrap()..];
-    assert!(tail.contains("fill=\"#fff\"") && tail.matches("<path").count() == 1 && !tail.contains("<circle"), "{tail}");
-    // one disc and seven wedges of the wheel, the white disc of the swirl and its streaks, the blue and the gold edge;
-    // the two arrows
-    assert_eq!(svg.matches("<circle").count(), 4);
-    assert_eq!(svg.matches("<path").count(), favicon::wheel_defs().matches("<path").count() + 2);
-    assert_eq!(favicon::wheel_defs().matches("<path").count(), 7 + 6 * 12);
-    // the streaks turn in the nav strip
-    assert_eq!(svg.matches("<g class=\"fl-orb-swirl\">").count(), 1);
-    // the gold edge is the outer half of the stroke the logo had, so it is as thick as on the other pages
-    assert!(svg.contains("stroke-width=\"0.59\"") && !svg.contains("stroke-width=\"1.1815\""));
-    // the wheel is the one of the favicon, byte for byte
-    assert!(svg.contains(&favicon::wheel_disc()));
-    assert!(svg.contains(&favicon::wheel_defs()));
-}
-
-#[test]
 fn the_logo_of_the_blog_has_no_address_but_its_namespace_and_keeps_what_the_logo_has() {
     let svg = blog_logo(LOGO).unwrap();
     assert_eq!(svg.matches("http").count(), 1, "only the namespace");

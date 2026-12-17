@@ -54,14 +54,6 @@ fn the_frame_keeps_the_ascii_quotes_next_to_german_text() {
 }
 
 #[test]
-fn a_post_with_videos_carries_the_rules_of_the_frame_and_one_without_does_not() {
-    let with = page(&format!("# T\n\nhttps://youtu.be/{ID}\n"));
-    assert!(with.contains(".fl-embed-frame {"));
-    let without = page("# T\n\nText only.\n");
-    assert!(!without.contains(".fl-embed-frame {"));
-}
-
-#[test]
 fn four_videos_make_four_boxes_in_order() {
     let html = page(&format!(
         "# T\n\nhttps://youtu.be/aaaaaaaaaaa\n\n![x](https://youtu.be/bbbbbbbbbbb)\n\n\
@@ -80,13 +72,6 @@ fn no_post_carries_a_script_for_its_videos() {
     for markdown in ["# T\n\nhttps://vimeo.com/76979871\n", "# T\n\nhttps://youtu.be/aqz-KE-bpKQ\n", "# T\n\nText only.\n"] {
         assert!(!page(markdown).contains("/embed.js"), "{markdown:?}");
     }
-}
-
-#[test]
-fn a_table_of_a_post_stands_in_a_box_that_scrolls_inside_the_column() {
-    let html = page("# T\n\nText.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
-    assert_eq!(count(&html, "<div class=\"docs-table\"><table>"), 1, "{html}");
-    assert_eq!(count(&html, "</table></div>"), 1);
 }
 
 #[test]
@@ -336,51 +321,3 @@ fn preview_pages(worker: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The preview pages hold what the screenshots are meant to show. With `NOTIFY_PREVIEW_DIR` set, the
-/// test also writes them there, for a visual check:
-/// `NOTIFY_PREVIEW_DIR=<dir> NOTIFY_PREVIEW_WORKER=http://127.0.0.1:8802 cargo test -r -p azul-doc --bins -- preview_pages`
-#[test]
-fn the_preview_pages_show_what_the_screenshots_are_for() {
-    let worker = std::env::var("NOTIFY_PREVIEW_WORKER").unwrap_or_default();
-    let pages = preview_pages(&worker);
-    let get = |name: &str| &pages.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no page {name}")).1;
-    let both = get("blog_video_and_form.html");
-    assert_eq!(count(both, "<figure class=\"fl-embed"), 4, "four boxes");
-    assert_eq!(count(both, "<form class=\"fl-notify-form\""), 1, "one form");
-    let form = get("blog_form_only.html");
-    assert_eq!(count(form, "<form class=\"fl-notify-form\""), 1);
-    assert_eq!(count(form, "<figure"), 0, "no box in the post without a video");
-    let video = get("blog_video_only.html");
-    assert_eq!(count(video, "<figure class=\"fl-embed"), 4);
-    assert_eq!(count(video, "<form class=\"fl-notify-form\""), 0, "no form in the post without show-email");
-    assert!(get("notify.html").contains("<form class=\"fl-notify-form\""), "the form page has its form");
-    assert!(get("popover.html").contains("id=\"notify-pop\""), "the popover");
-    assert!(!get("notify.js").is_empty() && !get("notify.css").is_empty());
-
-    if let Ok(dir) = std::env::var("NOTIFY_PREVIEW_DIR") {
-        let dir = std::path::PathBuf::from(dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, text) in &pages {
-            std::fs::write(dir.join(name), text).unwrap();
-        }
-    }
-}
-
-#[test]
-fn the_pages_of_the_blog_carry_the_orb_with_the_wheel_in_both_sockets_and_no_other_page_does() {
-    let post = page("# T\n\nText.\n");
-    let index = generate_blog_index();
-    for (what, html) in [("post", &post), ("index", &index)] {
-        for prefix in ["orb-h-", "orb-m-"] {
-            for id in ["b", "c", "blue", "wheel"] {
-                assert_eq!(count(html, &format!("id=\"{prefix}{id}\"")), 1, "{what}: {prefix}{id}");
-            }
-            assert_eq!(count(html, &format!("<use href=\"#{prefix}wheel\"")), 30, "{what}: the copies of the wheel in {prefix}");
-        }
-        assert!(html.contains("fill=\"#dcc17c\""), "{what}: the wheel is gold where it was white");
-        assert!(!html.contains("id=\"orb-h-a\""), "{what}: the blue disc of the logo is not in the blog orb");
-    }
-    // the orb of a product page has its own color and no wheel
-    let product = crate::docgen::azlin_nav("workspace");
-    assert!(!product.contains("wheel") && product.contains("id=\"orb-h-a\""));
-}

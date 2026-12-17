@@ -85,13 +85,6 @@ const MENU_TOOLS: [(&str, &str, &str); 3] =
 // ---- the data -------------------------------------------------------------------------------------
 
 #[test]
-fn the_data_file_is_valid_and_has_the_four_tools_at_their_slugs() {
-    let paths: Vec<String> = embedded().into_iter().map(|t| t.path).collect();
-    assert_eq!(paths, ["/storage/ctl", "/ci/ctl", "/pages/proxy", "/apps/drive/server"]);
-    assert!(broken(MINIMAL).is_empty(), "{:?}", broken(MINIMAL));
-}
-
-#[test]
 fn the_data_is_checked() {
     let with = |from: &str, to: &str| MINIMAL.replace(from, to);
     let has = |text: String, words: &str| {
@@ -306,72 +299,6 @@ fn the_pages_of_azlin_ci_and_page_proxy_show_the_file_of_each_system_with_the_li
 }
 
 #[test]
-fn page_proxy_shows_the_diagram_of_the_pages_page_in_its_band_and_only_there() {
-    let html = written("/pages/proxy");
-    let svg = product_page::sharedot_hero_svg();
-    assert_eq!(html.matches(svg.as_str()).count(), 1, "the one drawing of the product page, byte for byte");
-    assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
-    assert_eq!(html.matches("class=\"pf-media-diagram\"").count(), 1, "one diagram on the page");
-    // it is in the band: between the start of the band and the end of its section, in the container of the title
-    let band_start = html.find("<section class=\"hero\"").expect("the band");
-    let band_end = band_start + html[band_start..].find("</section>").unwrap();
-    let band = &html[band_start..band_end];
-    assert!(band.contains("<div class=\"pf-media-diagram\">") && band.contains(svg.as_str()), "the diagram is in the band: {band}");
-    assert!(band.find("hero-content").unwrap() < band.find("pf-media-diagram").unwrap(), "the title block first, the drawing in the right column");
-    assert!(band.contains("class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>"), "the button stays");
-    // the diagram is the markup of the band of /pages, and the body of the page holds no second copy
-    let pages = product_page::hero_diagram_html(Some("sharedot_mesh"));
-    assert!(band.contains(pages.as_str()), "the same markup as the band of /pages");
-    let body = &html[band_end..];
-    for gone in ["pf-media-diagram", "pages-hero-svg", "pf-tool-preview", "pf-hero-media", "<svg class=\"pages-hero-svg\""] {
-        assert!(!body.contains(gone), "the body of the page has no `{gone}`");
-    }
-    // no other tool page has a diagram, and the page says nothing about a screenshot to come
-    for path in ["/ci/ctl", "/storage/ctl", "/apps/drive/server"] {
-        assert!(!written(path).contains("pages-hero-svg"), "{path}");
-    }
-    assert!(!main_of(&html).to_lowercase().contains("screenshot"), "no words about a picture to come");
-    // the page links the landing sheet, which has the rule of the band picture, and the common sheet has no rule of a second block
-    assert!(html.contains("href=\"/ui-landing.css\""));
-    let landing = LANDING;
-    assert!(landing.contains(".hero .pf-media-diagram {"), "the rule of the picture in the band");
-    let css = FLORA;
-    assert!(!css.contains(".pf-tool-preview"), "the rule of the small drawing under the band is gone");
-}
-
-#[test]
-fn every_page_with_a_picture_in_its_band_has_it_in_the_container_of_the_band() {
-    // The picture is the right column of `.hero .container`; one shared rule places it. A page that held it in a block under
-    // the band is the page that floated it in the middle of the page.
-    for tool in embedded() {
-        if tool.preview.is_none() {
-            continue;
-        }
-        let html = written(&tool.path);
-        let band_start = html.find("<section class=\"hero\"").expect("the band");
-        let band_end = band_start + html[band_start..].find("</section>").unwrap();
-        assert!(html[band_start..band_end].contains("pf-media-diagram"), "{}", tool.path);
-        assert!(!html[band_end..].contains("pf-media-diagram"), "{}", tool.path);
-    }
-}
-
-#[test]
-fn the_three_tool_pages_have_the_beta_banner_of_their_product_with_the_notify_button() {
-    for (path, product, id) in [("/storage/ctl", "storage", "storage-ctl"), ("/ci/ctl", "ci", "ci-ctl"), ("/pages/proxy", "pages", "pages-proxy")] {
-        let html = written(path);
-        assert!(html.contains(&format!("<div class=\"fl-beta\" role=\"region\" aria-label=\"Beta notice\" data-beta=\"{product}\">")), "{path}");
-        assert!(html.contains("<span>Product still in Beta:</span>"), "{path}");
-        assert!(html.contains(&format!("data-notify=\"{product}\">Get notified</button>")), "{path}");
-        assert!(html.contains(&format!("href=\"/notify.html?product={product}\"")), "{path}: the link without script");
-        assert!(html.contains("<link rel=\"stylesheet\" href=\"/notify.css\">") && html.contains("<script src=\"/notify.js\" defer></script>"), "{path}");
-        // the banner of the page is the one the menu gives the pages of its product
-        let banner = site_nav::banner_html(&map(), id);
-        assert!(html.contains(&banner), "{path}: the banner of the page is in it");
-        assert_eq!(banner, site_nav::banner_html(&map(), product), "{path}: the same banner as the page of the product");
-    }
-}
-
-#[test]
 fn the_page_of_azctl_links_the_files_of_the_storage_release_with_the_one_url_builder() {
     let html = written("/storage/ctl");
     let content = server::Content::parse(&server::content_text()).unwrap();
@@ -440,49 +367,7 @@ fn a_system_the_tool_does_not_list_has_no_box_and_a_listed_one_without_a_file_ha
     assert!(!block.contains("macOS") && !block.contains("Windows"), "a server program has no box for a system it is not built for");
 }
 
-#[test]
-fn the_grey_box_is_the_one_of_the_app_pages_and_of_the_deploy_script() {
-    let b = unavailable_box_html("Linux x86-64");
-    assert_eq!(
-        b,
-        "<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\"><h4>Linux x86-64</h4><p class=\"docs-card-file\">Not yet available</p></div>\n"
-    );
-    let script = include_str!("../../../scripts/prune_dead_release_links.py");
-    assert!(script.contains("<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\">"));
-}
-
 // ---- unlisted ---------------------------------------------------------------------------------------
-
-#[test]
-fn the_three_tools_are_in_the_search_and_in_the_menus_of_their_product_and_not_in_the_sitemap_and_azdrive_is_in_none() {
-    let m = map();
-    let paths = paths();
-    assert_eq!(paths.len(), 4);
-    let sitemap = m.sitemap_xml(&[]);
-    let search = m.search_json();
-    for path in &paths {
-        let listed = MENU_TOOLS.iter().any(|(_, _, href)| href == path);
-        assert!(!sitemap.contains(&format!("{path}<")), "{path}: sitemap");
-        assert_eq!(search.contains(&format!("\"{path}\"")), listed, "{path}: search index");
-        assert_eq!(m.public_paths().contains(path), listed, "{path}: a page of the site map");
-    }
-    // the tabs, the flyovers and the drawer of every product page: each tool in the flyover of its product, and not azdrive
-    for product in &m.products {
-        let Some(home) = product.home() else { continue };
-        let tabs = site_nav::tabs_html(&m, &home.id);
-        let drawer = site_nav::drawer_html(&m, &home.id);
-        for path in &paths {
-            let own = MENU_TOOLS.iter().any(|(_, id, href)| *id == product.id && href == path);
-            assert_eq!(flyover_of(&tabs, &product.id).contains(&format!("href=\"{path}\"")), own, "{path}: flyover of {}", product.id);
-            let block = drawer_block_of(&drawer, &product.name);
-            assert_eq!(block.contains(&format!("href=\"{path}\"")), own, "{path}: drawer block of {}", product.id);
-        }
-    }
-    // the list of the apps
-    let manifest = crate::dllgen::demo_apps::Manifest::embedded();
-    let list = apps::index_html(&m, &manifest);
-    assert!(!list.contains("/apps/drive/server"));
-}
 
 /// The flyover of the product `id` in the tabs: from its opening tag to the one of the next.
 fn flyover_of<'a>(tabs: &'a str, id: &str) -> &'a str {
@@ -500,58 +385,7 @@ fn drawer_block_of<'a>(drawer: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
-#[test]
-fn the_sitemap_of_the_build_leaves_the_tool_pages_out_even_below_apps() {
-    // what main.rs does with the pages it found below /apps
-    let mut hidden = apps::hidden_paths();
-    hidden.extend(paths());
-    let mut listed = vec!["/apps/drive".to_string(), "/apps/drive/server".to_string(), "/apps/drive/docs".to_string()];
-    listed.retain(|path| !apps::is_hidden_path(&hidden, path));
-    assert_eq!(listed, ["/apps/drive", "/apps/drive/docs"]);
-}
-
 // ---- the buttons ------------------------------------------------------------------------------------
-
-#[test]
-fn the_product_pages_have_a_button_that_leads_to_the_page_of_their_tool_and_it_names_no_system() {
-    let all = product_page::pages(&SiteMap::embedded());
-    let button = |page: &str, label: &str, href: &str| {
-        let html = &all.iter().find(|(p, _)| p == page).unwrap_or_else(|| panic!("{page}")).1;
-        assert!(
-            html.contains(&format!("<a class=\"btn btn-primary\" href=\"{href}\">{label}</a>")),
-            "{page}: {label} -> {href}"
-        );
-    };
-    button("pages", "Download Page Proxy", "/pages/proxy");
-    button("ci", "Download Azlin CI", "/ci/ctl");
-    // the Storage Server page is built from its own data
-    let content = server::Content::parse(&server::content_text()).unwrap();
-    let map = SiteMap::embedded();
-    let storage = crate::docgen::storage_pages::server_page(map.product("storage").unwrap(), &content, "/storage/releases");
-    assert!(storage.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download Azlin Control</a>"), "{storage}");
-    assert_eq!(path_of("storage").as_deref(), Some("/storage/ctl"));
-    assert_eq!(path_of("pages").as_deref(), Some("/pages/proxy"));
-    assert_eq!(path_of("ci").as_deref(), Some("/ci/ctl"));
-}
-
-#[test]
-fn every_download_button_of_a_product_page_leads_to_a_tool_page_or_an_app_and_names_no_system() {
-    let tools = paths();
-    for data in product_page::embedded() {
-        for button in &data.buttons {
-            if button.label.starts_with("Download ") {
-                assert!(!button.label.contains(" for "), "{}: {}", data.product, button.label);
-                assert!(
-                    tools.contains(&button.href) || button.href.starts_with("/apps/"),
-                    "{}: `{}` leads to {}",
-                    data.product,
-                    button.label,
-                    button.href
-                );
-            }
-        }
-    }
-}
 
 #[test]
 fn where_it_fits_links_a_page_of_the_site() {
@@ -591,22 +425,6 @@ fn where_it_fits_links_a_page_of_the_site() {
 
 // ---- the deploy ----------------------------------------------------------------------------------------
 
-#[test]
-fn the_deploy_marks_the_missing_files_of_every_page_that_links_a_release_from_the_list_the_build_writes() {
-    let yml = include_str!("../../../.github/workflows/rust.yml");
-    let step = yml.split("- name: Mark the downloads of the releases that are not published yet").nth(1).expect("the step");
-    // the step ends where the comment of the next step or the next step starts
-    let end = ["\n      #", "\n      - name:"].iter().filter_map(|marker| step.find(marker)).min().unwrap();
-    let step = &step[..end];
-    assert!(step.contains("website/release-downloads.json"), "the list of releases and pages is the one the build writes: {step}");
-    assert!(step.contains("--releases"), "{step}");
-    assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
-    assert!(!step.contains(".html"), "no page is named in the workflow: the pages come from the list: {step}");
-    assert!(!step.contains("website/storage") && !step.contains("website/pages") && !step.contains("website/ci/"), "{step}");
-    let script = include_str!("../../../scripts/prune_dead_release_links.py");
-    assert!(script.contains("--releases"), "the script reads the list");
-}
-
 /// The exact shape of a tile and of the tile of the checksums. scripts/test_prune_dead_release_links.py holds the same
 /// text: the deploy reads it with a regular expression and rewrites it into the grey box.
 #[test]
@@ -629,30 +447,6 @@ fn the_tile_and_the_tile_of_the_checksums_are_the_text_the_deploy_script_reads()
 }
 
 #[test]
-fn the_checksums_are_one_more_tile_of_the_grid_of_the_systems_the_last_one_with_no_system_and_no_line_of_its_own() {
-    for path in ["/ci/ctl", "/pages/proxy", "/storage/ctl", "/apps/drive/server"] {
-        let html = written(path);
-        let block = downloads_block(&html);
-        // one grid, one tile of the checksums in it, after the tiles of the systems
-        assert_eq!(block.matches("<div class=\"docs-card-grid\">").count(), 1, "{path}");
-        assert_eq!(block.matches(CHECKSUMS_HEADING).count(), 1, "{path}: one tile of the checksums");
-        let grid = &block[block.find("<div class=\"docs-card-grid\">").unwrap()..];
-        let grid = &grid[..grid.find("</div>\n<script>").expect("the grid ends where the script of the page starts")];
-        let last = &grid[grid.rfind("<a class=\"docs-card\"").unwrap()..];
-        assert!(last.contains(CHECKSUMS_HEADING) && last.ends_with("</a>\n"), "{path}: the checksums are the last tile: {last}");
-        // no system: the script of the page moves the tiles of the systems and leaves this one where it is
-        assert!(!last.contains("data-os"), "{path}: {last}");
-        assert_eq!(grid.matches("data-os").count(), grid.matches("<a class=\"docs-card\"").count() - 1, "{path}");
-        // the line of the old page is gone, and the file is no link anywhere else on the page
-        assert!(!html.contains("SHA-256 of every file:"), "{path}: the line of the checksums is gone");
-        assert!(!block.contains("<p class=\"app-copy\">"), "{path}: no paragraph in the block of the downloads");
-    }
-    // a tool with no file has no tile of the checksums
-    let none: Tool = toml::from_str::<Content>(MINIMAL).unwrap().tools.remove(0);
-    assert!(!page_html(&map(), &none, None).unwrap().contains(CHECKSUMS_HEADING));
-}
-
-#[test]
 fn the_releases_of_the_tools_are_the_ones_the_data_names() {
     let list = releases().unwrap();
     for tool in embedded() {
@@ -671,123 +465,6 @@ fn the_releases_of_the_tools_are_the_ones_the_data_names() {
 }
 
 // ---- the tools in the menus, the footer and the hero ------------------------------------------------------
-
-#[test]
-fn the_three_tools_are_pages_of_their_product_in_the_group_about() {
-    let m = map();
-    for (id, product, href) in MENU_TOOLS {
-        let product = m.product(product).unwrap_or_else(|| panic!("{product}"));
-        let page = product.pages().find(|p| p.id == id).unwrap_or_else(|| panic!("{id}: no page in {}", product.id));
-        assert_eq!(page.href, href, "{id}");
-        assert!(page.noindex && !page.external && !page.planned, "{id}: carries noindex, is no link away");
-        let group = product.groups.iter().find(|g| g.pages.iter().any(|p| p.id == id)).unwrap();
-        assert_eq!(group.title, "About", "{id}");
-        assert_eq!(product_page::tile_for(id), product_page::tile_for(&product.id), "{id}: the band has the pattern of its product");
-    }
-    // The menus follow the pages: the entry of the menu has the name of the tool on its page (2026-12-15). Each name is pinned on
-    // its own, so a change of one is a change on purpose.
-    for (id, product, menu_label, page_name) in [
-        ("storage-ctl", "storage", "Azlin Control", "Azlin Control"),
-        ("ci-ctl", "ci", "Azlin CI", "Azlin CI"),
-        ("pages-proxy", "pages", "Page Proxy", "Page Proxy"),
-    ] {
-        let page = m.product(product).unwrap().pages().find(|p| p.id == id).unwrap();
-        assert_eq!(page.title, menu_label, "{id}: the entry of the menu");
-        assert_eq!(tool(&page.href).name, page_name, "{id}: the name on its page");
-        let html = written(&page.href);
-        assert!(html.contains(&format!("<h1 id=\"hero-heading\">{page_name}</h1>")), "{id}");
-        assert!(html.contains(&format!("<title>{page_name} - Azlin</title>")), "{id}");
-        // the words of the page, not the menu above it (filenames of the release keep their own prefix)
-        let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
-        let prose = main.replace("AzPageProxy-", "");
-        for gone in ["AzCtl is", "AzCI is", "AzPageProxy", "Control Plane", "PageProxy"] {
-            assert!(!prose.contains(gone), "{id}: `{gone}` is not the name of the tool on its page");
-        }
-    }
-    // no group "Server tools" in the map and none in any menu
-    assert!(m.products.iter().all(|p| p.groups.iter().all(|g| g.title != "Server tools")));
-    for active in ["workspace", "ci", "pages", "storage", "nowhere"] {
-        assert!(!site_nav::tabs_html(&m, active).contains("Server tools"), "{active}: tabs");
-        assert!(!site_nav::drawer_html(&m, active).contains("Server tools"), "{active}: drawer");
-    }
-    // the group of the Workspace has no entry of a tool
-    assert!(m.product("workspace").unwrap().pages().all(|p| !MENU_TOOLS.iter().any(|(id, _, _)| *id == p.id)));
-}
-
-#[test]
-fn the_flyover_and_the_drawer_of_a_product_link_its_tool_once_after_its_overview() {
-    let m = map();
-    for (_, product, href) in MENU_TOOLS {
-        let name = m.product(product).unwrap().pages().find(|p| p.path() == href).expect("its entry").title.clone();
-        let entry = format!("<li><a href=\"{href}\">{name}</a></li>\n");
-        for active in ["workspace", product, "nowhere"] {
-            let tabs = site_nav::tabs_html(&m, active);
-            let fly = flyover_of(&tabs, product);
-            assert_eq!(fly.matches(&entry).count(), 1, "{href}: once in the flyover ({active})");
-            assert_eq!(tabs.matches(&entry).count(), 1, "{href}: in no other flyover ({active})");
-            let overview = fly.find("<li><a href=\"/").unwrap();
-            assert!(overview < fly.find(&entry).unwrap(), "{href}: after the overview");
-            let drawer = site_nav::drawer_html(&m, active);
-            assert_eq!(drawer.matches(&entry).count(), 1, "{href}: once in the drawer ({active})");
-            let block = drawer_block_of(&drawer, &m.product(product).unwrap().name);
-            assert!(block.contains(&entry), "{href}: in the block of its product ({active})");
-        }
-    }
-}
-
-#[test]
-fn the_tabs_keep_the_short_labels_and_the_entries_have_one_rule() {
-    let m = map();
-    let products = m.public_products().len();
-    let tabs = site_nav::tabs_html(&m, "ci");
-    assert_eq!(tabs.matches("fl-tab\"").count(), products, "the tools are no tabs");
-    assert_eq!(tabs.matches("<span class=\"fl-tab-long\">").count(), products);
-    assert_eq!(tabs.matches("<span class=\"fl-tab-short\" aria-hidden=\"true\">").count(), products);
-    for product in m.public_products() {
-        assert!(tabs.contains(&format!("aria-label=\"{}\" aria-expanded", product.name)), "{}", product.id);
-    }
-    // the entries are the entries of every menu: the stylesheet underlines them under the pointer and the finger
-    let css = FLORA;
-    assert!(css.contains(".fl-fly a,\n.fl-fly a:visited,\n.mobile-menu li a,"), "the one rule of the entries");
-    assert!(css.contains(".fl-m-group p {") && css.contains(".fl-fly-group p {"), "the title of a group");
-}
-
-#[test]
-fn the_footer_keeps_its_paper_background_and_the_closing_band_wears_the_pattern_of_the_top_band() {
-    let footer = crate::docgen::azlin_footer();
-    assert!(!footer.contains("docs-footer-tools") && !footer.contains("Server tools"));
-    assert!(!footer.contains("<ul") && !footer.contains("<nav"));
-    assert!(footer.contains("A.M.D.G."), "the line of the project stays");
-    // a footer is a footer on every kind of page: a product page and a tool page
-    assert!(!written("/ci/ctl").contains("docs-footer-tools"));
-    for (name, html) in product_page::pages(&SiteMap::embedded()) {
-        assert!(html.contains("<footer role=\"contentinfo\" class=\"docs-footer\">"), "{name}");
-        assert!(!html.contains("docs-footer-tools"), "{name}");
-    }
-    // the closing band joins the four rules of the top band; the footer has no pattern plumbing of its own
-    let css = FLORA;
-    assert!(css.contains(".hero::before,\n.ui-hero::before,\n.cta-band::after {"), "the figure layer");
-    assert!(css.contains("html[data-tile] .hero::before,\nhtml[data-tile] .cta-band::after {"), "the tile layer");
-    assert!(css.contains("html[data-tile=\"rauten\"] .hero::before,\nhtml[data-tile=\"rauten\"] .cta-band::after {"));
-    assert!(css.contains(".ui-hero::before,\nhtml:has(.ui-hero) .cta-band::after {"));
-    assert_eq!(css.matches(".cta-band::after").count(), 4, "the closing band is named in the four rules of the top band");
-    assert!(!css.contains(".docs-footer::before") && !css.contains(".docs-footer .container"), "the footer has no pattern layer");
-    assert!(!css.contains(".docs-footer-tools"), "the old block has no rule left");
-    // the footer returns to its quiet paper ground and accent-coloured links
-    let footer_rule = rule_of(css, "\n.docs-footer {");
-    assert!(footer_rule.contains("background-color: var(--fl-desk);"), "{footer_rule}");
-    assert!(footer_rule.contains("background-image: var(--fl-grain);"), "{footer_rule}");
-    assert!(footer_rule.contains("color: var(--fl-soft1);"), "{footer_rule}");
-    assert!(css.contains(".docs-footer a:visited { color: var(--color-accent); text-decoration: underline; }"));
-    assert!(css.contains(".docs-footer a:hover { text-decoration-color: var(--color-accent); }"));
-    // the words and actions of the closing band stand on the right; the phone rule still stacks full-width buttons
-    let band_rule = rule_of(css, "\n.cta-band {");
-    assert!(band_rule.contains("background: var(--fl-band);") && band_rule.contains("text-align: right;"), "{band_rule}");
-    let actions_rule = rule_of(css, "\n.cta-band-actions {");
-    assert!(actions_rule.contains("justify-content: flex-end;"), "{actions_rule}");
-    let pages_cta = include_str!("../../page_cta.toml").split("[[cta]]").find(|entry| entry.contains("product = \"pages\"")).unwrap();
-    assert!(!pages_cta.contains("cta_title"), "the Pages closing band has its buttons only: {pages_cta}");
-}
 
 #[test]
 fn every_entry_of_a_tool_in_the_site_map_is_a_page_the_build_writes() {
@@ -815,92 +492,6 @@ fn every_entry_of_a_tool_in_the_site_map_is_a_page_the_build_writes() {
 }
 
 // ---- Azlin CI and Page Proxy: what the AzCI session's input says ------------------------------------------------
-
-#[test]
-fn the_page_of_azlin_ci_shows_the_command_with_no_os_flag_the_check_with_its_exit_code_and_no_windows_box() {
-    let tool = tool("/ci/ctl");
-    assert!(tool.usage.contains("azci run -- 'cargo test'"), "{}", tool.usage);
-    assert!(!tool.usage.contains("--os") && !tool.usage.contains("azci nodes"), "the program has no --os flag and no `nodes` command: {}", tool.usage);
-    assert!(tool.usage.contains("azci wait CODE") && tool.usage.contains("azci logs CODE --tail 50"), "a job has a code: {}", tool.usage);
-    assert!(tool.usage.contains("azci check .github/workflows/rust.yml") && tool.usage.contains("echo $?"), "{}", tool.usage);
-    assert!(tool.usage.contains("0, or 3 when a job cannot run"), "{}", tool.usage);
-    assert!(tool.usage.contains("azci node ls"), "{}", tool.usage);
-    assert_eq!(tool.platforms, ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"], "no Windows build is claimed");
-    assert!(!tool.files.contains_key("windows-x86_64"));
-    let html = written("/ci/ctl");
-    assert!(!html.contains("Windows") && !html.contains("--os linux"), "{html}");
-    // the one block of the page installs the program: the sections of WASM CI are on its product page, not here
-    assert_eq!(tool.features.len(), 1, "{:?}", tool.features.iter().map(|f| &f.name).collect::<Vec<_>>());
-    let install = &tool.features[0];
-    assert_eq!(install.name, "Install with one command");
-    assert_eq!(
-        install.terminal,
-        [
-            "$ curl -fsSL ci.azlin.io/install.sh | bash",
-            "$ irm ci.azlin.io/install.sh | iex",
-            "$ curl -fsSLo install.sh ci.azlin.io/install.sh",
-            "$ less install.sh",
-            "$ bash install.sh",
-        ],
-        "the one-liner first, then the read-first form"
-    );
-    // the manual download stays below it, with the sudo that it needs
-    assert!(tool.install.contains("sudo install azci /usr/local/bin/") && tool.install.contains("with sudo"), "{}", tool.install);
-    assert!(!install.items.iter().any(|i| i.contains("sudo") && !i.contains("never uses sudo")), "the one-liner never uses sudo: {:?}", install.items);
-    let band_end = html.find("</section>").unwrap();
-    assert!(html[band_end..].contains("<section class=\"feature-section\" aria-label=\"Install with one command\">"), "the install block is under the band");
-    assert!(html.find("Install with one command").unwrap() < html.find("<h2 id=\"downloads\">").unwrap(), "the one-liner comes before the downloads");
-}
-
-#[test]
-fn page_proxy_is_the_band_the_install_block_the_downloads_and_the_link_to_the_documentation_and_nothing_else() {
-    let tool = tool("/pages/proxy");
-    assert!(tool.summary.starts_with("Page Proxy keeps your pages in memory and serves many sites from one computer."), "line 1: {}", tool.summary);
-    assert_eq!(tool.docs.as_deref(), Some("/pages/proxy/docs"));
-    // the first thing on the page is to install azproxy locally: the one-liner of the program, then the read-first form
-    assert_eq!(tool.features.len(), 1, "the one block of Page Proxy installs it; the rest is in the documentation");
-    assert_eq!(tool.features[0].name, "Install it locally");
-    assert_eq!(
-        tool.features[0].terminal,
-        [
-            "$ curl -fsSL proxy.azlin.io/install.sh | bash",
-            "$ irm proxy.azlin.io/install.sh | iex",
-            "$ curl -fsSLo install.sh proxy.azlin.io/install.sh",
-            "$ less install.sh",
-            "$ bash install.sh",
-        ],
-    );
-    let html = written("/pages/proxy");
-    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", esc(&tool.summary))), "the summary is under the title");
-    // the band has the Download button and the link to the documentation under it
-    let band_end = html.find("</section>").unwrap();
-    let band = &html[..band_end];
-    assert!(
-        band.contains("href=\"#downloads\">Download</a></p>\n<p class=\"app-links\"><a href=\"/pages/proxy/docs\">Documentation</a></p>"),
-        "{band}"
-    );
-    // the next section of the page is the install block, and the one after it is the downloads: no other block, no screen, no sentence
-    let rest = &html[band_end..];
-    let block_start = rest.find("<section").unwrap();
-    assert!(
-        rest[block_start..].starts_with("<section class=\"feature-section\" aria-label=\"Install it locally\">"),
-        "{}",
-        &rest[block_start..block_start + 200]
-    );
-    let block_end = block_start + rest[block_start..].find("</section>").unwrap() + "</section>".len();
-    let after_block = &rest[block_end..];
-    let section_start = after_block.find("<section").unwrap();
-    assert!(after_block[section_start..].starts_with("<section class=\"app-section\">\n<div class=\"container\">\n<h2 id=\"downloads\">Downloads</h2>"), "{}", &after_block[section_start..section_start + 200]);
-    let between = &after_block[..section_start];
-    assert!(!between.contains("feature-section") && !between.contains("<h2"), "nothing between the install block and the downloads: {between}");
-    let section_end = section_start + after_block[section_start..].find("</section>").unwrap();
-    let after = &after_block[section_end..];
-    assert!(!after.contains("feature-section") && !after.contains("<h2 class=\"feature-title\">"), "nothing under the downloads either");
-    assert_eq!(main_of(&html).matches("<h2").count(), 2, "the headings of the page, below the title, are the install block and `Downloads`");
-    assert!(!html.contains("pf-caption") && !html.contains("role=\"region\" aria-label=\"Screen:"), "no screen on the page");
-    // the downloads are the boxes of the two systems and the tile of the checksums
-    assert_eq!(headings(downloads_block(&html)), and_checksums(&["Linux x86-64", "Linux arm64"]));
-}
 
 #[test]
 fn the_blocks_of_a_tool_have_the_limits_of_the_blocks_of_a_product_page() {

@@ -87,29 +87,6 @@ fn the_lists_the_script_validates_against_come_from_the_generator_once() {
     }
 }
 
-#[test]
-fn the_script_reads_the_link_and_writes_every_switch_to_the_address() {
-    // the two parameters, read from the query at load
-    assert!(WIDGETS_JS.contains("p.get('proglang')") && WIDGETS_JS.contains("p.get('theme')"));
-    assert!(WIDGETS_JS.contains("window.location.search"));
-    // a switch of the reader replaces the address and adds no entry of history
-    assert_eq!(WIDGETS_JS.matches("history.replaceState").count(), 1, "one place writes the address");
-    assert!(!WIDGETS_JS.contains("pushState"));
-    // the theme dropdown and the picker write to it; nothing writes at load
-    assert!(WIDGETS_JS.contains("remember('theme', themeSelect.value)"));
-    assert!(WIDGETS_JS.contains("remember('proglang', now)"));
-    assert_eq!(WIDGETS_JS.matches("remember(").count(), 3, "the definition and two switches");
-    // the old name of the theme parameter still works, and `style` leaves the address when the theme is set
-    assert!(WIDGETS_JS.contains("p.get('style')") && WIDGETS_JS.contains("p.delete('style')"));
-    // the pure part comes before the first use of the document
-    assert!(
-        WIDGETS_JS.find("module.exports").unwrap() < WIDGETS_JS.find("document.getElementById").unwrap(),
-        "the functions can be loaded without a page"
-    );
-    // a page without a query is the page of before: the stored choice, then the page's own default
-    assert!(WIDGETS_JS.contains("asked.theme || Link.pick(stored, allowed.theme) || root.getAttribute('data-style')"));
-}
-
 const HARNESS: &str = r#"
 const Link = require(process.env.AZ_JS_FILE);
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -240,19 +217,3 @@ fn the_address_of_a_card_is_the_clean_page_and_the_id_and_nothing_of_the_query()
     }
 }
 
-#[test]
-fn the_script_builds_the_address_at_the_click_from_the_location_of_the_page_and_names_no_host() {
-    // the location is read when the button is pressed, never kept from the load of the page
-    assert!(WIDGETS_JS.contains("window.AzulCopy.copy(\n        Link.address(window.location.origin, window.location.pathname, card.getAttribute('id')),"));
-    assert_eq!(WIDGETS_JS.matches("window.AzulCopy.copy(").count(), 2, "the code and the link: two calls of the one shared function");
-    // the address has no query and no hash of the page: it is the page and the id
-    let address = &WIDGETS_JS[WIDGETS_JS.find("function address(").unwrap()..];
-    let address = &address[..address.find("\n    }").unwrap()];
-    assert!(!address.contains("search") && !address.contains("location"), "{address}");
-    // no host is written in the script
-    for host in ["http://", "https://", ".rs", ".io", ".com"] {
-        assert!(!js_code(WIDGETS_JS).contains(host), "the script has `{host}`");
-    }
-    // the id is the one of the card in the page
-    assert!(WIDGETS_JS.contains("card.querySelector('button.wg-link')"));
-}

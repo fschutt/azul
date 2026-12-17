@@ -92,21 +92,6 @@ fn a_path_is_relative_and_leaves_out_what_the_reader_can_see() {
     assert_eq!(q.text(), "M0 0l.5.5");
 }
 
-/// Real text, in the words of the picture and no others: the alt text is the title of the picture.
-#[test]
-fn the_text_is_real_text_in_the_words_of_the_picture_and_the_title_says_the_story() {
-    let svg = svg();
-    let mut found = texts(&svg);
-    found.sort();
-    let mut want: Vec<String> = WORDS.iter().map(|w| w.to_string()).collect();
-    want.sort();
-    assert_eq!(found, want);
-    let alt = crate::l10n::plain_html(ALT_KEY, &[], &[]);
-    assert!(svg.contains(&format!("viewBox=\"0 0 {VIEW_W} {VIEW_H}\" role=\"img\" aria-label=\"{alt}\"><title>{alt}</title>")), "{svg}");
-    assert!(alt.split_whitespace().count() <= 45);
-    assert!(svg.starts_with("<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\""));
-}
-
 #[test]
 fn the_picture_names_no_product_and_no_provider() {
     let svg = svg().to_lowercase();

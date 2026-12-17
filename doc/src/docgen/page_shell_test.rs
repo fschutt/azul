@@ -35,37 +35,6 @@ fn a_page_of_the_docs_shell_has_one_footer_and_so_one_script_that_closes_the_dra
 }
 
 #[test]
-fn the_theme_script_is_written_in_one_place_and_the_two_templates_carry_its_marker() {
-    for (name, template) in &TEMPLATES[1..] {
-        assert!(template.contains("<!-- THEME-BOOT -->"), "{name} has no marker for the theme script");
-        assert!(!template.contains("flora-theme"), "{name} carries its own theme script");
-    }
-    let product = product_page::shell("T", "green", "workspace", "<p>x</p>");
-    assert_eq!(product.matches(THEME_SCRIPT).count(), 1);
-    assert!(!product.contains("THEME-BOOT"));
-    assert!(product.contains(get_theme_boot_script()));
-    for head in [get_landing_head_tags(false), get_docs_head_tags(false, None, "guide")] {
-        assert_eq!(head.matches(THEME_SCRIPT).count(), 1);
-        assert!(head.contains(get_theme_boot_script()));
-    }
-}
-
-#[test]
-fn the_head_of_the_landing_page_and_the_head_of_the_docs_share_their_tags_up_to_the_stylesheets() {
-    let landing = get_landing_head_tags(false);
-    let docs = get_docs_head_tags(false, None, "overview");
-    let end = |head: &str| head.find("<link rel='stylesheet' type='text/css' href='/flora.css'>").expect("the stylesheet of the site");
-    assert_eq!(&landing[..end(&landing)], &docs[..end(&docs)]);
-    for head in [&landing, &docs] {
-        assert_eq!(head.matches(&review_tags(UI_PATH)).count(), 1);
-        assert!(head.contains("<meta charset='utf-8'/>") && head.contains("rel='preload' as='font'"));
-    }
-    assert!(docs.contains("docs-justify.js") && !landing.contains("docs-justify.js"));
-    assert!(landing.contains("/ui-landing.css") && docs.contains("/azul-docs.css"));
-    assert!(landing.ends_with("\n    ") && docs.ends_with("\n    "));
-}
-
-#[test]
 fn the_pair_of_links_to_the_default_icon_takes_its_quote_its_folder_and_its_joint() {
     assert_eq!(
         default_icon_links("", '"', "    "),

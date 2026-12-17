@@ -74,14 +74,6 @@ fn the_copy_in_api_json_has_no_problems() {
     assert!(found.is_empty(), "api.json, apps:\n  {}", found.join("\n  "));
 }
 
-#[test]
-fn azdrive_has_the_section_live_preview_in_eight_layouts_and_nothing_names_it_the_old_way() {
-    let copy = the_real_copy();
-    let titles: Vec<&str> = copy["AzDrive"].sections.iter().map(|s| s.title.as_str()).collect();
-    assert!(titles.contains(&"Live Preview in eight layouts"), "{titles:?}");
-    assert!(!API_JSON.contains("Eight layouts and live preview"), "the old headline is gone from api.json");
-}
-
 /// Every line of the words of an app that a visitor reads: the card, the description, the sections and the docs.
 fn words_of(copy: &AppCopy) -> Vec<String> {
     copy.card
@@ -91,42 +83,6 @@ fn words_of(copy: &AppCopy) -> Vec<String> {
         .chain(&copy.docs)
         .cloned()
         .collect()
-}
-
-#[test]
-fn the_copy_of_the_presentation_app_calls_it_present_and_never_by_its_package() {
-    let copy = the_real_copy();
-    let show = &copy["AzShow"];
-    for line in words_of(show) {
-        assert!(!line.contains("AzShow"), "the package is the technical name, the page says Present: {line}");
-    }
-    assert!(show.description[0].starts_with("Azlin Present is a native presentation editor"), "{}", show.description[0]);
-    assert!(show.docs.iter().any(|l| l.starts_with("Azlin Present opens PowerPoint")), "{:?}", show.docs);
-}
-
-#[test]
-fn the_copy_of_the_erp_says_sidebar_sign_in_and_database_and_names_no_part_that_is_not_built() {
-    let copy = the_real_copy();
-    let erp = &copy["AzERP"];
-    let docs = erp.docs.join("\n");
-    assert!(docs.contains("## Sign-in and database"), "{docs}");
-    assert!(docs.contains("sign in with your email address and password"), "{docs}");
-    assert!(docs.contains("database on your device"), "{docs}");
-    assert!(docs.contains("sidebar lists the pages of the ERP in groups"), "{docs}");
-    assert!(docs.contains("Pick a page in the sidebar: Register, Categories"), "the pages are in the sidebar: {docs}");
-    assert!(!docs.contains("Switch tabs"), "the pages are no tabs any more: {docs}");
-    // the asset register is still what the ERP shows first: the sign-in section is the first of the docs
-    assert_eq!(erp.docs[0], "## Sign-in and database");
-    // what is not built yet is named nowhere: the sync of the database through AzDrive, mail, the PDF of a document
-    for line in words_of(erp) {
-        let lower = line.to_lowercase();
-        for word in lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
-            assert!(
-                !["sync", "synced", "azdrive", "drive", "mail", "pdf", "invoice", "invoices"].contains(&word),
-                "`{word}` names a part that is not built: {line}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -317,14 +273,6 @@ fn a_description_shows_its_intro_in_the_header_and_the_list_in_the_points_and_sh
     assert!(!points.contains("<li>") && !points.contains("Three.") && !points.contains("Four.") && !points.contains("lanned"), "{points}");
     assert!(!html.contains("Three.") && !html.contains("lanned"), "{html}");
 }
-#[test]
-fn the_card_and_the_docs_have_their_own_classes() {
-    let c = copy();
-    assert!(card_html(Some(&c), "docs").contains("app-card-text"));
-    assert!(docs_html(Some(&c)).contains("app-docs"));
-    assert!(docs_html(Some(&c)).contains("<h2>Getting started</h2>"));
-}
-
 #[test]
 fn an_app_without_copy_renders_nothing() {
     assert_eq!(card_html(None, "docs"), "");

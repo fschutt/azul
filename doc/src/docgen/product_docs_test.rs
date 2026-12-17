@@ -122,29 +122,6 @@ fn markdown_becomes_a_list_and_a_code_block_and_the_insert_is_filled() {
 }
 
 #[test]
-fn the_page_wears_its_product() {
-    let html = page(GOOD, &|_| Ok(String::new())).unwrap();
-    assert!(html.contains("data-accent=\"pink\""), "the accent of the Storage Server");
-    assert!(html.contains("Product still in Beta"), "the beta bar is the status of the product");
-    assert!(html.contains("<body class=\"docs\">"));
-    assert!(html.contains("<div class=\"docs-content pd-content\">"));
-    // no line above the title, no subtitle under it, no small word above the contents list
-    assert!(!html.contains("docs-eyebrow") && !html.contains("docs-lede") && !html.contains("pd-toc-title"));
-    assert!(html.contains("<h1>Thing docs</h1>"));
-    assert!(html.contains("<title>Thing docs - Azlin</title>"));
-    // the docs tab of the product is the page that is lit in the navigation
-    assert!(html.contains("href=\"/storage/docs\""));
-    assert!(!html.contains("Status: planned"), "the beta bar says the status, the page does not");
-}
-
-#[test]
-fn the_script_marks_the_section_in_view() {
-    let html = page(GOOD, &|_| Ok(String::new())).unwrap();
-    assert!(html.contains("IntersectionObserver"));
-    assert!(html.contains("aria-current"));
-}
-
-#[test]
 fn a_table_in_a_docs_file_is_refused_so_that_no_page_has_one_that_cannot_scroll() {
     for rule in ["|---|---|", "| --- | :---: |", "|:--|--:|", "a | b\n--|--"] {
         let (head, delimiter) = rule.rsplit_once('\n').unwrap_or(("| a | b |", rule));

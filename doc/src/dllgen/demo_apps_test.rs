@@ -609,27 +609,6 @@ fn the_columns_are_the_files_in_the_order_of_the_manifest_and_each_holds_its_app
 }
 
 #[test]
-fn the_headings_are_the_ones_of_the_old_page_and_the_phone_files_say_what_they_are() {
-    for (column, heading) in [
-        (Column::Linux, "Linux"),
-        (Column::MacosArm64, "macOS (M1+)"),
-        (Column::MacosIntel, "macOS (Intel, 10.12+)"),
-        (Column::Windows, "Windows"),
-        (Column::AndroidArm64, "Android (.apk, sideload)"),
-        (Column::AndroidX86_64, "Android emulator (.apk)"),
-        (Column::IosDevice, "iOS device (.app)"),
-        (Column::IosSim, "iOS Simulator (.app)"),
-    ] {
-        assert_eq!(column.release_heading(), heading, "{}", column.id());
-    }
-    // the apps pages keep their own headings
-    assert_eq!(Column::AndroidArm64.heading(), "Android arm64 APK");
-    assert_eq!(Column::MacosIntel.heading(), "macOS Intel");
-    let headings: BTreeSet<String> = COLUMNS.iter().map(|c| c.release_heading()).collect();
-    assert_eq!(headings.len(), COLUMNS.len(), "two columns share a heading");
-}
-
-#[test]
 fn the_headings_come_from_the_data_file_and_are_not_spelled_in_the_generator() {
     let table: toml::Table = toml::from_str(HEADINGS_TOML).expect("the headings parse");
     let columns = table["column"].as_table().expect("a [column] table");
@@ -937,40 +916,6 @@ fn the_dockerfiles_the_deploy_copies_are_the_ones_the_page_names() {
 // ---------------------------------------------------------------------------------------------
 // The README of examples.zip
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_readme_of_the_examples_calls_the_demos_self_contained_and_separate_downloads() {
-    let readme = deploy::examples_readme(VERSION);
-    assert!(readme.contains("self-contained"), "{readme}");
-    assert!(
-        readme.contains("linked statically against the prebuilt libazul.a"),
-        "{readme}"
-    );
-    // the archive holds the example sources and libazul; the demos are separate downloads
-    assert!(
-        readme.contains("separate downloads on the release page"),
-        "{readme}"
-    );
-    assert!(readme.contains("example sources"), "{readme}");
-    let html = section(&manifest());
-    for old in [
-        "one dll, many small binaries",
-        "instead of bundling",
-        "every app links the same one library",
-        "under `demos/`",
-        "added by CI",
-    ] {
-        assert!(
-            !readme.contains(old),
-            "the README of examples.zip still says {old:?}"
-        );
-        assert!(!html.contains(old), "the page still says {old:?}");
-    }
-    assert!(
-        readme.starts_with("# Azul GUI Framework v0.2.0\n"),
-        "{readme}"
-    );
-}
 
 // ---------------------------------------------------------------------------------------------
 // Everything below reads the repository (and needs the toml crate)

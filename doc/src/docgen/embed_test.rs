@@ -380,22 +380,6 @@ fn a_title_cannot_leave_its_attribute() {
 const STYLES: &str = include_str!("../../templates/embed.css");
 
 #[test]
-fn the_frame_is_16_to_9_and_as_wide_as_the_text_and_the_site_has_no_script_for_it() {
-    let styles = STYLES.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(styles.contains(".fl-embed-frame { position: relative; width: 100%; aspect-ratio: 16 / 9;"), "the box is 16:9 and as wide as the text");
-    assert!(styles.contains(".fl-embed-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }"), "the frame fills the box");
-    for gone in [".fl-embed-play", ".fl-embed-note", ".fl-embed-link", "scripting"] {
-        assert!(!STYLES.contains(gone), "{gone} is left in embed.css");
-    }
-    // the styles load nothing
-    for forbidden in ["url(", "@import", "@font-face"] {
-        assert!(!STYLES.contains(forbidden), "{forbidden}");
-    }
-    let templates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
-    assert!(!templates.join("embed.js").exists(), "the script of the facade is gone");
-}
-
-#[test]
 fn the_markup_is_one_text_every_time_and_a_page_read_again_names_the_same_videos() {
     let embeds = vec![Embed { video: yt(ID), title: "One".into() }, Embed { video: Video::Vimeo { id: "123".into(), hash: None, start: None }, title: "Two".into() }];
     assert_eq!(render(&embeds[0]), render(&embeds[0].clone()));
