@@ -8,7 +8,7 @@
 //! same options. The files the job collects and the report of the job are uploaded and come back into `--collect` and `--json-to`.
 //!
 //! Never offloaded: a job whose steps name a secret (no secret goes to a forge, and the workflow of the forge holds none), a job with
-//! a step that publishes, a job that calls another workflow, a job whose assumed files are more than 20 MB (the branch holds them).
+//! a step that publishes, a job that calls another workflow, a job whose assumed files are more than 20 MiB (the branch holds them).
 //! The job then stays where it is, and the message says which rule held it back.
 
 use std::{
@@ -182,7 +182,7 @@ pub fn gather(assume: &[(String, PathBuf)], most_bytes: u64) -> Result<Vec<Extra
                 *bytes += meta.len();
                 if *bytes > most_bytes || out.len() >= MOST_EXTRA_FILES {
                     return Err(format!(
-                        "the files the job assumes are more than {} MB or {MOST_EXTRA_FILES} files (at {}): the branch of the forge does not take them",
+                        "the files the job assumes are more than {} MiB or {MOST_EXTRA_FILES} files (at {}): the branch of the forge does not take them",
                         most_bytes / (1024 * 1024),
                         path.display()
                     ));
@@ -391,7 +391,7 @@ pub fn command(store: &Store, node_name: &str, offer: Offer, secrets: &BTreeSet<
     if let Some(why) = refusal(secrets, publishers, reusable) {
         return Err(not_offloaded(why));
     }
-    // the folders of --assume go into the branch: more than 20 MB of them is a reason to keep the job where its files are
+    // the folders of --assume go into the branch: more than 20 MiB of them is a reason to keep the job where its files are
     let extras = gather(offer.assume, MOST_EXTRA_BYTES).map_err(not_offloaded)?;
     let node = ForgeNode::load(store, node_name)?;
     let github = Github::new(store, &node, &RealGh);

@@ -577,7 +577,7 @@ impl Job {
     }
 
     /// Notes how long the log is now, when it has grown since the last note: a line `<bytes> <ms>` of `log.times`. The
-    /// notes stop at 4 MB, which is more than a day of output.
+    /// notes stop at 4 MiB, which is more than a day of output.
     pub fn mark_log(&self) {
         const MOST_NOTE_BYTES: u64 = 4 << 20;
         let size = fs::metadata(self.log_path()).map_or(0, |m| m.len());

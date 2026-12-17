@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! [disk]
-//! max_mb = 20480          # the disk maximum of this machine, in MB
+//! max_mb = 20480          # the disk maximum of this machine, in MiB
 //! [mesh]
 //! relay = "https://..."   # a relay of your own; absent: none (no public relay is ever asked)
 //! request_minutes = 10    # how long a request to join stays open (1 to 60)
@@ -22,7 +22,7 @@ use std::{fs, path::Path};
 
 use crate::job::Store;
 
-/// The smallest disk maximum a setting may name, in MB: a job's files and a tool do not fit below it.
+/// The smallest disk maximum a setting may name, in MiB: a job's files and a tool do not fit below it.
 pub const MIN_DISK_MB: u64 = 512;
 /// The most of the disk the maximum may be, in percent.
 pub const MAX_DISK_PERCENT: u64 = 90;
@@ -75,7 +75,7 @@ pub fn parse(text: &str, name: &str) -> Settings {
     if let Some(disk) = table.get("disk").and_then(toml::Value::as_table) {
         match disk.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.disk_max_mb = Some(mb as u64),
-            Some(_) => eprintln!("AzCI: {name}: [disk] max_mb must be a whole number of MB above 0, ignored"),
+            Some(_) => eprintln!("AzCI: {name}: [disk] max_mb must be a whole number of MiB above 0, ignored"),
             None => {}
         }
     }
@@ -87,7 +87,7 @@ pub fn parse(text: &str, name: &str) -> Settings {
         }
         match jobs.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.jobs_max_mb = Some(mb as u64),
-            Some(_) => eprintln!("AzCI: {name}: [jobs] max_mb must be a whole number of MB above 0, ignored"),
+            Some(_) => eprintln!("AzCI: {name}: [jobs] max_mb must be a whole number of MiB above 0, ignored"),
             None => {}
         }
     }
@@ -176,22 +176,22 @@ fn disk_columns(dir: &Path) -> Option<(u64, u64)> {
     crate::system::disk_kb(at)
 }
 
-/// A disk maximum in MB brought into its range for the disk `dir` is on: the floor, and 90 percent of the disk. The
+/// A disk maximum in MiB brought into its range for the disk `dir` is on: the floor, and 90 percent of the disk. The
 /// second item says what was changed.
 pub fn clamp_disk_mb(mb: u64, dir: &Path) -> (u64, Option<String>) {
     if mb < MIN_DISK_MB {
-        return (MIN_DISK_MB, Some(format!("the disk maximum {mb} MB is below the floor of {MIN_DISK_MB} MB; {MIN_DISK_MB} MB is used")));
+        return (MIN_DISK_MB, Some(format!("the disk maximum {mb} MiB is below the floor of {MIN_DISK_MB} MiB; {MIN_DISK_MB} MiB is used")));
     }
     if let Some(total_kb) = disk_total_kb(dir) {
         let ceiling = total_kb / 1024 / 100 * MAX_DISK_PERCENT;
         if ceiling >= MIN_DISK_MB && mb > ceiling {
-            return (ceiling, Some(format!("the disk maximum {mb} MB is over {MAX_DISK_PERCENT} percent of this disk; {ceiling} MB is used")));
+            return (ceiling, Some(format!("the disk maximum {mb} MiB is over {MAX_DISK_PERCENT} percent of this disk; {ceiling} MiB is used")));
         }
     }
     (mb, None)
 }
 
-/// The disk maximum from `ci.toml`, in MB, already in its range. Tells what it changed on stderr. `None`: not set.
+/// The disk maximum from `ci.toml`, in MiB, already in its range. Tells what it changed on stderr. `None`: not set.
 /// Called by `cache::default_limit` after the environment variable and before the tenth of the disk.
 pub fn disk_max_mb_setting() -> Option<u64> {
     let store = Store::open_default().ok()?;
@@ -273,7 +273,7 @@ pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), Str
     fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `20G`, `20480`, `512M`: a size in MB. Whole numbers only; the unit is M (default) or G or T.
+/// `20G`, `20480`, `512M`: a size in MiB. Whole numbers only; the unit is M (default) or G or T, also written MB, MiB, GB, GiB, TB, TiB.
 #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn parse_size_mb(text: &str) -> Result<u64, String> {
     let text = text.trim();
@@ -283,9 +283,9 @@ pub fn parse_size_mb(text: &str) -> Result<u64, String> {
     };
     let number: u64 = digits.parse().map_err(|_| format!("{text:?} is not a size: write 20480, 512M or 20G"))?;
     let times = match unit.to_ascii_uppercase().as_str() {
-        "" | "M" | "MB" => 1,
-        "G" | "GB" => 1024,
-        "T" | "TB" => 1024 * 1024,
+        "" | "M" | "MB" | "MIB" => 1,
+        "G" | "GB" | "GIB" => 1024,
+        "T" | "TB" | "TIB" => 1024 * 1024,
         _ => return Err(format!("{text:?} is not a size: write 20480, 512M or 20G")),
     };
     number.checked_mul(times).ok_or_else(|| format!("{text:?} is too large"))

@@ -359,7 +359,7 @@ ls"), None);
     // a library that fails in WASM is not found by reading: it needs a run
     assert!(Reason::ALL.contains(&Reason::WasmLibFails));
     let (_, why) = guest_reason("cargo test -p azul-layout", Shell::Bash, &lanes).unwrap();
-    assert!(why.contains("azul_layout (7828 MB) over the 4096 MB of a wasm instance") && why.contains("48931342951"), "{why}");
+    assert!(why.contains("azul_layout (7828 MiB) over the 4096 MiB of a wasm instance") && why.contains("48931342951"), "{why}");
 }
 
 #[test]
@@ -381,7 +381,7 @@ jobs:
     let options = Options { keep_going: true, ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
     assert_eq!(report.blockers.len(), 2);
-    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MB)"), "{}", report.blockers[0].native);
+    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MiB)"), "{}", report.blockers[0].native);
     assert!(report.blockers[1].native.starts_with("unknown, needs a look: exit 1"), "{}", report.blockers[1].native);
     assert_eq!(reasons_text(&report), "memory 1, unknown 1");
     assert!(line(&report).contains("reasons: memory 1, unknown 1"), "{}", line(&report));

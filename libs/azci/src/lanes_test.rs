@@ -49,8 +49,8 @@ fn the_built_in_numbers_are_data_and_load() {
     assert!(lanes.native_lane);
     assert!(lanes.source.contains("48931342951"));
     assert!(lanes.line().contains("3.4 times the native time"), "{}", lanes.line());
-    assert!(lanes.line().contains("native lane (a node with 16384 MB"), "{}", lanes.line());
-    assert!(lanes.line().contains("670 MB for each process and 530 MB for the node"), "{}", lanes.line());
+    assert!(lanes.line().contains("native lane (a node with 16384 MiB"), "{}", lanes.line());
+    assert!(lanes.line().contains("670 MiB for each process and 530 MiB for the node"), "{}", lanes.line());
     assert!(lanes.line().contains("percent of the compile seconds"), "{}", lanes.line());
 }
 
@@ -71,7 +71,7 @@ fn a_file_with_wrong_numbers_says_which() {
         (with("memory_cap_mb = 1000", "memory_cap_mb = 3"), "number of megabytes"),
         (with("[model]", "[nomodel]"), "no [model]"),
         (with("big-app = [\"big\", \"mid\"]", "big-app = [\"big\", \"ghost\"]"), "ghost, which has no [[crate]]"),
-        (with("build = [900, 50]", "build = [900]"), "is not [peak MB, seconds]"),
+        (with("build = [900, 50]", "build = [900]"), "is not [peak MiB, seconds]"),
         (with("name = \"mid\"", "name = \"big\""), "listed twice"),
         (with("name = \"mid\"", "name = \"a b\""), "no valid name"),
     ] {
@@ -197,8 +197,8 @@ fn the_number_of_rustc_that_fit_on_a_node_counts_the_private_part_each_and_the_s
     assert_eq!(lanes.rustc_fit(128 << 10, 7828), 15);
     assert_eq!(lanes.rustc_fit(100, 139), 0, "a node smaller than the shared part holds none");
     let text = lanes.fit_text(32 << 10);
-    assert!(text.starts_with("32 GB: 39 rustc of 139 MB (median), 34 of 257 MB (90th), 20 of 902 MB (99th), 3 of 7828 MB"), "{text}");
-    assert!(lanes.fit_text(128 << 10).contains("128 GB: 161 rustc of 139 MB"));
+    assert!(text.starts_with("32 GiB: 39 rustc of 139 MiB (median), 34 of 257 MiB (90th), 20 of 902 MiB (99th), 3 of 7828 MiB"), "{text}");
+    assert!(lanes.fit_text(128 << 10).contains("128 GiB: 161 rustc of 139 MiB"));
     // the heap is the native one times the ratio
     let double = lanes.clone().with_ratios(None, Some(2.0)).unwrap();
     assert_eq!(double.rustc_fit(32 << 10, 139), 32238 / (278 + 670));

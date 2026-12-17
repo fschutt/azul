@@ -517,7 +517,7 @@ fn the_plan_without_a_network_says_so() {
     let store = Store { root: checkout().join(format!("target/azci-plan-{}", std::process::id())) };
     let view = View::of(&plan.nodes, &costs);
     let text = plan.text_local(&view, &CacheView::of(&store, &plan));
-    assert!(text.starts_with("not connected to a remote network: jobs can only run on this machine (8 cores, 16 GB)"), "{text}");
+    assert!(text.starts_with("not connected to a remote network: jobs can only run on this machine (8 cores, 16 GiB)"), "{text}");
     assert!(text.contains("6 jobs, 2 levels. 4 can start at once; the other 2 wait for their `needs`."), "{text}");
     assert!(text.contains("longest chain: a > b (2 jobs)"), "{text}");
     assert!(text.contains("this machine runs 2 jobs at a time (8 cores, jobs ask for 4)"), "{text}");
@@ -909,9 +909,9 @@ fn the_wasm_lane_takes_the_speed_ratio_longer_for_the_compile_and_the_native_lan
     // the cost model has no steps: the two jobs that compile count as compile as a whole
     assert_eq!(plan.compile_unknown(), 2);
     let text = plan.lanes_text();
-    assert!(text.contains("1 jobs compile a crate over the cap (azul (4962 MB), azul_layout (5346 MB)); 1 of them run in the native lane, 0 cannot run"), "{text}");
-    assert!(text.contains("32 GB: 39 rustc of 139 MB (median)"), "{text}");
-    assert!(text.contains("128 GB: 161 rustc of 139 MB (median)"), "{text}");
+    assert!(text.contains("1 jobs compile a crate over the cap (azul (4962 MiB), azul_layout (5346 MiB)); 1 of them run in the native lane, 0 cannot run"), "{text}");
+    assert!(text.contains("32 GiB: 39 rustc of 139 MiB (median)"), "{text}");
+    assert!(text.contains("128 GiB: 161 rustc of 139 MiB (median)"), "{text}");
 }
 
 #[test]
@@ -1088,7 +1088,7 @@ fn a_job_that_does_not_fit_a_small_node_says_how_much_it_holds() {
     let node = "[[node]]\narch = \"x64\"\nname = \"tiny\"\ncores = 4\nmemory_gb = 4\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
     let plan = plan_with(flow, costs, node, Some(lanes()));
     assert_eq!(plan.unrunnable.len(), 1);
-    assert!(plan.unrunnable[0].1.iter().any(|r| r.contains("hold 4087 MB at once, and the node has 3566 MB left")), "{:?}", plan.unrunnable);
+    assert!(plan.unrunnable[0].1.iter().any(|r| r.contains("hold 4087 MiB at once, and the node has 3566 MiB left")), "{:?}", plan.unrunnable);
 }
 
 #[test]
@@ -1097,7 +1097,7 @@ fn a_job_over_the_cap_cannot_run_without_the_native_lane_and_what_needs_it_waits
     lanes.native_lane = false;
     let plan = lane_plan(LANE_NETWORK, Some(lanes));
     let (_, why) = plan.unrunnable.iter().find(|(i, _)| plan.jobs[*i].name == "heavy").unwrap();
-    assert!(why.iter().any(|r| r.contains("azul_layout (5346 MB) is over the 4096 MB of a wasm step, and the native lane is off")), "{why:?}");
+    assert!(why.iter().any(|r| r.contains("azul_layout (5346 MiB) is over the 4096 MiB of a wasm step, and the native lane is off")), "{why:?}");
     assert_eq!(plan.blocked, [index(&plan, "after_heavy")]);
     assert_eq!(plan.placed_count(), 1);
     assert_eq!(plan.native_lane_jobs(), 0);
@@ -1110,7 +1110,7 @@ fn the_native_lane_needs_memory_native_steps_and_the_lockdown() {
     let no_lockdown = LANE_NETWORK.replace("lockdown = true\n", "");
     let plan = lane_plan(&no_lockdown, Some(lanes()));
     let (_, why) = plan.unrunnable.iter().find(|(i, _)| plan.jobs[*i].name == "heavy").unwrap();
-    assert!(why.iter().any(|r| r.contains("needs the native lane, a node with 16384 MB that allows native steps and has the lockdown")), "{why:?}");
+    assert!(why.iter().any(|r| r.contains("needs the native lane, a node with 16384 MiB that allows native steps and has the lockdown")), "{why:?}");
     // the lockdown and the permission, but 8 GB
     let small = LANE_NETWORK.replace("memory_gb = 64", "memory_gb = 8");
     let plan = lane_plan(&small, Some(lanes()));
@@ -1484,4 +1484,14 @@ fn a_command_that_needs_kvm_is_planned_on_a_node_with_kvm_only() {
     // the same words inside bash -c, and a command with no flag for it
     assert_eq!(plan_command(&options, "bash -c 'qemu-kvm disk.img'", &catalogue(), &costs, &without).unwrap(), 3);
     assert_eq!(plan_command(&options, "git status", &catalogue(), &costs, &without).unwrap(), 0);
+}
+
+#[test]
+fn bytes_and_memory_are_told_in_mebibytes_and_gibibytes() {
+    assert_eq!(bytes_text(300 << 20), "300 MiB");
+    assert_eq!(bytes_text(1181116006), "1.1 GiB");
+    assert_eq!(bytes_text(1 << 19), "0");
+    assert_eq!(memory_text(16384), "16 GiB");
+    assert_eq!(memory_text(15900), "16 GiB");
+    assert_eq!(memory_text(0), "? GiB");
 }

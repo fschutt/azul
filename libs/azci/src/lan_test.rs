@@ -329,7 +329,7 @@ fn the_text_of_the_hint_is_labelled_model_output_and_joins_nothing() {
     let ahead = estimate(4, 1, Some(2.0));
     let (run_s, here_s) = here_seconds(&ahead).unwrap();
     let text = hint_text(&suggest(&devices, &[], run_s, here_s).unwrap(), &ahead);
-    assert!(text.contains("4 jobs run ahead of this one: about 10 min here, about 2 min on box (192.168.1.20, 8 cores, 16 GB)"), "{text}");
+    assert!(text.contains("4 jobs run ahead of this one: about 10 min here, about 2 min on box (192.168.1.20, 8 cores, 16 GiB)"), "{text}");
     assert!(text.contains("model output: the median of 3 earlier passed runs of this command; box is assumed idle and as fast as this machine; nothing was sent there"), "{text}");
     assert!(text.contains("azci node add <user>@box --lan --host-key SHA256:... --key <file>"), "{text}");
     assert!(text.contains("azci node discover"), "{text}");
@@ -403,8 +403,8 @@ fn the_table_says_for_each_machine_whether_node_add_can_reach_it() {
     assert!(row("silent").ends_with("no: port 22 does not answer from here"));
     assert!(row("up").ends_with("yes"));
     assert!(row("node").ends_with("already a node: n1"));
-    assert!(row("up").contains("linux") && row("up").contains("x64") && row("up").contains("16 GB") && row("up").contains("192.168.1.8"), "{}", row("up"));
-    assert!(row("mac").contains("macos") && row("mac").contains("arm64") && row("mac").contains(" 8 GB"), "{}", row("mac"));
+    assert!(row("up").contains("linux") && row("up").contains("x64") && row("up").contains("16 GiB") && row("up").contains("192.168.1.8"), "{}", row("up"));
+    assert!(row("mac").contains("macos") && row("mac").contains("arm64") && row("mac").contains(" 8 GiB"), "{}", row("mac"));
     let value: Value = serde_json::from_str(&discover_text(&all, &answers, &joined, true, 3)).unwrap();
     let up = value.as_array().unwrap().iter().find(|d| d["name"] == "up").unwrap();
     assert_eq!((up["node_add"].as_bool(), up["cores"].as_u64(), up["memory_mb"].as_u64(), up["address"].as_str()), (Some(true), Some(8), Some(15872), Some("192.168.1.8")));
@@ -443,10 +443,10 @@ fn a_round_of_announce_says_what_is_new_once_and_keeps_the_file() {
     let first = announce_round(&store, &mut source, wait, 1_000, &mut known, &mut told).unwrap();
     assert_eq!(first.len(), 2, "{first:?}");
     assert!(first[0].starts_with("AzCI: lan: odd: ") && first[0].contains("cores="), "{first:?}");
-    assert_eq!(first[1], "heard box: linux x64, 8 cores, 16 GB, 192.168.1.20, can be a node");
+    assert_eq!(first[1], "heard box: linux x64, 8 cores, 16 GiB, 192.168.1.20, can be a node");
     // the second round says only what it did not say before
     let second = announce_round(&store, &mut source, wait, 6_000, &mut known, &mut told).unwrap();
-    assert_eq!(second, ["heard nuc: linux x64, 4 cores, 16 GB, 192.168.1.21, can be a node"]);
+    assert_eq!(second, ["heard nuc: linux x64, 4 cores, 16 GiB, 192.168.1.21, can be a node"]);
     assert_eq!(load(&store, 6_000).unwrap().len(), 2);
     // a source that fails stops the announcement with its reason
     assert_eq!(announce_round(&store, &mut source, wait, 11_000, &mut known, &mut told), Err("the socket went away".to_string()));
