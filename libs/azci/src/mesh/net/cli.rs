@@ -26,6 +26,7 @@ use crate::{
     clock::now_s,
     job::Store,
     mesh::{firewall, listener, settings},
+    textfmt::id12,
 };
 
 use super::{
@@ -115,10 +116,6 @@ pub(super) fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     let before = args.len();
     args.retain(|a| a != flag);
     args.len() != before
-}
-
-pub(super) fn short(id: &str) -> &str {
-    id.get(..12).unwrap_or(id)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -572,7 +569,7 @@ fn print_machines(machines: &[Value]) {
                 Some(_) => ", no listener: azci join NAME starts it".to_string(),
                 None => String::new(),
             };
-            crate::say(&format!("{name:<16} {role:<9} this machine ({}), {}{listening}", short(&text(m, "id")), kvm_word(m)));
+            crate::say(&format!("{name:<16} {role:<9} this machine ({}), {}{listening}", id12(&text(m, "id")), kvm_word(m)));
         } else if m.get("online").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!(
                 "{name:<16} {role:<9} online   {} {}, {} cores, disk maximum {} MiB, {} MiB free, {} job(s) running, azci {}, epoch {}, {}",

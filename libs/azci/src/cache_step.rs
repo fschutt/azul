@@ -205,8 +205,7 @@ fn megabytes(bytes: u64) -> String {
 }
 
 fn short(id: &str) -> &str {
-    let hex = id.split_once('-').map_or(id, |(_, hex)| hex);
-    &hex[..hex.len().min(8)]
+    crate::textfmt::id8(id.split_once('-').map_or(id, |(_, hex)| hex))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

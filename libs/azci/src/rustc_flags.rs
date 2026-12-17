@@ -145,7 +145,7 @@ pub fn refused(flag: &str) -> Option<String> {
 }
 
 fn shown(flag: &str) -> String {
-    flag.chars().filter(|c| !c.is_control()).take(40).collect()
+    crate::textfmt::one_line(flag, 40)
 }
 
 /// The flags of `crate_name` in `spec`.

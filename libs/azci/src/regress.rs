@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, tool_use};
+use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, textfmt::{cut, id12}, tool_use};
 
 /// The format of `baseline.toml`.
 const BASELINE_FORMAT: i64 = 1;
@@ -617,10 +617,6 @@ pub struct Checked {
     pub hash: Option<String>,
 }
 
-fn short(hash: &str) -> &str {
-    &hash[..hash.len().min(12)]
-}
-
 /// The case held against what it printed. The baseline counts for our build and a candidate, not for stock.
 pub fn evaluate(case: &Case, out: &str, code: i64, seconds: f64, work: &Path, role: Role, baseline: &Baseline) -> Checked {
     let p = &case.pass;
@@ -677,8 +673,8 @@ pub fn evaluate(case: &Case, out: &str, code: i64, seconds: f64, work: &Path, ro
         if let Some(want) = &b.hash {
             match &hash {
                 Some(h) if h == want => {}
-                Some(h) => bad.push(format!("output hash {} differs from the baseline {}", short(h), short(want))),
-                None => bad.push(format!("output hash missing, the baseline has {}", short(want))),
+                Some(h) => bad.push(format!("output hash {} differs from the baseline {}", id12(h), id12(want))),
+                None => bad.push(format!("output hash missing, the baseline has {}", id12(want))),
             }
         }
         if let Some(s) = b.seconds {
@@ -913,14 +909,6 @@ fn read_capped(path: &Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn cut_line(line: &str) -> String {
-    if line.chars().count() > MOST_LINE {
-        format!("{}...", line.chars().take(MOST_LINE - 3).collect::<String>())
-    } else {
-        line.to_string()
-    }
-}
-
 /// One case against one engine.
 pub fn run_case(case: &Case, engine: &Engine, ctx: &Context) -> Outcome {
     let role = engine.role;
@@ -967,7 +955,7 @@ pub fn run_case(case: &Case, engine: &Engine, ctx: &Context) -> Outcome {
             }
             Ok(s) => {
                 let mut o = Outcome::plain(&case.id, role, Word::Fail, format!("the setup exited {}", s.code));
-                o.tail = read_capped(&log).lines().rev().take(TAIL_LINES).map(cut_line).collect::<Vec<_>>().into_iter().rev().collect();
+                o.tail = read_capped(&log).lines().rev().take(TAIL_LINES).map(|line| cut(line, MOST_LINE)).collect::<Vec<_>>().into_iter().rev().collect();
                 o.folder = Some(folder);
                 return o;
             }
@@ -1004,7 +992,7 @@ pub fn run_case(case: &Case, engine: &Engine, ctx: &Context) -> Outcome {
         folder: None,
     };
     if !passed {
-        outcome.tail = out.lines().rev().take(TAIL_LINES).map(cut_line).collect::<Vec<_>>().into_iter().rev().collect();
+        outcome.tail = out.lines().rev().take(TAIL_LINES).map(|line| cut(line, MOST_LINE)).collect::<Vec<_>>().into_iter().rev().collect();
     }
     if passed && !ctx.keep {
         let _ = fs::remove_dir_all(&folder);
@@ -1127,9 +1115,9 @@ pub fn moved(entry: Option<&Entry>, hash: Option<&str>, seconds: f64) -> Vec<Str
     let Some(e) = entry else { return vec!["no baseline yet".to_string()] };
     let mut lines = Vec::new();
     match (&e.hash, hash) {
-        (Some(want), Some(h)) if want != h => lines.push(format!("output hash moved: {} -> {}", short(want), short(h))),
-        (Some(want), None) => lines.push(format!("output hash gone: the baseline has {}", short(want))),
-        (None, Some(h)) => lines.push(format!("output hash {} is not in the baseline", short(h))),
+        (Some(want), Some(h)) if want != h => lines.push(format!("output hash moved: {} -> {}", id12(want), id12(h))),
+        (Some(want), None) => lines.push(format!("output hash gone: the baseline has {}", id12(want))),
+        (None, Some(h)) => lines.push(format!("output hash {} is not in the baseline", id12(h))),
         _ => {}
     }
     if let Some(s) = e.seconds {

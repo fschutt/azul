@@ -35,6 +35,7 @@ use crate::{
     clock::now_ms,
     job::{Job, Spec, State, Status, Store},
     jobhook::{self, Clock, Flags, SystemClock},
+    textfmt::{cut, one_line},
 };
 
 /// The time between two looks when neither a flag nor the table says another.
@@ -121,11 +122,7 @@ fn split_repo(text: &str) -> Option<(String, String)> {
 
 /// A text of somebody else in a line of ours: no control character, at most 60 characters.
 fn shown(text: &str) -> String {
-    let mut line: String = text.chars().take(60).map(|c| if c.is_control() { '?' } else { c }).collect();
-    if text.chars().count() > 60 {
-        line.push_str("...");
-    }
-    line
+    cut(&one_line(text, usize::MAX), 63)
 }
 
 /// The run that `what` names: a number (the repository is `--repo`, else `default_repo`), or the address of a run in the form
@@ -440,14 +437,12 @@ pub enum Seen {
     Failed(String),
 }
 
-/// One line from an error that may hold a text of somebody else.
-fn one_line(text: &str) -> String {
-    text.chars().take(300).map(|c| if c.is_control() { ' ' } else { c }).collect()
-}
+/// The most characters of an error that may hold a text of somebody else.
+const MOST_FAILURE_CHARS: usize = 300;
 
 fn full_why(full: &Full, who: &str, limit: u32, knob: &str) -> String {
     match &full.failure {
-        Some(failure) => one_line(failure),
+        Some(failure) => one_line(failure, MOST_FAILURE_CHARS),
         None => format!("{who} made {} looks at GitHub in the last hour, the most is {limit}{knob}: the next look is at {}", full.used, agent::clock(full.until_ms)),
     }
 }
@@ -476,7 +471,7 @@ pub fn look(cx: &Cx, target: &Target, own: Option<&Ledger>, cache: Option<&Cache
     let have = cache.and_then(Cache::load);
     let reply = match cx.gh.get(&target.endpoint(), have.as_ref().map(|(etag, _)| etag.as_str())) {
         Ok(reply) => reply,
-        Err(why) => return Seen::Failed(one_line(&why)),
+        Err(why) => return Seen::Failed(one_line(&why, MOST_FAILURE_CHARS)),
     };
     if let Some(remaining) = reply.remaining {
         quota.write(remaining, reply.reset.map_or(now + HOLD_UNKNOWN_MS, |s| s.saturating_mul(1000)));

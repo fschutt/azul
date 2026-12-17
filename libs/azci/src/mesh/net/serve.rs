@@ -35,6 +35,7 @@ use tokio::sync::{oneshot, Semaphore};
 
 use crate::clock::now_s;
 use crate::job::{Spec, Store};
+use crate::textfmt::id12;
 
 use super::{
     blobs::{self, BlobStore, Manifest, Served, Want},
@@ -166,10 +167,6 @@ impl Drop for StrangerSlot {
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn short(id: &str) -> &str {
-    id.get(..12).unwrap_or(id)
 }
 
 /// Writes the decision of a person about the request `handle`: `verb` is `accept`, `refuse` or `ask`, `from` is `cli` (the
@@ -759,7 +756,7 @@ impl Server {
                     // a stranger whose request still waits for a person has a stream open: the connection stays
                     Err(_) if streams.available_permits() < MAX_STREAMS => continue,
                     Err(_) => {
-                        self.say(&format!("closed a connection of {} that sat idle for {} seconds", short(&session.remote), idle.as_secs()));
+                        self.say(&format!("closed a connection of {} that sat idle for {} seconds", id12(&session.remote), idle.as_secs()));
                         conn.close(VarInt::from_u32(BUSY), b"idle");
                         break;
                     }
@@ -790,11 +787,11 @@ impl Server {
         } else if kind == "about" {
             self.about_stream(&mut send).await
         } else if session.device.is_none() {
-            self.say(&format!("refused a {kind:?} request from {}: not a member", short(&session.remote)));
+            self.say(&format!("refused a {kind:?} request from {}: not a member", id12(&session.remote)));
             refuse(&conn, &mut send, "this machine is not a member of the mesh").await
         } else if !matches!(self.list_now().map(|signed| signed.list.find(&session.remote).is_some()), Ok(true)) {
             // the list as it is at this stream: a machine that was taken out after its connection came up is refused on that connection
-            self.say(&format!("refused a {kind:?} request from {}: its machine was taken out of the list", short(&session.remote)));
+            self.say(&format!("refused a {kind:?} request from {}: its machine was taken out of the list", id12(&session.remote)));
             refuse(&conn, &mut send, "this machine was taken out of the list of members of the mesh").await
         } else {
             match kind.as_str() {
@@ -811,7 +808,7 @@ impl Server {
             }
         };
         if let Err(why) = result {
-            self.say(&format!("a request from {} failed: {why}", short(&session.remote)));
+            self.say(&format!("a request from {} failed: {why}", id12(&session.remote)));
             let _ = send_json(&mut send, &json!({"t": "error", "why": why})).await;
         }
         let _ = send.finish();
@@ -907,7 +904,7 @@ impl Server {
                 send_json(send, &json!({"t": "ok", "epoch": list.epoch, "kept": kept})).await
             }
             Err(why) => {
-                self.say(&format!("a list from {} was refused: {why}", short(&session.remote)));
+                self.say(&format!("a list from {} was refused: {why}", id12(&session.remote)));
                 send_json(send, &json!({"t": "error", "why": why})).await
             }
         }

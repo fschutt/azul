@@ -20,6 +20,7 @@ use std::{fs, io, path::Path};
 use crate::{
     job::{Job, Spec, State, Status, Store},
     runner,
+    textfmt::one_line,
 };
 
 /// What the job folder knows of the box.
@@ -35,22 +36,17 @@ pub struct Record {
     pub note: String,
 }
 
-/// A value of the record: one line, without control characters.
-fn one_line(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
-}
-
 impl Record {
     pub fn to_text(&self) -> String {
-        let mut text = format!("node={}\n", one_line(&self.node));
+        let mut text = format!("node={}\n", one_line(&self.node, usize::MAX));
         if let Some(job) = &self.job {
-            text.push_str(&format!("job={}\n", one_line(job)));
+            text.push_str(&format!("job={}\n", one_line(job, usize::MAX)));
         }
         if let Some(out) = &self.out {
-            text.push_str(&format!("out={}\n", one_line(out)));
+            text.push_str(&format!("out={}\n", one_line(out, usize::MAX)));
         }
         if !self.note.is_empty() {
-            text.push_str(&format!("note={}\n", one_line(&self.note)));
+            text.push_str(&format!("note={}\n", one_line(&self.note, usize::MAX)));
         }
         text
     }

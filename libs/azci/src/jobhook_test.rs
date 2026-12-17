@@ -293,10 +293,10 @@ fn the_answer_is_one_line_with_the_failed_step_and_the_command_for_the_log() {
     assert!(text.ends_with(&format!("The whole log: azci logs {}", injected.code)), "{text}");
     // a text of any length is cut to the limit at a character, and says so
     let long = "\u{e9}".repeat(3000);
-    let cut = cut_text(&long);
+    let cut = cut_bytes(&long, MOST_TEXT_BYTES);
     assert!(cut.len() <= MOST_TEXT_BYTES && cut.ends_with("..."), "{}", cut.len());
     assert!(cut.starts_with("\u{e9}\u{e9}"));
-    assert_eq!(cut_text("short"), "short");
+    assert_eq!(cut_bytes("short", MOST_TEXT_BYTES), "short");
     // a command of any length is short in the answer
     let big = job(&store, &"y".repeat(5000), Status::Failed, Some(1));
     assert!(digest_text(&store, &big, &big.state(), Event::Fail).len() < 300);

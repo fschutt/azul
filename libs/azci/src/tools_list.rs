@@ -523,8 +523,8 @@ impl Guard {
 /// The first digits of a digest, for a line.
 fn short(digest: &str) -> String {
     match digest.split_once(':') {
-        Some((kind, hex)) => format!("{kind}:{}", hex.chars().take(8).collect::<String>()),
-        None => digest.chars().take(8).collect(),
+        Some((kind, hex)) => format!("{kind}:{}", crate::textfmt::id8(hex)),
+        None => crate::textfmt::id8(digest).to_string(),
     }
 }
 

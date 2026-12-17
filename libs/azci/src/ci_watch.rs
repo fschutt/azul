@@ -27,6 +27,7 @@ use crate::{
     ci_files, ci_run,
     job::{Code, Store},
     service::{self, Manager, Unit},
+    textfmt::id8,
 };
 
 pub const DEFAULT_EVERY_S: u64 = 60;
@@ -367,10 +368,6 @@ pub fn accepted(extra: &[String], any: bool, remote: &str, git: &dyn Git) -> (Ac
     (Accepted { any: false, accounts, incomplete }, lines)
 }
 
-fn short(sha: &str) -> &str {
-    sha.get(..8).unwrap_or(sha)
-}
-
 /// `1 ref`, `2 refs`.
 fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -429,7 +426,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         if let Some(active) = state.active.remove(reference) {
             if watch.runs.going(active.run) {
                 watch.runs.stop(active.run);
-                lines.push(format!("{reference}: run {} of {} stopped, {} is newer", active.run, short(&active.sha), short(sha)));
+                lines.push(format!("{reference}: run {} of {} stopped, {} is newer", active.run, id8(&active.sha), id8(sha)));
             }
         }
         // the runs that go are counted at each ref: a run that ended frees its place
@@ -484,7 +481,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
                         (&author.who, format!("is by {}", author.who.login))
                     };
                     let login = &account.login;
-                    let mut line = format!("{reference}: {} {why}, who is not one of {}: not run (--accept {login} adds the account)", short(sha), watch.accept.names());
+                    let mut line = format!("{reference}: {} {why}, who is not one of {}: not run (--accept {login} adds the account)", id8(sha), watch.accept.names());
                     // the ids come from two APIs of GitHub (the REST API for the accounts of the policy, gh for an author): the same login with
                     // another id is a renamed or squatted account, or one account under two spellings of its id, and in both cases it stays unrun
                     if let Some(known) = watch.accept.accounts.iter().find(|a| a.login.eq_ignore_ascii_case(login) && a.id.as_ref().is_some_and(|id| *id != account.id)) {
@@ -505,7 +502,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         let fetched = match watch.git.fetch(&watch.remote, reference) {
             Ok(fetched) if fetched == *sha => fetched,
             Ok(fetched) => {
-                lines.push(format!("{reference}: moved from {} to {} while it was fetched; taken at the next look", short(sha), short(&fetched)));
+                lines.push(format!("{reference}: moved from {} to {} while it was fetched; taken at the next look", id8(sha), id8(&fetched)));
                 continue;
             }
             Err(why) => {
@@ -515,11 +512,11 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         };
         match watch.runs.start(&watch.word, &fetched) {
             Ok(run) => {
-                lines.push(format!("{reference}: {} is new, {} runs it as run {run}", short(&fetched), watch.word));
+                lines.push(format!("{reference}: {} is new, {} runs it as run {run}", id8(&fetched), watch.word));
                 state.active.insert(reference.clone(), Active { sha: fetched, run });
                 seen.insert(reference.clone(), sha.clone());
             }
-            Err(why) => lines.push(format!("{reference}: the run of {} did not start: {why}", short(&fetched))),
+            Err(why) => lines.push(format!("{reference}: the run of {} did not start: {why}", id8(&fetched))),
         }
     }
     if !waiting.is_empty() {

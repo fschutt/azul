@@ -15,10 +15,11 @@ use crate::{
     job::Store,
     mesh::{firewall, listener, settings},
     node::{parse_target, Node},
+    textfmt::id12,
 };
 
 use super::{
-    cli::{runtime, short, take_flag, take_value},
+    cli::{runtime, take_flag, take_value},
     client::{self, Announced, Direct, JoinWant},
     devices::{self, clean_name},
     endpoint::{self, Lan},
@@ -228,7 +229,7 @@ pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         crate::say(&format!(
             "removed \"{}\" ({}) from {}; the list of members is at epoch {}. The machine is refused from its next connection.",
             gone.name,
-            short(&gone.id),
+            id12(&gone.id),
             committed.list.name,
             committed.list.epoch
         ));

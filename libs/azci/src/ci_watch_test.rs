@@ -203,7 +203,7 @@ fn a_new_commit_is_run_once() {
     look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
     git.set("refs/heads/main", sha(2));
     let lines = look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
-    assert_eq!(lines, [format!("refs/heads/main: {} is new, ci:push runs it as run {}", short(&sha(2)), c(1))]);
+    assert_eq!(lines, [format!("refs/heads/main: {} is new, ci:push runs it as run {}", id8(&sha(2)), c(1))]);
     assert_eq!(runs.started.borrow().as_slice(), [("ci:push".to_string(), sha(2))]);
     // the same commit at the next look: no run
     assert!(look(&watch(&git, &runs, "ci:push"), &mut state).unwrap().is_empty());
@@ -222,7 +222,7 @@ fn a_newer_commit_stops_the_run_of_the_earlier_one() {
     git.set("refs/heads/main", sha(3));
     let lines = look(&w, &mut state).unwrap();
     assert_eq!(runs.stopped.borrow().as_slice(), [c(1)]);
-    assert_eq!(lines[0], format!("refs/heads/main: run {} of {} stopped, {} is newer", c(1), short(&sha(2)), short(&sha(3))));
+    assert_eq!(lines[0], format!("refs/heads/main: run {} of {} stopped, {} is newer", c(1), id8(&sha(2)), id8(&sha(3))));
     assert_eq!(runs.started.borrow().len(), 2);
     assert_eq!(state.active["refs/heads/main"], Active { sha: sha(3), run: c(2) });
 }
@@ -594,7 +594,7 @@ fn the_owner_and_the_own_login_run_by_default_and_a_stranger_is_refused_in_one_l
     let (mut state, lines) = changed(&git, &runs, &accept, 3);
     println!("{}", lines.join("\n"));
     assert_eq!(runs.started.borrow().len(), 2, "the owner and the own login run, whatever the case of a name is");
-    assert_eq!(lines[0], format!("refs/pull/1/head: {} is by stranger, who is not one of owner, me: not run (--accept stranger adds the account)", short(&sha(2))));
+    assert_eq!(lines[0], format!("refs/pull/1/head: {} is by stranger, who is not one of owner, me: not run (--accept stranger adds the account)", id8(&sha(2))));
     assert_eq!(lines.len(), 3);
     // a refused head is asked once and stays refused: the next looks leave it alone
     let asked = git.asked.borrow().len();
@@ -938,7 +938,7 @@ fn a_pull_request_whose_head_repository_belongs_to_another_account_is_refused() 
     assert_eq!(runs.started.borrow().len(), 1, "{lines:?}");
     assert_eq!(
         lines[0],
-        format!("refs/pull/1/head: {} has its head in a repository of stranger, who is not one of owner, me: not run (--accept stranger adds the account)", short(&sha(2)))
+        format!("refs/pull/1/head: {} has its head in a repository of stranger, who is not one of owner, me: not run (--accept stranger adds the account)", id8(&sha(2)))
     );
 }
 
@@ -1010,7 +1010,7 @@ fn a_fetch_that_names_another_commit_than_the_listed_one_is_taken_at_the_next_lo
     git.set("refs/heads/main", sha(2));
     git.moved.borrow_mut().insert("refs/heads/main".to_string(), sha(3));
     let lines = look(&w, &mut state).unwrap();
-    assert_eq!(lines, [format!("refs/heads/main: moved from {} to {} while it was fetched; taken at the next look", short(&sha(2)), short(&sha(3)))]);
+    assert_eq!(lines, [format!("refs/heads/main: moved from {} to {} while it was fetched; taken at the next look", id8(&sha(2)), id8(&sha(3)))]);
     assert!(runs.started.borrow().is_empty(), "a commit whose author stayed unasked stays unrun");
     git.moved.borrow_mut().clear();
     look(&w, &mut state).unwrap();

@@ -88,6 +88,7 @@ mod native_setup;
 mod node;
 mod environment;
 mod fsio;
+mod textfmt;
 #[cfg(test)]
 mod scratch;
 mod nodehome;
@@ -855,12 +856,7 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
 
 /// The first line of a command, short enough for a table.
 fn short(command: &str) -> String {
-    let line = command.lines().next().unwrap_or("");
-    let mut short: String = line.chars().take(60).collect();
-    if short.len() < command.len() {
-        short.push_str(" ...");
-    }
-    short
+    textfmt::first_line(command, 60)
 }
 
 /// The table of the jobs, the newest first; with `node`, the jobs that run on that member of the mesh.

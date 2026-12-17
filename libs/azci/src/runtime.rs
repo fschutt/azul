@@ -263,7 +263,7 @@ fn is_the_pin(pin: &str, found: &str, target: &str) -> Result<(), String> {
     if found == pin {
         return Ok(());
     }
-    let short = |digest: &str| digest.chars().take(19).collect::<String>();
+    let short = |digest: &str| crate::textfmt::head(digest, 19).to_string();
     Err(format!(
         "the Wasmer of the tool store for {target} ({}) is not the pinned engine ({}): AZCI_WASMER names a Wasmer of your own",
         short(found),
@@ -378,7 +378,7 @@ pub fn build_id(store: &Store) -> String {
         None => (binary(store), target(std::env::consts::OS, std::env::consts::ARCH).and_then(|target| pinned_in(MANIFEST, target))),
     };
     let said = WasmerChild::new(&program).version();
-    let short = |digest: &str| digest.chars().take(23).collect::<String>();
+    let short = |digest: &str| crate::textfmt::head(digest, 23).to_string();
     match (said, pinned) {
         (Some(said), Some(digest)) => format!("{said} (pinned {})", short(&digest)),
         (Some(said), None) => format!("{said} (named in AZCI_WASMER)"),

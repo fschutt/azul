@@ -14,6 +14,7 @@ use crate::{
     clock::now_ms,
     job::{Store},
     node::{self, Node},
+    textfmt::id12,
 };
 
 /// The number of the protocol of the `__` commands (`__receive`, `__wait`, `__outputs`, `__state`, `__has-tool`, ...). It
@@ -660,10 +661,6 @@ fn hex_of(text: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn short(digest: &str) -> &str {
-    digest.get(..12).unwrap_or(digest)
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // `azci node update`
 
@@ -765,13 +762,13 @@ pub fn update_node(
         return Outcome::Current(format!(
             "the program there is {} already (sha384 {})",
             program.file.display(),
-            short(&program.sha384)
+            id12(&program.sha384)
         ));
     }
     if dry_run {
         return Outcome::Planned(vec![
             format!("the node runs {}, a {os} {arch} machine", shown(&before)),
-            format!("send {} ({} bytes, sha384 {})", program.file.display(), program.bytes, short(&program.sha384)),
+            format!("send {} ({} bytes, sha384 {})", program.file.display(), program.bytes, id12(&program.sha384)),
             "check the sha384 on the node, ask again for running jobs, let the new program check the folders of the node, keep the old program as ~/.local/bin/azci.prev".to_string(),
             "replace ~/.local/bin/azci in one rename, run a smoke job; the old program goes back if it fails".to_string(),
         ]);
@@ -787,8 +784,8 @@ pub fn update_node(
         fleet.discard(name);
         return Outcome::Failed(format!(
             "the copy on the node has the sha384 {}, the file here {}: nothing was replaced",
-            short(&sent),
-            short(&program.sha384)
+            id12(&sent),
+            id12(&program.sha384)
         ));
     }
     match fleet.running(name) {
@@ -825,7 +822,7 @@ pub fn update_node(
     }
     fleet.sent(name, &program.sha384);
     let after = fleet.facts(name).map(|text| parse_reported(&text)).unwrap_or_default();
-    let now_runs = if after.azci.is_empty() { format!("sha384 {}", short(&program.sha384)) } else { after.azci.clone() };
+    let now_runs = if after.azci.is_empty() { format!("sha384 {}", id12(&program.sha384)) } else { after.azci.clone() };
     Outcome::Updated(format!(
         "{} -> {now_runs} ({}, {}, sha384 checked before and after the rename, old program kept as ~/.local/bin/azci.prev)",
         shown(&before),

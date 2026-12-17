@@ -26,12 +26,7 @@ pub fn is_hosted(name: &str) -> bool {
 
 /// The text of a name for a message: cut at 40 characters.
 fn shown(name: &str) -> String {
-    let cut: String = name.chars().take(40).collect();
-    if cut.chars().count() < name.chars().count() {
-        format!("{cut}...")
-    } else {
-        cut
-    }
+    crate::textfmt::cut(name, 43)
 }
 
 /// The name in lower case when it is a good name for a network; a sentence that says what to type otherwise.

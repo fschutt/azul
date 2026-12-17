@@ -379,12 +379,7 @@ pub fn replay(steps: &[StepTrace], rules: Rules) -> Schedule {
 }
 
 fn short(text: &str) -> String {
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() > 70 {
-        format!("{}...", line.chars().take(67).collect::<String>())
-    } else {
-        line
-    }
+    crate::textfmt::cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), 70)
 }
 
 /// The steps without the paths that contain one of `ignore`: a cache a program writes and reads (`__pycache__`) is not a
