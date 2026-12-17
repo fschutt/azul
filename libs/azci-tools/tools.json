@@ -1306,6 +1306,40 @@
     { "name": "xvfb", "get": "no", "why": "No X server under WASIX." },
     { "name": "gdb, lldb", "get": "no", "why": "No native debugging under WASIX." },
     { "name": "mingw, msvc", "get": "no", "why": "Windows toolchains." },
-    { "name": "java, ocaml, nim, odin, dmd, racket, swift", "get": "no", "why": "Binding tests that load the native libazul." }
+    { "name": "java, ocaml, nim, odin, dmd, racket, swift", "get": "no", "why": "Binding tests that load the native libazul." },
+    {
+      "name": "wild",
+      "version": "0.11.0",
+      "needed_by": "ld, ld.lld, ld.wild and wild in a step: a static x86-64 Linux link without a native linker (ELF toolchain draft of 17 Dec 2026)",
+      "get": "fork",
+      "fork": {
+        "repo": "https://github.com/fschutt/wild",
+        "branch": "ci-wip/wasi-pwd",
+        "commit": "743068819679ecd1459cd2da1830104112c036df",
+        "base": "https://github.com/wild-linker/wild at 0d47817b995e520e15be98486731089770bf6623"
+      },
+      "patches": [
+        "743068819679ecd1459cd2da1830104112c036df: wasi: start in the directory named by PWD (wild/src/main.rs, 7 lines)"
+      ],
+      "license": "MIT OR Apache-2.0",
+      "build": "cargo +1.100.1 build --release --target wasm32-wasip1 -p wild-linker --no-default-features --features fork,plugins,wasm",
+      "module_sha256": "1c3c64cd6eb147f2b2b7d4a7912b5e8a507d7f73e24e403169ea120c28369c34",
+      "package": "azlin/wild 0.11.0, one module wild.wasm, made by `wasmer package build` of 7.6.0",
+      "sha256": "f69d53e91c85ec0503ef1af70fd847832b30d81b4ed6a632be1da893abb2af91",
+      "commands": [
+        "ld",
+        "ld.lld",
+        "ld.wild",
+        "wild"
+      ],
+      "smoke": {
+        "entrypoint": "ld",
+        "args": [
+          "--version"
+        ],
+        "expect": "Wild 0d47817b995e520e15be98486731089770bf6623"
+      },
+      "measured": "static glibc hello linked in a bash step, 777920 bytes, sha256 1296dda9c2ecaee0e362bd44ef68850ab2564dd532284e930a06f8bcd4646d82 on two runs; the output has no execute bit until fd-chmod.patch (wild branch ci-wip/wasi-chmod, feature wasix-chmod)"
+    }
   ]
 }
