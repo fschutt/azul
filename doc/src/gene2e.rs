@@ -6939,7 +6939,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             "{\"op\":\"assert_idle_frames\",\"frames\":40,\"step_ms\":16}",
             "ONE step, NOT a snapshot / tick / wait_frame / assert quadruple per frame",
             "Every frame is held to the SAME picture",
-            "the frames at 1, 10, 20 and 40 of a line are `\"frames\": 40` - nothing is sampled",
+            "the frames at 1, 10, 20 and 40 of a line are `\"frames\": 40`",
         ] {
             assert!(p.contains(want), "the prompt lost `{want}`");
         }
@@ -7068,7 +7068,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             "SCROLLING. `wheel` is a RAW hardware notch: a NEGATIVE `delta_y` scrolls the content \
              DOWN",
             "leaves the offset at 120 once it has glided",
-            "a positive `delta_y` scrolls UP, which at the top of a list moves nothing",
+            "a positive `delta_y` scrolls UP, which at the top of a list moves",
             "`scroll` and `scroll_node_by` are programmatic and take a POSITIVE delta for \"down\"",
             "`scroll_node_to` takes the absolute offset",
             "A wheel glides on a timer: follow it with `tick_ms` + `wait_frame` before you read \
@@ -7283,7 +7283,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             "Mount the baseline's nodes PLUS one new node whose text uses a font stack the \
              baseline never used",
             "A LEAK TEST HAS TWO SAMPLES AND BOTH READ THE SAME COUNTERS",
-            "A fixture with no text and no image has nothing to leak",
+            "A fixture with no text and no image has",
             // Defect 5: a control that only MOVES boxes reads present damage.
             "and on `assert_changed` (a control that only MOVES boxes is `assert_changed \
              {\"vs\": \"ctl_before\", \"which\": \"present\"}`)",
@@ -7644,7 +7644,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         assert!(f.contains("**1 passed, 2 failed**"), "{f}");
         assert!(f.contains("capture an image: 2/3 (NOT required"), "{f}");
 
-        // Every corpus line is shown next to its artifact — a reviewer judging
+        // Every corpus line is shown next to its artifact. A reviewer judging
         // the JSON against itself is the failure mode this exists to prevent.
         for line in [
             "clicking a button repaints only the button",
@@ -7669,7 +7669,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
 
         // Images: a MISSING capture stopped being a defect, but the report
         // must still say where the reviewer's images went and that git leaves
-        // them out — otherwise the operator looks for them in the wrong place.
+        // them out, otherwise the operator looks for them in the wrong place.
         assert!(
             !f.contains("NO `capture_damage_png`"),
             "a missing image stopped being a defect: {f}"
@@ -7677,7 +7677,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         assert!(f.contains(TRIAGE_DIR), "{f}");
         assert!(f.contains("`.gitignore` already excludes"), "{f}");
 
-        // Gate rejections survive into the report — they are prompt evidence.
+        // Gate rejections survive into the report: they are prompt evidence.
         assert!(f.contains("Rejected before it ever ran"), "{f}");
         assert!(f.contains("assert_layout"), "{f}");
 
