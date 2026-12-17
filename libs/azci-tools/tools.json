@@ -425,7 +425,7 @@
       "source": {"url": "https://codeload.github.com/wasix-org/bash/tar.gz/fc8096485478055f4fcf31402004fdd8ff6b72b7", "sha256": "8dc67f0d1dd04fed7f0e2a976b24ca4e915c2ea8216e1742705546780f03db41"},
       "build": ["bash \"$AZCI_TOOLS_DIR/bash-wasix/build.sh\""],
       "binary": "bash.wasm",
-      "smoke": {"args": ["-c", "echo ok $((6 * 7))"], "expect": "ok 42"}
+      "smoke": {"args": ["-c", "echo ok $((6 * 7)); {self} -c 'printf \"[%s]\\n\" \"$1\"' x \"$(printf 'a\\nb')\""], "expect": "ok 42\n[a\nb]", "mount_self": true}
     },
     {
       "name": "diff",

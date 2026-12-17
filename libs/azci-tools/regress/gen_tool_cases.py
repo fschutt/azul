@@ -37,6 +37,11 @@ def case_for(t):
     var = "AZCI_TOOL_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
     flags = list(s.get("flags", [])) + FLAGS.get(name, [])
     args = ARGS.get(name, s["args"])
+    setup = SETUP.get(name)
+    if s.pop("mount_self", None):  # a program that starts itself: the case runs a copy in {work}, mounted as /w
+        flags += ["--volume", "{work}:/w"]
+        setup = f'cp "${var}" self.wasm'
+        args = [a.replace("{self}", "/w/self.wasm") for a in args]
     if name in ("rustc", "cargo"):
         module = f'"${var}/bin/{name}.wasm"'
         flags += ["--volume", f"${var}:/rust" if name == "rustc" else f"${var}:/cargo"]
@@ -54,8 +59,8 @@ def case_for(t):
     out += [f'guards = ["{name}"]', 'kind = "tool"', 'owner = "tools"', 'engine_patch = false', "",
             "[needs]", *needs, *([f"skip = {toml_str(SKIP[name])}"] if name in SKIP else []), f"network = {'true' if network else 'false'}", ""]
     out += ["[run]"]
-    if name in SETUP:
-        out += [f"setup = {toml_str(SETUP[name])}"]
+    if setup:
+        out += [f"setup = {toml_str(setup)}"]
     out += [f"command = {toml_str(command)}", "timeout = 180", "", "[pass]", f"exit = {s.get('exit', 0)}", f"stdout_has = [{toml_str(s['expect'])}]", "",
             "[stock]", 'result = "unknown"']
     if note:

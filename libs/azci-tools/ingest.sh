@@ -528,8 +528,10 @@ def smoke_file(t, path):
     flags = list(s.get("flags", []))
     if s.get("mount_source"):
         flags += ["--volume", f"{REPO}:/src"]
+    if s.get("mount_self"):  # a program that starts itself: its folder is mounted, and {self} in an argument is its path in the guest
+        flags += ["--volume", f"{path.parent}:/self"]
     rest = ["--entrypoint", s["entrypoint"]] if "entrypoint" in s else []
-    rest += ["--", *s["args"]]
+    rest += ["--", *[a.replace("{self}", f"/self/{path.name}") for a in s["args"]]]
     target = path
     if s.get("run_as"):
         # Wasmer gives the program the path of the file as its name. git takes its command from that name and drops a leading "git-":
@@ -545,7 +547,7 @@ def smoke_file(t, path):
     ok = ok and s["expect"] in out
     if not ok:
         print(out[-2000:])
-    shown = [f.replace(str(REPO), "<source>") for f in flags]
+    shown = [f.replace(str(REPO), "<source>").replace(str(path.parent), "<files>") for f in flags]
     extra = {"smoke": shlex.join(["wasmer", "run", *shown, target.name, *rest])}
     if t.get("publisher"):
         extra["offline"] = prefix is not None

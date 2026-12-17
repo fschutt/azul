@@ -10,12 +10,13 @@ tools = ["wasix-bash"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_BASH\" -- -c 'echo ok $((6 * 7))'"
+setup = "cp \"$AZCI_TOOL_WASIX_BASH\" self.wasm"
+command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_WASIX_BASH\" -- -c 'echo ok $((6 * 7)); /w/self.wasm -c '\"'\"'printf \"[%s]\\n\" \"$1\"'\"'\"' x \"$(printf '\"'\"'a\\nb'\"'\"')\"'"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["ok 42"]
+stdout_has = ["ok 42\n[a\nb]"]
 
 [stock]
 result = "unknown"
