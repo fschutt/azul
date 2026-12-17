@@ -1087,3 +1087,30 @@ fn the_e2e_json_build_job_of_rust_yml_keeps_every_argument_of_its_programs_in_on
     let broken: Vec<&Finding> = report.findings.iter().filter(job).filter(|f| f.kind == Need::Script && f.verdict == Verdict::Missing).collect();
     assert!(broken.is_empty(), "{broken:?}");
 }
+
+#[test]
+fn a_linux_step_is_native_for_the_reason_kernel_and_names_the_line_that_lists_its_program() {
+    let report = of("      - run: '@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64'\n");
+    let found = finding(&report, "qemu-system-x86_64");
+    assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), false));
+    assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
+    assert_eq!(found.note, crate::native_linux::check_note("qemu-system-x86_64"));
+    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64"), "{}", found.note);
+    assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1, "one finding for the program of the step");
+    assert!(report.findings.iter().all(|f| f.what != "@linux"), "{:?}", report.findings);
+    assert_eq!(report.jobs["a"], Verdict::Native);
+}
+
+#[test]
+fn the_program_of_a_linux_step_that_is_made_up_when_the_script_runs_is_unsure() {
+    let report = of("      - run: '@linux --timeout 5 $PROGRAM -x'\n");
+    let found = finding(&report, "@linux");
+    assert_eq!((found.verdict, found.linux.clone()), (Verdict::Unsure, None));
+    assert!(found.note.contains("made up"), "{}", found.note);
+}
+
+#[test]
+fn only_a_linux_step_carries_the_program_of_a_list_in_its_finding() {
+    let report = of("      - run: qemu-system-x86_64 -enable-kvm -m 1G disk.img\n      - run: git status\n");
+    assert!(report.findings.iter().all(|f| f.linux.is_none()), "{:?}", report.findings);
+}
