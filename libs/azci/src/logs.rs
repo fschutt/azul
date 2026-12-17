@@ -190,12 +190,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (name, options) = parse(args)?;
     let job = store.job_named(&name)?;
     if options.plain() && agent::caller().is_agent() {
-        let text = fs::read_to_string(job.log_path()).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(job.log_path()).map_err(|e| crate::fsio::io_error(&job.log_path(), &e))?;
         let _ = write!(io::stdout(), "{}", agent::log_for_agent(&text, &job.log_path().display().to_string()));
         return Ok(0);
     }
     if options.plain() {
-        let mut file = fs::File::open(job.log_path()).map_err(|e| e.to_string())?;
+        let mut file = fs::File::open(job.log_path()).map_err(|e| crate::fsio::io_error(&job.log_path(), &e))?;
         let _ = io::copy(&mut file, &mut io::stdout());
         return Ok(0);
     }

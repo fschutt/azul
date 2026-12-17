@@ -365,7 +365,7 @@ pub fn take(
     drop(file);
     let kept = match replicate::sha384_of(&sent) {
         Ok(found) if found == digest => install(store, &sent, digest, patches),
-        Ok(_) => Err("what arrived of Wasmer does not have its digest".to_string()),
+        Ok(found) => Err(format!("what arrived of Wasmer does not have its digest: it has {found} and the pinned digest is {digest}")),
         Err(why) => Err(why),
     };
     let _ = fs::remove_file(&sent);

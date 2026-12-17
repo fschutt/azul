@@ -182,7 +182,7 @@ fn has_room(allowed: Allowed) -> bool {
 
 /// The program of a step: a file inside `folder`, also after following links.
 pub fn program_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
-    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    let folder = folder.canonicalize().map_err(|e| crate::fsio::io_error(folder, &e))?;
     let program = folder
         .join(name)
         .canonicalize()
@@ -223,9 +223,9 @@ pub fn run(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(&program).map_err(|e| e.to_string())?.permissions();
+        let mut permissions = fs::metadata(&program).map_err(|e| crate::fsio::io_error(&program, &e))?.permissions();
         permissions.set_mode(permissions.mode() | 0o100);
-        fs::set_permissions(&program, permissions).map_err(|e| e.to_string())?;
+        fs::set_permissions(&program, permissions).map_err(|e| crate::fsio::io_error(&program, &e))?;
     }
     if !has_room(allowed) {
         waiting();
@@ -233,10 +233,10 @@ pub fn run(
             thread::sleep(Duration::from_secs(5));
         }
     }
-    let output = fs::File::create(log).map_err(|e| e.to_string())?;
-    let errors = output.try_clone().map_err(|e| e.to_string())?;
+    let output = fs::File::create(log).map_err(|e| crate::fsio::io_error(log, &e))?;
+    let errors = output.try_clone().map_err(|e| crate::fsio::io_error(log, &e))?;
     let scratch = folder.join(".azci-native");
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&scratch).map_err(|e| crate::fsio::io_error(&scratch, &e))?;
     let began = Instant::now();
     // nothing of this user's environment goes along
     let mut command = Command::new(&program);

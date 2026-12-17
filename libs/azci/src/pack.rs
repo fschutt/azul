@@ -182,7 +182,7 @@ fn write_and_check(
         encoding::decode_into(how.encoding, BufReader::new(stream), sink).map(|_| ())
     })?;
     if back != digest {
-        return Err("the packed file does not unpack to the file it was made from".to_string());
+        return Err(format!("the packed file {} unpacks to the digest {back} and the file it was made from has {digest}", part.display()));
     }
     Ok(fs::metadata(part).map_err(|e| failed(part, e))?.len())
 }

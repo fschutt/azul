@@ -258,10 +258,17 @@ pub fn send(
     let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
     let named = naming.join().is_ok_and(|written| written.is_ok());
     if !out.status.success() {
-        return Err(format!("node {} did not start the job", node.name));
+        return Err(format!("node {} did not start the job: azci on the node ended with {}", node.name, out.status));
     }
     if !named || sent.is_err() || !packed.success() {
-        return Err("sending the checkout failed".to_string());
+        let part = if !named {
+            "the list of names could not be written to tar".to_string()
+        } else if let Err(e) = &sent {
+            format!("the stream to the node broke: {e}")
+        } else {
+            format!("tar ended with {packed}")
+        };
+        return Err(format!("sending the checkout to node {} failed: {part}", node.name));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -482,7 +489,8 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     let (login, port, found) = crate::lan::target(&login, port, by_name, host_key.as_deref(), store)?;
     #[cfg(not(feature = "lan"))]
     let found: Option<String> = None;
-    let key = std::path::absolute(key.ok_or(USAGE)?).map_err(|e| e.to_string())?;
+    let given = key.ok_or(USAGE)?;
+    let key = std::path::absolute(given).map_err(|e| crate::fsio::io_error(std::path::Path::new(given), &e))?;
     if !key.is_file() {
         return Err(format!("there is no key file {}", key.display()));
     }
@@ -521,16 +529,16 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     smoke(store, &node)?;
 
     let nodes = store.root.join("nodes");
-    fs::create_dir_all(&nodes).map_err(|e| e.to_string())?;
-    fs::write(nodes.join(&node.name), node.to_text()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&nodes).map_err(|e| crate::fsio::io_error(&nodes, &e))?;
+    fs::write(nodes.join(&node.name), node.to_text()).map_err(|e| crate::fsio::io_error(&nodes.join(&node.name), &e))?;
     Ok(node)
 }
 
 /// A job that prints a line, on the node: the program there starts, takes a job and answers.
 pub(crate) fn smoke(store: &Store, node: &Node) -> Result<(), String> {
     let folder = store.root.join("smoke");
-    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| e.to_string())?;
+    fs::create_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
+    fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| crate::fsio::io_error(&folder.join("hello.txt"), &e))?;
     let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
     let job = send(node, &spec, &[], &folder, &["hello.txt".to_string()])?;
     let waited = forward_to_stderr(node, &["wait".to_string(), job.clone()])?;

@@ -345,7 +345,7 @@ fn a_file_that_is_not_a_package_of_version_3_is_said_and_no_error_for_the_job() 
     assert_eq!(says(good[..good.len() - 1].to_vec()), "a section reaches past the end of the file: the file is cut off");
     let mut stub = b"\0webc003".to_vec();
     stub.extend([INDEX, 0, 0]);
-    assert_eq!(says(stub), "the file is cut off");
+    assert!(says(stub).starts_with("the file is cut off: "));
     // no manifest, no atoms
     let mut bare = b"\0webc003".to_vec();
     bare.push(INDEX);
@@ -411,7 +411,7 @@ fn a_manifest_and_a_volume_that_do_not_hold_together_are_said() {
     // an item that CBOR does not have
     assert!(read_bytes(webc(&[0x1C], &volume(&[]))).unwrap_err().starts_with("the manifest has an item of an unknown kind"));
     // a manifest that ends in the middle of an item
-    assert_eq!(read_bytes(webc(&[0xA1, 0x65, b'a', b't'], &volume(&[]))).unwrap_err(), "the data ends too soon");
+    assert!(read_bytes(webc(&[0xA1, 0x65, b'a', b't'], &volume(&[]))).unwrap_err().starts_with("the data ends too soon: "));
     // a directory that is not one
     let mut not_a_directory = volume(&[]);
     not_a_directory[8] = 7;

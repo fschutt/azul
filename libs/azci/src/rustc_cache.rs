@@ -538,7 +538,7 @@ fn run_text(program: &str, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("{program}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{program} {}: failed", args.join(" ")));
+        return Err(format!("{program} {} ended with {}", args.join(" "), out.status));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
@@ -742,7 +742,7 @@ fn dep_info(program: &str, call: &Call, args: &[String], scratch: &Path) -> Resu
         .status()
         .map_err(|e| format!("{program}: {e}"))?;
     if !status.success() {
-        return Err("rustc could not list the inputs".to_string());
+        return Err(format!("{program} ended with {status} while it listed the inputs"));
     }
     let text = fs::read_to_string(&file).map_err(|e| format!("the list of inputs: {e}"))?;
     Ok(parse_dep_info(&text))

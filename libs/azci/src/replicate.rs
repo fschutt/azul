@@ -117,16 +117,16 @@ impl Stored {
         let encoding = match row.get("encoding") {
             None | Some(Value::Null) => Encoding::Identity,
             Some(Value::String(word)) => Encoding::parse(word)?,
-            Some(_) => return Err("the encoding of the row is not a word".to_string()),
+            Some(other) => return Err(format!("the encoding of the row is not a word: it is {other}")),
         };
         let number = |column: &str| row.get(column).and_then(Value::as_u64);
         let chunks = number("chunks")
             .filter(|n| (1..=MOST_CHUNKS).contains(n))
-            .ok_or("not a usable number of chunks")?;
+            .ok_or_else(|| format!("not a usable number of chunks: the row has {} and the usable numbers are 1 to {MOST_CHUNKS}", row.get("chunks").map_or("a missing value".to_string(), ToString::to_string)))?;
         let size = number("stored_size")
             .or_else(|| number("size"))
             .filter(|n| (1..=encoding::LARGEST_PLAIN).contains(n))
-            .ok_or("not a usable size of the stored bytes")?;
+            .ok_or_else(|| format!("not a usable size of the stored bytes: the row has {} and the usable sizes are 1 to {}", row.get("stored_size").or_else(|| row.get("size")).map_or("a missing value".to_string(), ToString::to_string), encoding::LARGEST_PLAIN))?;
         Ok(Stored { encoding, size, chunks })
     }
 
@@ -213,8 +213,20 @@ fn is_hex(text: &str) -> bool {
     !text.is_empty() && text.len() % 2 == 0 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// What is wrong with the hex text of a chunk, as a clause.
+fn hex_fault(hex: &str) -> String {
+    if hex.is_empty() {
+        "the text is empty".to_string()
+    } else if hex.len() % 2 != 0 {
+        format!("the text has {} characters, an odd number", hex.len())
+    } else {
+        let at = hex.bytes().position(|b| !b.is_ascii_hexdigit()).unwrap_or(0);
+        format!("the byte at position {at} of {} is outside the hex digits", hex.len())
+    }
+}
+
 fn bytes(hex: &str) -> Result<Vec<u8>, String> {
-    let damaged = || "a chunk of the tool store is damaged".to_string();
+    let damaged = || format!("a chunk of the tool store is damaged: {}", hex_fault(hex));
     if !is_hex(hex) {
         return Err(damaged());
     }
@@ -410,7 +422,7 @@ impl Sql<'_> {
 
     fn put_chunk(&self, digest: &str, number: u64, hex: &str) -> Result<(), String> {
         if !is_hex(hex) {
-            return Err("a chunk of the source is damaged".to_string());
+            return Err(format!("a chunk of the source is damaged: chunk {number} of {digest}: {}", hex_fault(hex)));
         }
         self.query(&format!(
             "INSERT OR REPLACE INTO chunks (digest, seq, data) VALUES ({}, {number}, X'{hex}')",
@@ -578,9 +590,9 @@ impl ToolSink for Sql<'_> {
 
 fn parse_index(text: &[u8]) -> Result<Value, String> {
     let index: Value =
-        serde_json::from_slice(text).map_err(|_| "index.json cannot be read".to_string())?;
+        serde_json::from_slice(text).map_err(|e| format!("index.json cannot be read: {e}"))?;
     if index["format"] != 1 {
-        return Err("index.json has a format this AzCI does not know".to_string());
+        return Err(format!("index.json has a format this AzCI does not know: the format is {}", index["format"]));
     }
     Ok(index)
 }

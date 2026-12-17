@@ -200,7 +200,7 @@ fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
         }
         return Ok(());
     }
-    *room = room.checked_sub(meta.len()).ok_or_else(|| "too big".to_string())?;
+    *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
     fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(())
 }
@@ -279,8 +279,8 @@ impl DirCache {
             for (i, path) in &present {
                 copy_into(&work.join(path), &tmp.join("data").join(i.to_string()), &mut room)?;
             }
-            fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| e.to_string())?;
-            fs::write(Self::key_file(&tmp), key).map_err(|e| e.to_string())
+            fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| crate::fsio::io_error(&tmp.join("paths"), &e))?;
+            fs::write(Self::key_file(&tmp), key).map_err(|e| crate::fsio::io_error(&Self::key_file(&tmp), &e))
         })();
         if let Err(why) = made {
             let _ = fs::remove_dir_all(&tmp);
