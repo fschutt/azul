@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{job::Store, native_linux, split::Outcome};
+use crate::{job::Store, native_linux, native_setup, split::Outcome};
 
 /// The one runner type there is.
 const MACOS: &str = "macos";
@@ -76,7 +76,7 @@ fn allowed(store: &Store) -> Option<Allowed> {
     native_linux::read(&store.root).0.macos
 }
 
-/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM]`
+/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | setup --print [--user NAME]]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -111,6 +111,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             native_linux::write(&store.root, &list)?;
             crate::say(&said);
         }
+        ["setup", rest @ ..] => native_setup::command(store, rest)?,
         ["forbid", "linux", name] => {
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {

@@ -254,6 +254,41 @@ impl Group {
     }
 }
 
+/// Whether this user may make a folder in `dir`.
+fn may_make_in(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: `path` is a C string that lives through the call, and access reads it only.
+        std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+/// What this node gives a step, as a look at the files: the cgroup of azci, the controllers it hands down, and whether this user may
+/// make a folder in it. Nothing is made. An error is the reason that a step runs with no limit or with fewer.
+pub fn look(source: &Source) -> Result<String, String> {
+    let text = fs::read_to_string(&source.own).map_err(|e| format!("{}: {e}", source.own.display()))?;
+    let own = own_path(&text)?;
+    let base = source.mount.join(own.trim_start_matches('/'));
+    if !base.is_dir() {
+        return Err(format!("{} is not a folder: cgroup v2 is not mounted at {}", base.display(), source.mount.display()));
+    }
+    let enabled = enabled_in(&base);
+    let absent: Vec<&str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
+    if !may_make_in(&base) {
+        return Err(format!("{} refuses folders from this user: the unit of this node needs Delegate=pids memory cpu", base.display()));
+    }
+    if !absent.is_empty() {
+        return Err(format!("{} hands down {}, and {} are missing: the unit of this node needs Delegate=pids memory cpu", base.display(), if enabled.is_empty() { "an empty list".to_string() } else { enabled.iter().cloned().collect::<Vec<_>>().join(" ") }, absent.join(" ")));
+    }
+    Ok(format!("{} hands down {} and takes folders from this user", base.display(), enabled.iter().cloned().collect::<Vec<_>>().join(" ")))
+}
+
 #[cfg(test)]
 #[path = "cgroup_test.rs"]
 mod tests;
