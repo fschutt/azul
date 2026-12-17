@@ -135,6 +135,27 @@ fn found(outcome: Outcome) -> ViaHelper {
 }
 
 #[test]
+fn a_system_that_leaves_rights_unchecked_says_so_and_icacls_gets_one_entry_for_the_user() {
+    let folder = Path::new("run-folder");
+    assert_eq!(rights_note_for(true, folder), None);
+    let note = rights_note_for(false, folder).unwrap();
+    assert_eq!(note, "the access rights of run-folder are not checked on this system");
+    // the note of this system follows the platform
+    let paths = Paths::new(Path::new("node"), Path::new("cache"));
+    assert_eq!(paths.rights_note().is_some(), !cfg!(unix));
+    // one access entry: the user with full control, and the entries of the folder above cut off
+    let arguments = icacls_arguments(Path::new("run\\x.port"), "felix").unwrap();
+    assert_eq!(arguments, ["run\\x.port", "/inheritance:r", "/grant:r", "felix:F"]);
+    for hostile in ["", "a:b", "a/b", "a\\b", "a,b", "a\"b", "a*", "a?b", "a<b", "a|b", "a\nb"] {
+        let why = icacls_arguments(Path::new("x"), hostile).unwrap_err();
+        assert!(why.contains("cannot go into an icacls grant"), "{hostile:?}: {why}");
+    }
+    // a system with the mode of a file leaves the grant undone
+    #[cfg(not(windows))]
+    assert_eq!(restrict_to_user(Path::new("no-such-file")), None);
+}
+
+#[test]
 fn the_helper_sends_the_requests_of_a_wrapper_on_one_connection_to_the_host_and_ends_when_asked() {
     for kind in kinds() {
         let name = format!("one-connection-{kind:?}");
