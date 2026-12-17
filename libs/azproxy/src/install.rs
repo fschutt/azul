@@ -70,6 +70,10 @@ pub struct InstallArgs {
     pub host_key: Option<String>,
     /// The name of the instance on the server, when this proxy is not the first one there (`--instance`).
     pub instance: Option<String>,
+    /// Put the app runner on the server too (`--runner`, see [`crate::app_install`]).
+    pub runner: bool,
+    /// The folder with the programs and packages of the runner (`--runner-files`); the folder of this program when not given.
+    pub runner_files: Option<PathBuf>,
 }
 
 /// Whether the proxy takes records of the control key of this computer.
@@ -716,6 +720,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string) };
     home.save_record(&configured)?;
+    if args.runner {
+        crate::app_install::run(&remote, &instance, args.runner_files.as_deref().or(beside), &facts, rng, on)?;
+    }
 
     let control = match pick(&installed, "CONTROL").as_deref() {
         Some("set") => Control::Set,

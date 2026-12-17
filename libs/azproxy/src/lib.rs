@@ -45,6 +45,8 @@ pub mod lock;
 pub mod servers;
 pub mod http;
 #[cfg(feature = "install")]
+pub mod app_install;
+#[cfg(feature = "install")]
 pub mod install;
 pub mod issue;
 pub mod keychain;

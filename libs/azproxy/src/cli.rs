@@ -1054,6 +1054,8 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         proxy_from: parsed.value("proxy-from").map(str::to_string),
         host_key: parsed.value("host-key").map(str::to_string).or_else(|| server.as_ref().and_then(|entry| entry.host_key.clone())),
         instance: parsed.value("instance").map(str::to_string),
+        runner: parsed.has("runner"),
+        runner_files: parsed.value("runner-files").map(PathBuf::from),
     };
     if parsed.has("lan") {
         let located = crate::install::locate_on_lan(&args.ssh, &lan::DiscoverSettings::lan(std::time::Duration::from_secs(2)))?;

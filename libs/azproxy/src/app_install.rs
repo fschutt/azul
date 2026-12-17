@@ -1,0 +1,233 @@
+//! `azproxy install --runner`: puts the app runner (`azrun`) on the server next to the proxy that `install` has just made.
+//!
+//! The runner is a service of its own, with a user and a state folder of its own (`azrun::unit::Names`). What this adds to an install:
+//!
+//! 1. the programs: `azrun` and the engine (`wasmer`) are copied from a folder of this computer, checked against the CPU of the server and
+//!    against their SHA-256 after the copy;
+//! 2. the packages of the tools store that sites name in `[run].runtime`: every file of the folder `tools/` is put in the tools folder of
+//!    the runner under its own SHA-256, which is the name the runner looks for;
+//! 3. the user and the group `azrun`, the service, and a drop-in for the unit of the proxy (`SupplementaryGroups=azrun`), so that the proxy
+//!    reaches the socket of the runner and hands it the files of a version;
+//! 4. the check: the service is active and its socket is there.
+//!
+//! It can be run again and again: what is as wanted is left alone, and a program that changed restarts the service.
+
+use std::path::{Path, PathBuf};
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
+use azlin_sdt::{text::hex, Suite};
+use azul_crypto::Rng;
+use azrun::unit::{Names, BINARY_PATH};
+use azworkspace_core::stalwart_plan::sh_quote;
+
+use crate::{
+    install::{elf_arch, parse_probe, probe_script, Event, Facts, BINARY_MAX},
+    random::hex_token,
+    remote::{link_guard, pick, privilege_line, Remote, SCRIPT_SECONDS},
+    unit::Instance,
+};
+
+/// Where the engine goes on the server: a folder that only root writes, so the app cannot change the program that starts it.
+pub static ENGINE_PATH: &str = "/usr/local/lib/azrun/wasmer";
+
+/// The most packages one install puts in the tools folder.
+pub const TOOLS_MAX: usize = 16;
+
+/// The files of this computer that the runner install copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Files {
+    pub azrun: PathBuf,
+    pub engine: PathBuf,
+    /// The packages, in the order of their names.
+    pub tools: Vec<PathBuf>,
+}
+
+/// The files for a server of the CPU `triple` in `folder`: `azrun-TRIPLE`, `wasmer-TRIPLE` and the files of `tools/`.
+///
+/// # Errors
+///
+/// A failure (2) that says which file is missing and how to make it, or that the folder `tools/` holds more files than one install puts
+/// in the tools folder.
+pub fn find_files(folder: Option<&Path>, triple: &str) -> Result<Files, Failure> {
+    let Some(folder) = folder else {
+        return Err(Failure::new(exit::REFUSED, "no-runner-files", format!("the runner is installed from a folder that holds azrun-{triple}, wasmer-{triple} and a folder tools with the packages: give it with --runner-files DIR")));
+    };
+    let find = |name: String, how: &str| -> Result<PathBuf, Failure> {
+        let file = folder.join(&name);
+        if file.is_file() {
+            Ok(file)
+        } else {
+            Err(Failure::new(exit::REFUSED, "no-runner-files", format!("there is no {name} in {}. {how}", folder.display())))
+        }
+    };
+    let azrun = find(format!("azrun-{triple}"), &format!("Build it: cargo build --release --target {triple} -p azlin-azrun, and copy target/{triple}/release/azrun there as azrun-{triple}"))?;
+    let engine = find(format!("wasmer-{triple}"), "It is the engine that the tools store holds for this CPU")?;
+    let mut tools: Vec<PathBuf> = match std::fs::read_dir(folder.join("tools")) {
+        Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_file()).collect(),
+        Err(_) => Vec::new(),
+    };
+    tools.sort();
+    if tools.len() > TOOLS_MAX {
+        return Err(Failure::new(exit::REFUSED, "too-many-tools", format!("{} holds {} packages and one install puts at most {TOOLS_MAX} in the tools folder of the runner", folder.join("tools").display(), tools.len())));
+    }
+    Ok(Files { azrun, engine, tools })
+}
+
+/// The script that does the install on the server. `stage` holds `azrun`, `wasmer` and `tool-1`, `tool-2`, ... (the packages, in the order of
+/// `tools`, the SHA-256 of each as hexadecimal digits).
+#[must_use]
+pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[String], instance: &Instance, names: &Names) -> String {
+    let (user, service, home, socket) = (names.user(), names.service(), names.home(), names.socket());
+    let proxy_service = instance.service();
+    let instance_flag = instance.instance_flag();
+    let tools_block = if tools.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "N=0\nfor H in {list}; do\n  N=$((N + 1))\n  GOT=$(sha256sum \"$STAGE/tool-$N\" | awk '{{ print $1 }}')\n  if [ \"$GOT\" != \"$H\" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi\n  if ! $SUDO cmp -s \"$STAGE/tool-$N\" \"$RHOME/tools/$H\" 2>/dev/null; then\n    $SUDO install -m 0640 -o {user} -g {user} \"$STAGE/tool-$N\" \"$RHOME/tools/$H.part\"\n    $SUDO mv -f \"$RHOME/tools/$H.part\" \"$RHOME/tools/$H\"\n    CHANGED=1\n  fi\ndone\n",
+            list = tools.join(" ")
+        )
+    };
+    format!(
+        r#"set -eu
+{privilege}STAGE={stage}
+WANT_AZRUN={azrun_sha}
+WANT_ENGINE={engine_sha}
+BIN={BINARY_PATH}
+ENGINE={ENGINE_PATH}
+RHOME={home}
+UNIT=/etc/systemd/system/{service}
+DROPIN_DIR=/etc/systemd/system/{proxy_service}.d
+trap 'rm -rf "$STAGE"' EXIT
+GOT=$(sha256sum "$STAGE/azrun" | awk '{{ print $1 }}')
+if [ "$GOT" != "$WANT_AZRUN" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
+GOT=$(sha256sum "$STAGE/wasmer" | awk '{{ print $1 }}')
+if [ "$GOT" != "$WANT_ENGINE" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
+chmod 0755 "$STAGE/azrun" "$STAGE/wasmer"
+if ! "$STAGE/azrun" version >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run' >&2; exit 42; fi
+CHANGED=0
+RESTART=0
+if ! id {user} >/dev/null 2>&1; then
+  $SUDO useradd --system --user-group --home-dir "$RHOME" --no-create-home --shell /usr/sbin/nologin {user}
+  CHANGED=1
+fi
+{guard}$SUDO install -d -m 0750 -o {user} -g {user} "$RHOME" "$RHOME/tools"
+$SUDO install -d -m 0755 /usr/local/lib/azrun
+if ! $SUDO cmp -s "$STAGE/azrun" "$BIN" 2>/dev/null; then
+  $SUDO install -m 0755 "$STAGE/azrun" "$BIN.new"
+  $SUDO mv -f "$BIN.new" "$BIN"
+  RESTART=1
+  CHANGED=1
+fi
+if ! $SUDO cmp -s "$STAGE/wasmer" "$ENGINE" 2>/dev/null; then
+  $SUDO install -m 0755 "$STAGE/wasmer" "$ENGINE.new"
+  $SUDO mv -f "$ENGINE.new" "$ENGINE"
+  RESTART=1
+  CHANGED=1
+fi
+{tools_block}$SUDO "$BIN" print-unit{instance_flag} --engine "$ENGINE" > "$STAGE/unit"
+RELOAD=0
+if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
+  $SUDO install -m 0644 "$STAGE/unit" "$UNIT"
+  RELOAD=1
+  RESTART=1
+  CHANGED=1
+fi
+printf '[Service]\nSupplementaryGroups=%s\n' {user} > "$STAGE/dropin"
+PROXY_RESTART=0
+if ! $SUDO test -f "$DROPIN_DIR/azrun.conf" || ! $SUDO cmp -s "$STAGE/dropin" "$DROPIN_DIR/azrun.conf"; then
+  $SUDO install -d -m 0755 "$DROPIN_DIR"
+  $SUDO install -m 0644 "$STAGE/dropin" "$DROPIN_DIR/azrun.conf"
+  RELOAD=1
+  PROXY_RESTART=1
+  CHANGED=1
+fi
+if [ "$RELOAD" = 1 ]; then $SUDO systemctl daemon-reload; fi
+$SUDO systemctl enable {service} >/dev/null 2>&1 || true
+ACTIVE=$(systemctl is-active {service} 2>/dev/null || true)
+if [ "$ACTIVE" != active ]; then
+  $SUDO systemctl start {service}
+  CHANGED=1
+elif [ "$RESTART" = 1 ]; then
+  $SUDO systemctl restart {service}
+fi
+if [ "$PROXY_RESTART" = 1 ]; then $SUDO systemctl restart {proxy_service}; fi
+for _ in $(seq 1 20); do
+  if $SUDO test -S {socket}; then break; fi
+  sleep 1
+done
+if $SUDO test -S {socket}; then echo 'SOCKET=present'; else echo 'SOCKET=none'; fi
+echo "RUNNER=$(systemctl is-active {service} 2>/dev/null || true)"
+echo "PROXY=$(systemctl is-active {proxy_service} 2>/dev/null || true)"
+if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
+  $SUDO journalctl -u {service} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
+fi
+echo "VERSION=$("$BIN" version | head -n 1)"
+if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
+"#,
+        stage = sh_quote(stage),
+        azrun_sha = sh_quote(azrun_sha),
+        engine_sha = sh_quote(engine_sha),
+        privilege = privilege_line(&user),
+        guard = link_guard("\"$RHOME\""),
+    )
+}
+
+/// The SHA-256 of a program or a package of this computer, read to at most [`BINARY_MAX`] bytes; a program is checked against the CPU of the
+/// server.
+fn digest_of(file: &Path, program_for: Option<&Facts>) -> Result<String, Failure> {
+    let bytes = perm::read_capped(file, BINARY_MAX)?;
+    if let Some(facts) = program_for {
+        let built_for = elf_arch(&bytes)?;
+        if built_for != facts.arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
+            return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {}: take the one for the server", file.display(), facts.arch)));
+        }
+    }
+    Ok(hex(&Suite::V1.digest(&[&bytes])))
+}
+
+/// Puts the runner on the server of `remote` and starts it. `folder` is the folder with the files (see [`find_files`]); the proxy of
+/// `instance` is there already (the install ran before). Progress goes to `on`.
+///
+/// # Errors
+///
+/// A failure for a file that is missing, wrong for the CPU or too large, a script that did not end well, or a runner that is not active
+/// or has no socket at the end (its log is part of the sentence).
+pub fn run(remote: &Remote, instance: &Instance, folder: Option<&Path>, facts: &Facts, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
+    let names = Names::new(instance.name()).map_err(Failure::usage)?;
+    let files = find_files(folder, facts.triple)?;
+    let azrun_sha = digest_of(&files.azrun, Some(facts))?;
+    let engine_sha = digest_of(&files.engine, Some(facts))?;
+    let mut tools = Vec::new();
+    for file in &files.tools {
+        tools.push(digest_of(file, None)?);
+    }
+    let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
+    parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server for a private folder")?)?;
+    on(&Event::Note(format!("the app runner: copying azrun, the engine and {} package{} to the server", tools.len(), if tools.len() == 1 { "" } else { "s" })));
+    remote.copy(&files.azrun, &format!("{stage}/azrun"))?;
+    remote.copy(&files.engine, &format!("{stage}/wasmer"))?;
+    for (at, file) in files.tools.iter().enumerate() {
+        remote.copy(file, &format!("{stage}/tool-{}", at + 1))?;
+    }
+    on(&Event::Note(format!("the app runner: installing the service {}, its user and the group of the proxy", names.service())));
+    let done = remote.run_ok(&runner_script(&stage, &azrun_sha, &engine_sha, &tools, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
+    let value = |name: &str| pick(&done, name).unwrap_or_default();
+    if value("RUNNER") != "active" || value("SOCKET") != "present" || value("PROXY") != "active" {
+        let log: Vec<&str> = done.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
+        return Err(Failure::new(
+            exit::FAILED,
+            "runner-not-running",
+            format!("{} is {:?}, its socket {} and {} is {:?}{}", names.service(), value("RUNNER"), if value("SOCKET") == "present" { "is there" } else { "is not there" }, instance.service(), value("PROXY"), if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) }),
+        ));
+    }
+    on(&Event::Note(format!("the app runner is active ({}) and listens on {}: sites of the kind wasix can be deployed", value("VERSION"), names.socket())));
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "app_install_test.rs"]
+mod tests;
