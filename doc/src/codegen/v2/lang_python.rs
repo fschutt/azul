@@ -209,6 +209,92 @@ fn replace_type_paths(body: &str, replacements: &[(String, String)]) -> String {
     out
 }
 
+/// The `Name::` to `external::path::Name::` rewrites of the fn_bodies of one run: every struct and enum that has an external
+/// path, longest name first (the order `replace_type_paths` takes). Built once per run; `replace` gives the same text as
+/// `replace_type_paths` over that list.
+///
+/// A name made of identifier characters can match only where the identifier that starts there is exactly that name and `::`
+/// follows, so the match is one hash lookup of the identifier. A list with a name of another shape is handed to
+/// `replace_type_paths` whole.
+struct TypePaths {
+    /// `(Name::, external::path::Name::)`, longest pattern first.
+    ordered: Vec<(String, String)>,
+    /// Name to its replacement, the first of the ordered list for a name that occurs twice; filled only when every name is plain.
+    by_name: Option<std::collections::HashMap<String, String>>,
+}
+
+impl TypePaths {
+    fn new(ir: &CodegenIR) -> Self {
+        let mut ordered: Vec<(String, String)> = Vec::new();
+        for struct_def in &ir.structs {
+            if let Some(ref ext_path) = struct_def.external_path {
+                ordered.push((format!("{}::", struct_def.name), format!("{}::", ext_path)));
+            }
+        }
+        for enum_def in &ir.enums {
+            if let Some(ref ext_path) = enum_def.external_path {
+                ordered.push((format!("{}::", enum_def.name), format!("{}::", ext_path)));
+            }
+        }
+        // Longest pattern first so `DomIdVec::` wins over `Dom::`.
+        ordered.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        Self::from_ordered(ordered)
+    }
+
+    fn from_ordered(ordered: Vec<(String, String)>) -> Self {
+        let plain = ordered.iter().all(|(pattern, _)| {
+            pattern.strip_suffix("::").is_some_and(|name| !name.is_empty() && name.bytes().all(is_identifier_byte))
+        });
+        let by_name = plain.then(|| {
+            let mut map = std::collections::HashMap::with_capacity(ordered.len());
+            for (pattern, replacement) in &ordered {
+                let name = pattern.strip_suffix("::").unwrap_or(pattern);
+                map.entry(name.to_string()).or_insert_with(|| replacement.clone());
+            }
+            map
+        });
+        TypePaths { ordered, by_name }
+    }
+
+    /// `body` with every `Name::` that no identifier character or `:` precedes replaced by its path.
+    fn replace(&self, body: &str) -> String {
+        let Some(by_name) = &self.by_name else {
+            return replace_type_paths(body, &self.ordered);
+        };
+        let bytes = body.as_bytes();
+        let mut out = String::with_capacity(body.len() + 64);
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if is_identifier_byte(bytes[i]) {
+                let mut end = i;
+                while end < bytes.len() && is_identifier_byte(bytes[end]) {
+                    end += 1;
+                }
+                // a replacement is only attempted where no identifier character or `:` comes before the name
+                let boundary = i == 0 || bytes[i - 1] != b':';
+                if boundary && bytes[end..].starts_with(b"::") {
+                    if let Some(replacement) = by_name.get(&body[i..end]) {
+                        out.push_str(replacement);
+                        i = end + 2;
+                        continue;
+                    }
+                }
+                out.push_str(&body[i..end]);
+                i = end;
+            } else {
+                let ch = body[i..].chars().next().unwrap_or('\u{fffd}');
+                out.push(ch);
+                i += ch.len_utf8().max(1);
+            }
+        }
+        out
+    }
+}
+
+fn is_identifier_byte(b: u8) -> bool {
+    b == b'_' || b.is_ascii_alphanumeric()
+}
+
 // ============================================================================
 // Monomorphized generic aliases
 // ============================================================================
@@ -1823,19 +1909,20 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         builder.blank();
 
         let prefix = &config.base.type_prefix;
+        let paths = TypePaths::new(ir);
 
         for struct_def in &ir.structs {
             if !self.should_include_struct(struct_def, ir, config) {
                 continue;
             }
-            self.generate_struct_pymethods(builder, struct_def, ir, prefix, config);
+            self.generate_struct_pymethods(builder, struct_def, ir, prefix, config, &paths);
         }
 
         for enum_def in &ir.enums {
             if !self.should_include_enum(enum_def, ir, config) {
                 continue;
             }
-            self.generate_enum_pymethods(builder, enum_def, ir, prefix, config);
+            self.generate_enum_pymethods(builder, enum_def, ir, prefix, config, &paths);
         }
 
         // Monomorphized aliases get the SAME treatment, which is the point of
@@ -1846,13 +1933,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if !self.should_include_struct(struct_def, ir, config) {
                 continue;
             }
-            self.generate_struct_pymethods(builder, struct_def, ir, prefix, config);
+            self.generate_struct_pymethods(builder, struct_def, ir, prefix, config, &paths);
         }
         for enum_def in &aliases.enums {
             if !self.should_include_enum(enum_def, ir, config) {
                 continue;
             }
-            self.generate_enum_pymethods(builder, enum_def, ir, prefix, config);
+            self.generate_enum_pymethods(builder, enum_def, ir, prefix, config, &paths);
         }
 
         Ok(())
@@ -2212,6 +2299,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         ir: &CodegenIR,
         prefix: &str,
         config: &PythonConfig,
+        paths: &TypePaths,
     ) {
         let name = format!("{}{}", prefix, struct_def.name);
         let c_api_type = format!("__dll_api_inner::dll::{}{}", prefix, struct_def.name);
@@ -2248,7 +2336,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if func.fn_body.is_some() {
                 taken.insert(func.method_name.clone());
             }
-            self.generate_pymethod(builder, func, ir, prefix, config);
+            self.generate_pymethod(builder, func, ir, prefix, config, paths);
         }
 
         self.generate_field_accessors(builder, struct_def, ir, prefix, &taken, config);
@@ -2363,6 +2451,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         ir: &CodegenIR,
         prefix: &str,
         config: &PythonConfig,
+        paths: &TypePaths,
     ) {
         let name = format!("{}{}", prefix, enum_def.name);
         let c_api_type = format!("__dll_api_inner::dll::{}{}", prefix, enum_def.name);
@@ -2480,7 +2569,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if func.fn_body.is_some() {
                 taken.insert(func.method_name.clone());
             }
-            self.generate_pymethod(builder, func, ir, prefix, config);
+            self.generate_pymethod(builder, func, ir, prefix, config, paths);
         }
 
         if enum_def.is_union {
@@ -2526,6 +2615,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         ir: &CodegenIR,
         prefix: &str,
         config: &PythonConfig,
+        paths: &TypePaths,
     ) {
         // Skip functions without fn_body - they can't be called directly
         // This is the key insight from the old generator: methods like intersect/tessellate_stroke
@@ -2765,24 +2855,11 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // reference the type after an `unsafe {` / `(` token, so a `starts_with`
         // check missed them and left the bare (undeclared) type name.
         //
-        // To avoid clobbering substrings (e.g. `Dom::` inside `DomId::`) we
-        // process longer type names first and only replace occurrences where
-        // the `Name::` is not preceded by an identifier character.
-        let mut ctor_replacements: Vec<(String, String)> = Vec::new();
-        for struct_def in &ir.structs {
-            if let Some(ref ext_path) = struct_def.external_path {
-                ctor_replacements
-                    .push((format!("{}::", struct_def.name), format!("{}::", ext_path)));
-            }
-        }
-        for enum_def in &ir.enums {
-            if let Some(ref ext_path) = enum_def.external_path {
-                ctor_replacements.push((format!("{}::", enum_def.name), format!("{}::", ext_path)));
-            }
-        }
-        // Longest pattern first so `DomIdVec::` wins over `Dom::`.
-        ctor_replacements.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        transformed_body = replace_type_paths(&transformed_body, &ctor_replacements);
+        // To avoid clobbering substrings (e.g. `Dom::` inside `DomId::`) only
+        // occurrences where the `Name::` is not preceded by an identifier
+        // character are replaced. The table of names is made once for the run
+        // (`TypePaths`), not once per method.
+        transformed_body = paths.replace(&transformed_body);
 
         // Convert self to external type if needed.
         // Use `to_snake_case` so compound class names (e.g. `DomVec`)
@@ -4913,3 +4990,7 @@ mod field_access_tests {
 #[cfg(test)]
 #[path = "lang_python/words_test.rs"]
 mod words_tests;
+
+#[cfg(test)]
+#[path = "lang_python/type_paths_test.rs"]
+mod type_paths_tests;
