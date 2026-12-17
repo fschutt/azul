@@ -112,6 +112,7 @@ mod shell;
 mod speculate;
 mod split;
 mod system;
+mod terminal;
 mod verdict;
 mod static_reading;
 mod step_class;
@@ -177,15 +178,15 @@ fn main() -> ExitCode {
     match command(&args) {
         Ok(code) => ExitCode::from(code),
         Err(why) => {
-            eprintln!("AzCI: {why}");
+            eprintln!("AzCI: {}", terminal::plain(&why));
             ExitCode::from(2)
         }
     }
 }
 
-/// Prints a line. A closed pipe (`azci files 3 | head`) is not an error.
+/// Prints a line as plain text (escape sequences from a workflow or a job are dropped). A closed pipe (`azci files 3 | head`) is an ordinary end.
 fn say(line: &str) {
-    let _ = writeln!(io::stdout(), "{line}");
+    let _ = writeln!(io::stdout(), "{}", terminal::plain(line));
 }
 
 #[cfg(feature = "gui")]
