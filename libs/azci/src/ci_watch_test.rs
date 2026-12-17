@@ -452,13 +452,18 @@ fn the_branches_topic_and_topic_part_each_keep_a_ref_of_the_watcher_until_they_a
     git(&work, &["add", "a.txt"]);
     git(&work, &["commit", "--quiet", "-m", "one"]);
     let head = git(&work, &["rev-parse", "HEAD"]);
-    for name in ["refs/heads/topic", "refs/heads/topic/part", "refs/heads/100%/x.y", "refs/pull/5/head"] {
+    let real = RealGit::new(work.clone(), root.join("scratch"));
+    for name in ["refs/heads/topic", "refs/heads/100%/x.y", "refs/pull/5/head"] {
         git(&work, &["push", "--quiet", "origin", &format!("HEAD:{name}")]);
         git(&work, &["check-ref-format", &private_ref(name)]);
-    }
-    let real = RealGit::new(work.clone(), root.join("scratch"));
-    for name in ["refs/heads/topic", "refs/heads/topic/part", "refs/heads/100%/x.y", "refs/pull/5/head"] {
         assert_eq!(real.fetch("origin", name).unwrap(), head, "{name}");
+    }
+    // a remote holds one of the two names at a time: topic is deleted there and topic/part comes in its place, and the watcher keeps both
+    git(&work, &["push", "--quiet", "origin", ":refs/heads/topic"]);
+    git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/topic/part"]);
+    git(&work, &["check-ref-format", &private_ref("refs/heads/topic/part")]);
+    assert_eq!(real.fetch("origin", "refs/heads/topic/part").unwrap(), head);
+    for name in ["refs/heads/topic", "refs/heads/topic/part", "refs/heads/100%/x.y", "refs/pull/5/head"] {
         assert_eq!(git(&work, &["rev-parse", &private_ref(name)]), head, "{name}");
     }
     real.forget("refs/heads/topic/part").unwrap();
