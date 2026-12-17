@@ -1,7 +1,6 @@
 #include "azul03.hpp"
 #include <algorithm>
 #include <cstring>
-#include <numeric>
 #include <vector>
 
 using namespace azul;
@@ -74,7 +73,9 @@ struct RowOrder {
 
 static std::vector<size_t> sorted_order(size_t column) {
     std::vector<size_t> order(FILE_COUNT);
-    std::iota(order.begin(), order.end(), size_t(0));
+    for (size_t i = 0; i < FILE_COUNT; i++) {
+        order[i] = i;
+    }
     std::stable_sort(
         order.begin(),
         order.end(),
