@@ -58,7 +58,7 @@ fn a_pin_is_an_archive_of_nodejs_org_with_a_plain_file_name_and_a_sha256_in_lowe
 }
 
 #[test]
-fn the_answer_of_node_version_is_ready_at_the_floor_old_below_it_and_unclear_when_it_holds_no_version() {
+fn the_answer_of_node_version_is_ready_at_the_floor_old_below_it_and_unclear_when_it_is_other_than_a_version() {
     assert_eq!(version_of("v22.24.0\n"), Some([22, 24, 0]));
     assert_eq!(version_of("22.24.0"), Some([22, 24, 0]));
     assert_eq!(version_of("v24.0.0-nightly20261201abc"), Some([24, 0, 0]));
@@ -255,7 +255,7 @@ fn program(folder: &Path, name: &str, body: &str) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
-fn a_node_whose_tar_lacks_xz_gets_the_blocker_and_nothing_is_fetched() {
+fn a_node_whose_tar_lacks_xz_gets_the_blocker_and_the_fetch_stays_unstarted() {
     use std::cell::Cell;
     let root = folder("xz");
     let (pin, mut host, _) = rig(&root);

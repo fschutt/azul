@@ -185,7 +185,7 @@ impl Host {
     }
 }
 
-/// The blocker of a node whose `tar` cannot unpack an xz archive.
+/// The blocker of a node whose `tar` lacks the xz that an xz archive takes.
 pub static XZ_BLOCKER: &str = "xz is missing for the Node 22 archive";
 /// The blocker of a node whose `tar` is absent.
 pub static TAR_BLOCKER: &str = "tar is missing for the Node 22 archive";
