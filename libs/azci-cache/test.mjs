@@ -6,13 +6,16 @@
 // here, and the Worker is given the read token only.
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker from "./worker/worker.mjs";
+
+// The Workers runtime has the global `crypto` that the Worker reads; Node 18 has it only behind a flag.
+globalThis.crypto ??= webcrypto;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const folder = join(here, "..", "..", "target", `azci-cache-test-${process.pid}`);
