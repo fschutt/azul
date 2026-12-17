@@ -106,3 +106,18 @@ fn the_names_of_the_places_that_a_person_sets_still_win() {
     assert_eq!(crate::metrics_flow::runs_root_in(&get).unwrap(), Path::new("/runs"));
     assert_eq!(crate::rustc_cache::cache_dir_in(&get).unwrap(), Path::new("/cache"));
 }
+
+#[test]
+fn the_folder_above_the_default_node_folder_is_azlin_in_the_folder_of_the_user() {
+    let get = env(&[("HOME", "/users/me")]);
+    assert_eq!(default_parent_in(&get), Some(Path::new("/users/me").join(".azlin")));
+    assert_eq!(default_parent_in(&env(&[])), None, "a missing home folder gives an empty answer");
+}
+
+#[test]
+fn a_node_folder_that_a_variable_names_leaves_the_folder_above_it_to_its_owner() {
+    let home = here();
+    assert_eq!(default_parent_in(&env(&[("AZCI_HOME", home.to_str().unwrap()), ("HOME", "/users/me")])), None);
+    assert_eq!(default_parent_in(&env(&[("AZCI_NODE_HOME", "/n/azci"), ("HOME", "/users/me")])), None);
+    assert_eq!(default_parent_in(&env(&[("AZCI_HOME", ""), ("HOME", "/users/me")])), Some(Path::new("/users/me").join(".azlin")));
+}

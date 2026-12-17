@@ -210,12 +210,15 @@ fn no_arguments(_: Store) -> u8 {
 }
 
 /// The folders that azci keeps its files in: the store and the node folder (the keys, the tool database, the compiled modules of
-/// Wasmer). Both are made when they are missing, and every refusal is told, one line for each folder.
+/// Wasmer), and the folder above the default node folder. The two are made when they are missing, and every refusal is told, one line
+/// for each folder.
 fn open_folders() -> Result<Store, String> {
     let root = Store::default_root()?;
     let node = nodehome::node_dir().ok();
+    let above = nodehome::default_parent();
     let folders: Vec<&std::path::Path> = std::iter::once(root.as_path()).chain(node.as_deref()).collect();
-    private::open_all(&folders)?;
+    let parents: Vec<&std::path::Path> = above.as_deref().into_iter().collect();
+    private::open_all(&folders, &parents)?;
     Ok(Store { root })
 }
 
@@ -224,8 +227,10 @@ fn open_folders() -> Result<Store, String> {
 fn store_check() -> Result<u8, String> {
     let root = Store::default_root()?;
     let node = nodehome::node_dir().ok();
+    let above = nodehome::default_parent();
     let folders: Vec<&std::path::Path> = std::iter::once(root.as_path()).chain(node.as_deref()).collect();
-    match private::check_all(&folders) {
+    let parents: Vec<&std::path::Path> = above.as_deref().into_iter().collect();
+    match private::check_all(&folders, &parents) {
         Ok(()) => Ok(0),
         Err(lines) => {
             say(&lines);
