@@ -12,7 +12,8 @@
  *          data-i18n-args='{"":{"n":"3"},"aria-label":{"n":"3"}}'   values of { $n }, by slot ("" is the text)
  *          data-i18n-en           the text stays English (the element gets lang="en" in another language)
  * Page:    <html data-i18n-areas="shell,front"> names the dictionaries the page needs.
- * Switcher: buttons with data-site-lang. The choice is kept in localStorage 'azlin-site-lang'.
+ * Switcher: the links with data-site-lang, one line of codes in the footer; the code of the page's language is in square
+ *          brackets. The choice is kept in localStorage 'azlin-site-lang'.
  *
  * The boot snippet in the head (l10n/tree.rs, BOOT) hides the page while a dictionary is on its way. It decides as `pick`.
  */
@@ -347,10 +348,15 @@
     return codes;
   }
 
+  /* The code of the language of the page is in square brackets and marked as the current one. */
   function mark(doc, lang) {
-    var buttons = doc.querySelectorAll('[data-site-lang]');
-    for (var i = 0; i < buttons.length; i++) {
-      buttons[i].setAttribute('aria-pressed', buttons[i].getAttribute('data-site-lang') === lang ? 'true' : 'false');
+    var links = doc.querySelectorAll('[data-site-lang]');
+    for (var i = 0; i < links.length; i++) {
+      var code = links[i].getAttribute('data-site-lang');
+      var on = code === lang;
+      if (on) links[i].setAttribute('aria-current', 'true');
+      else links[i].removeAttribute('aria-current');
+      if (links[i].firstChild) links[i].firstChild.nodeValue = on ? '[' + code + ']' : code;
     }
   }
 
@@ -392,6 +398,21 @@
       });
   }
 
+  /* A choice made on the page wins over a `?lang=` in the address, also after a reload: the address loses it. */
+  function forget(win) {
+    try {
+      var loc = win.location;
+      if (win.history && win.history.replaceState && /[?&]lang=/.test(loc.search || '')) {
+        var rest = loc.search.replace(/^\?/, '').split('&').filter(function (part) {
+          return part.indexOf('lang=') !== 0;
+        });
+        win.history.replaceState(null, '', loc.pathname + (rest.length ? '?' + rest.join('&') : '') + (loc.hash || ''));
+      }
+    } catch (e) {
+      /* the address stays as it is */
+    }
+  }
+
   function start(win) {
     var doc = win.document;
     if (!doc || !doc.documentElement || !doc.documentElement.hasAttribute('data-i18n-areas') || !saved) return Promise.resolve();
@@ -402,10 +423,12 @@
     for (var i = 0; i < switcher.length; i++) {
       switcher[i].removeAttribute('hidden');
     }
-    var buttons = doc.querySelectorAll('[data-site-lang]');
-    Array.prototype.forEach.call(buttons, function (button) {
-      button.addEventListener('click', function () {
-        show(win, button.getAttribute('data-site-lang'), true);
+    var links = doc.querySelectorAll('[data-site-lang]');
+    Array.prototype.forEach.call(links, function (link) {
+      link.addEventListener('click', function (event) {
+        if (event && event.preventDefault) event.preventDefault();
+        show(win, link.getAttribute('data-site-lang'), true);
+        forget(win);
       });
     });
     var stored = null;

@@ -106,13 +106,68 @@ fn a_page_that_is_offered_gets_areas_script_and_switcher() {
     assert!(out.contains("<!--i18n--><script>(function(){"), "{out}");
     assert!(out.contains("C=[\"de\"]"), "{out}");
     assert!(out.contains("<script src=\"/i18n.js\" defer></script><!--/i18n--></head>"), "{out}");
-    assert!(out.contains("<p>f</p><!--i18n--><nav class=\"site-lang\""), "{out}");
-    assert!(out.contains("<button type=\"button\" lang=\"en\" translate=\"no\" data-site-lang=\"en\" aria-pressed=\"true\">English</button>"), "{out}");
-    assert!(out.contains("data-site-lang=\"de\" aria-pressed=\"false\">Deutsch</button></nav><!--/i18n--></footer>"), "{out}");
+    // one line after the paragraph of the footer: the codes, alphabetical, the language of the page in brackets
+    assert!(out.contains("<p>f</p><!--i18n--><p class=\"site-lang\" role=\"group\""), "{out}");
+    assert!(
+        out.contains("<a href=\"?lang=de\" lang=\"de\" hreflang=\"de\" translate=\"no\" data-site-lang=\"de\" title=\"Deutsch\">de</a> / <a href=\"?lang=en\" lang=\"en\" hreflang=\"en\" translate=\"no\" data-site-lang=\"en\" title=\"English\" aria-current=\"true\">[en]</a></p><!--/i18n--></footer>"),
+        "{out}"
+    );
+    assert!(!out.contains("<button") && !out.contains("<nav") && !out.contains("aria-pressed"), "{out}");
     // once is enough
     assert_eq!(add_runtime(&out, &["shell".to_string()], &[&de], &english()).unwrap(), out);
     // a page without a footer cannot be offered
     assert!(add_runtime("<html><head></head><body></body></html>", &[], &[&de], &english()).is_err());
+}
+
+fn language(code: &str, native: &str) -> Language {
+    Language {
+        code: code.to_string(),
+        native: native.to_string(),
+        dir: "ltr".to_string(),
+        status: "released".to_string(),
+        plural: vec!["one".to_string(), "other".to_string()],
+    }
+}
+
+/// The text of the line as a reader sees it: the codes and the separators.
+fn read_line(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn the_switcher_is_one_line_of_codes_alphabetical_with_the_language_of_the_page_in_brackets() {
+    let de = german();
+    assert_eq!(read_line(&switcher_html(&[&de], &english())), "de / [en]");
+    // later languages join in alphabetical order, whatever the order of the list
+    let fr = language("fr", "Francais");
+    let pt = language("pt-BR", "Portugues");
+    assert_eq!(read_line(&switcher_html(&[&pt, &fr, &de], &english())), "de / [en] / fr / pt-BR");
+    // the name of each language in the language is its title, and every code is a link
+    let line = switcher_html(&[&fr, &de], &english());
+    assert!(line.contains("title=\"Francais\"") && line.contains("title=\"Deutsch\"") && line.contains("title=\"English\""), "{line}");
+    assert_eq!(line.matches("<a href=\"?lang=").count(), 3, "{line}");
+    // no dropdown, no flag, no button
+    for old in ["<select", "<button", "flag", "<nav", "aria-pressed"] {
+        assert!(!line.contains(old), "{old}: {line}");
+    }
+    // the line is there when the footer has no paragraph, and follows the last paragraph when it has
+    let bare = "<html lang=\"en\"><head></head><body><footer><div class=\"container\"><p>credit</p></div></footer></body></html>";
+    let out = add_runtime(bare, &["shell".to_string()], &[&de], &english()).unwrap();
+    assert!(out.contains("<p>credit</p><!--i18n--><p class=\"site-lang\""), "{out}");
+    assert!(out.contains("</p><!--/i18n--></div></footer>"), "the line stays in the container: {out}");
+    let none = "<html lang=\"en\"><head></head><body><p>above</p><footer>x</footer></body></html>";
+    let out = add_runtime(none, &["shell".to_string()], &[&de], &english()).unwrap();
+    assert!(out.contains("x<!--i18n--><p class=\"site-lang\"") && out.contains("</p><!--/i18n--></footer>"), "{out}");
 }
 
 #[test]

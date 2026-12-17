@@ -47,7 +47,7 @@ fn a_page_with_keys_is_resolved_and_a_page_that_is_offered_gets_the_script() {
     let out = std::fs::read_to_string(site.join("index.html")).unwrap();
     assert!(out.contains("<a href=\"#m\" data-i18n=\"shell-skip\">Skip to main content</a>"), "{out}");
     assert!(out.contains("data-i18n-areas=\"shell\""), "{out}");
-    assert!(out.contains("<nav class=\"site-lang\""), "{out}");
+    assert!(out.contains("<p class=\"site-lang\""), "{out}");
     assert!(out.contains("<script src=\"/i18n.js\" defer></script>"), "{out}");
     let dictionary = std::fs::read_to_string(site.join("i18n/de/shell.json")).unwrap();
     assert!(dictionary.contains("\"shell-skip\":\"Zum Hauptinhalt springen\""), "{dictionary}");
@@ -158,6 +158,7 @@ fn a_language_that_is_a_draft_is_not_shipped_only_the_released_ones_are_in_the_s
     let out = std::fs::read_to_string(site.join("index.html")).unwrap();
     // the switcher holds English and German, and the boot snippet knows German only
     assert!(out.contains("data-site-lang=\"en\"") && out.contains("data-site-lang=\"de\""), "{out}");
+    assert!(out.contains(">de</a> / <a href=\"?lang=en\"") && out.contains(">[en]</a></p>"), "the line reads de / [en]: {out}");
     assert!(!out.contains("data-site-lang=\"fr\"") && !out.contains("Francais") && !out.contains("\"fr\""), "{out}");
     assert!(out.contains("C=[\"de\"]") || out.contains("[\"de\"]"), "{out}");
     // the folder of the dictionaries holds only German

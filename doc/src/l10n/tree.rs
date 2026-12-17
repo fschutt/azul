@@ -195,22 +195,30 @@ if(!l)for(i=0;i<n.length;i++){if(String(n[i]).toLowerCase().split('-')[0]=='en')
 if(l&&f(l)&&String(l).toLowerCase().split('-')[0]!='en'){d.setAttribute('data-i18n-wait','');\
 setTimeout(function(){d.removeAttribute('data-i18n-wait')},1500)}}catch(e){}})()";
 
-/// The switcher: the language of the page and the released ones, by their own names. The script shows it
-/// (it is `hidden` until then).
+/// The switcher: one line in the footer with the codes of English and of the released languages, in alphabetical order,
+/// joined by " / ". The language of the page is in square brackets. Each code is a link that switches the language; its
+/// `title` is the name of the language in the language. The script shows the line (it is `hidden` until then) and moves
+/// the brackets.
 pub fn switcher_html(languages: &[&Language], english: &Language) -> String {
-    let mut out = String::from(
-        "<!--i18n--><nav class=\"site-lang\" aria-label=\"Language\" data-i18n-attr=\"aria-label:shell-language\" hidden>",
-    );
-    for language in std::iter::once(english).chain(languages.iter().copied()) {
-        out.push_str(&format!(
-            "<button type=\"button\" lang=\"{code}\" translate=\"no\" data-site-lang=\"{code}\" aria-pressed=\"{pressed}\">{native}</button>",
-            code = language.code,
-            pressed = language.code == english.code,
-            native = language.native,
-        ));
-    }
-    out.push_str("</nav><!--/i18n-->");
-    out
+    let mut all: Vec<&Language> = std::iter::once(english).chain(languages.iter().copied()).collect();
+    all.sort_by_key(|l| l.code.to_lowercase());
+    let links: Vec<String> = all
+        .iter()
+        .map(|language| {
+            let current = language.code == english.code;
+            format!(
+                "<a href=\"?lang={code}\" lang=\"{code}\" hreflang=\"{code}\" translate=\"no\" data-site-lang=\"{code}\" title=\"{native}\"{aria}>{text}</a>",
+                code = language.code,
+                native = language.native,
+                aria = if current { " aria-current=\"true\"" } else { "" },
+                text = if current { format!("[{}]", language.code) } else { language.code.clone() },
+            )
+        })
+        .collect();
+    format!(
+        "<!--i18n--><p class=\"site-lang\" role=\"group\" aria-label=\"Language\" data-i18n-attr=\"aria-label:shell-language\" hidden>{}</p><!--/i18n-->",
+        links.join(" / ")
+    )
 }
 
 /// The page with its areas, the script and the switcher. `areas` are the dictionaries it needs, in order.
@@ -227,6 +235,8 @@ pub fn add_runtime(
     let mut html_ins = None;
     let mut head_close = None;
     let mut footer_close = None;
+    let mut footer_open = 0;
+    let mut last_paragraph = None;
     let mut already = false;
     for event in scan(html) {
         match event {
@@ -236,6 +246,11 @@ pub fn add_runtime(
             }
             Ev::Close { name, start, .. } if name == "head" && head_close.is_none() => head_close = Some(start),
             Ev::Close { name, start, .. } if name == "footer" => footer_close = Some(start),
+            Ev::Open { name, end, .. } if name == "footer" => {
+                footer_open = end;
+                last_paragraph = None;
+            }
+            Ev::Close { name, end, .. } if name == "p" && end > footer_open => last_paragraph = Some(end),
             _ => {}
         }
     }
@@ -246,10 +261,12 @@ pub fn add_runtime(
         return Err("a page that is offered needs <html>, </head> and </footer>".to_string());
     };
     let codes: Vec<&str> = languages.iter().map(|l| l.code.as_str()).collect();
+    // the line follows the last paragraph of the footer (the credit with A.M.D.G.), else it ends the footer
+    let line_at = last_paragraph.filter(|end| *end <= footer_close).unwrap_or(footer_close);
     let mut edits = vec![
         (html_ins, html_ins, format!(" data-i18n-areas=\"{}\"", areas.join(","))),
         (head_close, head_close, head_snippet(&codes)),
-        (footer_close, footer_close, switcher_html(languages, english)),
+        (line_at, line_at, switcher_html(languages, english)),
     ];
     edits.sort_by_key(|(s, _, _)| *s);
     let mut problems = Vec::new();

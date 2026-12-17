@@ -268,7 +268,10 @@ same(html(root), before, 'English restores the page');
 async function whole() {
   const root2 = page();
   const body = root2.childNodes[1];
-  const nav = h('nav', { class: 'site-lang', hidden: '' }, h('button', { 'data-site-lang': 'en', 'aria-pressed': 'true' }, 'English'), h('button', { 'data-site-lang': 'de', 'aria-pressed': 'false' }, 'Deutsch'));
+  // the footer line: de / [en], as the build writes it
+  const linkDe = h('a', { href: '?lang=de', 'data-site-lang': 'de', title: 'Deutsch' }, 'de');
+  const linkEn = h('a', { href: '?lang=en', 'data-site-lang': 'en', title: 'English', 'aria-current': 'true' }, '[en]');
+  const nav = h('p', { class: 'site-lang', hidden: '' }, linkDe, ' / ', linkEn);
   body.appendChild(nav);
   root2.setAttribute('data-i18n-wait', '');
   const doc2 = fakeDocument(root2);
@@ -296,12 +299,16 @@ async function whole() {
   check(html(root2).includes('>Zum Hauptinhalt springen</a>'), 'start shows German for a German browser');
   check(!root2.hasAttribute('data-i18n-wait'), 'the page is shown again');
   check(!nav.hasAttribute('hidden'), 'the switcher is shown');
-  same(nav.childNodes.map((b) => b.getAttribute('aria-pressed')), ['false', 'true'], 'the pressed button is the language');
+  same(nav.childNodes.map((b) => (b.nodeType === 3 ? b.nodeValue : b.firstChild.nodeValue)), ['[de]', ' / ', 'en'], 'the brackets are round the language of the page');
+  same([linkDe, linkEn].map((b) => b.getAttribute('aria-current')), ['true', null], 'and the current mark is on it');
   same(doc2.events, ['azlin:i18n:de'], 'an event tells the scripts');
   same(api.t('lamp', 'Light'), 'Hell / dunkel', 'a script asks for a key');
   same(api.t('nothing', 'Fallback'), 'Fallback', 'and gets its own words for a key that is missing');
-  nav.childNodes[0].click();
+  let prevented = false;
+  for (const fn of linkEn.listeners.click) fn({ preventDefault: () => (prevented = true) });
   await new Promise((resolve) => setImmediate(resolve));
+  check(prevented, 'a click on a code does not follow the address');
+  same(nav.childNodes.map((b) => (b.nodeType === 3 ? b.nodeValue : b.firstChild.nodeValue)), ['de', ' / ', '[en]'], 'English is in brackets again');
   check(html(root2).includes('>Skip to main content</a>'), 'English is back');
   same(store['azlin-site-lang'], 'en', 'the choice is kept');
   same(api.lang(), 'en', 'the script says the language');

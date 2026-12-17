@@ -2101,32 +2101,13 @@ body.nav-open { overflow: hidden; }
 .docs-footer a:visited { color: var(--color-accent); text-decoration: underline; }
 .docs-footer a:hover { text-decoration-color: var(--color-accent); }
 /* i18n:begin */
-/* The language of the page, in the footer of a page that is offered in more than one language (l10n/tree.rs,
-   shown by i18n.js). Each language is written in its own name. */
-.site-lang {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 2px 18px;
-    padding: 18px 20px 0;
-    font-family: var(--font-serif);
-    font-size: 16px;
-}
+/* The language of the page: one line of codes under the credit of the footer, set in the text of the footer
+   (l10n/tree.rs, shown by i18n.js). The code of the language of the page is in square brackets and is no link to follow. */
+.docs-footer .site-lang { margin: 8px 0 0; }
 .site-lang[hidden] { display: none; }
-.site-lang button {
-    font: inherit;
-    color: var(--color-accent);
-    background: none;
-    border: 0;
-    padding: 6px 2px;
-    min-height: 32px;
-    text-decoration: underline;
-    cursor: pointer;
-}
-.site-lang button:hover { text-decoration-color: var(--color-accent); }
-.site-lang button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-.site-lang button[aria-pressed="true"] { color: var(--fl-soft1); font-weight: 700; text-decoration: none; cursor: default; }
-@media (pointer: coarse) { .site-lang button { min-height: 44px; padding: 10px 4px; } }
+.site-lang a[aria-current],
+.site-lang a[aria-current]:visited { color: inherit; text-decoration: none; cursor: default; }
+@media (pointer: coarse) { .site-lang a { display: inline-block; padding: 10px 6px; } }
 /* i18n:end */
 
 
