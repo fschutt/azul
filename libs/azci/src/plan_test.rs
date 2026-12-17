@@ -1523,7 +1523,10 @@ fn without_a_node_with_kvm_the_job_cannot_run_and_the_plan_says_why() {
     let model = Model::default();
     let costs = Costs::default();
     let scheduler = Scheduler { nodes: &scheduler_nodes, model: &model, costs: &costs, state: Vec::new(), pools: BTreeMap::new(), groups: BTreeMap::new() };
-    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[0]).as_deref(), Some("a step needs /dev/kvm: only a node with kvm = true can take the job"));
+    assert_eq!(
+        scheduler.why_not(&job, &scheduler_nodes[0]).as_deref(),
+        Some("a step needs /dev/kvm: only a node with kvm = true can take the job (kvm no: the nodes file has no line kvm)")
+    );
     assert_eq!(scheduler.why_not(&job, &scheduler_nodes[1]), None);
 }
 
@@ -1691,6 +1694,65 @@ native_linux = [\"qemu-system-x86_64\"]
     let plan = plan_of(ISO_FLOW, KVM_COSTS, device_only, &Model::default());
     assert_eq!(plan.unrunnable.len(), 1);
     assert_eq!(plan.unrunnable[0].1, [crate::native_linux::split_note("qemu-system-x86_64")]);
+}
+
+/// What `azci __facts` printed on lane 1 of the VPS, a virtual machine without the device, and on a box with it.
+const FACTS_VPS: &str = "cores=8\nmemory_mb=16384\nos=linux\narch=x64\ntools=git\nkvm=no\nkvm_why=there is no /dev/kvm: this machine is itself a virtual machine, and its host does not pass the virtualization on\nnative_linux=qemu-system-x86_64\n";
+const FACTS_BOX: &str = "cores=16\nmemory_mb=65536\nos=linux\narch=x64\ntools=git\nkvm=yes\nkvm_why=/dev/kvm opens for reading and writing by this user\nnative_linux=qemu-system-x86_64\n";
+
+fn plan_on(text: &str, nodes: Vec<NodeReport>) -> Plan {
+    let costs = Costs::parse(KVM_COSTS, "costs.toml").unwrap();
+    schedule(flow_jobs(text, &costs), nodes, &BTreeMap::new(), &Model::default(), &costs)
+}
+
+#[test]
+fn a_node_keeps_the_sentence_of_its_probe_and_the_flag_it_measured() {
+    let vps = parse_facts("azbuild-vps1", FACTS_VPS).unwrap();
+    assert!(!vps.kvm && vps.kvm_why.starts_with("there is no /dev/kvm: this machine is itself a virtual machine"), "{vps:?}");
+    assert!(vps.kvm_answer().starts_with("kvm no: there is no /dev/kvm"), "{}", vps.kvm_answer());
+    let boxed = parse_facts("box", FACTS_BOX).unwrap();
+    assert!(boxed.kvm && boxed.kvm_answer() == "kvm yes: /dev/kvm opens for reading and writing by this user", "{boxed:?}");
+    // the node of an older build sends no line about the device
+    let older = parse_facts("old", "cores=4\nmemory_mb=8192\nos=linux\narch=x64\ntools=git\n").unwrap();
+    assert!(!older.kvm && older.kvm_answer().contains("an older build of azci"), "{}", older.kvm_answer());
+    // this machine says what its own probe says, in the flag and in the sentence
+    let here = local_report();
+    let probe = crate::kvm::probe();
+    assert_eq!((here.kvm, here.kvm_why.as_str()), (probe.usable, probe.why.as_str()));
+}
+
+#[test]
+fn the_iso_job_goes_to_the_node_whose_probe_said_yes_and_the_other_says_why_it_was_passed_over() {
+    let nodes = || vec![parse_facts("azbuild-vps1", FACTS_VPS).unwrap(), parse_facts("box", FACTS_BOX).unwrap()];
+    let plan = plan_on(ISO_FLOW, nodes());
+    assert_eq!(plan.placed_count(), 1);
+    assert_eq!(node_of(&plan, "vm"), "box");
+    let scheduler_nodes = nodes();
+    let model = Model::default();
+    let costs = Costs::default();
+    let scheduler = Scheduler { nodes: &scheduler_nodes, model: &model, costs: &costs, state: Vec::new(), pools: BTreeMap::new(), groups: BTreeMap::new() };
+    let job = plan.jobs[index(&plan, "vm")].clone();
+    let why = scheduler.why_not(&job, &scheduler_nodes[0]).unwrap();
+    assert!(why.starts_with("a step needs /dev/kvm") && why.contains("kvm no: there is no /dev/kvm: this machine is itself a virtual machine"), "{why}");
+    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[1]), None);
+}
+
+#[test]
+fn when_no_node_has_the_device_the_plan_lists_the_nodes_it_asked_and_what_each_answered() {
+    let only_vps = vec![parse_facts("azbuild-vps1", FACTS_VPS).unwrap(), parse_facts("lane2", FACTS_VPS).unwrap()];
+    let plan = plan_on(ISO_FLOW, only_vps);
+    assert_eq!(plan.unrunnable.len(), 1);
+    let first = &plan.unrunnable[0].1[0];
+    assert!(first.starts_with("no node has /dev/kvm: a step starts a guest with KVM"), "{first}");
+    assert!(first.contains("Asked: azbuild-vps1: kvm no: there is no /dev/kvm: this machine is itself a virtual machine"), "{first}");
+    assert!(first.contains("; lane2: kvm no: "), "{first}");
+    // the text of the plan shows the first reason of the jobs that cannot run
+    let text = plan.unrunnable_text(5);
+    assert!(text.contains("Asked: azbuild-vps1: kvm no"), "{text}");
+    // more nodes than the line names are counted
+    let many: Vec<NodeReport> = (0..11).map(|n| parse_facts(&format!("n{n}"), FACTS_VPS).unwrap()).collect();
+    let plan = plan_on(ISO_FLOW, many);
+    assert!(plan.unrunnable[0].1[0].ends_with("; and 3 more"), "{:?}", plan.unrunnable);
 }
 
 #[test]

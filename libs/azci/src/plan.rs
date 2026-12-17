@@ -151,6 +151,8 @@ pub struct NodeReport {
     pub lockdown: bool,
     /// The node has `/dev/kvm` that its user opens: it can take a job whose steps start a guest with KVM.
     pub kvm: bool,
+    /// What the node answered about `/dev/kvm`: the sentence of its probe, or the file that the flag was read from. Empty: no answer.
+    pub kvm_why: String,
     /// The programs on the list of the node (`azci native allow linux PROGRAM`): it can take a job whose steps are `@linux PROGRAM ...`.
     pub native_linux: BTreeSet<String>,
     /// How a step runs here. Only a plan with a lane model (`--lanes`) looks at it: a `Wasm` node takes the wasm speed
@@ -191,6 +193,7 @@ impl NodeReport {
             native: false,
             lockdown: false,
             kvm: false,
+            kvm_why: String::new(),
             native_linux: BTreeSet::new(),
             lane: Lane::Wasm,
             tools: BTreeSet::new(),
@@ -208,6 +211,12 @@ impl NodeReport {
     /// How many jobs of `job_cores` it runs at a time. A node runs one at least.
     pub fn slots(&self, job_cores: u32) -> u32 {
         (self.cores / job_cores.max(1)).max(1)
+    }
+
+    /// What the node says about `/dev/kvm`, as one phrase for a line that names the node: `kvm yes: ...` or `kvm no: ...`.
+    pub fn kvm_answer(&self) -> String {
+        let answer = if self.kvm_why.is_empty() { "it gave no answer" } else { self.kvm_why.as_str() };
+        format!("kvm {}: {answer}", if self.kvm { "yes" } else { "no" })
     }
 }
 
@@ -407,6 +416,7 @@ impl FakeNetwork {
                 node.native = entry.get("native").and_then(|v| v.as_bool()).unwrap_or(false);
                 node.lockdown = entry.get("lockdown").and_then(|v| v.as_bool()).unwrap_or(false);
                 node.kvm = entry.get("kvm").and_then(|v| v.as_bool()).unwrap_or(false);
+                node.kvm_why = if entry.get("kvm").is_some() { format!("the nodes file says kvm = {}", node.kvm) } else { "the nodes file has no line kvm".to_string() };
                 node.native_linux = words_of(entry, "native_linux").into_iter().filter(|name| crate::native_linux::valid_name(name).is_ok()).collect();
                 node.lane = match text_of(entry, "lane").as_deref() {
                     None if tier == Tier::Cloud => Lane::Native,
@@ -582,7 +592,9 @@ pub fn local_report() -> NodeReport {
     let mut report = NodeReport::new("here", this_os(), this_arch(), cores);
     report.memory_mb = memory_mb();
     report.tools = local_tools();
-    report.kvm = crate::kvm::probe().usable;
+    let probe = crate::kvm::probe();
+    report.kvm = probe.usable;
+    report.kvm_why = probe.why;
     report.native_linux = crate::native_linux::names_here();
     report
 }
@@ -620,6 +632,7 @@ pub fn parse_facts(name: &str, text: &str) -> Option<NodeReport> {
         .map(String::from)
         .collect();
     report.kvm = value("kvm") == Some("yes");
+    report.kvm_why = value("kvm_why").map_or_else(|| "the node sent no line about /dev/kvm (an older build of azci)".to_string(), str::to_string);
     report.native_linux = value("native_linux").map(crate::native_linux::names_of_facts).unwrap_or_default();
     Some(report)
 }
@@ -1400,6 +1413,16 @@ struct Scheduler<'a> {
     groups: BTreeMap<String, PoolState>,
 }
 
+/// The nodes that were asked about `/dev/kvm`, each with its answer; the first few when there are many.
+fn kvm_asked(nodes: &[NodeReport]) -> String {
+    const MOST: usize = 8;
+    let mut lines: Vec<String> = nodes.iter().take(MOST).map(|node| format!("{}: {}", node.name, node.kvm_answer())).collect();
+    if nodes.len() > MOST {
+        lines.push(format!("and {} more", nodes.len() - MOST));
+    }
+    lines.join("; ")
+}
+
 /// Whether the architecture of a node is the one the job runs on. A job that names none runs on any.
 fn arch_fits(job: &PlanJob, node: &NodeReport) -> bool {
     job.arch == Arch::Unknown || job.arch == node.arch
@@ -1419,7 +1442,7 @@ impl Scheduler<'_> {
             return Some(format!("it is {} and the job runs on {}", arch_name(node.arch), arch_name(job.arch)));
         }
         if job.kvm && !node.kvm {
-            return Some("a step needs /dev/kvm: only a node with kvm = true can take the job".to_string());
+            return Some(format!("a step needs /dev/kvm: only a node with kvm = true can take the job ({})", node.kvm_answer()));
         }
         if let Some(program) = job.linux.iter().find(|program| !node.native_linux.contains(*program)) {
             return Some(crate::native_linux::plan_note(program));
@@ -1725,7 +1748,10 @@ pub fn schedule(
                 // a `@linux` step that starts a guest needs the device and the list: each reason that holds for every node is named
                 let mut both = Vec::new();
                 if by_kvm {
-                    both.push("no node has /dev/kvm: a step starts a guest with KVM, and only a node with kvm = true takes the job".to_string());
+                    both.push(format!(
+                        "no node has /dev/kvm: a step starts a guest with KVM, and only a node with kvm = true takes the job. Asked: {}",
+                        kvm_asked(&nodes)
+                    ));
                 }
                 if let Some(program) = by_linux {
                     both.push(crate::native_linux::split_note(program));
