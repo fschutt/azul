@@ -114,6 +114,37 @@ impl LayoutSpec {
     }
 }
 
+impl LayoutSpec {
+    /// The picture keys of this layout: its ground and its fixed pictures.
+    fn media_keys(&self, out: &mut Vec<String>) {
+        let mut note = |key: &str| {
+            if !key.is_empty() && !out.iter().any(|k| k == key) {
+                out.push(key.to_string());
+            }
+        };
+        if let Some(Ground::Image { media, .. }) = &self.ground {
+            note(media);
+        }
+        for e in &self.fixed {
+            if let ElementKind::Image { media, .. } = &e.kind {
+                note(media);
+            }
+        }
+    }
+
+    /// The picture keys of this layout, each changed by `f`.
+    fn rekey_media(&mut self, f: &dyn Fn(&str) -> String) {
+        if let Some(Ground::Image { media, .. }) = &mut self.ground {
+            *media = f(media);
+        }
+        for e in &mut self.fixed {
+            if let ElementKind::Image { media, .. } = &mut e.kind {
+                *media = f(media);
+            }
+        }
+    }
+}
+
 /// The copy of a template's layouts a deck holds (a later change of the template does not change
 /// a deck made with it, the rule `themes.rs` states for colours).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +158,16 @@ impl DeckLayouts {
     #[must_use]
     pub fn layout(&self, layout: LayoutKind) -> Option<&LayoutSpec> {
         self.layouts.iter().find(|l| l.layout == layout)
+    }
+
+    /// The picture keys the layouts of the deck use (its grounds and its fixed pictures).
+    #[must_use]
+    pub fn media_keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for spec in &self.layouts {
+            spec.media_keys(&mut out);
+        }
+        out
     }
 }
 
@@ -142,6 +183,18 @@ pub struct Template {
     pub theme: Theme,
     /// One per [`LayoutKind`].
     pub layouts: Vec<LayoutSpec>,
+}
+
+/// The key a template's picture has in a deck's folder: `media/tpl-<template id>-<name>`, one plain name
+/// (a template's own pictures may stand in a folder, and a deck's `media/` has none).
+#[must_use]
+pub fn deck_media_key(template_id: &str, key: &str) -> String {
+    let name = key.strip_prefix("media/").unwrap_or(key);
+    let flat: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
+        .collect();
+    format!("media/tpl-{template_id}-{flat}")
 }
 
 /// What reading a template left out or cut.
@@ -208,6 +261,42 @@ impl Template {
             id: self.id.clone(),
             name: self.name.clone(),
         }
+    }
+
+    /// Every picture the template names, by key: the grounds and the fixed pictures.
+    #[must_use]
+    pub fn media_keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for spec in &self.layouts {
+            spec.media_keys(&mut out);
+        }
+        out
+    }
+
+    /// The template as a deck takes it: every picture key made a key of the deck's folder
+    /// ([`deck_media_key`]). Returns it with the keys that changed, `(key in the template, key in the deck)`,
+    /// so that the pictures are copied under their new names.
+    #[must_use]
+    pub fn for_deck(&self) -> (Template, Vec<(String, String)>) {
+        let changed: Vec<(String, String)> = self
+            .media_keys()
+            .into_iter()
+            .map(|key| {
+                let new = deck_media_key(&self.id, &key);
+                (key, new)
+            })
+            .collect();
+        let mut copy = self.clone();
+        let rename = |key: &str| {
+            changed
+                .iter()
+                .find(|(old, _)| old == key)
+                .map_or_else(|| key.to_string(), |(_, new)| new.clone())
+        };
+        for spec in &mut copy.layouts {
+            spec.rekey_media(&rename);
+        }
+        (copy, changed)
     }
 
     /// The template as `template.json` (the pictures stay in the folder beside it).
@@ -632,6 +721,38 @@ impl Deck {
             };
             slide.elements[i].set_frame(frame);
         }
+    }
+
+    /// The layout `layout` of the deck's template, when the deck has one.
+    #[must_use]
+    pub fn layout_spec(&self, layout: LayoutKind) -> Option<&LayoutSpec> {
+        self.layouts.as_ref().and_then(|d| d.layout(layout))
+    }
+
+    /// The ground the template gives slides of `layout` (a slide's own background wins over it).
+    #[must_use]
+    pub fn ground_of(&self, layout: LayoutKind) -> Option<&Ground> {
+        self.layout_spec(layout).and_then(|l| l.ground.as_ref())
+    }
+
+    /// The fixed elements of `layout` on this deck's size: a logo, a footer. They are drawn on every
+    /// slide of the layout, behind its own elements, and are no part of the slide.
+    #[must_use]
+    pub fn fixed_elements(&self, layout: LayoutKind) -> Vec<Element> {
+        let Some(d) = self.layouts.as_ref() else {
+            return Vec::new();
+        };
+        let Some(spec) = d.layout(layout) else {
+            return Vec::new();
+        };
+        spec.fixed
+            .iter()
+            .map(|e| {
+                let mut e = e.clone();
+                e.frame = scale_frame(e.frame, d.size, self.size);
+                e
+            })
+            .collect()
     }
 
     /// Takes a template: its theme, a copy of its layouts and its size (the frames of what is

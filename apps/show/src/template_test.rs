@@ -496,3 +496,56 @@ fn a_name_becomes_a_folder_name() {
     assert_eq!(slug(""), "");
     assert!(slug(&"a".repeat(1000)).chars().count() <= crate::limits::MAX_TITLE_CHARS);
 }
+
+#[test]
+fn a_template_names_its_pictures_and_a_deck_gets_them_under_names_of_its_own() {
+    let mut template = narrow_template();
+    template.layouts[0].fixed.push(logo());
+    template.layouts[1].fixed.push(logo());
+    template.layouts[2].ground = Some(Ground::Image { media: String::from("pictures/dark ground.png"), fit: ImageFit::Cover });
+    assert_eq!(template.media_keys(), ["media/logo.png", "pictures/dark ground.png"]);
+    let (for_deck, changed) = template.for_deck();
+    assert_eq!(
+        changed,
+        [
+            (String::from("media/logo.png"), String::from("media/tpl-narrow-logo.png")),
+            (String::from("pictures/dark ground.png"), String::from("media/tpl-narrow-pictures-dark-ground.png")),
+        ]
+    );
+    assert_eq!(for_deck.media_keys(), ["media/tpl-narrow-logo.png", "media/tpl-narrow-pictures-dark-ground.png"]);
+    assert_eq!(template.media_keys().len(), 2, "the template itself is as it was");
+    // a key of the deck's folder is one plain name
+    for (_, new) in &changed {
+        assert!(new.starts_with("media/") && !new["media/".len()..].contains('/') && new.is_ascii());
+    }
+    let mut deck = Deck::new("d", "Pictures", office(), SlideSize::Wide);
+    assert!(deck.layouts.is_none() && deck.fixed_elements(LayoutKind::TitleSlide).is_empty());
+    deck.apply_template(&for_deck);
+    assert_eq!(deck.layouts.as_ref().expect("layouts").media_keys(), for_deck.media_keys());
+    assert_eq!(deck_media_key("t", "a/b c.png"), "media/tpl-t-a-b-c.png");
+    assert_eq!(deck_media_key("t", "media/x.png"), "media/tpl-t-x.png");
+}
+
+#[test]
+fn the_ground_and_the_fixed_elements_of_a_layout_are_the_decks_and_scale_with_its_size() {
+    let mut template = narrow_template();
+    template.layouts[1].fixed.push(logo());
+    template.layouts[1].ground = Some(Ground::Solid { color: Color::rgb(1, 2, 3) });
+    let mut deck = Deck::new("d", "Fixed", office(), SlideSize::Wide);
+    deck.apply_template(&template);
+    let kind = template.layouts[1].layout;
+    assert_eq!(deck.ground_of(kind), Some(&Ground::Solid { color: Color::rgb(1, 2, 3) }));
+    assert_eq!(deck.ground_of(template.layouts[0].layout), None);
+    let fixed = deck.fixed_elements(kind);
+    assert_eq!(fixed.len(), 1);
+    assert_eq!(fixed[0].frame, logo().frame);
+    assert!(deck.fixed_elements(template.layouts[0].layout).is_empty());
+    deck.set_size(SlideSize::Standard);
+    let fixed = deck.fixed_elements(kind);
+    assert_eq!(fixed[0].frame.x, logo().frame.x * 0.75);
+    assert_eq!(fixed[0].frame.w, logo().frame.w * 0.75);
+    assert_eq!((fixed[0].frame.y, fixed[0].frame.h), (logo().frame.y, logo().frame.h));
+    assert!(deck.layout_spec(kind).is_some());
+    deck.forget_template();
+    assert!(deck.fixed_elements(kind).is_empty() && deck.ground_of(kind).is_none() && deck.layout_spec(kind).is_none());
+}

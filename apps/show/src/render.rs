@@ -37,6 +37,7 @@ use crate::{
         ElementKind, Frame, ImageFit, PlaceholderRole, ShapeKind, Slide, TextBody, TransitionKind,
         VAlign,
     },
+    template::Ground,
     text,
 };
 
@@ -135,10 +136,15 @@ pub fn css_font_family(list: &str) -> String {
         .join(", ")
 }
 
-/// The slide's ground as CSS.
+/// The slide's ground as CSS: its own, else the one the template gives its layout, else the theme's.
 #[must_use]
 pub fn background_css(deck: &Deck, slide: &Slide) -> String {
-    match slide.background {
+    let ground = slide.background.or_else(|| match deck.ground_of(slide.layout) {
+        Some(Ground::Solid { color }) => Some(Background::Solid { color: *color }),
+        Some(Ground::Gradient { from, to }) => Some(Background::Gradient { from: *from, to: *to }),
+        _ => None,
+    });
+    match ground {
         Some(Background::Solid { color }) => format!("background: {};", css_color(color)),
         Some(Background::Gradient { from, to }) => format!(
             "background: linear-gradient(to bottom, {}, {});",
@@ -639,6 +645,47 @@ fn chart_placeholder(deck: &Deck, chart: ChartKind, title: &str, w: f32, h: f32,
         .with_child(plot)
 }
 
+/// What is drawn over a slide's ground and under its elements: the picture the template puts behind its
+/// layout, the picture behind the slide, then the template's fixed elements (a logo, a footer).
+fn under_layers(deck: &Deck, slide: &Slide, opts: &RenderOptions<'_>) -> Vec<Dom> {
+    let (w, h) = (deck.size.width() * opts.scale, deck.size.height() * opts.scale);
+    let mut pictures: Vec<(&str, ImageFit)> = Vec::new();
+    if let Some(Ground::Image { media, fit }) = deck.ground_of(slide.layout) {
+        pictures.push((media.as_str(), *fit));
+    }
+    if let Some(background) = &slide.background_image {
+        pictures.push((background.media.as_str(), background.fit));
+    }
+    let mut layers: Vec<Dom> = pictures
+        .into_iter()
+        .filter_map(|(key, fit)| {
+            let image = opts.media.get(key)?;
+            let size = image.get_size();
+            let (x, y, iw, ih) = fit_rect(fit, (w, h), (size.width, size.height));
+            Some(Dom::create_image(image.clone()).with_css(format!(
+                "position: absolute; left: {x:.2}px; top: {y:.2}px; width: {iw:.2}px; height: {ih:.2}px;"
+            )))
+        })
+        .collect();
+    // fixed elements are no element of the slide: no id, no edit, no build
+    let fixed_opts = RenderOptions {
+        editing: None,
+        text: None,
+        prompts: false,
+        step: None,
+        playing: None,
+        hooks: None,
+        element_ids: false,
+        ..*opts
+    };
+    layers.extend(
+        deck.fixed_elements(slide.layout)
+            .iter()
+            .map(|element| element_dom(deck, slide, element, &fixed_opts)),
+    );
+    layers
+}
+
 /// The slide at the options' scale: its ground, then its elements in
 /// z-order (the show leaves out the builds that have not played).
 #[must_use]
@@ -648,6 +695,9 @@ pub fn slide_dom(deck: &Deck, slide: &Slide, opts: &RenderOptions<'_>) -> Dom {
         "position: relative; width: {w:.2}px; height: {h:.2}px; overflow: hidden; flex-shrink: 0; {}",
         background_css(deck, slide)
     )));
+    for layer in under_layers(deck, slide, opts) {
+        root.add_child(layer);
+    }
     for element in &slide.elements {
         if let Some(step) = opts.step {
             let playing_exit = opts.playing.is_some_and(|(ids, _)| ids.contains(&element.id))
@@ -716,6 +766,9 @@ pub fn morph_dom(deck: &Deck, from: &Slide, from_step: usize, to: &Slide, p: f32
             "position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; opacity: {:.3}; {old_ground}",
             1.0 - e
         )));
+    }
+    for layer in under_layers(deck, to, opts) {
+        root.add_child(layer);
     }
     let shown_to = |j: usize| opts.step.is_none_or(|step| to.visible_at(&to.elements[j], step));
     let pairs: Vec<(usize, usize)> = morph_pairs(from, to)

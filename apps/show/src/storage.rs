@@ -379,7 +379,7 @@ fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImpor
     Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, origin })
 }
 
-/// The media keys a deck uses (pictures and videos, in groups too).
+/// The media keys a deck uses (pictures and videos, in groups too, the pictures behind its slides and the pictures of its template).
 #[must_use]
 pub fn media_of(deck: &Deck) -> Vec<String> {
     use crate::model::{Element, ElementKind};
@@ -399,6 +399,12 @@ pub fn media_of(deck: &Deck) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
+    // the pictures of the template the deck keeps a copy of: its grounds and its fixed pictures
+    for key in deck.layouts.as_ref().map(|l| l.media_keys()).unwrap_or_default() {
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
     for slide in &deck.slides {
         if let Some(background) = &slide.background_image {
             if !background.media.is_empty() && !out.contains(&background.media) {
