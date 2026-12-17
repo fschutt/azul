@@ -3,7 +3,7 @@ program Widgets;
 {$mode delphi}
 
 uses
-  Azul;
+  ctypes, Azul;
 
 const
   FileCount = 8;
