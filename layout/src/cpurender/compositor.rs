@@ -3951,15 +3951,12 @@ pub fn execute_virtual_view_shift(
 
 /// An item that has bounds and paints nothing: no overlay to repaint after a move of the
 /// pixels under it (A2-cpu-19: a hit-test area over a view made every pan repaint the view).
-/// The link areas of a paged list are such items as well.
 const fn paints_nothing(item: &DisplayListItem) -> bool {
     matches!(
         item,
         DisplayListItem::HitTestArea { .. }
             | DisplayListItem::TextLayout { .. }
             | DisplayListItem::WebView { .. }
-            | DisplayListItem::Hyperlink { .. }
-            | DisplayListItem::LinkTarget { .. }
     )
 }
 
@@ -5193,15 +5190,9 @@ fn inside_within_half_a_pixel(outer: &LogicalRect, r: &LogicalRect) -> bool {
         && r.origin.y + r.size.height <= outer.origin.y + outer.size.height + EPS
 }
 
-/// Does `it` paint (for [`PaintedOverMovers`]: no state item, no hit-test or link area)?
+/// Does `it` paint (for [`PaintedOverMovers`]: no state item, no hit-test area)?
 const fn paints_for_a_mover(it: &DisplayListItem) -> bool {
-    !it.is_state_management()
-        && !matches!(
-            it,
-            DisplayListItem::HitTestArea { .. }
-                | DisplayListItem::Hyperlink { .. }
-                | DisplayListItem::LinkTarget { .. }
-        )
+    !it.is_state_management() && !matches!(it, DisplayListItem::HitTestArea { .. })
 }
 
 /// What is painted over movers (the rule above `painted_over_mover`), the part that is the

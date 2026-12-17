@@ -3610,7 +3610,6 @@ mod every_input_the_layout_reads_moves_the_fingerprint {
             LayoutAttribute::ContentEditable => AttributeType::ContentEditable(second),
             LayoutAttribute::ColSpan => AttributeType::ColSpan(span),
             LayoutAttribute::RowSpan => AttributeType::RowSpan(span),
-            LayoutAttribute::Href => AttributeType::Href(text.into()),
             LayoutAttribute::Align
             | LayoutAttribute::SvgX
             | LayoutAttribute::SvgY
