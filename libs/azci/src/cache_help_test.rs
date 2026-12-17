@@ -139,7 +139,7 @@ fn the_help_of_a_command_has_its_sentence_its_usage_its_flags_and_examples_and_n
     for name in ["init-schema", "init-hits-db", "set-capacity", "set-pool-list", "store", "evict", "remove-entries"] {
         let command = find(name).unwrap();
         assert!(command.flag("--url").is_some() && command.flag("--token").is_some(), "{name}");
-        assert!(command.usages.iter().all(|u| u.contains("--url URL --token TOKEN")), "{name}: {:?}", command.usages);
+        assert!(command.usages.iter().all(|u| u.contains("--url URL --token -")), "{name}: {:?}", command.usages);
     }
     assert!(REMOTE_FLAGS[1].text.contains("--token - reads it from standard input") && REMOTE_FLAGS[1].text.contains("better way"));
     // only evict works on two databases

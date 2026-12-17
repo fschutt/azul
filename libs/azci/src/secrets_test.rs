@@ -19,6 +19,14 @@ fn values_are_blanked_in_a_log() {
 }
 
 #[test]
+fn a_token_on_the_command_line_gets_a_note_and_the_usage_shows_the_standard_input_form() {
+    let note = literal_token_note("azci secret set --store");
+    assert!(note.contains("azci secret set --store") && note.contains("process list") && note.contains("standard input"), "{note}");
+    assert!(USAGE.contains("--store libsql <url> -") && USAGE.contains("--store vault <addr> -"), "{USAGE}");
+    assert!(!USAGE.contains("<token>"), "{USAGE}");
+}
+
+#[test]
 fn the_secrets_of_a_job_arrive_as_they_left() {
     let sent = values(&[
         ("A", "it's \"quoted\" $HOME"),

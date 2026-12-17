@@ -785,12 +785,20 @@ fn a_wrong_token_and_missing_settings_are_errors_that_never_print_the_token() {
 fn a_token_of_a_dash_is_read_from_standard_input_one_line_for_each_database() {
     let mut o = parse(Verb::Evict, &["--token".to_string(), "-".to_string(), "--hits-token".to_string(), "-".to_string()]).unwrap();
     let mut lines = vec!["  first-fake-token  \n".to_string(), "second-fake-token\n".to_string()].into_iter();
-    resolve_tokens(&mut o, &mut || lines.next()).unwrap();
+    let notes = resolve_tokens(&mut o, &mut || lines.next()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
     assert_eq!((o.token.as_deref().map(String::as_str), o.hits_token.as_deref().map(String::as_str)), (Some("first-fake-token"), Some("second-fake-token")));
-    // a token on the command line is used as it is, and the standard input is not read
+    // a token on the command line is used as it is, the standard input stays unread, and a note names the flag
     let mut o = parse(Verb::Store, &["--token".to_string(), " fake-token ".to_string()]).unwrap();
-    resolve_tokens(&mut o, &mut || panic!("the input is not read")).unwrap();
+    let notes = resolve_tokens(&mut o, &mut || panic!("the input is not read")).unwrap();
     assert_eq!(o.token.as_deref().map(String::as_str), Some("fake-token"));
+    assert_eq!(notes, [literal_token_note("--token")]);
+    assert!(notes[0].contains("--token TOKEN on the command line") && notes[0].contains("--token - reads the token from standard input") && !notes[0].contains("fake-token"));
+    // both flags with a token of their own: one note for each, and neither note holds a token
+    let mut o = parse(Verb::Evict, &["--token".to_string(), "fake-one".to_string(), "--hits-token".to_string(), "fake-two".to_string()]).unwrap();
+    let notes = resolve_tokens(&mut o, &mut || panic!("the input is not read")).unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains("--hits-token TOKEN") && notes.iter().all(|n| !n.contains("fake-")), "{notes:?}");
     // no line, an empty line, a long line: errors that do not hold what was read
     let mut o = parse(Verb::Store, &["--token".to_string(), "-".to_string()]).unwrap();
     assert!(resolve_tokens(&mut o, &mut || None).unwrap_err().contains("there is none"));
