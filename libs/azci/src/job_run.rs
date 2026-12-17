@@ -50,7 +50,7 @@ const WORK: &str = ".azci-job";
 const MOST_ARTIFACT_BYTES: u64 = 4 << 30;
 const MOST_STEPS: usize = 500;
 /// The limit of a step when the job names none: what GitHub gives a job.
-const DEFAULT_LIMIT_S: u64 = 6 * 3600;
+pub(crate) const DEFAULT_LIMIT_S: u64 = 6 * 3600;
 const MOST_LINE: usize = 200;
 /// How deep a script of the checkout is read for a step that publishes.
 const DEEPEST_SCRIPT: usize = 2;

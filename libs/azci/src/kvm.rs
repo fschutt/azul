@@ -209,6 +209,10 @@ fn kvm_flag(args: &[String]) -> Option<String> {
 /// The sentence `azci run` gives for a command that needs `/dev/kvm`; `None` for any other. `probe` is asked only for a command
 /// that needs the device.
 pub fn refusal(command: &str, probe: impl FnOnce() -> Probe) -> Option<String> {
+    // a native step runs on the node that listed its program: the node judges it
+    if crate::native_linux::is_step(command) {
+        return None;
+    }
     let found = needs_in_script(command, 0).into_iter().find(|f| f.want == Want::Kvm)?;
     Some(format!(
         "{} {MARK}: it runs natively on a node with /dev/kvm; it is not run in WebAssembly. This machine: {}. `azci kvm test` measures it.",

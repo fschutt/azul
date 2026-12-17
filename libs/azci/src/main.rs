@@ -1,4 +1,4 @@
-//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX), never natively.
+//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it on that node's own list, or in the built-in kvm self-test with its fixed argv.
 //! Without arguments it opens a window; with arguments it is a command line.
 
 #[cfg(feature = "gui")]
@@ -79,6 +79,7 @@ mod metrics_report;
 #[cfg(feature = "metrics-db")]
 mod metrics_db;
 mod native;
+mod native_linux;
 mod node;
 mod nodehome;
 mod nodes;
@@ -221,6 +222,7 @@ fn open_folders() -> Result<Store, String> {
     let folders: Vec<&std::path::Path> = std::iter::once(root.as_path()).chain(node.as_deref()).collect();
     let parents: Vec<&std::path::Path> = above.as_deref().into_iter().collect();
     private::open_all(&folders, &parents)?;
+    private::check_files(&native_linux::files_of(&root))?;
     Ok(Store { root })
 }
 
@@ -232,7 +234,7 @@ fn store_check() -> Result<u8, String> {
     let above = nodehome::default_parent();
     let folders: Vec<&std::path::Path> = std::iter::once(root.as_path()).chain(node.as_deref()).collect();
     let parents: Vec<&std::path::Path> = above.as_deref().into_iter().collect();
-    match private::check_all(&folders, &parents) {
+    match private::check_all(&folders, &parents).and_then(|()| private::check_files(&native_linux::files_of(&root))) {
         Ok(()) => Ok(0),
         Err(lines) => {
             say(&lines);
@@ -322,8 +324,13 @@ fn command(args: &[String]) -> Result<u8, String> {
             // the variables come over stdin as well: another account on this machine sees the command line in `ps`
             let mut spec = run.spec.clone();
             spec.variables.extend(node::unpack_variables(&runner::read_stdin_start(run.var_bytes)?)?);
-            runner::find_wasmer(&store)?;
-            let job = runner::start(&store, &spec, &secrets, runner::unpack_stdin)?;
+            // a native step runs the program of this node's list outside the engine
+            if native_linux::is_step(&spec.command) {
+                native_linux::Place::of(&store).admit(&native_linux::Step::parse(&spec.command)?)?;
+            } else {
+                runner::find_wasmer(&store)?;
+            }
+            let job = runner::start_from(&store, &spec, &secrets, "ssh", runner::unpack_stdin)?;
             say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller(), None),
@@ -597,6 +604,10 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     if run.out.is_some() && node.is_none() {
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
+    // a native step on this machine is judged before a job is made: the answer names the line to type
+    if node.is_none() && native_linux::is_step(&run.spec.command) {
+        native_linux::Place::of(store).admit(&native_linux::Step::parse(&run.spec.command)?)?;
+    }
     let wanted = &run.wanted;
     if node.is_some() && (!wanted.names.is_empty() || wanted.repository.is_some() || wanted.environment.is_some() || wanted.store.is_some()) {
         return Err("no secret goes to another machine: the mesh sends none (see the note M-PQ). Run the job here, or take the secret out of the job".to_string());
@@ -612,7 +623,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
         eprintln!("AzCI: {note}");
     }
     let intent = planned.map(|p| p.intent);
-    if node.is_none() {
+    if node.is_none() && !native_linux::is_step(&run.spec.command) {
         runner::announced(store)?;
     }
     let checkout = runner::checkout_root()?;
@@ -621,7 +632,11 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     let secrets = secrets_of(&run.wanted, "local")?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match node {
-        None => runner::prepare(store, &run.spec, copy)?,
+        None => {
+            let job = runner::prepare(store, &run.spec, copy)?;
+            runner::note_origin(&job, "local")?;
+            job
+        }
         Some(member) => remote::prepare(store, member, &run.spec, run.out.as_deref(), &checkout)?,
     };
     // the wish is in the job folder, flushed, before the job starts
@@ -1174,7 +1189,7 @@ impl split::Jobs for Detached<'_> {
         let spec = Spec { command: command.to_string(), ..self.like.clone() };
         // the splitter starts the steps in the order of the file, one call for each
         self.started += 1;
-        let code = runner::start(self.store, &spec, &self.secrets, |work| {
+        let code = runner::start_from(self.store, &spec, &self.secrets, "local", |work| {
             runner::copy_checkout(&self.checkout, work)
         })
         .map(|job| job.code)?;
