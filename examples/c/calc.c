@@ -332,7 +332,7 @@ AzDom create_button(AzRefAny* calc, const Key* key) {
 
     AzDom button = AzDom_createDiv();
     AzDom_setCss(&button, str(key->style));
-    AzDom label = AzDom_createSpanWithText(str(key->label));
+    AzDom label = AzDom_createPWithText(str(key->label));
     AzDom_addChild(&button, label);
     AzEventFilter event =
         AzEventFilter_hover(AzHoverEventFilter_mouseUp());
@@ -357,7 +357,7 @@ AzDom layout(AzRefAny data, AzLayoutCallbackInfo info) {
 
     AzDom display = AzDom_createDiv();
     AzDom_setCss(&display, str(DISPLAY_STYLE));
-    AzDom text = AzDom_createSpanWithText(str(display_text));
+    AzDom text = AzDom_createPWithText(str(display_text));
     AzDom_addChild(&display, text);
 
     AzDom buttons = AzDom_createDiv();
