@@ -118,12 +118,17 @@ fn a_step_with_a_missing_program_or_a_path_or_a_bad_flag_is_refused_with_what_to
     assert!(Step::parse(&over).unwrap_err().contains("--until-line takes"));
 }
 
+/// The shape of a digest of a step: the number of SHA-384 (33, the default hash of ids in azlin-crypto), a dash and 16 hex digits.
+fn has_digest_shape(digest: &str) -> bool {
+    let prefix = format!("{}-", azul_crypto::ids::SHA384);
+    digest.strip_prefix(&prefix).is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 #[test]
 fn the_digest_of_a_step_names_the_algorithm_and_hides_the_words() {
     let one = Step::parse("@linux echo a-secret-word").unwrap();
     let two = Step::parse("@linux echo another").unwrap();
-    assert!(one.digest().starts_with("sha384-"), "{}", one.digest());
-    assert_eq!(one.digest().len(), "sha384-".len() + 16);
+    assert!(has_digest_shape(&one.digest()), "{}", one.digest());
     assert_ne!(one.digest(), two.digest());
     assert_eq!(one.digest(), Step::parse("@linux echo a-secret-word").unwrap().digest());
     assert!(!one.digest().contains("secret"));
@@ -761,9 +766,11 @@ fn every_start_has_a_line_in_the_audit_with_the_digest_in_place_of_the_words() {
     let audit = scene.audit();
     let lines: Vec<&str> = audit.lines().collect();
     assert_eq!(lines.len(), 2, "{audit}");
-    for needle in ["event=exec", "program=echo", "job=abc-defg-hij", "requester=local", "argv=sha384-", "size="] {
+    for needle in ["event=exec", "program=echo", "job=abc-defg-hij", "requester=local", "size="] {
         assert!(lines[0].contains(needle), "{needle}: {}", lines[0]);
     }
+    let argv = lines[0].split(' ').find_map(|field| field.strip_prefix("argv=")).unwrap_or("");
+    assert!(has_digest_shape(argv), "{}", lines[0]);
     assert!(lines[1].contains("event=done") && lines[1].contains("exit=0") && lines[1].contains("ms="), "{}", lines[1]);
     assert!(!audit.contains("hello-secret-word"), "{audit}");
     assert_eq!(mode_of(&scene.place.root.join(AUDIT)), 0o600);
