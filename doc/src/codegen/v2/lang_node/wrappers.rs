@@ -199,6 +199,24 @@ function _refanyArg(ptr) {
     return new RefAny(lib.AzRefAny_clone(ptr));
 }
 
+// A callback argument other than the data, as the wrapper object of its
+// type (`state.checked`, `setup.withHttpClient(...)`). libazul's thunk owns
+// the argument and drops it when the invoker returns, so the callback gets
+// a type with a deep copy (`_cloneRaw`) as an owned clone, which it may keep
+// or move into a consuming call, and any other type as a view (see
+// `_fieldView`) of a copy of its bytes, which owns no bytes and is valid for
+// the call. A runtime that cannot read a struct out of native memory
+// (bun:ffi without koffi) hands the raw pointer over.
+function _callbackArg(cls, ffi, ptr) {
+    if (typeof azulFFI.readStruct !== 'function') return ptr;
+    const value = azulFFI.readStruct(ptr, ffi);
+    if (typeof cls._cloneRaw === 'function') return new cls(cls._cloneRaw(value));
+    const view = Object.create(cls.prototype);
+    Object.defineProperty(view, '_view', { value: true });
+    Object.defineProperty(view, '_ptr', { get() { return value; }, set(_v) {} });
+    return view;
+}
+
 // A view of the struct field `parent._ptr[field]`, as an instance of `cls`.
 // Reads and writes go to the parent's field in place (so
 // `opts.windowState.title = 'x'` changes `opts`); `_ptr` is looked up on
@@ -485,7 +503,7 @@ fn is_unit_only_enum(e: &EnumDef) -> bool {
 /// `emit_enum_wrapper` produce a `class`: a struct passes
 /// [`should_emit_struct`] and has at least one function; a data-bearing
 /// enum passes [`should_emit_enum`]. Used to wrap by-value returns.
-fn node_wrapper_class_for(type_name: &str, ir: &CodegenIR) -> Option<String> {
+pub(super) fn node_wrapper_class_for(type_name: &str, ir: &CodegenIR) -> Option<String> {
     let t = type_name.trim();
     if let Some(s) = ir.find_struct(t) {
         if should_emit_struct(s) && ir.functions_for_class(&s.name).next().is_some() {
@@ -2473,5 +2491,36 @@ mod field_access_tests {
     fn a_field_view_is_never_deleted_by_its_own_delete() {
         let c = item("class FullWindowState {");
         assert!(c.contains("if (this._ptr === null || this._view === true) return;"), "{}", c);
+    }
+
+    /// The managed-FFI block (the invokers) for the real api.json.
+    fn managed() -> &'static str {
+        static OUT: OnceLock<String> = OnceLock::new();
+        OUT.get_or_init(|| {
+            let mut b = CodeBuilder::new("    ");
+            super::super::managed::emit_managed(&mut b, super::super::super::bug_classes::ir());
+            b.finish()
+        })
+    }
+
+    #[test]
+    fn a_callback_argument_with_a_class_reaches_the_callback_as_that_class() {
+        let m = managed();
+        let head = "const checkBoxOnToggleCallbackInvoker = azulFFI.callback(";
+        let start = m.find(head).expect("the toggle callback has an invoker");
+        let invoker = &m[start..start + m[start..].find("_livePins.push(").expect("it is pinned")];
+        let info = "_callbackArg(CallbackInfo, 'AzCallbackInfo', arg1)";
+        let state = "_callbackArg(CheckBoxState, 'AzCheckBoxState', arg2)";
+        let call = format!("const ret = fn(_refanyFromPtr(arg0), {info}, {state});");
+        assert!(invoker.contains(&call), "{invoker}");
+    }
+
+    #[test]
+    fn a_callback_argument_is_an_owned_clone_when_the_type_has_a_deep_copy_else_a_view() {
+        let f = item("function _callbackArg(cls, ffi, ptr) {");
+        assert!(f.contains("azulFFI.readStruct(ptr, ffi)"), "{f}");
+        assert!(f.contains("new cls(cls._cloneRaw(value))"), "an owned clone:\n{f}");
+        assert!(f.contains("{ value: true }"), "a view owns nothing:\n{f}");
+        assert!(f.contains("return ptr;"), "no struct reader: the raw pointer, as before:\n{f}");
     }
 }

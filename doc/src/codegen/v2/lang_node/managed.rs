@@ -63,7 +63,7 @@ use super::{
         lower_first,
         managed_host_invoker::{has_return, host_invoker_kinds, wrapper_name},
     },
-    is_refany_type, sanitize_js_identifier,
+    ffi_type_name, is_refany_type, sanitize_js_identifier, wrappers::node_wrapper_class_for,
 };
 
 /// Emit the host-invoker block. Insertion order: AFTER the existing
@@ -383,7 +383,8 @@ fn emit_init_block(b: &mut CodeBuilder, ir: &CodegenIR) {
         // Invoker args arrive as native pointers (`const Az<T>*`). A
         // `RefAny` arg is resolved back to the JS value it was created
         // from, so the user's callback sees `(data, info)` — never the
-        // handle struct.
+        // handle struct; any other arg whose type has a wrapper class is
+        // handed over as that class.
         let mut user_args = Vec::new();
         for (i, a) in cb.args.iter().enumerate() {
             let var_name = closure_args[i + 1].clone();
@@ -393,6 +394,15 @@ fn emit_init_block(b: &mut CodeBuilder, ir: &CodegenIR) {
                 // callback gets as a RefAny for `<Type>.downcast`.
                 let resolve = if i == 0 { "_refanyFromPtr" } else { "_refanyArg" };
                 user_args.push(format!("{}({})", resolve, var_name));
+            } else if let Some(class) = node_wrapper_class_for(&a.type_name, ir) {
+                // Any other argument whose type has a wrapper class reaches
+                // the callback as that class (see `_callbackArg`).
+                user_args.push(format!(
+                    "_callbackArg({}, '{}', {})",
+                    class,
+                    ffi_type_name(a.type_name.trim()),
+                    var_name
+                ));
             } else {
                 user_args.push(var_name);
             }

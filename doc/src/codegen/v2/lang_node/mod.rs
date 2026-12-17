@@ -396,6 +396,11 @@ function loadDeno() {
             for (let i = 0; i < len; i++) out.push(decode(t, view, i * t.size));
             return out;
         },
+        // One value of the named type, read out of native memory (callback arguments).
+        readStruct(p, typeName) {
+            const t = resolve(typeName);
+            return decode(t, new DataView(new Deno.UnsafePointerView(p).getArrayBuffer(t.size)), 0);
+        },
         ptr: 'pointer',
     };
 }
@@ -652,6 +657,8 @@ fn emit_load_lib(b: &mut CodeBuilder) {
     b.line("readBytes(p, len) { return koffi.decode(p, 'uint8_t', len); },");
     b.line("// Read `len` values of the named type out of native memory (Vec iterators).");
     b.line("readArray(p, typeName, len) { return koffi.decode(p, typeName, len); },");
+    b.line("// Read one value of the named type out of native memory (callback arguments).");
+    b.line("readStruct(p, typeName) { return koffi.decode(p, typeName); },");
     b.line("ptr: 'void *',");
     b.dedent();
     b.line("};");

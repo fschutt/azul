@@ -208,6 +208,24 @@ fn failure_log_sink(cb: &CallbackTypedefDef, ir: &CodegenIR) -> Option<LogSink> 
     None
 }
 
+/// The Lua expression for a callback argument that is not a RefAny (see
+/// `emit_invoker_registration`): `n` is the invoker's `const Az<T>*`.
+fn borrowed_or_cloned_arg(type_name: &str, n: &str, ir: &CodegenIR) -> String {
+    let ty = type_name.trim();
+    let find = |kind: FunctionKind| {
+        ir.functions
+            .iter()
+            .find(|f| f.class_name == ty && f.kind == kind)
+    };
+    match (find(FunctionKind::DeepCopy), find(FunctionKind::Delete)) {
+        (Some(clone), Some(delete)) => {
+            format!("ffi.gc(C.{}({n}), C.{})", clone.c_name, delete.c_name)
+        }
+        (Some(clone), None) => format!("C.{}({n})", clone.c_name),
+        _ => format!("ffi.cast('{}*', {n})", c_typename(type_name)),
+    }
+}
+
 fn emit_invoker_registration(out: &mut String, cb: &CallbackTypedefDef, ir: &CodegenIR) {
     let wrapper = wrapper_name(cb);
     let ret = cb.return_type.as_deref().unwrap_or("void");
@@ -235,7 +253,18 @@ fn emit_invoker_registration(out: &mut String, cb: &CallbackTypedefDef, ir: &Cod
     // resolved to the user fn via _lua_handles; the user's fn signature
     // matches the typedef. RefAny args (IR category, not a name match)
     // are unwrapped to the Lua value they carry — or handed through raw
-    // when they carry native data, see azul._refany_unwrap.
+    // when they carry native data, see azul._refany_unwrap. Every other
+    // argument is the engine's, by `const T*`, and the engine drops it when
+    // the invoker returns, so the callback gets:
+    //
+    // - a type with a deep copy (`Az<T>_clone`) as an owned clone, armed
+    //   like the `:clone()` method arms it: the callback may keep it, or
+    //   move it into a consuming call (`setup:with_http_client(...)`) whose
+    //   result it returns;
+    // - any other type through a cast to `T*`, valid for the call. The
+    //   wrapper methods (`info:...`) hand their receiver to a Byref twin
+    //   that takes `T*`, and LuaJIT refuses to drop the qualifier
+    //   implicitly. Field reads (`state.checked`) work on both pointer types.
     let user_call_args: Vec<String> = cb
         .args
         .iter()
@@ -245,7 +274,7 @@ fn emit_invoker_registration(out: &mut String, cb: &CallbackTypedefDef, ir: &Cod
             if is_refany_type(&a.type_name, ir) {
                 format!("azul._refany_unwrap({n})")
             } else {
-                n
+                borrowed_or_cloned_arg(&a.type_name, &n, ir)
             }
         })
         .collect();

@@ -612,7 +612,7 @@ const RUBY_OBJECT_METHODS: &[&str] = &[
 /// The names that get an idiomatic Ruby class: exactly the targets
 /// `emit_wrappers` collects (a field of one of these types reads as a view
 /// of that class).
-fn ruby_wrapper_names(ir: &CodegenIR, config: &CodegenConfig) -> BTreeSet<String> {
+pub(super) fn ruby_wrapper_names(ir: &CodegenIR, config: &CodegenConfig) -> BTreeSet<String> {
     let delete_set = collect_delete_targets(ir);
     let structs = ir
         .structs

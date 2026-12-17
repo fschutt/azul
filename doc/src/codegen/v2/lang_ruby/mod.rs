@@ -299,4 +299,37 @@ mod field_accessor_tests {
         let run = method(class_body("App"), "run");
         assert!(run.contains("Native.az_app_run(@ptr, Azul._own(root_window))"), "{}", run);
     }
+
+    /// The text the generator emits for one callback kind: its invoker block, up to the pin.
+    fn invoker(kind: &str) -> &'static str {
+        let out = azul_rb();
+        let head = format!("# {} invoker\n", kind);
+        let start = out.find(&head).unwrap_or_else(|| panic!("{} has no invoker", kind));
+        let rest = &out[start..];
+        &rest[..rest.find("@_live_pins <<").expect("the invoker is pinned")]
+    }
+
+    #[test]
+    fn a_callback_argument_without_a_deep_copy_reaches_the_callable_as_a_borrowed_view() {
+        let toggle = invoker("CheckBoxOnToggleCallback");
+        let view = |ty: &str, i: usize| {
+            format!("unwrapped_args << Azul._borrow(Azul::{ty}, Native::Az{ty}, ptr_args[{i}])")
+        };
+        let state = view("CheckBoxState", 2);
+        assert!(toggle.contains(&state), "the state is a view of engine memory:\n{toggle}");
+        let info = view("CallbackInfo", 1);
+        assert!(toggle.contains(&info), "{toggle}");
+        let borrow = helper("_borrow");
+        assert!(borrow.contains(".allocate"), "a view skips initialize (no finalizer):\n{borrow}");
+        assert!(!borrow.contains("define_finalizer"), "{borrow}");
+    }
+
+    #[test]
+    fn a_callback_argument_with_a_deep_copy_reaches_the_callable_as_an_owned_clone() {
+        let mount = invoker("MapMountCallback");
+        let setup = "unwrapped_args << Azul::MapSetup.new(Native.az_map_setup_clone(ptr_args[2]))";
+        assert!(mount.contains(setup), "the setup is a clone the callable may move on:\n{mount}");
+        let data = "unwrapped_args << Azul::RefAny.unwrap(ptr_args[0])";
+        assert!(mount.contains(data), "the data argument is still the Ruby value:\n{mount}");
+    }
 }

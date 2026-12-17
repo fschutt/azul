@@ -691,4 +691,30 @@ mod field_accessor_tests {
             );
         }
     }
+
+    /// The `pcall(fn, ...)` line of one callback kind's invoker.
+    fn call_of(kind: &str) -> &'static str {
+        let out = azul_lua();
+        let head = format!("ffi.cast('Az{kind}Invoker', function(");
+        let at = out.find(&head).unwrap_or_else(|| panic!("{kind} has no invoker"));
+        let rest = &out[at..];
+        let call = &rest[rest.find("pcall(fn").expect("the invoker calls fn")..];
+        &call[..call.find('\n').expect("the call ends its line")]
+    }
+
+    #[test]
+    fn a_callback_argument_without_a_deep_copy_is_cast_to_a_mutable_pointer() {
+        let call = call_of("CheckBoxOnToggleCallback");
+        let info = "ffi.cast('AzCallbackInfo*', _arg1)";
+        let state = "ffi.cast('AzCheckBoxState*', _arg2)";
+        let want = format!("pcall(fn, azul._refany_unwrap(_arg0), {info}, {state})");
+        assert_eq!(call, want);
+    }
+
+    #[test]
+    fn a_callback_argument_with_a_deep_copy_is_an_owned_clone_the_callback_may_consume() {
+        let call = call_of("MapMountCallback");
+        let setup = "ffi.gc(C.AzMapSetup_clone(_arg2), C.AzMapSetup_delete)";
+        assert!(call.ends_with(&format!("{setup})")), "{}", call);
+    }
 }

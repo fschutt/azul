@@ -43,6 +43,8 @@
 //! below mirror that file; only the type prefix and the kind list are
 //! IR-derived.
 
+use std::collections::BTreeSet;
+
 use super::{
     super::{
         config::CodegenConfig,
@@ -347,10 +349,12 @@ pub fn emit_managed_module(builder: &mut CodeBuilder, ir: &CodegenIR, config: &C
     builder.line(&format!("Native.{}(releaser)", releaser_rb));
     builder.blank();
 
-    // Per-kind invoker registration.
+    // Per-kind invoker registration. The classes a callback argument can
+    // arrive as are the ones `wrappers::emit_wrappers` emits.
     builder.line("# --- Per-kind invoker registrations ---");
+    let wrapper_names = super::wrappers::ruby_wrapper_names(ir, config);
     for cb in host_invoker_kinds(ir) {
-        emit_invoker_registration(builder, cb, ir, config, &app_prefixed, refany);
+        emit_invoker_registration(builder, cb, ir, config, &wrapper_names, &app_prefixed, refany);
     }
     builder.blank();
 
@@ -556,11 +560,43 @@ fn emit_stderr_report(builder: &mut CodeBuilder) {
     builder.line("$stderr.puts _bt if _bt");
 }
 
+/// The Ruby expression that hands argument `i` of a callback to the user's
+/// callable as the wrapper object of its type (`state.checked`,
+/// `setup.with_http_client(...)`), where the invoker received a raw
+/// `FFI::Pointer`.
+///
+/// The engine's thunk owns every argument and drops it when the invoker
+/// returns, so the callable gets one of two things, by what the type can do:
+///
+/// - a type with a deep copy (`<Type>_clone`) arrives as a clone the
+///   callable owns: it can keep it, or move it into a consuming call
+///   (`setup.with_http_client(...)`) whose result it returns, and the clone's
+///   finalizer frees what is left;
+/// - any other type arrives as a view of the engine's memory (`Azul._borrow`:
+///   no finalizer, no memory freed), valid for the call only.
+fn callback_arg_wrapper(ty: &str, i: usize, ir: &CodegenIR, config: &CodegenConfig) -> String {
+    let clone = ir
+        .functions
+        .iter()
+        .find(|f| f.class_name == ty && f.kind == FunctionKind::DeepCopy);
+    match clone {
+        Some(f) => format!(
+            "Azul::{ty}.new(Native.{}(ptr_args[{i}]))",
+            ruby_attach_name(&f.c_name)
+        ),
+        None => format!(
+            "Azul._borrow(Azul::{ty}, Native::{}, ptr_args[{i}])",
+            config.apply_prefix(ty)
+        ),
+    }
+}
+
 fn emit_invoker_registration(
     builder: &mut CodeBuilder,
     cb: &CallbackTypedefDef,
     ir: &CodegenIR,
     config: &CodegenConfig,
+    wrapper_names: &BTreeSet<String>,
     app_prefixed: &str,
     refany: &str,
 ) {
@@ -618,6 +654,11 @@ fn emit_invoker_registration(
             builder.line(&format!(
                 "unwrapped_args << Azul::{}.unwrap(ptr_args[{}])",
                 refany, i
+            ));
+        } else if wrapper_names.contains(arg.type_name.trim()) {
+            builder.line(&format!(
+                "unwrapped_args << {}",
+                callback_arg_wrapper(arg.type_name.trim(), i, ir, config)
             ));
         } else {
             builder.line(&format!("unwrapped_args << ptr_args[{}]", i));
@@ -745,6 +786,17 @@ fn emit_field_access_helpers(builder: &mut CodeBuilder, ir: &CodegenIR, config: 
     builder.line("v = cls.allocate");
     builder.line("v.instance_variable_set(:@ptr, _fields(owner)[key])");
     builder.line("v.instance_variable_set(:@az_owner, owner)");
+    builder.line("v");
+    builder.dedent();
+    builder.line("end");
+    builder.blank();
+
+    builder.line("# A wrapper over memory the engine owns (an argument of a callback, valid");
+    builder.line("# for the call only): no finalizer (allocate skips initialize), no memory freed.");
+    builder.line("def self._borrow(cls, struct_class, pointer)");
+    builder.indent();
+    builder.line("v = cls.allocate");
+    builder.line("v.instance_variable_set(:@ptr, struct_class.new(pointer))");
     builder.line("v");
     builder.dedent();
     builder.line("end");
