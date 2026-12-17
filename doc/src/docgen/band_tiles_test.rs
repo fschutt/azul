@@ -1,23 +1,6 @@
 //! The tiles of the bands: the cross of the front page and the damask, the rosette and the lattice of three products
 //! (doc/templates/patterns, scripts/site_style/make_cross.py and the others).
-use super::product_page::tile_for;
-use super::site_map::SiteMap;
 use crate::docgen::heading_scale_test::FLORA;
-
-const FRONT: &str = include_str!("../../templates/azlin-index.template.html");
-const UI: &str = include_str!("../../templates/index.template.html");
-const HORNS: &str = include_str!("../../templates/patterns/horns.svg");
-
-/// The new tiles with the product that owns each (the front page names its tile in its own template).
-const PRODUCT_TILES: [(&str, &str); 3] = [("damask", "storage"), ("rosette", "sdk"), ("lattice", "ci")];
-
-/// The ids of the pages of the apps as the build gives them out: `app-<slug>` for every app in a group of the site map.
-fn app_pages() -> Vec<String> {
-    let map = super::apps::site_map();
-    let ids: Vec<String> = map.products.iter().flat_map(|p| p.pages()).map(|p| p.id.clone()).filter(|id| id.starts_with("app-")).collect();
-    assert!(ids.len() >= 15, "{ids:?}");
-    ids
-}
 
 fn tile(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/patterns").join(format!("{name}.svg")))
@@ -87,10 +70,6 @@ fn distance(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>]) -> f64 {
     best
 }
 
-fn shifted(p: &[Vec<(f64, f64)>], dx: f64, dy: f64) -> Vec<Vec<(f64, f64)>> {
-    p.iter().map(|poly| poly.iter().map(|&(x, y)| (x + dx, y + dy)).collect()).collect()
-}
-
 fn bbox(p: &[Vec<(f64, f64)>]) -> (f64, f64, f64, f64) {
     let mut r = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for &(x, y) in p.iter().flatten() {
@@ -124,41 +103,6 @@ fn cross() -> (String, Vec<Vec<(f64, f64)>>, Vec<(f64, f64)>, (f64, f64)) {
     let wh = view_box(&svg);
     (svg, polys, uses, wh)
 }
-
-/// The smallest distance between a copy and its neighbour in the row (W to its right), and between a copy and every other neighbour of
-/// the half-drop lattice a = (W, 0), b = (W/2, H/2).
-fn lattice_gaps(polys: &[Vec<(f64, f64)>], w: f64, h: f64) -> (f64, f64, usize) {
-    let (x0, y0, x1, y1) = bbox(polys);
-    let (mut row, mut other, mut n) = (f64::INFINITY, f64::INFINITY, 0);
-    for j in -4..=4 {
-        for i in -4..=4 {
-            let (vx, vy) = (i as f64 * w + j as f64 * w / 2.0, j as f64 * h / 2.0);
-            if (i, j) == (0, 0) || vx < 0.0 || (vx == 0.0 && vy < 0.0) || vx > (x1 - x0) + 12.0 || vy.abs() > (y1 - y0) + 12.0 {
-                continue;
-            }
-            let d = distance(polys, &shifted(polys, vx, vy));
-            if (i, j) == (1, 0) {
-                row = row.min(d);
-            } else {
-                other = other.min(d);
-            }
-            n += 1;
-        }
-    }
-    (row, other, n)
-}
-
-/// 0.866 is a regular hexagon: the six neighbours of a copy are as far from it as each other.
-fn spread(w: f64, h: f64) -> f64 {
-    (w / 2.0).hypot(h / 2.0) / w
-}
-
-/// The motif of each group of apps in doc/site_map.toml, with what the group is about.
-const GROUP_MOTIFS: [(&str, &str, &str); 3] = [
-    ("Workspace", "vine", "app-mail"),
-    ("Collaboration", "wreath", "app-calendar"),
-    ("Development", "horns", "app-code"),
-];
 
 #[test]
 fn every_new_tile_has_its_file_its_rule_and_the_size_in_the_rule_is_the_size_of_the_file() {

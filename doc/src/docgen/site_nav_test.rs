@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::docgen::heading_scale_test::{css_rule, FLORA, PRODUCT};
 
 /// Two public products, a planned page, and a product with nothing public.
 const MAP: &str = r#"
@@ -462,17 +461,6 @@ fn every_public_page_of_the_real_map_is_in_the_flyovers_and_the_drawer() {
 }
 
 // ---- the short labels of the tabs --------------------------------------------------------------
-
-static NAV_JS: &str = include_str!("../../templates/site-nav.js");
-
-/// The block of `css` that opens with `head`, up to its closing brace at the start of a line.
-fn css_block<'a>(css: &'a str, head: &str) -> &'a str {
-    let start = css
-        .find(head)
-        .unwrap_or_else(|| panic!("the stylesheet has no block `{head}`"));
-    let end = css[start..].find("\n}\n").expect("the block is never closed") + start;
-    &css[start..end]
-}
 
 #[test]
 fn the_accessible_name_of_a_tab_is_the_long_name() {

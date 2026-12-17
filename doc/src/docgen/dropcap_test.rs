@@ -1,9 +1,6 @@
 // Tests of dropcap.rs. This file is the body of the module `dropcap_test`.
 use super::*;
-use crate::docgen::site_map::{SiteMap, ACCENTS};
 use crate::docgen::heading_scale_test::{be16, be32, be_i16, table, DOCS, FLORA};
-
-const JUSTIFY: &str = include_str!("../../templates/docs-justify.js");
 
 fn fonts() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts")
@@ -55,20 +52,6 @@ fn only_the_paragraph_that_opens_the_text_gets_the_initial() {
     }
     // inside a box a list ends nothing: only the level of the text counts
     assert_eq!(mark("<blockquote><ul><li>One</li></ul></blockquote>\n<p>Outside.</p>", None).unwrap().1, 'O');
-}
-
-/// The release page as its template writes it, with `notes` as the release notes and every other place empty.
-fn release_page(notes: &str) -> String {
-    let template = include_str!("../../templates/release-page.template.html");
-    template
-        .split("$$")
-        .enumerate()
-        .map(|(i, piece)| match (i % 2, piece) {
-            (0, text) => text,
-            (_, "releasenotes") => notes,
-            _ => "",
-        })
-        .collect()
 }
 
 #[test]
@@ -246,24 +229,7 @@ fn initials(html: &str) -> usize {
     body_of(html).matches("<p class=\"has-dropcap ").count()
 }
 
-fn first_initial(html: &str) -> &str {
-    let html = body_of(html);
-    let at = html.find("<p class=\"has-dropcap ").unwrap_or_else(|| panic!("no initial"));
-    &html[at..at + html[at..].find('>').unwrap() + 1]
-}
-
-/// The guide chapters that open with lower-case code (`display: flex`): their text is the owner's, so they have no initial.
-static GUIDE_WITHOUT: [&str; 2] = ["layout/flex", "layout/grid"];
-
 // ---- the geometry -----------------------------------------------------------------------------------------
-
-/// A number of the stylesheet: the text after `name` up to the `;`.
-fn css_number(css: &str, name: &str) -> f64 {
-    let at = css.find(name).unwrap_or_else(|| panic!("{name} is not in the stylesheet")) + name.len();
-    let rest = css[at..].trim_start();
-    let end = rest.find(';').unwrap();
-    rest[..end].trim().parse().unwrap_or_else(|_| panic!("{name}: {}", &rest[..end]))
-}
 
 /// The metrics of a font file in em: the ascent and the descent of its line box as a browser takes them
 /// from `hhea`, and the cap height from `OS/2` (`None` for a font whose `OS/2` has no such field). The last
@@ -279,20 +245,6 @@ fn metrics(path: &std::path::Path) -> (geometry::Face, f64) {
     let os2 = table(&d, "OS/2");
     let cap = if be16(os2, 0) >= 2 { f64::from(be_i16(os2, 88)) / upm } else { 0.0 };
     (geometry::Face { ascent, descent, cap }, y_max)
-}
-
-/// The ink of a capital of a font file, its lowest and its highest point in em: the `cmap`, `loca` and `glyf` of the file.
-fn ink_of(path: &std::path::Path, c: char) -> (f64, f64) {
-    let d = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let head = table(&d, "head");
-    let upm = be16(head, 18) as f64;
-    let long = be_i16(head, 50) == 1;
-    let glyph = Advances::read(path).glyph(c);
-    assert!(glyph != 0, "{c} has a glyph");
-    let loca = table(&d, "loca");
-    let offset = if long { be32(loca, 4 * glyph) } else { 2 * be16(loca, 2 * glyph) };
-    let glyf = &table(&d, "glyf")[offset..];
-    (f64::from(be_i16(glyf, 4)) / upm, f64::from(be_i16(glyf, 8)) / upm)
 }
 
 #[test]

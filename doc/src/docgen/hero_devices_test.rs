@@ -1,7 +1,6 @@
 use super::*;
 
 use crate::docgen::site_map::SiteMap;
-use crate::docgen::heading_scale_test::{rule_of, FLORA, LANDING};
 use crate::docgen::shot_fixtures_test::{lossy_file, site_with};
 
 /// A small scene data: the sizes and two heroes.
@@ -203,23 +202,6 @@ fn the_picture_is_one_figure_with_one_image_at_half_the_size_of_the_file() {
 fn a_product_without_a_picture_has_no_figure() {
     assert_eq!(picture_html(&[], "ui"), "");
     assert_eq!(picture_html(&[hero("workspace")], "ui"), "");
-}
-
-/// The pages the build writes for the products, as the finished site fills them.
-fn filled_pages(heroes: &[Hero]) -> Vec<(String, String)> {
-    let map = SiteMap::embedded();
-    let mut pages = crate::docgen::product_page::pages_for(&map, Some(heroes));
-    // The final /sdk page is built by storage_pages with its pricing box, not this placeholder page.
-    pages.retain(|(path, _)| path != "sdk");
-    pages.push(("front".to_string(), include_str!("../../templates/azlin-index.template.html").to_string()));
-    pages.push(("ui".to_string(), include_str!("../../templates/index.template.html").to_string()));
-    pages
-        .into_iter()
-        .map(|(path, html)| {
-            let filled = fill_page(&html, heroes).unwrap_or_else(|| panic!("{path}: no marker in the page"));
-            (path, filled)
-        })
-        .collect()
 }
 
 #[test]

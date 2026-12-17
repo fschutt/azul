@@ -1,5 +1,5 @@
 use super::*;
-use crate::docgen::heading_scale_test::{css_rule, FLORA};
+use crate::docgen::heading_scale_test::{FLORA};
 
 /// A small map with one public product, one product whose only page is planned, and a planned
 /// page in the public product.

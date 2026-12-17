@@ -1,5 +1,4 @@
 use super::*;
-use crate::docgen::heading_scale_test::FLORA;
 
 fn page() -> String {
     azlin_page(

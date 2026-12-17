@@ -1,4 +1,3 @@
-use super::super::{server_page, SiteMap, SERVER_PRODUCT};
 use super::*;
 use crate::docgen::test_support::manifest_dir;
 
@@ -35,13 +34,6 @@ commands = ["AzCtl --cli status"]
 
 fn refused(text: &str) -> String {
     Content::parse(text).unwrap_err()
-}
-
-fn real_page() -> String {
-    let text = content_text();
-    let content = Content::parse(&text).unwrap();
-    let map = SiteMap::embedded();
-    server_page(map.product(SERVER_PRODUCT).unwrap(), &content, "/storage/docs")
 }
 
 #[test]

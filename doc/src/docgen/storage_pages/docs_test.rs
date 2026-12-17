@@ -29,38 +29,6 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The words of a text that address the reader: `you`, `your` and the forms of them.
-fn you_words(text: &str) -> Vec<String> {
-    words(text)
-        .into_iter()
-        .filter(|w| matches!(w.as_str(), "you" | "your" | "yours" | "yourself" | "you're" | "you'll" | "you've"))
-        .collect()
-}
-
-fn you_in(text: &str) -> bool {
-    !you_words(text).is_empty()
-}
-
-/// What a reader sees of some html: the text between the tags.
-fn plain(html: &str) -> String {
-    html.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect::<Vec<_>>().join(" ")
-}
-
-/// The contents list and every heading of a page, as html.
-fn headings_of(html: &str) -> Vec<String> {
-    let toc_start = html.find("<nav class=\"pd-toc\"").unwrap();
-    let mut out = vec![html[toc_start..toc_start + html[toc_start..].find("</nav>").unwrap()].to_string()];
-    for open in ["<h1>", "<h2 id="] {
-        let mut rest = html;
-        while let Some(i) = rest.find(open) {
-            let end = rest[i..].find("</h").unwrap();
-            out.push(rest[i..i + end].to_string());
-            rest = &rest[i + end..];
-        }
-    }
-    out
-}
-
 #[test]
 fn every_insert_of_the_storage_docs_is_made_and_nothing_is_left_over() {
     let html = storage_page();

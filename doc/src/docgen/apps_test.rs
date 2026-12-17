@@ -1,6 +1,5 @@
 use super::*;
 use crate::dllgen::demo_apps::{cell, columns_of, release_name, Cell, Platform};
-use crate::docgen::heading_scale_test::{rule_of, APPS, FLORA};
 
 fn manifest() -> Manifest {
     Manifest::embedded()
@@ -304,21 +303,6 @@ fn the_screens_file_of_the_job_is_read_and_a_missing_one_is_no_screens() {
 
 fn cards(text: &dyn Fn(&str) -> String) -> String {
     front_cards_html(&site_map(), Path::new("/nonexistent"), "0.2.0", text, &|_| None)
-}
-
-fn cards_with_screens(text: &dyn Fn(&str) -> String) -> String {
-    let map = site_map();
-    let dir = tempfile::tempdir().unwrap();
-    for f in map.front_apps.iter().filter(|f| !f.suite) {
-        let app_dir = dir.path().join(&f.slug);
-        std::fs::create_dir_all(&app_dir).unwrap();
-        std::fs::write(
-            app_dir.join("screens.json"),
-            r#"{"screens":[{"id":"mobile-1","platform":"mobile","file":"mobile-1.webp","width":412,"height":891}]}"#,
-        )
-        .unwrap();
-    }
-    front_cards_html(&map, dir.path(), "0.2.0", text, &|_| None)
 }
 
 /// The heading of a card: the name and the Beta marker of the product.
@@ -1032,15 +1016,6 @@ fn suite_section(map: &SiteMap, copy: Option<&AppCopy>) -> String {
     suite_section_html(map, &manifest(), Path::new("/nonexistent"), "0.2.0", copy)
 }
 
-fn build_count(package: &str) -> usize {
-    let m = manifest();
-    let app = app(&m, package);
-    columns_of(app)
-        .into_iter()
-        .filter(|c| matches!(cell(app, *c), Cell::Download { .. }))
-        .count()
-}
-
 #[test]
 fn the_map_of_the_site_has_at_most_one_app_of_the_suite_and_it_is_an_app_of_the_demo_list() {
     let map = site_map();
@@ -1159,15 +1134,6 @@ fn development_of_the_index(map: &SiteMap) -> String {
     let index = index_html(map, &manifest());
     let development = &index[index.find("<h2>Development</h2>").expect("the group is in the list")..];
     development[..development.find("</ul>").unwrap()].to_string()
-}
-
-/// Every page of the apps, with the web version of the Reader in its copy.
-fn pages_with_the_web_version_of_the_reader() -> Vec<(String, String)> {
-    let mut reader = copy();
-    reader.web = Some("https://reader.azlin.io".to_string());
-    let mut all = IndexMap::new();
-    all.insert("AzReader".to_string(), reader);
-    pages("0.2.0", "2026-12-12", Path::new("."), Path::new("/nonexistent"), &all)
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::docgen::heading_scale_test::{FLORA, LANDING};
+use crate::docgen::heading_scale_test::{FLORA};
 
 fn map() -> SiteMap {
     SiteMap::embedded()
@@ -118,18 +118,6 @@ fn a_feature_is_one_to_three_short_sentences() {
 // trace. The owner made it public, the same as WASM CI. The rule these tests pin changed on
 // purpose: they now say what is true. The mechanism that hides a product whose pages are all
 // planned is still there, and is still tested.
-
-/// The text of the site map with the line `planned = true` back on the page of ShareDot Pages.
-fn map_with_pages_hidden() -> crate::docgen::site_map::SiteMap {
-    let text = include_str!("../../site_map.toml");
-    // the overview, its documentation and the page of its tool: a product is hidden when all its pages are planned
-    let hidden_text = text
-        .replace("href = \"/pages\"\n", "href = \"/pages\"\nplanned = true\n")
-        .replace("href = \"/pages/proxy/docs\"\n", "href = \"/pages/proxy/docs\"\nplanned = true\n")
-        .replace("href = \"/pages/proxy\"\n", "href = \"/pages/proxy\"\nplanned = true\n");
-    assert_ne!(text, hidden_text, "the page of ShareDot Pages is where this test looks for it");
-    crate::docgen::site_map::SiteMap::parse(&hidden_text).expect("the map is valid")
-}
 
 #[test]
 fn a_page_names_a_product_of_the_site_map() {
@@ -370,11 +358,6 @@ fn every_line_of_a_made_up_session_of_wasm_ci_fits_the_code_column_and_a_real_on
 
 // ---- what the product is, under the title -------------------------------------------------------
 
-/// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
-/// the top, unchanged.
-const WASM_CI_IS: &str = "Build and test on the servers, desktops, and phones you already own, with cloud runners only as overflow.";
-const SHAREDOT_PAGES_IS: &str = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code.";
-
 /// The band at the top of a page: from the title to the end of the hero section.
 fn hero_of(html: &str) -> &str {
     let from = html.find("<section class=\"hero\"").expect("the hero");
@@ -556,14 +539,6 @@ fn the_headlines_are_checked_against_the_site_map_and_for_their_keys() {
 // ---- /ci: parallel steps at the top, the secrets, the agents --------------------------------------
 
 // ---- /pages: the words from the user's side and the picture of the hero --------------------------
-
-/// The width the picture of /pages has in a column of this width, by the rule of flora.css: `max(80%, min(100%, 364px))`.
-fn picture_width(column: f64) -> f64 {
-    (0.8 * column).max(column.min(PHONE_COLUMN))
-}
-
-/// The column of the band on the phone preset of 412 px: the screen minus 2 x 24 px of padding of `.container`.
-const PHONE_COLUMN: f64 = 364.0;
 
 // ---- the install script: the one address of the store a page may show ---------------------------------------------------
 
@@ -862,32 +837,6 @@ fn the_pages_of_ci_show_no_private_name_and_the_nodes_are_called_what_they_are()
 }
 
 // ---- /pages: four sections for the owner of a small shop ---------------------------------------------------------
-
-/// The sections of /pages in order, each with a phrase that its words must hold. Each says what the person wants, what they do and
-/// what they see. The details (file endings, folders, servers, the sign-in modes) are in the documentation.
-const PAGES_SECTIONS: [(&str, &str); 4] = [
-    ("Start your site", "New folder from template"),
-    ("Put it online", "Package as page"),
-    ("Change it later", "Package the folder again"),
-    ("Choose who sees it", "passkey"),
-];
-
-fn all_words_of(f: &Feature) -> String {
-    let mut out = format!("{}\n{}\n", f.name, f.text);
-    for line in f.items.iter().chain(&f.screen).chain(&f.terminal) {
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-/// The words of a text in lower case.
-fn lower_words(text: &str) -> Vec<String> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '.'))
-        .map(|w| w.trim_matches('.').to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect()
-}
 
 #[test]
 fn each_section_of_pages_is_one_to_three_plain_sentences_with_no_list() {
