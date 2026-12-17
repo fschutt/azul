@@ -1019,8 +1019,8 @@ pub fn is_trusted(store: &Store, script: &Path) -> bool {
     trusted_bytes(store, script).is_ok()
 }
 
-/// The bytes of a script that the owner trusts. The file is opened once, and the digest is made of the bytes that are returned.
-fn trusted_bytes(store: &Store, script: &Path) -> Result<Vec<u8>, String> {
+/// The bytes of a script, at most `MOST_SCRIPT_BYTES` of them: the file is opened once.
+fn script_bytes(script: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let failed = |e: std::io::Error| format!("{}: {e}", script.display());
     let mut bytes = Vec::new();
@@ -1028,6 +1028,12 @@ fn trusted_bytes(store: &Store, script: &Path) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MOST_SCRIPT_BYTES {
         return Err(format!("the script is longer than {MOST_SCRIPT_BYTES} bytes"));
     }
+    Ok(bytes)
+}
+
+/// The bytes of a script that the owner trusts. The file is opened once, and the digest is made of the bytes that are returned.
+fn trusted_bytes(store: &Store, script: &Path) -> Result<Vec<u8>, String> {
+    let bytes = script_bytes(script)?;
     let digest = replicate::sha384(|input| input.write_all(&bytes).map_err(|e| e.to_string()))?;
     let path = std::path::absolute(script).map_err(|e| format!("{}: {e}", script.display()))?;
     let line = format!("{digest}\t{}", path.display());
@@ -1056,7 +1062,9 @@ fn trusted_copy(store: &Store, script: &Path, dest: &Path) -> Result<PathBuf, St
 
 /// `azci hooks trust <script>`: the script as it is now may run for the jobs of this machine.
 pub fn trust(store: &Store, script: &Path) -> Result<String, String> {
-    let digest = replicate::sha384_of(script)?;
+    // the same size limit as the run: a script that is trusted is a script that runs
+    let bytes = script_bytes(script)?;
+    let digest = replicate::sha384(|input| input.write_all(&bytes).map_err(|e| e.to_string()))?;
     let path = std::path::absolute(script).map_err(|e| format!("{}: {e}", script.display()))?;
     if path.to_string_lossy().contains(char::is_control) {
         return Err("a path with a control character is not trusted".to_string());

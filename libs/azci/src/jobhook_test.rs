@@ -122,6 +122,19 @@ impl Clock for FakeClock {
 // what is asked for
 
 #[test]
+fn a_script_over_the_size_limit_is_refused_when_it_is_trusted_and_the_trust_file_stays_as_it_is() {
+    let store = store("big-script");
+    fs::create_dir_all(&store.root).unwrap();
+    let big = store.root.join("big-hook");
+    let file = fs::File::create(&big).unwrap();
+    file.set_len(MOST_SCRIPT_BYTES + 1).unwrap();
+    drop(file);
+    let why = trust(&store, &big).unwrap_err();
+    assert!(why.contains("the script is longer than 16777216 bytes"), "{why}");
+    assert!(!trust_file(&store).exists(), "a script over the limit is left out of the trust file");
+}
+
+#[test]
 fn an_action_is_resume_notify_or_a_script_with_its_path() {
     assert_eq!(Action::parse("resume").unwrap(), Action::Resume);
     assert_eq!(Action::parse("notify").unwrap(), Action::Notify);
