@@ -21,6 +21,10 @@ fn entry(builder: &mut Builder<Vec<u8>>, name: &str, kind: EntryType, link: Opti
         if let Some(link) = link {
             gnu.linkname[..link.len()].copy_from_slice(link.as_bytes());
         }
+        if kind == EntryType::GNUSparse {
+            // a sparse member as GNU tar writes it: the real size of the file is an octal number
+            gnu.realsize.copy_from_slice(b"00000000000\0");
+        }
     }
     header.set_entry_type(kind);
     header.set_size(data.len() as u64);
@@ -113,6 +117,18 @@ fn a_device_a_pipe_and_a_sparse_entry_are_refused_by_their_kind() {
         assert!(error.starts_with("thing: an entry of the kind") && error.contains("is refused"), "{kind:?}: {error}");
         assert!(fs::symlink_metadata(to.join("thing")).is_err());
     }
+    // a sparse member with an empty real size field: the tar reader stops at the header, the stream is refused as damaged and the error names the field
+    let mut header = Header::new_gnu();
+    header.as_gnu_mut().unwrap().name[..5].copy_from_slice(b"thing");
+    header.set_entry_type(EntryType::GNUSparse);
+    header.set_size(0);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let bytes = stream(|b| b.append(&header, &b""[..]).unwrap());
+    let to = scratch("kinds-damaged");
+    let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+    assert!(error.contains("cut or damaged") && error.contains("real_size"), "{error}");
+    assert!(fs::symlink_metadata(to.join("thing")).is_err());
 }
 
 #[cfg(unix)]
