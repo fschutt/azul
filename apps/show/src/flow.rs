@@ -230,6 +230,19 @@ pub fn project(deck: &Deck) -> Vec<FlowBlock> {
     out
 }
 
+/// Whether two lists of blocks say the same: a bubble is the same bubble when its element and its place
+/// (in the text or free) are, whatever else the list knows of it. What the editor hands back of a bubble is
+/// its id and nothing more (the kind and the detail are the deck's), so a slide read back from the editor
+/// is not a changed slide because of its bubbles.
+#[must_use]
+pub fn same_blocks(a: &[FlowBlock], b: &[FlowBlock]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (FlowBlock::Object { element: e1, free: f1, .. }, FlowBlock::Object { element: e2, free: f2, .. }) => e1 == e2 && f1 == f2,
+            (x, y) => x == y,
+        })
+}
+
 // ==== blocks back into the deck ====
 
 /// Splits at the rules into one group per slide (at least one); the groups past [`MAX_SLIDES`] are cut.
@@ -360,7 +373,7 @@ impl Graveyard {
         if blocks.is_empty() {
             return None;
         }
-        let at = self.slides.iter().position(|g| g.blocks == blocks)?;
+        let at = self.slides.iter().position(|g| same_blocks(&g.blocks, blocks))?;
         let grave = self.slides.remove(at);
         let ids: BTreeSet<u64> = grave.slide.elements.iter().map(|e| e.id).collect();
         self.elements.retain(|e| !ids.contains(&e.id));
@@ -534,7 +547,7 @@ struct Origin {
 /// ones in between that did not (a longest common run), then the changed ones between those in order.
 /// Returns the origin of every new slide and the old slides that are gone.
 fn align(old: &[Vec<FlowBlock>], new: &[&[FlowBlock]]) -> (Vec<Origin>, Vec<usize>) {
-    let same = |i: usize, j: usize| old[i].as_slice() == new[j];
+    let same = |i: usize, j: usize| same_blocks(&old[i], new[j]);
     let mut origins: Vec<Option<Origin>> = vec![None; new.len()];
     let mut taken_old = vec![false; old.len()];
     let mut start = 0;

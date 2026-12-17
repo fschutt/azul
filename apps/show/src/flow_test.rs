@@ -593,6 +593,44 @@ fn the_graveyard_keeps_the_newest_slides_and_bubbles_and_no_more() {
     assert_eq!(deck.slides[1].id, last_id);
 }
 
+/// The blocks as the editor gives a bubble back: its id and where it stands, no kind and no detail.
+fn without_details(blocks: &[FlowBlock]) -> Vec<FlowBlock> {
+    blocks
+        .iter()
+        .map(|b| match b {
+            FlowBlock::Object { element, free, .. } => FlowBlock::Object { element: *element, kind: None, free: *free, detail: String::new() },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn bubbles_read_back_from_the_editor_do_not_make_a_changed_slide_and_a_slide_comes_back_by_them() {
+    let mut deck = deck();
+    deck.slides[2].notes = String::from("keep me");
+    let original = project(&deck);
+    let before = deck.clone();
+    // the blocks of the whole deck as the editor hands them back: the deck is not touched
+    let report = sync(&mut deck, &without_details(&original));
+    assert_eq!((report.changed, report.added, report.removed), (0, 0, 0), "{report:?}");
+    assert_eq!(deck, before);
+    // a slide with bubbles is deleted and comes back, both times as the editor gives the blocks
+    let rules = rules_of(&original);
+    let mut grave = Graveyard::default();
+    sync_with(&mut deck, &without_details(&original[..rules[1]]), &mut grave);
+    assert_eq!(deck.slides.len(), 2);
+    let report = sync_with(&mut deck, &without_details(&original), &mut grave);
+    assert_eq!((report.added, report.changed), (1, 0));
+    assert_eq!(deck.slides, before.slides);
+    assert!(grave.is_empty(), "{:?}", grave.len());
+    // the comparison itself
+    assert!(same_blocks(&original, &without_details(&original)));
+    assert!(!same_blocks(&original, &original[1..]));
+    let other = blocks(&["[9]"]);
+    assert!(!same_blocks(&other, &blocks(&["[8]"])));
+    assert!(!same_blocks(&other, &blocks(&["[9 free]"])));
+}
+
 #[test]
 fn the_notes_of_a_slide_are_not_in_the_flow_and_stay() {
     let mut deck = deck();
