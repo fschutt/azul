@@ -809,6 +809,25 @@ fn digest_script(file: &str) -> String {
 
 const THERE_DIR: &str = "\"$HOME\"/.local/bin";
 
+/// A shell fragment that gives `new` the mode of `old` (0755 when `old` is missing), with the execute bit set wherever the read bit is:
+/// the accounts that run the program there run the new one, whatever the umask of the shell is. `old` and `new` are shell words.
+pub fn mode_like_script(old: &str, new: &str) -> String {
+    format!(
+        "m=$(stat -c %a {old} 2>/dev/null || stat -f %Lp {old} 2>/dev/null || echo 755); m=$(printf %s \"$m\" | tail -c 3); \
+         n=$((0$m)); n=$((n | ((n & 0444) >> 2) | 0100)); chmod \"$(printf %o \"$n\")\" {new}"
+    )
+}
+
+/// The script that takes the new program from its input into `azci.new` on a node, gives it the mode of the program there, and prints
+/// its digest.
+fn receive_script() -> String {
+    format!(
+        "set -e; mkdir -p {THERE_DIR}; cat > {THERE_DIR}/azci.new; {}; {}",
+        mode_like_script(&format!("{THERE_DIR}/azci"), &format!("{THERE_DIR}/azci.new")),
+        digest_script(&format!("{THERE_DIR}/azci.new"))
+    )
+}
+
 /// Runs a command and keeps the first words of what it said on stderr when it fails.
 fn must(command: &mut Command, what: &str) -> Result<(), String> {
     let out = command.stdin(Stdio::null()).output().map_err(|e| format!("{what}: ssh: {e}"))?;
@@ -843,10 +862,7 @@ impl Fleet for SshFleet<'_> {
     fn send(&self, name: &str, file: &Path) -> Result<String, String> {
         let node = Node::load(self.store, name)?;
         let input = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let script = format!(
-            "set -e; mkdir -p {THERE_DIR}; cat > {THERE_DIR}/azci.new; chmod 755 {THERE_DIR}/azci.new; {}",
-            digest_script(&format!("{THERE_DIR}/azci.new"))
-        );
+        let script = receive_script();
         let out = node
             .ssh(&script)
             .stdin(input)

@@ -382,7 +382,7 @@ pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, St
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", new.display()))?;
+        fs::set_permissions(&new, fs::Permissions::from_mode(program_mode(exe))).map_err(|e| format!("{}: {e}", new.display()))?;
     }
     let ran = run_version(&new);
     let said = match ran {
@@ -410,6 +410,20 @@ pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, St
         return Err(format!("{}: {e}; the old file is back", exe.display()));
     }
     Ok(prev)
+}
+
+/// The mode of the new program: the mode of the program it replaces, with the execute bit set wherever the read bit is (0755 for a
+/// program that is new). The accounts that run the old program run the new one, whatever the umask of this process is.
+#[cfg(unix)]
+pub fn program_mode(exe: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::metadata(exe) {
+        Ok(meta) => {
+            let mode = meta.permissions().mode() & 0o777;
+            mode | ((mode & 0o444) >> 2) | 0o100
+        }
+        Err(_) => 0o755,
+    }
 }
 
 /// Puts the file that `install` kept as `<exe>.prev` back; the file that runs now becomes the new `.prev`.

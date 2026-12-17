@@ -257,6 +257,42 @@ mod swap {
     }
 
     #[test]
+    fn the_new_program_has_the_mode_of_the_old_one_whatever_the_umask_of_the_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for old in [0o755, 0o750, 0o711, 0o700] {
+            for umask in [0o077, 0o000, 0o022] {
+                let dir = scratch(&format!("release-mode-{old:o}-{umask:o}"));
+                let exe = program(&dir, "azci", "0.1.0");
+                fs::set_permissions(&exe, fs::Permissions::from_mode(old)).unwrap();
+                let new = program(&dir, "downloaded", "0.1.1");
+                // SAFETY: umask sets the mask of this process; the old mask is put back right after the install.
+                let saved = unsafe { libc::umask(umask) };
+                let done = install(&new, &exe, &release("0.1.1"));
+                // SAFETY: as above.
+                unsafe { libc::umask(saved) };
+                done.unwrap();
+                assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
+                assert_eq!(mode_of(&exe), old, "old {old:03o}, umask {umask:03o}");
+                assert_eq!(mode_of(&dir.join("azci.prev")), old, "the old program keeps its mode beside it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_new_gets_mode_0755_and_the_execute_bit_follows_the_read_bit() {
+        let dir = scratch("release-program-mode");
+        assert_eq!(program_mode(&dir.join("missing")), 0o755);
+        for (mode, expected) in [(0o755, 0o755), (0o750, 0o750), (0o711, 0o711), (0o700, 0o700), (0o644, 0o755), (0o640, 0o750), (0o600, 0o700), (0o4755, 0o755)] {
+            use std::os::unix::fs::PermissionsExt;
+            let file = dir.join(format!("p{mode:o}"));
+            fs::write(&file, "x").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(program_mode(&file), expected, "mode {mode:o}");
+        }
+    }
+
+    #[test]
     fn a_file_that_says_another_version_changes_nothing() {
         let dir = scratch("release-wrong");
         let exe = program(&dir, "azci", "0.1.0");

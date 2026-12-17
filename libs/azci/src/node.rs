@@ -304,14 +304,11 @@ pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(
         .spawn()
         .map_err(|e| format!("ssh: {e}"))?;
     let stream = ssh.stdout.take().ok_or("ssh has no output")?;
-    let unpacked = Command::new("tar")
-        .arg("-xf")
-        .arg("-")
-        .arg("-C")
-        .arg(to)
-        .stdin(stream)
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
+    // the files land in the folder of the user: tar makes them with the umask of the user
+    let mut unpack = Command::new("tar");
+    unpack.arg("-xf").arg("-").arg("-C").arg(to).stdin(stream);
+    crate::private::like_the_user(&mut unpack);
+    let unpacked = unpack.status().map_err(|e| format!("tar: {e}"))?;
     let sent = ssh.wait().map_err(|e| format!("ssh: {e}"))?;
     if sent.success() && unpacked.success() {
         Ok(())
@@ -468,13 +465,11 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display());
     let file = fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
     // written beside it and renamed: a running AzCI can be replaced
-    output(
-        node.ssh(
-            "mkdir -p ~/.local/bin && cat > ~/.local/bin/azci.new && \
-             chmod 755 ~/.local/bin/azci.new && mv ~/.local/bin/azci.new ~/.local/bin/azci",
-        )
-        .stdin(file),
-    )?;
+    let script = format!(
+        "set -e; mkdir -p ~/.local/bin; cat > ~/.local/bin/azci.new; {}; mv ~/.local/bin/azci.new ~/.local/bin/azci",
+        crate::update::mode_like_script("~/.local/bin/azci", "~/.local/bin/azci.new")
+    );
+    output(node.ssh(&script).stdin(file))?;
 
     eprintln!("[3/4] Wasmer on the node");
     // from the tool store of this machine; else the node fetches one itself

@@ -753,3 +753,58 @@ fn folders_that_the_new_program_refuses_keep_the_old_program_in_place_and_the_ch
     assert!(why.contains("run: chmod 700 /home/box/.azlin/ci\n") && why.ends_with("run: chmod 700 /home/box/.local/share/azci"), "{why}");
     assert_eq!(fleet.said(), ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "discard"]);
 }
+
+/// Runs the script that receives a program on a node, with `home` as the folder of the user, the umask given, and `bytes` as the program.
+#[cfg(unix)]
+fn receive_into(home: &std::path::Path, umask: &str, bytes: &[u8]) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("umask {umask}; {}", receive_script()))
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_program_that_a_node_receives_has_the_mode_of_the_program_there_whatever_the_umask_of_the_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode_of = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for (old, expected) in [(0o755, 0o755), (0o750, 0o750), (0o711, 0o711), (0o700, 0o700), (0o644, 0o755), (0o640, 0o750), (0o600, 0o700)] {
+        for umask in ["077", "000", "022"] {
+            let store = scratch(&format!("receive-{old:o}-{umask}"));
+            let bin = store.root.join(".local/bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("azci"), "old").unwrap();
+            fs::set_permissions(bin.join("azci"), fs::Permissions::from_mode(old)).unwrap();
+            let said = receive_into(&store.root, umask, b"the new program");
+            assert_eq!(fs::read(bin.join("azci.new")).unwrap(), b"the new program");
+            assert_eq!(mode_of(&bin.join("azci.new")), expected, "old {old:03o}, umask {umask}");
+            assert_eq!(mode_of(&bin.join("azci")), old, "the program that runs is left as it is until the swap");
+            assert!(said.contains("azci.new"), "the digest line names the file: {said}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_program_on_a_node_is_received_with_mode_0755_and_the_swap_keeps_that_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    for umask in ["077", "000", "022"] {
+        let store = scratch(&format!("receive-first-{umask}"));
+        receive_into(&store.root, umask, b"the first program");
+        let bin = store.root.join(".local/bin");
+        assert_eq!(fs::metadata(bin.join("azci.new")).unwrap().permissions().mode() & 0o777, 0o755, "umask {umask}");
+        // the swap of `node update` renames the new file over the program
+        fs::rename(bin.join("azci.new"), bin.join("azci")).unwrap();
+        assert_eq!(fs::metadata(bin.join("azci")).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+}
