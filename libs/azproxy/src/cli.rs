@@ -347,6 +347,8 @@ struct Target {
     binding: Option<folders::Binding>,
     /// What the servers said about the site before the file was sent; `None` when they could not be asked or do not have it.
     held: Option<sitelist::SiteInfo>,
+    /// What every server that answered held for the certificate of the site; `None` when they could not be asked.
+    certificates: Option<sitelist::CertificateRound>,
     /// The mode of the site: `New` when no server has it yet.
     standing: folders::Staging,
 }
@@ -458,8 +460,9 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
                 learned = listing.versions_of(host).map(|versions| versions.iter().map(|one| one.version).collect()).unwrap_or_default();
             }
         }
+        let certificates = asked.listing(&scoped, env).map(|listing| listing.certificate_round(host));
         let standing = standing_of(binding.as_ref(), held.as_ref());
-        let target = Target { host: host.clone(), scoped, binding, held, standing };
+        let target = Target { host: host.clone(), scoped, binding, held, certificates, standing };
         check_share(&target, percent.unwrap_or(100))?;
         targets.push(target);
     }
@@ -622,7 +625,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     Ok(result)
 }
 
-/// `deploy --acme`: when the name of the site points at a server and no certificate is in place, the certificate is ordered as
+/// `deploy --acme`: when the name of the site points at a server and a server has no certificate, the certificate is ordered as
 /// `cert HOST --acme` orders it (one server of a network orders, the others take it); else the line says what is left to do.
 fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let host = target.host.as_str();
@@ -635,13 +638,13 @@ fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &
     };
     let pointing = crate::mesh::Pointing::read(job.home, host, &members, job.env.resolve.unwrap_or(crate::mesh::system_resolve))?;
     let again = format!("azproxy cert {host} --acme{scope} --accept-terms");
-    match crate::mesh::certificate_step(target.held.as_ref(), &pointing, host) {
+    match crate::mesh::certificate_step(target.certificates.as_ref(), &pointing, host) {
         crate::mesh::CertificateStep::InPlace(words) => {
             say(out, &format!("{host}: a certificate is in place already ({words})\n"))?;
             Ok(exit::OK)
         }
         crate::mesh::CertificateStep::NotPointing(words) => {
-            say(out, &format!("{host}: the certificate is not ordered yet. {words}, then run it again\n"))?;
+            say(out, &format!("{host}: {words}, then run it again\n"))?;
             next_line(out, &again)?;
             Ok(exit::OK)
         }

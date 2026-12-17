@@ -282,26 +282,68 @@ fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
     SiteInfo { certificate: certificate.map(|(state, ended)| CertificateInfo { state: state.to_string(), days_left: 60, ended, renewal: None, failing: false }), ..site("pages.example.org") }
 }
 
+/// What the servers `servers` answered for the site of `row`: each with its row, or without one when the server does not have the site.
+fn round_of(servers: Vec<(&str, Option<SiteInfo>)>) -> CertificateRound {
+    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()) }).collect();
+    Listing { proxies }.certificate_round("pages.example.org")
+}
+
 #[test]
 fn the_deploy_orders_the_certificate_only_when_the_name_points_at_a_server_and_none_is_in_place() {
     let (_dir, home) = home_with(&["web2"]);
     let points = pointing_of(&home, "web2.example.org", &["web2"]);
     let away = pointing_of(&home, "elsewhere.example.org", &["web2"]);
+    assert_eq!(certificate_step(None, &points, "web2.example.org"), CertificateStep::Order);
     for held in [None, Some(row(None)), Some(row(Some(("none", false)))), Some(row(Some(("serving", true))))] {
-        assert_eq!(certificate_step(held.as_ref(), &points, "web2.example.org"), CertificateStep::Order, "{held:?}");
+        let round = round_of(vec![("web2", held.clone())]);
+        assert_eq!(certificate_step(Some(&round), &points, "web2.example.org"), CertificateStep::Order, "{held:?}");
     }
-    match certificate_step(Some(&row(Some(("serving", false)))), &points, "web2.example.org") {
+    let serving = round_of(vec![("web2", Some(row(Some(("serving", false)))))]);
+    match certificate_step(Some(&serving), &points, "web2.example.org") {
         CertificateStep::InPlace(words) => assert_eq!(words, "certificate 60 days"),
         other => panic!("{other:?}"),
     }
-    match certificate_step(Some(&row(Some(("serving", false)))), &away, "elsewhere.example.org") {
+    match certificate_step(Some(&serving), &away, "elsewhere.example.org") {
         CertificateStep::InPlace(_) => {}
         other => panic!("a certificate that is in place is kept whatever the name points at: {other:?}"),
     }
     match certificate_step(None, &away, "elsewhere.example.org") {
-        CertificateStep::NotPointing(words) => assert!(words.starts_with("elsewhere.example.org is 198.51.100.7, and the servers are web2 192.0.2.20."), "{words}"),
+        CertificateStep::NotPointing(words) => assert!(words.starts_with("the certificate is not ordered yet. elsewhere.example.org is 198.51.100.7, and the servers are web2 192.0.2.20."), "{words}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_server_without_a_certificate_makes_the_deploy_order_even_when_another_server_has_one() {
+    let (_dir, home) = home_with(&["web1", "web2"]);
+    let points = pointing_of(&home, "web2.example.org", &["web1", "web2"]);
+    let away = pointing_of(&home, "elsewhere.example.org", &["web1", "web2"]);
+    let serving = || Some(row(Some(("serving", false))));
+    let mut soon = row(Some(("serving", false)));
+    soon.certificate.as_mut().unwrap().days_left = 45;
+    // Both have one: the words are those of the one that ends first.
+    let both = round_of(vec![("web1", serving()), ("web2", Some(soon))]);
+    assert_eq!(both, CertificateRound { words: Some("certificate 45 days".to_string()), lacking: Vec::new() });
+    assert_eq!(certificate_step(Some(&both), &away, "elsewhere.example.org"), CertificateStep::InPlace("certificate 45 days".to_string()));
+    // One of two has a row without a certificate, or no row at all (a server that joined later): the deploy orders, and the order brings it to the others.
+    for lacking in [Some(row(Some(("none", false)))), Some(row(None)), None] {
+        let mixed = round_of(vec![("web1", serving()), ("web2", lacking.clone())]);
+        assert_eq!(mixed, CertificateRound { words: Some("certificate 60 days".to_string()), lacking: vec!["web2".to_string()] }, "{lacking:?}");
+        assert_eq!(certificate_step(Some(&mixed), &points, "web2.example.org"), CertificateStep::Order, "{lacking:?}");
+        match certificate_step(Some(&mixed), &away, "elsewhere.example.org") {
+            CertificateStep::NotPointing(words) => assert!(words.starts_with("web2 has no certificate while the others have one. elsewhere.example.org is "), "{words}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    let two_lack = round_of(vec![("web1", None), ("web2", None)]);
+    assert_eq!(two_lack, CertificateRound { words: None, lacking: vec!["web1".to_string(), "web2".to_string()] });
+    // A server that could not be asked is not counted as one that has none.
+    let proxies = vec![
+        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]) },
+        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()) },
+    ];
+    let asked = Listing { proxies }.certificate_round("pages.example.org");
+    assert_eq!(certificate_step(Some(&asked), &points, "web2.example.org"), CertificateStep::InPlace("certificate 60 days".to_string()));
 }
 
 #[test]

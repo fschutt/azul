@@ -76,6 +76,12 @@ pub struct CertificateInfo {
 }
 
 impl CertificateInfo {
+    /// Whether a certificate is in use: one that is there and has not ended.
+    #[must_use]
+    pub fn in_use(&self) -> bool {
+        self.state != "none" && !self.ended
+    }
+
     /// The words of one row: `certificate 61 days`, and what to do when it is near its end.
     #[must_use]
     pub fn words(&self) -> String {
@@ -95,6 +101,15 @@ impl CertificateInfo {
             format!("certificate {days}{kept}")
         }
     }
+}
+
+/// What every server that answered holds for the certificate of one site.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CertificateRound {
+    /// The words of the certificate that ends first; `None` when no server that answered has one in use.
+    pub words: Option<String>,
+    /// The servers that answered and have no certificate in use for the site: a server that has no row for the site is one of them.
+    pub lacking: Vec<String>,
 }
 
 /// What one proxy has for one site.
@@ -567,6 +582,22 @@ impl Listing {
     #[must_use]
     pub fn held(&self, host: &str) -> Option<(&SiteInfo, bool)> {
         self.main_row(host).map(|row| (row, self.agrees(host)))
+    }
+
+    /// The certificate of `host` on every server that answered: the one that ends first, and the servers that have none in use.
+    #[must_use]
+    pub fn certificate_round(&self, host: &str) -> CertificateRound {
+        let (answered, _) = self.answered();
+        let mut lacking = Vec::new();
+        let mut first_to_end: Option<&CertificateInfo> = None;
+        for proxy in answered {
+            match Listing::row(proxy, host).and_then(|info| info.certificate.as_ref()).filter(|certificate| certificate.in_use()) {
+                Some(certificate) if first_to_end.is_none_or(|have| certificate.days_left < have.days_left) => first_to_end = Some(certificate),
+                Some(_) => {}
+                None => lacking.push(proxy.proxy.clone()),
+            }
+        }
+        CertificateRound { words: first_to_end.map(CertificateInfo::words), lacking }
     }
 
     /// Every version of `host` that a server which answered names (the live one, the kept ones and the two of a rollout), each

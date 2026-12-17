@@ -20,7 +20,7 @@ use crate::{
     home::{proxy_failure, valid_name, Home},
     orderer,
     position::Position,
-    sitelist::{Listing, SiteInfo},
+    sitelist::{CertificateRound, Listing},
 };
 
 /// The most servers named as the nearest ones of a server.
@@ -297,26 +297,27 @@ impl Pointing {
 /// What the deploy does about the certificate of a site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CertificateStep {
-    /// Ask the authority: the name points at a server and no certificate is in place.
+    /// Ask the authority: the name points at a server and a server that answered has no certificate in use (the server that
+    /// orders brings it to the others).
     Order,
-    /// A certificate is in place (these words say how long it lasts).
+    /// Every server that answered has a certificate in use (these words say how long the first one to end lasts).
     InPlace(String),
-    /// The name does not point at a server yet: the words say what to do.
+    /// The name does not point at a server yet: the words say what is missing and what to do.
     NotPointing(String),
 }
 
-/// The step for the site `host`: `held` is what the servers said about it before the file was sent.
+/// The step for the site `host`: `round` is what the servers that answered held for its certificate before the file was sent.
 #[must_use]
-pub fn certificate_step(held: Option<&SiteInfo>, pointing: &Pointing, host: &str) -> CertificateStep {
-    if let Some(certificate) = held.and_then(|row| row.certificate.as_ref()) {
-        if certificate.state != "none" && !certificate.ended {
-            return CertificateStep::InPlace(certificate.words());
-        }
-    }
+pub fn certificate_step(round: Option<&CertificateRound>, pointing: &Pointing, host: &str) -> CertificateStep {
+    let lead = match round {
+        Some(CertificateRound { words: Some(words), lacking }) if lacking.is_empty() => return CertificateStep::InPlace(words.clone()),
+        Some(CertificateRound { words: Some(_), lacking }) => format!("{} {} no certificate while the others have one", lacking.join(", "), if lacking.len() == 1 { "has" } else { "have" }),
+        _ => "the certificate is not ordered yet".to_string(),
+    };
     if pointing.points() {
         CertificateStep::Order
     } else {
-        CertificateStep::NotPointing(pointing.words(host))
+        CertificateStep::NotPointing(format!("{lead}. {}", pointing.words(host)))
     }
 }
 
