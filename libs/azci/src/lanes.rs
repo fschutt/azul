@@ -38,7 +38,7 @@
 //! test = [7828, 130]          # cargo test
 //! ```
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{inventory, shell::Command, workaround::profile_of};
 
@@ -257,11 +257,7 @@ impl LaneModel {
 
     pub fn read(path: &Path) -> Result<LaneModel, String> {
         let name = path.display().to_string();
-        let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
-        if size > LARGEST_FILE {
-            return Err(format!("{name}: larger than {} MiB", LARGEST_FILE >> 20));
-        }
-        let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+        let text = crate::plan::read_limited(path, LARGEST_FILE)?;
         let label = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
         LaneModel::parse(&text, &label)
     }

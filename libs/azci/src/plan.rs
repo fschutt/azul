@@ -17,6 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
+    io::Read,
     path::Path,
     thread,
 };
@@ -37,6 +38,34 @@ use crate::{
 
 /// A network file, a cost file or a savings file larger than this is not read.
 const LARGEST_FILE: u64 = 4 << 20;
+/// The most seconds that a file of costs or of a network may name for one job, step or span: a year.
+const MOST_SECONDS: u64 = 366 * 24 * 3600;
+
+/// A number of seconds of a file: a negative one is invalid, a big one is a year.
+fn seconds_of(n: i64) -> Option<u64> {
+    u64::try_from(n).ok().map(|seconds| seconds.min(MOST_SECONDS))
+}
+
+/// The text of a file that holds at most `most` bytes. Only a regular file is read (a pipe or a device that reports a size of zero is
+/// refused up front), and the read stops one byte past the limit, so a file that grows while it is read is stopped too.
+pub fn read_limited(path: &Path, most: u64) -> Result<String, String> {
+    let name = path.display().to_string();
+    let meta = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{name}: not a regular file"));
+    }
+    let too_large = || format!("{name}: larger than {} MiB", most >> 20);
+    if meta.len() > most {
+        return Err(too_large());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
+    if bytes.len() as u64 > most {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{name}: not text (UTF-8)"))
+}
 /// More nodes than this are not read.
 const MOST_NODES: usize = 1_000;
 /// Busy spans of a fake network, all pools together.
@@ -429,7 +458,7 @@ impl FakeNetwork {
                 for item in list {
                     let pair: Vec<u64> = item
                         .as_array()
-                        .map(|a| a.iter().filter_map(|v| v.as_integer().and_then(|n| u64::try_from(n).ok())).collect())
+                        .map(|a| a.iter().filter_map(|v| v.as_integer().and_then(seconds_of)).collect())
                         .unwrap_or_default();
                     match pair.as_slice() {
                         [from, to] if from <= to => spans.push((*from, *to)),
@@ -448,11 +477,7 @@ impl FakeNetwork {
 
     pub fn read(path: &Path) -> Result<FakeNetwork, String> {
         let name = path.display().to_string();
-        let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
-        if size > LARGEST_FILE {
-            return Err(format!("{name}: larger than {} MiB", LARGEST_FILE >> 20));
-        }
-        let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+        let text = read_limited(path, LARGEST_FILE)?;
         let label = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
         FakeNetwork::parse(&text, &label)
     }
@@ -714,7 +739,7 @@ impl Costs {
             table
                 .get(name)
                 .and_then(|t| t.as_table())
-                .map(|t| t.iter().filter_map(|(k, v)| Some((k.clone(), u64::try_from(v.as_integer()?).ok()?))).collect())
+                .map(|t| t.iter().filter_map(|(k, v)| Some((k.clone(), seconds_of(v.as_integer()?)?))).collect())
                 .unwrap_or_default()
         };
         let parts: BTreeMap<String, Parts> = table
@@ -723,7 +748,7 @@ impl Costs {
             .map(|t| {
                 t.iter()
                     .filter_map(|(k, v)| {
-                        let list: Vec<u64> = v.as_array()?.iter().filter_map(|n| u64::try_from(n.as_integer()?).ok()).collect();
+                        let list: Vec<u64> = v.as_array()?.iter().filter_map(|n| seconds_of(n.as_integer()?)).collect();
                         match list.as_slice() {
                             [setup, fetch, ret] => Some((k.clone(), Parts { setup: *setup, fetch: *fetch, ret: *ret })),
                             _ => None,
@@ -739,7 +764,7 @@ impl Costs {
                 t.iter()
                     .filter_map(|(job, list)| {
                         let list = list.as_table()?;
-                        let named = list.iter().filter_map(|(step, v)| Some((step.clone(), u64::try_from(v.as_integer()?).ok()?))).collect();
+                        let named = list.iter().filter_map(|(step, v)| Some((step.clone(), seconds_of(v.as_integer()?)?))).collect();
                         Some((job.clone(), named))
                     })
                     .collect()
@@ -762,11 +787,7 @@ impl Costs {
 
     pub fn read(path: &Path) -> Result<Costs, String> {
         let name = path.display().to_string();
-        let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
-        if size > LARGEST_FILE {
-            return Err(format!("{name}: larger than {} MiB", LARGEST_FILE >> 20));
-        }
-        let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+        let text = read_limited(path, LARGEST_FILE)?;
         let label = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
         Costs::parse(&text, &label)
     }
@@ -1342,7 +1363,7 @@ struct Terms {
 }
 
 fn scaled(seconds: u64, speed: u64) -> u64 {
-    (seconds * 1000).div_ceil(speed.max(1))
+    seconds.saturating_mul(1000).div_ceil(speed.max(1))
 }
 
 /// The index of `cost` in the powers of 1.05: a cost within 5 percent is a tie.
