@@ -569,6 +569,19 @@ function azul._identity(v)
     return v
 end
 
+-- The native slice (a `{ptr, len}` view) of C type `ct` for a borrowed-slice
+-- parameter: a Lua table is copied into a fresh array of `et` items (a number
+-- or a struct), and the view's finalizer holds the array, so the array lives
+-- as long as the view does (the call consumes the view right after, see
+-- `azul._consume`). A cdata slice passes as it is.
+function azul._slice_in(ct, et, v)
+    if type(v) ~= 'table' then return v end
+    local n = #v
+    local arr = ffi.new(et .. '[?]', math.max(n, 1))
+    for i = 1, n do arr[i - 1] = v[i] end
+    return ffi.gc(ffi.new(ct, arr, n), function() return arr end)
+end
+
 -- `struct[k] = v` for a field of C type `tn`: a Lua string becomes a fresh
 -- AzString, any other value goes through `_take`; the field's old value is
 -- released (`_delete`) before the new bytes are written.
@@ -592,3 +605,7 @@ end
 #[cfg(test)]
 #[path = "field_accessor_test.rs"]
 mod field_accessor_tests;
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_tests;

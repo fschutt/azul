@@ -309,6 +309,28 @@ fn emit_dispatch_state(b: &mut CodeBuilder) {
     b.blank();
 }
 
+/// True for the scalar types a callback receives by value in the Rust
+/// signature, which the invoker receives as a `const T*` like every other
+/// argument.
+fn is_scalar_type(type_name: &str) -> bool {
+    matches!(
+        type_name.trim(),
+        "bool"
+            | "u8"
+            | "i8"
+            | "u16"
+            | "i16"
+            | "u32"
+            | "i32"
+            | "u64"
+            | "i64"
+            | "f32"
+            | "f64"
+            | "usize"
+            | "isize"
+    )
+}
+
 fn emit_init_block(b: &mut CodeBuilder, ir: &CodegenIR) {
     b.line("function _ensureHostInvokerInit() {");
     b.indent();
@@ -402,6 +424,14 @@ fn emit_init_block(b: &mut CodeBuilder, ir: &CodegenIR) {
                     class,
                     ffi_type_name(a.type_name.trim()),
                     var_name
+                ));
+            } else if is_scalar_type(&a.type_name) {
+                // A scalar (a tab index, a choice index) is read out of the
+                // native pointer (see `_scalarArg`).
+                user_args.push(format!(
+                    "_scalarArg({}, '{}')",
+                    var_name,
+                    super::map_type_to_koffi(&a.type_name, ir)
                 ));
             } else {
                 user_args.push(var_name);

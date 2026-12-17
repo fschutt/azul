@@ -33,6 +33,14 @@
 //! they just live in `ir.type_aliases` instead of `ir.structs` / `ir.enums`
 //! (see [`emit_alias_wrapper`]).
 //!
+//! A plain-data struct without a `create` of its own (`SvgPoint`, `SvgLine`) gets
+//! `create(field, ...)`, which builds the value from its field values in declaration order; a
+//! struct that owns heap memory and is only its fields (`ListViewRow`) gets the same `create`,
+//! which takes the wrappers it is given over. A parameter that borrows a slice the call only reads
+//! (`TessellatedSvgNodeVecRef`, `U8VecRef`) takes a Lua table of the items, which `azul._slice_in`
+//! copies into an array that lives as long as the view of it does; a ready-made slice cdata
+//! passes as it is.
+//!
 //! # Skipped categories
 //!
 //! - `TypeCategory::VecRef`           — raw slice pointers, host-only.
@@ -464,8 +472,55 @@ fn emit_struct_wrapper(out: &mut String, ir: &CodegenIR, s: &StructDef) {
             _ => {}
         }
     }
+    emit_lua_memberwise(out, s, ir);
     emit_lua_from_list(out, s, ir);
     out.push_str("}\n\n");
+}
+
+/// `Class.create(field, ...)`: a struct built from its field values, in declaration order, for a
+/// struct api.json declares no `create` for. A plain-data struct (`SvgPoint`, `SvgLine`) takes
+/// numbers, unit-enum constants or values of the plain-data classes it holds (an Option field takes
+/// nil or the value); the new value is Lua-owned memory that needs no release. A struct that owns
+/// heap memory (`ListViewRow`) also takes a Lua string for a String field and the wrappers of the
+/// heap-owning fields it holds, which it takes over: they are consumed, and the metatype of the new
+/// value frees them with it.
+fn emit_lua_memberwise(out: &mut String, s: &StructDef, ir: &CodegenIR) {
+    use super::super::field_access::{memberwise_fields, owning_record_fields, FieldShape};
+    let config = super::super::config::CodegenConfig::c_header();
+    let Some(fields) = memberwise_fields(s, ir, &config)
+        .or_else(|| owning_record_fields(s, ir, &config))
+    else {
+        return;
+    };
+    let params: Vec<String> = fields.iter().map(|(f, _)| sanitize_lua_ident(&f.name)).collect();
+    if params.iter().any(|p| p == "ffi") {
+        return;
+    }
+    let inits: Vec<String> = fields
+        .iter()
+        .zip(params.iter())
+        .map(|((f, shape), p)| match (lua_option(&f.type_name, ir), shape) {
+            (Some((ct, map)), _) => format!("azul._opt_in('{ct}', {p}, {map})"),
+            (None, FieldShape::Str { .. }) => format!("azul._az_string({p})"),
+            (None, _) => p.clone(),
+        })
+        .collect();
+    let taken: String = fields
+        .iter()
+        .zip(params.iter())
+        .filter(|((_, shape), _)| shape.delete().is_some())
+        .map(|(_, p)| format!("        azul._consume({p})\n"))
+        .collect();
+    let (c, p, i) = (lua_c_type(&s.name), params.join(", "), inits.join(", "));
+    if taken.is_empty() {
+        out.push_str(&format!(
+            "    create = function({p})\n        return ffi.new('{c}', {{ {i} }})\n    end,\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "    create = function({p})\n        local _ret = ffi.new('{c}', {{ {i} }})\n{taken}        return _ret\n    end,\n"
+        ));
+    }
 }
 
 /// `Vec.from_list(items)`: a Vec built from a Lua table. `copy_from_ptr` clones the items, so
@@ -474,8 +529,8 @@ fn emit_struct_wrapper(out: &mut String, ir: &CodegenIR, s: &StructDef) {
 /// The items are Lua strings, Lua numbers or wrapper values of a class. A Vec of anything else
 /// has no list constructor.
 fn emit_lua_from_list(out: &mut String, s: &StructDef, ir: &CodegenIR) {
-    use super::super::managed_lang_helpers::{vec_list, VecItems};
-    let Some(list) = vec_list(s, ir) else {
+    use super::super::managed_lang_helpers::{vec_list_or_union, VecItems};
+    let Some(list) = vec_list_or_union(s, ir) else {
         return;
     };
     let copy = &list.copy.c_name;
@@ -1083,7 +1138,8 @@ fn emit_instance_method(
     // args (can't use the `(...)` varargs passthrough) so we can route
     // each one through `azul._az_string(...)`. Mirrors the auto-string
     // rule in Java/Kotlin/C#/Ruby/Node.
-    let has_az_string = func.args.iter().any(|a| is_az_string_owned_arg(a, ir));
+    let has_az_string = func.args.iter().any(|a| is_az_string_owned_arg(a, ir))
+        || func.args.iter().any(|a| lua_slice_arg(a, ir).is_some());
     let has_refany = func.args.iter().any(|a| is_owned_refany_arg(a, ir));
 
     // Consume-after-by-value (mirrors lang_java/kotlin/csharp's
@@ -1570,8 +1626,44 @@ fn emit_arg_coercions(
             out.push_str(&format!("{indent}{n} = azul._az_string({n})\n", n = names[i]));
         } else if is_owned_refany_arg(a, ir) {
             out.push_str(&format!("{indent}{n} = azul._refany_arg({n})\n", n = names[i]));
+        } else if let Some((slice, item)) = lua_slice_arg(a, ir) {
+            out.push_str(&format!(
+                "{indent}{n} = azul._slice_in('{slice}', '{item}', {n})\n",
+                n = names[i]
+            ));
         }
     }
+}
+
+/// The C type LuaJIT's `ffi.new` spells for a number of the C ABI.
+fn lua_scalar_ctype(p: &str) -> Option<&'static str> {
+    Some(match p {
+        "u8" => "uint8_t",
+        "i8" => "int8_t",
+        "u16" => "uint16_t",
+        "i16" => "int16_t",
+        "u32" => "uint32_t",
+        "i32" => "int32_t",
+        "u64" => "uint64_t",
+        "i64" => "int64_t",
+        "usize" => "size_t",
+        "isize" => "intptr_t",
+        "f32" => "float",
+        "f64" => "double",
+        _ => return None,
+    })
+}
+
+/// A borrowed read-only slice parameter (`ptr` and `len` of items the callee only reads), which
+/// takes a Lua table of its items: the C type of the slice view and the C type of one item.
+fn lua_slice_arg(a: &FunctionArg, ir: &CodegenIR) -> Option<(String, String)> {
+    use super::super::managed_lang_helpers::{borrowed_slice_items, VecItems};
+    let item = match borrowed_slice_items(a, ir)? {
+        VecItems::Prim(p) => lua_scalar_ctype(&p)?.to_string(),
+        VecItems::Wrapper(c) => lua_c_type(&c),
+        _ => return None,
+    };
+    Some((lua_c_type(&a.type_name), item))
 }
 
 /// Emit one entry of a static-method table:
@@ -1601,7 +1693,8 @@ fn emit_static_method(out: &mut String, lua_method: &str, func: &FunctionDef, ir
     // passthrough to an enumerated form so we can route each through
     // `azul._az_string`.
     let has_az_string = func.args.iter().any(|a| is_az_string_owned_arg(a, ir))
-        || func.args.iter().any(|a| lua_option_arg(a, ir).is_some());
+        || func.args.iter().any(|a| lua_option_arg(a, ir).is_some())
+        || func.args.iter().any(|a| lua_slice_arg(a, ir).is_some());
     let has_refany = func.args.iter().any(|a| is_owned_refany_arg(a, ir));
     // An Option / Result return comes back as nil / the value (`:to_opt()`)
     // or the value / a raised error (`:unwrap()`), which free the shell.

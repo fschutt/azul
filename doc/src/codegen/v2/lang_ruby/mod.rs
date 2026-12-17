@@ -158,3 +158,7 @@ fn emit_header(builder: &mut CodeBuilder) {
 #[cfg(test)]
 #[path = "field_accessor_test.rs"]
 mod field_accessor_tests;
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_tests;

@@ -21,6 +21,16 @@
 //! The Python generator does NOT share any generated code with the C-API generator.
 //! They both read from the same IR but produce completely independent output.
 //!
+//! # Values and functions as arguments
+//!
+//! A struct without a `create` of its own (`SvgPoint`, `SvgLine`, and `ListViewRow`, which owns
+//! its cells) gets `create(field, ...)`, which takes the field values in declaration order
+//! ([`PythonGenerator::generate_memberwise_create`]). A field that is an Option of a callback
+//! wrapper (`create_callback`) gets a setter that takes a function or `None`
+//! ([`PythonGenerator::generate_callback_option_setter`]). An argument that is the core form of a
+//! callback (`ImageRef.callback`) takes the function itself, and the call converts it to the core
+//! struct of the wrapper that runs it ([`core_callback_param`]).
+//!
 //! # Type Classification
 //!
 //! Types are now classified via TypeCategory in the IR, not ad-hoc constants here.
@@ -32,10 +42,11 @@ use anyhow::Result;
 
 use super::{
     config::{CodegenConfig, PythonConfig},
+    field_access::{memberwise_fields, owning_record_fields, FieldShape},
     generator::{CodeBuilder, LanguageGenerator},
     ir::{
         ArgRefKind, CallbackArgInfo, CallbackTypedefDef, CodegenIR, EnumDef, EnumVariantKind,
-        FunctionDef, FunctionKind, StructDef, TypeCategory,
+        FieldDef, FunctionDef, FunctionKind, StructDef, TypeCategory,
     },
     lang_rust::RustGenerator,
 };
@@ -76,6 +87,22 @@ pub(super) fn collection_blocks_signature(func: &FunctionDef, ir: &CodegenIR) ->
 // ============================================================================
 // Constants
 // ============================================================================
+
+/// Rust keywords: a field named like one cannot be written as a plain identifier.
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "box", "break", "const", "continue", "crate", "dyn",
+    "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let",
+    "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "static",
+    "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
+];
+
+/// Python keywords cannot be attribute names written as `obj.name`.
+const PYTHON_KEYWORDS: &[&str] = &[
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def",
+    "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
+    "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
+    "return", "try", "while", "with", "yield", "None", "True", "False",
+];
 
 /// Classes with no Python shape at all: they are neither a builtin nor a
 /// pyclass, so a method that mentions one is not emitted.
@@ -2169,19 +2196,6 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         taken: &BTreeSet<String>,
         config: &PythonConfig,
     ) {
-        const RUST_KEYWORDS: &[&str] = &[
-            "as", "async", "await", "box", "break", "const", "continue", "crate", "dyn",
-            "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let",
-            "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "static",
-            "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
-        ];
-        // Python keywords cannot be attribute names written as `obj.name`.
-        const PYTHON_KEYWORDS: &[&str] = &[
-            "and", "as", "assert", "async", "await", "break", "class", "continue", "def",
-            "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
-            "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
-            "return", "try", "while", "with", "yield", "None", "True", "False",
-        ];
         let is_clone = |type_name: &str| class_is_clone(type_name, ir);
 
         for field in &struct_def.fields {
@@ -2232,6 +2246,12 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     n, n
                 ));
                 builder.blank();
+            } else if let Some(cb) = super::managed_host_invoker::callback_field_info(ir, t)
+                .filter(|c| c.option.is_some() && wrapper_bridges(&c.wrapper, ir))
+            {
+                // An Option of a callback wrapper has no value form in Python: the setter
+                // takes a function, or `None`, and registers it.
+                self.generate_callback_option_setter(builder, n, t, &cb.wrapper, ir, prefix);
             } else if let Some(kind) = native_kind(t, ir) {
                 // An Option, a Vec or a Result field reads as `None` or the
                 // value, a list, or a raised error, and is written the same
@@ -2292,6 +2312,170 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         }
     }
 
+    /// Binds the C-ABI value of the callback wrapper `wrapper` that runs the Python callable
+    /// `callable` (a `Py<PyAny>` in scope, next to `py`): the function pointer is the trampoline of
+    /// its kind, the context slot holds the callable itself, which the trampoline downcasts to a
+    /// `PyCallableWrapper`. Returns the name of the value.
+    fn emit_callable_wrapper(
+        &self,
+        builder: &mut CodeBuilder,
+        callable: &str,
+        wrapper: &str,
+        ir: &CodegenIR,
+        prefix: &str,
+    ) -> String {
+        let (fn_ptr_field, context_field) = match get_callback_wrapper_info(wrapper, ir) {
+            Some(info) => (
+                info.callback_field_name.clone(),
+                info.context_field_name.clone(),
+            ),
+            // Left empty so that a wrapper the IR did not link fails in the generated file.
+            None => (String::new(), String::new()),
+        };
+        let wrapper_ffi = format!("__dll_api_inner::dll::{}{}", prefix, wrapper);
+        let value = format!("__{}_ffi", callable);
+        builder.line(&format!(
+            "let __py_{c}_wrapper = PyCallableWrapper {{ _py_callable: Some({c}.clone_ref(py)) }};",
+            c = callable
+        ));
+        builder.line(&format!(
+            "let __py_{c}_refany = azul_core::refany::RefAny::new(__py_{c}_wrapper);",
+            c = callable
+        ));
+        builder.line(&format!("let {}: {} = {} {{", value, wrapper_ffi, wrapper_ffi));
+        builder.line(&format!(
+            "    {}: core::mem::transmute(invoke_py_{} as usize),",
+            fn_ptr_field,
+            to_snake_case(wrapper)
+        ));
+        builder.line(&format!(
+            "    {}: core::mem::transmute(azul_core::refany::OptionRefAny::Some(__py_{}_refany)),",
+            context_field, callable
+        ));
+        builder.line("};");
+        value
+    }
+
+    /// The setter of a field that is an Option of a callback wrapper (`create_callback`): Python
+    /// assigns a function, or `None`, and the field becomes the Option holding the wrapper that
+    /// runs the function (see [`Self::emit_callable_wrapper`]).
+    fn generate_callback_option_setter(
+        &self,
+        builder: &mut CodeBuilder,
+        field: &str,
+        option_type: &str,
+        wrapper: &str,
+        ir: &CodegenIR,
+        prefix: &str,
+    ) {
+        let Some(def) = ir.find_enum(option_type) else {
+            return;
+        };
+        let mut some_variant = None;
+        let mut none_variant = None;
+        for variant in &def.variants {
+            match &variant.kind {
+                EnumVariantKind::Unit => none_variant = Some(variant.name.clone()),
+                EnumVariantKind::Tuple(_) => some_variant = Some(variant.name.clone()),
+                EnumVariantKind::Struct(_) => {}
+            }
+        }
+        let (Some(some_variant), Some(none_variant)) = (some_variant, none_variant) else {
+            return;
+        };
+        let ffi_option = mirror_path(option_type, prefix);
+        builder.line(&format!("#[setter({})]", field));
+        builder.line(&format!(
+            "fn __set_{}(slf: &Bound<'_, Self>, value: Option<Py<PyAny>>) -> PyResult<()> {{",
+            field
+        ));
+        builder.indent();
+        builder.line("let py = slf.py();");
+        builder.line(&format!("let __option: {} = match value {{", ffi_option));
+        builder.indent();
+        builder.line(&format!("None => {}::{},", ffi_option, none_variant));
+        builder.line("Some(callable) => unsafe {");
+        builder.indent();
+        let ffi_value = self.emit_callable_wrapper(builder, "callable", wrapper, ir, prefix);
+        builder.line(&format!("{}::{}({})", ffi_option, some_variant, ffi_value));
+        builder.dedent();
+        builder.line("},");
+        builder.dedent();
+        builder.line("};");
+        builder.line(&format!("slf.try_borrow_mut()?.inner.{} = __option;", field));
+        builder.line("__azul_write_back(slf.as_any())");
+        builder.dedent();
+        builder.line("}");
+        builder.blank();
+    }
+
+    /// `create(field, ...)` for a struct that has no `create` of its own (`SvgPoint`, `SvgLine`,
+    /// `ListViewRow`): the value is its fields, given in declaration order. A number is passed as
+    /// it is, a text as a `str`, a class as its wrapper and an Option, Vec or Result as the C-ABI
+    /// value Python can supply. A struct that owns heap memory is built the same way (see
+    /// [`fields_for_create`]). A struct with a field Python cannot supply gets no `create`.
+    /// Returns whether it was emitted.
+    fn generate_memberwise_create(
+        &self,
+        builder: &mut CodeBuilder,
+        struct_def: &StructDef,
+        ir: &CodegenIR,
+        prefix: &str,
+        config: &PythonConfig,
+    ) -> bool {
+        // A monomorphized alias is no declared struct: its mirror is an instance of a generic.
+        if ir.find_struct(&struct_def.name).is_none() {
+            return false;
+        }
+        let Some(fields) = fields_for_create(struct_def, ir, config) else {
+            return false;
+        };
+        let mut params = Vec::new();
+        let mut inits = Vec::new();
+        for (field, shape) in &fields {
+            let n = field.name.as_str();
+            let t = field.type_name.as_str();
+            if RUST_KEYWORDS.contains(&n) || PYTHON_KEYWORDS.contains(&n) {
+                return false;
+            }
+            let (py_type, value) = if is_primitive_type(t) {
+                (t.to_string(), n.to_string())
+            } else if matches!(shape, FieldShape::Str { .. }) {
+                (
+                    // allow-api-name: the Rust type written into the signature, not a decision
+                    "String".to_string(),
+                    format!("unsafe {{ mem::transmute(azul_css::corety::AzString::from({})) }}", n),
+                )
+            } else if let Some(kind) = native_kind(t, ir) {
+                if kind == NativeKind::Slice || !self.can_take(t, ir, config) {
+                    return false;
+                }
+                (mirror_path(t, prefix), n.to_string())
+            } else if matches!(shape, FieldShape::Value { .. } | FieldShape::UnitEnum { .. })
+                && self.is_python_compatible_type(t, ir, config)
+                && !is_direct_ffi_type(t, ir)
+                && class_is_clone(t, ir)
+            {
+                (format!("{}{}", prefix, t), format!("{}.inner", n))
+            } else {
+                return false;
+            };
+            params.push(format!("{}: {}", n, py_type));
+            inits.push(format!("{}: {}", n, value));
+        }
+        builder.line("#[staticmethod]");
+        builder.line(&format!("fn create({}) -> Self {{", params.join(", ")));
+        builder.line(&format!(
+            "    Self {{ inner: __dll_api_inner::dll::{}{} {{ {} }} }}",
+            prefix,
+            struct_def.name,
+            inits.join(", ")
+        ));
+        builder.line("}");
+        builder.blank();
+        true
+    }
+
     fn generate_struct_pymethods(
         &self,
         builder: &mut CodeBuilder,
@@ -2340,6 +2524,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         }
 
         self.generate_field_accessors(builder, struct_def, ir, prefix, &taken, config);
+        if !taken.contains("create") && self.generate_memberwise_create(builder, struct_def, ir, prefix, config) {
+            taken.insert("create".to_string());
+        }
         self.generate_class_constants(builder, &struct_def.name, ir, &mut taken);
         let default_inner = self.default_inner_expr(&struct_def.name, ir, prefix);
         self.generate_derive_dunders(builder, &struct_def.traits, &taken, &default_inner);
@@ -2481,6 +2668,22 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                         builder.line("}");
                     }
                     builder.blank();
+                    // A variant of a C-like enum named like a Python keyword
+                    // (`RibbonArrow.None`) cannot be written as an attribute
+                    // access, so it is also reachable with a trailing underscore
+                    // (`RibbonArrow.None_`).
+                    if !enum_def.is_union
+                        && matches!(variant.name.as_str(), "None" | "True" | "False")
+                    {
+                        builder.line("#[classattr]");
+                        builder.line(&format!("fn {}_() -> Self {{", variant.name));
+                        builder.line(&format!(
+                            "    Self {{ inner: {}::{} }}",
+                            c_api_type, variant.name
+                        ));
+                        builder.line("}");
+                        builder.blank();
+                    }
                 }
                 EnumVariantKind::Tuple(types) => {
                     if let Some((ty, _ref_kind)) = types.first() {
@@ -2687,7 +2890,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 // object, borrowed for the call -- so the write lands where
                 // the caller can see it. A shared borrow is taken as the
                 // object itself and needs no adjustment.
-                let py_type = if let Some(slice) = borrowed_slice_arg(&a.type_name, ir) {
+                let py_type = if core_callback_param(func, a, ir).is_some() {
+                    "Py<PyAny>".to_string()
+                } else if let Some(slice) = borrowed_slice_arg(&a.type_name, ir) {
                     format!("Vec<{}>", slice.py_element(prefix))
                 } else if let Some(opt) = optional_slice(&a.type_name, ir) {
                     format!("Option<Vec<{}>>", opt.slice.py_element(prefix))
@@ -2721,7 +2926,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
 
         // Functions with RefAny or Callback args need access to Python GIL for clone_ref
         let has_refany_arg = args.iter().any(|a| is_refany(&a.type_name, ir));
-        let has_callback_arg = args.iter().any(|a| a.callback_info.is_some());
+        let has_callback_arg = args
+            .iter()
+            .any(|a| a.callback_info.is_some() || core_callback_param(func, a, ir).is_some());
         let needs_py_param = has_refany_arg || has_callback_arg;
 
         // A by-value-consuming method on a NON-`Clone` type must MOVE the receiver
@@ -3159,6 +3366,35 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     n = arg.name
                 ));
                 // No fn_body replacement needed - we used the same variable name as the parameter
+                continue;
+            }
+
+            // The core form of a callback (`ImageRef.callback`): Python passes the function,
+            // the call gets the core struct of the wrapper that function is registered in.
+            if let Some(cb_core) = core_callback_param(func, arg, ir) {
+                let ffi_value = self.emit_callable_wrapper(builder, &arg.name, &cb_core.wrapper, ir, prefix);
+                let wrapper_external = self
+                    .find_external_path(&cb_core.wrapper, ir)
+                    .unwrap_or_else(|| format!("crate::{}", cb_core.wrapper));
+                let core_external = self
+                    .find_external_path(&arg.type_name, ir)
+                    .unwrap_or_else(|| format!("crate::{}", arg.type_name));
+                let to_core = ir
+                    .find_function(&cb_core.to_core)
+                    .map(|f| f.method_name.clone())
+                    .unwrap_or_default();
+                builder.line(&format!(
+                    "let __{n}_wrapper: {ext} = core::mem::transmute({ffi});",
+                    n = arg.name,
+                    ext = wrapper_external,
+                    ffi = ffi_value
+                ));
+                builder.line(&format!(
+                    "let {n}: {ty} = __{n}_wrapper.{to_core}();",
+                    n = arg.name,
+                    ty = core_external,
+                    to_core = to_core
+                ));
                 continue;
             }
 
@@ -4022,7 +4258,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         for arg in &func.args {
             // Callback types with callback_info are ALWAYS allowed - become Py<PyAny>
             // This check MUST come before is_python_compatible_type to allow CallbackType args
-            if arg.callback_info.is_some() {
+            if arg.callback_info.is_some() || core_callback_param(func, arg, ir).is_some() {
                 continue;
             }
 
@@ -4217,6 +4453,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 if !self.callback_arg_is_bridgeable(cb_info, ir) {
                     return true;
                 }
+                continue;
+            }
+            // The core form of a callback is bridged by its wrapper's trampoline.
+            if core_callback_param(func, arg, ir).is_some() {
                 continue;
             }
             // A borrowed slice is bridged too: the Python sequence becomes a
@@ -4559,6 +4799,25 @@ fn trampoline_bridges(callback: &CallbackTypedefDef, ir: &CodegenIR) -> bool {
         && !callback.args.iter().any(|a| a.type_name.contains('*'))
 }
 
+/// Whether a Python trampoline exists for the callback kind that the wrapper `wrapper` belongs to.
+fn wrapper_bridges(wrapper: &str, ir: &CodegenIR) -> bool {
+    super::managed_host_invoker::callback_typedef_for(ir, wrapper)
+        .and_then(|typedef| ir.callback_typedefs.iter().find(|c| c.name == typedef))
+        .is_some_and(|c| trampoline_bridges(c, ir))
+}
+
+/// The callback wrapper an argument stands for when the argument is the core form of one
+/// (`ImageRef.callback` takes the core struct of a render-image callback) and a trampoline bridges
+/// the wrapper's kind. Python passes the function itself for such an argument.
+fn core_callback_param(
+    func: &FunctionDef,
+    arg: &super::ir::FunctionArg,
+    ir: &CodegenIR,
+) -> Option<super::managed_host_invoker::CoreCallbackInfo> {
+    super::managed_host_invoker::core_callback_arg(func, arg, ir)
+        .filter(|info| wrapper_bridges(&info.wrapper, ir))
+}
+
 /// A type the generated file writes into a signature AS ITSELF: a Rust
 /// primitive, a `core::ffi` numeric alias, or one of the GL numeric typedefs.
 ///
@@ -4618,6 +4877,20 @@ fn get_callback_wrapper_info<'a>(
 /// wrapper for any other class is `repr(transparent)` over its `.inner`.
 fn is_direct_ffi_type(type_name: &str, ir: &CodegenIR) -> bool {
     is_native(type_name, ir) || category_of(type_name, ir) == Some(TypeCategory::String)
+}
+
+/// The fields of a struct that Python builds from its field values (`create(field, ...)`), in
+/// declaration order: a plain-data struct, or a struct that owns heap memory and is only its
+/// fields (`ListViewRow`: its cells and an optional height). The values move into the new struct
+/// and the mirror's `Drop` releases what it holds, and a wrapper argument arrives as its own
+/// deep copy (pyo3 clones a by-value pyclass argument), so nothing is shared with the caller.
+fn fields_for_create<'a>(
+    struct_def: &'a StructDef,
+    ir: &'a CodegenIR,
+    config: &PythonConfig,
+) -> Option<Vec<(&'a FieldDef, FieldShape<'a>)>> {
+    memberwise_fields(struct_def, ir, &config.base)
+        .or_else(|| owning_record_fields(struct_def, ir, &config.base))
 }
 
 /// The element of a borrowed STRING slice.
@@ -4994,3 +5267,7 @@ mod words_tests;
 #[cfg(test)]
 #[path = "lang_python/type_paths_test.rs"]
 mod type_paths_tests;
+
+#[cfg(test)]
+#[path = "lang_python/plain_values_test.rs"]
+mod plain_values_tests;

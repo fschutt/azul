@@ -50,6 +50,17 @@
 //!   `_delete`, then the new value is moved in (wrapper consumed). A view moved into a call by
 //!   value hands over a deep copy (`_moveArg`), never the parent's bytes.
 //!
+//! ## Values and lists as arguments
+//!
+//! A plain-data struct without a `create` of its own (`SvgPoint`, `SvgLine`) gets
+//! `static create(field, ...)`, which takes the field values in declaration order
+//! ([`emit_node_memberwise`]); a struct that owns heap memory and is only its fields
+//! (`ListViewRow`) gets the same `create`, which takes the wrappers it is given over. A
+//! monomorphized struct alias (`PhysicalSizeU32`) gets the same `get` / `set` pairs as a struct, so
+//! `size.width` reads the field. A borrowed slice parameter (`TessellatedSvgNode.fromNodes`, the
+//! `tag` of `ImageRef.nullImage`) takes a JS array: `_sliceIn` encodes the items into a buffer that
+//! lives as long as the `{ ptr, len }` view of it does, and a ready-made view passes as it is.
+//!
 //! ## FinalizationRegistry caveat
 //!
 //! `FinalizationRegistry` callbacks are best-effort: the spec does
@@ -190,6 +201,24 @@ function _identity(v) {
     return v;
 }
 
+// A borrowed slice parameter (`TessellatedSvgNode.fromNodes([a, b])`, the
+// `tag` bytes of `ImageRef.nullImage`) takes a list: its `{ ptr, len }` view
+// points at a buffer that holds the items and lives as long as the view does.
+// A wrapper item is encoded by its own bytes and stays with the caller. A
+// ready-made view passes as it is.
+function _sliceIn(v, ffi) {
+    if (!Array.isArray(v)) return _moveArg(v);
+    const rt = azulFFI.koffi;
+    if (!rt) throw new TypeError('azul: a list for a slice parameter needs the koffi runtime');
+    const size = rt.sizeof(ffi);
+    const block = Buffer.alloc(Math.max(v.length, 1) * size);
+    for (let i = 0; i < v.length; i++) {
+        const item = v[i];
+        rt.encode(block, i * size, ffi, item && item._ptr !== undefined ? item._ptr : item);
+    }
+    return { ptr: block, len: v.length };
+}
+
 // A RefAny argument after a callback's data, such as a resume callback's
 // result: the JS value it was made from, or - a value libazul made - an owned
 // RefAny (a clone) that the matching `<Type>.downcast` takes.
@@ -215,6 +244,18 @@ function _callbackArg(cls, ffi, ptr) {
     Object.defineProperty(view, '_view', { value: true });
     Object.defineProperty(view, '_ptr', { get() { return value; }, set(_v) {} });
     return view;
+}
+
+// A scalar callback argument (the index of a tab click or of a dropdown
+// choice): the number or boolean read out of the native `const T*` the
+// invoker receives, a BigInt only when it does not fit a safe integer. A
+// runtime that cannot read native memory hands the raw pointer over.
+function _scalarArg(ptr, ffi) {
+    if (typeof azulFFI.readStruct !== 'function') return ptr;
+    const value = azulFFI.readStruct(ptr, ffi);
+    if (typeof value !== 'bigint') return value;
+    const n = Number(value);
+    return Number.isSafeInteger(n) ? n : value;
 }
 
 // A view of the struct field `parent._ptr[field]`, as an instance of `cls`.
@@ -622,7 +663,7 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, ir: &CodegenIR, s: &StructDef) {
     b.blank();
 
     // `get`/`set` per public field (`opts.windowState.title = 'x'`).
-    emit_field_accessors(b, ir, s, &class, &funcs);
+    emit_field_accessors(b, ir, accessor_fields(s), &class, &funcs);
 
     // AzString gets a `toString()` override that decodes the wrapped
     // UTF-8 bytes into a JS string (`_ptr` is the koffi-decoded struct
@@ -706,6 +747,8 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, ir: &CodegenIR, s: &StructDef) {
             _ => {}
         }
     }
+
+    emit_node_memberwise(b, s, &class, ir);
 
     // equals / hash / compare / partialCompare, each routed through its C
     // export.
@@ -916,7 +959,7 @@ fn emit_clone_raw(b: &mut CodeBuilder, ir: &CodegenIR, ffi: &str) {
 fn emit_field_accessors(
     b: &mut CodeBuilder,
     ir: &CodegenIR,
-    s: &StructDef,
+    fields: &[FieldDef],
     class: &str,
     funcs: &[&FunctionDef],
 ) {
@@ -936,7 +979,7 @@ fn emit_field_accessors(
     let string_ffi = string_struct(ir)
         .map(|st| ffi_type_name(&st.name))
         .unwrap_or_else(|| "AzString".to_string());
-    for field in accessor_fields(s) {
+    for field in fields {
         let Some(kind) = node_field(field, ir) else {
             continue;
         };
@@ -1187,8 +1230,8 @@ fn emit_enum_wrapper(b: &mut CodeBuilder, ir: &CodegenIR, e: &EnumDef) {
 /// The items are JS strings, JS numbers or wrappers of a class. A Vec of anything else has no
 /// list constructor.
 fn emit_node_from_list(b: &mut CodeBuilder, s: &StructDef, class: &str, ir: &CodegenIR) {
-    use super::super::managed_lang_helpers::{vec_list, VecItems};
-    let Some(list) = vec_list(s, ir) else {
+    use super::super::managed_lang_helpers::{vec_list_or_union, VecItems};
+    let Some(list) = vec_list_or_union(s, ir) else {
         return;
     };
     let copy = &list.copy.c_name;
@@ -1221,6 +1264,64 @@ fn emit_node_from_list(b: &mut CodeBuilder, s: &StructDef, class: &str, ir: &Cod
         b.line(cleanup);
     }
     b.line(&format!("return new {class}(_ret);"));
+    b.dedent();
+    b.line("}");
+    b.blank();
+}
+
+/// `static create(x, y)` for a struct that has no `create` of its own: the value is its fields,
+/// given in declaration order. A plain-data struct (`SvgPoint`, `SvgLine`,
+/// `StyleTransformTranslate2D`) takes a wrapper or a koffi struct value for a struct field and
+/// `null` or the value for an Option field. A struct that owns heap memory (`ListViewRow`) also
+/// takes a JS string for a String field, and takes over the wrappers it is given: they are
+/// consumed, so that their finalizers never free what the new value now owns.
+fn emit_node_memberwise(b: &mut CodeBuilder, s: &StructDef, class: &str, ir: &CodegenIR) {
+    use super::super::{
+        config::CodegenConfig,
+        field_access::{memberwise_fields, owning_record_fields, FieldShape},
+    };
+    if accessor_fields(s).is_empty() {
+        return;
+    }
+    let config = CodegenConfig::c_header();
+    let Some(fields) =
+        memberwise_fields(s, ir, &config).or_else(|| owning_record_fields(s, ir, &config))
+    else {
+        return;
+    };
+    let mut params = Vec::new();
+    let mut entries = Vec::new();
+    let mut taken = Vec::new();
+    for (field, shape) in &fields {
+        let param = sanitize_js_identifier(&crate::utils::string::snake_case_to_lower_camel(
+            &field.name,
+        ));
+        let value = match (node_option(&field.type_name, ir), shape) {
+            (Some(o), _) => o.into_raw(&param),
+            (None, FieldShape::Str { .. }) => format!("_azString({})", param),
+            (None, _) => format!("_moveArg({})", param),
+        };
+        entries.push(format!("{}: {}", sanitize_js_identifier(&field.name), value));
+        if shape.delete().is_some() {
+            taken.push(param.clone());
+        }
+        params.push(param);
+    }
+    b.line("/**");
+    b.line(" * Builds the value from its field values, in declaration order.");
+    b.line(" */");
+    b.line(&format!("static create({}) {{", params.join(", ")));
+    b.indent();
+    let built = format!("new {}({{ {} }})", class, entries.join(", "));
+    if taken.is_empty() {
+        b.line(&format!("return {};", built));
+    } else {
+        b.line(&format!("const _ret = {};", built));
+        for param in &taken {
+            b.line(&format!("_consume({});", param));
+        }
+        b.line("return _ret;");
+    }
     b.dedent();
     b.line("}");
     b.blank();
@@ -1663,6 +1764,9 @@ fn emit_alias_wrapper(
             b.dedent();
             b.line("}");
             b.blank();
+            if let MonomorphizedKind::Struct { fields } = &mono.kind {
+                emit_field_accessors(b, ir, fields, &class, &funcs);
+            }
         }
     }
 
@@ -2283,6 +2387,7 @@ fn render_params(args: &[&FunctionArg]) -> String {
 }
 
 fn render_call_args(args: &[&FunctionArg], ir: &CodegenIR) -> String {
+    use super::super::managed_lang_helpers::{borrowed_slice_items, VecItems};
     args.iter()
         .map(|a| {
             // Auto-string-conversion (type-driven; no method-name allow-
@@ -2304,6 +2409,16 @@ fn render_call_args(args: &[&FunctionArg], ir: &CodegenIR) -> String {
                 if let Some(o) = node_option(&a.type_name, ir) {
                     return o.into_raw(&n);
                 }
+            }
+            // A borrowed slice (`U8VecRef`, `TessellatedSvgNodeVecRef`): the
+            // user passes a list, `_sliceIn` builds the `{ ptr, len }` view.
+            let slice = match borrowed_slice_items(a, ir) {
+                Some(VecItems::Prim(p)) => Some(map_type_to_koffi(&p, ir)),
+                Some(VecItems::Wrapper(c)) => Some(ffi_type_name(&c)),
+                _ => None,
+            };
+            if let Some(ffi) = slice {
+                return format!("_sliceIn({n}, '{ffi}')", n = n, ffi = ffi);
             }
             // If the arg is a wrapper-class instance the user will pass
             // the wrapper directly; pull `._ptr` out so the FFI gets a
@@ -2387,3 +2502,7 @@ fn jsdoc_escape(s: &str) -> String {
 #[cfg(test)]
 #[path = "field_access_test.rs"]
 mod field_access_tests;
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_tests;

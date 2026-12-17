@@ -208,10 +208,40 @@ fn failure_log_sink(cb: &CallbackTypedefDef, ir: &CodegenIR) -> Option<LogSink> 
     None
 }
 
+/// True for the scalar types a callback receives by value in the Rust
+/// signature (`usize` tab index, `bool`, `f32`, ...), which the invoker
+/// receives as a `const T*` like every other argument.
+fn is_scalar_type(type_name: &str) -> bool {
+    matches!(
+        type_name.trim(),
+        "bool"
+            | "u8"
+            | "i8"
+            | "u16"
+            | "i16"
+            | "u32"
+            | "i32"
+            | "u64"
+            | "i64"
+            | "f32"
+            | "f64"
+            | "usize"
+            | "isize"
+    )
+}
+
 /// The Lua expression for a callback argument that is not a RefAny (see
 /// `emit_invoker_registration`): `n` is the invoker's `const Az<T>*`.
 fn borrowed_or_cloned_arg(type_name: &str, n: &str, ir: &CodegenIR) -> String {
     let ty = type_name.trim();
+    if is_scalar_type(ty) {
+        let read = format!("ffi.cast('{}*', {n})[0]", c_typename(ty));
+        return if ty == "bool" {
+            read
+        } else {
+            format!("_tonum({read})")
+        };
+    }
     let find = |kind: FunctionKind| {
         ir.functions
             .iter()
@@ -261,6 +291,8 @@ fn emit_invoker_registration(out: &mut String, cb: &CallbackTypedefDef, ir: &Cod
     //   like the `:clone()` method arms it: the callback may keep it, or
     //   move it into a consuming call (`setup:with_http_client(...)`) whose
     //   result it returns;
+    // - a scalar (`usize`, `bool`, `f32`, ...) as the Lua number or boolean
+    //   read through the pointer, so a tab index arrives as `index`;
     // - any other type through a cast to `T*`, valid for the call. The
     //   wrapper methods (`info:...`) hand their receiver to a Byref twin
     //   that takes `T*`, and LuaJIT refuses to drop the qualifier

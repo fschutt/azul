@@ -591,6 +591,26 @@ fn callback_arg_wrapper(ty: &str, i: usize, ir: &CodegenIR, config: &CodegenConf
     }
 }
 
+/// The `FFI::Pointer` reader of a scalar callback argument (a tab index, a
+/// choice index), which the invoker receives as a `const T*` like every other
+/// argument; `None` for any other type.
+fn scalar_reader(type_name: &str) -> Option<&'static str> {
+    match type_name {
+        "bool" => Some("read_uint8.positive?"),
+        "u8" => Some("read_uint8"),
+        "i8" => Some("read_int8"),
+        "u16" => Some("read_uint16"),
+        "i16" => Some("read_int16"),
+        "u32" => Some("read_uint32"),
+        "i32" => Some("read_int32"),
+        "u64" | "usize" => Some("read_uint64"),
+        "i64" | "isize" => Some("read_int64"),
+        "f32" => Some("read_float"),
+        "f64" => Some("read_double"),
+        _ => None,
+    }
+}
+
 fn emit_invoker_registration(
     builder: &mut CodeBuilder,
     cb: &CallbackTypedefDef,
@@ -660,6 +680,8 @@ fn emit_invoker_registration(
                 "unwrapped_args << {}",
                 callback_arg_wrapper(arg.type_name.trim(), i, ir, config)
             ));
+        } else if let Some(reader) = scalar_reader(arg.type_name.trim()) {
+            builder.line(&format!("unwrapped_args << ptr_args[{}].{}", i, reader));
         } else {
             builder.line(&format!("unwrapped_args << ptr_args[{}]", i));
         }
@@ -810,6 +832,40 @@ fn emit_field_access_helpers(builder: &mut CodeBuilder, ir: &CodegenIR, config: 
     builder.line("return Native.send(none_fn) if value.nil?");
     builder.line("return _own(value) if value.is_a?(opt_class) || (value.respond_to?(:ptr) && value.ptr.is_a?(opt_class))");
     builder.line("Native.send(some_fn, map.call(value))");
+    builder.dedent();
+    builder.line("end");
+    builder.blank();
+
+    builder.line("# A list for a borrowed slice parameter: the `{ ptr, len }` view of a native copy");
+    builder.line("# of the items (`kind` is the FFI type of a number, or the struct class of a");
+    builder.line("# wrapper item, which the caller keeps). The view holds the copy, so it lives");
+    builder.line("# as long as the view does. A ready-made view passes as it is.");
+    builder.line("def self._slice_in(klass, kind, items)");
+    builder.indent();
+    builder.line("return _own(items) unless items.is_a?(::Array)");
+    builder.line("if kind.is_a?(::Symbol)");
+    builder.indent();
+    builder.line("buf = FFI::MemoryPointer.new(kind, [items.size, 1].max)");
+    builder.line("buf.public_send('write_array_of_' + kind.to_s, items) unless items.empty?");
+    builder.dedent();
+    builder.line("else");
+    builder.indent();
+    builder.line("size = kind.size");
+    builder.line("buf = FFI::MemoryPointer.new(size, [items.size, 1].max)");
+    builder.line("items.each_with_index do |x, i|");
+    builder.indent();
+    builder.line("raw = x.respond_to?(:ptr) ? x.ptr : x");
+    builder.line("raise ArgumentError, 'an item of the list was moved' if raw.nil?");
+    builder.line("buf.put_bytes(i * size, raw.to_ptr.read_bytes(size))");
+    builder.dedent();
+    builder.line("end");
+    builder.dedent();
+    builder.line("end");
+    builder.line("view = klass.new");
+    builder.line("view[:ptr] = buf");
+    builder.line("view[:len] = items.size");
+    builder.line("view.instance_variable_set(:@items, buf)");
+    builder.line("view");
     builder.dedent();
     builder.line("end");
     builder.blank();

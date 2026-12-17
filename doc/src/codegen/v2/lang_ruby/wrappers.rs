@@ -19,7 +19,12 @@
 //!    `_toDbgString` → `to_s`/`inspect`, `_partialEq` → `==`/`eql?`, `_hash` →
 //!    `hash`, `_cmp`/`_partialCmp` → `<=>` (+ `Comparable`), `_deepCopy` →
 //!    `clone`/`dup`, `_createDefault` → `default`. None of that logic is
-//!    reimplemented in Ruby — every one of them is one call into libazul.
+//!    reimplemented in Ruby, every one of them is one call into libazul;
+//! 5. Builds a struct from its field values (`SvgPoint.create(x, y)`, `ListViewRow.create(cells,
+//!    height)`: a struct that owns heap memory takes the values it holds over; a struct with a
+//!    `create` of its own keeps it) and takes a Ruby array for a parameter that borrows a slice
+//!    (`TessellatedSvgNode.from_nodes([a, b])`): `Azul._slice_in` copies the items into native
+//!    memory that lives as long as the `{ ptr, len }` view of it does.
 //!
 //! Method naming: drop the `Az` prefix and the `<TypeName>_` segment, then
 //! convert `camelCase` to `snake_case`. So:
@@ -40,6 +45,7 @@ use std::collections::BTreeSet;
 use super::{
     super::{
         config::CodegenConfig,
+        field_access::{accessible_fields, memberwise_fields, owning_record_fields, FieldShape},
         generator::CodeBuilder,
         ir::{
             ArgRefKind, CodegenIR, ConstantDef, EnumDef, FunctionArg, FunctionDef, FunctionKind,
@@ -562,6 +568,13 @@ fn emit_class_wrapper(
     // trip into libazul.
     emit_rb_default_alias(builder, class_name, ir, &mut emitted_names);
 
+    // `create(field, ...)` for a plain-data struct without a `create` of its own.
+    if let Some(s) = target.struct_def() {
+        if emit_rb_memberwise(builder, s, ir, config, &mut emitted_names) {
+            emitted_any_method = true;
+        }
+    }
+
     // Typed field accessors, after the methods so an api.json method of
     // the same name keeps its name (the setter is still emitted).
     if let Some(s) = target.struct_def() {
@@ -660,7 +673,6 @@ fn emit_field_accessors(
     wrapper_names: &BTreeSet<String>,
     emitted_names: &mut BTreeSet<String>,
 ) -> bool {
-    use super::super::field_access::{accessible_fields, FieldShape};
     let mut emitted = false;
     for (f, shape) in accessible_fields(s, ir, config) {
         let key = super::types::ruby_field_name(&f.name);
@@ -812,14 +824,101 @@ fn emit_field_accessors(
     emitted
 }
 
+/// `Struct.create(x, y)` for a struct that has no `create` of its own (`SvgPoint`, `SvgLine`,
+/// `StyleTransformTranslate2D`, `ListViewRow`): the value is its fields, given in declaration
+/// order. A struct field takes a wrapper or a raw FFI struct, an Option field `nil` or the value,
+/// a text field a Ruby String.
+///
+/// A value that owns heap memory is moved into the new struct, and the wrapper that was given is
+/// disarmed (`Azul._consume`) once the struct is built, so a call that raises leaves every
+/// argument as it was. Returns whether the method was emitted.
+fn emit_rb_memberwise(
+    builder: &mut CodeBuilder,
+    s: &StructDef,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+    emitted_names: &mut BTreeSet<String>,
+) -> bool {
+    let Some(fields) =
+        memberwise_fields(s, ir, config).or_else(|| owning_record_fields(s, ir, config))
+    else {
+        return false;
+    };
+    if !emitted_names.insert("create".to_string()) {
+        return false;
+    }
+    let params: Vec<String> = fields
+        .iter()
+        .map(|(f, _)| ruby_accessor_name(&super::types::ruby_field_name(&f.name)))
+        .collect();
+    let mut moved: Vec<&str> = Vec::new();
+    builder.line("# Builds the value from its field values, in declaration order.");
+    builder.line(&format!("def self.create({})", params.join(", ")));
+    builder.indent();
+    builder.line(&format!("_s = Native::{}.new", config.apply_prefix(&s.name)));
+    for ((f, shape), param) in fields.iter().zip(params.iter()) {
+        let key = super::types::ruby_field_name(&f.name);
+        if let Some(o) = ruby_option(&f.type_name, ir) {
+            builder.line(&format!("_s[:{}] = {}", key, o.into_raw(param)));
+            if class_fn(ir, f.type_name.trim(), FunctionKind::Delete).is_some() {
+                moved.push(param);
+            }
+            continue;
+        }
+        match shape {
+            FieldShape::Value { name, delete, .. } => {
+                builder.line(&format!("_v = Azul._own({})", param));
+                builder.line(&format!(
+                    "raise TypeError, 'create expects {} for {}' unless _v.is_a?(Native::{})",
+                    name,
+                    param,
+                    config.apply_prefix(name)
+                ));
+                builder.line(&format!("_s[:{}] = _v", key));
+                if delete.is_some() {
+                    moved.push(param);
+                }
+            }
+            FieldShape::Str { name, .. } => {
+                builder.line(&format!(
+                    "_v = {p}.is_a?(::String) ? Azul._az_string({p}) : Azul._own({p})",
+                    p = param
+                ));
+                builder.line(&format!(
+                    "raise TypeError, 'create expects {} for {}' unless _v.is_a?(Native::{})",
+                    name,
+                    param,
+                    config.apply_prefix(name)
+                ));
+                builder.line(&format!("_s[:{}] = _v", key));
+                moved.push(param);
+            }
+            _ => builder.line(&format!("_s[:{}] = {}", key, param)),
+        }
+    }
+    if moved.is_empty() {
+        builder.line("new(_s)");
+    } else {
+        builder.line("_built = new(_s)");
+        for param in moved {
+            builder.line(&format!("Azul._consume({})", param));
+        }
+        builder.line("_built");
+    }
+    builder.dedent();
+    builder.line("end");
+    builder.blank();
+    true
+}
+
 /// `Vec.from_list(items)`: a Vec built from a Ruby array. `copy_from_ptr` clones the items, so
 /// the caller keeps its own.
 ///
 /// The items are Ruby strings, Ruby numbers or wrappers of a class. A Vec of anything else has
 /// no list constructor.
 fn emit_rb_from_list(builder: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR) {
-    use super::super::managed_lang_helpers::{vec_list, VecItems};
-    let Some(list) = vec_list(s, ir) else {
+    use super::super::managed_lang_helpers::{vec_list_or_union, VecItems};
+    let Some(list) = vec_list_or_union(s, ir) else {
         return;
     };
     let copy = ruby_attach_name(&list.copy.c_name);
@@ -1516,6 +1615,13 @@ fn emit_method(
     }
     builder.indent();
     emit_callback_register_lines(builder, &visible_args, &arg_names);
+    if is_own_wrapper_constructor(func) {
+        builder.line(&format!("new({})", arg_names[0]));
+        builder.dedent();
+        builder.line("end");
+        builder.blank();
+        return;
+    }
     emit_refany_wrap_lines(builder, &visible_args, &arg_names, ir);
     let call_args: Vec<String> = arg_names
         .iter()
@@ -1535,6 +1641,23 @@ fn emit_method(
     builder.dedent();
     builder.line("end");
     builder.blank();
+}
+
+/// Is `func` the constructor of a callback wrapper struct from its own raw
+/// fn-pointer typedef (`Callback.create(fn)`)? The C entry takes a bare
+/// function pointer and builds `{cb, ctx: None}`, so a Proc given to it
+/// never runs. The wrapper `_register_callback` returns already carries the
+/// host handle, so the class is built from it directly.
+fn is_own_wrapper_constructor(func: &FunctionDef) -> bool {
+    matches!(
+        func.kind,
+        FunctionKind::Constructor | FunctionKind::StaticMethod
+    ) && func.args.len() == 1
+        && func.args[0]
+            .callback_info
+            .as_ref()
+            .is_some_and(|c| c.callback_wrapper_name == func.class_name)
+        && func.return_type.as_deref().map(str::trim) == Some(func.class_name.as_str())
 }
 
 /// Emit `name = Azul._register_callback('Wrapper', name)` for every
@@ -1599,6 +1722,8 @@ fn emit_refany_wrap_lines(
 ///   Falls back to a plain move only if the IR had no `_clone` export
 ///   for the RefAny struct (then `consumed_names` would have to include
 ///   it — it does not today because api.json always has one);
+/// * a borrowed slice (`U8VecRef`): `Azul._slice_in(Native::AzU8VecRef, :uint8, x)` turns a Ruby
+///   array into the `{ ptr, len }` view of a native copy, a ready-made view passes as it is;
 /// * everything else — `(x.respond_to?(:ptr) ? x.ptr : x)` so wrapper
 ///   instances and raw FFI values are both accepted.
 fn arg_pass_expr(a: &FunctionArg, name: &str, ir: &CodegenIR) -> String {
@@ -1618,6 +1743,11 @@ fn arg_pass_expr(a: &FunctionArg, name: &str, ir: &CodegenIR) -> String {
             return format!("Native.{}({}.ptr)", clone_rb, name);
         }
     }
+    // A borrowed slice takes a Ruby array: `_slice_in` builds the `{ ptr, len }`
+    // view over a native copy of its items.
+    if let Some((klass, kind)) = ruby_slice_arg(a, ir) {
+        return format!("Azul._slice_in({}, {}, {})", klass, kind, name);
+    }
     // A by-value wrapper is MOVED: `_own` hands over its struct (the
     // caller then `_consume`s it) - or, for a field view, a deep copy, so
     // the view's owner keeps its field. Raw values pass through.
@@ -1625,6 +1755,34 @@ fn arg_pass_expr(a: &FunctionArg, name: &str, ir: &CodegenIR) -> String {
         return format!("Azul._own({})", name);
     }
     unwrap_expr(name)
+}
+
+/// The struct class of a borrowed read-only slice argument (`U8VecRef`,
+/// `TessellatedSvgNodeVecRef`) and what its items are: the FFI type of a
+/// number (`:uint8`), or the struct class of a wrapper item.
+fn ruby_slice_arg(a: &FunctionArg, ir: &CodegenIR) -> Option<(String, String)> {
+    use super::super::managed_lang_helpers::{borrowed_slice_items, VecItems};
+    let kind = match borrowed_slice_items(a, ir)? {
+        VecItems::Prim(p) => {
+            let ty = match p.as_str() {
+                "u8" => ":uint8",
+                "i8" => ":int8",
+                "u16" => ":uint16",
+                "i16" => ":int16",
+                "u32" => ":uint32",
+                "i32" => ":int32",
+                "u64" => ":uint64",
+                "i64" => ":int64",
+                "f32" => ":float",
+                "f64" => ":double",
+                _ => return None,
+            };
+            ty.to_string()
+        }
+        VecItems::Wrapper(item) => format!("Native::Az{}", item),
+        _ => return None,
+    };
+    Some((format!("Native::Az{}", a.type_name.trim()), kind))
 }
 
 /// Emit the body of an instance method (`def foo ... end`). The
