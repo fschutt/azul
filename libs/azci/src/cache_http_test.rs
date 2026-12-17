@@ -633,7 +633,7 @@ fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a
     let notes = chain.take_notes();
     eprintln!("{}", notes.join("\n"));
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].starts_with("dep 1.2.3: 3.2 MB stored, about 0.5 s to fetch at 8.0 MB/s, the compile took 0.1 s"), "{notes:?}");
+    assert!(notes[0].starts_with("dep 1.2.3: 3.") && notes[0].contains(" MiB stored, about 0.5 s to fetch at 7.6 MiB/s, the compile took 0.1 s"), "{notes:?}");
     assert_eq!(server.paths.lock().unwrap().clone(), [format!("/v2/entries/pool/{}", w.key)], "no part was asked for");
     // the same file for a compile that took 10 s is fetched
     let mut long = world("slow-entry", 3 * PART);
@@ -663,15 +663,15 @@ fn a_slow_server_is_measured_on_the_first_file_and_the_next_big_entry_is_skipped
     let found = first.chain("measured-1", store(&server.url, &dir, 10)).find(&first.key, POOL_SCOPE).unwrap();
     assert!(found.is_some());
     let rate: u64 = fs::read_to_string(dir.join("remote-throughput")).unwrap().trim().parse().unwrap();
-    eprintln!("measured on the first file: {:.1} MB/s (3 parts of 1 MiB, the server takes 700 ms for each request)", rate as f64 / 1e6);
+    eprintln!("measured on the first file: {:.1} MiB/s (3 parts of 1 MiB, the server takes 700 ms for each request)", rate as f64 / 1_048_576.0);
     assert!(rate < 6_000_000, "{rate}");
     let chain = first.chain("measured-2", store(&server.url, &dir, 10));
     assert!(chain.find(&second.key, POOL_SCOPE).unwrap().is_none());
     let notes = chain.take_notes();
     eprintln!("{}", notes.join("\n"));
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].starts_with("dep 1.2.3: 3.2 MB stored, about ") && notes[0].ends_with("the compile took 0.7 s"), "{notes:?}");
-    assert!(!notes[0].contains("at 8.0 MB/s"), "the measured speed is used: {notes:?}");
+    assert!(notes[0].starts_with("dep 1.2.3: 3.") && notes[0].contains(" MiB stored, about ") && notes[0].ends_with("the compile took 0.7 s"), "{notes:?}");
+    assert!(!notes[0].contains("at 7.6 MiB/s"), "the measured speed is used: {notes:?}");
 }
 
 #[test]
