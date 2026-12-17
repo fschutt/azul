@@ -10,13 +10,16 @@
 // is filled (prepare-install.sh does that; INSTALL_KEY_FILE names the key file it wrote).
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+// Workers and Node 19 or later have the global crypto; Node 18 lacks it, so the Worker gets the one of node:crypto there.
+globalThis.crypto ??= webcrypto;
 const CHUNK = 512 * 1024;
 const MIB = 1024 * 1024;
 const YEAR = "public, max-age=31536000, immutable";
@@ -240,7 +243,22 @@ export async function countRoute(world, spec, { conditional = false, times = 10 
   return { ...(await world.stats()), statuses };
 }
 
-export const hasInstallHosts = async () => Object.keys((await import("./install-scripts.json", { with: { type: "json" } })).default).length > 0;
+const readJson = (file) => JSON.parse(readFileSync(join(here, file), "utf8"));
+
+export const hasInstallHosts = async () => Object.keys(readJson("install-scripts.json")).length > 0;
+
+// The Worker as a module that every Node loads. worker.mjs reads its four JSON files with import attributes (the bundler of the Worker
+// takes them); here the same files are read with readFileSync and JSON.parse and stand in the module as constants, and the relative
+// imports become absolute addresses. The module is loaded from a data: address; the folder keeps its files as they are.
+async function loadWorker() {
+  const json = /^import (\w+) from "(\.[^"]+\.json)" with \{ type: "json" \};$/gm;
+  const relative = /^(import .* from )"(\.[^"]+)";$/gm;
+  const source = readFileSync(join(here, "worker.mjs"), "utf8")
+    .replace(json, (_, name, file) => `const ${name} = ${JSON.stringify(readJson(file))};`)
+    .replace(relative, (_, head, file) => `${head}"${pathToFileURL(join(here, file)).href}";`);
+  assert.ok(!source.includes("type: \"json\""), "every JSON import of worker.mjs is replaced");
+  return (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+}
 
 // One request with the header and the fake agreeing: x-azci-queries is what the fake counted for the request (the body read to its end).
 async function counted(world, host, path, headers = {}, init = {}) {
@@ -257,7 +275,7 @@ async function counted(world, host, path, headers = {}, init = {}) {
 const noStore = (answer, what) => assert.equal(answer.headers.get("cache-control"), "no-store", `${what}: no-store`);
 
 export async function checkEdge(workerModule) {
-  const worker = workerModule ?? (await import("./worker.mjs")).default;
+  const worker = workerModule ?? (await loadWorker());
   const world = await startWorld(worker);
   try {
     await run(world);
