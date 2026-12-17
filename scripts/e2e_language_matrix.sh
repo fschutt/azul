@@ -1824,9 +1824,9 @@ lang_ocaml() {
     set -x
     # Only copy the generated sources (globbed: the split is one unit per
     # api.json module, and the unit list is the generator's business). The
-    # example's own dune/dune-project are byte-identical to the generated ones
-    # (lang_ocaml/dune.rs: library + hello_world executable), so they are
-    # left in place.
+    # example's own dune/dune-project are left in place: the dune has the shape
+    # of the generated one (lang_ocaml/dune.rs) and names all seven example
+    # programs as executables, the generated one names hello_world alone.
     rm -f "$REPO_ROOT/examples/ocaml/"azul*.ml "$REPO_ROOT/examples/ocaml/"azul*.mli
     cp "$CODEGEN_DIR"/ocaml/*.ml  "$REPO_ROOT/examples/ocaml/" 2>/dev/null || true
     cp "$CODEGEN_DIR"/ocaml/*.mli "$REPO_ROOT/examples/ocaml/" 2>/dev/null || true

@@ -9,12 +9,14 @@
 //!   `ctypes-foreign` and `dune`. It is emitted by [`super::generate`] (as the file section
 //!   `azul.opam`), so the manifest never names an installable package that does not exist.
 //! - `hello_world.ml` — the guide's counter example, [`hello_world`], included at compile time
-//!   from `examples/ocaml/hello_world.ml` (the single source of truth; the guide's code block is
-//!   checked against that file).
+//!   from `examples/ocaml/hello_world.ml` (the single source of the program; the guide page
+//!   shows the same counter).
 //!
-//! `examples/ocaml/` carries byte-identical copies of `dune` and
-//! `dune-project` so the example directory builds the same way after the
-//! generated units are copied in (see `scripts/e2e_language_matrix.sh`).
+//! `examples/ocaml/` carries `dune-project` byte for byte and a `dune` of the same shape that
+//! names all seven example programs (`hello_world`, `widgets`, `opengl`, `infinity`, `async`,
+//! `xhtml`, `calc`), so the example directory builds the same way after the generated units are
+//! copied in (see `scripts/e2e_language_matrix.sh`). The generated `dune` names `hello_world`
+//! alone, because the release tarball ships that one program.
 //!
 //! The native `libazul.so` / `libazul.dylib` / `azul.dll` is NOT linked at
 //! OCaml link time: `azul_loader.ml` `Dl.dlopen`s it at startup (search

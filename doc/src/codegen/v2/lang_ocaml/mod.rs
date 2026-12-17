@@ -33,7 +33,10 @@
 //! 7. `azul_api_<module>.ml` / `.mli` — the idiomatic per-class submodules (`module Dom : sig ...
 //!    end`) and the polymorphic-variant views of one api.json module. The `.mli` seals them. See
 //!    `wrappers.rs`.
-//! 8. `azul.ml` — the facade: `include`s every layer.
+//! 8. `azul.ml` - the facade: `include`s the records, enum modules, managed runtime and class
+//!    modules, and aliases the raw layers (`Azul.Azul_types`, `Azul.Azul_ffi`). The two raw
+//!    layers hold about 61 000 values; copying them into the facade made `ocamlopt` run for more
+//!    than twenty minutes, an alias adds no compile time.
 //!
 //! Besides the units, `generate` emits the project files `azul.opam` and
 //! `hello_world.ml` (see `dune.rs`); `dune` / `dune-project` are written by
@@ -258,14 +261,7 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     // 8. The facade.
     files.push((
         "azul.ml".to_string(),
-        generate_facade(
-            config,
-            &type_units,
-            &ffi_units,
-            &record_units,
-            &enum_units,
-            &api_units,
-        ),
+        generate_facade(config, &record_units, &enum_units, &api_units),
     ));
 
     // 9. Project files: the opam manifest `opam install . --deps-only` reads
@@ -561,8 +557,6 @@ fn generate_api_unit(
 /// `azul.ml`: the facade every consumer opens.
 fn generate_facade(
     config: &CodegenConfig,
-    type_units: &[String],
-    ffi_units: &[String],
     record_units: &[String],
     enum_units: &[String],
     api_units: &[String],
@@ -570,20 +564,19 @@ fn generate_facade(
     let mut b = CodeBuilder::new(&config.indent);
     unit_header(
         &mut b,
-        "The `Azul` module: every unit of the binding, included in dependency order.",
+        "The `Azul` module: every unit of the binding, in dependency order.",
     );
     b.line("(* The binding is split into one unit per api.json module (and per");
-    b.line("   dependency slice of it for the types). This facade includes them all,");
-    b.line("   so `Azul.Dom.body`, `Azul.Update.RefreshDom`, `Azul.az_dom`,");
-    b.line("   `Azul.azDom_delete` and `Azul.azul_refany_get` all resolve. *)");
+    b.line("   dependency slice of it for the types). This facade includes the");
+    b.line("   records, the enum modules, the managed runtime and the class modules,");
+    b.line("   so `Azul.Dom.body`, `Azul.Update.RefreshDom` and `Azul.azul_refany_get`");
+    b.line("   resolve. The raw layers are module aliases, `Azul.Azul_types.az_dom` and");
+    b.line("   `Azul.Azul_ffi.azDom_delete`: they hold about 61 000 values, and copying");
+    b.line("   those into this module made ocamlopt run for more than twenty minutes. *)");
     b.blank();
     b.line("include Azul_loader");
-    for u in type_units {
-        b.line(&format!("include {}", unit_module(u)));
-    }
-    for u in ffi_units {
-        b.line(&format!("include {}", unit_module(u)));
-    }
+    b.line("module Azul_types = Azul_types");
+    b.line("module Azul_ffi = Azul_ffi");
     for u in record_units {
         b.line(&format!("include {}", unit_module(u)));
     }
@@ -1262,18 +1255,25 @@ mod split_tests {
                 || unit == "azul_ffi"
                 || unit == "azul_enums"
                 || unit == "azul_records"
+                || unit.starts_with("azul_types_")
+                || unit.starts_with("azul_ffi_")
             {
-                // facades-of-facades are included as their parts
+                // facades-of-facades are included as their parts; the raw
+                // layers are aliased as a whole
                 continue;
             }
             let needle = format!("include {}", unit_module(&unit));
             assert!(azul.contains(&needle), "azul.ml lacks {}", needle);
         }
-        assert_eq!(azul.matches("include Azul_types_dom").count(), 1);
+        assert!(azul.contains("module Azul_types = Azul_types"));
+        assert!(azul.contains("module Azul_ffi = Azul_ffi"));
         assert!(
-            azul.find("include Azul_types_dom").unwrap()
-                < azul.find("include Azul_ffi_dom").unwrap()
+            !azul.contains("include Azul_types") && !azul.contains("include Azul_ffi"),
+            "the raw layers are aliased, not copied into the facade:\n{}",
+            azul
         );
+        assert!(files["azul_types.ml"].contains("include Azul_types_dom"));
+        assert!(files["azul_ffi.ml"].contains("include Azul_ffi_dom"));
         assert!(
             azul.find("include Azul_records_dom").unwrap()
                 < azul.find("include Azul_enums_dom").unwrap()
