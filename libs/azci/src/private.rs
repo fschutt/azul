@@ -1,7 +1,8 @@
 //! The folders and files that only this user opens: the store folder, the node folder, the files of a job and the pid files of a run.
 //!
-//! A folder is made with mode 0700 and a file with mode 0600. [`open_root`] checks a folder that is there: it belongs to the user that
-//! runs azci, and only that user writes in it. A folder that others could read is closed to them.
+//! A folder is made with mode 0700 and a file with mode 0600, whatever the umask of the user: [`close_umask`] closes the umask of the
+//! process, and [`like_the_user`] gives the umask of the user back to the programs that do the work of the user. [`check_root`] checks a
+//! folder that is there: it belongs to the user that runs azci, and only that user writes in it.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -45,16 +46,105 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// The folder of a store, made with mode 0700 when it is missing, and checked when it is there: it belongs to the user that runs azci
-/// (root runs in a folder of any owner), and the write bits of group and others are clear. A folder that others can read is closed to them.
-/// The refusal names the folder and its mode.
-pub fn open_root(root: &Path) -> Result<(), String> {
-    let failed = |e: io::Error| format!("{}: {e}", root.display());
-    make_folder(root).map_err(failed)?;
+/// The variable that keeps the umask of the user for the programs that azci starts for the user.
+pub const UMASK_VARIABLE: &str = "AZCI_ORIGINAL_UMASK";
+
+/// Closes the umask of this process to 077: every file that azci makes is 0600 and every folder 0700 from the first moment, whatever the
+/// umask of the user was. The umask the process had is the answer.
+pub fn close_umask() -> u32 {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let meta = fs::metadata(root).map_err(failed)?;
+        // SAFETY: umask only sets the mask of this process and always succeeds.
+        let was = unsafe { libc::umask(0o077) };
+        u32::try_from(was).unwrap_or(0o022)
+    }
+    #[cfg(not(unix))]
+    {
+        0o022
+    }
+}
+
+/// The umask of the user that started azci: the variable when an azci that started this one set it, else the answer of [`close_umask`].
+pub fn user_umask(variable: Option<&str>, closed: u32) -> u32 {
+    variable.and_then(|text| u32::from_str_radix(text.trim(), 8).ok()).filter(|mask| *mask <= 0o777).unwrap_or(closed)
+}
+
+/// A program that runs the work of the user (a step, a hook, the compiler of a build) gets the umask of the user back, so that its
+/// files are the ones the user expects.
+pub fn like_the_user(command: &mut std::process::Command) {
+    like_the_user_from(command, std::env::var(UMASK_VARIABLE).ok().as_deref());
+}
+
+/// [`like_the_user`] with the text of the umask given (octal digits).
+pub fn like_the_user_from(command: &mut std::process::Command, text: Option<&str>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let kept = text.and_then(|text| u32::from_str_radix(text.trim(), 8).ok()).filter(|mask| *mask <= 0o777);
+        if let Some(mask) = kept.and_then(|mask| libc::mode_t::try_from(mask).ok()) {
+            // SAFETY: the closure runs in the child before the program starts and calls umask only, which is safe there.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::umask(mask);
+                    Ok(())
+                });
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (command, text);
+    }
+}
+
+/// The folder of a store, made with mode 0700 when it is missing, and checked as [`check_root`] does.
+pub fn open_root(root: &Path) -> Result<(), String> {
+    if let Err(e) = make_folder(root) {
+        return Err(format!("{}: {e}", root.display()));
+    }
+    check_root(root)
+}
+
+/// [`open_root`] for several folders: every refusal is one line with its own chmod command, and all of them are told at once.
+pub fn open_all(roots: &[&Path]) -> Result<(), String> {
+    let told: Vec<String> = roots.iter().filter_map(|root| open_root(root).err()).collect();
+    if told.is_empty() {
+        Ok(())
+    } else {
+        Err(told.join("\n"))
+    }
+}
+
+/// [`check_root`] for several folders, told like [`open_all`].
+pub fn check_all(roots: &[&Path]) -> Result<(), String> {
+    let told: Vec<String> = roots.iter().filter_map(|root| check_root(root).err()).collect();
+    if told.is_empty() {
+        Ok(())
+    } else {
+        Err(told.join("\n"))
+    }
+}
+
+/// Checks a folder that is there (a folder that is missing passes): the folder is opened first, and its owner and mode are read from the
+/// open handle. A link where the folder belongs is refused by its name. The folder belongs to the user that runs azci (root runs in a
+/// folder of any owner), and the write bits of group and others are clear. The refusal names the folder and its mode and gives the
+/// chmod command. A folder that others can read keeps its mode.
+pub fn check_root(root: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let opened = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(root);
+        let handle = match opened {
+            Ok(handle) => handle,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                if fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                    return Err(format!("{}: a link stands where the folder belongs, and AzCI keeps its files in the folder itself", root.display()));
+                }
+                return Err(format!("{}: {e}", root.display()));
+            }
+        };
+        let meta = handle.metadata().map_err(|e| format!("{}: {e}", root.display()))?;
         // SAFETY: geteuid reads the user id of this process and always succeeds.
         let me = unsafe { libc::geteuid() };
         if meta.uid() != me && me != 0 {
@@ -68,9 +158,10 @@ pub fn open_root(root: &Path) -> Result<(), String> {
                 root.display()
             ));
         }
-        if mode & 0o077 != 0 {
-            fs::set_permissions(root, fs::Permissions::from_mode(0o700)).map_err(failed)?;
-        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
     }
     Ok(())
 }

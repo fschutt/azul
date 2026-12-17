@@ -783,6 +783,7 @@ pub(crate) fn run_real_added(
             command
         }
     };
+    crate::private::like_the_user(&mut command);
     if added.bootstrap {
         command.env("RUSTC_BOOTSTRAP", "1");
     }

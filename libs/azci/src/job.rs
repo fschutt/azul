@@ -336,8 +336,13 @@ pub struct Store {
 }
 
 impl Store {
-    /// `$AZCI_HOME`, else the user's data folder.
+    /// `$AZCI_HOME`, else the user's data folder, made and checked.
     pub fn open_default() -> Result<Store, String> {
+        Store::open_at(Store::default_root()?)
+    }
+
+    /// The folder of the store: `$AZCI_HOME`, else the user's data folder.
+    pub fn default_root() -> Result<PathBuf, String> {
         let var = |name: &str| {
             std::env::var_os(name)
                 .filter(|v| !v.is_empty())
@@ -345,11 +350,11 @@ impl Store {
         };
         if let Some(root) = var("AZCI_HOME") {
             let root = std::path::absolute(root).map_err(|e| format!("AZCI_HOME: {e}"))?;
-            return Store::open_at(root);
+            return Ok(root);
         }
         if cfg!(windows) {
             if let Some(data) = var("LOCALAPPDATA").or_else(|| var("APPDATA")) {
-                return Store::open_at(data.join("AzCI"));
+                return Ok(data.join("AzCI"));
             }
         }
         let home = var("HOME").ok_or("HOME is not set: set AZCI_HOME")?;
@@ -360,7 +365,7 @@ impl Store {
                 .unwrap_or_else(|| home.join(".local/share"))
                 .join("azci")
         };
-        Store::open_at(root)
+        Ok(root)
     }
 
     /// The store in a folder: made with mode 0700 when it is missing, and refused when other accounts can write in it.
