@@ -27,7 +27,10 @@
 //!    `pub fn` under the dll's integration modules that nothing in the workspace mentions is either
 //!    dead or unwired; both are worth a human deciding about.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
 
 /// One finding, formatted by the caller.
 #[derive(Debug, Clone)]
@@ -55,8 +58,9 @@ fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for e in entries.flatten() {
-        let p = e.path();
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
         if p.is_dir() {
             rs_files(&p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
@@ -97,6 +101,11 @@ fn haystack(root: &Path) -> String {
 /// Count references to `name` that are not its own definition and not a doc
 /// mention. A doc comment saying "call `foo`" is exactly how `map_widget_dom`
 /// looked correct while being unreachable, so those do not count.
+///
+/// This is the rule written the plain way, one name at a time. The lint asks
+/// [`referenced_names`], which applies the same rule to all names in one pass,
+/// and the tests keep the two the same.
+#[cfg(test)]
 fn reference_count(hay: &str, name: &str) -> usize {
     let mut n = 0;
     for line in hay.lines() {
@@ -112,6 +121,110 @@ fn reference_count(hay: &str, name: &str) -> usize {
         }
     }
     n
+}
+
+/// Whether a character can be part of a function name.
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The indexes of every name in `by_name` that occurs inside `run`, a stretch
+/// of name characters.
+fn names_inside(
+    run: &str,
+    by_name: &HashMap<&str, Vec<usize>>,
+    shortest: usize,
+    longest: usize,
+) -> Vec<usize> {
+    let bounds: Vec<usize> = run
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(run.len()))
+        .collect();
+    let mut inside = Vec::new();
+    for (a, &from) in bounds.iter().enumerate() {
+        for &to in &bounds[a + 1..] {
+            if to - from > longest {
+                break;
+            }
+            if to - from >= shortest {
+                if let Some(indexes) = by_name.get(&run[from..to]) {
+                    inside.extend_from_slice(indexes);
+                }
+            }
+        }
+    }
+    inside
+}
+
+/// For each of `names`, whether `reference_count` would find at least one
+/// reference to it in `hay`. One pass over the text answers all names.
+///
+/// `reference_count` reads the whole text once per name, and the text is every
+/// line of the workspace, so with hundreds of names that read is the whole cost
+/// of the lint. The rule is the same, line by line: a line that does not start
+/// (after its indentation) with `//`, `*` or `#!` is a reference to a name when
+/// it contains the name as a substring and does not contain `fn <name>` (the
+/// definition, and the definition of any longer name that starts with it).
+///
+/// A name is made of alphanumeric characters and underscores, so wherever it
+/// occurs in a line it lies inside one stretch of such characters. A line is cut
+/// into its stretches, each distinct stretch is asked once which names it
+/// contains, and only a name that has no reference yet takes the
+/// `fn <name>` check of the line. The pass ends when every name has one.
+pub(crate) fn referenced_names(hay: &str, names: &[String]) -> Vec<bool> {
+    let mut found = vec![false; names.len()];
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut empty: Vec<usize> = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        if name.is_empty() {
+            empty.push(i);
+        } else {
+            by_name.entry(name.as_str()).or_default().push(i);
+        }
+    }
+    let shortest = by_name.keys().map(|n| n.len()).min().unwrap_or(0);
+    let longest = by_name.keys().map(|n| n.len()).max().unwrap_or(0);
+    let fn_forms: Vec<String> = names.iter().map(|n| format!("fn {n}")).collect();
+    let mut open = names.len();
+    let mut inside_run: HashMap<&str, Vec<usize>> = HashMap::new();
+
+    for line in hay.lines() {
+        if open == 0 {
+            break;
+        }
+        let t = line.trim_start();
+        if t.starts_with("//") || t.starts_with("*") || t.starts_with("#!") {
+            continue;
+        }
+        for &i in &empty {
+            if !found[i] && !line.contains(fn_forms[i].as_str()) {
+                found[i] = true;
+                open -= 1;
+            }
+        }
+        if by_name.is_empty() {
+            continue;
+        }
+        for run in line.split(|c: char| !is_name_char(c)) {
+            if run.len() < shortest {
+                continue;
+            }
+            if !inside_run.contains_key(run) {
+                if inside_run.len() >= 1 << 21 {
+                    inside_run.clear();
+                }
+                inside_run.insert(run, names_inside(run, &by_name, shortest, longest));
+            }
+            for &i in &inside_run[run] {
+                if !found[i] && !line.contains(fn_forms[i].as_str()) {
+                    found[i] = true;
+                    open -= 1;
+                }
+            }
+        }
+    }
+    found
 }
 
 /// A `*_widget_dom` in azul-dll that api.json never routes a widget's `dom`
@@ -177,13 +290,12 @@ pub fn unreferenced_public_fns(root: &Path) -> Vec<Orphan> {
         .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    let hay = haystack(root);
-    let mut out = Vec::new();
     let mut files = Vec::new();
     for dir in GLUE_DIRS {
         rs_files(&root.join(dir), &mut files);
     }
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut defined: Vec<Orphan> = Vec::new();
     for f in files {
         let Ok(src) = std::fs::read_to_string(&f) else {
             continue;
@@ -214,8 +326,8 @@ pub fn unreferenced_public_fns(root: &Path) -> Vec<Orphan> {
             if name.is_empty() || !seen.insert(name.clone()) {
                 continue;
             }
-            if reference_count(&hay, &name) == 0 && !allow.contains(&name) {
-                out.push(Orphan {
+            if !allow.contains(&name) {
+                defined.push(Orphan {
                     file: f.strip_prefix(root).unwrap_or(&f).display().to_string(),
                     line: i + 1,
                     symbol: name.clone(),
@@ -228,57 +340,16 @@ pub fn unreferenced_public_fns(root: &Path) -> Vec<Orphan> {
             }
         }
     }
-    out
+    let names: Vec<String> = defined.iter().map(|o| o.symbol.clone()).collect();
+    let referenced = referenced_names(&haystack(root), &names);
+    defined
+        .into_iter()
+        .zip(referenced)
+        .filter(|(_, referenced)| !referenced)
+        .map(|(orphan, _)| orphan)
+        .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn root() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("doc/ has a parent")
-            .to_path_buf()
-    }
-
-    /// The lint that would have caught the map and video bugs must pass NOW —
-    /// both are wired, so the tree is clean.
-    #[test]
-    fn no_wiring_function_is_orphaned_today() {
-        let found = orphaned_wiring_functions(&root());
-        assert!(
-            found.is_empty(),
-            "orphaned widget wiring: {:?}",
-            found.iter().map(|o| &o.symbol).collect::<Vec<_>>()
-        );
-    }
-
-    /// Prints what the general lint sees. A lint that fires fifty times is a
-    /// lint everyone learns to skip, so its finding count is part of its
-    /// contract, not an afterthought.
-    #[test]
-    fn the_general_lint_stays_small_enough_to_read() {
-        let found = unreferenced_public_fns(&root());
-        for o in &found {
-            println!("  unreferenced {}:{} {}", o.file, o.line, o.symbol);
-        }
-        assert!(
-            found.is_empty(),
-            "{} unreferenced public fn(s) not in doc/orphan_allowlist.txt. Wire them up, delete \
-             them, or add them to the allowlist WITH a reason.",
-            found.len()
-        );
-    }
-
-    /// A doc comment naming the function must NOT count as a reference. That is
-    /// precisely how `map_widget_dom` looked reachable for months: its own doc
-    /// said it was the entry point, and nothing called it.
-    #[test]
-    fn a_doc_mention_is_not_a_call_site() {
-        let hay = "/// call `wire_me` for this\n// see wire_me\npub fn wire_me() {}\n";
-        assert_eq!(reference_count(hay, "wire_me"), 0);
-        let hay2 = "pub fn wire_me() {}\nlet x = wire_me();\n";
-        assert_eq!(reference_count(hay2, "wire_me"), 1);
-    }
-}
+#[path = "lint_orphans_test.rs"]
+mod tests;
