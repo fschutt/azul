@@ -133,10 +133,15 @@ in the file. `azproxy install --server NAME` takes the login, the port, the host
 wins, and the proxy is called after the server unless `--name` says otherwise. A server whose key is in the key store is installed
 from AzWorkspace: the app gives the library its own transport, which reads that key into memory for one call.
 
-One program writes at a time. A write takes the file `lock` of the folder (made with `create_new`; it names the process, when
-that process started, and the program). A lock whose process is gone, or whose pid another process has now, is taken over. A
-lock whose process is alive is waited on for 5 seconds, then the program stops with one line, `the folder is in use by PROGRAM
-(process N); try again`, and exit code 75. The networks, the records of the proxies, the servers and the host keys are written under it.
+One program writes at a time. A write takes the lock of the operating system on the file `lock` of the folder (it names the
+process and the program while it is held). The system lets the lock go when the process ends, however it ends, so no program
+judges whether a holder is alive. A lock that a living process holds is waited on for 5 seconds, then the program stops with
+one line, `the folder is in use by PROGRAM (process N); try again`, and exit code 75. The networks, the records of the proxies,
+the servers and the host keys are written under it.
+
+A file `lock` of the first format (`azproxy-lock 1`, the one an older azproxy keeps) is read before it is taken: when its process
+has ended, the file becomes one of format 2 and a line on the standard error says so; when that process lives, the program stops
+with `the folder is in use by PROGRAM (process N), an older azproxy that locks by file; try again when it has ended`.
 
 ## Networks
 

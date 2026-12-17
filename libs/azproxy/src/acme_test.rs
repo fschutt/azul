@@ -597,6 +597,80 @@ mod command {
     }
 
     #[test]
+    fn a_command_that_is_a_bare_name_is_never_looked_up_in_path() {
+        let lookup = |_: &str| None;
+        for program in ["hook.sh", "hook", "sh"] {
+            let failure = CommandHook::from_flags(program, &[], &lookup).unwrap_err();
+            assert_eq!(failure.exit, exit::USAGE, "{program}");
+            assert!(failure.message.contains("not looked up in PATH") && failure.message.contains(&format!("./{program}")), "{}", failure.message);
+            let failure = CommandHook::new(program).present(HOST, "v").unwrap_err();
+            assert_eq!((failure.code.as_str(), failure.message.contains("not looked up in PATH")), ("dns-hook-start", true), "{program}");
+        }
+        let hook = CommandHook::from_flags("./hook.sh", &[], &lookup).unwrap();
+        assert!(hook.program.is_absolute() && hook.program.ends_with("hook.sh"), "{:?}", hook.program);
+        assert!(CommandHook::from_flags("/opt/azproxy/hook", &[], &lookup).is_ok());
+    }
+
+    #[test]
+    fn the_command_gets_the_variables_that_are_named_and_a_short_path_and_no_others() {
+        let dir = TempDir::new("azproxy-acme-hook");
+        let program = script(dir.path(), "hook.sh", &format!("env > '{}'", dir.path().join("seen").display()));
+        let lookup = |name: &str| match name {
+            "ZONE_TOKEN" => Some("t0k3n".to_string()),
+            "OTHER_NAME" => Some("two".to_string()),
+            _ => None,
+        };
+        let mut hook = CommandHook::from_flags(program.to_str().unwrap(), &["ZONE_TOKEN", "OTHER_NAME", "ZONE_TOKEN"], &lookup).unwrap();
+        run(&mut hook, true, HOST, "v").unwrap();
+        let seen = std::fs::read_to_string(dir.path().join("seen")).unwrap();
+        let lines: Vec<&str> = seen.lines().collect();
+        assert!(lines.contains(&"ZONE_TOKEN=t0k3n") && lines.contains(&"OTHER_NAME=two"), "{seen}");
+        assert!(lines.contains(&format!("PATH={HOOK_PATH}").as_str()), "{seen}");
+        assert!(!lines.iter().any(|line| line.starts_with("CARGO_") || line.starts_with("HOME=") || line.starts_with("USER=")), "the variables of this program stay here: {seen}");
+        assert_eq!(lines.iter().filter(|line| line.starts_with("ZONE_TOKEN=")).count(), 1);
+        let mut plain = CommandHook::new(&program);
+        run(&mut plain, false, HOST, "v").unwrap();
+        let seen = std::fs::read_to_string(dir.path().join("seen")).unwrap();
+        assert!(!seen.contains("ZONE_TOKEN") && seen.contains(&format!("PATH={HOOK_PATH}")), "{seen}");
+    }
+
+    #[test]
+    fn a_variable_name_that_is_wrong_or_not_set_is_a_usage_failure_that_names_it() {
+        let lookup = |name: &str| (name == "SET").then(|| "x".to_string());
+        for (name, says) in [("", "no name of a variable"), ("1X", "no name of a variable"), ("A-B", "no name of a variable"), ("A B", "no name of a variable"), ("NOT_SET", "no variable NOT_SET")] {
+            let failure = CommandHook::from_flags("/opt/hook", &[name], &lookup).unwrap_err();
+            assert_eq!(failure.exit, exit::USAGE, "{name:?}");
+            assert!(failure.message.contains(says), "{name:?}: {}", failure.message);
+        }
+        let many: Vec<String> = (0..=HOOK_VARS_MAX).map(|n| format!("V{n}")).collect();
+        let names: Vec<&str> = many.iter().map(String::as_str).collect();
+        let failure = CommandHook::from_flags("/opt/hook", &names, &|_: &str| Some("x".to_string())).unwrap_err();
+        assert!(failure.message.contains("the most is 32"), "{}", failure.message);
+    }
+
+    #[test]
+    fn a_command_that_started_a_program_and_does_not_end_is_stopped_with_that_program() {
+        let dir = TempDir::new("azproxy-acme-hook");
+        let mark = format!("8{}", std::process::id());
+        let program = script(dir.path(), "hook.sh", &format!("sleep {mark}1 &\ntouch '{}'\nexec sleep {mark}2", dir.path().join("started").display()));
+        let mut hook = CommandHook::new(&program);
+        hook.timeout = Duration::from_secs(2);
+        let failure = run(&mut hook, true, HOST, "v").unwrap_err();
+        assert_eq!(failure.code, "dns-hook-timeout");
+        assert!(dir.path().join("started").exists(), "the command had started its program before it was stopped");
+        let mut left = String::new();
+        for _ in 0..40 {
+            let listing = std::process::Command::new("ps").args(["-eo", "args"]).output().unwrap();
+            left = String::from_utf8_lossy(&listing.stdout).lines().filter(|line| line.contains(&format!("sleep {mark}"))).collect::<Vec<_>>().join("\n");
+            if left.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(left.is_empty(), "programs of the stopped command are still running: {left}");
+    }
+
+    #[test]
     fn a_command_that_is_not_there_says_which_one_and_how_it_is_called() {
         let dir = TempDir::new("azproxy-acme-hook");
         let mut hook = CommandHook::new(dir.path().join("nothing-here"));
@@ -669,7 +743,7 @@ fn a_certificate_is_asked_for_saved_with_its_key_and_the_account_key_is_made_onc
     for shown in [&err, &format!("{:?}", obtained)] {
         assert!(!shown.contains("PRIVATE KEY"), "no key in what is shown");
     }
-    assert!(!dir.path().join("lock").exists(), "the lock of the folder is let go");
+    assert!(!crate::lock::held(dir.path()), "the lock of the folder is let go");
     assert!(bench.ca.problems().is_empty(), "{:?}", bench.ca.problems());
 }
 

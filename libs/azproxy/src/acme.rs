@@ -363,19 +363,58 @@ pub trait DnsHook {
     fn cleanup(&mut self, host: &str, value: &str) -> Result<(), Failure>;
 }
 
-/// The command the person gave with `--dns-hook`: `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`. The command is started
-/// as it is, without a shell; HOST and VALUE are two words of its argument list (HOST was checked to be a host name, VALUE is base64url
-/// text that this program made). It has `timeout` to end, and is stopped when it does not.
+/// The command the person gave with `--dns-hook`: `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`. The command is a path
+/// (a name without a slash is never looked up in `PATH`), started as it is, without a shell; HOST and VALUE are two words of its
+/// argument list (HOST was checked to be a host name, VALUE is base64url text that this program made). It gets the variables that
+/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. It runs in a group of its own
+/// and has `timeout` to end; when it does not, the whole group is stopped, so that a program that the script started goes with it.
 #[derive(Debug, Clone)]
 pub struct CommandHook {
     pub program: PathBuf,
     pub timeout: Duration,
+    /// The variables the command gets besides `PATH`: name and value.
+    pub vars: Vec<(String, String)>,
 }
 
+/// The `PATH` of a command that `--dns-hook-env PATH` does not give another.
+pub static HOOK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+/// The most variables `--dns-hook-env` names, and the longest name.
+pub const HOOK_VARS_MAX: usize = 32;
+pub const HOOK_VAR_NAME_MAX: usize = 64;
+
 impl CommandHook {
+    /// A command at `program`, which has a folder (a slash), with no variable of the environment.
     #[must_use]
     pub fn new(program: impl Into<PathBuf>) -> CommandHook {
-        CommandHook { program: program.into(), timeout: Duration::from_secs(HOOK_SECONDS) }
+        CommandHook { program: program.into(), timeout: Duration::from_secs(HOOK_SECONDS), vars: Vec::new() }
+    }
+
+    /// The command of `--dns-hook PROGRAM` and `--dns-hook-env NAME` (`names`, the values are read from `lookup`).
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a program that is a bare name, for a name that no variable has, and for more names than [`HOOK_VARS_MAX`].
+    pub fn from_flags(program: &str, names: &[&str], lookup: &dyn Fn(&str) -> Option<String>) -> Result<CommandHook, Failure> {
+        if !has_folder(Path::new(program)) {
+            return Err(Failure::usage(format!(
+                "cert: --dns-hook takes the path of a program: ./{program} or /full/path/{program}. A name without a slash is not looked up in PATH, so that the program that runs is the one you can see"
+            )));
+        }
+        let absolute = std::path::absolute(program).map_err(|error| Failure::io(program, &error))?;
+        if names.len() > HOOK_VARS_MAX {
+            return Err(Failure::usage(format!("cert: --dns-hook-env names {} variables; the most is {HOOK_VARS_MAX}", names.len())));
+        }
+        let mut hook = CommandHook::new(absolute);
+        for name in names {
+            let plain = !name.is_empty() && name.len() <= HOOK_VAR_NAME_MAX && !name.starts_with(|c: char| c.is_ascii_digit()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !plain {
+                return Err(Failure::usage(format!("cert: --dns-hook-env {name:?} is no name of a variable (letters, digits and _, at most {HOOK_VAR_NAME_MAX} bytes)")));
+            }
+            let value = lookup(name).ok_or_else(|| Failure::usage(format!("cert: --dns-hook-env {name}: this computer has no variable {name} (the command gets only the variables that are named and set)")))?;
+            hook.vars.retain(|(have, _)| have != name);
+            hook.vars.push(((*name).to_string(), value));
+        }
+        Ok(hook)
     }
 
     fn run(&self, action: &str, host: &str, value: &str) -> Result<(), Failure> {
@@ -383,13 +422,17 @@ impl CommandHook {
             return Err(Failure::usage(format!("{host:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot")));
         }
         let shown = self.program.display();
-        let mut child = Command::new(&self.program)
-            .arg(action)
-            .arg(host)
-            .arg(value)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(std::io::stderr()))
-            .stderr(Stdio::inherit())
+        if !has_folder(&self.program) {
+            return Err(fail(exit::FAILED, "dns-hook-start", format!("the command {shown} is a bare name and is not looked up in PATH: give the path of the program with --dns-hook")));
+        }
+        let mut command = Command::new(&self.program);
+        command.arg(action).arg(host).arg(value).env_clear().env("PATH", HOOK_PATH).stdin(Stdio::null()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
+        for (name, text) in &self.vars {
+            command.env(name, text);
+        }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .spawn()
             .map_err(|error| fail(exit::FAILED, "dns-hook-start", format!("the command {shown} did not start: {error}. It is the one given with --dns-hook; it is run as: {shown} {action} {host} VALUE")))?;
         let start = Instant::now();
@@ -401,12 +444,11 @@ impl CommandHook {
                     return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })));
                 }
                 Ok(None) if start.elapsed() >= self.timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_group(&mut child);
                     return Err(fail(
                         exit::TRY_LATER,
                         "dns-hook-timeout",
-                        format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped. It must return when the record is in the zone", self.timeout.as_secs()),
+                        format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
                     ));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -414,6 +456,22 @@ impl CommandHook {
             }
         }
     }
+}
+
+/// Whether a path has a folder part: `./hook`, `bin/hook` and `/opt/hook` do, `hook` does not.
+fn has_folder(path: &Path) -> bool {
+    path.parent().is_some_and(|parent| !parent.as_os_str().is_empty())
+}
+
+/// Ends the child and the group of programs that it started (it was made the leader of a group): `kill -9 -PGID` of the shell that
+/// every system has, and the child itself when that did not work.
+fn stop_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("/bin/sh").arg("-c").arg("kill -9 -$0").arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl DnsHook for CommandHook {

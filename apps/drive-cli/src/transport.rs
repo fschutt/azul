@@ -8,7 +8,10 @@
 //! by itself. A host that cannot do better is reached only when the caller names it
 //! ([`UreqTransport::with_policy`], `azlin_tls::ClientTls::allowing`).
 
-use std::time::Duration;
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    time::Duration,
+};
 
 use azlin_tls::{agents::Agents, ClientTls};
 use azul_storage::{HttpCall, HttpReply, Method, Transport};
@@ -56,14 +59,25 @@ impl UreqTransport {
     /// too (`ClientTls::allowing`: the host, why, who set it).
     #[must_use]
     pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqTransport {
-        UreqTransport::with_policy_and_connect(roots, tls, None)
+        UreqTransport::with_policy_and_connect(roots, tls, None, true)
     }
 
-    /// [`UreqTransport::with_policy`] with the time the connection may take to be made (`None`: only the time of the whole request).
+    /// The transport of a program that follows a link that a person gave it: the Mozilla roots, the hybrid groups, and a host that
+    /// resolves to an address of this computer or of a private network is refused when the connection is made, unless `private_ok`
+    /// (the setting `link-private` of azproxy: the address that the name had when it was resolved is the one that is checked, so a
+    /// name that answers differently the next time cannot pass).
+    #[must_use]
+    pub fn for_links(private_ok: bool) -> UreqTransport {
+        UreqTransport::with_policy_and_connect(ureq::tls::RootCerts::WebPki, ClientTls::strict(), None, private_ok)
+    }
+
+    /// [`UreqTransport::with_policy`] with the time the connection may take to be made (`None`: only the time of the whole request), and
+    /// whether the addresses of this computer and of private networks may be connected to.
     fn with_policy_and_connect(
         roots: ureq::tls::RootCerts,
         tls: ClientTls,
         connect: Option<Duration>,
+        private_ok: bool,
     ) -> UreqTransport {
         // The connector keeps one TLS configuration and the group each host took, so a host
         // without the first hybrid group costs its retry once (every request sets timeouts, and
@@ -85,7 +99,10 @@ impl UreqTransport {
             ureq::Agent::with_parts(
                 config,
                 azlin_tls::agents::connector(TLS_MEMORY_HOSTS),
-                ureq::unversioned::resolver::DefaultResolver::default(),
+                AddressGuard {
+                    inner: ureq::unversioned::resolver::DefaultResolver::default(),
+                    private_ok,
+                },
             )
         });
         UreqTransport { agents }
@@ -127,6 +144,7 @@ impl UreqTransport {
             ureq::tls::RootCerts::WebPki,
             UreqTransport::acme_policy(directory_url, now)?,
             Some(ACME_CONNECT_TIMEOUT),
+            true,
         ))
     }
 
@@ -156,7 +174,91 @@ impl UreqTransport {
             ureq::tls::RootCerts::from(certificates),
             UreqTransport::acme_policy(directory_url, now)?,
             Some(ACME_CONNECT_TIMEOUT),
+            true,
         ))
+    }
+}
+
+/// Whether `ip` is an address of this computer or of a network that is not the public internet: loopback, private (10/8, 172.16/12,
+/// 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10: the metadata service of a cloud machine is at 169.254.169.254), shared
+/// address space (100.64/10), unspecified, multicast and reserved ranges. An IPv4 address inside an IPv6 address (`::ffff:a.b.c.d`,
+/// NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged by the IPv4 address in it.
+#[must_use]
+pub fn is_local_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => local_v4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| local_v6(v6), local_v4),
+    }
+}
+
+fn local_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240
+}
+
+fn local_v6(ip: Ipv6Addr) -> bool {
+    let words = ip.segments();
+    let inside = |high: u16, low: u16| {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        local_v4(Ipv4Addr::new(a, b, c, d))
+    };
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (words[0] & 0xfe00) == 0xfc00
+        || (words[0] & 0xffc0) == 0xfe80
+        || (words[0] == 0x64 && words[1] == 0xff9b && words[2..6] == [0; 4] && inside(words[6], words[7]))
+        || (words[0] == 0x2002 && inside(words[1], words[2]))
+}
+
+/// The resolver of a transport that follows a link: what the system resolves, without the addresses of this computer and of private
+/// networks (unless `private_ok`). It is the addresses that the connection is made to that are judged, so an answer of the name server
+/// that changes between two lookups has no effect. A name that has only such addresses is refused with a sentence that names the
+/// address and the setting.
+#[derive(Debug)]
+struct AddressGuard {
+    inner: ureq::unversioned::resolver::DefaultResolver,
+    private_ok: bool,
+}
+
+impl ureq::unversioned::resolver::Resolver for AddressGuard {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let found = self.inner.resolve(uri, config, timeout)?;
+        if self.private_ok {
+            return Ok(found);
+        }
+        let mut kept = self.empty();
+        let mut refused = None;
+        for address in found.iter() {
+            if is_local_address(address.ip()) {
+                refused.get_or_insert(address.ip());
+            } else {
+                kept.push(*address);
+            }
+        }
+        match refused {
+            Some(ip) if kept.is_empty() => Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("the name resolves to {ip}, an address of this computer or of a private network; the setting link-private=1 lets a link go there: azproxy set link-private=1 --proxy NAME"),
+            ))),
+            _ => Ok(kept),
+        }
     }
 }
 

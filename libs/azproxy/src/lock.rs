@@ -1,29 +1,31 @@
 //! One writer at a time in the folder of azproxy. AzWorkspace and the command line write the same folder (the networks, the
-//! records of the proxies, the servers, the host keys), so a write takes the file `<home>/lock` first and puts it back after.
+//! records of the proxies, the servers, the host keys), so a write takes the lock of the file `<home>/lock` first and lets it go after.
+//!
+//! The lock is the lock of the operating system on that file (`File::try_lock`): exactly one open handle holds it, and the system lets
+//! it go when the handle is closed or the process ends, however it ends. A program that was killed leaves no lock behind, so no program
+//! has to judge whether a holder is alive, and no lock is ever taken over. The file stays in the folder and holds one thing for a
+//! person to read, the holder:
 //!
 //! ```text
-//! azproxy-lock 1
+//! azproxy-lock 2
 //! pid 4711
-//! start 83647212
 //! program azproxy 0.1.0
 //! ```
 //!
-//! The file is made with `create_new`, so exactly one program holds it. It names the process and the moment that process
-//! started (a pid alone is reused): a lock whose process is gone, or whose pid now belongs to another process, is taken over
-//! and the write goes on. A lock whose process is alive is waited on for [`WAIT`] (5 seconds); then the program stops with
-//! one line, `the folder is in use by PROGRAM (process N); try again`, and exit code 75.
+//! A lock file of the first format (`azproxy-lock 1`, which an older azproxy keeps: the file is the lock) is read, not taken over. When the
+//! process it names is gone, the file becomes one of format 2 and one line on the standard error says so; when that process lives, the
+//! program stops with the line `the folder is in use by PROGRAM (process N), an older azproxy that locks by file; try again when it has
+//! ended`, and exit code 75.
 //!
-//! The lock is held for one write and is not re-entrant: a program that takes it while it holds it waits for itself and
-//! then stops with that line. How the start of a process is read: `/proc/PID/stat` on Linux, `ps -o lstart=` on the other
-//! Unix systems, `tasklist` on Windows (which cannot say when a process started, so only the pid is compared there). Where it
-//! cannot be read the lock is treated as held by a living process: a lock is never taken over on a guess, and the
-//! sentence names the file for a person to remove.
+//! A lock that a living process holds is waited on for [`WAIT`] (5 seconds); then the program stops with one line, `the folder is in
+//! use by PROGRAM (process N); try again`, and exit code 75. The lock is held for one write and is not re-entrant: a program that
+//! takes it while it holds it waits for itself and then stops with that line.
 
 use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    fs::{self, File, TryLockError},
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::{
@@ -34,15 +36,16 @@ use azdrive_cli::tools::{
 use crate::strict::Lines;
 
 /// The first line of the lock file.
-pub const LOCK_HEADER: &str = "azproxy-lock 1";
+pub const LOCK_HEADER: &str = "azproxy-lock 2";
+/// The first line of the lock file of the older format, where the file itself was the lock.
+pub const OLD_LOCK_HEADER: &str = "azproxy-lock 1";
 /// The name of the lock file in the folder.
 pub const LOCK_FILE: &str = "lock";
 /// How long a program waits for a lock that a living process holds.
 pub const WAIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
-/// A lock file that names nobody (it is empty or damaged) is taken over when it is this old. A file that is younger may be one
-/// that its writer has made and not yet filled.
-const UNREADABLE_AFTER: Duration = Duration::from_secs(60);
+/// The most bytes of a lock file that are read: the file names one holder in a few lines.
+const MAX_LOCK_BYTES: u64 = 4096;
 /// The start of a process on a system that cannot say.
 const UNKNOWN: &str = "unknown";
 
@@ -50,15 +53,13 @@ const UNKNOWN: &str = "unknown";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Holder {
     pub pid: u32,
-    /// What tells this process from another that gets the same pid later.
-    pub start: String,
     /// The program, as it names itself (`azproxy 0.1.0`, `AzWorkspace 0.1.0`).
     pub program: String,
 }
 
 impl Holder {
     fn to_text(&self) -> String {
-        format!("{LOCK_HEADER}\npid {}\nstart {}\nprogram {}\n", self.pid, self.start, self.program)
+        format!("{LOCK_HEADER}\npid {}\nprogram {}\n", self.pid, self.program)
     }
 
     /// The holder named by the text of a lock file; `None` for a file that does not name one.
@@ -66,10 +67,45 @@ impl Holder {
     pub fn parse(text: &str) -> Option<Holder> {
         let mut lines = Lines::new("a lock file", text, LOCK_HEADER).ok()?;
         let pid = lines.line("pid").ok()?.parse().ok()?;
+        let program = lines.line("program").ok()?.to_string();
+        lines.end().ok()?;
+        Some(Holder { pid, program })
+    }
+}
+
+/// What a lock file of the older format says.
+enum Older {
+    /// The file is none of the older format.
+    No,
+    /// The file is of the older format and its process is gone (or the pid belongs to another process now), or it is damaged.
+    Stale(String),
+    /// The file is of the older format and its process may be alive: it holds the folder.
+    Alive(Holder),
+}
+
+/// Reads the text of a lock file as one of the older format: `azproxy-lock 1`, `pid N`, `start TOKEN`, `program NAME`.
+fn older(text: &str) -> Older {
+    if text.lines().next() != Some(OLD_LOCK_HEADER) {
+        return Older::No;
+    }
+    let read = || -> Option<(Holder, String)> {
+        let mut lines = Lines::new("a lock file", text, OLD_LOCK_HEADER).ok()?;
+        let pid = lines.line("pid").ok()?.parse().ok()?;
         let start = lines.line("start").ok()?.to_string();
         let program = lines.line("program").ok()?.to_string();
         lines.end().ok()?;
-        Some(Holder { pid, start, program })
+        Some((Holder { pid, program: clean(&program) }, start))
+    };
+    let Some((holder, start)) = read() else {
+        return Older::Stale("it is damaged".to_string());
+    };
+    if holder.pid == std::process::id() {
+        return Older::Stale(format!("process {} is this one", holder.pid));
+    }
+    match process(holder.pid) {
+        Process::Gone => Older::Stale(format!("{} (process {}) has ended", holder.program, holder.pid)),
+        Process::Running(now) if now == start || now == UNKNOWN || start == UNKNOWN => Older::Alive(holder),
+        Process::Running(_) => Older::Stale(format!("{} (process {}) has ended and its number belongs to another process", holder.program, holder.pid)),
     }
 }
 
@@ -132,27 +168,17 @@ pub fn process(_pid: u32) -> Process {
     Process::Running(UNKNOWN.to_string())
 }
 
-/// Whether the process that `holder` names is no longer the one that took the lock.
-fn holder_is_gone(holder: &Holder) -> bool {
-    match process(holder.pid) {
-        Process::Gone => true,
-        Process::Running(start) => !(start == holder.start || start == UNKNOWN || holder.start == UNKNOWN),
-    }
-}
-
 /// The lock, held until it is dropped.
 #[derive(Debug)]
 pub struct HomeLock {
-    path: PathBuf,
-    text: String,
+    file: File,
 }
 
 impl Drop for HomeLock {
     fn drop(&mut self) {
-        // Only a lock that is still this one: a lock that was taken over is not the business of the one that lost it.
-        if fs::read_to_string(&self.path).is_ok_and(|now| now == self.text) {
-            let _ = fs::remove_file(&self.path);
-        }
+        // The name of the holder goes first and the lock with the handle: a reader that finds the lock free finds no name beside it.
+        let _ = self.file.set_len(0);
+        let _ = self.file.unlock();
     }
 }
 
@@ -173,21 +199,19 @@ fn in_use(holder: Option<&Holder>) -> Failure {
     Failure::new(exit::TRY_LATER, "home-in-use", format!("the folder is in use by {by}; try again"))
 }
 
-fn is_old(path: &Path) -> bool {
-    fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|time| SystemTime::now().duration_since(time).ok()).is_some_and(|age| age >= UNREADABLE_AFTER)
+fn open(path: &Path) -> Result<File, Failure> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map_err(|error| Failure::io(&path.display().to_string(), &error))
 }
 
-/// Takes a lock over whose holder is gone: removed only when it still says what it said when it was judged, so a lock that
-/// another program has just taken over is not removed again.
-fn take_over(path: &Path, judged: &str) -> Result<(), Failure> {
-    match fs::read_to_string(path) {
-        Ok(now) if now == judged => match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(Failure::io(&path.display().to_string(), &error)),
-        },
-        _ => Ok(()),
-    }
+/// Whether a program holds the lock of the folder `dir` now. A folder with no lock file is not held.
+#[must_use]
+pub fn held(dir: &Path) -> bool {
+    let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(dir.join(LOCK_FILE)) else { return false };
+    !matches!(file.try_lock(), Ok(()))
 }
 
 /// Takes the lock of the folder `dir`, as `program` (the name it shows to the program that finds the lock held).
@@ -198,46 +222,39 @@ fn take_over(path: &Path, judged: &str) -> Result<(), Failure> {
 /// folder or the file cannot be made.
 pub fn acquire(dir: &Path, program: &str, wait: Duration) -> Result<HomeLock, Failure> {
     perm::make_private_dir(dir)?;
-    let pid = std::process::id();
-    let start = match process(pid) {
-        Process::Running(start) => start,
-        Process::Gone => UNKNOWN.to_string(),
-    };
-    let text = Holder { pid, start, program: clean(program) }.to_text();
     let path = dir.join(LOCK_FILE);
+    let io = |error: &std::io::Error| Failure::io(&path.display().to_string(), error);
+    let mut file = open(&path)?;
     let began = Instant::now();
     loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(text.as_bytes()) {
-                    drop(file);
-                    let _ = fs::remove_file(&path);
-                    return Err(Failure::io(&path.display().to_string(), &error));
-                }
-                return Ok(HomeLock { path, text });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(Failure::io(&path.display().to_string(), &error)),
-        }
-        let held = match fs::read_to_string(&path) {
-            Ok(held) => held,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(Failure::io(&path.display().to_string(), &error)),
-        };
-        let holder = Holder::parse(&held);
-        let stale = match &holder {
-            Some(holder) => holder_is_gone(holder),
-            None => is_old(&path),
-        };
-        if stale {
-            take_over(&path, &held)?;
-            continue;
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(error)) => return Err(io(&error)),
         }
         if began.elapsed() >= wait {
-            return Err(in_use(holder.as_ref()));
+            let mut held = String::new();
+            let _ = (&mut file).take(MAX_LOCK_BYTES).read_to_string(&mut held);
+            return Err(in_use(Holder::parse(&held).as_ref()));
         }
         std::thread::sleep(POLL);
     }
+    let mut before = String::new();
+    let _ = (&mut file).take(MAX_LOCK_BYTES).read_to_string(&mut before);
+    match older(&before) {
+        Older::No => {}
+        Older::Stale(why) => {
+            let _ = writeln!(std::io::stderr(), "azproxy: the lock file {} of an older azproxy ({why}) is replaced by one of format 2", path.display());
+        }
+        Older::Alive(holder) => {
+            return Err(Failure::new(exit::TRY_LATER, "home-in-use", format!("the folder is in use by {} (process {}), an older azproxy that locks by file; try again when it has ended", holder.program, holder.pid)));
+        }
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|error| io(&error))?;
+    let text = Holder { pid: std::process::id(), program: clean(program) }.to_text();
+    file.set_len(0).map_err(|error| io(&error))?;
+    file.write_all(text.as_bytes()).map_err(|error| io(&error))?;
+    Ok(HomeLock { file })
 }
 
 #[cfg(test)]
