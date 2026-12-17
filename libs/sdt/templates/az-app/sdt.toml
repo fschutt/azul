@@ -1,0 +1,31 @@
+# An Azul app that runs in the visitor's browser: a shell page starts a runtime (a .wasm file of this folder), and the app keeps its
+# state in the browser of the visitor. The build of the app writes the runtime and the shell into this folder.
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "client-run"
+
+# The features of the browser that the app needs. A browser without one of them does not start the app.
+[client]
+requires = ["opfs"]
+
+[client.app]
+# The page that starts the runtime.
+shell = "/index.html"
+# Where the app keeps its state in the browser, and the most megabytes it asks for.
+state = { persist = "opfs", quota_mb = 100 }
+# The hosts the app may fetch from: "none" lets it fetch nothing.
+network = "none"
+
+# One table for each runtime file. The build of the app writes the file; the table says when it loads.
+# [[client.runtimes]]
+# id = "engine"
+# src = "/az/engine.wasm"
+# load = "eager"
+# requires = ["wasm"]
+
+[optimize]
+variants = ["br", "gzip"]

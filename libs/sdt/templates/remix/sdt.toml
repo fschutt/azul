@@ -1,0 +1,27 @@
+# A Remix site exported as static files or as a single-page app. Make the project in this folder with its own tool, then build it:
+#   npx create-remix@latest .
+#   npm run build
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder the build writes the files that visitors fetch.
+root = "build/client"
+
+[routes]
+index = ["index.html"]
+
+[[cache]]
+# Remix gives the files under /assets/ names that change with their content.
+match = "/assets/*"
+ttl = "1y"
+immutable = true
+
+[optimize]
+variants = ["br", "gzip"]
+hashed_names = ["/assets/*"]

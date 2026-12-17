@@ -323,22 +323,79 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
     site_id_in(&home.join("sites"), &file, rng)
 }
 
+/// The id kept in the file `path`: strictly read.
+fn read_site_file(path: &Path) -> Result<[u8; 16]> {
+    let text = read_capped(path)?;
+    let bad = || SdtError::input("sdt-site-file", format!("{} has no id of 32 hexadecimal digits", path.display()));
+    let mut lines = Lines::new("a site id", &text, SITE_HEADER).map_err(|error| SdtError::input("sdt-site-file", format!("{}: {}", path.display(), error.detail)))?;
+    let id = unhex::<16>(lines.line("id").map_err(|_| bad())?).ok_or_else(bad)?;
+    lines.end().map_err(|error| SdtError::input("sdt-site-file", format!("{}: {}", path.display(), error.detail)))?;
+    Ok(id)
+}
+
 /// The id kept in the file `file` of the folder `dir`: read when it is there, made and kept when it is not.
 pub(crate) fn site_id_in(dir: &Path, file: &str, rng: &mut dyn Rng) -> Result<[u8; 16]> {
     let path = dir.join(file);
     if path.is_file() {
-        let text = read_capped(&path)?;
-        let bad = || SdtError::input("sdt-site-file", format!("{} has no id of 32 hexadecimal digits", path.display()));
-        let mut lines = Lines::new("a site id", &text, SITE_HEADER).map_err(|error| SdtError::input("sdt-site-file", format!("{}: {}", path.display(), error.detail)))?;
-        let id = unhex::<16>(lines.line("id").map_err(|_| bad())?).ok_or_else(bad)?;
-        lines.end().map_err(|error| SdtError::input("sdt-site-file", format!("{}: {}", path.display(), error.detail)))?;
-        return Ok(id);
+        return read_site_file(&path);
     }
     let mut id = [0u8; 16];
     rng.fill(&mut id).map_err(|_| SdtError::input("sdt-rng", "the random source failed"))?;
     private_dir(dir)?;
     write_private(&path, format!("{SITE_HEADER}\nid {}\n", hex(&id)).as_bytes())?;
     Ok(id)
+}
+
+/// The id of the site of the host `host`, whichever proxy or network serves it: the packager takes the host from `sdt.toml`, so the id
+/// belongs to the host. It is kept in `<home>/sites/@HOST`. A host that a proxy or a network of the older commands already holds an id for
+/// (`<home>/sites/NAME@HOST`, `<home>/network-sites/NAME@HOST`) keeps that id, so a site that is live stays one site; a host with ids that differ is
+/// refused, because there is no way to tell which one the servers hold; a host with none gets a new id.
+///
+/// # Errors
+///
+/// `sdt-site-name` for a host that is no host name or would not fit as a file name, `sdt-site-ambiguous` for ids that differ, `sdt-site-file` for an id
+/// file that is damaged, `sdt-rng` when the random source fails, `sdt-io` for the disk.
+pub fn host_site_id(home: &Path, host: &str, rng: &mut dyn Rng) -> Result<[u8; 16]> {
+    if !valid_host(host) || host.len() > 200 {
+        return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org)")));
+    }
+    let sites = home.join("sites");
+    let kept = sites.join(format!("@{host}"));
+    if kept.is_file() {
+        return read_site_file(&kept);
+    }
+    let suffix = format!("@{host}");
+    let mut found: Vec<(PathBuf, [u8; 16])> = Vec::new();
+    for folder in [sites.clone(), home.join("network-sites")] {
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        let mut names: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.ends_with(&suffix) && name.len() > suffix.len()).collect();
+        names.sort();
+        for name in names.into_iter().take(MAX_PROXIES) {
+            let path = folder.join(&name);
+            if path.is_file() {
+                let id = read_site_file(&path)?;
+                found.push((path, id));
+            }
+        }
+    }
+    let mut ids: Vec<[u8; 16]> = found.iter().map(|(_, id)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.as_slice() {
+        [] => site_id_in(&sites, &format!("@{host}"), rng),
+        [id] => {
+            private_dir(&sites)?;
+            write_private(&kept, format!("{SITE_HEADER}\nid {}\n", hex(id)).as_bytes())?;
+            Ok(*id)
+        }
+        _ => {
+            let names: Vec<String> = found.iter().map(|(path, _)| path.display().to_string()).collect();
+            Err(SdtError::input(
+                "sdt-site-ambiguous",
+                format!("the files {} hold different ids for {host}: copy the one the servers hold to {}, then package again", names.join(" and "), kept.display()),
+            ))
+        }
+    }
 }
 
 /// A folder only the owner reads and enters (mode 0700 where the system has modes).

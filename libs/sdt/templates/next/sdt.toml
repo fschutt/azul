@@ -1,0 +1,28 @@
+# A Next.js site exported as static files (output: "export" in next.config). Make the project in this folder with its own tool, then build it:
+#   npx create-next-app@latest .
+#   npm run build
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder the build writes.
+root = "out"
+
+[routes]
+index = ["index.html"]
+not_found = "/404.html"
+
+[[cache]]
+# Next.js writes the files under /_next/static/ for one build, and a new build writes new names.
+match = "/_next/static/*"
+ttl = "1y"
+immutable = true
+
+[optimize]
+variants = ["br", "gzip"]
+hashed_names = ["/_next/static/*"]

@@ -9,6 +9,33 @@ hand. One proxy serves many sites, each by its host.
 Run `azproxy help` for the commands and `azproxy help limits` for every cap and how to change it. The format it reads is
 in `libs/sdt` (`CUT.md` says which part of the specification this version has).
 
+## From a folder to a file
+
+```text
+azproxy template list
+azproxy template init static docs
+azproxy package docs docs.sdt
+```
+
+`template init` writes the folder of a template (static, spa, astro, svelte, next, remix, gatsby, angular, az-app, php,
+wordpress, laravel): an `sdt.toml` with a comment for each setting and the sample files of the kind. A file that is in the folder
+already stays as it is, and the answer names it. The templates are tables inside `libs/sdt`, so AzDrive writes the same folders.
+
+`package` reads the `sdt.toml` of the folder (the hosts, the kind, the routes, the headers, the cache rules), checks the folder
+against it, and writes one zip file: `sdt.toml`, its signature `sdt.sig`, the files under `files/`, and a gzip copy and a br
+copy under `variants/` for each file that gets at least 5 percent smaller. The checks are listed in the design (section 3 of
+`azproxy_sdt_design_2026-12-16.md`); each refusal is one sentence that names the file and the way out, and a warning is a line
+that starts with `azproxy: warning:`. The file is written under a part name next to its place, read back with the reader that a
+proxy uses (every entry and every copy is compared with its digest), and then given its name.
+
+The owner key signs the file and the id of the first host of the site is made once and kept (`sites/@HOST` in the folder of
+azproxy; an id that an earlier command made for the host is taken over), so every build is a version of one site signed by one
+publisher. The version is one more than the highest build of the host in `builds/HOST.txt`, or `--version N` above it.
+
+`package OLD.sdt NEW.sdt --site HOST` writes a file that an earlier azproxy made (sealed to a proxy) again as the zip form. It
+opens with the owner key, keeps the site id and the publisher, and takes the version above the old one and above every build of
+the host.
+
 ## Sites
 
 A proxy serves many sites, each by its host (`pages.example.org`). Every site has a folder of its own:

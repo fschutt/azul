@@ -235,3 +235,50 @@ fn an_instance_is_a_short_plain_name_and_a_record_may_carry_it_last() {
         assert!(error.detail.contains("bad instance"), "{bad}: {}", error.detail);
     }
 }
+
+#[test]
+fn the_site_id_of_a_host_is_made_once_and_kept_whatever_proxy_serves_it() {
+    let dir = TempDir::new("sdt-proxy");
+    let first = host_site_id(dir.path(), "docs.example.org", &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(host_site_id(dir.path(), "docs.example.org", &mut SeqRng::counting(9, 16)).unwrap(), first, "made once");
+    assert_ne!(host_site_id(dir.path(), "blog.example.org", &mut SeqRng::counting(3, 16)).unwrap(), first);
+    assert!(dir.path().join("sites").join("@docs.example.org").is_file());
+    for bad in ["", "Docs.Example.org", "a b", "x/y"] {
+        assert_eq!(host_site_id(dir.path(), bad, &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-name", "{bad:?}");
+    }
+    assert_eq!(host_site_id(dir.path(), &format!("{}.org", "a".repeat(220)), &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-name");
+}
+
+#[test]
+fn a_host_that_a_proxy_or_a_network_holds_an_id_for_keeps_that_id() {
+    let dir = TempDir::new("sdt-proxy");
+    let held = site_id(dir.path(), "web", Some("docs.example.org"), &mut SeqRng::counting(5, 16)).unwrap();
+    assert_eq!(host_site_id(dir.path(), "docs.example.org", &mut SeqRng::counting(1, 16)).unwrap(), held, "the id of the older file is adopted");
+    assert!(dir.path().join("sites").join("@docs.example.org").is_file());
+    let from_network = TempDir::new("sdt-proxy");
+    let net = crate::network::network_site_id(from_network.path(), "main", "blog.example.org", &mut SeqRng::counting(6, 16)).unwrap();
+    assert_eq!(host_site_id(from_network.path(), "blog.example.org", &mut SeqRng::counting(1, 16)).unwrap(), net);
+}
+
+#[test]
+fn a_host_with_two_different_ids_is_refused_naming_the_files() {
+    let dir = TempDir::new("sdt-proxy");
+    site_id(dir.path(), "web", Some("docs.example.org"), &mut SeqRng::counting(5, 16)).unwrap();
+    site_id(dir.path(), "web2", Some("docs.example.org"), &mut SeqRng::counting(7, 16)).unwrap();
+    let error = host_site_id(dir.path(), "docs.example.org", &mut SeqRng::counting(1, 16)).unwrap_err();
+    assert_eq!(error.code, "sdt-site-ambiguous");
+    assert!(error.detail.contains("web@docs.example.org") && error.detail.contains("web2@docs.example.org"), "{error}");
+    assert!(error.detail.contains("@docs.example.org, then package again"), "{error}");
+    assert!(!dir.path().join("sites").join("@docs.example.org").exists());
+    let same = site_id(dir.path(), "web3", Some("blog.example.org"), &mut SeqRng::counting(8, 16)).unwrap();
+    std::fs::copy(dir.path().join("sites").join("web3@blog.example.org"), dir.path().join("sites").join("web4@blog.example.org")).unwrap();
+    assert_eq!(host_site_id(dir.path(), "blog.example.org", &mut SeqRng::counting(1, 16)).unwrap(), same, "two files with one id are no conflict");
+}
+
+#[test]
+fn the_kept_id_file_of_a_host_is_read_strictly() {
+    let dir = TempDir::new("sdt-proxy");
+    std::fs::create_dir_all(dir.path().join("sites")).unwrap();
+    std::fs::write(dir.path().join("sites").join("@docs.example.org"), "azproxy-site-id 1\nid xyz\n").unwrap();
+    assert_eq!(host_site_id(dir.path(), "docs.example.org", &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-file");
+}

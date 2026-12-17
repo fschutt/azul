@@ -1,0 +1,28 @@
+# A Gatsby site. Make the project in this folder with its own tool, then build it:
+#   npm init gatsby
+#   npm run build
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder the build writes.
+root = "public"
+
+[routes]
+index = ["index.html"]
+not_found = "/404.html"
+
+[[cache]]
+# Gatsby gives the files under /static/ names that change with their content.
+match = "/static/*"
+ttl = "1y"
+immutable = true
+
+[optimize]
+variants = ["br", "gzip"]
+hashed_names = ["/static/*"]

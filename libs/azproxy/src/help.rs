@@ -140,15 +140,10 @@ static SET_FLAGS: [Flag; 4] = [
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
 ];
 
-static PACKAGE_FLAGS: [Flag; 9] = [
-    Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (this or --network is required)" },
-    Flag { name: "network", value: Some("NAME"), help: "the network the file is for (azproxy help network); the file is sealed to the key of each of its proxies. Needs --site" },
-    Flag { name: "site", value: Some("HOST"), help: "the site the page is for, when the proxy has more than one; each site has its own id. A network needs it" },
-    Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
-    Flag { name: "version", value: Some("N"), help: "the version of this build (default with --site: one more than the highest build of the site that this computer made, 1 for a new site; without --site: the time now in seconds. Every build of a page needs a higher one)" },
-    Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
+static PACKAGE_FLAGS: [Flag; 4] = [
+    Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
-    Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 (256 KiB) to 22 (4 MiB); default 20 (1 MiB). The file is made of whole blocks, so a small page, and a file just over a quarter of a block, waste less with a smaller block. A smaller block costs more rows: the block table and the tree hold a hash for every block. Use the same size for every build of a page: a build with another size shares no block with the one before" },
+    Flag { name: "site", value: Some("HOST"), help: "with a file of an earlier version: the host the page serves; give it once for each host (the hosts of a folder are in its sdt.toml)" },
     LIMIT_FLAG,
 ];
 
@@ -182,7 +177,7 @@ static DEPLOY_FLAGS: [Flag; 9] = [
     Flag { name: "version", value: Some("N"), help: "the version of this build (default: one more than the highest build of the site that this computer made or a server holds, 1 for a new site)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret and goes into the page on purpose, as /PATH; can be given more than once" },
-    Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 to 22; default 20 (see: azproxy help package)" },
+    Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 (256 KiB) to 22 (4 MiB); default 20 (1 MiB)" },
     LIMIT_FLAG,
     Flag { name: "no-push", value: None, help: "make the file and send it to no proxy" },
 ];
@@ -231,7 +226,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 33] = [
+pub static COMMANDS: [Command; 34] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -377,13 +372,22 @@ pub static COMMANDS: [Command; 33] = [
         examples: &["azproxy connect my-place.txt --proxy pages"],
     },
     Command {
+        name: "template",
+        summary: "list the templates, or write the folder of one to start a site from",
+        usage: "template list\nazproxy template init NAME [DIR]",
+        details: "template list prints one line for each template: its name, its kind (static, wasix or client-run) and what it is. template init NAME [DIR] writes the files of the template into DIR (default: NAME): an sdt.toml with a comment for each setting, and the sample files that the kind needs. A file that is in DIR already stays as it is, and the answer names it. The answer lists the files it wrote and ends with a Next: line that says what to type next.\n\nThe templates are inside the program. static, spa, astro, svelte, next, remix, gatsby and angular describe a folder that a build tool wrote, with the folder to package and the rules for its files. az-app is a page that runs in the browser with its own state. php, wordpress and laravel describe an app that the app runner of a proxy starts; azproxy package makes the file of such a template, and a proxy needs the app runner to serve it.",
+        flags: &[],
+        positionals: 3,
+        examples: &["azproxy template list", "azproxy template init static docs", "azproxy template init spa my-app"],
+    },
+    Command {
         name: "package",
-        summary: "make the .sdt file of a folder for a proxy or a network",
-        usage: "package FOLDER (--proxy NAME | --network NAME) [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE]",
-        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out, and so is the file .sdt-app.json at the top, which declares the page as an application: shell page, runtime files, state, network) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key and the id of the page; both stay the same for every later build. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.\n\nWith --network NAME the file is sealed to the key of each proxy of the network, so each opens it with its own key and no key is shared. A network has at most 15 proxies: a file has 16 key slots and one is yours. The site is needed, and the network keeps one id for it, so every proxy takes the file as the same site. The file key is made for the epoch of the network. Taking a proxy out of a network (azproxy network remove) raises the epoch, and the next file cannot be read by that proxy.",
+        summary: "make the .sdt file of a folder that has an sdt.toml",
+        usage: "package FOLDER FILE.sdt [--version N] [--allow PATH] [--limit NAME=VALUE]\nazproxy package OLD.sdt NEW.sdt --site HOST [--version N] [--limit NAME=VALUE]",
+        details: "Reads sdt.toml in FOLDER, checks the folder against it, and writes one .sdt file: a zip that holds sdt.toml, its signature and the files of the site, with a gzip copy and a br copy next to each file that gets at least 5 percent smaller. sdt.toml names the site: its hosts, its kind, its routes, its headers and its cache rules. azproxy template init writes one to start from.\n\nThe file is signed with your owner key and written under a temporary name. It is read back with the reader that a proxy uses, every file and every copy is compared with its digest, and then the file gets its name. The first time it makes your key and the id of the host; both stay the same for every later build, so a proxy that pinned the publisher takes each new version.\n\nThe version is one more than the highest build of the host that this computer made, 1 for a new site; --version N gives a number above it. Every package adds a line to the list of builds of the host (the file builds/HOST.txt in the folder of azproxy), which rollout and preview read.\n\nA file that looks like a secret (.env, *.pem, id_*, .git/) is refused until sdt.toml [package] allow or --allow names it. Every refusal is one sentence that names the file and the way out. A warning is a line that starts with azproxy: warning:, and the file is made.\n\nThe answer says what was made and which key signed it: a link to the page ends with #pk= and that key. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so.\n\nA file that an earlier azproxy made (sealed to a proxy) becomes the zip form with azproxy package OLD.sdt NEW.sdt --site HOST. It opens with your owner key, keeps its site id and its publisher, takes the hosts from --site, and gets a version above the old one and above every build of the host that this computer made.",
         flags: &PACKAGE_FLAGS,
-        positionals: 1,
-        examples: &["azproxy package ./site --proxy pages --out ./drive/pages/site.sdt"],
+        positionals: 2,
+        examples: &["azproxy package ./site site.sdt", "azproxy package ./site site.sdt --version 12", "azproxy package old.sdt new.sdt --site pages.example.org"],
     },
     Command {
         name: "cert",
@@ -492,7 +496,7 @@ pub fn overview() -> String {
         text.push_str(&format!("  {:<12} {}\n", command.name, command.summary));
     }
     text.push_str("\nOther words: ls is list, rm is remove, upgrade is update, and --server and --node are --proxy.\n");
-    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert HOST --acme --proxy NAME --accept-terms   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
+    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert HOST --acme --proxy NAME --accept-terms   (for HTTPS)\n  azproxy template init static my-site\n  azproxy package my-site my-site.sdt\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text

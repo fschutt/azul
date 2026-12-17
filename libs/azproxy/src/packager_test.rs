@@ -1,0 +1,100 @@
+use azlin_sdt::{
+    limits::Limits as SdtLimits,
+    sitemeta::{self, Mode, Options},
+};
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+fn meta(host: &str) -> SiteMeta {
+    let text = format!("format = 2\n[site]\nname = \"T\"\nhosts = [\"{host}\"]\nkind = \"static\"\n");
+    sitemeta::parse(&text, &Options { mode: Mode::Author, program_version: "0.1.0".to_string() }, &SdtLimits::default()).unwrap()
+}
+
+fn hosts(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_string()).collect()
+}
+
+#[test]
+fn a_count_is_said_with_its_word_in_the_singular_or_the_plural() {
+    assert_eq!(count_text(0, "file"), "0 files");
+    assert_eq!(count_text(1, "file"), "1 file");
+    assert_eq!(count_text(3, "variant"), "3 variants");
+}
+
+#[test]
+fn the_lines_that_say_what_was_made_name_the_folder_the_counts_the_root_the_key_and_the_next_command() {
+    let text = made_lines(&Made { from: "docs", to: "docs.sdt", files: 4, variants: 3, size: 10_240, version: 1, root: &[0x7d; 32], publisher: &[0x9f; 32] });
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "packaged docs: 4 files, 3 variants, 10 KiB, version 1, root 7d7d7d7d7d7d7d7d");
+    assert_eq!(lines[1], format!("a link to this page ends with #pk={}", "9f".repeat(32)));
+    assert_eq!(lines[2], "Next: azproxy deploy docs.sdt");
+    assert_eq!(lines.len(), 3);
+}
+
+#[test]
+fn the_number_of_a_migrated_file_is_above_the_old_file_and_above_every_build_of_the_host() {
+    let names = hosts(&["a.test"]);
+    assert_eq!(migrated_version(None, 5, None, &names).unwrap(), 6, "one above the old file");
+    assert_eq!(migrated_version(None, 5, Some(9), &names).unwrap(), 10, "one above the highest build");
+    assert_eq!(migrated_version(None, 12, Some(9), &names).unwrap(), 13);
+    assert_eq!(migrated_version(Some(3), 5, None, &names).unwrap(), 3, "a number that is asked for stands when no build is above it");
+    assert_eq!(migrated_version(Some(12), 5, Some(9), &names).unwrap(), 12);
+    let error = migrated_version(Some(9), 5, Some(9), &names).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (exit::REFUSED, "sdt-pack-version"));
+    assert!(error.message.contains("version 9 is the highest build of a.test on this computer; this build is 9"), "{}", error.message);
+    assert_eq!(migrated_version(None, u64::MAX, None, &names).unwrap_err().exit, exit::REFUSED, "the last number is the end of the counting");
+}
+
+#[test]
+fn the_ledger_keeps_one_id_for_a_host_and_counts_the_builds_of_the_host() {
+    let dir = TempDir::new("azproxy-packager");
+    let home = Home::new(dir.path().join("home"));
+    let mut ledger = HomeLedger { home: &home };
+    let first = ledger.site_id(&meta("a.test")).unwrap();
+    assert_eq!(ledger.site_id(&meta("a.test")).unwrap(), first, "the id of a host stays");
+    assert_ne!(ledger.site_id(&meta("b.test")).unwrap(), first, "each host has its own id");
+    assert_eq!(ledger.highest_version(&meta("a.test")).unwrap(), None, "a new host has no build");
+    for version in [3, 9, 4] {
+        builds::record(&home, "a.test", Build { version, root: [version as u8; 32], time: 1_800_000_000 }).unwrap();
+    }
+    assert_eq!(ledger.highest_version(&meta("a.test")).unwrap(), Some(9));
+    assert_eq!(ledger.highest_version(&meta("b.test")).unwrap(), None, "the builds of another host do not count");
+}
+
+#[test]
+fn a_list_of_builds_that_is_damaged_is_said_with_its_file_by_the_ledger() {
+    let dir = TempDir::new("azproxy-packager");
+    let home = Home::new(dir.path().join("home"));
+    let path = home.builds_file("a.test");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "not a list\n").unwrap();
+    let error = HomeLedger { home: &home }.highest_version(&meta("a.test")).unwrap_err();
+    assert_eq!(error.code, "sdt-builds-file");
+    assert!(error.detail.contains("builds"), "{}", error.detail);
+}
+
+#[test]
+fn an_error_of_a_file_starts_with_the_path_and_the_disk_is_74() {
+    let refused = failure_of("old.sdt", &SdtError::input("sdt-x", "this is wrong"));
+    assert_eq!((refused.exit, refused.code.as_str()), (exit::REFUSED, "sdt-x"));
+    assert!(refused.message.starts_with("old.sdt: "), "{}", refused.message);
+    assert_eq!(failure_of("old.sdt", &SdtError::io("the disk")).exit, exit::IO);
+}
+
+#[cfg(unix)]
+#[test]
+fn init_leaves_a_link_that_is_in_the_way_as_it_is() {
+    let dir = TempDir::new("azproxy-packager");
+    let target = dir.path().join("elsewhere.txt");
+    std::fs::write(&target, b"keep").unwrap();
+    let folder = dir.path().join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&target, folder.join("index.html")).unwrap();
+    let mut out = Vec::new();
+    init(templates::find("static").unwrap(), &folder.display().to_string(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains(&format!("kept {} (it is there already)", folder.join("index.html").display())), "{text}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep", "nothing was written through the link");
+    assert!(folder.join("sdt.toml").is_file());
+}

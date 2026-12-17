@@ -124,8 +124,84 @@ impl Content for DiskFile {
     }
 
     fn read(&self) -> Result<Vec<u8>> {
-        std::fs::read(&self.0).map_err(|error| SdtError::io(format!("{} cannot be read: {error}", self.0.display())))
+        read_plain_file(&self.0, None, crate::limits::Limits::hard().entry_bytes)
     }
+}
+
+/// Opens one plain file that an earlier walk saw, and no other thing that now stands at its path (finding S10 of the scan of 2026-12-17).
+///
+/// The file is opened first and looked at second: the handle must be a plain file, the path must still be a plain file (not a link that
+/// was put there after the walk), and on a system with inode numbers both must be the same file. `expected` is the length the walk saw; a
+/// file that is another length now has changed.
+///
+/// # Errors
+///
+/// `sdt-folder-link` for a link, `sdt-folder-kind` for something that is not a plain file, `sdt-input-changed` for a file that is not the
+/// one the walk saw, `sdt-io` when it cannot be opened.
+pub fn open_plain_file(path: &std::path::Path, expected: Option<u64>) -> Result<(File, u64)> {
+    let shown = path.display();
+    let io = |error: &std::io::Error| SdtError::io(format!("{shown} cannot be read: {error}"));
+    let file = File::open(path).map_err(|error| io(&error))?;
+    let handle = file.metadata().map_err(|error| io(&error))?;
+    let named = std::fs::symlink_metadata(path).map_err(|error| io(&error))?;
+    if named.file_type().is_symlink() {
+        return Err(SdtError::input("sdt-folder-link", format!("{shown} is a link now: a page holds files, not links")));
+    }
+    if !handle.is_file() || !named.is_file() {
+        return Err(SdtError::input("sdt-folder-kind", format!("{shown} is neither a file nor a folder")));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (handle.dev(), handle.ino()) != (named.dev(), named.ino()) {
+            return Err(SdtError::input("sdt-input-changed", format!("the file {shown} was replaced while it was packed: package again")));
+        }
+    }
+    if expected.is_some_and(|length| length != handle.len()) {
+        return Err(SdtError::input("sdt-input-changed", format!("the file {shown} changed while it was packed: package again")));
+    }
+    Ok((file, handle.len()))
+}
+
+/// Reads one plain file as [`open_plain_file`] opens it. At most `cap` bytes are read, and one byte more is how a file that grew is found.
+///
+/// # Errors
+///
+/// What [`open_plain_file`] returns, `sdt-too-large` (entry-bytes) over `cap`, `sdt-io` when it cannot be read.
+pub fn read_plain_file(path: &std::path::Path, expected: Option<u64>, cap: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let shown = path.display();
+    let (file, length) = open_plain_file(path, expected)?;
+    let over = || {
+        SdtError::cap(
+            "entry-bytes",
+            format!("{shown} unpacks to more than {}", crate::limits::bytes_text(cap)),
+            crate::limits::raise_text(cap, cap.saturating_add(1), crate::limits::Limits::hard().entry_bytes, true),
+            "",
+        )
+    };
+    if length > cap {
+        return Err(over());
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| SdtError::io(format!("{shown} cannot be read: {error}")))?;
+    if bytes.len() as u64 > cap {
+        return Err(over());
+    }
+    Ok(bytes)
+}
+
+/// The first `n` bytes (fewer for a shorter file) of one plain file, opened as [`open_plain_file`] does.
+///
+/// # Errors
+///
+/// What [`open_plain_file`] returns, `sdt-io` when it cannot be read.
+pub fn read_plain_prefix(path: &std::path::Path, expected: Option<u64>, n: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let (file, _) = open_plain_file(path, expected)?;
+    let mut bytes = Vec::with_capacity(n);
+    file.take(n as u64).read_to_end(&mut bytes).map_err(|error| SdtError::io(format!("{} cannot be read: {error}", path.display())))?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

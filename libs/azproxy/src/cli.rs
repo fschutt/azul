@@ -27,6 +27,7 @@ use crate::{
     limits::Limits,
     machines, networks,
     package::{self, Recipients, Request},
+    packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
     records::{self, Body, PageState, PreviewGrant},
@@ -63,7 +64,7 @@ fn no_ssh() -> Failure {
     Failure::new(exit::REFUSED, "no-ssh", "this build of azproxy runs on a server and has no ssh part. Use the full program on your own computer (the default build)")
 }
 
-fn home_of(env: &Env) -> Result<Home, Failure> {
+pub(crate) fn home_of(env: &Env) -> Result<Home, Failure> {
     env.home.clone().map(|dir| Home::new(dir).with_keychain(env.keychain.clone())).ok_or_else(|| Failure::config("no-home", "there is no folder for the records of azproxy: set AZPROXY_HOME, or HOME"))
 }
 
@@ -107,7 +108,7 @@ fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
     Ok(limits)
 }
 
-fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
+pub(crate) fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
@@ -245,31 +246,6 @@ fn packaged_line(folder: &str, to: Recipients<'_>, made: &package::Packaged) -> 
         Recipients::Network(network) => format!(" for the network {network} ({}, epoch {})", if made.proxies == 1 { "1 proxy".to_string() } else { format!("{} proxies", made.proxies) }, made.epoch),
     };
     format!("packaged {folder}{who}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n", made.files, made.bytes, made.version, &azlin_sdt::text::hex(&made.root)[..16], azlin_sdt::text::hex(&made.publisher))
-}
-
-fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("package: the folder is needed. Try: azproxy help package"))?;
-    let to = match (parsed.value("proxy"), parsed.value("network")) {
-        (Some(_), Some(_)) => return Err(Failure::usage("package: give --proxy or --network, not both")),
-        (None, None) => return Err(Failure::usage("package: say which proxy the file is for: --proxy NAME, or which network: --network NAME")),
-        (Some(proxy), None) => Recipients::Proxy(proxy),
-        (None, Some(network)) => Recipients::Network(network),
-    };
-    let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
-    let made = make_package(parsed, env, folder, target, to, parsed.value("site"), &[], err)?;
-    let next = match to {
-        Recipients::Proxy(proxy) => match home_of(env)?.record(proxy)?.object {
-            Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
-            Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
-            None => format!("Next: azproxy push {target} --proxy {proxy}"),
-        },
-        Recipients::Network(network) => {
-            let site = parsed.value("site").unwrap_or("HOST");
-            format!("Next: azproxy push {target} --network {network} --site {site}, or publish {target} at a public link and run: azproxy follow LINK --network {network} --site {site}")
-        }
-    };
-    say(out, &format!("{}{next}\n", packaged_line(folder, to, &made)))?;
-    Ok(exit::OK)
 }
 
 /// The site a command that works on a network needs.
@@ -1842,7 +1818,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "preview" => preview_command(&parsed, env, out, err),
         "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
-        "package" => package_command(&parsed, env, out, err),
+        "package" => packager::package_command(&parsed, env, out, err),
+        "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),
         "acme-check" => acme_check_command(&parsed, out),

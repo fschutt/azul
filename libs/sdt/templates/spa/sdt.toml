@@ -1,0 +1,38 @@
+# A single-page app built by Vite, React or Vue. Make the project in this folder with its own tool, then build it:
+#   npm create vite@latest .
+#   npm install && npm run build
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder the build writes.
+root = "dist"
+
+[routes]
+index = ["index.html"]
+
+[[rewrite]]
+# A path that is no file shows the app, which reads the path itself.
+from = "/*"
+to = "/index.html"
+only_if_missing = true
+
+[[cache]]
+# The build gives each file under /assets/ a name that changes with its content, so it is kept for a year.
+match = "/assets/*"
+ttl = "1y"
+immutable = true
+
+[[cache]]
+match = "/index.html"
+ttl = "0"
+revalidate = true
+
+[optimize]
+variants = ["br", "gzip"]
+hashed_names = ["/assets/*"]
