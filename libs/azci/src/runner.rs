@@ -89,12 +89,19 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     for package in &spec.packages {
         args.extend(["--use".to_string(), package.clone()]);
     }
-    // what the job names stays; the defaults of the tools only fill in
-    let defaults = wanted
-        .variables
-        .into_iter()
-        .filter(|(name, _)| !spec.variables.iter().any(|(there, _)| there == name));
-    for (name, value) in spec.variables.iter().cloned().chain(defaults) {
+    // what the job names stays; the defaults of the tools fill in, and RUBYOPT takes its default after the value of the job
+    let mut variables = spec.variables.clone();
+    for (name, value) in wanted.variables {
+        match variables.iter_mut().find(|(there, _)| *there == name) {
+            Some((_, named)) if name == "RUBYOPT" => {
+                named.push(' ');
+                named.push_str(&value);
+            }
+            Some(_) => {}
+            None => variables.push((name, value)),
+        }
+    }
+    for (name, value) in variables {
         args.extend(["--env".to_string(), format!("{name}={value}")]);
     }
     if let Some(work) = work {

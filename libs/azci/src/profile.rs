@@ -44,7 +44,7 @@ pub struct Runs {
 /// ruby and gem are programs of wasm32-unknown-wasip1: such a program starts in the folder `/`
 /// whatever folder the shell is in. `ruby -C "$PWD"` moves a ruby command to the folder of the
 /// shell before it opens its script, and RUBYOPT loads `azci-cwd.rb` of the package, which does
-/// the same for the commands that start the program without the function (gem, make, xargs).
+/// the same for the commands that start the program directly (gem, make, xargs).
 /// RUBYOPT also loads rubygems, which a ruby.wasm leaves unloaded, so `require "rubygems/package"`
 /// and `Gem::Specification` work as on a machine with its own Ruby.
 static RUNS: [Runs; 3] = [

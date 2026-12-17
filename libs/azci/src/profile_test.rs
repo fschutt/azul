@@ -105,6 +105,24 @@ fn ruby_loads_the_file_that_moves_it_to_the_folder_of_the_shell_and_gets_a_funct
     assert!(defaults(["cargo", "rustc"]).shell.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn the_function_for_ruby_starts_the_program_in_the_folder_of_the_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-profile-ruby-{}", std::process::id()));
+    let (bin, work) = (top.join("bin"), top.join("work dir"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let stub = bin.join("ruby");
+    std::fs::write(&stub, "#!/bin/sh\necho \"$@\"\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let work = std::fs::canonicalize(&work).unwrap();
+    let line = format!("{}\nruby -c a.rb", defaults(["ruby"]).shell.join("\n"));
+    let path = format!("{}:{}", std::fs::canonicalize(&bin).unwrap().display(), std::env::var("PATH").unwrap_or_default());
+    let out = std::process::Command::new("sh").args(["-c", &line]).current_dir(&work).env("PATH", path).env("PWD", &work).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), format!("-C {} -c a.rb", work.display()));
+}
+
 #[test]
 fn only_the_named_files_and_the_bundle_are_sent() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR"))
