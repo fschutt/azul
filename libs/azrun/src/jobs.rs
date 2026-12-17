@@ -13,7 +13,7 @@ use std::{
 
 use azlin_sdt::sitemeta_run::{Job, When};
 
-use crate::{child, instance::Instance};
+use crate::{child, instance::Instance, mounts};
 
 /// How a job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +55,12 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
             return JobResult { name, code: None, timed_out: false, skipped: true, note: format!("the gate was not free in {} seconds", wait.as_secs()) };
         }
     };
+    if places_of(instance) == instance.gate().total() {
+        let cleared = mounts::clear_stale_locks(instance.mounts());
+        if cleared > 0 {
+            logs.line("job", &format!("{name}: {cleared} lock(s) that an ended process left on a database removed"));
+        }
+    }
     let line = match instance.job_line(&job.command) {
         Ok(line) => line,
         Err(error) => {

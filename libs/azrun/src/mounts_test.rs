@@ -116,3 +116,33 @@ fn the_quota_check_looks_at_the_live_folders_only() {
     assert!(found[0].1.over);
     assert!(live[1].host.join(quota::FULL_MARKER).is_file());
 }
+
+#[test]
+fn a_lock_folder_that_an_ended_process_left_next_to_a_sqlite_file_is_the_only_thing_removed() {
+    let scratch = Scratch::new("mounts-locks");
+    let plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
+    let paths = prepare(&home(&scratch), &plan, false, 1000).unwrap();
+    let db = &paths[1].host;
+    let sqlite = |name: &str| {
+        let mut bytes = b"SQLite format 3\0".to_vec();
+        bytes.extend_from_slice(&[0u8; 100]);
+        fs::write(db.join(name), bytes).unwrap();
+    };
+    sqlite(".ht.sqlite");
+    fs::create_dir(db.join(".ht.sqlite.lock")).unwrap();
+    sqlite("held.sqlite");
+    fs::create_dir(db.join("held.sqlite.lock")).unwrap();
+    fs::write(db.join("held.sqlite.lock/owner"), b"x").unwrap();
+    fs::write(db.join("notes.txt"), b"not a database").unwrap();
+    fs::create_dir(db.join("notes.txt.lock")).unwrap();
+    sqlite("file.sqlite");
+    fs::write(db.join("file.sqlite.lock"), b"a file").unwrap();
+    fs::create_dir(db.join("orphan.sqlite.lock")).unwrap();
+    assert_eq!(clear_stale_locks(&paths), 1);
+    assert!(!db.join(".ht.sqlite.lock").exists() && db.join(".ht.sqlite").is_file());
+    for stays in ["held.sqlite.lock", "notes.txt.lock", "file.sqlite.lock", "orphan.sqlite.lock"] {
+        assert!(db.join(stays).exists(), "{stays} stays");
+    }
+    assert_eq!(clear_stale_locks(&paths), 0, "a second look finds no lock");
+    assert_eq!(clear_stale_locks(&paths[..1]), 0, "the tree of the version is not looked at");
+}

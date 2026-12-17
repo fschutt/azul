@@ -376,6 +376,21 @@ impl Instance {
         self.site.logs.line("runner", &format!("v{}: {text}", self.plan.version));
     }
 
+    /// Before each start of the app: a lock that an ended process left on a database is removed, when every place of the gate is free for a
+    /// moment (a start that finds the site busy leaves the locks to the next job).
+    fn clear_stale_locks(&self) {
+        if crate::jobs::places_of(self) != self.site.gate.total() {
+            return;
+        }
+        if let Ok(permit) = self.site.gate.acquire(self.site.gate.total(), 1000, Duration::from_secs(2)) {
+            let cleared = mounts::clear_stale_locks(&self.mounts);
+            drop(permit);
+            if cleared > 0 {
+                self.note(&format!("{cleared} lock(s) that an ended process left on a database removed"));
+            }
+        }
+    }
+
     fn supervise(self: Arc<Instance>) {
         let limits = self.ctx.limits.clone();
         let mut failures: VecDeque<Instant> = VecDeque::new();
@@ -396,6 +411,7 @@ impl Instance {
                     return;
                 }
             };
+            self.clear_stale_locks();
             self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
             let started = Instant::now();
             let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes) {

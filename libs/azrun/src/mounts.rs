@@ -156,6 +156,33 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Removes the lock that SQLite leaves on a database when a process ends without letting it go. The engine has no file locks, so SQLite
+/// locks with a folder named after the database (`NAME.lock`), and a process that the runner ended leaves it there: every later open waits
+/// for the busy time and answers "database is locked". The caller holds every place of the gate of the site, so no process of the site has
+/// a database open and a lock that is here is stale. Only an empty folder `NAME.lock` next to a file `NAME` that starts as a SQLite file goes.
+/// Returns how many folders were removed.
+#[must_use]
+pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
+    let mut removed = 0;
+    for path in paths.iter().filter(|path| path.persist.is_some()) {
+        let Ok(entries) = fs::read_dir(&path.host) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".lock").filter(|stem| !stem.is_empty()) else { continue };
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_sqlite_file(&path.host.join(stem)) && fs::remove_dir(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+fn is_sqlite_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
+}
+
 /// The quota check of every persistent folder of the live site. Returns the marker state of each folder.
 #[must_use]
 pub fn check_quotas(paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {
