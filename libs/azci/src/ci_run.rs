@@ -15,8 +15,9 @@
 //! code is 0 when every job passed, was unchanged or was left out on purpose, 1 when a job failed and 3 when a job could not run here.
 
 use std::{
-    collections::BTreeSet,
-    fs,
+    collections::{BTreeSet, VecDeque},
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -35,6 +36,7 @@ use crate::{
     job_run::{self, Act},
     runner, system,
     plan,
+    terminal::plain,
     verdict::{self, JobVerdict, Lane},
     workflow::{Job, Os, Workflow},
 };
@@ -42,6 +44,13 @@ use crate::{
 /// The most jobs of one run, and the most that start at one time.
 const MOST_JOBS: usize = 5000;
 const MOST_SLOTS: usize = 256;
+/// The most of the report of a job that the driver reads, and of a file that holds a process id or a code.
+const MOST_REPORT_BYTES: u64 = 16 * 1024 * 1024;
+const MOST_CONTROL_BYTES: u64 = 64;
+/// The log of a job is read by line: a line is kept up to this size, the last lines are kept, and so are the lines about caches.
+const MOST_LINE_BYTES: u64 = 4096;
+const LAST_LINES: usize = 64;
+const MOST_CACHE_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// How long the driver sleeps when no job has changed its state.
 const PAUSE: Duration = Duration::from_millis(500);
 
@@ -52,10 +61,10 @@ const PAUSE: Duration = Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fate {
     Run,
-    /// The job only calls another workflow, whose jobs are in the run: it has no steps of its own.
-    Calls(String),
-    /// Left out on purpose, and why: its `if:` is false, it publishes, it reads what only GitHub has.
+    /// Left out on purpose, and why: its `if:` is false, or it publishes.
     Skip(String),
+    /// Left out because only GitHub runs it (a marketplace action, a secret that is held there): the run ends with exit 3.
+    Lane(String),
     /// It cannot run on this machine, and what it needs.
     Block(String),
 }
@@ -153,7 +162,10 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
         return Fate::Skip("its `if:` is false for this event".to_string());
     }
     if let Some(file) = &job.reusable {
-        return Fate::Calls(format!("it calls {file}; the jobs of that file are in the run"));
+        // a call that was read is replaced by the jobs of the called file: a call that is left here is unread
+        let prefix = format!("{}: ", job.id);
+        let cause = workflow.diagnostics.iter().find_map(|d| d.strip_prefix(prefix.as_str())).unwrap_or("that file is not read");
+        return Fate::Block(format!("it calls {file}, whose jobs are not in this run: {cause}"));
     }
     match job_run::plan_with(workflow, job, Unknown::Skip, listing) {
         Ok(plan) => {
@@ -176,7 +188,7 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
     }
     match verdict {
         Some(v) if v.lane == Lane::Wasm => Fate::Run,
-        Some(v) if v.lane == Lane::GitHubOnly => Fate::Skip(format!("{}: {}", v.lane.phrase(), first_blocker(v))),
+        Some(v) if v.lane == Lane::GitHubOnly => Fate::Lane(format!("{}: {}", v.lane.phrase(), first_blocker(v))),
         Some(v) => Fate::Block(format!("{}: {}", v.lane.phrase(), first_blocker(v))),
         None => Fate::Run,
     }
@@ -236,6 +248,8 @@ pub enum Final {
     Passed,
     Failed(String),
     Skipped(String),
+    /// Left out because only GitHub runs it, or because a job it needs was left out for that reason.
+    Lane(String),
     Blocked(String),
     /// The same job passed on this node in the run with this code: it was not started again.
     Unchanged(Code),
@@ -247,7 +261,7 @@ impl Final {
             Final::Passed => "passed",
             Final::Unchanged(_) => "unchanged",
             Final::Failed(_) => "failed",
-            Final::Skipped(_) => "skipped",
+            Final::Skipped(_) | Final::Lane(_) => "skipped",
             Final::Blocked(_) => "blocked",
         }
     }
@@ -258,7 +272,7 @@ impl Final {
             Final::Passed => "passed",
             Final::Unchanged(_) => "was unchanged",
             Final::Failed(_) => "failed",
-            Final::Skipped(_) => "was left out",
+            Final::Skipped(_) | Final::Lane(_) => "was left out",
             Final::Blocked(_) => "could not run",
         }
     }
@@ -266,7 +280,7 @@ impl Final {
     pub fn reason(&self) -> &str {
         match self {
             Final::Passed | Final::Unchanged(_) => "",
-            Final::Failed(why) | Final::Skipped(why) | Final::Blocked(why) => why,
+            Final::Failed(why) | Final::Skipped(why) | Final::Lane(why) | Final::Blocked(why) => why,
         }
     }
 }
@@ -320,7 +334,8 @@ enum State {
 enum Wait {
     Ready,
     Pending,
-    Broken(String),
+    /// The reason, and whether the job needs one that only GitHub runs.
+    Broken(String, bool),
 }
 
 fn wait_of(entries: &[Entry], state: &[State], at: usize) -> Wait {
@@ -328,11 +343,13 @@ fn wait_of(entries: &[Entry], state: &[State], at: usize) -> Wait {
     let mut pending = false;
     for need in &entry.needs {
         let Some(index) = entries.iter().position(|e| e.id == *need) else {
-            return Wait::Broken(format!("it needs {need}, which is not in this run"));
+            return Wait::Broken(format!("it needs {need}, which is not in this run"), false);
         };
         match &state[index] {
             State::Done(done) if matches!(done.end, Final::Passed | Final::Unchanged(_)) => {}
-            State::Done(done) if !entry.always => return Wait::Broken(format!("it needs {need}, which {}", done.end.past())),
+            State::Done(done) if !entry.always => {
+                return Wait::Broken(format!("it needs {need}, which {}", done.end.past()), matches!(done.end, Final::Lane(_)));
+            }
             State::Done(_) => {}
             _ => pending = true,
         }
@@ -352,8 +369,8 @@ pub fn drive(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&s
         .iter()
         .map(|entry| match &entry.fate {
             Fate::Run => State::Waiting,
-            Fate::Calls(note) => State::Done(Done { note: note.clone(), ..Done::without_running(Final::Passed) }),
             Fate::Skip(why) => State::Done(Done::without_running(Final::Skipped(why.clone()))),
+            Fate::Lane(why) => State::Done(Done::without_running(Final::Lane(why.clone()))),
             Fate::Block(why) => State::Done(Done::without_running(Final::Blocked(why.clone()))),
         })
         .collect();
@@ -381,8 +398,9 @@ pub fn drive(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&s
             }
             match wait_of(entries, &state, at) {
                 Wait::Pending => continue,
-                Wait::Broken(why) => {
-                    state[at] = State::Done(Done::without_running(Final::Skipped(why)));
+                Wait::Broken(why, lane) => {
+                    let end = if lane { Final::Lane(why) } else { Final::Skipped(why) };
+                    state[at] = State::Done(Done::without_running(end));
                     moved = true;
                     continue;
                 }
@@ -481,7 +499,7 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
                 let cache = if done.cache.is_empty() { String::new() } else { format!("  [{}]", done.cache) };
                 format!("{why}{log}{cache}")
             }
-            Final::Skipped(why) | Final::Blocked(why) => why.clone(),
+            Final::Skipped(why) | Final::Lane(why) | Final::Blocked(why) => why.clone(),
         };
         let time = if matches!(done.end, Final::Unchanged(_)) || (done.job.is_none() && done.seconds == 0) { "-".to_string() } else { clock(done.seconds) };
         lines.push(format!("  {:<width$}  {:<7}  {:>8}  {}", entry.id, done.end.word(), time, detail));
@@ -496,7 +514,7 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
         count("blocked"),
         clock(wall_s)
     ));
-    lines.join("\n")
+    plain(&lines.join("\n"))
 }
 
 pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], wall_s: u64) -> Value {
@@ -513,11 +531,12 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], wa
     })
 }
 
-/// 0 when every job passed, was unchanged or was left out on purpose, 1 when one failed, 3 when one could not run here.
+/// 0 when every job passed, was unchanged or was left out on purpose, 1 when one failed, 3 when one is left unrun here (blocked,
+/// or only GitHub runs it).
 pub fn exit_code(done: &[Done]) -> u8 {
     if done.iter().any(|d| matches!(d.end, Final::Failed(_))) {
         1
-    } else if done.iter().any(|d| matches!(d.end, Final::Blocked(_))) {
+    } else if done.iter().any(|d| matches!(d.end, Final::Blocked(_) | Final::Lane(_))) {
         3
     } else {
         0
@@ -535,16 +554,17 @@ pub fn effective(entries: &[Entry]) -> Vec<Fate> {
             }
             for need in &entries[at].needs {
                 let broken = match entries.iter().position(|e| e.id == *need) {
-                    None => Some(format!("it needs {need}, which is not in this run")),
+                    None => Some((format!("it needs {need}, which is not in this run"), false)),
                     Some(i) => match &fates[i] {
-                        Fate::Run | Fate::Calls(_) => None,
-                        Fate::Skip(_) | Fate::Block(_) if entries[at].always => None,
-                        Fate::Skip(_) => Some(format!("it needs {need}, which was left out")),
-                        Fate::Block(_) => Some(format!("it needs {need}, which could not run")),
+                        Fate::Run => None,
+                        Fate::Skip(_) | Fate::Lane(_) | Fate::Block(_) if entries[at].always => None,
+                        Fate::Skip(_) => Some((format!("it needs {need}, which was left out"), false)),
+                        Fate::Lane(_) => Some((format!("it needs {need}, which was left out"), true)),
+                        Fate::Block(_) => Some((format!("it needs {need}, which could not run"), false)),
                     },
                 };
-                if let Some(why) = broken {
-                    fates[at] = Fate::Skip(why);
+                if let Some((why, lane)) = broken {
+                    fates[at] = if lane { Fate::Lane(why) } else { Fate::Skip(why) };
                     changed = true;
                     break;
                 }
@@ -579,7 +599,6 @@ pub enum DryStep {
     Ring,
     Skipped { id: String, why: String },
     Blocked { id: String, why: String },
-    Calls { id: String, why: String },
 }
 
 /// The plan as it would run: the jobs that start together, in groups of the free slots, with the node and the slot of each and what
@@ -632,9 +651,8 @@ pub fn dry_plan(entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Me
     for (entry, fate) in entries.iter().zip(&fates) {
         let id = entry.id.clone();
         match fate {
-            Fate::Skip(why) => steps.push(DryStep::Skipped { id, why: why.clone() }),
+            Fate::Skip(why) | Fate::Lane(why) => steps.push(DryStep::Skipped { id, why: why.clone() }),
             Fate::Block(why) => steps.push(DryStep::Blocked { id, why: why.clone() }),
-            Fate::Calls(why) => steps.push(DryStep::Calls { id, why: why.clone() }),
             Fate::Run => {}
         }
     }
@@ -660,10 +678,9 @@ pub fn dry_text(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
             DryStep::Ring => "  the remaining jobs wait for each other in a ring".to_string(),
             DryStep::Skipped { id, why } => format!("  skipped  {id}: {why}"),
             DryStep::Blocked { id, why } => format!("  blocked  {id}: {why}"),
-            DryStep::Calls { id, why } => format!("  calls another file  {id}: {why}"),
         });
     }
-    lines.join("\n")
+    plain(&lines.join("\n"))
 }
 
 /// The plan as JSON, the same lines as [`dry_text`] in the same order.
@@ -680,7 +697,6 @@ pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
             DryStep::Ring => json!({"kind": "ring"}),
             DryStep::Skipped { id, why } => json!({"kind": "skipped", "id": id, "reason": why}),
             DryStep::Blocked { id, why } => json!({"kind": "blocked", "id": id, "reason": why}),
-            DryStep::Calls { id, why } => json!({"kind": "calls", "id": id, "reason": why}),
         })
         .collect();
     json!({"v": 1, "dry": true, "event": event, "jobs": entries.len(), "slots": slots, "nodes": nodes, "plan": plan})
@@ -689,10 +705,69 @@ pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
 // ---------------------------------------------------------------------------------------------------------------
 // the real launcher: one `azci job` for each job
 
-/// A name that is safe as a file name.
+/// A name that is safe as a file name, and one name for one id: an id that is such a name keeps it, any other id (a character that
+/// a file name refuses, more than 80 characters, a dot at the start, or `run`, the name of a file of the run) becomes its
+/// first 64 safe characters, a dash and 8 hex digits of the digest of the whole id.
 pub fn slug(id: &str) -> String {
     let text: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
-    text.chars().take(80).collect()
+    let own = text == id && !text.is_empty() && text.chars().count() <= 80 && !text.starts_with('.') && text != "run";
+    if own {
+        return text;
+    }
+    let head: String = text.chars().take(64).enumerate().map(|(i, c)| if i == 0 && c == '.' { '_' } else { c }).collect();
+    format!("{head}-{}", &crate::dircache::hex_of(id.as_bytes())[..8])
+}
+
+/// A regular file of at most `most` bytes, as text: empty when it is missing, a link or another kind of entry.
+fn read_capped(path: &Path, most: u64) -> String {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if let Ok(file) = File::open(path) {
+        let _ = file.take(most).read_to_end(&mut bytes);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// What the end of a job reads of its log, however long the log is.
+#[derive(Default)]
+pub struct LogRead {
+    /// The lines about tools and compiled modules (the caches of the job).
+    pub about_caches: String,
+    /// The last lines.
+    pub last: String,
+}
+
+/// Reads a log by line: memory holds the lines about caches (up to 16 MiB), the last 64 lines, and one line at a time.
+pub fn read_log(path: &Path) -> LogRead {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return LogRead::default();
+    }
+    let Ok(file) = File::open(path) else { return LogRead::default() };
+    let mut reader = BufReader::new(file);
+    let mut about = String::new();
+    let mut last: VecDeque<String> = VecDeque::new();
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.by_ref().take(MOST_LINE_BYTES).read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&raw).into_owned();
+        if about.len() < MOST_CACHE_LINE_BYTES && ci_cache::LOG_NEEDLES.iter().any(|needle| line.contains(needle)) {
+            about.push_str(&line);
+            if !line.ends_with('\n') {
+                about.push('\n');
+            }
+        }
+        if last.len() == LAST_LINES {
+            last.pop_front();
+        }
+        last.push_back(line);
+    }
+    LogRead { about_caches: about, last: last.into_iter().collect() }
 }
 
 /// How a job ended, from the exit code of `azci job` and its JSON report.
@@ -701,7 +776,7 @@ pub fn outcome_of(exit: Option<i32>, report: &str) -> (Final, String) {
     let steps = doc["steps"].as_array().cloned().unwrap_or_default();
     let step_with = |state: &str| steps.iter().find(|s| s["state"] == state).map(|s| {
         let reason = s["reason"].as_str().filter(|r| !r.is_empty()).map_or(String::new(), |r| format!(": {r}"));
-        format!("step {} {}{reason}", s["n"], s["label"].as_str().unwrap_or(""))
+        plain(&format!("step {} {}{reason}", s["n"], s["label"].as_str().unwrap_or("")))
     });
     match exit {
         Some(0) => {
@@ -722,7 +797,7 @@ pub fn outcome_with_log(exit: Option<i32>, report: &str, log: &str) -> (Final, S
     let (end, note) = outcome_of(exit, report);
     if report.trim().is_empty() && matches!(end, Final::Failed(_)) {
         if let Some(line) = log.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
-            let line: String = line.trim_start_matches("AzCI: ").chars().take(300).collect();
+            let line: String = plain(line.trim_start_matches("AzCI: ")).chars().take(300).collect();
             let how = exit.map_or("a signal".to_string(), |c| format!("exit {c}"));
             return (Final::Failed(format!("azci job ended with {how}: {line}")), note);
         }
@@ -757,12 +832,12 @@ struct Child1 {
 impl Running for Child1 {
     fn poll(&mut self) -> Option<Done> {
         let status = self.child.try_wait().ok().flatten()?;
-        let report = fs::read_to_string(&self.report).unwrap_or_default();
-        let log = fs::read_to_string(&self.log).unwrap_or_default();
-        let (end, note) = outcome_with_log(status.code(), &report, &log);
-        let job = fs::read_to_string(&self.code).ok().and_then(|t| Code::parse(t.trim()));
+        let report = read_capped(&self.report, MOST_REPORT_BYTES);
+        let log = read_log(&self.log);
+        let (end, note) = outcome_with_log(status.code(), &report, &log.last);
+        let job = Code::parse(read_capped(&self.code, MOST_CONTROL_BYTES).trim());
         let doc: Value = serde_json::from_str(&report).unwrap_or(Value::Null);
-        let cache = ci_cache::cache_note(&log, &doc);
+        let cache = ci_cache::cache_note(&log.about_caches, &doc);
         let art = fs::read_dir(&self.art).is_ok_and(|mut d| d.next().is_some()).then(|| self.art.clone());
         Some(Done { end, seconds: self.began.elapsed().as_secs(), job, node: String::new(), note, cache, art })
     }
@@ -1161,7 +1236,10 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| Some((e.file_name().into_string().ok()?, fs::read_to_string(e.path()).ok()?)))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            (name.ends_with(".pid") || name.ends_with(".code")).then(|| (name, read_capped(&e.path(), MOST_CONTROL_BYTES)))
+        })
         .collect();
     // the jobs first, so that no job starts again, then the driver
     for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".pid") && n != "run.pid") {
@@ -1212,7 +1290,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
         if state == "running" {
             lines.push(format!("Next: azci cancel {run} stops it"));
         }
-        return Ok(lines.join("\n"));
+        return Ok(plain(&lines.join("\n")));
     }
     // newest first: by the time the folder was made
     let mut runs: Vec<(std::time::SystemTime, Code)> = fs::read_dir(&root)

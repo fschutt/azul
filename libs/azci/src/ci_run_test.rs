@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::*;
@@ -148,7 +149,7 @@ fn each_job_is_run_left_out_or_blocked_and_says_why() {
     assert!(why.contains("publishes") && why.contains("step 1"), "{why}");
     let Fate::Block(why) = fate(&entries, "mac") else { panic!("{:?}", fate(&entries, "mac")) };
     assert!(why.contains("runs on macOS") && why.contains("node of that system"), "{why}");
-    let Fate::Skip(why) = fate(&entries, "secret") else { panic!("{:?}", fate(&entries, "secret")) };
+    let Fate::Lane(why) = fate(&entries, "secret") else { panic!("{:?}", fate(&entries, "secret")) };
     assert!(why.starts_with("GitHub-only") && why.contains("step 1") && why.contains("DEPLOY_TOKEN"), "{why}");
     let Fate::Skip(why) = fate(&entries, "gone") else { panic!("{:?}", fate(&entries, "gone")) };
     assert!(why.contains("`if:` is false"), "{why}");
@@ -160,7 +161,7 @@ fn each_job_is_run_left_out_or_blocked_and_says_why() {
 fn a_blocked_or_left_out_job_never_has_an_empty_reason() {
     for entry in planned(FLOW) {
         match &entry.fate {
-            Fate::Skip(why) | Fate::Block(why) | Fate::Calls(why) => assert!(why.len() > 10, "{}: {why:?}", entry.id),
+            Fate::Skip(why) | Fate::Lane(why) | Fate::Block(why) => assert!(why.len() > 10, "{}: {why:?}", entry.id),
             Fate::Run => {}
         }
     }
@@ -347,19 +348,51 @@ fn a_need_that_is_not_in_the_run_is_said() {
 }
 
 #[test]
-fn left_out_and_blocked_jobs_are_not_started_and_a_call_counts_as_passed() {
+fn left_out_and_blocked_jobs_stay_unstarted() {
     let mut skipped = entry("skipped", &[]);
     skipped.fate = Fate::Skip("it publishes".to_string());
     let mut blocked = entry("blocked", &[]);
     blocked.fate = Fate::Block("it runs on macOS".to_string());
-    let mut calls = entry("calls", &[]);
-    calls.fate = Fate::Calls("it calls x.yml".to_string());
-    let entries = vec![skipped, blocked, calls, entry("after_call", &["calls"])];
+    let entries = vec![skipped, blocked, entry("after", &[])];
     let (done, log) = go(&entries, 2, &[]);
     assert_eq!(done[0].end, Final::Skipped("it publishes".to_string()));
     assert_eq!(done[1].end, Final::Blocked("it runs on macOS".to_string()));
+    assert_eq!(log.borrow().started, ["after"]);
+    // the text says the same things
+    let text = dry_text("ci:push", &entries, 2, &["here", "box"], &Memo::default(), true);
+    assert!(text.contains("skipped  skipped: it publishes") && text.contains("blocked  blocked: it runs on macOS"), "{text}");
+}
+
+#[test]
+fn a_job_that_only_github_runs_and_the_jobs_after_it_end_the_run_with_exit_3() {
+    let mut lane = entry("scan", &[]);
+    lane.fate = Fate::Lane("GitHub-only: step 1 `uses: vendor/scan@v1`: a marketplace action".to_string());
+    let entries = vec![lane, entry("deploy", &["scan"]), entry("lint", &[])];
+    let (done, log) = go(&entries, 2, &[]);
+    assert!(matches!(&done[0].end, Final::Lane(why) if why.contains("marketplace action")), "{:?}", done[0].end);
+    assert_eq!(done[1].end, Final::Lane("it needs scan, which was left out".to_string()));
     assert_eq!(done[2].end, Final::Passed);
-    assert_eq!(log.borrow().started, ["after_call"]);
+    assert_eq!(log.borrow().started, ["lint"]);
+    assert_eq!(done[0].end.word(), "skipped");
+    assert_eq!(exit_code(&done), 3);
+    let fates = effective(&entries);
+    assert!(matches!(&fates[1], Fate::Lane(why) if why == "it needs scan, which was left out"), "{:?}", fates[1]);
+}
+
+#[test]
+fn a_job_left_out_by_its_workflow_keeps_the_exit_code_at_0() {
+    let mut off = entry("off", &[]);
+    off.fate = Fate::Skip("its `if:` is false for this event".to_string());
+    let entries = vec![off, entry("after_off", &["off"]), entry("lint", &[])];
+    let (done, _) = go(&entries, 2, &[]);
+    assert_eq!(done[0].end.word(), "skipped");
+    assert_eq!(done[1].end.word(), "skipped");
+    assert_eq!(exit_code(&done), 0);
+    let mut failed_and_lane = done.clone();
+    failed_and_lane[2] = Done::without_running(Final::Lane("only GitHub runs it".to_string()));
+    assert_eq!(exit_code(&failed_and_lane), 3);
+    failed_and_lane[1] = Done::without_running(Final::Failed("exit 1".to_string()));
+    assert_eq!(exit_code(&failed_and_lane), 1);
 }
 
 #[test]
@@ -486,6 +519,40 @@ fn the_summary_of_a_run_with_a_blocked_job_ends_with_the_counts() {
 }
 
 #[test]
+fn a_step_name_with_an_escape_sequence_reaches_the_summary_as_plain_text() {
+    let clip = "\u{1b}]52;c;aGVsbG8=\u{7}";
+    let report = serde_json::json!({"steps": [{"n": 3, "label": format!("deploy{clip}here"), "state": "failed", "reason": "exit 1\u{1b}[2J"}]});
+    let (outcome, _) = outcome_of(Some(1), &report.to_string());
+    let Final::Failed(why) = &outcome else { panic!("{outcome:?}") };
+    assert_eq!(why, "step 3 deployhere: exit 1");
+    let (entries, mut done) = finished();
+    done[1].end = outcome;
+    let text = summary(c(7), "ci:push", &entries, &done, 4, 150);
+    assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
+    let named = Entry { id: format!("build{clip}\u{1b}[31m"), ..entry("x", &[]) };
+    let plan = dry_text("ci:push", &[named], 2, &["here"], &Memo::default(), true);
+    assert!(!plan.contains('\u{1b}') && !plan.contains('\u{7}'), "{plan:?}");
+}
+
+#[test]
+fn the_last_line_of_a_log_reaches_the_reason_as_plain_text() {
+    let (end, _) = outcome_with_log(Some(1), "", "start\n\u{1b}]0;owned\u{7}panic: it broke\u{1b}[0m\n");
+    assert_eq!(end, Final::Failed("azci job ended with exit 1: panic: it broke".to_string()));
+}
+
+#[test]
+fn the_status_of_a_run_shows_job_ids_and_reasons_as_plain_text() {
+    let store = store_in("statusplain");
+    let dir = store.root.join("ci").join(c(5).to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let doc = serde_json::json!({"event": "ci:push", "jobs": [{"id": "lint\u{1b}]52;c;AAAA\u{7}", "state": "failed", "reason": "step 2\u{1b}[2J", "job": null}]});
+    fs::write(dir.join("run.json"), doc.to_string()).unwrap();
+    let text = status_text(&store, Some(c(5))).unwrap();
+    assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
+    assert!(text.contains("  lint  failed  step 2"), "{text:?}");
+}
+
+#[test]
 fn an_unchanged_job_says_since_which_run_and_is_counted_apart() {
     let entries = vec![entry("build", &[]), entry("test", &[])];
     let done = vec![
@@ -592,12 +659,74 @@ fn the_dry_plan_as_json_has_the_same_lines_as_the_text() {
     assert_eq!(text.lines().count(), plan.len() + 1);
 }
 
+const CALLS: &str = "jobs:
+  scan:
+    uses: owner/repo/.github/workflows/scan.yml@v1
+  deploy:
+    needs: scan
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+";
+
+fn called_folder(name: &str) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-run-{name}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    root
+}
+
+/// The entries of a workflow whose calls are read from the checkout `root`.
+fn planned_called(text: &str, root: &Path) -> Vec<Entry> {
+    let options = Options { root: Some(root.to_path_buf()), ..Options::default() };
+    let mut workflow = workflow::read(text, "w.yml", &options).unwrap();
+    workflow.include_called(&options);
+    let catalogue = sample();
+    let report = check(&workflow, &catalogue, None);
+    let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+    entries_of(Path::new("w.yml"), &workflow, &report, &verdicts, &catalogue, &Listing::new(root))
+}
+
 #[test]
-fn a_job_that_calls_another_file_is_said_so() {
-    let mut calls = entry("call", &[]);
-    calls.fate = Fate::Calls("it calls x.yml".to_string());
-    let text = dry_text("ci:push", &[calls], 2, &["here"], &Memo::default(), true);
-    assert!(text.contains("calls another file  call: it calls x.yml"), "{text}");
+fn a_call_of_a_workflow_that_is_absent_from_the_checkout_is_blocked_and_the_job_after_it_is_left_out() {
+    let root = called_folder("call-missing");
+    let entries = planned_called(CALLS, &root);
+    let Fate::Block(why) = fate(&entries, "scan") else { panic!("{:?}", fate(&entries, "scan")) };
+    assert!(why.contains("owner/repo/.github/workflows/scan.yml@v1") && why.contains("whose jobs are not in this run"), "{why}");
+    let fates = effective(&entries);
+    assert_eq!(fates[1], Fate::Skip("it needs scan, which could not run".to_string()));
+    let (done, log) = go(&entries, 2, &[]);
+    assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("scan.yml@v1")), "{:?}", done[0].end);
+    assert!(log.borrow().started.is_empty(), "{:?}", log.borrow().started);
+    assert_eq!(exit_code(&done), 3);
+    let text = dry_text("ci:push", &entries, 2, &["here"], &Memo::default(), true);
+    assert!(text.contains("blocked  scan: it calls owner/repo/.github/workflows/scan.yml@v1"), "{text}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_called_file_that_fails_to_read_blocks_the_call_with_the_cause() {
+    let root = called_folder("call-broken");
+    fs::write(root.join(".github/workflows/bad.yml"), "on: [workflow_call]\njobs: [this is: broken, a map\n").unwrap();
+    let text = CALLS.replace("owner/repo/.github/workflows/scan.yml@v1", "./.github/workflows/bad.yml");
+    let entries = planned_called(&text, &root);
+    let Fate::Block(why) = fate(&entries, "scan") else { panic!("{:?}", fate(&entries, "scan")) };
+    assert!(why.contains("./.github/workflows/bad.yml") && !why.contains("that file is not read"), "{why}");
+    assert_eq!(exit_code(&go(&entries, 2, &[]).0), 3);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_call_that_was_read_is_replaced_by_the_jobs_of_the_called_file() {
+    let root = called_folder("call-read");
+    fs::write(root.join(".github/workflows/part.yml"), "on: workflow_call\njobs:\n  inner:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n").unwrap();
+    let text = CALLS.replace("owner/repo/.github/workflows/scan.yml@v1", "./.github/workflows/part.yml");
+    let entries = planned_called(&text, &root);
+    let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["scan / inner", "deploy"]);
+    assert_eq!(fate(&entries, "scan / inner"), &Fate::Run);
+    assert_eq!(entries[1].needs, ["scan / inner"]);
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -706,10 +835,33 @@ fn each_run_has_a_code_of_its_own_and_a_folder_named_by_it() {
 }
 
 #[test]
-fn a_job_id_is_a_safe_file_name() {
-    assert_eq!(slug("test[ubuntu, 1.80]"), "test_ubuntu__1.80_");
-    assert_eq!(slug("demos / build"), "demos___build");
-    assert_eq!(slug(&"x".repeat(200)).len(), 80);
+fn a_job_id_that_is_a_safe_file_name_keeps_it() {
+    assert_eq!(slug("build"), "build");
+    assert_eq!(slug("lint_2.0-x"), "lint_2.0-x");
+    assert_eq!(slug(&"x".repeat(80)), "x".repeat(80));
+}
+
+#[test]
+fn another_job_id_gets_a_name_with_eight_digits_of_the_whole_id() {
+    for id in ["test[ubuntu, 1.80]", "demos / build", "..", ".hidden", "run", "", "a/b"] {
+        let name = slug(id);
+        let (head, digits) = name.rsplit_once('-').unwrap_or_else(|| panic!("{id:?} -> {name}"));
+        assert!(digits.len() == 8 && digits.chars().all(|c| c.is_ascii_hexdigit()), "{id:?} -> {name}");
+        assert!(!name.contains('/') && !name.starts_with('.') && head.chars().count() <= 64, "{id:?} -> {name}");
+    }
+    assert!(slug("test[ubuntu, 1.80]").starts_with("test_ubuntu__1.80_-"));
+    assert_ne!(slug("run"), "run");
+}
+
+#[test]
+fn two_job_ids_have_two_names() {
+    assert_ne!(slug("Build (linux, x64)"), slug("Build (linux_x64)"));
+    assert_ne!(slug("Build (linux, x64)"), slug("Build (linux; x64)"));
+    let long = "y".repeat(100);
+    assert_ne!(slug(&format!("{long}a")), slug(&format!("{long}b")));
+    assert_ne!(slug(&"x".repeat(81)), slug(&"x".repeat(82)));
+    assert_ne!(slug("a_b"), slug("a b"));
+    assert!(slug(&"x".repeat(200)).chars().count() <= 73);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -755,7 +907,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
         assert!(began.elapsed() < Duration::from_secs(20), "the job did not end");
         std::thread::sleep(Duration::from_millis(20));
     };
-    let args = fs::read_to_string(run.join("test_linux_.code.args")).unwrap();
+    let args = fs::read_to_string(run.join(format!("{}.code.args", slug("test[linux]")))).unwrap();
     (done, args.trim().to_string(), run)
 }
 
@@ -765,12 +917,12 @@ fn a_job_is_started_as_azci_job_with_its_cell_its_tools_and_what_it_needs() {
     let (done, args, run) = run_fake("spawn", false);
     assert_eq!(done.end, Final::Passed);
     assert_eq!(done.job, Some(c(99)), "the code of the job is what it wrote to its code file");
-    let art = run.join("art/test_linux_");
+    let art = run.join("art").join(slug("test[linux]"));
     assert!(art.is_dir(), "the folder for what the job uploads is made before it starts");
     let want = format!("job /w/rust.yml test --cell test[linux] --json --collect {} --tool jq --tool curl --assume build={}", art.display(), run.join("art/build").display());
     assert_eq!(args, want, "a need that left no folder is not given");
-    assert_eq!(fs::read_to_string(run.join("test_linux_.log")).unwrap().trim(), "tools: this run uses jq\na line of the log");
-    assert!(fs::read_to_string(run.join("test_linux_.json")).unwrap().contains("\"passed\""));
+    assert_eq!(fs::read_to_string(run.join(format!("{}.log", slug("test[linux]")))).unwrap().trim(), "tools: this run uses jq\na line of the log");
+    assert!(fs::read_to_string(run.join(format!("{}.json", slug("test[linux]")))).unwrap().contains("\"passed\""));
     assert_eq!(done.art, None, "a job that uploaded no file has no folder to hand on");
 }
 
@@ -785,7 +937,7 @@ fn the_caches_of_a_job_are_on_its_line() {
 #[test]
 fn no_cache_is_given_on_to_the_job() {
     let (_, args, run) = run_fake("spawnnocache", true);
-    let art = run.join("art/test_linux_");
+    let art = run.join("art").join(slug("test[linux]"));
     assert!(args.contains(&format!("--collect {} --no-cache --tool jq", art.display())), "{args}");
 }
 
@@ -793,10 +945,10 @@ fn no_cache_is_given_on_to_the_job() {
 #[test]
 fn the_event_and_the_ref_of_the_run_reach_the_job_as_github_variables() {
     let (_, _, run) = run_fake_for("spawnref", false, Some("pull_request"), Some("refs/heads/feature/x"));
-    let seen = fs::read_to_string(run.join("test_linux_.code.env")).unwrap();
+    let seen = fs::read_to_string(run.join(format!("{}.code.env", slug("test[linux]")))).unwrap();
     assert_eq!(seen.trim(), "[pull_request] [refs/heads/feature/x] [feature/x]");
     let (_, _, bare) = run_fake_for("spawnbare", false, None, None);
-    let seen = fs::read_to_string(bare.join("test_linux_.code.env")).unwrap();
+    let seen = fs::read_to_string(bare.join(format!("{}.code.env", slug("test[linux]")))).unwrap();
     assert_eq!(seen.trim(), "[] [] []", "a run of files gives the job empty values");
 }
 
@@ -860,6 +1012,88 @@ fn a_run_that_is_not_there_says_how_to_find_the_runs() {
     assert_eq!(status_text(&store, None).unwrap(), "no runs yet\nNext: azci run ci:push");
 }
 
+/// A log of `mebibytes` MiB: a line about tools first, lines of text, and a last line.
+fn big_log(path: &Path, mebibytes: usize) {
+    use std::io::Write;
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(b"tools: this run uses jq\n").unwrap();
+    let line = format!("{}\n", "x".repeat(1023));
+    for _ in 0..mebibytes * 1024 {
+        file.write_all(line.as_bytes()).unwrap();
+    }
+    file.write_all(b"AzCI: the last line\n").unwrap();
+}
+
+#[test]
+fn the_end_of_a_job_reads_the_last_lines_and_the_lines_about_caches_of_a_big_log() {
+    let dir = called_folder("biglog");
+    let path = dir.join("job.log");
+    big_log(&path, 24);
+    let log = read_log(&path);
+    assert_eq!(log.about_caches, "tools: this run uses jq\n");
+    assert!(log.last.ends_with("AzCI: the last line\n"), "{}", &log.last[log.last.len().saturating_sub(40)..]);
+    assert!(log.last.len() <= LAST_LINES * 1100, "{}", log.last.len());
+    let (end, _) = outcome_with_log(Some(1), "", &log.last);
+    assert_eq!(end, Final::Failed("azci job ended with exit 1: the last line".to_string()));
+    assert_eq!(read_log(&dir.join("missing.log")).last, "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_line_longer_than_the_limit_is_cut_and_the_rest_of_the_log_is_read() {
+    let dir = called_folder("longline");
+    let path = dir.join("job.log");
+    fs::write(&path, format!("{}\ntools: copied jq\nlast\n", "y".repeat(100_000))).unwrap();
+    let log = read_log(&path);
+    assert_eq!(log.about_caches, "tools: copied jq\n");
+    assert!(log.last.ends_with("tools: copied jq\nlast\n"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_is_read_up_to_its_limit_and_a_link_is_skipped() {
+    let dir = called_folder("capped");
+    let report = dir.join("report.json");
+    fs::write(&report, vec![b'a'; 20 * 1024 * 1024]).unwrap();
+    assert_eq!(read_capped(&report, MOST_REPORT_BYTES).len() as u64, MOST_REPORT_BYTES);
+    assert_eq!(read_capped(&report, 10), "aaaaaaaaaa");
+    std::os::unix::fs::symlink(&report, dir.join("link.json")).unwrap();
+    assert_eq!(read_capped(&dir.join("link.json"), 10), "");
+    assert_eq!(read_capped(&dir, 10), "");
+    assert_eq!(read_capped(&dir.join("missing"), 10), "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-twoslugs-{}", std::process::id()));
+    let exe = fake_azci(&dir);
+    let run = dir.join("run");
+    fs::create_dir_all(&run).unwrap();
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new() };
+    let mut running = Vec::new();
+    for id in ["Build (linux, x64)", "Build (linux_x64)"] {
+        let mut job = entry(id, &[]);
+        job.key = "build".to_string();
+        running.push(spawner.start(&job, &[]).unwrap());
+    }
+    let began = Instant::now();
+    let mut ended = 0;
+    while ended < running.len() {
+        ended = running.iter_mut().filter_map(|r| r.poll()).count().max(ended);
+        assert!(began.elapsed() < Duration::from_secs(20), "the jobs are still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (one, two) = (slug("Build (linux, x64)"), slug("Build (linux_x64)"));
+    assert_ne!(one, two);
+    for name in [&one, &two] {
+        assert!(run.join(format!("{name}.log")).is_file() && run.join(format!("{name}.json")).is_file() && run.join(format!("{name}.pid")).is_file(), "{name}");
+        assert!(run.join("art").join(name).is_dir(), "{name}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
@@ -869,6 +1103,9 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
     fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
     fs::write(dir.join("test.pid"), child.id().to_string()).unwrap();
+    // a big log and a link in the folder of the run are skipped
+    big_log(&dir.join("test.log"), 24);
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("link.pid")).unwrap();
     // the job of the workspace is running, its guest has ended
     let workspace = store.create(&Spec::default()).unwrap();
     workspace.write_state(&State::new(Status::Running)).unwrap();
@@ -877,7 +1114,9 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
     fs::write(workspace.dir.join("current"), step.code.to_string()).unwrap();
     fs::write(dir.join("test.code"), workspace.code.to_string()).unwrap();
     assert!(is_going(&store, c(1)));
+    let began_cancel = Instant::now();
     assert_eq!(cancel_run(&store, c(1)).unwrap(), 1);
+    assert!(began_cancel.elapsed() < Duration::from_secs(5), "{:?}", began_cancel.elapsed());
     assert_eq!(workspace.state().status, Status::Cancelled);
     assert!(dir.join("cancelled").exists() && !is_going(&store, c(1)));
     let began = Instant::now();
