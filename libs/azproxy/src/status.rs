@@ -28,6 +28,9 @@ pub enum State {
     Refused,
     /// The place could not be reached; the live version, if there is one, still answers.
     Down,
+    /// The live version names an end in its signed text and that end has passed; the place has given no newer file. The live version
+    /// still answers, and the note says how long ago it ended.
+    Expired,
 }
 
 impl State {
@@ -38,11 +41,12 @@ impl State {
             State::Waiting => "waiting",
             State::Refused => "refused",
             State::Down => "down",
+            State::Expired => "expired",
         }
     }
 
     fn from_word(word: &str) -> Option<State> {
-        [State::Serving, State::Waiting, State::Refused, State::Down].into_iter().find(|state| state.word() == word)
+        [State::Serving, State::Waiting, State::Refused, State::Down, State::Expired].into_iter().find(|state| state.word() == word)
     }
 }
 

@@ -92,6 +92,45 @@ fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_r
 }
 
 #[test]
+fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_the_thread_of_its_site() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let store = proxy.ensure_site("pages.test").unwrap();
+    let limits = Limits::default();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let file = dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+
+    // The start for a test or a tool loads at once: the first request is answered from the live version.
+    let mut log = Vec::new();
+    let eager = start(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(log.iter().any(|line| line.starts_with("pages.test: live at the start: version 1")), "{log:?}");
+    assert!(get(eager.addr, "/").starts_with("HTTP/1.1 200 "));
+    eager.stop();
+
+    // `serve` does not: the listeners are up and a site answers 503 with Retry-After until its own thread has loaded the version.
+    let mut log = Vec::new();
+    let lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), true).unwrap();
+    assert!(!log.iter().any(|line| line.contains("live at the start")), "{log:?}");
+    let waiting = get(lazy.addr, "/");
+    assert!(waiting.starts_with("HTTP/1.1 503 ") && waiting.contains("Retry-After:"), "{waiting}");
+    let run = lazy.fleet.run("pages.test").expect("the site runs");
+    assert!(run.shared.get().is_none());
+    let sim = LinkSim::new();
+    let runner = Runner { store: &run.store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &run.shared, keeper: None };
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let mut said = Vec::new();
+    runner.run(&clock, &stop, &mut |line| said.push(line.to_string()));
+    assert!(said.iter().any(|line| line.starts_with("live at the start: version 1 (4 files)")), "{said:?}");
+    let page = get(lazy.addr, "/");
+    assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with("<h1>front</h1>"), "{page}");
+    lazy.stop();
+}
+
+#[test]
 fn a_proxy_with_no_site_yet_says_so_and_answers_503() {
     let dir = TempDir::new("azproxy-serve");
     let proxy = Store::new(dir.path().join("state"));
@@ -174,7 +213,7 @@ fn the_folders_of_the_sites_are_looked_at_again_and_a_site_that_comes_or_goes_is
     proxy.ensure_site("a.test").unwrap();
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let mut fleet = Fleet::new(&proxy, &local(0), &Limits::default(), &clock);
+    let mut fleet = Fleet::new(&proxy, &local(0), &Limits::default(), &clock, false);
     let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!((added.len(), gone.len()), (1, 0));
     assert_eq!(fleet.sites.hosts(), ["a.test"]);
@@ -200,7 +239,7 @@ fn the_most_sites_is_the_setting_and_the_ones_over_it_are_said_once_and_started_
     let limits = Limits { sites: 2, ..Limits::default() };
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock);
+    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock, false);
     fleet.scan(&mut |line| log.push(line.to_string()));
     fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!(fleet.sites.hosts(), ["a.test", "b.test"]);
@@ -376,7 +415,7 @@ mod https {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         certs::import(&store, &certs::join_bundle(&pki.chain_pem, &pki.key_pem), &Limits::default(), Policy::Hybrid, NOW).unwrap();
         let clock: Clock = Arc::new(|| NOW);
-        let mut fleet = Fleet::new(&proxy, &https_config(), &Limits::default(), &clock);
+        let mut fleet = Fleet::new(&proxy, &https_config(), &Limits::default(), &clock, false);
         fleet.scan(&mut |_| {});
         assert_eq!(fleet.certificates.as_ref().unwrap().hosts(), ["example.test"]);
         std::fs::remove_dir_all(store.root()).unwrap();

@@ -166,6 +166,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
                 State::Waiting => "waiting",
                 State::Refused => "refused",
                 State::Down => "down",
+                State::Expired => "expired",
             };
             say(out, &format!("state         {state}, version {}, looked {}", status.version, ago(now, status.checked)))?;
             say(out, &format!("root          {root}"))?;

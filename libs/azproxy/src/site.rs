@@ -258,6 +258,77 @@ pub fn decode<R: ReadAt + ?Sized>(file: &SdtFile, source: &R, dest: &Path) -> Re
     Ok(Decoded { files: count, bytes })
 }
 
+/// What the head of a version of the zip form says: `sdt.toml` read and checked against the marker `complete`. No file of the
+/// version is read for it.
+struct Header {
+    meta: SiteMeta,
+    generated: sitemeta::Generated,
+    suite: Suite,
+    build_id: [u8; 32],
+    site_id: [u8; 16],
+    signer: [u8; 32],
+}
+
+/// Reads `sdt.toml` and the marker of the version in `dir`.
+///
+/// # Errors
+///
+/// A config failure (78) for a folder that is not what `decode` writes or whose marker is not the build id of its `sdt.toml` (a
+/// version that a crash cut short), and (74) for a file that cannot be read.
+fn read_header(dir: &Path) -> Result<Header, Failure> {
+    let bad = |why: String| Failure::config("site-index", format!("{}: {why}", dir.display()));
+    let limits = SdtLimits::hard();
+    let meta_bytes = azdrive_cli::tools::perm::read_capped(&dir.join(META_FILE), limits.meta_bytes as u64)?;
+    let marker = azdrive_cli::tools::perm::read_capped(&dir.join(COMPLETE_FILE), 256)?;
+    let text = std::str::from_utf8(&meta_bytes).map_err(|_| bad("sdt.toml is not text".to_string()))?;
+    let meta = sitemeta::parse(text, &Options { mode: Mode::Built, program_version: env!("CARGO_PKG_VERSION").to_string() }, &limits).map_err(|error| bad(format!("sdt.toml: {error}")))?;
+    let generated = meta.generated.clone().ok_or_else(|| bad("sdt.toml has no tables of azproxy package".to_string()))?;
+    let suite = Suite::from_id(generated.suite).map_err(|error| bad(error.detail))?;
+    let build_id = suite.digest(&[BUILD_ID_LABEL, &meta_bytes]);
+    if String::from_utf8_lossy(&marker).trim() != hex(&build_id) {
+        return Err(bad("the marker complete is not the build id of sdt.toml: the version was not finished".to_string()));
+    }
+    let site_id = unhex::<16>(&generated.site_id).ok_or_else(|| bad("the site id is no id".to_string()))?;
+    let signer = unhex::<32>(&generated.publisher).ok_or_else(|| bad("the publisher is no key".to_string()))?;
+    Ok(Header { meta, generated, suite, build_id, site_id, signer })
+}
+
+/// What tells one version from another, read without reading its files: the number, the root, the site id and the signed end.
+/// A rule that compares versions (the switch to a newer one, the floor) needs this and not the bytes of the version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    pub version: u64,
+    pub root: [u8; 32],
+    pub site_id: [u8; 16],
+    /// The end that the signed `sdt.toml` names (`until` of `[build]`), in seconds since 1970.
+    pub until: Option<u64>,
+    /// The folder of the version, when it is known: a rule that wants to know whether the folder is still whole reads it from there.
+    pub dir: Option<PathBuf>,
+}
+
+impl Live {
+    /// The identity of a version that is loaded.
+    #[must_use]
+    pub fn of(site: &Site) -> Live {
+        Live { version: site.version, root: site.root, site_id: site.site_id, until: site.until(), dir: Some(site.dir().to_path_buf()) }
+    }
+
+    /// The identity of the version in `dir`: for the zip form `sdt.toml` and the marker are read and no file of the version is; a
+    /// version of the first form is read as [`Site::load`] reads it, which looks at the size of each file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Site::load`] for the head of the version: a folder that is not whole is a config failure (78).
+    pub fn read(dir: &Path) -> Result<Live, Failure> {
+        if dir.join(COMPLETE_FILE).exists() {
+            let header = read_header(dir)?;
+            Ok(Live { version: header.generated.version, root: header.build_id, site_id: header.site_id, until: header.generated.valid_until, dir: Some(dir.to_path_buf()) })
+        } else {
+            Site::load_first(dir).map(|site| Live::of(&site))
+        }
+    }
+}
+
 /// What the types of a site say for `path`: the row of `[types]` for its extension, else the type of the extension.
 fn type_of(types: &[(String, String)], path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -292,28 +363,31 @@ impl Site {
     /// As [`Site::load`].
     pub fn load_with(dir: &Path, limits: Option<&Limits>) -> Result<Site, Failure> {
         if dir.join(COMPLETE_FILE).exists() {
-            Site::load_zip(dir, limits)
+            Site::load_zip(dir, limits, true)
+        } else {
+            Site::load_first(dir)
+        }
+    }
+
+    /// [`Site::load_with`] for a folder that `decode` wrote a moment ago in this process: every file was compared with its signed digest
+    /// as it was written and reached the disk, so the load looks at the marker and at each file being there and does not hash them
+    /// a second time. A folder that was written earlier, or by another process, is loaded with [`Site::load_with`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Site::load`], except that a file with other bytes is not found.
+    pub fn load_decoded(dir: &Path, limits: Option<&Limits>) -> Result<Site, Failure> {
+        if dir.join(COMPLETE_FILE).exists() {
+            Site::load_zip(dir, limits, false)
         } else {
             Site::load_first(dir)
         }
     }
 
     /// The version of the zip form in `dir`, with every file and every copy compared with the digest that `sdt.toml` lists.
-    fn load_zip(dir: &Path, pin: Option<&Limits>) -> Result<Site, Failure> {
+    fn load_zip(dir: &Path, pin: Option<&Limits>, digests: bool) -> Result<Site, Failure> {
         let bad = |why: String| Failure::config("site-index", format!("{}: {why}", dir.display()));
-        let limits = SdtLimits::hard();
-        let meta_bytes = azdrive_cli::tools::perm::read_capped(&dir.join(META_FILE), limits.meta_bytes as u64)?;
-        let marker = azdrive_cli::tools::perm::read_capped(&dir.join(COMPLETE_FILE), 256)?;
-        let text = std::str::from_utf8(&meta_bytes).map_err(|_| bad("sdt.toml is not text".to_string()))?;
-        let meta = sitemeta::parse(text, &Options { mode: Mode::Built, program_version: env!("CARGO_PKG_VERSION").to_string() }, &limits).map_err(|error| bad(format!("sdt.toml: {error}")))?;
-        let generated = meta.generated.clone().ok_or_else(|| bad("sdt.toml has no tables of azproxy package".to_string()))?;
-        let suite = Suite::from_id(generated.suite).map_err(|error| bad(error.detail))?;
-        let build_id = suite.digest(&[BUILD_ID_LABEL, &meta_bytes]);
-        if String::from_utf8_lossy(&marker).trim() != hex(&build_id) {
-            return Err(bad("the marker complete is not the build id of sdt.toml: the version was not finished".to_string()));
-        }
-        let site_id = unhex::<16>(&generated.site_id).ok_or_else(|| bad("the site id is no id".to_string()))?;
-        let signer = unhex::<32>(&generated.publisher).ok_or_else(|| bad("the publisher is no key".to_string()))?;
+        let Header { meta, generated, suite, build_id, site_id, signer } = read_header(dir)?;
         // What is read to compare the digest is kept, when it is to be kept, so that no file is read twice.
         let table = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
         let pin_bytes = pin.map_or(0, |limits| limits.pin_bytes(table));
@@ -322,7 +396,7 @@ impl Site {
             if bytes.len() as u64 != size {
                 return Err(bad(format!("{} is not the size it had when the version was made", path.display())));
             }
-            if digest_of(suite, &bytes) != listed {
+            if digests && digest_of(suite, &bytes) != listed {
                 return Err(bad(format!("{} is not the bytes that were signed (its digest differs from [files])", path.display())));
             }
             Ok(bytes)
@@ -453,6 +527,12 @@ impl Site {
         let dressed = files.iter().map(|file| Dress { cache_control: if file.immutable { IMMUTABLE } else { REVALIDATE }.to_string(), extra: Vec::new() }).collect();
         let pinned = vec![Pinned::default(); files.len()];
         Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, rules: None, files, by_path, dressed, pinned, pinned_bytes: 0 })
+    }
+
+    /// The end that the signed `sdt.toml` of this version names, in seconds since 1970; `None` for a version that names none.
+    #[must_use]
+    pub fn until(&self) -> Option<u64> {
+        self.meta.as_ref().and_then(|meta| meta.generated.as_ref()).and_then(|generated| generated.valid_until)
     }
 
     /// The memory the index of this version holds (see [`index_memory`]).

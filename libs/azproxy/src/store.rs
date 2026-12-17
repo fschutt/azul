@@ -32,6 +32,8 @@ use crate::{place::Place, strict::Lines};
 
 /// The first line of `state/current`.
 pub const CURRENT_HEADER: &str = "azproxy-current 1";
+/// The first line of the file of the floor.
+pub const FLOOR_HEADER: &str = "azproxy-floor 1";
 /// The largest text file of the store that is read (the keys are capped by their own constant).
 pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
 
@@ -231,6 +233,48 @@ impl Store {
     #[must_use]
     pub fn current_file(&self) -> PathBuf {
         self.state_dir().join("current")
+    }
+
+    /// The file of the floor: the highest version that this proxy made live for the site. A site of a proxy keeps it beside the
+    /// folders of the sites (`sites/.floors/HOST`), so a site that is taken away and made again still has it; a store that is no
+    /// site of a proxy keeps it in `state/floor.txt`.
+    #[must_use]
+    pub fn floor_file(&self) -> PathBuf {
+        match self.site_name() {
+            Some(host) => self.sites_dir().join(".floors").join(host),
+            None => self.state_dir().join("floor.txt"),
+        }
+    }
+
+    /// The floor of this site: the version below which a file is refused when no live version can be compared with (a proxy whose
+    /// live version cannot be read). 0 when this proxy never made a version live.
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for a file of the floor that is damaged, so that a damaged file does not open the way to an old version.
+    pub fn floor(&self) -> Result<u64, Failure> {
+        let path = self.floor_file();
+        if !path.is_file() {
+            return Ok(0);
+        }
+        let text = Store::read_text(&path)?;
+        let mut lines = Lines::new("the floor file", &text, FLOOR_HEADER)?;
+        let version = lines.line("version")?;
+        lines.end()?;
+        version.parse::<u64>().map_err(|_| Failure::config("file-line", format!("{} names {version:?}, which is no version number", path.display())))
+    }
+
+    /// Writes the floor: `version` when it is above the floor, or in any case with `exact` (the owner went back to an older version by a
+    /// signed record, and the floor goes back with it). The caller holds the lock of the adoption.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74), or as [`Store::floor`].
+    pub fn note_floor(&self, version: u64, exact: bool) -> Result<(), Failure> {
+        if !exact && self.floor()? >= version {
+            return Ok(());
+        }
+        perm::write_file(&self.floor_file(), format!("{FLOOR_HEADER}\nversion {version}\n").as_bytes(), 0o600, true)
     }
 
     /// What the owner wants for the versions of this site: the mode, the rollout and the preview grants ([`crate::plan`]).

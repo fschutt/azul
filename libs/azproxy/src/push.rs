@@ -25,8 +25,7 @@ use azdrive_cli::tools::exit::{self, Failure};
 use crate::{
     adopt::Adopter,
     limits::Limits,
-    plan::{Mode, Plan},
-    site::Site,
+    site::Live,
     status::{Seen, State, Status},
     store::Store,
     sync::Outcome,
@@ -51,37 +50,40 @@ pub enum Accepted {
 /// file that is damaged, and (74) for a disk that fails.
 pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool) -> Result<Accepted, Failure> {
     store.ensure()?;
-    if staged {
-        Plan::update(store, |plan| {
-            plan.mode = Mode::Staged;
-            Ok(())
-        })?;
-    }
     // A proxy that follows nothing has no place file; the publisher is then pinned by its first version.
     let publisher = match store.place() {
         Ok(place) => place.publisher,
         Err(failure) if failure.code == "not-connected" => None,
         Err(failure) => return Err(failure),
     };
+    // The live version is known by its head, not by its files: a version whose files were damaged on the disk is what a pushed file
+    // repairs, so the push must not stop at it. A head that cannot be read counts as none, and the floor stands in for it.
     let current = match store.current()? {
-        Some(dir) => Some(Site::load(&dir)?),
+        Some(dir) => Live::read(&dir).ok(),
         None => None,
     };
     let size = std::fs::metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?.len();
-    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false };
-    match adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref())? {
+    // `--staged` sets the mode of the site when the file is taken, so a file that is refused leaves the site as it was.
+    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false, stage: staged, now };
+    let outcome = adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref())?;
+    finish(store, now, current.as_ref(), outcome)
+}
+
+/// What `accept` decided, from what the adopter said.
+fn finish(store: &Store, now: u64, current: Option<&Live>, outcome: Outcome) -> Result<Accepted, Failure> {
+    match outcome {
         Outcome::Switched(site) => {
             let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
             let _ = status.save(store);
             Ok(Accepted::Live { version: site.version, files: site.files().len() })
         }
         Outcome::Staged(site) => {
-            let (state, version, root) = current.as_ref().map_or((State::Waiting, 0, None), |live| (State::Serving, live.version, Some(live.root)));
+            let (state, version, root) = current.map_or((State::Waiting, 0, None), |live| (State::Serving, live.version, Some(live.root)));
             let status = Status { checked: now, state, version, root, note: format!("version {} is staged, not live (put in place by push): this site is in the mode staged", site.version) };
             let _ = status.save(store);
             Ok(Accepted::Staged { version: site.version, files: site.files().len() })
         }
-        Outcome::Unchanged => Ok(Accepted::Same { version: current.map_or(0, |site| site.version) }),
+        Outcome::Unchanged => Ok(Accepted::Same { version: current.map_or(0, |live| live.version) }),
         Outcome::Refused(why) => Err(Failure::new(exit::REFUSED, "refused", why)),
         Outcome::Missing | Outcome::Busy | Outcome::Gone(..) => Err(Failure::new(exit::FAILED, "accept", "the file could not be read as a whole")),
     }

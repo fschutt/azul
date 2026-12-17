@@ -67,9 +67,25 @@ impl Runner<'_> {
         }
     }
 
-    /// One look. A version that went live is handed to the listener.
+    /// One look. A version that went live is handed to the listener. A live version whose signed end has passed is told in the status
+    /// whatever the look found, so a place that keeps answering "not modified" does not hide it.
     #[must_use]
     pub fn step(&self, now: u64) -> Pass {
+        let pass = self.look(now);
+        self.mark_expired(pass, now)
+    }
+
+    /// The status of a pass, as `expired` when the live version names an end in its signed text and `now` is past it.
+    fn mark_expired(&self, mut pass: Pass, now: u64) -> Pass {
+        let Some(live) = self.shared.get() else { return pass };
+        let Some(end) = live.until().filter(|end| now >= *end) else { return pass };
+        let last = std::mem::take(&mut pass.status.note);
+        pass.status = Status { checked: now, state: State::Expired, version: live.version, root: Some(live.root), note: expired_note(live.version, end, now, &last) };
+        let _ = pass.status.save(self.store);
+        pass
+    }
+
+    fn look(&self, now: u64) -> Pass {
         self.take_current(now);
         // The plan of the site (a rollout, a preview): what it needs is on the disk or it waits; the note is for `run`.
         let _ = self.take_plan();
@@ -125,6 +141,14 @@ impl Runner<'_> {
         let mut last: Option<(State, u64, String)> = None;
         let mut last_plan: Option<String> = None;
         let mut failures = 0u32;
+        // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
+        // answers 503 with Retry-After until its version is loaded, and the others answer as before.
+        if self.shared.get().is_none() {
+            if let Some(site) = crate::serve::load_current(self.store, self.limits, log) {
+                log(&format!("live at the start: version {} ({} files)", site.version, site.files().len()));
+                self.shared.set(site);
+            }
+        }
         while !stop.load(Ordering::SeqCst) {
             let planned = self.take_plan();
             if planned != last_plan {
@@ -158,6 +182,16 @@ impl Runner<'_> {
             }
         }
     }
+}
+
+/// The sentence for a live version whose signed end has passed: which version, when it ended, what to do, and what the look found.
+#[must_use]
+pub fn expired_note(version: u64, end: u64, now: u64, last: &str) -> String {
+    format!(
+        "version {version} is live and its signed end passed {} ({}): the place has no newer file, and the owner signs the page again with azproxy deploy; the last look: {last}",
+        crate::commands::ago(now, end),
+        crate::http::http_date(end)
+    )
 }
 
 /// A stop flag for a run in a thread.

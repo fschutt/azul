@@ -15,7 +15,7 @@ use crate::{
     limits::Limits,
     place::{Place, Source},
     plan::{Mode, Plan},
-    site::Site,
+    site::{Live, Site},
     status::{Seen, State, Status},
     store::Store,
     sync::{pass_of, Outcome, Pass},
@@ -45,7 +45,7 @@ impl LinkSyncer<'_> {
         let Source::Url(link) = &self.place.source else {
             return Err(Failure::config("place-url", "this place is not a public link"));
         };
-        let adopter = Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the link", remember: true };
+        let adopter = Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the link", remember: true, stage: false, now: crate::clock::now() };
         let refused_before = Status::load(self.store).ok().flatten().is_some_and(|status| status.state == State::Refused);
         // The ETag is sent only when "nothing changed" is an answer the proxy can use: a page is live, or the last
         // file was refused and is not asked for again until it changes.
@@ -59,7 +59,7 @@ impl LinkSyncer<'_> {
             Ok(Fetched::Gone(code, text)) => Ok(Outcome::Gone(code, text)),
             Ok(Fetched::Changed) => Ok(Outcome::Busy),
             Ok(Fetched::TooBig { etag, size }) => adopter.refuse(&Seen { size, etag: Some(etag), modified: None }, format!("the file is {size} bytes and the limit is {}: raise it with --limit container-bytes=VALUE", self.limits.sdt.container_bytes)),
-            Ok(Fetched::Downloaded { etag, size }) => adopter.adopt(&part, &Seen { size, etag: Some(etag), modified: None }, current),
+            Ok(Fetched::Downloaded { etag, size }) => adopter.adopt(&part, &Seen { size, etag: Some(etag), modified: None }, current.map(Live::of).as_ref()),
             Err(failure) => Err(failure),
         };
         let _ = fs::remove_file(&part);

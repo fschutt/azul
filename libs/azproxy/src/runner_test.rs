@@ -5,7 +5,7 @@ use azul_storage::{testing::TempDir, Credentials, Drive, LocalDrive};
 
 use super::*;
 use crate::{
-    fixtures::{container, keyset, put, small_site, SITE},
+    fixtures::{authored, container, container_ending, keyset, put, small_site, SITE},
     link_sim::LinkSim,
     place::{Place, Source},
     site::Site,
@@ -184,4 +184,47 @@ fn run_takes_a_pushed_file_within_seconds_even_with_a_long_poll_interval() {
         stop.store(true, Ordering::SeqCst);
     });
     assert_eq!(setup.shared.get().expect("the pushed version went live").version, 1);
+}
+
+#[test]
+fn a_live_version_whose_signed_end_has_passed_is_shown_as_expired_though_the_look_finds_nothing_new() {
+    let setup = setup();
+    let keys = keyset();
+    let (bytes, _) = container_ending(&keys, &authored(""), SITE, 1, &small_site(), 1_000, Some(4_000_000_000));
+    let file = setup.dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+    let before = setup.runner().step(3_999_999_000);
+    assert_eq!((before.status.state, before.status.version), (State::Serving, 1), "{:?}", before.status);
+    assert_eq!(setup.shared.get().unwrap().until(), Some(4_000_000_000));
+    // The place has no newer file (a link server that keeps saying 304 looks like this); the end of the signed file is what tells.
+    let after = setup.runner().step(4_000_000_100);
+    assert_eq!((after.status.state, after.status.version), (State::Expired, 1), "{:?}", after.status);
+    for word in ["version 1 is live", "signed end passed", "1 min ago", "azproxy deploy", "the last look:"] {
+        assert!(after.status.note.contains(word), "{word}: {}", after.status.note);
+    }
+    assert_eq!(setup.shared.get().unwrap().version, 1, "the version keeps answering: the proxy has no other");
+    assert_eq!(Status::load(&setup.store).unwrap().unwrap().state, State::Expired, "the status file says it as well");
+    let exactly = setup.runner().step(4_000_000_000);
+    assert_eq!(exactly.status.state, State::Expired, "the end second itself is over");
+}
+
+#[test]
+fn a_version_with_no_signed_end_is_never_shown_as_expired() {
+    let setup = setup();
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let file = setup.dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+    let pass = setup.runner().step(9_000_000_000);
+    assert_eq!(pass.status.state, State::Serving, "{:?}", pass.status);
+    assert_eq!(setup.shared.get().unwrap().until(), None);
+}
+
+#[test]
+fn the_sentence_for_an_expired_version_names_the_end_and_how_long_ago() {
+    let note = expired_note(4, 1_000_000, 1_000_000 + 3 * 86_400, "the place has no new file");
+    assert!(note.starts_with("version 4 is live and its signed end passed 3 d ago ("), "{note}");
+    assert!(note.contains("1970") && note.ends_with("the last look: the place has no new file"), "{note}");
 }

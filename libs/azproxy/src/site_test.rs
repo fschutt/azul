@@ -409,3 +409,38 @@ fn a_packaged_web_lifted_app_answers_every_deep_link_with_its_shell_under_one_po
     let engine = site.files().iter().find(|file| file.path.starts_with("engine/core.")).expect("the engine file");
     assert_eq!(site.dress(engine, &format!("/{}", engine.path)).cache_control, "public, max-age=31536000, immutable");
 }
+
+#[test]
+fn the_identity_of_a_version_is_read_from_its_head_and_no_file_of_it_is_read() {
+    let dir = TempDir::new("azproxy-site");
+    let (site, _) = decoded(&dir);
+    let folder = dir.path().join("v");
+    let live = Live::read(&folder).unwrap();
+    assert_eq!((live.version, live.root, live.site_id, live.until), (3, site.root, SITE, None));
+    assert_eq!(live.dir.as_deref(), Some(folder.as_path()));
+    assert_eq!(Live::of(&site), live);
+    // A file with the size it had and other bytes: the version no longer loads, and its head still reads, so it can be replaced.
+    let size = fs::metadata(folder.join("f").join("0")).unwrap().len() as usize;
+    fs::write(folder.join("f").join("0"), vec![b'x'; size]).unwrap();
+    assert!(Site::load(&folder).is_err(), "the digest of the file is compared");
+    assert_eq!(Live::read(&folder).unwrap(), live);
+    // The load of a folder that was just written does not hash it a second time, and finds a file that is gone.
+    assert!(Site::load_decoded(&folder, None).is_ok(), "a folder that was just written is not hashed a second time");
+    fs::remove_file(folder.join("f").join("0")).unwrap();
+    assert!(Site::load_decoded(&folder, None).is_err(), "a file that is gone is found");
+    // A folder that is not whole has no identity.
+    fs::remove_file(folder.join(COMPLETE_FILE)).unwrap();
+    assert!(Live::read(&folder).is_err());
+}
+
+#[test]
+fn the_signed_end_of_a_version_is_in_its_head_and_in_the_site() {
+    let dir = TempDir::new("azproxy-site");
+    let keys = keyset();
+    let (bytes, _) = crate::fixtures::container_ending(&keys, &crate::fixtures::authored(""), SITE, 4, &small_site(), 1_000, Some(2_500_000_000));
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    let site = Site::load(&dir.path().join("v")).unwrap();
+    assert_eq!(site.until(), Some(2_500_000_000));
+    assert_eq!(Live::read(&dir.path().join("v")).unwrap().until, Some(2_500_000_000));
+    assert_eq!(Live::of(&site).until, Some(2_500_000_000));
+}

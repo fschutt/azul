@@ -70,10 +70,12 @@ pub struct Fleet {
     pub runs: BTreeMap<String, Arc<SiteRun>>,
     /// The folders that were left alone because there is no room, so that the log says it once.
     noted: BTreeSet<String>,
+    /// Whether the live versions are loaded by the thread of each site after the listeners are up (a proxy that serves), and not here.
+    lazy: bool,
 }
 
 impl Fleet {
-    fn new(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock) -> Fleet {
+    fn new(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock, lazy: bool) -> Fleet {
         Fleet {
             proxy: proxy.clone(),
             limits: limits.clone(),
@@ -83,6 +85,7 @@ impl Fleet {
             certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
             runs: BTreeMap::new(),
             noted: BTreeSet::new(),
+            lazy,
         }
     }
 
@@ -92,11 +95,16 @@ impl Fleet {
             log(&format!("{host}: not served: {}", failure.message));
             return None;
         }
-        let site = load_current(&store, &self.limits, &mut |line| log(&format!("{host}: {line}")));
-        match &site {
-            Some(site) => log(&format!("{host}: live at the start: version {} ({} files)", site.version, site.files().len())),
-            None => log(&format!("{host}: no live version at the start")),
-        }
+        let site = if self.lazy {
+            None
+        } else {
+            let site = load_current(&store, &self.limits, &mut |line| log(&format!("{host}: {line}")));
+            match &site {
+                Some(site) => log(&format!("{host}: live at the start: version {} ({} files)", site.version, site.files().len())),
+                None => log(&format!("{host}: no live version at the start")),
+            }
+            site
+        };
         let shared = Arc::new(Shared::new(site));
         let keeper = self.certificates.as_ref().zip(self.policy).map(|(certificates, policy)| Keeper { certificates: Arc::clone(certificates), policy, host: host.to_string() });
         if let Some(keeper) = &keeper {
@@ -215,12 +223,23 @@ pub fn load_current(store: &Store, limits: &Limits, log: &mut dyn FnMut(&str)) -
 ///
 /// A failure of the folders (74) or of an address (78, 74, 2 for a plain address that is public).
 pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
+    start_with(store, config, limits, clock, log, false)
+}
+
+/// [`start`], with the choice of when the live versions are loaded: `lazy` leaves them to the thread of each site, which loads its
+/// version after the listeners are up. A site answers 503 with Retry-After until then, so a restart does not wait for the files of
+/// every site to be read and compared with their digests before the first request is answered.
+///
+/// # Errors
+///
+/// As [`start`].
+pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), lazy: bool) -> Result<Started, Failure> {
     // Only the folder itself: the folders of the files of a site are made in the folder of the site.
     perm::make_private_dir(store.root())?;
     if let Some(done) = migrate::run(store)? {
         log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }
-    let mut fleet = Fleet::new(store, config, limits, clock);
+    let mut fleet = Fleet::new(store, config, limits, clock, lazy);
     let _ = fleet.scan(log);
     if fleet.runs.is_empty() {
         log("no site yet: run azproxy follow LINK --site HOST");
@@ -266,7 +285,7 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
 /// As [`start`].
 #[allow(clippy::too_many_arguments)]
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
-    let mut started = start(store, config, limits, clock, log)?;
+    let mut started = start_with(store, config, limits, clock, log, true)?;
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
     let control_stop = Arc::new(AtomicBool::new(false));

@@ -155,7 +155,7 @@ fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     say(out, &format!("{}: version {}: {}\n", pass.status.state.word(), pass.status.version, pass.status.note))?;
     Ok(match pass.status.state {
         State::Serving | State::Waiting => exit::OK,
-        State::Refused => exit::REFUSED,
+        State::Refused | State::Expired => exit::REFUSED,
         State::Down => exit::TRY_LATER,
     })
 }

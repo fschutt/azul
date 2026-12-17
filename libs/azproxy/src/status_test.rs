@@ -22,7 +22,7 @@ fn a_status_round_trips_and_a_note_is_one_line() {
 
 #[test]
 fn every_state_has_its_word() {
-    for state in [State::Serving, State::Waiting, State::Refused, State::Down] {
+    for state in [State::Serving, State::Waiting, State::Refused, State::Down, State::Expired] {
         assert_eq!(State::from_word(state.word()), Some(state));
     }
     assert_eq!(State::from_word("fine"), None);

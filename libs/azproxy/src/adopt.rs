@@ -11,7 +11,11 @@
 //!    with a sentence that says so.
 //! 3. Against the live version: another site id is refused. The same version with the same build id is the same file
 //!    again. With `refuse-older` (on by default) an older version is refused, and the same version with other
-//!    content is refused too; with it off the proxy serves what it is given as long as the signature is valid.
+//!    content is refused too; with it off the proxy serves what it is given as long as the signature is valid. The live
+//!    version is known by its number, its root and its site id, read from its `sdt.toml` ([`Live`]), not by reading its files. A
+//!    proxy that has no live version to compare with (a new one, one whose live version cannot be read) compares with its floor:
+//!    the highest version it made live for the site ([`Store::floor`]).
+//!    A file whose signed `until` has passed is refused (`sdt-expired`): the signed text says it is not to be taken after it.
 //! 4. The table of the files must fit the share of memory of one site (`memory-mb` divided among `sites`); a file with more rows
 //!    is refused, naming both settings.
 //! 5. Every entry is read once and compared with its digest as it is written into `versions/<n>-<root>.partial` (each file is
@@ -39,7 +43,7 @@ use azlin_sdt::{
 use crate::{
     limits::Limits,
     plan::{Mode, Plan},
-    site::{decode, index_memory, Site, ETAG_BYTES},
+    site::{decode, index_memory, Live, Site, ETAG_BYTES},
     status::{load_publisher, save_publisher, Seen},
     store::{version_name, Store},
     sync::Outcome,
@@ -65,6 +69,11 @@ pub struct Adopter<'a> {
     /// Whether what was seen is written to `state/seen.txt` (the look at a place or a link: yes; a pushed file is not
     /// something the next look at the place has seen).
     pub remember: bool,
+    /// Whether the site is set to the mode staged when the file is taken (`azproxy accept --staged`): the version is kept and nobody sees
+    /// it until a rollout names it. A file that is refused leaves the mode as it was.
+    pub stage: bool,
+    /// The time now, in seconds since 1970: the signed end of a file is held against it.
+    pub now: u64,
 }
 
 fn io_failure(error: &SdtError) -> Failure {
@@ -98,7 +107,9 @@ fn put_in_place(partial: &Path, target: &Path, limits: &Limits) -> Result<Site, 
         fs::remove_dir_all(target).map_err(|error| io(target, &error))?;
     }
     match fs::rename(partial, target) {
-        Ok(()) => Site::load_with(target, Some(limits)),
+        // The folder was written by this process a moment ago, each file after its digest was compared with the signed one: the load reads
+        // the files for the bodies it keeps and does not hash them a second time.
+        Ok(()) => Site::load_decoded(target, Some(limits)),
         // Another process put the same folder in place between the look and the rename: take its folder.
         Err(error) => match Site::load_with(target, Some(limits)) {
             Ok(site) => {
@@ -137,17 +148,35 @@ impl Adopter<'_> {
     }
 
     /// Whether the file may replace the live version `live`: `Some` is the answer when it may not (the same file again,
-    /// another site, an older version).
-    fn compare(&self, file: &SdtFile, live: Option<&Site>, seen: &Seen) -> Result<Option<Outcome>, Failure> {
-        let Some(live) = live else { return Ok(None) };
+    /// another site, an older version, a file whose signed end has passed). Only the identity of the live version is needed
+    /// ([`Live`]); its files are read only when the same file comes again, to see that they are whole.
+    fn compare(&self, file: &SdtFile, live: Option<&Live>, seen: &Seen) -> Result<Option<Outcome>, Failure> {
         let Some(generated) = file.meta.generated.as_ref() else { return Ok(None) };
+        // A version that a signed record of the owner names (a rollout, a preview) is wanted: the rule is for files nobody named.
+        let named = Plan::load(self.store)?.names(&file.build_id);
+        let same = live.is_some_and(|live| generated.version == live.version && file.build_id == live.root);
+        if let Some(end) = generated.valid_until.filter(|end| self.now >= *end && !same) {
+            return self.refuse(seen, format!("the file was valid until {} and that is over: the owner signs it again, with a later end (sdt-expired)", crate::http::http_date(end))).map(Some);
+        }
+        let Some(live) = live else {
+            // No live version to compare with: a proxy that is new, or one whose live version cannot be read. The floor is what it
+            // served before, so that a file of an earlier build is not taken because the live one is missing.
+            let floor = self.store.floor()?;
+            if generated.version < floor && self.limits.refuse_older && !named {
+                return self.refuse(seen, format!("the file is version {} and this proxy made version {floor} live before: an older version is refused (the setting refuse-older is on)", generated.version)).map(Some);
+            }
+            return Ok(None);
+        };
         if unhex::<16>(&generated.site_id) != Some(live.site_id) {
             return self.refuse(seen, format!("the file at {} is another site than the one that is live (its site id differs); this site follows one page", self.what)).map(Some);
         }
-        // A version that a signed record of the owner names (a rollout, a preview) is wanted: the rule is for files nobody named.
-        let named = Plan::load(self.store)?.names(&file.build_id);
         match generated.version.cmp(&live.version) {
-            std::cmp::Ordering::Equal if file.build_id == live.root => {
+            // The same file again: the live version stays, unless the live folder is no longer what was signed (a file of it changed on
+            // the disk). Then the file is taken again and its folder replaces the damaged one.
+            std::cmp::Ordering::Equal if same => {
+                if live.dir.as_deref().is_some_and(|dir| Site::load(dir).is_err()) {
+                    return Ok(None);
+                }
                 self.remember(seen)?;
                 Ok(Some(Outcome::Unchanged))
             }
@@ -157,10 +186,11 @@ impl Adopter<'_> {
         }
     }
 
-    /// The version that `state/current` names now, read again.
-    fn live_now(&self) -> Result<Option<Site>, Failure> {
+    /// The version that `state/current` names now, by its identity. A version whose head cannot be read is none: the floor then
+    /// stands in for it.
+    fn live_now(&self) -> Result<Option<Live>, Failure> {
         Ok(match self.store.current()? {
-            Some(dir) => Site::load(&dir).ok(),
+            Some(dir) => Live::read(&dir).ok(),
             None => None,
         })
     }
@@ -174,7 +204,7 @@ impl Adopter<'_> {
     /// # Errors
     ///
     /// A failure (74) of the disk.
-    pub fn adopt(&self, part: &Path, seen: &Seen, current: Option<&Site>) -> Result<Outcome, Failure> {
+    pub fn adopt(&self, part: &Path, seen: &Seen, current: Option<&Live>) -> Result<Outcome, Failure> {
         let source = FileSource::open(part).map_err(|error| io_failure(&error))?;
         if first_form(part) {
             return self.refuse(seen, format!("the file at {} is of the form that the first version of azproxy made (sealed to a proxy): write it again with azproxy package OLD.sdt NEW.sdt --site HOST (sdt-old-form)", self.what));
@@ -234,9 +264,17 @@ impl Adopter<'_> {
         if pinned.is_none() {
             save_publisher(self.store, &file.sig.publisher)?;
         }
+        if self.stage {
+            Plan::update(self.store, |plan| {
+                plan.mode = Mode::Staged;
+                Ok(())
+            })?;
+        }
         let staged = Plan::load(self.store)?.mode == Mode::Staged;
         if !staged {
             self.store.set_current(&name)?;
+            // The floor moves with a version that went live; a version that the owner named by a record, older than the floor, takes it back.
+            self.store.note_floor(generated.version, Plan::load(self.store)?.names(&file.build_id))?;
         }
         self.remember(seen)?;
         self.store.prune(self.limits.versions_kept, &name);

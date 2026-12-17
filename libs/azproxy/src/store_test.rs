@@ -219,3 +219,44 @@ fn the_versions_of_one_site_are_not_touched_by_the_pruning_of_another() {
     assert_eq!(a.versions(), names[2..], "the newest two stay");
     assert_eq!(b.versions(), names, "the other site has all of its own");
 }
+
+#[test]
+fn the_floor_is_zero_until_a_version_goes_live_and_only_goes_up_unless_it_is_set_exactly() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path().join("state-root"));
+    store.ensure().unwrap();
+    assert_eq!(store.floor().unwrap(), 0);
+    store.note_floor(4, false).unwrap();
+    store.note_floor(2, false).unwrap();
+    assert_eq!(store.floor().unwrap(), 4, "an older version does not lower it");
+    store.note_floor(7, false).unwrap();
+    assert_eq!(store.floor().unwrap(), 7);
+    store.note_floor(3, true).unwrap();
+    assert_eq!(store.floor().unwrap(), 3, "the owner went back to an older version by a signed record, and the floor goes with it");
+}
+
+#[test]
+fn a_damaged_floor_file_is_a_failure_and_not_a_floor_of_zero() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path().join("state-root"));
+    store.ensure().unwrap();
+    store.note_floor(5, false).unwrap();
+    for text in ["", "azproxy-floor 1\n", "azproxy-floor 1\nversion x\n", "azproxy-floor 1\nversion 5\nextra 1\n", "azproxy-floor 2\nversion 5\n"] {
+        std::fs::write(store.floor_file(), text).unwrap();
+        assert!(store.floor().is_err(), "{text:?}");
+        assert!(store.note_floor(9, false).is_err(), "a damaged floor is not written over by a guess: {text:?}");
+    }
+}
+
+#[test]
+fn the_floor_of_a_site_is_kept_beside_the_sites_and_survives_the_removal_of_the_site() {
+    let dir = TempDir::new("azproxy-store");
+    let proxy = Store::new(dir.path().join("proxy"));
+    let site = proxy.site("site.example.org").unwrap();
+    site.ensure().unwrap();
+    site.note_floor(6, false).unwrap();
+    assert_eq!(site.floor_file(), proxy.sites_dir().join(".floors").join("site.example.org"));
+    assert!(!proxy.site_names().iter().any(|name| name.starts_with('.')), "the folder of the floors is no site: {:?}", proxy.site_names());
+    let again = proxy.site("site.example.org").unwrap();
+    assert_eq!(again.floor().unwrap(), 6);
+}

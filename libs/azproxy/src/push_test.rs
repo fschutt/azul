@@ -1,8 +1,10 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
+use crate::site::Site;
 use crate::{
-    fixtures::{container, keyset, small_site, Keyset, SITE},
+    fixtures::{container, container_ending, keyset, small_site, Keyset, SITE},
+    plan::{Mode, Plan},
     place::{Place, Source},
 };
 
@@ -30,8 +32,28 @@ impl Setup {
         path
     }
 
+    /// A file built at `built_at` that is to be taken no later than `until`.
+    fn file_ending(&self, name: &str, version: u64, built_at: u64, until: u64) -> std::path::PathBuf {
+        let (bytes, _) = container_ending(&self.keys, &crate::fixtures::authored(""), SITE, version, &small_site(), built_at, Some(until));
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// Changes a byte of a file of the live version on the disk, so that the version no longer loads and its head still reads.
+    fn damage_live(&self) {
+        let dir = self.store.current().unwrap().unwrap();
+        std::fs::write(dir.join("f").join("0"), b"damaged").unwrap();
+        assert!(Site::load(&dir).is_err() && crate::site::Live::read(&dir).is_ok());
+    }
+
     fn accept(&self, file: &Path) -> Result<Accepted, Failure> {
-        accept(&self.store, &self.limits, 500, file, false)
+        self.accept_at(500, file)
+    }
+
+    /// The same, when the clock says `now`.
+    fn accept_at(&self, now: u64, file: &Path) -> Result<Accepted, Failure> {
+        accept(&self.store, &self.limits, now, file, false)
     }
 
     fn live(&self) -> Option<Site> {
@@ -474,4 +496,78 @@ mod instance {
         let sent = &ssh.scripts()[1];
         assert!(sent.contains("ROOT='/var/lib/azproxy-two'\n") && sent.contains("runuser -u azproxy-two --") && sent.contains("--config /etc/azproxy/azproxy-two.conf"), "{sent}");
     }
+}
+
+#[test]
+fn a_file_whose_signed_end_has_passed_is_refused_and_one_with_a_later_end_is_taken() {
+    let setup = setup();
+    let over = setup.file_ending("over.sdt", 1, 1_000, 2_000);
+    let refused = setup.accept_at(2_500, &over).unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (2, "refused"));
+    assert!(refused.message.contains("sdt-expired") && refused.message.contains("valid until"), "{}", refused.message);
+    assert!(setup.live().is_none() && setup.store.floor().unwrap() == 0);
+    let later = setup.file_ending("later.sdt", 1, 1_000, 4_000_000_000);
+    assert_eq!(setup.accept_at(2_500, &later).unwrap(), Accepted::Live { version: 1, files: 4 });
+    // The end is signed into each file: a second file with an end that has passed is refused the same way.
+    let again = setup.file_ending("again.sdt", 2, 1_000, 3_000);
+    assert!(setup.accept_at(3_500, &again).unwrap_err().message.contains("sdt-expired"));
+    assert_eq!(setup.live().unwrap().version, 1, "the live version keeps answering");
+}
+
+#[test]
+fn the_same_file_is_the_live_version_still_when_its_end_has_passed_while_it_was_live() {
+    let setup = setup();
+    let until = 10_000;
+    let file = setup.file_ending("short.sdt", 1, 1_000, until);
+    assert_eq!(setup.accept_at(until - 1_000, &file).unwrap(), Accepted::Live { version: 1, files: 4 });
+    assert_eq!(setup.accept_at(until + 500, &file).unwrap(), Accepted::Same { version: 1 }, "a look at the same file after its end leaves the live version as it is");
+    let next = setup.file_ending("next.sdt", 2, 1_000, until);
+    assert!(setup.accept_at(until + 500, &next).unwrap_err().message.contains("sdt-expired"), "another file with that end is refused");
+    assert_eq!(setup.live().unwrap().version, 1);
+}
+
+#[test]
+fn a_live_version_with_a_damaged_file_is_repaired_by_the_same_file_and_does_not_block_a_newer_one() {
+    let setup = setup();
+    let one = setup.file("one.sdt", 1, &small_site());
+    setup.accept(&one).unwrap();
+    setup.damage_live();
+    assert_eq!(setup.accept(&one).unwrap(), Accepted::Live { version: 1, files: 4 }, "the same file is taken again, not called the live version");
+    assert_eq!(setup.live().unwrap().version, 1, "the folder loads again");
+    setup.damage_live();
+    let two = setup.file("two.sdt", 2, &small_site());
+    assert_eq!(setup.accept(&two).unwrap(), Accepted::Live { version: 2, files: 4 }, "a newer file is not stopped by the damaged one");
+    assert_eq!(setup.live().unwrap().version, 2);
+}
+
+#[test]
+fn a_live_version_whose_head_cannot_be_read_is_compared_with_the_floor() {
+    let setup = setup();
+    setup.accept(&setup.file("two.sdt", 2, &small_site())).unwrap();
+    assert_eq!(setup.store.floor().unwrap(), 2, "a version that went live is the floor");
+    let dir = setup.store.current().unwrap().unwrap();
+    std::fs::write(dir.join(crate::site::META_FILE), b"not a head").unwrap();
+    let older = setup.accept(&setup.file("one.sdt", 1, &small_site())).unwrap_err();
+    assert!(older.message.contains("made version 2 live before") && older.message.contains("refuse-older"), "{}", older.message);
+    assert_eq!(setup.accept(&setup.file("two-again.sdt", 2, &small_site())).unwrap(), Accepted::Live { version: 2, files: 4 }, "the version of the floor is taken: it repairs");
+    assert_eq!(setup.live().unwrap().version, 2);
+    std::fs::remove_file(setup.store.current_file()).unwrap();
+    assert!(setup.accept(&setup.file("one-again.sdt", 1, &small_site())).unwrap_err().message.contains("made version 2 live before"), "no live version at all: the floor holds as well");
+    let mut open = setup;
+    open.limits.refuse_older = false;
+    assert_eq!(open.accept(&open.file("one-last.sdt", 1, &small_site())).unwrap(), Accepted::Live { version: 1, files: 4 });
+}
+
+#[test]
+fn a_push_that_is_refused_leaves_the_mode_of_the_site_as_it_was_and_one_that_is_taken_with_staged_sets_it() {
+    let setup = setup();
+    setup.accept(&setup.file("two.sdt", 2, &small_site())).unwrap();
+    let refused = accept(&setup.store, &setup.limits, 500, &setup.file("one.sdt", 1, &small_site()), true).unwrap_err();
+    assert_eq!(refused.exit, 2);
+    assert_eq!(Plan::load(&setup.store).unwrap().mode, Mode::Auto, "a refused file does not stage the site");
+    let staged = accept(&setup.store, &setup.limits, 500, &setup.file("three.sdt", 3, &small_site()), true).unwrap();
+    assert_eq!(staged, Accepted::Staged { version: 3, files: 4 });
+    assert_eq!(Plan::load(&setup.store).unwrap().mode, Mode::Staged);
+    assert_eq!(setup.live().unwrap().version, 2, "nobody sees the staged version");
+    assert_eq!(setup.store.floor().unwrap(), 2, "a version that is staged is not live: the floor stays");
 }

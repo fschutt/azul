@@ -30,7 +30,7 @@ use crate::{
     place::Place,
     plan::{Mode, Plan},
     adopt::Adopter,
-    site::Site,
+    site::{Live, Site},
     status::{Seen, State, Status},
     store::Store,
 };
@@ -120,7 +120,7 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
 
 impl Syncer<'_> {
     fn adopter(&self) -> Adopter<'_> {
-        Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the place", remember: true }
+        Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the place", remember: true, stage: false, now: crate::clock::now() }
     }
 
     /// Looks once, and writes `state/status.txt`.
@@ -153,7 +153,7 @@ impl Syncer<'_> {
         self.store.ensure()?;
         let part = self.store.incoming_dir().join("download.part");
         let result = self.download(key, &info, &part).and_then(|()| match self.drive.head(key) {
-            Ok(again) if same(&again, &info) => self.adopter().adopt(&part, &seen, current),
+            Ok(again) if same(&again, &info) => self.adopter().adopt(&part, &seen, current.map(Live::of).as_ref()),
             Ok(_) | Err(DriveError::NotFound { .. }) => Ok(Outcome::Busy),
             Err(error) => Err(drive_failure(&error, "looking at the place")),
         });
