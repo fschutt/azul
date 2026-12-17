@@ -625,19 +625,41 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     Ok(result)
 }
 
+/// What orders a certificate for the servers of a scope: the ssh and the authority of this computer, or a stand-in in a test.
+type CertificateOrder<'a> = &'a dyn Fn(acme_owner::Scope<'_>, &acme_owner::Ask<'_>, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure>;
+
 /// `deploy --acme`: when the name of the site points at a server and a server has no certificate, the certificate is ordered as
 /// `cert HOST --acme` orders it (one server of a network orders, the others take it); else the line says what is left to do.
 fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let connect = acme_connect(job.home, job.env.now);
+    let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
+    order_certificate_with(job, target, &|scope, ask, out, err| cert_acme_remote(job.home, scope, ask, &connect, &sleep, out, err), out, err)
+}
+
+/// The words for a trouble after the file is on the servers: the version is there, the certificate is not ordered, and the line to run.
+fn not_ordered(host: &str, version: u64, again: &str, failure: &Failure, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let _ = writeln!(err, "azproxy: {host}: version {version} is on the servers and the certificate was not ordered: {}", failure.message);
+    next_line(out, again)?;
+    Ok(failure.exit)
+}
+
+fn order_certificate_with(job: &Job<'_>, target: &Target, ordering: CertificateOrder<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let host = target.host.as_str();
     let scoped = &target.scoped;
     let scope = scope_words(scoped);
+    let again = format!("azproxy cert {host} --acme{scope} --accept-terms");
     let (acme_scope, members) = match (scoped.value("network"), scoped.value("proxy")) {
-        (Some(network), _) => (acme_owner::Scope::Network(network), networks::members_of(job.home, network)?.members),
+        (Some(network), _) => match networks::members_of(job.home, network) {
+            Ok(net) => (acme_owner::Scope::Network(network), net.members),
+            Err(failure) => return not_ordered(host, job.version, &again, &failure, out, err),
+        },
         (None, Some(proxy)) => (acme_owner::Scope::Proxy(proxy), vec![proxy.to_string()]),
         (None, None) => return Ok(exit::OK),
     };
-    let pointing = crate::mesh::Pointing::read(job.home, host, &members, job.env.resolve.unwrap_or(crate::mesh::system_resolve))?;
-    let again = format!("azproxy cert {host} --acme{scope} --accept-terms");
+    let pointing = match crate::mesh::Pointing::read(job.home, host, &members, job.env.resolve.unwrap_or(crate::mesh::system_resolve)) {
+        Ok(pointing) => pointing,
+        Err(failure) => return not_ordered(host, job.version, &again, &failure, out, err),
+    };
     match crate::mesh::certificate_step(target.certificates.as_ref(), &pointing, host) {
         crate::mesh::CertificateStep::InPlace(words) => {
             say(out, &format!("{host}: a certificate is in place already ({words})\n"))?;
@@ -649,16 +671,13 @@ fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &
             Ok(exit::OK)
         }
         crate::mesh::CertificateStep::Order => {
-            let ask = acme_ask(job.parsed, job.env, host)?;
-            let connect = acme_connect(job.home, job.env.now);
-            let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
-            match cert_acme_remote(job.home, acme_scope, &ask, &connect, &sleep, out, err) {
+            let ask = match acme_ask(job.parsed, job.env, host) {
+                Ok(ask) => ask,
+                Err(failure) => return not_ordered(host, job.version, &again, &failure, out, err),
+            };
+            match ordering(acme_scope, &ask, out, err) {
                 Ok(status) => Ok(status),
-                Err(failure) => {
-                    let _ = writeln!(err, "azproxy: {host}: version {} is on the servers and the certificate was not ordered: {}", job.version, failure.message);
-                    next_line(out, &again)?;
-                    Ok(failure.exit)
-                }
+                Err(failure) => not_ordered(host, job.version, &again, &failure, out, err),
             }
         }
     }

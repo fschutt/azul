@@ -1826,3 +1826,183 @@ fn the_help_of_deploy_names_the_certificate_flags_and_the_first_run_orders_the_c
     assert!(first.contains("azproxy deploy my-site.sdt --proxy NAME --acme --accept-terms"), "{first}");
     assert!(!first.contains("azproxy cert HOST --acme"), "the order of the certificate is a part of the deploy now: {first}");
 }
+
+mod deploy_acme {
+    use std::net::IpAddr;
+
+    use super::*;
+    use crate::{
+        args,
+        ca::HOST,
+        home::ProxyRecord,
+        sitelist::CertificateRound,
+    };
+
+    /// The look-up of these tests: the site `www.example.test` is at the address of the server, `away.example.test` is somewhere else.
+    fn fake(host: &str) -> Vec<IpAddr> {
+        match host {
+            "www.example.test" => vec!["192.0.2.10".parse().unwrap()],
+            "away.example.test" => vec!["198.51.100.7".parse().unwrap()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn record(name: &str, login: &str) -> ProxyRecord {
+        ProxyRecord { name: name.to_string(), login: login.to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+    }
+
+    /// The deploy of version 7 of `host` to the proxy `web1` (installed on a login that is an address), with the flags `line`.
+    struct Bed {
+        _dir: TempDir,
+        env: Env,
+        home: Home,
+        parsed: Parsed,
+        host: String,
+    }
+
+    fn bed(host: &str, line: &str) -> Bed {
+        let dir = TempDir::new("azproxy-cli");
+        let mut env = env(&dir);
+        env.resolve = Some(fake);
+        let home = Home::new(env.home.clone().unwrap());
+        home.save_record(&record("web1", "deploy@192.0.2.10")).unwrap();
+        let parsed = args::parse(help::find("deploy").unwrap(), &words(line)).unwrap();
+        Bed { _dir: dir, env, home, parsed, host: host.to_string() }
+    }
+
+    fn target(bed: &Bed, certificates: Option<CertificateRound>) -> Target {
+        Target { host: bed.host.clone(), scoped: bed.parsed.clone(), binding: None, held: None, certificates, standing: folders::Staging::New }
+    }
+
+    fn job<'a>(bed: &'a Bed, limits: &'a Limits) -> Job<'a> {
+        Job { parsed: &bed.parsed, env: &bed.env, home: &bed.home, limits, file: Path::new("site.sdt"), version: 7, build: [0; 32], percent: None, first_staged: false, folder: None }
+    }
+
+    fn lacking() -> Option<CertificateRound> {
+        Some(CertificateRound { words: None, lacking: vec!["web1".to_string()] })
+    }
+
+    fn texts(out: Vec<u8>, err: Vec<u8>) -> (String, String) {
+        (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn a_certificate_that_every_server_has_is_said_and_no_order_is_made() {
+        let bed = bed(HOST, "--proxy web1 --acme --accept-terms");
+        let (limits, mut out, mut err) = (Limits::default(), Vec::new(), Vec::new());
+        let round = CertificateRound { words: Some("certificate 60 days".to_string()), lacking: Vec::new() };
+        let status = order_certificate_with(&job(&bed, &limits), &target(&bed, Some(round)), &|_, _, _, _| panic!("a certificate is in place: no order is made"), &mut out, &mut err).unwrap();
+        let (out, err) = texts(out, err);
+        assert_eq!((status, out.as_str(), err.as_str()), (0, "www.example.test: a certificate is in place already (certificate 60 days)\n", ""));
+    }
+
+    #[test]
+    fn a_name_that_points_nowhere_is_said_with_the_servers_and_the_line_to_run_again_and_no_order_is_made() {
+        let bed = bed("away.example.test", "--proxy web1 --acme --accept-terms");
+        let (limits, mut out, mut err) = (Limits::default(), Vec::new(), Vec::new());
+        let status = order_certificate_with(&job(&bed, &limits), &target(&bed, lacking()), &|_, _, _, _| panic!("the name points nowhere: no order is made"), &mut out, &mut err).unwrap();
+        let (out, err) = texts(out, err);
+        assert_eq!(status, 0);
+        assert!(err.is_empty(), "{err}");
+        assert!(out.starts_with("away.example.test: the certificate is not ordered yet. away.example.test is 198.51.100.7, and the servers are web1 192.0.2.10. Point the name at one of them"), "{out}");
+        assert!(out.contains(", then run it again\n") && out.ends_with("Next: azproxy cert away.example.test --acme --proxy web1 --accept-terms\n"), "{out}");
+        // Some servers have a certificate and web1 has none: the words name web1.
+        let some = Some(CertificateRound { words: Some("certificate 60 days".to_string()), lacking: vec!["web1".to_string()] });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        order_certificate_with(&job(&bed, &limits), &target(&bed, some), &|_, _, _, _| panic!("not pointing"), &mut out, &mut err).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("away.example.test: web1 has no certificate while the others have one. away.example.test is 198.51.100.7"));
+    }
+
+    #[test]
+    fn a_name_that_points_at_a_server_without_a_certificate_asks_the_flags_of_the_deploy_to_the_order() {
+        let bed = bed(HOST, "--proxy web1 --acme --accept-terms --staging --email me@example.test");
+        let (limits, mut out, mut err) = (Limits::default(), Vec::new(), Vec::new());
+        let asked = std::cell::RefCell::new(Vec::new());
+        let status = order_certificate_with(
+            &job(&bed, &limits),
+            &target(&bed, lacking()),
+            &|scope, ask, _, _| {
+                asked.borrow_mut().push(format!("{} {} {} {} {:?}", scope.name(), matches!(scope, acme_owner::Scope::Proxy(_)), ask.host, ask.staging, ask.email));
+                Ok(0)
+            },
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(*asked.borrow(), ["web1 true www.example.test true Some(\"me@example.test\")"]);
+        assert!(out.is_empty() && err.is_empty());
+    }
+
+    #[test]
+    fn an_order_that_fails_says_the_version_is_on_the_servers_and_gives_the_exit_code_of_the_order() {
+        let bed = bed(HOST, "--proxy web1 --acme --accept-terms");
+        let limits = Limits::default();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let failing = |_: acme_owner::Scope<'_>, _: &acme_owner::Ask<'_>, _: &mut dyn Write, _: &mut dyn Write| Err(Failure::new(exit::REFUSED, "acme-not-ready", "cert: 1 of 1 server cannot answer the authority"));
+        let status = order_certificate_with(&job(&bed, &limits), &target(&bed, lacking()), &failing, &mut out, &mut err).unwrap();
+        let (out, err) = texts(out, err);
+        assert_eq!(status, exit::REFUSED);
+        assert_eq!(err, "azproxy: www.example.test: version 7 is on the servers and the certificate was not ordered: cert: 1 of 1 server cannot answer the authority\n");
+        assert_eq!(out, "Next: azproxy cert www.example.test --acme --proxy web1 --accept-terms\n");
+    }
+
+    #[test]
+    fn a_trouble_before_the_order_has_the_same_sentence_as_a_trouble_in_it() {
+        for line in ["--proxy nope --acme --accept-terms", "--network gone --acme --accept-terms"] {
+            let bed = bed(HOST, line);
+            let limits = Limits::default();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = order_certificate_with(&job(&bed, &limits), &target(&bed, lacking()), &|_, _, _, _| panic!("{line}: no order is made"), &mut out, &mut err).unwrap();
+            let (out, err) = texts(out, err);
+            assert_ne!(status, exit::OK, "{line}: {err}");
+            assert!(err.starts_with("azproxy: www.example.test: version 7 is on the servers and the certificate was not ordered: "), "{line}: {err}");
+            assert!(out.starts_with("Next: azproxy cert www.example.test --acme"), "{line}: {out}");
+        }
+    }
+
+    /// The test bed of `acme_owner_test.rs`: a scripted ssh for the server and the authority of `ca_test.rs`.
+    #[cfg(feature = "install")]
+    #[test]
+    fn the_order_of_a_deploy_runs_through_the_servers_and_the_authority_of_the_test_bed() {
+        use std::sync::Arc;
+
+        use azul_crypto::rng::testing::SeqRng;
+
+        use crate::{
+            ca::{ca, SharedCa, Zone, DIRECTORY},
+            scripted::{output, Scripted},
+        };
+
+        const SHA: &str = "sha256 0123456789abcdef";
+        let bed = bed(HOST, "--proxy web1 --acme --accept-terms");
+        let (key, _) = acme::account_key(&bed.home, "web1", DIRECTORY, &mut SeqRng::counting(9, 4096), false).unwrap();
+        let thumb = acme::thumbprint(&key);
+        let facts = format!("AZ-ACME-THUMBPRINT={thumb}\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-DIRECTORY=ca.test\nAZ-ACME-PORT80=ours\n");
+        let armed = format!("{facts}AZ-SITE=www.example.test\nAZ-STATE=armed\n");
+        let went = format!("AZ-ACME-CERT=serving, 89 days left, {SHA}\nAZ-ACME-NOTE=89 days left, serving.\nAZ-ACME-OUTCOME=issued\nAZ-SITE=www.example.test\nAZ-STATE=changed\n");
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![output(0, &facts, ""), output(0, &armed, ""), output(0, &went, "")]);
+        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
+        let zone: Zone = Arc::default();
+        let authority = Arc::new(ca(&zone));
+        let connect = move |_: &str| -> Result<Box<dyn azul_storage::Transport>, String> { Ok(Box::new(SharedCa(Arc::clone(&authority)))) };
+        let (limits, mut out, mut err) = (Limits::default(), Vec::new(), Vec::new());
+        let status = order_certificate_with(
+            &job(&bed, &limits),
+            &target(&bed, lacking()),
+            &|scope, ask, out, err| {
+                // The deploy asks the authority that its flags name; the test bed has one authority, which answers at its own directory.
+                let own = acme_owner::Ask { directory: Some(DIRECTORY), ..*ask };
+                acme_owner::run_remote(&ssh, &bed.home, scope, &own, &connect, &mut SeqRng::counting(1, 4096), &|_| {}, out, err)
+            },
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let (out, err) = texts(out, err);
+        assert_eq!(status, 0, "{err}");
+        assert!(out.ends_with("Next: azproxy status --proxy web1\n"), "{out}");
+        assert!(!err.contains("is on the servers"), "{err}");
+        assert_eq!(ssh.scripts().len(), 3, "the check, the settings and the order");
+    }
+}
