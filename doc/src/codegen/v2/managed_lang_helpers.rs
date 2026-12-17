@@ -180,17 +180,42 @@ pub fn vec_item_type(s: &StructDef) -> Option<String> {
     }
 }
 
+/// The `copy_from_ptr` export of Vec class `s`: it clones the items out of a native array.
+fn copy_from_ptr_function<'a>(s: &StructDef, ir: &'a CodegenIR) -> Option<&'a FunctionDef> {
+    ir.functions_for_class(&s.name).find(|f| {
+        f.method_name
+            .chars()
+            .filter(|c| *c != '_')
+            .collect::<String>()
+            .eq_ignore_ascii_case("copyfromptr")
+    })
+}
+
+/// [`vec_list`], and for a Vec of a tagged-union enum (`StyleTransformVec`, `SvgPathElementVec`)
+/// the list of the enum's wrappers: lua, node and ruby give every such enum a wrapper class that
+/// holds the C value. An Option or a Result mirror is no wrapper (it crosses as the language's own
+/// optional), so a Vec of one has no list constructor.
+#[must_use]
+pub fn vec_list_or_union<'a>(s: &StructDef, ir: &'a CodegenIR) -> Option<VecList<'a>> {
+    if let Some(list) = vec_list(s, ir) {
+        return Some(list);
+    }
+    let item = vec_item_type(s)?;
+    let copy = copy_from_ptr_function(s, ir)?;
+    let union = ir.find_enum(&item).is_some_and(|e| {
+        e.is_union
+            && e.generic_params.is_empty()
+            && ir.option_payload(&item).is_none()
+            && ir.result_payloads(&item).is_none()
+    });
+    union.then(|| VecList { copy, items: VecItems::Wrapper(item) })
+}
+
 /// How a language builds Vec class `s` from a native list, or `None` when it cannot.
 #[must_use]
 pub fn vec_list<'a>(s: &StructDef, ir: &'a CodegenIR) -> Option<VecList<'a>> {
     let item = vec_item_type(s)?;
-    let copy = ir.functions_for_class(&s.name).find(|f| {
-        f.method_name
-                .chars()
-                .filter(|c| *c != '_')
-                .collect::<String>()
-                .eq_ignore_ascii_case("copyfromptr")
-    })?;
+    let copy = copy_from_ptr_function(s, ir)?;
     let items = if matches!(
         item.as_str(),
         "u8" | "i8" | "bool" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "usize" | "isize" | "f32" | "f64"
@@ -220,3 +245,86 @@ pub fn vec_list<'a>(s: &StructDef, ir: &'a CodegenIR) -> Option<VecList<'a>> {
     };
     Some(VecList { copy, items })
 }
+
+// ============================================================================
+// The JVM bindings (Java, Kotlin, Scala): typed siblings of calls that take raw C values.
+// ============================================================================
+
+/// Does the native-list constructor of Vec class `s` take the raw value of the C ABI for its
+/// items? That is the case for a plain struct without a wrapper class (`VecItems::Raw`) and for a
+/// tagged-union enum (`StyleTransformVec`, `SvgPathElementVec`), which the JVM bindings give no
+/// wrapper class either.
+#[must_use]
+pub fn vec_raw_items(s: &StructDef, ir: &CodegenIR) -> bool {
+    vec_list_or_union(s, ir).is_some_and(|list| match &list.items {
+        VecItems::Raw(_) => true,
+        VecItems::Wrapper(item) => ir.find_enum(item).is_some(),
+        _ => false,
+    })
+}
+
+/// The items of a borrowed read-only slice argument (`U8VecRef`, `TessellatedSvgNodeVecRef`) when
+/// the JVM bindings take them as an array: a number (`VecItems::Prim`, spelled like api.json
+/// spells it) or a class with a wrapper (`VecItems::Wrapper`). A slice the callee writes
+/// (`*VecRefMut`), a slice of anything else and an argument that is not a slice give `None`.
+#[must_use]
+pub fn borrowed_slice_items(arg: &FunctionArg, ir: &CodegenIR) -> Option<VecItems> {
+    if !matches!(arg.ref_kind, super::ir::ArgRefKind::Owned) {
+        return None;
+    }
+    let item = super::managed_host_invoker::read_slice_element(ir, arg.type_name.trim())?;
+    if matches!(
+        item.as_str(),
+        "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "usize" | "isize" | "f32" | "f64"
+    ) {
+        Some(VecItems::Prim(item))
+    } else if has_wrapper_class(&item, ir) {
+        Some(VecItems::Wrapper(item))
+    } else {
+        None
+    }
+}
+
+/// The payload struct of a tagged-union variant (`StyleTransform.Translate`) when it is a plain
+/// struct without a wrapper class and every field of it is a class without native resources
+/// (`PixelValue`: a wrapper class, no `_delete`). The JVM bindings let a program pass such a
+/// payload as its fields, one wrapper each.
+#[must_use]
+pub fn payload_of_value_classes<'a>(type_name: &str, ir: &'a CodegenIR) -> Option<&'a StructDef> {
+    let name = type_name.trim();
+    let s = ir.find_struct(name)?;
+    let plain = s.generic_params.is_empty()
+        && !s.fields.is_empty()
+        && !has_wrapper_class(name, ir)
+        && !matches!(
+            s.category,
+            TypeCategory::Recursive
+                | TypeCategory::VecRef
+                | TypeCategory::DestructorOrClone
+                | TypeCategory::GenericTemplate
+                | TypeCategory::String
+                | TypeCategory::Vec
+                | TypeCategory::RefAny
+        );
+    let value_fields = s.fields.iter().all(|f| {
+        matches!(f.ref_kind, super::ir::FieldRefKind::Owned)
+            && has_wrapper_class(f.type_name.trim(), ir)
+            && !has_delete_function(f.type_name.trim(), ir)
+    });
+    (plain && value_fields).then_some(s)
+}
+
+/// The callback wrapper kind that converts itself to `core_type` (a method of the kind takes the
+/// kind by value and returns `core_type`: `RenderImageCallback.to_core`), and the name of that
+/// method. A call that takes the core form of a callback together with its `RefAny` data takes the
+/// typed callback and the data object of the kind instead.
+#[must_use]
+pub fn kind_converting_to(core_type: &str, ir: &CodegenIR) -> Option<(String, String)> {
+    let info = super::managed_host_invoker::core_callback_info(ir, core_type)?;
+    let method = ir.find_function(&info.to_core)?.method_name.clone();
+    Some((info.wrapper, method))
+}
+
+#[cfg(test)]
+#[path = "managed_lang_helpers_test.rs"]
+mod managed_lang_helpers_test;

@@ -152,7 +152,7 @@ fn csharp_takes_and_gives_nullables_and_registers_a_typed_resume_callback() {
         &text,
         &[
             // `null` in, a nullable out, both on parameters and fields.
-            "public static AzRequestId OpenDirectory(string title, string? default_path, RefAny data, \
+            "public static RequestId OpenDirectory(string title, string? default_path, RefAny data, \
              ResumeCallback on_result)",
             "var __default_path_opt = __AzOpt.InOptionString(default_path);",
             "public global::Azul.FilePath? Path",
@@ -161,7 +161,7 @@ fn csharp_takes_and_gives_nullables_and_registers_a_typed_resume_callback() {
             // The engine's `result` is deep-copied into the downcast, never freed twice.
             "var __ret = NativeMethods.AzFileOpenResult_downcast(result.__Take());",
             // The resume callback is a typed delegate like every `On<Event>`.
-            "public static AzRequestId OpenDirectory<T>(string title, string? default_path, T data, \
+            "public static RequestId OpenDirectory<T>(string title, string? default_path, T data, \
              HostInvoker.ResumeCallbackWithData<T> on_result) where T : class",
             "public static Url Parse(string s)",
         ],
@@ -294,7 +294,7 @@ fn go_takes_nil_and_gives_ok_pairs_and_errors() {
         &text,
         &[
             // nil is None; the resume callback is a Go function (`Bind3(onPick)`).
-            "func FileDialogOpenDirectory(title *String, default_path *String, data any, on_result any) AzRequestId {",
+            "func FileDialogOpenDirectory(title *String, default_path *String, data any, on_result any) *RequestId {",
             "azOptInOptionString(default_path)",
             "azGoResumeCallbackArg(on_result)",
             "func FileOpenResultDowncast(result any) (*FileOpenResult, bool) {",

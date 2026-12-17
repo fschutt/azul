@@ -105,6 +105,61 @@ pub fn accessible_fields<'a>(
         .collect()
 }
 
+/// The fields of a plain-data struct, with their shapes, when a binding builds one from its field
+/// values (`SvgPoint.create(x, y)`); `None` for any other struct.
+///
+/// A plain-data struct has no heap memory behind it: it has no `_delete` export, and every one of
+/// its fields is exposed by [`field_shape`] as a number, a unit enum, or a struct or union without
+/// a `_delete` export either (a String, a Vec, a pointer, a callback and a private field are not).
+/// The value is then exactly its fields, and `create(field, ...)` takes them in declaration
+/// order. A struct whose constructors already include a `create` keeps that one.
+pub fn memberwise_fields<'a>(
+    s: &'a StructDef,
+    ir: &'a CodegenIR,
+    config: &CodegenConfig,
+) -> Option<Vec<(&'a FieldDef, FieldShape<'a>)>> {
+    if s.fields.is_empty()
+        || class_fn(ir, &s.name, FunctionKind::Delete).is_some()
+        || ir.functions_for_class(&s.name).any(|f| f.method_name == "create")
+    {
+        return None;
+    }
+    let fields = accessible_fields(s, ir, config);
+    let plain = fields.len() == s.fields.len()
+        && fields.iter().all(|(_, shape)| match shape {
+            FieldShape::Prim { .. } | FieldShape::UnitEnum { .. } => true,
+            FieldShape::Value { delete, .. } => delete.is_none(),
+            FieldShape::Str { .. } => false,
+        });
+    plain.then_some(fields)
+}
+
+/// The fields of a struct that owns heap memory and is still just its fields, when a binding
+/// builds one from its field values (`ListViewRow.create(cells, height)`); `None` for any other
+/// struct.
+///
+/// Such a struct has a `_delete` export and no `create` of its own, and every one of its fields
+/// is exposed by [`field_shape`] (a number, a unit enum, a String, a struct, a union or a Vec).
+/// The binding takes the field values over in declaration order: a String is made from the text,
+/// a wrapper it was given is consumed so that its finalizer never frees what the new value now
+/// owns, and the new value is released through its own `_delete`. A struct with a callback, a
+/// pointer or a private field is not just its fields and keeps the constructors api.json gives
+/// it; [`memberwise_fields`] answers for the structs without heap memory.
+pub fn owning_record_fields<'a>(
+    s: &'a StructDef,
+    ir: &'a CodegenIR,
+    config: &CodegenConfig,
+) -> Option<Vec<(&'a FieldDef, FieldShape<'a>)>> {
+    if s.fields.is_empty()
+        || class_fn(ir, &s.name, FunctionKind::Delete).is_none()
+        || ir.functions_for_class(&s.name).any(|f| f.method_name == "create")
+    {
+        return None;
+    }
+    let fields = accessible_fields(s, ir, config);
+    (fields.len() == s.fields.len()).then_some(fields)
+}
+
 /// C primitive type names (the IR spelling).
 pub fn is_c_primitive(t: &str) -> bool {
     matches!(

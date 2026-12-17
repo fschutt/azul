@@ -288,6 +288,61 @@ pub fn layout_callback_factory_info(
     })
 }
 
+/// A callback wrapper's own factory (`Callback::create(cb)`): a static factory of the wrapper
+/// whose only argument is the wrapper's own callback typedef and which returns the wrapper.
+///
+/// A binding smart-wraps it like [`layout_callback_factory_info`]: it registers the host closure
+/// and splices the handle into the wrapper's context field, which the raw `create(fnPtr)` leaves
+/// empty. The callback field is the struct itself, so `field_path` and `field_types` are empty
+/// and `callback_wrapper` is the struct's own name. There is no `_default` factory to call, so
+/// `default_c_name` is empty. `None` for a struct that is no callback wrapper or has no such
+/// factory.
+pub fn self_callback_factory_info(
+    s: &super::ir::StructDef,
+    ir: &super::ir::CodegenIR,
+) -> Option<LayoutCallbackFactoryInfo> {
+    use super::ir::FunctionKind;
+    let wrapper = s.callback_wrapper_info.as_ref()?;
+    ir.functions_for_class(&s.name)
+        .find(|f| {
+            matches!(
+                f.kind,
+                FunctionKind::Constructor | FunctionKind::StaticMethod
+            ) && f.args.len() == 1
+                && f.args[0].callback_info.as_ref().is_some_and(|ci| {
+                    ci.callback_typedef_name == wrapper.callback_typedef_name
+                        && ci.callback_wrapper_name == s.name
+                })
+                && f.return_type
+                    .as_deref()
+                    .is_some_and(|r| r.trim() == s.name)
+        })
+        .map(|_| LayoutCallbackFactoryInfo {
+            class_name: s.name.clone(),
+            default_c_name: String::new(),
+            callback_wrapper: s.name.clone(),
+            field_path: Vec::new(),
+            field_types: Vec::new(),
+        })
+}
+
+/// The element type of a borrowed slice the callee only reads (`U8VecRef`,
+/// `TessellatedSvgNodeVecRef`): a `VecRef` struct whose `ptr` is a const pointer. A `VecRefMut`
+/// (the callee writes through it) is none, and neither is a slice whose element the API does not
+/// name.
+///
+/// A binding takes such an argument as a native array: it lends the array's memory for the call,
+/// or copies the elements into one contiguous buffer when a native element is a handle.
+pub fn read_slice_element(ir: &CodegenIR, type_name: &str) -> Option<String> {
+    use super::ir::FieldRefKind;
+    let element = ir.vecref_element(type_name)?;
+    ir.find_struct(type_name.trim())?
+        .fields
+        .iter()
+        .any(|f| f.name == "ptr" && f.ref_kind == FieldRefKind::Ptr)
+        .then_some(element)
+}
+
 /// Walk `path` from `s` and collect the declared type of each step.
 /// Returns `None` if the path is invalid (segment missing or refers
 /// to a non-struct intermediate). Length always matches `path.len()`.
@@ -415,6 +470,99 @@ pub fn smart_event_setter_info(func: &super::ir::FunctionDef) -> Option<String> 
         return None;
     }
     Some(cb_info.callback_wrapper_name.clone())
+}
+
+/// The core form of a callback wrapper: the struct a function takes where the engine keeps the
+/// callback as a plain address instead of a typed function pointer (`ImageRef::callback`), and the
+/// callback wrapper a host function is registered as before it converts into that struct.
+#[derive(Clone, Debug)]
+pub struct CoreCallbackInfo {
+    /// The callback wrapper (a host-invoker kind) the host function is registered as.
+    pub wrapper: String,
+    /// The C name of the conversion: it takes the wrapper by value and returns the core struct.
+    pub to_core: String,
+}
+
+/// Is `type_name` the core form of a callback wrapper? It is when a callback wrapper that has a
+/// host-invoker kind has a method which takes the wrapper by value (and no other argument) and returns
+/// `type_name`, and `type_name` carries a context slot of its own like every callback struct.
+///
+/// This does not change the callback arguments of the API (`FunctionArg::callback_info` stays as
+/// the IR builder sets it): the engine's shadow C API is derived from those, and the core struct
+/// has none. A binding that wants a typed form of such an argument registers the wrapper and
+/// converts it with the returned function.
+pub fn core_callback_info(ir: &CodegenIR, type_name: &str) -> Option<CoreCallbackInfo> {
+    use super::ir::{ArgRefKind, FunctionKind};
+    let core = type_name.trim();
+    let has_context = ir.find_struct(core)?.fields.iter().any(|f| {
+        // allow-api-name: the context slot of a callback struct IS an OptionRefAny.
+        f.type_name.trim() == "OptionRefAny"
+    });
+    if !has_context {
+        return None;
+    }
+    host_invoker_kinds(ir).find_map(|cb| {
+        let wrapper = wrapper_name(cb);
+        if wrapper == core {
+            return None;
+        }
+        ir.functions_for_class(wrapper)
+            .find(|f| {
+                f.kind == FunctionKind::Method
+                    && f.args.len() == 1
+                    && f.args[0].ref_kind == ArgRefKind::Owned
+                    && f.return_type.as_deref().map(str::trim) == Some(core)
+            })
+            .map(|f| CoreCallbackInfo {
+                wrapper: wrapper.to_string(),
+                to_core: f.c_name.clone(),
+            })
+    })
+}
+
+/// [`core_callback_info`] of an argument of an API function: an owned argument that is not the
+/// receiver. `None` for every other argument.
+pub fn core_callback_arg(
+    func: &super::ir::FunctionDef,
+    arg: &super::ir::FunctionArg,
+    ir: &CodegenIR,
+) -> Option<CoreCallbackInfo> {
+    if !func.kind.is_api_function()
+        || func.is_receiver_arg(arg)
+        || arg.ref_kind != super::ir::ArgRefKind::Owned
+    {
+        return None;
+    }
+    core_callback_info(ir, &arg.type_name)
+}
+
+/// A struct field that holds a callback of a host-invoker kind.
+#[derive(Clone, Debug)]
+pub struct CallbackFieldInfo {
+    /// The callback wrapper the field holds (or the Option of which it holds).
+    pub wrapper: String,
+    /// The Option mirror type (`None` + `Some(wrapper)`) when the field is an Option of the
+    /// wrapper, `None` when the field is the wrapper itself.
+    pub option: Option<String>,
+}
+
+/// Is a field of type `field_type` a callback wrapper of a host-invoker kind, or an Option of one?
+/// Such a field has no value form in a managed language; a setter takes a host function and
+/// registers it.
+pub fn callback_field_info(ir: &CodegenIR, field_type: &str) -> Option<CallbackFieldInfo> {
+    let t = field_type.trim();
+    let is_kind = |w: &str| host_invoker_kinds(ir).any(|cb| wrapper_name(cb) == w);
+    if is_callback_wrapper(ir, t) && is_kind(t) {
+        return Some(CallbackFieldInfo {
+            wrapper: t.to_string(),
+            option: None,
+        });
+    }
+    let payload = ir.option_payload(t)?.trim();
+    (is_callback_wrapper(ir, payload) && is_kind(payload)).then(|| CallbackFieldInfo {
+        wrapper: payload.to_string(),
+        option: Some(t.to_string()),
+    })
 }
 
 /// Map a Rust/IR type name to its cdef C-ABI type name.

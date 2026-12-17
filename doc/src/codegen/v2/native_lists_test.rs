@@ -7,13 +7,14 @@
 //! `doc/widget_snippets/check_snippets.py` builds them.
 //!
 //! These tests read what `azul-doc codegen all` wrote to `target/codegen`, one test per binding,
-//! each pinned to the Vec classes of the three kinds of item: strings (`StringVec`), numbers
-//! (`F32Vec`), a class with a wrapper (`ListViewRowVec`, `DomVec`) and a plain struct the shared
-//! rule gives no wrapper (`ChartPointVec`).
+//! each pinned to the Vec classes of the kinds of item: strings (`StringVec`), numbers
+//! (`F32Vec`), a class with a wrapper (`ListViewRowVec`, `DomVec`), a plain struct the shared
+//! rule gives no wrapper (`ChartPointVec`) and a tagged union (`StyleTransformVec`,
+//! `SvgPathElementVec`), which the JVM bindings take as its raw value.
 
 use super::{
     bug_classes::{generated, ir},
-    managed_lang_helpers::{vec_list, VecItems},
+    managed_lang_helpers::{vec_list, vec_list_or_union, vec_raw_items, VecItems},
 };
 
 fn assert_contains(path: &str, text: &str, wanted: &[&str]) {
@@ -32,6 +33,21 @@ fn the_items_of_a_vec_class_are_classified_by_what_the_binding_passes() {
     assert_eq!(items("DomVec"), VecItems::Wrapper("Dom".to_string()));
     assert_eq!(items("ListViewRowVec"), VecItems::Wrapper("ListViewRow".to_string()));
     assert_eq!(items("ChartPointVec"), VecItems::Raw("ChartPoint".to_string()));
+}
+
+#[test]
+fn a_vec_of_tagged_unions_takes_the_raw_value_in_the_jvm_bindings() {
+    let class = |name: &str| ir().find_struct(name).unwrap_or_else(|| panic!("no class {name}"));
+    for name in ["StyleTransformVec", "SvgPathElementVec"] {
+        assert!(vec_list(class(name), ir()).is_none(), "{name} has no wrapper class for its items");
+        let items = vec_list_or_union(class(name), ir()).unwrap_or_else(|| panic!("{name}")).items;
+        assert!(matches!(items, VecItems::Wrapper(_)), "{name}: {items:?}");
+        assert!(vec_raw_items(class(name), ir()), "{name} takes the raw value of its items");
+    }
+    assert!(vec_raw_items(class("ChartPointVec"), ir()));
+    for name in ["DomVec", "ListViewRowVec", "StringVec", "F32Vec"] {
+        assert!(!vec_raw_items(class(name), ir()), "{name} takes wrappers, strings or numbers");
+    }
 }
 
 #[test]
@@ -56,6 +72,14 @@ fn java_vec_classes_take_varargs() {
         ("java/F32Vec.java", "public static F32Vec of(float... items)"),
         ("java/ListViewRowVec.java", "public static ListViewRowVec of(ListViewRow... items)"),
         ("java/ChartPointVec.java", "public static ChartPointVec of(AzChartPoint.ByValue... items)"),
+        (
+            "java/StyleTransformVec.java",
+            "public static StyleTransformVec of(AzStyleTransform.ByValue... items)",
+        ),
+        (
+            "java/SvgPathElementVec.java",
+            "public static SvgPathElementVec of(AzSvgPathElement.ByValue... items)",
+        ),
     ] {
         assert_contains(file, &generated(file), &[wanted]);
     }
@@ -72,6 +96,8 @@ fn kotlin_vec_classes_take_vararg() {
             "@JvmStatic fun of(vararg items: Float): F32Vec",
             "@JvmStatic fun of(vararg items: ListViewRow): ListViewRowVec",
             "@JvmStatic fun of(vararg items: AzChartPoint.ByValue): ChartPointVec",
+            "@JvmStatic fun of(vararg items: AzStyleTransform.ByValue): StyleTransformVec",
+            "@JvmStatic fun of(vararg items: AzSvgPathElement.ByValue): SvgPathElementVec",
         ],
     );
 }
