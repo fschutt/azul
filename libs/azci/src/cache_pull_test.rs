@@ -346,6 +346,40 @@ fn cargo_metadata_gives_the_package_and_what_it_depends_on() {
 }
 
 #[test]
+fn a_graph_cargo_fails_to_read_names_the_crate_and_the_two_ways_out() {
+    let words = graph_failure("cargo", "error: failed to download `accesskit_macos v0.27.2`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n");
+    assert!(words.contains("cargo could not download `accesskit_macos v0.27.2`"), "{words}");
+    assert!(words.contains("`cargo fetch` in the workspace") && words.contains("`azci cache pull --lock FILE`"), "{words}");
+    let other = graph_failure("/opt/rust/bin/cargo", "\nerror: could not find `Cargo.toml` in `/x` or any parent directory\n");
+    assert!(other.contains("cargo metadata stopped: error: could not find `Cargo.toml`"), "{other}");
+    assert!(!other.contains("/opt/rust"), "the program is named by its file name: {other}");
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_asks_the_cargo_program_and_a_failure_of_it_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("graph");
+    let script = |name: &str, body: &str| {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), max_mb: None, keep_free_mb: 0, dry: false };
+    let failing = script("failing", "echo 'error: failed to download `bit-set v0.11.1`' >&2; exit 101");
+    let words = wanted_of(&asked, &failing).unwrap_err();
+    assert!(words.contains("`bit-set v0.11.1`") && words.contains("failing could not download"), "{words}");
+    let metadata = r#"{"packages":[{"id":"a","name":"app","version":"1.0.0"}],"resolve":{"nodes":[{"id":"a","deps":[]}]}}"#;
+    let working = script("working", &format!("echo '{metadata}'"));
+    assert_eq!(wanted_of(&asked, &working).unwrap(), Wanted::Pairs(BTreeSet::from([("app".to_string(), "1.0.0".to_string())])));
+    let absent = dir.join("absent").display().to_string();
+    let words = wanted_of(&asked, &absent).unwrap_err();
+    assert!(words.contains("did not start") && words.contains("--lock FILE"), "{words}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_signer_that_left_the_pool_loses_its_entries_here_and_the_own_key_and_unsigned_entries_stay() {
     let w = world("left", 0);
     let local = w.local();

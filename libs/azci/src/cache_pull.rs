@@ -636,7 +636,23 @@ pub fn parse_args(args: &[String]) -> Result<Asked, String> {
     })
 }
 
-fn wanted_of(asked: &Asked) -> Result<Wanted, String> {
+/// The words for a `--graph` that cargo could not answer: the crate cargo could not download when stderr names one, the first line of
+/// stderr otherwise, and the two ways out.
+pub fn graph_failure(program: &str, stderr: &str) -> String {
+    let program = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program);
+    let first = stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it gave no reason");
+    let missing = stderr.lines().find(|l| l.contains("failed to download")).and_then(|l| l.split('`').nth(1));
+    let cause = match missing {
+        Some(package) => format!("{program} could not download `{package}`"),
+        None => format!("{program} metadata stopped: {first}"),
+    };
+    format!(
+        "--graph reads every crate of the graph through {program} metadata --offline, so each crate has to be on this disk: {cause}. `{program} fetch` in the workspace puts every crate on this disk, and `azci cache pull --lock FILE` reads the packages of a Cargo.lock instead"
+    )
+}
+
+/// The (crate, version) pairs the arguments ask for. `cargo` is the program that answers `--graph`.
+fn wanted_of(asked: &Asked, cargo: &str) -> Result<Wanted, String> {
     if asked.all {
         return Ok(Wanted::All);
     }
@@ -646,9 +662,12 @@ fn wanted_of(asked: &Asked) -> Result<Wanted, String> {
         pairs.extend(pairs_of_lock(&text).map_err(|why| format!("{lock}: {why}"))?);
     }
     if let Some(package) = &asked.graph {
-        let out = Command::new("cargo").args(["metadata", "--offline", "--format-version", "1"]).output().map_err(|e| format!("cargo metadata: {e}"))?;
+        let out = Command::new(cargo)
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .output()
+            .map_err(|e| format!("--graph runs {cargo} metadata and {cargo} did not start ({e}); `azci cache pull --lock FILE` reads the packages of a Cargo.lock instead"))?;
         if !out.status.success() {
-            return Err(format!("cargo metadata: {}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("failed").trim()));
+            return Err(graph_failure(cargo, &String::from_utf8_lossy(&out.stderr)));
         }
         pairs.extend(pairs_of_metadata(&String::from_utf8_lossy(&out.stdout), package)?);
     }
@@ -684,7 +703,8 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let (_, args) = take_values(args, "--dir");
     let asked = parse_args(&args)?;
-    let wanted = wanted_of(&asked)?;
+    let cargo = get("CARGO").filter(|p| !p.is_empty()).unwrap_or_else(|| "cargo".to_string());
+    let wanted = wanted_of(&asked, &cargo)?;
     let release = cache_trust::release_key().ok();
     let Some(remote) = cache_http::remote_from(&get, release.is_some()) else {
         return Err("the shared cache is off: AZCI_CACHE_REMOTE names the address that pull copies from".to_string());
