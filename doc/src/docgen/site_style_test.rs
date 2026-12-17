@@ -97,6 +97,10 @@ fn nothing_moves_slowly() {
         let secs: f64 = line.split(':').nth(1).unwrap().trim().trim_end_matches(';').trim_end_matches('s').parse().unwrap();
         assert!(secs <= 0.6, "{line}");
     }
-    // the only keyframes are the popover of the notices
-    assert_eq!(FLORA.matches("@keyframes").count(), 0);
+    // the one animation of flora.css is the turn of the streaks of the blog orb: once in 90 s, and none with reduced motion
+    assert_eq!(FLORA.matches("@keyframes").count(), 1);
+    assert!(FLORA.contains("@keyframes fl-orb-swirl"));
+    assert!(FLORA.contains("--fl-orb-turn:  90s;"));
+    let still = FLORA.split("@media (prefers-reduced-motion: reduce) {").find(|b| b.trim_start().starts_with(".fl-orb-swirl"));
+    assert!(still.is_some_and(|b| b.trim_start().starts_with(".fl-orb-swirl { animation: none; }")), "the turn stops with reduced motion");
 }
