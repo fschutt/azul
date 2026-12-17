@@ -1610,6 +1610,11 @@ fn emitters_never_key_behaviour_on_api_names() {
     let mut offenders = Vec::new();
     for (lang, files) in emitter_sources() {
         for path in files {
+            // A flat adjacent test file is a test module: it checks real
+            // api.json data, so it names concrete items like an inline one.
+            if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_test.rs")) {
+                continue;
+            }
             let Ok(src) = std::fs::read_to_string(&path) else { continue };
             let lines: Vec<&str> = src.lines().collect();
             // A marker covers the next line of CODE (comment lines in between
