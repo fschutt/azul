@@ -70,8 +70,33 @@ pub fn entry_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// A folder below the temporary folder, removed when dropped.
-struct Top(PathBuf);
+/// A folder below the target folder of the workspace, removed when dropped.
+pub(crate) struct Top(pub(crate) PathBuf);
+
+impl Top {
+    /// A new folder in `parent` that no other test holds, named by the process and the clock.
+    fn made_in(parent: &Path) -> Top {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        Top::made_with(parent, nanos)
+    }
+
+    /// A new folder in `parent` named by the process, `stamp` and a count. The folder is made with `create_dir`, which fails for a name
+    /// that exists, so tests of one process that start in the same tick of the clock get two folders (with one folder, the children of
+    /// two tests wrote into the same place and the second found the mark of the first).
+    pub(crate) fn made_with(parent: &Path, stamp: u128) -> Top {
+        for count in 0_u32.. {
+            let path = parent.join(format!("azul-umask-002-{}-{stamp:x}-{count}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Top(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("the folder of the test {}: {e}", path.display()),
+            }
+        }
+        unreachable!("more than u32::MAX folders of one name exist")
+    }
+}
 
 impl Drop for Top {
     fn drop(&mut self) {
@@ -115,17 +140,11 @@ pub fn under_umask_002(module: &str, name: &str, body: impl FnOnce(&Path)) {
         std::fs::create_dir(top.join("ran")).expect("the mark of the child");
         return;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
     // The folder of the test is below the target folder of the workspace (the crates that compile this file by path sit in `libs/<name>`),
     // as the folders of the other tests are: the system's temp folder is read in `scratch.rs` only.
-    let top = Top(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(format!("azul-umask-002-{}-{nanos:x}", std::process::id())),
-    );
-    std::fs::create_dir_all(&top.0).expect("the folder of the test");
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&parent).expect("the target folder of the workspace");
+    let top = Top::made_in(&parent);
     let crate_relative = module.split_once("::").map_or(module, |(_, rest)| rest);
     let test = format!("{crate_relative}::{name}");
     let exe = std::env::current_exe().expect("the test binary");

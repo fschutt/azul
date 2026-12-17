@@ -895,3 +895,6 @@ pub fn every_method<'a>(
 mod umask_child;
 #[cfg(unix)]
 pub use umask_child::{assert_private_tree, entry_names, mode_bits, under_umask_002};
+#[cfg(all(unix, test))]
+#[path = "umask_child_test.rs"]
+mod umask_child_test;
