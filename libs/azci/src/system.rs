@@ -214,6 +214,26 @@ pub fn kill_group(pid: u32) -> bool {
     unsafe { libc::kill(-pid, libc::SIGKILL) == 0 }
 }
 
+/// Ends the process group that azci made for its child `pid` (`process_group(0)` gives the group the number of its leader), with `SIGKILL`.
+/// The call fits before and after the leader was reaped: a group keeps its number while one of its members lives, so the number
+/// cannot belong to another group. Whether a group was signalled. A pid of 0 or 1 and the group of azci itself are left alone.
+#[cfg(unix)]
+pub fn kill_own_group(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // SAFETY: getpgrp only reads.
+    if pid <= 1 || unsafe { libc::getpgrp() } == pid {
+        return false;
+    }
+    // SAFETY: a signal to the process group that azci made for its child.
+    unsafe { libc::kill(-pid, libc::SIGKILL) == 0 }
+}
+
+/// Ends the process tree of the child `pid` that azci started.
+#[cfg(not(unix))]
+pub fn kill_own_group(pid: u32) -> bool {
+    kill_group(pid)
+}
+
 /// Ends the process tree of `pid` with the `taskkill` that Windows brings. Whether it did.
 #[cfg(windows)]
 pub fn kill_group(pid: u32) -> bool {

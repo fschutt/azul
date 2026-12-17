@@ -597,6 +597,22 @@ fn the_limit_ends_the_whole_process_group() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_program_that_exits_on_its_own_takes_what_it_started_with_it() {
+    let mut scene = scene("exited-leader");
+    let bin = sub(scene.home.parent().unwrap(), "bin");
+    fs::write(bin.join("launcher"), "#!/bin/sh\n/bin/sleep 97.33 &\nexit 0\n").unwrap();
+    set_mode(&bin.join("launcher"), 0o755);
+    scene.place.folders = vec![bin];
+    scene.allow("launcher");
+    let began = Instant::now();
+    let done = scene.go("@linux launcher");
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+    assert!(gone("97.33"), "the sleep that the launcher started is still there");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn the_line_the_step_waits_for_passes_the_step_and_ends_the_group() {
     let scene = scene("until");
     scene.allow("yes");

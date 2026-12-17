@@ -660,8 +660,8 @@ impl Place {
             }
             thread::sleep(POLL);
         };
-        // the group ends in every case: what the step started goes with it
-        crate::system::kill_group(child.id());
+        // the group ends in every case, also when the leader exited and was reaped: what the step started goes with it
+        crate::system::kill_own_group(child.id());
         let _ = child.kill();
         let _ = child.wait();
         let drained = Instant::now();

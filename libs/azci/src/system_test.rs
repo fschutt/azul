@@ -104,6 +104,31 @@ fn a_group_is_signalled_only_when_its_pid_leads_it_and_is_not_one_of_azci() {
     assert!(!kill_group(leader.id()), "a group that is gone is left alone");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_group_that_azci_made_is_ended_after_its_leader_exited_and_was_reaped() {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    let mut leader = std::process::Command::new("sh").args(["-c", "sleep 31 & exit 0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
+    let pid = leader.id();
+    let mut pipe = leader.stdout.take().unwrap();
+    assert!(leader.wait().unwrap().success());
+    // the sleep keeps the end of the pipe open until it is gone
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        let _ = pipe.read_to_end(&mut sink);
+        let _ = done.send(());
+    });
+    assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "the sleep that the leader started runs");
+    assert!(!kill_group(pid), "the guarded form leaves the number of a process that is gone alone");
+    assert!(kill_own_group(pid));
+    assert!(ended.recv_timeout(Duration::from_secs(10)).is_ok(), "the sleep ended with its group");
+    assert!(!kill_own_group(0) && !kill_own_group(1) && !kill_own_group(std::process::id()));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_command_over_its_limit_ends_with_the_exit_code_of_the_limit_on_windows() {

@@ -572,7 +572,7 @@ impl Guest {
             return;
         }
         self.ended = true;
-        kill_group(self.child.id());
+        crate::system::kill_own_group(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
