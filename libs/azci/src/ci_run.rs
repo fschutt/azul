@@ -459,7 +459,7 @@ pub fn clock(seconds: u64) -> String {
     }
 }
 
-/// The text of the summary: one line for each job, then the counts and the next step.
+/// The text of the summary: one line for each job, then the counts.
 pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: usize, wall_s: u64) -> String {
     let width = entries.iter().map(|e| e.id.chars().count()).max().unwrap_or(4).min(48);
     let mut lines = vec![format!("run {run}: {} jobs for {event}, {slots} at a time", entries.len())];
@@ -496,11 +496,6 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
         count("blocked"),
         clock(wall_s)
     ));
-    if let Some(code) = entries.iter().zip(done).find_map(|(_, d)| if matches!(d.end, Final::Failed(_)) { d.job } else { None }) {
-        lines.push(format!("Next: azci logs {code}"));
-    } else if count("blocked") > 0 {
-        lines.push("Next: azci check shows what each blocked job needs, and the fix".to_string());
-    }
     lines.join("\n")
 }
 
