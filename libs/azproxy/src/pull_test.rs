@@ -165,6 +165,27 @@ fn a_record_that_the_owner_key_did_not_sign_is_refused_and_the_bundle_is_not_ask
 }
 
 #[test]
+fn a_record_that_is_older_than_the_days_of_the_proxy_is_refused_at_the_look() {
+    let day = 86_400;
+    let setup = setup(true);
+    setup.site("a.example.org");
+    setup.publish(vec![removal("a.example.org")]);
+    let looked = setup.puller().look(NOW + 31 * day).expect("the proxy has a control link");
+    assert_eq!(looked.pull.state, PullState::Refused);
+    assert!(looked.pull.note.contains("0 applied, 1 refused"), "{:?}", looked.pull);
+    assert!(looked.lines[0].contains("record-expired") && looked.lines[0].contains("record-days=30") && looked.lines[0].contains("31 days"), "{:?}", looked.lines);
+    assert_eq!(setup.store.site_names(), ["a.example.org"], "the site is still there");
+    // The setting of the proxy is what the look uses.
+    let mut longer = self::setup(true);
+    longer.limits.record_days = 90;
+    longer.site("a.example.org");
+    longer.publish(vec![removal("a.example.org")]);
+    let looked = longer.puller().look(NOW + 31 * day).expect("the proxy has a control link");
+    assert_eq!((looked.pull.state, looked.pull.note.contains("1 applied, 0 refused")), (PullState::Ok, true), "{:?} {:?}", looked.pull, looked.lines);
+    assert!(longer.store.site_names().is_empty());
+}
+
+#[test]
 fn a_proxy_that_trusts_nobody_keeps_the_bundle_for_the_key_that_comes() {
     let setup = setup(false);
     setup.site("a.example.org");

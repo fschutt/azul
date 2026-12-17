@@ -1269,19 +1269,33 @@ struct Aim {
     label: String,
     root: Option<Store>,
     proxy: Option<String>,
+    /// The days the records are valid for, when `--valid-days` gave the records an end of their own.
+    valid_days: Option<u64>,
+}
+
+/// The days of `--valid-days`, from 1 to 366.
+fn valid_days_of(command: &str, parsed: &Parsed) -> Result<Option<u64>, Failure> {
+    let Some(text) = parsed.value("valid-days") else {
+        return Ok(None);
+    };
+    match text.parse::<u64>() {
+        Ok(days) if (1..=issue::MAX_VALID_DAYS).contains(&days) => Ok(Some(days)),
+        _ => Err(Failure::usage(format!("{command}: --valid-days is a number of days from 1 to {}", issue::MAX_VALID_DAYS))),
+    }
 }
 
 fn aim_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Aim, Failure> {
+    let valid_days = valid_days_of(command, parsed)?;
     match (parsed.value("proxy"), parsed.value("root")) {
         (Some(_), Some(_)) => Err(Failure::usage(format!("{command}: give --proxy or --root, not both"))),
         (None, None) => Err(Failure::usage(format!("{command}: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)"))),
         (Some(name), None) => {
             let record = home.record(name)?;
-            Ok(Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.to_string(), root: None, proxy: Some(name.to_string()) })
+            Ok(Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.to_string(), root: None, proxy: Some(name.to_string()), valid_days })
         }
         (None, Some(root)) => {
             let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
-            Ok(Aim { fingerprint: control::proxy_fingerprint(&store)?, label: store.root().display().to_string(), root: Some(store), proxy: None })
+            Ok(Aim { fingerprint: control::proxy_fingerprint(&store)?, label: store.root().display().to_string(), root: Some(store), proxy: None, valid_days })
         }
     }
 }
@@ -1294,11 +1308,12 @@ fn aims_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Vec<Aim>, Fail
     if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
         return Err(Failure::usage(format!("{command}: give --proxy, --network or --root, only one of them")));
     }
+    let valid_days = valid_days_of(command, parsed)?;
     let net = networks::members_of(home, network)?;
     let mut aims = Vec::with_capacity(net.members.len());
     for name in &net.members {
         let record = home.record(name)?;
-        aims.push(Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.clone(), root: None, proxy: Some(name.clone()) });
+        aims.push(Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.clone(), root: None, proxy: Some(name.clone()), valid_days });
     }
     Ok(aims)
 }
@@ -1383,7 +1398,10 @@ fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bo
         let _ = writeln!(err, "azproxy: {note}");
     }
     let count = bodies.len();
-    let bundle = issue::issue(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, env.now, &mut azul_crypto::rng::OsRng)?;
+    let bundle = issue::issue_valid(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, env.now, aim.valid_days, &mut azul_crypto::rng::OsRng)?;
+    if let Some(days) = aim.valid_days {
+        say(out, &format!("the records end {days} day{} from now: a proxy of this version applies them until then and refuses them after; a proxy of an older version refuses a record that has an end (record-malformed)\n", if days == 1 { "" } else { "s" }))?;
+    }
     if let Some(file) = out_file {
         // A file that is there holds the records of before: the new ones are added, so that a link that serves the file carries
         // what a proxy that was offline missed.

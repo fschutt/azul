@@ -350,3 +350,34 @@ fn eight_commands_that_sign_for_one_proxy_at_the_same_moment_never_give_one_numb
         assert!(own.windows(2).all(|pair| pair[0] < pair[1]), "a command sees its own numbers rise: {own:?}");
     }
 }
+
+#[test]
+fn records_signed_with_days_name_their_end_and_a_number_of_days_that_is_none_is_refused() {
+    let dir = TempDir::new("azproxy-issue");
+    let (owner, secret) = keys();
+    let file = dir.path().join("issued").join("p.txt");
+    let now = 1_800_000_000;
+    let plain = issue(&secret, PROXY, &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
+    assert_eq!(opened(&owner, &plain, now)[0].until, None);
+    for days in [1u64, 90, 366] {
+        let text = issue_valid(&secret, PROXY, &file, vec![removal("a.example.org"), removal("b.example.org")], now, Some(days), &mut OsRng).unwrap();
+        let records = opened(&owner, &text, now);
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| record.until == Some(now + days * 86_400)), "{days}: {records:?}");
+    }
+    let before = std::fs::read_to_string(&file).unwrap();
+    for days in [0u64, 367, u64::MAX] {
+        let failure = issue_valid(&secret, PROXY, &file, vec![removal("a.example.org")], now, Some(days), &mut OsRng).unwrap_err();
+        assert_eq!(failure.exit, 64, "{days}");
+        assert!(failure.message.contains("from 1 to 366"), "{}", failure.message);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "no counter was taken by a record that was not signed");
+}
+
+#[test]
+fn the_days_a_record_is_valid_are_a_setting_that_a_proxy_record_can_carry() {
+    assert_eq!(settings_of(&["record-days=90"]).unwrap(), [("record-days".to_string(), 90)]);
+    for word in ["record-days=0", "record-days=367"] {
+        assert_eq!(settings_of(&[word]).unwrap_err().exit, 64, "{word}");
+    }
+}

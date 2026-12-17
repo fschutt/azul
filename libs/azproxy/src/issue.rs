@@ -22,8 +22,11 @@ use azul_crypto::{sig::SigningKeys, Rng};
 use crate::{
     control::Seen,
     limits::Limits,
-    records::{self, Body, Record, MAX_RECORDS, MAX_SETTINGS},
+    records::{self, Body, Record, MAX_RECORDS, MAX_SETTINGS, MAX_VALID_SECONDS},
 };
+
+/// The most days a record may be valid for: 366.
+pub const MAX_VALID_DAYS: u64 = MAX_VALID_SECONDS / 86_400;
 
 /// The settings of the words `NAME=VALUE`, checked the way the flag `--limit` is, as the numbers a record holds. A record
 /// holds the settings of the proxy whole: a setting that is not in it is at its built-in value.
@@ -54,7 +57,19 @@ pub fn settings_of(words: &[&str]) -> Result<Vec<(String, u64)>, Failure> {
     Ok(settings)
 }
 
-/// Signs `bodies` as records for the proxy with the fingerprint `proxy`, and gives the text of the bundle.
+/// Signs `bodies` as records for the proxy with the fingerprint `proxy`, and gives the text of the bundle. The records have no end
+/// of their own: a proxy takes them for its setting `record-days` after `now`.
+///
+/// # Errors
+///
+/// As [`issue_valid`].
+pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Body>, now: u64, rng: &mut dyn Rng) -> Result<String, Failure> {
+    issue_valid(keys, proxy, issued_file, bodies, now, None, rng)
+}
+
+/// Signs `bodies` as records for the proxy with the fingerprint `proxy`, and gives the text of the bundle. With `valid_days` each
+/// record names its own end, that many days after `now` (from 1 to 366); a proxy of an older version refuses such a record as
+/// malformed.
 ///
 /// The counters in `issued_file` are written before the text is given back, and a lock next to the file (`.lock`) lets one command at a
 /// time read, raise and write them.
@@ -62,8 +77,13 @@ pub fn settings_of(words: &[&str]) -> Result<Vec<(String, u64)>, Failure> {
 /// # Errors
 ///
 /// A usage failure (64) for no body or more than a bundle takes, a config failure (78) for a counter file that is
-/// damaged, (1) when the signature role refuses, (74) for the disk.
-pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Body>, now: u64, rng: &mut dyn Rng) -> Result<String, Failure> {
+/// damaged, (1) when the signature role refuses, (74) for the disk. A usage failure also for `valid_days` that is not from 1 to 366.
+pub fn issue_valid(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Body>, now: u64, valid_days: Option<u64>, rng: &mut dyn Rng) -> Result<String, Failure> {
+    let until = match valid_days {
+        None => None,
+        Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(now.saturating_add(days * 86_400)),
+        Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
+    };
     if bodies.is_empty() || bodies.len() > MAX_RECORDS {
         return Err(Failure::usage(format!("a bundle holds from 1 to {MAX_RECORDS} records")));
     }
@@ -76,7 +96,7 @@ pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Bo
     let mut seen = Seen::load_file(issued_file)?;
     let mut entries = Vec::with_capacity(bodies.len());
     for body in bodies {
-        let mut record = Record { proxy: proxy.to_string(), seq: 0, issued: now, body };
+        let mut record = Record { proxy: proxy.to_string(), seq: 0, issued: now, until, body };
         let counter = record.counter();
         record.seq = now.max(seen.get(&counter).saturating_add(1));
         let entry = records::sign(keys, &record, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;

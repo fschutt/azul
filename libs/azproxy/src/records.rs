@@ -12,8 +12,9 @@
 //!
 //! The signature is over the bytes of the record line as they stand, so there is no second way to write the same
 //! record. Every record names the proxy it is for ([`fingerprint`] of the public key of the proxy), a counter that only
-//! rises (`seq`) and the time it was issued, so a record cannot be played again, played to another proxy, or kept for
-//! a year and played then.
+//! rises (`seq`) and the time it was issued, so a record cannot be played again or played to another proxy. A record is
+//! valid for the setting `record-days` of the proxy (30 days unless the owner changed it), or until the end the record
+//! names in `until` (from one hour to 366 days after it was issued); a proxy that does not know `until` refuses the record.
 //!
 //! This module only reads, writes and checks the text. What a proxy does with a record is in [`crate::control`].
 //!
@@ -59,6 +60,10 @@ pub const MAX_RECORD_BYTES: usize = 8 * 1024;
 pub const MAX_SIGNATURE_HEX: usize = 32 * 1024;
 /// How far ahead of the clock of the proxy a record may be dated (the same slack as a certificate).
 pub const MAX_SKEW_SECONDS: u64 = 86_400;
+/// The shortest time a record may be valid when it names its own end (`until`): one hour.
+pub const MIN_VALID_SECONDS: u64 = 3_600;
+/// The longest time a record may be valid when it names its own end: 366 days.
+pub const MAX_VALID_SECONDS: u64 = 366 * 86_400;
 /// The most settings a `proxy` record carries.
 pub const MAX_SETTINGS: usize = 64;
 /// The digits of the fingerprint of a proxy.
@@ -158,6 +163,9 @@ pub struct Record {
     pub seq: u64,
     /// Seconds since 1970 when it was made.
     pub issued: u64,
+    /// Seconds since 1970 when it stops being valid, when the owner named an end. A record with no end is valid for the
+    /// setting `record-days` of the proxy. A proxy that does not know the member refuses the record (`record-malformed`).
+    pub until: Option<u64>,
     pub body: Body,
 }
 
@@ -195,6 +203,9 @@ impl Record {
             ("seq".to_string(), Json::Int(self.seq)),
             ("issued".to_string(), Json::Int(self.issued)),
         ];
+        if let Some(until) = self.until {
+            members.push(("until".to_string(), Json::Int(until)));
+        }
         match &self.body {
             Body::Page { host, state } => {
                 members.push(("host".to_string(), Json::Str(host.clone())));
@@ -243,6 +254,16 @@ impl Record {
             return Err(Refusal::malformed(format!("the proxy of a record is {FINGERPRINT_DIGITS} hexadecimal digits")));
         }
         let (seq, issued) = (int("seq")?, int("issued")?);
+        let until = match value.get("until") {
+            None => None,
+            Some(end) => {
+                let end = end.as_int().ok_or_else(|| Refusal::malformed("the end \"until\" of a record is a whole number"))?;
+                if end < issued.saturating_add(MIN_VALID_SECONDS) || end > issued.saturating_add(MAX_VALID_SECONDS) {
+                    return Err(Refusal::malformed(format!("a record is valid from {MIN_VALID_SECONDS} seconds (1 hour) to {MAX_VALID_SECONDS} seconds (366 days) after it was issued")));
+                }
+                Some(end)
+            }
+        };
         let body = match kind {
             "page" => {
                 let host = text("host")?.to_string();
@@ -315,15 +336,15 @@ impl Record {
             other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout and preview"))),
         };
         let known: &[&str] = match body {
-            Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "state"],
-            Body::Proxy { .. } => &["v", "kind", "proxy", "seq", "issued", "limits"],
-            Body::Rollout { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "new", "old", "percent"],
-            Body::Preview { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "grants"],
+            Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "state"],
+            Body::Proxy { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "limits"],
+            Body::Rollout { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "new", "old", "percent"],
+            Body::Preview { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "grants"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));
         }
-        let record = Record { proxy, seq, issued, body };
+        let record = Record { proxy, seq, issued, until, body };
         if record.to_line() != line {
             return Err(Refusal::malformed("the record is not written the one way a record is written (members in order, no space)"));
         }

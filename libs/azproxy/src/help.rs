@@ -86,27 +86,31 @@ static APPLY_FLAGS: [Flag; 2] = [CONFIG_FLAG, ROOT_FLAG];
 
 const OUT_FLAG: Flag = Flag { name: "out", value: Some("FILE"), help: "write the signed records to this file and send nothing; it is replaced when it is there" };
 
+const VALID_DAYS_FLAG: Flag = Flag { name: "valid-days", value: Some("N"), help: "the records end N days from now, from 1 to 366 (default: they are valid for the setting record-days of the proxy, 30 days). Only a proxy of this version takes a record that has an end; an older one refuses it" };
+
 const RECORDS_PROXY_FLAG: Flag = Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" };
 const RECORDS_ROOT_FLAG: Flag = Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" };
 const RECORDS_NETWORK_FLAG: Flag = Flag { name: "network", value: Some("NAME"), help: "every proxy of this network (azproxy help network): one record for each of them, sent one after the other over ssh; with --out, one file for each, named after the proxy (records.txt becomes records.NAME.txt)" };
 
-static SITE_FLAGS: [Flag; 6] = [
+static SITE_FLAGS: [Flag; 7] = [
     RECORDS_PROXY_FLAG,
     RECORDS_ROOT_FLAG,
     RECORDS_NETWORK_FLAG,
     OUT_FLAG,
+    VALID_DAYS_FLAG,
     Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on (site remove)" },
     JSON_FLAG,
 ];
 
-static ROLLBACK_FLAGS: [Flag; 5] = [
+static ROLLBACK_FLAGS: [Flag; 6] = [
     Flag { name: "site", value: Some("HOST"), help: "the site, by its host (default: the site this folder was deployed as, else the only site the servers have)" },
     RECORDS_PROXY_FLAG,
     RECORDS_ROOT_FLAG,
     Flag { name: "network", value: Some("NAME"), help: "every proxy of this network (default: the network this site was deployed to, else the only network there is)" },
     OUT_FLAG,
+    VALID_DAYS_FLAG,
 ];
-static PREVIEW_FLAGS: [Flag; 8] = [
+static PREVIEW_FLAGS: [Flag; 9] = [
     Flag { name: "site", value: Some("HOST"), help: "the site, by its host (default: the site this folder was deployed as, else the only site the servers have)" },
     Flag { name: "version", value: Some("N"), help: "a version one browser may see: the number of a build (default: the version that is next to be rolled out, the newest staged one; any number the servers name will do). Give it twice for two browsers: each gets its own link" },
     Flag { name: "minutes", value: Some("M"), help: "how long the links work: from 1 to 10080 minutes (7 days); default 60" },
@@ -115,6 +119,7 @@ static PREVIEW_FLAGS: [Flag; 8] = [
     RECORDS_ROOT_FLAG,
     Flag { name: "network", value: Some("NAME"), help: "every proxy of this network, one after the other over ssh (default: the network this site was deployed to, else the only network there is)" },
     OUT_FLAG,
+    VALID_DAYS_FLAG,
 ];
 
 static CONTROL_LINK_FLAGS: [Flag; 3] = [
@@ -123,10 +128,11 @@ static CONTROL_LINK_FLAGS: [Flag; 3] = [
     Flag { name: "remove", value: None, help: "the proxy follows no control link from now on" },
 ];
 
-static SET_FLAGS: [Flag; 4] = [
+static SET_FLAGS: [Flag; 5] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
     Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
     OUT_FLAG,
+    VALID_DAYS_FLAG,
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
 ];
 
@@ -160,7 +166,7 @@ static STATUS_FLAGS: [Flag; 7] = [
     JSON_FLAG,
 ];
 
-static DEPLOY_FLAGS: [Flag; 9] = [
+static DEPLOY_FLAGS: [Flag; 10] = [
     Flag { name: "percent", value: Some("N"), help: "the share of the visitors that get the new version: a whole number from 0 to 100, with or without % (default: [deploy] percent of sdt.toml, else 100)" },
     Flag { name: "site", value: Some("HOST"), help: "the site, by its host: one of the hosts of the file, or with no file the site to give a share to (default: all the hosts of the file; the site this folder was deployed as before)" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other over ssh (default: the network the site was deployed to, else the only network there is)" },
@@ -169,6 +175,7 @@ static DEPLOY_FLAGS: [Flag; 9] = [
     Flag { name: "version", value: Some("N"), help: "with a folder: the number of this build (default: one more than the highest build of the site that this computer made or a server holds, 1 for a new site); with no folder: the version that gets the share" },
     Flag { name: "old", value: Some("N"), help: "with no folder: the version that the rest of the visitors keep (default: the live one; at 100 none is needed)" },
     Flag { name: "allow", value: Some("PATH"), help: "with a folder: a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
+    VALID_DAYS_FLAG,
     LIMIT_FLAG,
 ];
 
@@ -247,7 +254,7 @@ pub static COMMANDS: [Command; 32] = [
     Command {
         name: "deploy",
         summary: "put a folder or a .sdt file on the servers and say who sees it (signed)",
-        usage: "deploy [FOLDER | FILE.sdt] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR] [--version N] [--old N] [--allow PATH] [--limit NAME=VALUE]",
+        usage: "deploy [FOLDER | FILE.sdt] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR] [--version N] [--old N] [--allow PATH] [--valid-days N] [--limit NAME=VALUE]",
         details: "deploy puts one version of a site on the servers and says who sees it. FOLDER is packaged first, with the checks of azproxy help package; FILE.sdt is read back on this computer before anything is sent. The file goes over ssh (the host key is checked first) to every server of the network (--network, else the network this site was deployed to, else the only network there is), to the one server of --proxy, or to the proxy of this computer with --root. Each server checks the file against the key that signed the first one, and that the version is not older than the live one (refuse-older). A file that names several hosts in its sdt.toml goes to every server once for each host; --site picks one of them. The first time give the folder; azproxy remembers the site and the network for it, so the next time azproxy deploy FOLDER is enough.\n\nThen the control key signs a record that gives the new version its share. --percent N is a whole number from 0 to 100, with or without the %; without it the share is [deploy] percent of sdt.toml, else 100. At 100 everybody gets the new version. Below 100, N of every 100 visitors get it and the rest keep the version that is live (or the old one of the share that is on). At 0 the version is on the servers and nobody sees it; azproxy preview shows it to one browser.\n\nThe first version of a site is live for everybody at once. After it the site is in the mode staged: a new version is put on the servers, the version that is live keeps answering, and the share says who sees the new one. With first = \"staged\" under [deploy] in sdt.toml the first version is kept too, and nobody sees the site until azproxy deploy --percent 100. A site in the mode auto (azproxy site mode) goes live with each file at once, so a share below 100 is refused with the command that switches the mode. A site of the kind wasix needs the app runner on the proxy, and this proxy serves static sites.\n\nWith no FOLDER and no file, azproxy deploy --percent N gives the share to the version that is on the servers already: the version of the share that is on, else the newest staged one. --version N names another: the number of a build that this computer made or any number the servers name (also a build of CI); --old N names the version that the rest of the visitors keep. azproxy deploy alone is --percent 100. Run in the folder that was deployed, nothing else is needed: the site is the one of the folder and the servers are its network. The servers are asked only for what was not named.\n\nA visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client that sends no cookie gets its bucket from a hash of the site, the version, the address of its connection and its User-Agent. It gets the same version every time, from every proxy of the network. Visitors behind one address with one browser share a bucket, so for them the share is uneven; a CDN in front makes it uneven for every visitor of one edge. When the share rises, nobody goes back to the old version.\n\nWhile a share is on, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private).\n\nNothing is atomic across proxies. A proxy that has not read the record yet answers by the old rule: the time is the next look at the control link (poll-seconds), or the loop of ssh over the members of a network. A proxy that does not have the version yet keeps serving what it served until the version is there and verified. azproxy status says what each proxy does.\n\nA server that fails is said, the others go on, and the exit status is the one of the first failure; run the same deploy again and a server that has the file takes it as it is. The file is kept in the folder of azproxy as the newest build of the site (builds/HOST.sdt); azproxy package FOLDER FILE.sdt makes the file that you publish at a link or keep.",
         flags: &DEPLOY_FLAGS,
         positionals: 1,
@@ -275,7 +282,7 @@ pub static COMMANDS: [Command; 32] = [
         name: "apply",
         summary: "apply a bundle of signed records from the owner (run on the server)",
         usage: "apply FILE [--config FILE] [--root DIR]",
-        details: "FILE is a bundle of records (azproxy-records 1), each with the signature of the owner's control key. Every record is checked: the signature, that it is made for this proxy, that its counter is above the last one applied, and that its date is not more than a day ahead. A record that fails a check changes nothing and the others go on. A page record with state removed moves the folder of the site to sites/.removed/ (nothing is deleted). A proxy record writes the settings that are read when the proxy starts again, over the settings file and under --limit. Exit status: 0 when every record was applied or was applied before, 2 when one was refused.",
+        details: "FILE is a bundle of records (azproxy-records 1), each with the signature of the owner's control key. Every record is checked: the signature, that it is made for this proxy, that its counter is above the last one applied, that its date is not more than a day ahead, and that it is not older than the setting record-days (30 days) or than the end it names itself (--valid-days when it was signed). A record that fails a check changes nothing and the others go on. A page record with state removed moves the folder of the site to sites/.removed/ (nothing is deleted). A proxy record writes the settings that are read when the proxy starts again, over the settings file and under --limit. Exit status: 0 when every record was applied or was applied before, 2 when one was refused.",
         flags: &APPLY_FLAGS,
         positionals: 1,
         examples: &["sudo -u azproxy azproxy apply /tmp/records.txt"],
@@ -292,8 +299,8 @@ pub static COMMANDS: [Command; 32] = [
     Command {
         name: "site",
         summary: "what the proxies have for each site; take a site away, or set its mode",
-        usage: "site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--yes] [--json]",
-        details: "site list says, for each proxy and each site, the live version, the versions kept and not live, the mode, the rollout, the preview links in force (how many, when the last ends), the size and when it changed, and then one line: all N proxies agree, or which one differs and how. site show HOST says the same for one site, with the root of each version. Without --proxy, --network or --root it asks every proxy installed from this computer, one after the other, over ssh; a proxy that cannot be asked is a line with the reason. With --root it reads the folder of a proxy that runs on this computer (run as the user the proxy runs as). With --json the whole answer is one object.\n\nsite remove and site mode sign a record for the proxy named (for each proxy of a network, with --network) and send it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one.\n\nsite remove HOST says the site HOST is removed. The proxy moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. Nothing is deleted: the folder, with its versions and its certificate, stays there until you remove it by hand. It asks once before it does anything, and not at all with --yes.\n\nsite mode HOST staged keeps every new file that the proxy verifies and makes none of them live. Which visitors see which version is then said by azproxy deploy --percent. The first version of a site is held back the same way: a visitor sees a 503 with the words that no version is released, until a deploy gives one a share. site mode HOST auto is the mode a site has when nothing was said: a new verified file goes live at once. It is refused while a share of the visitors gets a new version: finish that with azproxy deploy --percent 100 or azproxy deploy --percent 0.\n\nWith --out the signed records are written to a file and nothing is sent: give the file to the server by any means and run azproxy apply there.",
+        usage: "site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--valid-days N] [--yes] [--json]",
+        details: "site list says, for each proxy and each site, the live version, the versions kept and not live, the mode, the rollout, the preview links in force (how many, when the last ends), the size and when it changed, and then one line: all N proxies agree, or which one differs and how. site show HOST says the same for one site, with the root of each version. Without --proxy, --network or --root it asks every proxy installed from this computer, one after the other, over ssh; a proxy that cannot be asked is a line with the reason. With --root it reads the folder of a proxy that runs on this computer (run as the user the proxy runs as). With --json the whole answer is one object.\n\nsite remove and site mode sign a record for the proxy named (for each proxy of a network, with --network) and send it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one.\n\nsite remove HOST says the site HOST is removed. The proxy moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. Nothing is deleted: the folder, with its versions and its certificate, stays there until you remove it by hand. It asks once before it does anything, and not at all with --yes.\n\nsite mode HOST staged keeps every new file that the proxy verifies and makes none of them live. Which visitors see which version is then said by azproxy deploy --percent. The first version of a site is held back the same way: a visitor sees a 503 with the words that no version is released, until a deploy gives one a share. site mode HOST auto is the mode a site has when nothing was said: a new verified file goes live at once. It is refused while a share of the visitors gets a new version: finish that with azproxy deploy --percent 100 or azproxy deploy --percent 0.\n\nWith --out the signed records are written to a file and nothing is sent: give the file to the server by any means and run azproxy apply there.\n\nA record is valid for 30 days after it was signed (the setting record-days of the proxy); a proxy that finds an older one refuses it as record-expired, with its age and the setting that ended it: sign the record again. --valid-days N gives the records an end of their own, from 1 to 366 days from now.",
         flags: &SITE_FLAGS,
         positionals: 3,
         examples: &["azproxy site list --network main", "azproxy site show pages.example.org", "azproxy site remove old.example.org --proxy pages", "azproxy site mode pages.example.org staged --network main"],
@@ -301,7 +308,7 @@ pub static COMMANDS: [Command; 32] = [
     Command {
         name: "preview",
         summary: "let one browser see a version before it is live (signed with the control key)",
-        usage: "preview [--site HOST] ([--version N]... [--minutes M] | --revoke) [--proxy NAME | --network NAME | --root DIR] [--out FILE]",
+        usage: "preview [--site HOST] ([--version N]... [--minutes M] | --revoke) [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--valid-days N]",
         details: "Prints one link for each --version. A browser that opens its link sees that version of the site, whatever share the deploy gives, until the grant ends: from 1 minute to 7 days, 60 minutes unless --minutes says more. The link is https://HOST/?azp-preview=TOKEN. The proxy answers it with a redirect to the same address without the token, and a cookie that holds the token. Two --version flags make two links: one browser on the new version and one on the old.\n\nThe token is made here and printed once. The record holds only a hash of it, so the proxy and the file of records cannot tell it, and this program keeps no copy. A link that matches no grant gets the ordinary answer, so a visitor cannot tell whether a link ever worked.\n\nEach run replaces every grant of the site. azproxy preview --revoke takes them all back: a browser that holds a cookie goes back to the ordinary rule. A site has at most 8 grants.\n\nWhile a link works, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private). The version must be on the proxy: it is kept, because a version that a preview names is not removed.",
         flags: &PREVIEW_FLAGS,
         positionals: 0,
@@ -310,7 +317,7 @@ pub static COMMANDS: [Command; 32] = [
     Command {
         name: "rollback",
         summary: "put every visitor back on the version before (signed with the control key)",
-        usage: "rollback [--site HOST] [--proxy NAME | --network NAME | --root DIR] [--out FILE]",
+        usage: "rollback [--site HOST] [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--valid-days N]",
         details: "Everybody gets the old version again, and the new version stays on the servers and nobody sees it. While a share is on (azproxy deploy --percent 5) the old version is the one the rest of the visitors get; after the share reached 100 it is the kept version just below the live one. The servers keep the last 3 versions: when the one to go back to is gone, the sentence says so and the way is to deploy it again from its folder.\n\nIt is a deploy with --percent 0 (azproxy help deploy) with the versions found out from the servers, so it needs the site in the mode staged. To go forward again: azproxy deploy --percent 5.",
         flags: &ROLLBACK_FLAGS,
         positionals: 0,
@@ -319,7 +326,7 @@ pub static COMMANDS: [Command; 32] = [
     Command {
         name: "set",
         summary: "change the settings of a proxy (signed with the control key)",
-        usage: "set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]",
+        usage: "set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart]",
         details: "Signs a record with the settings, for the one proxy named, and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
         flags: &SET_FLAGS,
         positionals: 64,
