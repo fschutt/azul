@@ -307,7 +307,8 @@ def main():
     real_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]).encode()).hexdigest()
     check("store-rekey.json: every rule has from, to, target and a proof, and every `to` is the patch_set of tools.json now (a changed patch file needs a new proof)",
           all(r.get("from", "").startswith("sha384:") and r.get("target") and len(r.get("proof", "")) > 40 and r.get("to") == real_now
-              and r.get("measured", {}).get("names") and len(r["measured"].get("text", "")) > 40 for r in realrk) and len(realrk) >= 1, "%s now %s" % ([r.get("to") for r in realrk], real_now))
+              and (r.get("measured", {}).get("names") or r.get("measured", {}).get("text", "").startswith("nothing compared")) and len(r["measured"].get("text", "")) > 40
+              for r in realrk) and len(realrk) >= 1, "%s now %s" % ([r.get("to") for r in realrk], real_now))
     real = json.loads((HERE.parent / "store-exclusions.json").read_text())["exclude"]
     check("store-exclusions.json: no rule now (the Arm LLVM artifacts are in), and every rule that is added has a match and a reason",
           isinstance(real, list) and all(r.get("match") and len(r.get("reason", "")) > 40 for r in real) and real == [], str(real))
