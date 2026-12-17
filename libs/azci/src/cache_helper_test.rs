@@ -421,6 +421,99 @@ fn a_loopback_connection_without_the_token_of_the_helper_is_refused() {
 }
 
 #[test]
+fn the_token_is_64_hex_digits_of_the_random_source_and_two_tokens_differ() {
+    let (first, second) = (random_token().unwrap(), random_token().unwrap());
+    for token in [&first, &second] {
+        assert_eq!(token.len(), 64, "{token}");
+        assert!(token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{token}");
+    }
+    assert_ne!(first, second);
+}
+
+#[test]
+fn only_the_whole_token_is_the_token() {
+    let made = random_token().unwrap();
+    assert!(is_token(&made, Some(&made)));
+    assert!(!is_token(&made, None));
+    assert!(!is_token(&made, Some("")));
+    assert!(!is_token(&made, Some(&made[..63])));
+    assert!(!is_token(&made, Some(&format!("{made}0"))));
+    let mut other = made.clone().into_bytes();
+    other[63] = if other[63] == b'0' { b'1' } else { b'0' };
+    assert!(!is_token(&made, Some(std::str::from_utf8(&other).unwrap())));
+}
+
+#[test]
+fn a_request_goes_to_the_host_of_the_cache_only() {
+    let base = "https://cache.azlin.io";
+    for good in [
+        "https://cache.azlin.io",
+        "https://cache.azlin.io/",
+        "https://cache.azlin.io/v2/pool-list",
+        "https://cache.azlin.io/v2/entries/rust/abc?x=1",
+        "https://cache.azlin.io?x=1",
+        "https://CACHE.azlin.io/v2/pool-list",
+    ] {
+        assert!(is_below(base, good), "{good}");
+    }
+    for bad in [
+        "https://cache.azlin.io.evil.example/",
+        "https://cache.azlin.io.evil.example/v2/pool-list",
+        "https://cache.azlin.iox/v2",
+        "https://cache.azlin.io@evil.example/v2",
+        "https://cache.azlin.io:443@evil.example/",
+        "https://user@cache.azlin.io/v2",
+        "https://cache.azlin.io\\@evil.example/",
+        "https://cache.azlin.io:8443/v2",
+        "http://cache.azlin.io/v2",
+        "https://evil.example/https://cache.azlin.io",
+        "https://cache.azlin.io/v2\nHost: evil",
+        "https://cache.azlin.io /v2",
+        "https://",
+        "cache.azlin.io/v2",
+        "",
+    ] {
+        assert!(!is_below(base, bad), "{bad}");
+    }
+    // a path in the address of the cache continues at a slash
+    let below = "https://cache.example/team/a";
+    assert!(is_below(below, "https://cache.example/team/a"));
+    assert!(is_below(below, "https://cache.example/team/a/v2/pool-list"));
+    assert!(is_below("https://cache.example/team/a/", "https://cache.example/team/a/v2"));
+    assert!(!is_below(below, "https://cache.example/team/ab"));
+    assert!(!is_below(below, "https://cache.example/team"));
+    assert!(!is_below(below, "https://cache.example/"));
+    // a user part makes another address, also when the cache itself is named with one
+    assert!(!is_below("https://user@cache.example", "https://user@cache.example/v2"));
+}
+
+#[test]
+fn the_file_of_the_token_is_private_from_its_first_byte_and_an_old_file_is_replaced() {
+    let node = folder("private-file");
+    let path = node.join("port");
+    fs::write(&path, "old\n").unwrap();
+    write_private(&path, "4000\ntoken\n").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "4000\ntoken\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // a link of an earlier run is replaced, its target is left as it was
+    #[cfg(unix)]
+    {
+        let target = node.join("target");
+        fs::write(&target, "kept").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write_private(&path, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+        assert!(!fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    }
+}
+
+#[test]
 fn a_wrapper_whose_helper_is_gone_makes_the_request_itself() {
     let (node, cache) = (folder("gone"), folder("gone-cache"));
     let host = upstream();
