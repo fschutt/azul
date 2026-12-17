@@ -307,25 +307,34 @@ impl Senders {
 /// refuses a job it ran.
 pub struct Nonces {
     file: PathBuf,
-    seen: HashMap<String, u64>,
+    /// Each nonce with the time it runs out and the machine that sent it (empty for a line of the first file format).
+    seen: HashMap<String, (u64, String)>,
+    /// The most nonces of one machine the box remembers.
+    per_member: usize,
 }
 
 impl Nonces {
     pub fn load(file: &Path, now: u64) -> Nonces {
+        Nonces::load_with(file, now, MAX_NONCES_PER_MEMBER)
+    }
+
+    /// As `load`, with `per_member` as the quota of one machine.
+    pub fn load_with(file: &Path, now: u64, per_member: usize) -> Nonces {
         let mut seen = HashMap::new();
         let mut dropped = false;
         if let Ok(text) = fs::read_to_string(file) {
             for line in text.lines() {
-                let Some((expires, nonce)) = line.split_once(' ') else { continue };
+                let Some((expires, rest)) = line.split_once(' ') else { continue };
+                let (nonce, member) = rest.split_once(' ').unwrap_or((rest, ""));
                 match expires.parse::<u64>() {
-                    Ok(expires) if expires + SKEW_S >= now && seen.len() < MAX_NONCES => {
-                        seen.insert(nonce.to_string(), expires);
+                    Ok(expires) if expires.saturating_add(SKEW_S) >= now && seen.len() < MAX_NONCES => {
+                        seen.insert(nonce.to_string(), (expires, member.to_string()));
                     }
                     _ => dropped = true,
                 }
             }
         }
-        let nonces = Nonces { file: file.to_path_buf(), seen };
+        let nonces = Nonces { file: file.to_path_buf(), seen, per_member };
         if dropped {
             let _ = nonces.rewrite();
         }
@@ -334,31 +343,36 @@ impl Nonces {
 
     fn rewrite(&self) -> Result<(), String> {
         let mut text = String::new();
-        for (nonce, expires) in &self.seen {
-            text.push_str(&format!("{expires} {nonce}\n"));
+        for (nonce, (expires, member)) in &self.seen {
+            text.push_str(&format!("{expires} {nonce} {member}\n"));
         }
         write_private(&self.file, text.as_bytes())
     }
 
-    /// Takes the nonce of a job. An error: it was seen already, or the memory is full.
-    pub fn take(&mut self, nonce: &str, expires: u64, now: u64) -> Result<(), String> {
+    /// Takes the nonce of a job or a message of the machine `member`. An error: it was seen already, the machine has used
+    /// its quota, or the memory is full.
+    pub fn take(&mut self, nonce: &str, expires: u64, now: u64, member: &str) -> Result<(), String> {
         if self.seen.contains_key(nonce) {
             return Err("this job was sent before (its nonce was seen): a job runs once".to_string());
         }
-        if self.seen.len() >= MAX_NONCES {
-            self.seen.retain(|_, e| *e + SKEW_S >= now);
+        let held = |seen: &HashMap<String, (u64, String)>| seen.values().filter(|(_, m)| m == member).count();
+        if held(&self.seen) >= self.per_member || self.seen.len() >= MAX_NONCES {
+            self.seen.retain(|_, (e, _)| e.saturating_add(SKEW_S) >= now);
+            let _ = self.rewrite();
+            if held(&self.seen) >= self.per_member {
+                return Err(format!("the box remembers {} jobs and messages of this machine in the last minutes, the most it takes from one machine", self.per_member));
+            }
             if self.seen.len() >= MAX_NONCES {
                 return Err(format!("the box remembers {MAX_NONCES} jobs of the last minutes and takes no more now"));
             }
-            let _ = self.rewrite();
         }
         if let Some(parent) = self.file.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let mut line = format!("{expires} {nonce}\n");
+        let line = format!("{expires} {nonce} {member}\n");
         let mut file = fs::OpenOptions::new().create(true).append(true).open(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
-        file.write_all(std::mem::take(&mut line).as_bytes()).map_err(s)?;
-        self.seen.insert(nonce.to_string(), expires);
+        file.write_all(line.as_bytes()).map_err(s)?;
+        self.seen.insert(nonce.to_string(), (expires, member.to_string()));
         Ok(())
     }
 }

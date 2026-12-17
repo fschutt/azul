@@ -12,7 +12,7 @@
 //! ```
 //!
 //! `name` is the name of the network, chosen by the machine that creates the network (`names.rs` has the rules); a list that has none is the network
-//! `mesh`. The id of the network is a hash of the owner keys: `a1b2c3` is its short form, as `azci network` shows it.
+//! `mesh`. The id of the network is a hash of the owner keys: `a1b2c3d4e5f6` is its short form, as `azci network` shows it.
 //!
 //! A machine that joins trusts the owner key of the first list it is given, once, because the person compared the
 //! fingerprint on both screens (see `pair.rs`); from then on a list must be signed by that key.
@@ -99,8 +99,8 @@ pub fn clean_name(name: &str) -> String {
     }
 }
 
-/// The digits of a short id.
-pub const SHORT_ID: usize = 6;
+/// The digits of a short id: 48 bits of the id of the network: a look-alike owner key takes long to grind.
+pub const SHORT_ID: usize = 12;
 
 /// The id of a network: a hash of the keys of its owner (as the list names them, hex).
 pub fn network_id(owner_keys_hex: &str) -> String {
@@ -155,7 +155,7 @@ impl List {
         network_id(&self.owner_keys)
     }
 
-    /// The first six digits of the id: what a person reads and types.
+    /// The first twelve digits of the id: what a person reads and types.
     pub fn short_id(&self) -> String {
         self.id().chars().take(SHORT_ID).collect()
     }

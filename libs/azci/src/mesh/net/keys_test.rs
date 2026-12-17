@@ -46,3 +46,35 @@ fn a_damaged_key_file_is_an_error_not_a_crash() {
     assert!(Identity::parse("azci-node-key 1\nsuite=3\niroh=zz\nsign=00\n").is_err());
     assert!(Identity::parse("azci-node-key 2\n").is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_key_file_with_a_bit_of_the_group_or_the_others_is_refused_by_name_and_mode() {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    let home = Home::at(scratch("keys-mode"));
+    let first = load_or_create(&home).unwrap();
+    create_owner(&home).unwrap();
+    for mode in [0o644, 0o640, 0o604, 0o660] {
+        std::fs::set_permissions(home.key_file(), Permissions::from_mode(mode)).unwrap();
+        let why = load_or_create(&home).err().unwrap();
+        assert!(why.contains(&home.key_file().display().to_string()) && why.contains(&format!("{mode:04o}")), "{why}");
+    }
+    std::fs::set_permissions(home.owner_key_file(), Permissions::from_mode(0o644)).unwrap();
+    let why = load_owner(&home).err().unwrap();
+    assert!(why.contains("0644") && why.contains("owner.key"), "{why}");
+    std::fs::set_permissions(home.key_file(), Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(home.owner_key_file(), Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(load_or_create(&home).unwrap().id_hex(), first.id_hex());
+    assert!(load_owner(&home).unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folder_of_the_keys_is_closed_to_other_users_at_every_open() {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    let home = Home::at(scratch("keys-dir-mode"));
+    load_or_create(&home).unwrap();
+    std::fs::set_permissions(&home.dir, Permissions::from_mode(0o755)).unwrap();
+    load_or_create(&home).unwrap();
+    assert_eq!(std::fs::metadata(&home.dir).unwrap().permissions().mode() & 0o777, 0o700, "a folder that was opened up is closed again");
+}
