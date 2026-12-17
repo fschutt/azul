@@ -11612,6 +11612,26 @@ where
                 }
             }
 
+            // The text of a box that scrolls itself is painted inside the box's scroll frame, and an item inside a frame moves by the
+            // frame's offset together with its clip. The frame's own clip (pushed before the frame) keeps what lies outside the
+            // viewport away, so on an axis a person scrolls (`auto`, `scroll`) the run's clip is the whole scrollable extent: cut to
+            // the viewport, it moved with the text, and the part of the viewport the scroll brought in stayed bare (a field scrolled
+            // to its end showed the few letters that had room in it before the scroll, and no letters next to them). An axis that
+            // only clips (`hidden`: a label with an ellipsis) is never scrolled, and its run keeps the width of the box.
+            let (scrolls_x, scrolls_y) = node.dom_node_id.map_or((false, false), |dom_id| {
+                let st = self.get_styled_node_state(dom_id);
+                let overflow_x = get_overflow_x(self.ctx.styled_dom, dom_id, &st);
+                let overflow_y = get_overflow_y(self.ctx.styled_dom, dom_id, &st);
+                let owns_frame = self.opens_own_scroll_frame(node_index, dom_id, overflow_x, overflow_y);
+                (owns_frame && overflow_x.allows_user_scrolling(), owns_frame && overflow_y.allows_user_scrolling())
+            });
+            if scrolls_x {
+                viewport_clip_rect.size.width = viewport_clip_rect.size.width.max(content_box_rect.size.width);
+            }
+            if scrolls_y {
+                viewport_clip_rect.size.height = viewport_clip_rect.size.height.max(content_box_rect.size.height);
+            }
+
             // Check for text-shadow and wrap inline content with push/pop shadow
             let mut pushed_text_shadow = false;
             if let Some(dom_id) = node.dom_node_id {
