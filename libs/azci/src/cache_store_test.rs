@@ -124,10 +124,11 @@ struct Spec {
     size: usize,
     registry: bool,
     verified: u32,
+    ecosystem: &'static str,
 }
 
 fn spec(name: &'static str) -> Spec {
-    Spec { name, compile_ms: 10_000, size: 100_000, registry: true, verified: 1 }
+    Spec { name, compile_ms: 10_000, size: 100_000, registry: true, verified: 1, ecosystem: "rust" }
 }
 
 impl Machine {
@@ -148,7 +149,7 @@ impl Machine {
             compile_ms: s.compile_ms,
             verified: s.verified,
             bad: false,
-            ecosystem: crate::cache::RUST.to_string(),
+            ecosystem: s.ecosystem.to_string(),
             action: String::new(),
         }
     }
@@ -629,6 +630,98 @@ fn over_ninety_percent_the_entries_of_least_value_go_to_eighty_and_come_back_onl
     m.ok(&fake, WRITE, &[]);
     assert_eq!(fake.count("entries"), 5);
     assert_eq!(refused_count(&m.dir), 0);
+}
+
+fn setting(fake: &Fake, name: &str) -> String {
+    let answer = fake.db(WRITE).one("SELECT value FROM settings WHERE name = ?1", vec![Arg::text(name)]).unwrap();
+    answer.rows.first().map_or_else(String::new, |row| row[0].text())
+}
+
+#[test]
+fn a_ceiling_is_a_setting_of_its_own_ecosystem_and_a_name_that_is_no_ecosystem_is_refused() {
+    let (fake, m) = prepared("ceiling");
+    let capacity = setting(&fake, "max_bytes");
+    let first = m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["700000", "--ecosystem", "go"]);
+    assert!(has(&first, "capacity of go: 0 -> 700000 bytes"), "{first:?}");
+    assert!(!has(&first, "capacity epoch"), "a first ceiling raises no epoch: {first:?}");
+    assert_eq!(setting(&fake, "max_bytes.go"), "700000");
+    assert_eq!(setting(&fake, "max_bytes"), capacity, "the capacity of the database is not the ceiling of an ecosystem");
+    let raised = m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["900000", "--ecosystem", "go"]);
+    assert!(has(&raised, "capacity of go: 700000 -> 900000 bytes"), "{raised:?}");
+    assert!(has(&raised, "capacity epoch 2"), "{raised:?}");
+    assert_eq!(setting(&fake, "max_bytes.go"), "900000");
+    for name in ["Go", "9go", "go-lang", "a-name-that-is-longer-than-sixteen"] {
+        let (result, _) = m.run_verb(Verb::SetCapacity, &fake, WRITE, &["900000", "--ecosystem", name]);
+        let why = result.unwrap_err();
+        assert!(why.contains("--ecosystem") && why.contains("lower case"), "{name}: {why}");
+    }
+    assert_eq!(setting(&fake, "max_bytes.go"), "900000", "a refused name changes no setting");
+}
+
+#[test]
+fn an_ecosystem_over_its_own_ceiling_loses_entries_of_its_own_and_the_others_stay() {
+    let (fake, m) = prepared("evict-eco");
+    for name in ["alpha", "beta", "gamma"] {
+        m.keep(&spec(name), None);
+    }
+    for name in ["go-one", "go-two", "go-three"] {
+        m.keep(&Spec { ecosystem: "go", ..spec(name) }, None);
+    }
+    let sent = m.ok(&fake, WRITE, &[]);
+    assert!(has(&sent, "sent 6 entries"), "{sent:?}");
+    let in_ecosystem = |name: &str| fake.db(WRITE).one("SELECT COUNT(*) FROM entries WHERE ecosystem = ?1", vec![Arg::text(name)]).unwrap().first().unwrap().int();
+    assert_eq!((in_ecosystem("rust"), in_ecosystem("go")), (3, 3));
+    // no capacity of the database and no ceiling: no entry is evicted, and the line says why
+    let none = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
+    assert!(has(&none, "no capacity is set"), "{none:?}");
+    // a ceiling a little under what the three entries of go take (300000 bytes of files and their documents)
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["320000", "--ecosystem", "go"]);
+    let dry = m.ok_verb(Verb::Evict, &fake, WRITE, &["--dry"]);
+    assert!(has(&dry, "eviction of go:") && has(&dry, "would go"), "{dry:?}");
+    assert!(!has(&dry, "eviction of rust") && !has(&dry, "the database is at"), "only the ecosystem with a ceiling is looked at: {dry:?}");
+    assert_eq!((in_ecosystem("rust"), in_ecosystem("go")), (3, 3), "a dry run evicts none");
+    let lines = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
+    assert!(has(&lines, "eviction of go:") && has(&lines, "1 entries of least value"), "{lines:?}");
+    assert_eq!((in_ecosystem("rust"), in_ecosystem("go")), (3, 2), "one entry of go goes, the three of rust stay");
+    let evicted = fake.db(WRITE).one("SELECT ecosystem, COUNT(*) FROM evicted GROUP BY ecosystem", vec![]).unwrap();
+    assert_eq!(evicted.rows.len(), 1, "{:?}", evicted.rows.len());
+    assert_eq!((evicted.rows[0][0].text(), evicted.rows[0][1].int()), ("go".to_string(), 1));
+    assert_eq!(fake.count("blob_files"), 5, "the file of the evicted entry goes with it");
+    let again = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
+    assert!(has(&again, "eviction of go: at") && has(&again, "no entry is evicted"), "{again:?}");
+}
+
+#[test]
+fn init_schema_adds_the_ecosystem_column_to_a_database_of_before_and_its_rows_read_rust() {
+    let (fake, m) = (fake("older"), machine("older"));
+    // the schema of before the word: every line that names the ecosystem is left out
+    let older: String = SCHEMA.lines().filter(|l| !l.contains("ecosystem")).collect::<Vec<_>>().join("\n");
+    for statement in schema_statements(&older) {
+        fake.db(WRITE).one(&statement, vec![]).unwrap();
+    }
+    let columns = |table: &str| fake.db(WRITE).one(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'ecosystem'"), vec![]).unwrap().first().unwrap().int();
+    assert_eq!((columns("entries"), columns("evicted")), (0, 0), "the database of before has no such column");
+    fake.db(WRITE)
+        .one(
+            "INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, bytes, inserted_at) VALUES ('pool', 'k', 's', '{}', 'serde', '1.0.0', 900, 10, 7)",
+            vec![],
+        )
+        .unwrap();
+    let dry = m.ok_verb(Verb::InitSchema, &fake, WRITE, &["--dry"]);
+    assert!(has(&dry, "the column ecosystem would be added to entries") && has(&dry, "the column ecosystem would be added to evicted"), "{dry:?}");
+    assert_eq!((columns("entries"), columns("evicted")), (0, 0), "a dry run adds none");
+    let lines = m.ok_verb(Verb::InitSchema, &fake, WRITE, &[]);
+    assert!(has(&lines, "the column ecosystem is added to entries; its rows read rust"), "{lines:?}");
+    assert!(has(&lines, "the column ecosystem is added to evicted; its rows read rust"), "{lines:?}");
+    assert_eq!((columns("entries"), columns("evicted")), (1, 1));
+    let row = fake.db(WRITE).one("SELECT ecosystem FROM entries WHERE key = 'k'", vec![]).unwrap();
+    assert_eq!(row.first().unwrap().text(), "rust", "a row of before reads rust without a copy");
+    let index = fake.db(WRITE).one("SELECT COUNT(*) FROM pragma_index_list('entries') WHERE name = 'entries_unit'", vec![]).unwrap();
+    assert_eq!(index.first().unwrap().int(), 1, "the index over the ecosystem is made");
+    // a second run finds the columns and adds none
+    let again = m.ok_verb(Verb::InitSchema, &fake, WRITE, &[]);
+    assert!(!has(&again, "is added to"), "{again:?}");
+    assert_eq!((columns("entries"), columns("evicted")), (1, 1));
 }
 
 fn pressure_note(dir: &Path) -> String {
