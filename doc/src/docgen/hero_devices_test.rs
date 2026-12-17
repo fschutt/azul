@@ -411,7 +411,7 @@ fn a_build_without_hero_pictures_shows_the_empty_panel_in_the_block_of_the_runs_
     let block = &page[page.find("Integrated with AzDrive").unwrap()..];
     assert!(block.find("pf-shot-empty").unwrap() < block.find("</section>").unwrap(), "the panel is in the block");
     assert!(block.contains("<div class=\"feature-image\">"), "the block keeps its two columns");
-    assert_eq!(page.matches("Azlin CI is integrated with AzDrive").count(), 1, "the words of the block stay, once");
+    assert_eq!(page.matches("The logs and files of every run are kept in your AzDrive").count(), 1, "the words of the block stay, once");
     assert!(page.contains("Integrated with AzDrive"), "the block keeps its name");
     let site = site_with(&[("ci/index.html", &page)]);
     assert_eq!(verify_tree(site.path()), Vec::<String>::new());
