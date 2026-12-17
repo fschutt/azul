@@ -94,13 +94,12 @@ if [ "$LINUX" = 1 ]; then
   sudo apt-get install -y -qq musl-tools > "$OUT/apt-musl.txt" 2>&1
   rustup target add x86_64-unknown-linux-musl > "$OUT/rustup-musl.txt" 2>&1
   s=$(now)
-  CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p azlin-azci --no-default-features --features metrics-db,lan --target x86_64-unknown-linux-musl > "$OUT/build-musl.txt" 2>&1
+  CC_x86_64_unknown_linux_musl=musl-gcc cargo build --profile azci-node -p azlin-azci --no-default-features --features metrics-db,lan --target x86_64-unknown-linux-musl > "$OUT/build-musl.txt" 2>&1
   code=$?
   e=$(now)
   note "build musl with lan exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-musl.txt")"
   if [ "$code" = 0 ]; then
-    cp target/x86_64-unknown-linux-musl/release/azci "$W/azci-musl"
-    strip "$W/azci-musl" 2>/dev/null
+    cp target/x86_64-unknown-linux-musl/azci-node/azci "$W/azci-musl"
     file "$W/azci-musl" | sed 's/^/LANPROOF file: /'
     note "musl binary $(wc -c < "$W/azci-musl") bytes, stripped; ldd: $(ldd "$W/azci-musl" 2>&1 | head -1)"
     cp "$W/azci-musl" "$BIN/azci-x86_64-unknown-linux-musl"

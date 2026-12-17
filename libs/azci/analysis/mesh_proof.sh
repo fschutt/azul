@@ -41,30 +41,30 @@ if [ "$MODE" = linux ]; then
   sudo apt-get install -y -qq musl-tools > "$OUT/apt-musl.txt" 2>&1
   rustup target add x86_64-unknown-linux-musl > "$OUT/rustup-musl.txt" 2>&1
   s=$(now)
-  CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p azlin-azci --no-default-features --features $FEATURES --locked --target x86_64-unknown-linux-musl > "$OUT/build-musl.txt" 2>&1
+  CC_x86_64_unknown_linux_musl=musl-gcc cargo build --profile azci-node -p azlin-azci --no-default-features --features $FEATURES --locked --target x86_64-unknown-linux-musl > "$OUT/build-musl.txt" 2>&1
   code=$?
   e=$(now)
   note "build musl exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-musl.txt")"
   if [ "$code" = 0 ]; then
-    cp target/x86_64-unknown-linux-musl/release/azci "$W/azci"
+    cp target/x86_64-unknown-linux-musl/azci-node/azci "$W/azci"
     TARGET_NAME=azci-x86_64-unknown-linux-musl
   else
     # the fallback the brief allows: a glibc build, said plainly
     s=$(now)
-    cargo build --release -p azlin-azci --no-default-features --features $FEATURES --locked > "$OUT/build-glibc.txt" 2>&1
+    cargo build --profile azci-node -p azlin-azci --no-default-features --features $FEATURES --locked > "$OUT/build-glibc.txt" 2>&1
     code=$?
     e=$(now)
     note "build glibc (the musl build did not link) exit $code seconds $((e - s))"
-    [ "$code" = 0 ] && cp target/release/azci "$W/azci"
+    [ "$code" = 0 ] && cp target/azci-node/azci "$W/azci"
     TARGET_NAME=azci-x86_64-unknown-linux-gnu
   fi
 else
   s=$(now)
-  cargo build --release -p azlin-azci --no-default-features --features $FEATURES --locked > "$OUT/build-mac.txt" 2>&1
+  cargo build --profile azci-node -p azlin-azci --no-default-features --features $FEATURES --locked > "$OUT/build-mac.txt" 2>&1
   code=$?
   e=$(now)
   note "build mac exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-mac.txt")"
-  [ "$code" = 0 ] && cp target/release/azci "$W/azci"
+  [ "$code" = 0 ] && cp target/azci-node/azci "$W/azci"
   TARGET_NAME=azci-aarch64-apple-darwin
 fi
 if [ "$code" != 0 ]; then
@@ -183,12 +183,12 @@ if [ "$MODE" = linux ] && [ "${MESH_AARCH64:-1}" = 1 ]; then
   s=$(now)
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc \
     CFLAGS_aarch64_unknown_linux_musl="-U_FORTIFY_SOURCE -fno-stack-protector" \
-    cargo build --release -p azlin-azci --no-default-features --features $FEATURES --locked --target aarch64-unknown-linux-musl > "$OUT/build-musl-aarch64.txt" 2>&1
+    cargo build --profile azci-node -p azlin-azci --no-default-features --features $FEATURES --locked --target aarch64-unknown-linux-musl > "$OUT/build-musl-aarch64.txt" 2>&1
   code=$?
   e=$(now)
   note "build musl aarch64 exit $code seconds $((e - s))"
   if [ "$code" = 0 ]; then
-    cp target/aarch64-unknown-linux-musl/release/azci "$BIN/azci-aarch64-unknown-linux-musl"
+    cp target/aarch64-unknown-linux-musl/azci-node/azci "$BIN/azci-aarch64-unknown-linux-musl"
     file "$BIN/azci-aarch64-unknown-linux-musl" | sed 's/^/MESHPROOF file: /'
     note "binary azci-aarch64-unknown-linux-musl $(wc -c < "$BIN/azci-aarch64-unknown-linux-musl") bytes sha384 $(openssl dgst -sha384 "$BIN/azci-aarch64-unknown-linux-musl" | awk '{print $NF}') (built, not run on arm64)"
   else
