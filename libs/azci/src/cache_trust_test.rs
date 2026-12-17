@@ -88,6 +88,39 @@ impl CacheStore for Internet {
     }
 }
 
+/// A node of the owner that answers over ssh: believed as it is until a pool list is set, then judged by the pool rules.
+struct OwnerNode(Internet);
+
+impl CacheStore for OwnerNode {
+    fn label(&self) -> String {
+        "node.test".to_string()
+    }
+
+    fn judged_by_pool(&self) -> bool {
+        true
+    }
+
+    fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
+        self.0.entry(key)
+    }
+
+    fn entries(&self, key: &str) -> Result<Vec<Entry>, String> {
+        self.0.entries(key)
+    }
+
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.blob(id)
+    }
+
+    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        self.0.put_blob(id, data)
+    }
+
+    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
+        self.0.put_entry(key, entry)
+    }
+}
+
 struct World {
     key: String,
     data: Vec<u8>,
@@ -480,4 +513,50 @@ fn an_entry_that_holds_a_signer_that_is_not_hex_or_too_long_is_not_read() {
     text["version"] = json!("1");
     text["key"] = json!("../../etc/passwd");
     assert!(Entry::parse(&text.to_string()).is_err());
+}
+
+#[test]
+fn an_entry_of_an_ssh_peer_that_the_pool_left_unsigned_is_refused_when_the_pool_list_is_set() {
+    let w = world("node-unsigned", 1);
+    let node = OwnerNode(w.internet("node-unsigned", vec![unsigned("dep", &w.key, &w.data)], false));
+    let local = LocalStore::open(&folder("node-unsigned-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, vec![Box::new(node)], true).with_trust(Trust::new(1, None, Ok(w.pool(&[&w.writers[0]]))));
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("node.test") && why.contains("check signature") && why.contains("the entry has no signature"), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn an_entry_of_an_ssh_peer_that_a_signer_of_the_pool_made_is_used_and_kept_here() {
+    let w = world("node-signed", 1);
+    let entry = w.signed_by(&w.writers[0]);
+    let node = OwnerNode(w.internet("node-signed", vec![entry.clone()], false));
+    let local = LocalStore::open(&folder("node-signed-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, vec![Box::new(node)], true).with_trust(Trust::new(1, None, Ok(w.pool(&[&w.writers[0]]))));
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(found.entry, entry);
+    assert_eq!(found.from, "node.test");
+}
+
+#[test]
+fn an_ssh_peer_is_believed_as_it_is_until_a_pool_list_is_set() {
+    let w = world("node-believed", 1);
+    let node = OwnerNode(w.internet("node-believed", vec![unsigned("dep", &w.key, &w.data)], false));
+    let local = LocalStore::open(&folder("node-believed-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, vec![Box::new(node)], true);
+    assert!(!chain.trust.pool_is_set());
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(found.from, "node.test");
+    assert_eq!(found.blobs, vec![w.data.clone()]);
+}
+
+#[test]
+fn a_pool_list_file_that_is_there_counts_as_set() {
+    let dir = folder("pool-file");
+    let get = |_: &str| None;
+    let trust = Trust::from_get(&get, &dir);
+    assert!(!trust.pool_is_set());
+    fs::write(dir.join("pool-list"), "a pool list").unwrap();
+    assert!(Trust::from_get(&get, &dir).pool_is_set());
 }

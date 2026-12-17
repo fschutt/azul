@@ -577,6 +577,14 @@ impl Trust {
         self.quorum
     }
 
+    /// Whether a pool list is set: a pool read already, or a pool list file that is there.
+    pub fn pool_is_set(&self) -> bool {
+        match &self.pool {
+            PoolSource::Fixed(pool) => pool.is_ok(),
+            PoolSource::File { path, .. } => path.exists(),
+        }
+    }
+
     /// The line of a refusal: the check that failed and the id of the key it concerns.
     pub fn refusal(check: &str, key_id: &str, detail: &str) -> String {
         format!("entry refused, check {check}, key {key_id}: {detail}")
