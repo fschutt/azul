@@ -88,6 +88,13 @@ if needs crate "$@" || needs cargo "$@"; then
   cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
 fi
 
+# A program of this checkout for wasm32-wasip1 (luajit-syntax, gpg-sign) needs that target in the toolchain that builds the crate: the target is added to
+# the toolchain that rustup picks inside libs/azci-tools, which is the one that cargo picks in each crate folder.
+if needs program "$@"; then
+  command -v rustup >/dev/null || { echo "rustup is missing: a program of this checkout is built for wasm32-wasip1 and needs its target" >&2; exit 2; }
+  (cd "$HERE" && rustup target add wasm32-wasip1)
+fi
+
 # A program of this checkout for WASIX (a crate with C dependencies) is built with the WASIX rustc of the pinned release
 # archive. The archive is a build input: its sha256 is checked before it is unpacked, and no tool of the store is made of it.
 if needs wasix_program "$@"; then
