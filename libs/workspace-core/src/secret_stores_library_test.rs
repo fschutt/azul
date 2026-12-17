@@ -1,7 +1,7 @@
 //! The adapter holds no rule: it copies the library's kinds, scopes and stores across the seam and
-//! hands the app's keyring over as bytes. The tests run the library's local store (the system's
-//! sqlite3, as the library's own tests do) with the library's keyring in memory. The system keyring
-//! is never reached.
+//! hands the app's keyring over as bytes. The tests run the library's local store (SQLite in the
+//! program, as the library's own tests do) with the library's keyring in memory. The system keyring
+//! stays out of reach.
 
 use azul_storage::{
     keyring::{CountingKeyring, GatedKeyring, KeyringGate},
