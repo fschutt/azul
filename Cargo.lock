@@ -1620,6 +1620,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit",
  "azlin-routing",
+ "azlin-storage",
  "azul-dll",
  "chrono",
  "csv",

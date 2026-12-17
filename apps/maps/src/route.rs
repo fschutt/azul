@@ -254,9 +254,11 @@ const UNUSED_CACHE_SECS: u64 = 30 * 86_400;
 
 /// Notes that the routing cache `cache` is used at `now`.
 pub fn mark_used(cache: &Path, now: u64) {
-    if std::fs::create_dir_all(cache).is_ok() {
-        let _ = std::fs::write(cache.join(USED_STAMP), now.to_string());
-    }
+    // the cache names the places the user routed to: for this user alone, whatever the umask is
+    let _ = azul_storage::durable::replace_cache_private(
+        &cache.join(USED_STAMP),
+        now.to_string().as_bytes(),
+    );
 }
 
 /// Whether `name` is a routing cache's folder name ([`routing_source`]'s 16 hex digits).
@@ -848,3 +850,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+#[path = "route_test.rs"]
+mod route_test;
