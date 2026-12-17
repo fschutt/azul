@@ -551,8 +551,8 @@ impl AppState {
     /// the step moved them. `false` when the step was one of the charts alone and the engine is not to be asked. Any other command: `true`.
     pub(crate) fn chart_turn(&mut self, command: &Command) -> bool {
         let turn = match command {
-            Command::Undo => self.chart_log.undo(),
-            Command::Redo => self.chart_log.redo(),
+            Command::Undo => self.chart_log.undo(self.cache.snapshot.can_undo),
+            Command::Redo => self.chart_log.redo(self.cache.snapshot.can_redo),
             _ => return true,
         };
         if let Some(charts) = turn.charts {

@@ -76,8 +76,10 @@ impl History {
         keep(&mut self.undo, Entry { seq: 0, engine: false, charts: Some((before, after)) });
     }
 
-    /// The next Undo: which side takes the step back. An empty history leaves it to the engine, which knows its own stack.
-    pub fn undo(&mut self) -> Turn {
+    /// The next Undo: which side takes the step back. A step the history has no entry for is the engine's own: `engine_can` says the engine
+    /// has one to take back, and then the other side learns of it (the Redo that does it again). With no step in the engine, the Undo
+    /// takes no step back and writes no entry down, so a Redo never finds a step the engine lacks.
+    pub fn undo(&mut self, engine_can: bool) -> Turn {
         match self.undo.pop() {
             Some(entry) => {
                 let turn = Turn { engine: entry.engine, charts: entry.charts.as_ref().map(|(before, _)| before.clone()) };
@@ -85,14 +87,16 @@ impl History {
                 turn
             }
             None => {
-                keep(&mut self.redo, Entry { seq: 0, engine: true, charts: None });
+                if engine_can {
+                    keep(&mut self.redo, Entry { seq: 0, engine: true, charts: None });
+                }
                 Turn { engine: true, charts: None }
             }
         }
     }
 
-    /// The next Redo: which side does the step again.
-    pub fn redo(&mut self) -> Turn {
+    /// The next Redo: which side does the step again; `engine_can` is the same for the engine's redo stack.
+    pub fn redo(&mut self, engine_can: bool) -> Turn {
         match self.redo.pop() {
             Some(entry) => {
                 let turn = Turn { engine: entry.engine, charts: entry.charts.as_ref().map(|(_, after)| after.clone()) };
@@ -100,7 +104,9 @@ impl History {
                 turn
             }
             None => {
-                keep(&mut self.undo, Entry { seq: 0, engine: true, charts: None });
+                if engine_can {
+                    keep(&mut self.undo, Entry { seq: 0, engine: true, charts: None });
+                }
                 Turn { engine: true, charts: None }
             }
         }
