@@ -2269,7 +2269,7 @@ mod model_tests {
     /// A build with a root key compiled in.
     const ARMED: &[&str] = &[KEY];
 
-    fn places(dir: &Path, os: Os) -> Places {
+    pub(super) fn places(dir: &Path, os: Os) -> Places {
         let azlin_dir = dir.join(".azlin");
         Places {
             config: azlin_dir.join("config.json"),
@@ -2315,11 +2315,11 @@ mod model_tests {
         f
     }
 
-    fn writer() -> &'static AppEntry {
+    pub(super) fn writer() -> &'static AppEntry {
         entry("azwriter").unwrap()
     }
 
-    fn release(version: &str) -> Release {
+    pub(super) fn release(version: &str) -> Release {
         Release {
             version: version.to_string(),
             ..Release::default()
@@ -2327,7 +2327,7 @@ mod model_tests {
     }
 
     /// A file with `text` in it that an engine has verified.
-    fn file_with(dir: &Path, text: &str) -> Verified {
+    pub(super) fn file_with(dir: &Path, text: &str) -> Verified {
         let path = dir.join(format!("{text}.download"));
         std::fs::write(&path, text).unwrap();
         Verified::of(path).unwrap()
@@ -3985,27 +3985,8 @@ mod model_tests {
         );
         assert!(!newer_than("2.0", "2.0.0") && !newer_than("1.9.9", "2.0.0"));
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_install_tree_and_its_files_are_0700_and_0600_under_umask_002() {
-        use azul_storage::testing::{mode_bits, under_umask_002};
-
-        under_umask_002(
-            module_path!(),
-            "the_install_tree_and_its_files_are_0700_and_0600_under_umask_002",
-            |base| {
-                let p = places(base, Os::Linux);
-                place(&p, writer(), &file_with(base, "v1"), &release("1.0.0"), Channel::Stable, 1).unwrap();
-                let paths = p.app("azwriter");
-                assert_eq!(mode_bits(&base.join(".azlin")), 0o700, "the azlin folder");
-                assert_eq!(mode_bits(&p.install_dir), 0o700, "the apps folder");
-                assert_eq!(mode_bits(&paths.install), 0o700, "the folder of the app");
-                assert_eq!(mode_bits(&paths.current()), 0o700, "the installed version");
-                assert_eq!(mode_bits(&paths.current().join(PROGRAM_HASH_FILE)), 0o600, "the program hash");
-                assert_eq!(mode_bits(&paths.current().join(RELEASE_FILE)), 0o600, "the release file");
-                assert_eq!(mode_bits(&paths.registry), 0o700, "the registry folder");
-            },
-        );
-    }
 }
+
+#[cfg(all(test, unix))]
+#[path = "model_test.rs"]
+mod model_test;
