@@ -427,4 +427,34 @@ mod field_access_tests {
         assert!(h.contains("ws.set_title(\"My App\");"));
         assert!(h.contains("opts.set_window_state(std::move(ws));"));
     }
+
+    /// A model such as `struct { std::string text; }` holds bits that point
+    /// into themselves, so the bytes AzRefAny_newC copies are not a valid
+    /// object. The header constructs the model again in the Rust-side block.
+    #[test]
+    fn a_refany_model_is_constructed_in_its_final_place_not_only_copied_bitwise() {
+        let h = header(CppStandard::Cpp11);
+        let create = h
+            .split("    static RefAny create(T model")
+            .nth(1)
+            .and_then(|t| t.split("\n    }\n").next())
+            .expect("RefAny::create");
+        let newc = create.find("AzRefAny_newC(").expect("newC call");
+        let place = create
+            .find("::new (place) T(std::move(*tmp));")
+            .expect("model constructed in the Rust-side block");
+        let destroy = create.find("tmp->~T();").expect("staging object destroyed");
+        assert!(newc < place && place < destroy, "{create}");
+
+        let h = header(CppStandard::Cpp03);
+        let upcast = h
+            .split("static azul::RefAny structName##_upcast(structName model)")
+            .nth(1)
+            .and_then(|t| t.split("return result;").next())
+            .expect("upcast macro");
+        let newc = upcast.find("AzRefAny_newC(").expect("newC call");
+        let place = upcast.find("structName(*heap);").expect("model copied into place");
+        let destroy = upcast.find("heap->~structName();").expect("staging object destroyed");
+        assert!(newc < place && place < destroy, "{upcast}");
+    }
 }

@@ -2218,6 +2218,7 @@ pub fn generate_includes(standard: CppStandard) -> String {
         code.push_str("#include <stdlib.h>\r\n"); // abort in Option::value()
         code.push_str("#include <stdio.h>\r\n"); // fprintf(stderr) in the AZ_REFLECT guard
         code.push_str("#include <exception>\r\n"); // std::exception in the same guard
+        code.push_str("#include <new>\r\n"); // placement new in AZ_REFLECT
         code.push_str("#include <string>\r\n"); // String::str
     }
 
@@ -2452,10 +2453,12 @@ pub fn generate_reflect_macro(standard: CppStandard) -> String {
         code.push_str("    AZ_REFLECT_DESTRUCTOR(structName) \\\r\n");
         // C++03 has no alignas/placement-new-into-stack idiom, so the value is
         // staged on the heap; AzRefAny_newC memcpys the bytes into a Rust-side
-        // allocation that takes over ownership of the bits, after which the
-        // staging block is returned raw via ::operator delete (matching the
-        // ::operator new inside `new`, WITHOUT running ~structName - the bits
-        // are destroyed exactly once, in place, at last drop).
+        // allocation. A bitwise copy is only a valid object for types whose
+        // bits do not point into themselves (std::string with a small-string
+        // buffer does), so the model is copy-constructed into the Rust-side
+        // block over those bytes and the staging object is destroyed and
+        // returned via ::operator delete. The Rust-side object is destroyed
+        // exactly once, in place, at last drop.
         code.push_str("    static azul::RefAny structName##_upcast(structName model) { \\\r\n");
         code.push_str("        structName* heap = new structName(model); \\\r\n");
         code.push_str("        AzGlVoidPtrConst ptr; ptr.ptr = heap; \\\r\n");
@@ -2465,6 +2468,11 @@ pub fn generate_reflect_macro(standard: CppStandard) -> String {
             "            AZ_ALIGNOF(structName), structName##_type_id(), name, \
              structName##_destructor, serializeFn, deserializeFn)); \\\r\n",
         );
+        code.push_str(
+            "        ::new (const_cast<void*>(AzRefAny_getDataPtr(&result.inner()))) \\\r\n",
+        );
+        code.push_str("            structName(*heap); \\\r\n");
+        code.push_str("        heap->~structName(); \\\r\n");
         code.push_str("        ::operator delete((void*)heap); \\\r\n");
         code.push_str("        return result; \\\r\n");
         code.push_str("    } \\\r\n");
@@ -2627,16 +2635,24 @@ pub fn generate_refany_template_members(standard: CppStandard) -> String {
     );
     code.push_str("    ///\r\n");
     code.push_str(
-        "    /// AzRefAny_newC memcpys the bytes into a Rust-side allocation that takes\r\n",
+        "    /// AzRefAny_newC memcpys the bytes into a Rust-side allocation. A bitwise\r\n",
     );
     code.push_str(
-        "    /// over ownership of the bits, so the temporary lives in stack storage\r\n",
+        "    /// copy is only a valid object for types whose bits do not point into\r\n",
     );
-    code.push_str("    /// and is deliberately NOT destroyed here: destroy-in-place happens\r\n");
     code.push_str(
-        "    /// exactly once, via detail::type_destructor<T> on the Rust-side buffer,\r\n",
+        "    /// themselves (std::string with a small-string buffer does), so the model\r\n",
     );
-    code.push_str("    /// when the last reference drops.\r\n");
+    code.push_str(
+        "    /// is move-constructed into the Rust-side block over those bytes and the\r\n",
+    );
+    code.push_str(
+        "    /// staging object is destroyed. The Rust-side object is destroyed exactly\r\n",
+    );
+    code.push_str(
+        "    /// once, in place, via detail::type_destructor<T>, when the last reference\r\n",
+    );
+    code.push_str("    /// drops.\r\n");
     code.push_str("    ///\r\n");
     code.push_str("    /// `serialize_fn` / `deserialize_fn` are the optional JSON hooks that\r\n");
     code.push_str("    /// AzRefAny_newC takes (function pointers cast to size_t, 0 = none);\r\n");
@@ -2652,7 +2668,7 @@ pub fn generate_refany_template_members(standard: CppStandard) -> String {
     code.push_str("        T* tmp = ::new (static_cast<void*>(storage_)) T(std::move(model));\r\n");
     code.push_str("        AzGlVoidPtrConst ptr = { tmp, true };\r\n");
     code.push_str("        AzString name = az_string_from_literal(\"\");\r\n");
-    code.push_str("        return RefAny(AzRefAny_newC(\r\n");
+    code.push_str("        RefAny result(AzRefAny_newC(\r\n");
     code.push_str("            ptr,\r\n");
     code.push_str("            sizeof(T),\r\n");
     code.push_str("            alignof(T),\r\n");
@@ -2662,6 +2678,12 @@ pub fn generate_refany_template_members(standard: CppStandard) -> String {
     code.push_str("            serialize_fn,\r\n");
     code.push_str("            deserialize_fn\r\n");
     code.push_str("        ));\r\n");
+    code.push_str(
+        "        void* place = const_cast<void*>(AzRefAny_getDataPtr(&result.inner_));\r\n",
+    );
+    code.push_str("        ::new (place) T(std::move(*tmp));\r\n");
+    code.push_str("        tmp->~T();\r\n");
+    code.push_str("        return result;\r\n");
     code.push_str("    }\r\n\r\n");
 
     code.push_str(
