@@ -161,7 +161,7 @@ fn is_pointer_spelling(t: &str) -> bool {
 /// `usize`, core's type-erased storage - and no api.json function takes
 /// either, so the fallback only ever misclassified them.
 fn is_fn_pointer(t: &str, ir: &CodegenIR) -> bool {
-    ir.callback_typedefs.iter().any(|c| c.name == t)
+    ir.is_callback_typedef(t)
 }
 
 /// The `lang_c` / `lang_rust` twin predicate for one argument: owned and a

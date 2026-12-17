@@ -508,10 +508,8 @@ fn emit_vec_to_list_helper(
     // an independent heap allocation — closing the Vec later doesn't
     // dangle the yielded `Storable` peeks. Without `_clone`, fall back to
     // the shallow `peekElemOff` path (POD elements).
-    let has_clone = ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == elem_rust && matches!(f.kind, FunctionKind::DeepCopy));
+    let has_clone = ir.functions_for_class(elem_rust)
+        .any(|f| matches!(f.kind, FunctionKind::DeepCopy));
     let clone_byref_binding = format!(
         "az_{}_clone_byref_internal",
         lower_first(&haskell_data_name(elem_rust))
@@ -1116,7 +1114,7 @@ pub fn map_owned_type(type_name: &str, ir: &CodegenIR) -> String {
             if ir.find_struct(t).is_some()
                 || ir.find_enum(t).is_some()
                 || ir.find_type_alias(t).is_some()
-                || ir.callback_typedefs.iter().any(|c| c.name == t)
+                || ir.is_callback_typedef(t)
             {
                 haskell_data_name(t)
             } else {

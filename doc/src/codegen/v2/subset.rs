@@ -574,6 +574,7 @@ fn cut(ir: &CodegenIR, name: &str, spec: &SubsetData, guard: bool) -> Result<Sub
         type_to_external: ir.type_to_external.iter().filter(|(t, _)| keep.contains(*t)).map(|(t, p)| (t.clone(), p.clone())).collect(),
         module_docs: ir.module_docs.iter().filter(|(m, _)| modules_kept.contains(*m)).map(|(m, d)| (m.clone(), d.clone())).collect(),
         api_version: ir.api_version.clone(),
+        index: None,
     };
     let hash = abi_hash(&filtered);
     Ok(Subset {

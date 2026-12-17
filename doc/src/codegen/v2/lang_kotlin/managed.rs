@@ -528,9 +528,8 @@ fn kt_error_log_call(class: &str, ir: &CodegenIR) -> Option<(String, String)> {
             .filter(|e| !e.is_union)
             .is_some_and(|e| e.variants.iter().any(|v| v.name == "Error"))
     };
-    let f = ir.functions.iter().find(|f| {
-        f.class_name == class
-            && matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
+    let f = ir.functions_for_class(class).find(|f| {
+        matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
             && f.args.len() == 3
             && f.is_receiver_arg(&f.args[0])
             && has_error_level(f.args[1].type_name.as_str())

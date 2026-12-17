@@ -371,7 +371,7 @@ pub fn map_type_to_racket(rust_type: &str, ir: &CodegenIR) -> String {
                 // Simple alias: resolve transparently to the target's ctype.
                 return map_type_to_racket(&ta.target, ir);
             }
-            if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+            if ir.is_callback_typedef(trimmed) {
                 // Function-pointer typedefs: opaque C function pointer.
                 return "_fpointer".to_string();
             }

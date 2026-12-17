@@ -120,10 +120,8 @@ pub(super) fn emit_options_object(b: &mut CodeBuilder, ir: &CodegenIR) {
         let native = native_class_for_class(&e.name, ir);
         let none = format!("{}.{}_none()", native, ffi);
         let some = |v: &str| format!("{}.{}_some({})", native, ffi, v);
-        let delete = ir
-            .functions
-            .iter()
-            .any(|f| f.class_name == e.name && matches!(f.kind, FunctionKind::Delete))
+        let delete = ir.functions_for_class(&e.name)
+            .any(|f| matches!(f.kind, FunctionKind::Delete))
             .then(|| format!("{}.{}_delete(o.pointer)", native, ffi));
         let n = opt.native();
         match &opt.kind {

@@ -35,9 +35,8 @@ fn string_fn(ir: &CodegenIR, method: &str) -> Option<String> {
         .structs
         .iter()
         .find(|s| s.category == TypeCategory::String)?;
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class.name && f.method_name == method)
+    ir.functions_for_class(&class.name)
+        .find(|f| f.method_name == method)
         .map(|f| f.c_name.clone())
 }
 

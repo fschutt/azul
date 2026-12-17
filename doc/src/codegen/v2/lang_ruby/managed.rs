@@ -63,9 +63,8 @@ fn refany_clone_rb(ir: &CodegenIR) -> String {
         .iter()
         .find(|s| s.category == TypeCategory::RefAny)
         .and_then(|s| {
-            ir.functions
-                .iter()
-                .find(|f| f.class_name == s.name && f.kind == FunctionKind::DeepCopy)
+            ir.functions_for_class(&s.name)
+                .find(|f| f.kind == FunctionKind::DeepCopy)
         })
         .map(|f| super::functions::ruby_attach_name(&f.c_name))
         .unwrap_or_default()
@@ -507,9 +506,8 @@ fn callback_log_sink(
     };
     for (i, arg) in cb.args.iter().enumerate() {
         let ty = arg.type_name.trim();
-        let Some(f) = ir.functions.iter().find(|f| {
-            f.class_name == ty
-                && matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
+        let Some(f) = ir.functions_for_class(ty).find(|f| {
+            matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
                 // (receiver, level, message)
                 && f.args.len() == 3
                 && is_string(&f.args[2].type_name)

@@ -190,7 +190,7 @@ pub fn is_ir_type(name: &str, ir: &CodegenIR) -> bool {
     ir.find_struct(n).is_some()
         || ir.find_enum(n).is_some()
         || ir.find_type_alias(n).is_some()
-        || ir.callback_typedefs.iter().any(|c| c.name == n)
+        || ir.is_callback_typedef(n)
 }
 
 /// Map a Rust/IR value type to its Julia equivalent (by-value position).

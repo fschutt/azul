@@ -39,9 +39,8 @@ fn string_from_bytes(ir: &CodegenIR) -> Option<(String, String)> {
     // constructor - so the method name is the only handle there is.
     // allow-api-name: no kind or shape distinguishes the byte constructor.
     let method = "copy_from_bytes";
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class.name && f.method_name == method)
+    ir.functions_for_class(&class.name)
+        .find(|f| f.method_name == method)
         .map(|f| (ffi_type_name(&class.name), f.c_name.clone()))
 }
 

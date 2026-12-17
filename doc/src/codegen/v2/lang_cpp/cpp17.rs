@@ -290,10 +290,8 @@ impl CppDialect for Cpp17Generator {
         let class_name = &struct_def.name;
 
         // Constructor implementations
-        for func in ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == *class_name && is_constructor_or_default(f))
+        for func in ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() == Some(class_name.as_str()))
         {
             let cpp_fn_name = escape_method_name(&func.method_name);
@@ -316,10 +314,8 @@ impl CppDialect for Cpp17Generator {
         }
 
         // Factory methods
-        for func in ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == *class_name && is_constructor_or_default(f))
+        for func in ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() != Some(class_name.as_str()))
         {
             let cpp_fn_name = escape_method_name(&func.method_name);
@@ -348,10 +344,7 @@ impl CppDialect for Cpp17Generator {
         }
 
         // Instance methods
-        for func in ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == *class_name)
+        for func in ir.functions_for_class(class_name)
             .filter(|f| is_wrapper_method(f))
         {
             let cpp_fn_name = escape_method_name(&func.method_name);
@@ -700,10 +693,8 @@ impl Cpp17Generator {
         config: &CodegenConfig,
     ) {
         // True constructors with [[nodiscard]]
-        let constructors: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == class_name && is_constructor_or_default(f))
+        let constructors: Vec<_> = ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() == Some(class_name))
             .collect();
 
@@ -723,10 +714,8 @@ impl Cpp17Generator {
         }
 
         // Factory methods with [[nodiscard]]
-        let factories: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == class_name && is_constructor_or_default(f))
+        let factories: Vec<_> = ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() != Some(class_name))
             .collect();
 
@@ -750,10 +739,7 @@ impl Cpp17Generator {
         ir: &CodegenIR,
         config: &CodegenConfig,
     ) {
-        let methods: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == class_name)
+        let methods: Vec<_> = ir.functions_for_class(class_name)
             .filter(|f| is_wrapper_method(f))
             .collect();
 

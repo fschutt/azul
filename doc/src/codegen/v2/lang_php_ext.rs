@@ -76,9 +76,8 @@ fn is_emitted_class(bare: &str, ir: &CodegenIR) -> bool {
 /// that would be freed twice.
 fn copy_expr(class: &str, place: &str, ir: &CodegenIR) -> Option<String> {
     let find = |kind: FunctionKind| {
-        ir.functions
-            .iter()
-            .find(|f| f.class_name == class && f.kind == kind)
+        ir.functions_for_class(class)
+            .find(|f| f.kind == kind)
     };
     if let Some(clone) = find(FunctionKind::DeepCopy) {
         return Some(format!("unsafe {{ crate::dll::{}(&{}) }}", clone.c_name, place));
@@ -643,10 +642,8 @@ fn emit_class(builder: &mut CodeBuilder, struct_def: &StructDef, ir: &CodegenIR)
     // Drop fires the C-ABI delete fn when libazul provides one. The IR's
     // FunctionKind::Delete carries that name as `_delete` / `delete`; we
     // look it up rather than hard-coding `AzDom_delete`.
-    if let Some(delete_fn) = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == *bare && f.kind == FunctionKind::Delete)
+    if let Some(delete_fn) = ir.functions_for_class(bare)
+        .find(|f| f.kind == FunctionKind::Delete)
     {
         builder.line(&format!(
             "impl ::core::ops::Drop for {wrapper} {{",
@@ -699,10 +696,7 @@ fn emit_class(builder: &mut CodeBuilder, struct_def: &StructDef, ir: &CodegenIR)
     ));
 
     // Typed field accessors. An api.json method of the same name wins.
-    let taken: std::collections::BTreeSet<String> = ir
-        .functions
-        .iter()
-        .filter(|f| f.class_name == *bare)
+    let taken: std::collections::BTreeSet<String> = ir.functions_for_class(bare)
         .map(|f| f.method_name.clone())
         .chain(class_extra_method_names(bare).iter().map(|n| n.to_string()))
         .collect();

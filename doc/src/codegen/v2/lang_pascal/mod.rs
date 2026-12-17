@@ -327,7 +327,7 @@ pub fn map_type_to_pascal(rust_type: &str, ir: &CodegenIR) -> String {
             if ir.find_struct(trimmed).is_some()
                 || ir.find_enum(trimmed).is_some()
                 || ir.find_type_alias(trimmed).is_some()
-                || ir.callback_typedefs.iter().any(|c| c.name == trimmed)
+                || ir.is_callback_typedef(trimmed)
             {
                 record_type_name(trimmed)
             } else {

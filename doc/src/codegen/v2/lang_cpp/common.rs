@@ -708,9 +708,7 @@ pub fn union_variant_constructors<'a>(
     use std::collections::BTreeSet;
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for f in ir.functions.iter().filter(|f| {
-        f.class_name == enum_def.name && matches!(f.kind, FunctionKind::EnumVariantConstructor)
-    }) {
+    for f in ir.functions_for_class(&enum_def.name).filter(|f| matches!(f.kind, FunctionKind::EnumVariantConstructor)) {
         let name = escape_method_name(&variant_to_snake(&f.method_name));
         if seen.insert(name.clone()) {
             out.push((name, f));
@@ -774,10 +772,8 @@ pub fn enum_holder_functions<'a>(
     };
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
-    for f in ir
-        .functions
-        .iter()
-        .filter(|f| f.class_name == enum_def.name && f.kind.is_api_function())
+    for f in ir.functions_for_class(&enum_def.name)
+        .filter(|f| f.kind.is_api_function())
     {
         let name = escape_method_name(&f.method_name);
         if reserved.contains(name.as_str()) {
@@ -1070,10 +1066,8 @@ fn vec_from_std_vector_parts(
     if elem == "bool" {
         return None;
     }
-    let copy_from_ptr = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == struct_def.name && f.method_name == "copy_from_ptr")?
+    let copy_from_ptr = ir.functions_for_class(&struct_def.name)
+        .find(|f| f.method_name == "copy_from_ptr")?
         .c_name
         .clone();
     let c_elem = if is_primitive(&elem) {
@@ -1341,7 +1335,7 @@ pub fn emit_result_unwrap(
     config: &CodegenConfig,
     standard: CppStandard,
 ) {
-    let Some(enum_def) = ir.enums.iter().find(|e| e.name == result_name) else {
+    let Some(enum_def) = ir.find_enum(result_name) else {
         return;
     };
     let payload = |name: &str| -> Option<String> {
@@ -3212,9 +3206,8 @@ enum CppFieldShape {
 /// The C symbol of `class`'s function of `kind` (`Az<T>_delete`,
 /// `Az<T>_clone`), when the IR exports one.
 fn class_fn_of(ir: &CodegenIR, class: &str, kind: FunctionKind) -> Option<String> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class && f.kind == kind)
+    ir.functions_for_class(class)
+        .find(|f| f.kind == kind)
         .map(|f| f.c_name.clone())
 }
 
@@ -3305,10 +3298,8 @@ fn cpp_field_shape(f: &FieldDef, ir: &CodegenIR, config: &CodegenConfig) -> Opti
 /// The member names a class already declares, which a field accessor must
 /// not redeclare: its api.json functions plus the hand-written members.
 fn class_member_names(class: &str, ir: &CodegenIR) -> std::collections::BTreeSet<String> {
-    let mut names: std::collections::BTreeSet<String> = ir
-        .functions
-        .iter()
-        .filter(|f| f.class_name == class && f.kind != FunctionKind::Delete)
+    let mut names: std::collections::BTreeSet<String> = ir.functions_for_class(class)
+        .filter(|f| f.kind != FunctionKind::Delete)
         .map(|f| escape_method_name(&f.method_name))
         .collect();
     for n in ["inner", "ptr", "release", "clone"] {

@@ -46,9 +46,8 @@ fn derive_fn<'a>(
     type_name: &str,
     kind: FunctionKind,
 ) -> Option<&'a FunctionDef> {
-    ir.functions
-        .iter()
-        .filter(|f| f.class_name == type_name && f.kind == kind)
+    ir.functions_for_class(type_name)
+        .filter(|f| f.kind == kind)
         .find(|f| super::functions::should_emit_function(f, ir, config))
 }
 

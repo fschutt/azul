@@ -603,12 +603,12 @@ pub(crate) fn type_with_ref_to_perl(
     // Callback typedef: callbacks are function pointers, which Platypus
     // can store as opaque void* in a record. Users construct a typed
     // funptr via `$ffi->closure(...)` and pass that.
-    if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+    if ir.is_callback_typedef(trimmed) {
         return "opaque".to_string();
     }
 
     // Unit (non-union) enum: stored as :int.
-    if let Some(en) = ir.enums.iter().find(|e| e.name == trimmed) {
+    if let Some(en) = ir.find_enum(trimmed) {
         // Skipped enum categories → opaque.
         if matches!(
             en.category,

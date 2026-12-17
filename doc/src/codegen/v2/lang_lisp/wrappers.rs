@@ -128,9 +128,8 @@ fn should_emit_union_helper(e: &EnumDef, config: &CodegenConfig) -> bool {
 }
 
 fn has_delete_function(class_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == class_name && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(class_name)
+        .any(|f| f.kind == FunctionKind::Delete)
 }
 
 // =============================================================================

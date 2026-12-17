@@ -411,9 +411,8 @@ fn has_declared_capability(class_name: &str, ir: &CodegenIR) -> bool {
 }
 
 pub(crate) fn has_destructor(class_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == class_name && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(class_name)
+        .any(|f| f.kind == FunctionKind::Delete)
 }
 
 /// Is `name` a top-level type name of the generated Go package?

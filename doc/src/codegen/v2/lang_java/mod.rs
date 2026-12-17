@@ -285,7 +285,7 @@ pub fn map_jvm_type(rust_type: &str, ir: &CodegenIR) -> String {
                 }
                 return ffi_type_name(trimmed);
             }
-            if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+            if ir.is_callback_typedef(trimmed) {
                 ffi_type_name(trimmed)
             } else {
                 "Pointer".to_string()
@@ -315,7 +315,7 @@ pub fn map_jvm_type_byvalue(rust_type: &str, ir: &CodegenIR) -> String {
         .find_enum(unprefixed)
         .map(|e| !e.is_union)
         .unwrap_or(false);
-    let is_callback_typedef = ir.callback_typedefs.iter().any(|c| c.name == unprefixed);
+    let is_callback_typedef = ir.is_callback_typedef(unprefixed);
     if is_unit_enum || is_callback_typedef {
         raw
     } else {

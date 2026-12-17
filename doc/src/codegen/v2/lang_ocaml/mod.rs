@@ -855,7 +855,7 @@ pub fn map_type_to_ocaml_typ(rust_type: &str, ir: &CodegenIR) -> String {
                 return format!("{} Ctypes.structure", ocaml_ffi_type_name(trimmed));
             }
             if ir.find_type_alias(trimmed).is_some()
-                || ir.callback_typedefs.iter().any(|c| c.name == trimmed)
+                || ir.is_callback_typedef(trimmed)
             {
                 ocaml_ffi_type_name(trimmed)
             } else {
@@ -935,7 +935,7 @@ pub fn map_type_to_ocaml(rust_type: &str, ir: &CodegenIR) -> String {
             if ir.find_struct(trimmed).is_some()
                 || ir.find_enum(trimmed).is_some()
                 || ir.find_type_alias(trimmed).is_some()
-                || ir.callback_typedefs.iter().any(|c| c.name == trimmed)
+                || ir.is_callback_typedef(trimmed)
             {
                 ocaml_ffi_type_name(trimmed)
             } else {
@@ -955,7 +955,7 @@ pub fn inner_pointer_form(inner: &str, ir: &CodegenIR) -> String {
     if ir.find_struct(inner).is_some()
         || ir.find_enum(inner).is_some()
         || ir.find_type_alias(inner).is_some()
-        || ir.callback_typedefs.iter().any(|c| c.name == inner)
+        || ir.is_callback_typedef(inner)
     {
         format!("(ptr {})", ocaml_ffi_type_name(inner))
     } else {
@@ -1011,7 +1011,7 @@ pub fn inner_pointer_form_type(inner: &str, ir: &CodegenIR) -> String {
             ocaml_ffi_type_name(inner)
         );
     }
-    if ir.find_type_alias(inner).is_some() || ir.callback_typedefs.iter().any(|c| c.name == inner) {
+    if ir.find_type_alias(inner).is_some() || ir.is_callback_typedef(inner) {
         format!("({} Ctypes_static.ptr)", ocaml_ffi_type_name(inner))
     } else {
         "(unit Ctypes_static.ptr)".to_string()

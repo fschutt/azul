@@ -534,7 +534,7 @@ fn kind_logger(ctx: &Ctx, cb: &CallbackTypedefDef) -> Option<Logger> {
             continue;
         }
         let ty = a.type_name.trim();
-        let Some(f) = ctx.ir.functions.iter().find(|f| {
+        let Some(f) = ctx.ir.functions_for_class(ty).find(|f| {
             f.class_name == ty
                 // Does this callback argument offer the log sink? The shape
                 // test below - a level enum plus a String, by reference - is

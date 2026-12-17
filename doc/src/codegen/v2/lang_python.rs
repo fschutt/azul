@@ -135,7 +135,7 @@ fn is_string_class(type_name: &str, ir: &CodegenIR) -> bool {
 /// nothing Python can hold has that shape (a callable travels in the WRAPPER
 /// that pairs the pointer with a context).
 fn is_callback_typedef(type_name: &str, ir: &CodegenIR) -> bool {
-    ir.callback_typedefs.iter().any(|c| c.name == type_name)
+    ir.is_callback_typedef(type_name)
 }
 
 /// The type of a callback wrapper's context slot, read off the first wrapper
@@ -2225,10 +2225,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // `generate_pymethod` could only leave a comment where a method
         // belongs. They are emitted from the derive flags instead, next to the
         // dunders that share their meaning.
-        let class_functions: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == struct_def.name)
+        let class_functions: Vec<_> = ir.functions_for_class(&struct_def.name)
             .filter(|f| f.kind.is_api_function())
             .collect();
 
@@ -2466,7 +2463,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             enum_def.variants.iter().map(|v| v.name.clone()).collect();
 
         // Variants, `default` and `clone` are already covered above and by the derive dunders.
-        for func in ir.functions.iter().filter(|f| f.class_name == enum_def.name).filter(|f| {
+        for func in ir.functions_for_class(&enum_def.name).filter(|f| {
             matches!(
                 f.kind,
                 FunctionKind::Constructor
@@ -2547,15 +2544,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         };
 
         // Find the external path for the class
-        let external_path = ir
-            .structs
-            .iter()
-            .find(|s| s.name == func.class_name)
+        let external_path = ir.find_struct(&func.class_name)
             .and_then(|s| s.external_path.clone())
             .or_else(|| {
-                ir.enums
-                    .iter()
-                    .find(|e| e.name == func.class_name)
+                ir.find_enum(&func.class_name)
                     .and_then(|e| e.external_path.clone())
             })
             .unwrap_or_else(|| format!("crate::{}", func.class_name))
@@ -2937,9 +2929,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             // moved, so the body may still use `__cloned` itself.
             let fallback_binding = if is_method_mut { "&mut *__cloned" } else { self_ref };
             for sv in &self_vars {
-                let word = regex::Regex::new(&format!(r"(^|[^\w.:]){}($|[^\w:])", regex::escape(sv)))
-                    .unwrap();
-                if word.is_match(&transformed_body) {
+                if names_the_receiver(&transformed_body, sv) {
                     builder.line(&format!("let {} = {};", sv, fallback_binding));
                     break;
                 }
@@ -4394,7 +4384,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             s.external_path.clone()
         } else if let Some(e) = ir.find_enum(type_name) {
             e.external_path.clone()
-        } else if let Some(ta) = ir.type_aliases.iter().find(|ta| ta.name == type_name) {
+        } else if let Some(ta) = ir.find_type_alias(type_name) {
             ta.external_path.clone()
         } else {
             for cb in &ir.callback_typedefs {
@@ -4431,12 +4421,8 @@ fn log_sink_method<'a>(
     class_name: &str,
     ir: &'a CodegenIR,
 ) -> Option<(&'a FunctionDef, &'a EnumDef)> {
-    // Not `functions_for_class`: it ties the class name's lifetime to the IR's.
-    ir.functions.iter().find_map(|f| {
-        if f.class_name != class_name
-            || !matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
-            || f.return_type.is_some()
-        {
+    ir.functions_for_class(class_name).find_map(|f| {
+        if !matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut) || f.return_type.is_some() {
             return None;
         }
         let args: Vec<_> = f.args.iter().filter(|a| !f.is_receiver_arg(a)).collect();
@@ -4695,15 +4681,59 @@ enum PointerBorrow {
 /// `copy_from_ptr`s out by construction instead of by a name test -- handing
 /// one of those a single value and a caller-chosen `len` would read past the
 /// end of it.
+/// A character of a word as the regex `\w` reads it, for ASCII text.
+fn is_ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Whether the regex `(^|[^\w.:]){sv}($|[^\w:])` matches somewhere in `body`: `sv` stands as a word of its own, not after a `.` or
+/// a `:` and not before a `:`. ASCII text is scanned here, because compiling the regex for each of the 30,000 methods took more time
+/// than the rest of the Python step; any other text goes through the regex itself, whose `\w` is the Unicode word class.
+fn names_the_receiver(body: &str, sv: &str) -> bool {
+    if !body.is_ascii() || !sv.is_ascii() || sv.is_empty() {
+        let pattern = format!(r"(^|[^\w.:]){}($|[^\w:])", regex::escape(sv));
+        return regex::Regex::new(&pattern).expect("an escaped name is a pattern").is_match(body);
+    }
+    let bytes = body.as_bytes();
+    let mut from = 0;
+    while let Some(found) = body[from..].find(sv) {
+        let start = from + found;
+        let end = start + sv.len();
+        let before_fits = start == 0 || !(is_ascii_word(bytes[start - 1]) || matches!(bytes[start - 1], b'.' | b':'));
+        let after_fits = end == bytes.len() || !(is_ascii_word(bytes[end]) || bytes[end] == b':');
+        if before_fits && after_fits {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+/// Whether the regex `{head}\*{name}($|[^\w])` matches somewhere in `body`: the dereference `head*name` ends at the end of the text
+/// or at a character that is no part of a word. ASCII text is scanned here and any other text goes through the regex.
+fn derefs_name(body: &str, head: &str, name: &str) -> bool {
+    if !(body.is_ascii() && head.is_ascii() && name.is_ascii()) {
+        let pattern = format!(r"{}\*{}($|[^\w])", head, regex::escape(name));
+        return regex::Regex::new(&pattern).map(|re| re.is_match(body)).unwrap_or(false);
+    }
+    let needle = format!("{head}*{name}");
+    let bytes = body.as_bytes();
+    let mut from = 0;
+    while let Some(found) = body[from..].find(&needle) {
+        let end = from + found + needle.len();
+        if end == bytes.len() || !is_ascii_word(bytes[end]) {
+            return true;
+        }
+        from += found + 1;
+    }
+    false
+}
+
 fn pointer_borrow(func: &FunctionDef, arg: &super::ir::FunctionArg) -> Option<PointerBorrow> {
     let body = func.fn_body.as_deref()?;
     // The deref at a word boundary, so `&*dom` does not match `&*dom_id`.
     // `&\*` cannot match the `&mut *` form, so the two are never confused.
-    let derefs = |head: &str| {
-        regex::Regex::new(&format!(r"{}\*{}($|[^\w])", head, regex::escape(&arg.name)))
-            .map(|re| re.is_match(body))
-            .unwrap_or(false)
-    };
+    let derefs = |head: &str| derefs_name(body, head, &arg.name);
     match arg.ref_kind {
         ArgRefKind::Ptr if derefs("&") => Some(PointerBorrow::Shared),
         ArgRefKind::PtrMut if derefs("&mut ") => Some(PointerBorrow::Mutable),
@@ -4879,3 +4909,7 @@ mod field_access_tests {
         assert_eq!(out.matches("fn __azul_link_parent(").count(), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "lang_python/words_test.rs"]
+mod words_tests;

@@ -649,9 +649,8 @@ struct AppEmit {
 /// (`Az<X>_clone`, `Az<X>_delete`, ...), taken from the IR rather than
 /// re-derived from the type name.
 fn trait_c_name(class_name: &str, kind: FunctionKind, ir: &CodegenIR) -> Option<String> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class_name && f.kind == kind)
+    ir.functions_for_class(class_name)
+        .find(|f| f.kind == kind)
         .map(|f| f.c_name.clone())
 }
 
@@ -695,7 +694,7 @@ fn emit_app_factory(
     if data_typed_sam_for_kind(kind, ir, config).is_none() {
         return AppEmit::default();
     }
-    let Some(create) = ir.functions.iter().find(|f| f.c_name == app.create_c_name) else {
+    let Some(create) = ir.find_function(&app.create_c_name) else {
         return AppEmit::default();
     };
 
@@ -1508,9 +1507,9 @@ fn emit_equals_hashcode_if_supported(
 ) {
     let native = super::functions::native_class_for_class(&s.name, ir);
     let eq_sym = format!("Az{}_partialEq", s.name);
-    let has_eq = s.traits.is_partial_eq && ir.functions.iter().any(|f| f.c_name == eq_sym);
+    let has_eq = s.traits.is_partial_eq && ir.has_function(&eq_sym);
     let hash_sym = format!("Az{}_hash", s.name);
-    let has_hash = s.traits.is_hash && ir.functions.iter().any(|f| f.c_name == hash_sym);
+    let has_hash = s.traits.is_hash && ir.has_function(&hash_sym);
 
     if has_eq {
         builder.line("/**");
@@ -1576,7 +1575,7 @@ fn emit_to_string_if_supported(builder: &mut CodeBuilder, s: &StructDef, ir: &Co
         return;
     }
     let dbg_sym = format!("Az{}_toDbgString", s.name);
-    let has_dbg = s.traits.is_debug && ir.functions.iter().any(|f| f.c_name == dbg_sym);
+    let has_dbg = s.traits.is_debug && ir.has_function(&dbg_sym);
     if !has_dbg {
         return;
     }
@@ -1751,9 +1750,8 @@ fn emit_jvm_vec_iterator(
 /// Items are `java.lang.String`s, the Java primitive of a number, or a wrapper class. A Vec
 /// without a `copyFromPtr` export has no `of`.
 fn emit_jvm_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &CodegenIR) {
-    let Some(copy) = ir.functions.iter().find(|f| {
-        f.class_name == s.name
-            && f.method_name
+    let Some(copy) = ir.functions_for_class(&s.name).find(|f| {
+        f.method_name
                 .chars()
                 .filter(|c| *c != '_')
                 .collect::<String>()
@@ -2856,10 +2854,8 @@ fn format_option_delete_call_jvm(option_type_name: &str, ir: &CodegenIR) -> Opti
 /// `_clone` C export exists.
 fn format_clone_call_jvm(payload_type_name: &str, ir: &CodegenIR) -> Option<String> {
     use super::super::ir::FunctionKind;
-    let has_clone = ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == payload_type_name && matches!(f.kind, FunctionKind::DeepCopy));
+    let has_clone = ir.functions_for_class(payload_type_name)
+        .any(|f| matches!(f.kind, FunctionKind::DeepCopy));
     if !has_clone {
         return None;
     }

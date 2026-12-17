@@ -183,10 +183,8 @@ fn emit_options_class(b: &mut CodeBuilder, ir: &CodegenIR, string_class: Option<
         let native = native_class_for_class(&e.name, ir);
         let none = format!("{}.{}_none()", native, ffi);
         let some = |v: &str| format!("{}.{}_some({})", native, ffi, v);
-        let delete = ir
-            .functions
-            .iter()
-            .any(|f| f.class_name == e.name && matches!(f.kind, FunctionKind::Delete))
+        let delete = ir.functions_for_class(&e.name)
+            .any(|f| matches!(f.kind, FunctionKind::Delete))
             .then(|| format!("{}.{}_delete(o.getPointer());", native, ffi));
         let vt = opt.value_type();
         b.line(&format!("static {}.ByValue in{}({} v) {{", ffi, opt.name, vt));

@@ -78,10 +78,8 @@ pub(super) fn field_accessors(
 
         // An Option field reads and writes an OCaml `option`.
         if let Some(o) = super::wrappers::oc_option(t, ir, records) {
-            let clone = ir
-                .functions
-                .iter()
-                .find(|g| g.class_name == t && g.kind == FunctionKind::DeepCopy)
+            let clone = ir.functions_for_class(t)
+                .find(|g| g.kind == FunctionKind::DeepCopy)
                 .map(|g| ocaml_binding_name(&g.c_name));
             let copy = match (&o.delete, clone) {
                 (None, _) => Some(format!("Ctypes.getf {} {}", recv, acc)),

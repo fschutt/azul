@@ -175,9 +175,8 @@ pub fn ctx_getter<'a>(
     ir: &'a super::ir::CodegenIR,
 ) -> Option<&'a super::ir::FunctionDef> {
     use super::ir::ArgRefKind;
-    ir.functions.iter().find(|f| {
-        f.class_name == info_type
-            && f.args.len() == 1
+    ir.functions_for_class(info_type).find(|f| {
+        f.args.len() == 1
             && matches!(f.args[0].ref_kind, ArgRefKind::Ref | ArgRefKind::Ptr)
             // allow-api-name: the context a callback carries IS an OptionRefAny.
             && f.return_type.as_deref() == Some("OptionRefAny")
@@ -185,7 +184,7 @@ pub fn ctx_getter<'a>(
 }
 
 pub fn callback_ctx_field(wrapper: &str, ir: &super::ir::CodegenIR) -> Option<String> {
-    let s = ir.structs.iter().find(|s| s.name == wrapper)?;
+    let s = ir.find_struct(wrapper)?;
     s.fields
         .iter()
         // allow-api-name: a callback wrapper's context slot IS an OptionRefAny;
@@ -251,13 +250,10 @@ pub fn layout_callback_factory_info(
     ir: &super::ir::CodegenIR,
 ) -> Option<LayoutCallbackFactoryInfo> {
     use super::ir::FunctionKind;
-    let default_func = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == s.name && matches!(f.kind, FunctionKind::Default))?;
-    let create_func = ir.functions.iter().find(|f| {
-        f.class_name == s.name
-            && matches!(
+    let default_func = ir.functions_for_class(&s.name)
+        .find(|f| matches!(f.kind, FunctionKind::Default))?;
+    let create_func = ir.functions_for_class(&s.name).find(|f| {
+        matches!(
                 f.kind,
                 FunctionKind::Constructor | FunctionKind::StaticMethod
             )
@@ -664,9 +660,8 @@ pub fn app_factory_info(ir: &CodegenIR) -> Option<AppFactoryInfo> {
             .is_some_and(|s| matches!(s.category, TypeCategory::RefAny))
     };
     let default_of = |t: &str| {
-        ir.functions
-            .iter()
-            .find(|f| f.class_name == t.trim() && matches!(f.kind, FunctionKind::Default))
+        ir.functions_for_class(t.trim())
+            .find(|f| matches!(f.kind, FunctionKind::Default))
             .map(|f| f.c_name.clone())
     };
     ir.functions

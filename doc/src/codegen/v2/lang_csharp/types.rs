@@ -793,10 +793,7 @@ pub(super) fn ref_kind_field_type(
             // (where the marshaler can handle the conversion) still keep
             // the delegate type via the general `map_type_to_csharp`
             // mapping.
-            if ir
-                .callback_typedefs
-                .iter()
-                .any(|c| c.name == type_name.trim())
+            if ir.is_callback_typedef(type_name.trim())
             {
                 "IntPtr".to_string()
             } else {

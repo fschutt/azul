@@ -177,10 +177,8 @@ fn format_option_delete_call_kt(option_type_name: &str, ir: &CodegenIR) -> Optio
 /// wrapper-class payload type, or None if no _clone export exists.
 fn format_clone_call_kt(payload_type_name: &str, ir: &CodegenIR) -> Option<String> {
     use super::super::ir::FunctionKind;
-    let has_clone = ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == payload_type_name && matches!(f.kind, FunctionKind::DeepCopy));
+    let has_clone = ir.functions_for_class(payload_type_name)
+        .any(|f| matches!(f.kind, FunctionKind::DeepCopy));
     if !has_clone {
         return None;
     }
@@ -711,10 +709,8 @@ fn emit_wrapper(
         builder.line(&format!("internal fun __takeRaw(): {}.ByValue {{", ffi));
         builder.indent();
         builder.line("check(__isOpen()) { \"closed\" }");
-        match ir
-            .functions
-            .iter()
-            .find(|f| f.class_name == s.name && matches!(f.kind, FunctionKind::DeepCopy))
+        match ir.functions_for_class(&s.name)
+            .find(|f| matches!(f.kind, FunctionKind::DeepCopy))
         {
             Some(c) => builder.line(&format!(
                 "if (!__isMovable()) return {}.{}(ptr)",
@@ -888,7 +884,7 @@ fn callback_fn_field(kind: &str, ir: &CodegenIR) -> Option<String> {
         .iter()
         .find(|f| {
             let t = f.type_name.trim();
-            ir.callback_typedefs.iter().any(|c| c.name == t)
+            ir.is_callback_typedef(t)
         })
         .map(|f| f.name.clone())
 }
@@ -1761,9 +1757,9 @@ fn emit_kt_equals_hashcode_if_supported(
 ) {
     let native = super::super::lang_java::functions::native_class_for_class(&s.name, ir);
     let eq_sym = format!("Az{}_partialEq", s.name);
-    let has_eq = s.traits.is_partial_eq && ir.functions.iter().any(|f| f.c_name == eq_sym);
+    let has_eq = s.traits.is_partial_eq && ir.has_function(&eq_sym);
     let hash_sym = format!("Az{}_hash", s.name);
-    let has_hash = s.traits.is_hash && ir.functions.iter().any(|f| f.c_name == hash_sym);
+    let has_hash = s.traits.is_hash && ir.has_function(&hash_sym);
 
     if has_eq {
         builder.line(&format!("/** Equality routed through {}. */", eq_sym));
@@ -1891,7 +1887,7 @@ fn ordering_symbol(s: &StructDef, ir: &CodegenIR, kind: FunctionKind) -> Option<
 /// form — gets a method of its own rather than being dropped on the floor.
 fn emit_kt_to_string_if_supported(builder: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR) {
     let dbg_sym = format!("Az{}_toDbgString", s.name);
-    let has_dbg = s.traits.is_debug && ir.functions.iter().any(|f| f.c_name == dbg_sym);
+    let has_dbg = s.traits.is_debug && ir.has_function(&dbg_sym);
     if !has_dbg {
         return;
     }
@@ -1945,9 +1941,8 @@ fn emit_kt_to_string_if_supported(builder: &mut CodeBuilder, s: &StructDef, ir: 
 /// Items are `kotlin.String`s, the Kotlin number of a primitive, or a wrapper class. A Vec
 /// without a `copyFromPtr` export has no `of`.
 fn emit_kt_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &CodegenIR) {
-    let Some(copy) = ir.functions.iter().find(|f| {
-        f.class_name == s.name
-            && f.method_name
+    let Some(copy) = ir.functions_for_class(&s.name).find(|f| {
+        f.method_name
                 .chars()
                 .filter(|c| *c != '_')
                 .collect::<String>()

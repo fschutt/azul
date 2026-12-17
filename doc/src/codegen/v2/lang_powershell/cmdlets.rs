@@ -129,9 +129,8 @@ fn should_emit_for_struct(s: &StructDef, ir: &CodegenIR, config: &CodegenConfig)
 }
 
 fn has_delete_function(type_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == type_name && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(type_name)
+        .any(|f| f.kind == FunctionKind::Delete)
 }
 
 fn should_emit_function(func: &FunctionDef) -> bool {

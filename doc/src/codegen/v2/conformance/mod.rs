@@ -518,10 +518,8 @@ mod tests {
             );
             let comparable = match v.args.as_slice() {
                 [Recipe::Primitive { .. }] => true,
-                [r] => ir
-                    .functions
-                    .iter()
-                    .any(|f| f.class_name == r.ty() && f.kind == FunctionKind::PartialEq),
+                [r] => ir.functions_for_class(r.ty())
+                    .any(|f| f.kind == FunctionKind::PartialEq),
                 _ => false,
             };
             if !(one_by_value_payload && comparable) {

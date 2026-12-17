@@ -1588,9 +1588,8 @@ impl CGenerator {
             }
         }
         let fn_of = |class: &str, kind: FunctionKind| -> Option<String> {
-            ir.functions
-                .iter()
-                .find(|f| f.class_name == class && f.kind == kind)
+            ir.functions_for_class(class)
+                .find(|f| f.kind == kind)
                 .map(|f| f.c_name.clone())
         };
         let pascal = |snake: &str| -> String {
