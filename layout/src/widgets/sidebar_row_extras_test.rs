@@ -63,8 +63,56 @@ fn a_row_has_a_state_glyph_with_the_words_it_says() {
     let dom = drive().with_state(SidebarState::Expanded).dom();
     let glyphs = all(&dom, SIDEBAR_STATUS_ICON_CLASS);
     assert_eq!(glyphs.len(), 1, "only the row that has a state");
-    let a11y = glyphs[0].root.get_accessibility_info().expect("a name");
+    // the button around the glyph says the words once; the glyph is its picture
+    let button = all(&dom, SIDEBAR_STATUS_BUTTON_CLASS)[0];
+    let spoken = button.root.get_accessibility_info().expect("a name");
+    assert_eq!(spoken.accessibility_name.as_ref().map(|n| n.as_str()), Some("Connected"));
+    let picture = glyphs[0].root.get_accessibility_info().expect("an info");
+    assert_eq!(picture.role, AccessibilityRole::Nothing, "a picture, not a second announcement");
+}
+
+#[test]
+fn a_press_on_the_state_glyph_reports_the_row_and_leaves_the_row_unchosen() {
+    let dom = drive().with_state(SidebarState::Expanded).dom();
+    let buttons = all(&dom, SIDEBAR_STATUS_BUTTON_CLASS);
+    assert_eq!(buttons.len(), 1, "only the row that has a state");
+    let ev = event_on(buttons[0], EventFilter::Hover(HoverEventFilter::Click)).expect("it reports");
+    assert_eq!((ev.kind, ev.index, ev.tag), (SidebarEventKind::RowStatusClicked, 0, 7));
+    assert_eq!(all(buttons[0], SIDEBAR_STATUS_ICON_CLASS).len(), 1, "the glyph sits inside the target");
+    let a11y = buttons[0].root.get_accessibility_info().expect("a name");
     assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("Connected"));
+    assert_eq!(buttons[0].root.get_tab_index(), Some(TabIndex::Auto), "the row that holds the list's Tab stop offers its button");
+}
+
+#[test]
+fn the_status_button_is_as_tall_as_its_row_and_a_tab_stop_only_in_the_row_that_holds_the_stop() {
+    let section = SidebarSection::create(AzString::from("Sheets"))
+        .with_row(SidebarRow::create(AzString::from("One")).with_status(AzString::from("edit"), AzString::from("Sheet menu")).with_tag(1))
+        .with_row(
+            SidebarRow::create(AzString::from("Two"))
+                .with_status(AzString::from("edit"), AzString::from("Sheet menu"))
+                .with_selected(true)
+                .with_tag(2),
+        );
+    let dom = Sidebar::create().with_section(section).with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
+    let buttons = all(&dom, SIDEBAR_STATUS_BUTTON_CLASS);
+    assert_eq!(buttons.len(), 2);
+    // the selected row holds the stop: its button is reached with the Tab key, the other's by the arrow keys over the rows
+    assert_eq!(buttons[0].root.get_tab_index(), Some(TabIndex::NoKeyboardFocus));
+    assert_eq!(buttons[1].root.get_tab_index(), Some(TabIndex::Auto));
+    // a row with a button is no taller than a row without one: the button is the row's height
+    let width_of = |d: &Dom| {
+        d.root
+            .style
+            .iter_inline_properties()
+            .filter_map(|(p, _)| match p {
+                azul_css::props::property::CssProperty::Width(v) => v.get_property().map(|w| format!("{w:?}")),
+                _ => None,
+            })
+            .last()
+    };
+    let width = width_of(buttons[0]).expect("a width");
+    assert_eq!(width, format!("Px({ROW_HEIGHT_DESKTOP}px)"), "the button is as wide as the row is high");
 }
 
 #[test]

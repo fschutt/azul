@@ -34,6 +34,15 @@ fn first<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
     all(dom, class).into_iter().next()
 }
 
+/// Whether the node has a `background` of its own at rest (a wash under the pointer is a state, not a fill).
+fn rests_on_a_background(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root.style.iter_inline_properties().any(|(property, when)| {
+        when.as_ref().is_empty()
+            && matches!(property.get_type(), CssPropertyType::BackgroundContent | CssPropertyType::BackgroundColor)
+    })
+}
+
 /// Whether the node has a `background` declaration that PARSED: `background: currentColor` is no value the CSS parser knows, the
 /// declaration was dropped and the mark it was written for (a grip) was not there.
 fn paints_a_background(dom: &Dom) -> bool {
@@ -526,11 +535,11 @@ fn the_handle_column_is_16_px() {
 // ---- form factor, window controls, surface ----
 
 #[test]
-fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_29_the_desktops_18() {
+fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_36_the_desktops_18() {
     let drawer = mail().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).column();
     assert!((drawer.percent - 76.0).abs() < 0.001 && (drawer.max_px - 360.0).abs() < 0.001);
     let rail = mail().with_form(FormFactor::Phone).with_state(SidebarState::Rail).column();
-    assert!((rail.px - 29.0).abs() < 0.001);
+    assert!((rail.px - 36.0).abs() < 0.001);
     let desktop = mail().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).column();
     assert!((desktop.px - 18.0).abs() < 0.001);
     let dom = mail().with_form(FormFactor::Phone).dom();
@@ -548,7 +557,7 @@ fn a_phone_row_is_a_finger_tall_and_a_desktop_row_is_not() {
         on_event: OptionSidebarOnEvent::None,
         stop: 0,
     };
-    assert!((phone.row_h() - 44.0).abs() < 0.001 && (phone.slot_h() - 40.0).abs() < 0.001);
+    assert!((phone.row_h() - 44.0).abs() < 0.001 && (phone.slot_h() - 48.0).abs() < 0.001);
     let desktop = Ctx { phone: false, touch: false, ..phone };
     assert!((desktop.row_h() - 28.0).abs() < 0.001 && (desktop.slot_h() - 30.0).abs() < 0.001);
 }
@@ -616,7 +625,7 @@ fn swap_with_default_leaves_an_empty_sidebar_and_returns_the_old_one() {
     assert!(sb.sections.as_ref().is_empty());
 }
 
-// ---- an open document: its own pie and its collaboration switch ----
+// ---- an open document: the state dot on its icon and its collaboration switch ----
 
 fn documents() -> Sidebar {
     let section = SidebarSection::create(AzString::from("Open"))
@@ -626,6 +635,7 @@ fn documents() -> Sidebar {
                 .with_pie(0.7, PieTone::Busy)
                 .with_collab(SidebarCollab::Off)
                 .with_selected(true)
+                .with_tooltip(AzString::from("book1.xlsx, Saving"))
                 .with_tag(11),
         )
         .with_row(
@@ -633,27 +643,138 @@ fn documents() -> Sidebar {
                 .with_icon(AzString::from("table_chart"))
                 .with_pie(1.0, PieTone::Good)
                 .with_collab(SidebarCollab::On)
+                .with_tooltip(AzString::from("book2.xlsx, Saved"))
                 .with_tag(12),
         )
         .with_row(SidebarRow::create(AzString::from("notes.xlsx")).with_icon(AzString::from("table_chart")).with_tag(13));
     Sidebar::create().with_section(section).with_form(FormFactor::Desktop)
 }
 
-#[test]
-fn a_document_row_has_its_own_pie_and_a_collaboration_icon() {
-    let dom = documents().with_state(SidebarState::Expanded).dom();
-    assert_eq!(all(&dom, SIDEBAR_ROW_PIE_CLASS).len(), 2, "the two documents that sync");
-    assert_eq!(all(&dom, SIDEBAR_COLLAB_CLASS).len(), 2, "the two that can collaborate");
-    let rows = all(&dom, SIDEBAR_ROW_CLASS);
-    assert!(first(rows[2], SIDEBAR_ROW_PIE_CLASS).is_none() && first(rows[2], SIDEBAR_COLLAB_CLASS).is_none());
+/// The colour a node's `background` declaration gives, as the name the CSS said (`system:success`, ...): the last one.
+fn background_of(dom: &Dom) -> Option<azul_css::props::style::StyleBackgroundContent> {
+    use azul_css::props::property::CssProperty as P;
+    dom.root.style.iter_inline_properties().filter_map(|(p, _)| match p {
+        P::BackgroundContent(layers) => layers.get_property().and_then(|l| l.as_ref().last().cloned()),
+        _ => None,
+    }).last()
+}
+
+/// Whether the node answers the pointer entering it (the tooltip).
+fn shows_a_tooltip(dom: &Dom) -> bool {
+    dom.root
+        .get_callbacks()
+        .as_ref()
+        .iter()
+        .any(|cb| cb.event == EventFilter::Hover(HoverEventFilter::MouseEnter))
 }
 
 #[test]
-fn the_pie_reports_the_document_and_does_not_choose_its_row() {
+fn a_document_row_has_a_state_dot_on_its_icon_and_a_collaboration_icon() {
     let dom = documents().with_state(SidebarState::Expanded).dom();
-    let pie = all(&dom, SIDEBAR_ROW_PIE_CLASS)[0];
-    let ev = click_event(pie).expect("the pie reports");
-    assert_eq!((ev.kind, ev.index, ev.tag), (SidebarEventKind::RowStatusClicked, 0, 11));
+    assert_eq!(all(&dom, SIDEBAR_ROW_PIE_CLASS).len(), 2, "the two documents that have a state");
+    assert_eq!(all(&dom, SIDEBAR_COLLAB_CLASS).len(), 2, "the two that can collaborate");
+    let rows = all(&dom, SIDEBAR_ROW_CLASS);
+    assert!(first(rows[2], SIDEBAR_ROW_PIE_CLASS).is_none() && first(rows[2], SIDEBAR_COLLAB_CLASS).is_none());
+    // The dot is the icon's: one box holding the icon and the dot, ahead of the label, not a mark at the end of the row.
+    for dot_box in all(&dom, SIDEBAR_ROW_PIE_CLASS) {
+        let parts = dot_box.children.as_ref();
+        assert_eq!(parts.len(), 2, "the icon and the dot");
+        assert!(matches!(parts[0].root.get_node_type(), azul_core::dom::NodeType::Icon(_)), "the icon first");
+    }
+}
+
+#[test]
+fn the_dot_says_the_state_in_words_and_does_not_choose_its_row() {
+    let dom = documents().with_state(SidebarState::Expanded).dom();
+    let dot_box = all(&dom, SIDEBAR_ROW_PIE_CLASS)[0];
+    assert!(shows_a_tooltip(dot_box), "pointing at the dot shows the state");
+    assert!(click_event(dot_box).is_none(), "a press on the dot is a press on its row");
+}
+
+#[test]
+fn the_dot_is_green_when_settled_yellow_while_waiting_and_red_when_it_needs_the_user() {
+    for (tone, ink) in [
+        (PieTone::Good, "system:success"),
+        (PieTone::Warning, "system:warning"),
+        (PieTone::Danger, "system:danger"),
+        (PieTone::Busy, "system:accent"),
+    ] {
+        assert_eq!(super::dot_ink(tone), ink, "{tone:?}");
+    }
+    // The dot paints with that ink: a background of its own.
+    let dom = documents().with_state(SidebarState::Expanded).dom();
+    let dot = &all(&dom, SIDEBAR_ROW_PIE_CLASS)[1].children.as_ref()[1];
+    assert!(background_of(dot).is_some(), "the dot has a face");
+}
+
+#[test]
+fn the_dot_has_a_shape_for_each_tone_so_the_state_is_not_colour_alone() {
+    let shapes = [
+        (PieTone::Good, "check", "#ffffff"),
+        (PieTone::Warning, "more_horiz", "#1b1b1b"),
+        (PieTone::Danger, "priority_high", "#ffffff"),
+        (PieTone::Accent, "", "#ffffff"),
+        (PieTone::Busy, "", "#ffffff"),
+    ];
+    for (tone, glyph, ink) in shapes {
+        assert_eq!(super::dot_glyph(tone), glyph, "{tone:?}");
+        assert_eq!(super::dot_glyph_ink(tone), ink, "{tone:?}");
+    }
+    let named: Vec<&str> = shapes.iter().map(|s| s.1).filter(|g| !g.is_empty()).collect();
+    assert_eq!(named.len(), 3);
+    assert!(named[0] != named[1] && named[1] != named[2] && named[0] != named[2], "three tones, three shapes");
+    // a settled document's dot holds its check
+    let dom = documents().with_state(SidebarState::Expanded).dom();
+    let settled = &all(&dom, SIDEBAR_ROW_PIE_CLASS)[1].children.as_ref()[1];
+    let inner = settled.children.as_ref();
+    assert_eq!(inner.len(), 1, "the check inside the dot");
+    assert!(matches!(inner[0].root.get_node_type(), azul_core::dom::NodeType::Icon(_)));
+}
+
+#[test]
+fn the_dot_has_the_state_in_words_as_its_name() {
+    let dom = documents().with_state(SidebarState::Expanded).dom();
+    let boxes = all(&dom, SIDEBAR_ROW_PIE_CLASS);
+    let mark = |b: &Dom| b.children.as_ref()[1].root.get_accessibility_info().expect("a name").clone();
+    let settled = mark(boxes[1]);
+    assert_eq!(settled.role, AccessibilityRole::Graphic);
+    assert_eq!(settled.accessibility_name.as_ref().map(|n| n.as_str()), Some("book2.xlsx, Saved"));
+    let saving = mark(boxes[0]);
+    assert_eq!(saving.accessibility_name.as_ref().map(|n| n.as_str()), Some("book1.xlsx, Saving"));
+}
+
+#[test]
+fn a_press_and_hold_on_the_dot_says_the_state_and_is_not_the_rows_menu() {
+    let dom = documents().with_state(SidebarState::Expanded).dom();
+    let dot_box = all(&dom, SIDEBAR_ROW_PIE_CLASS)[0];
+    let callbacks = dot_box.root.get_callbacks();
+    let kinds: Vec<EventFilter> = callbacks.as_ref().iter().map(|cb| cb.event).collect();
+    assert!(kinds.contains(&EventFilter::Hover(HoverEventFilter::MouseEnter)));
+    assert!(kinds.contains(&EventFilter::Hover(HoverEventFilter::LongPress)), "a touch screen has no pointer to rest");
+    assert!(kinds.contains(&EventFilter::Hover(HoverEventFilter::MouseLeave)));
+    // the row's own long press (its menu) is still the row's
+    let row = all(&dom, SIDEBAR_ROW_CLASS)[0];
+    assert!(row.root.get_callbacks().as_ref().iter().any(|cb| cb.event == EventFilter::Hover(HoverEventFilter::LongPress)));
+}
+
+#[test]
+fn a_row_on_its_way_shows_a_pie_with_its_fraction_and_a_settled_row_a_dot() {
+    let dom = documents().with_state(SidebarState::Expanded).dom();
+    let boxes = all(&dom, SIDEBAR_ROW_PIE_CLASS);
+    // book1 is at 0.7: the pie; book2 is at 1.0: the dot
+    assert!(first(boxes[0], crate::widgets::pie_marker::PIE_MARKER_DISC_CLASS).is_some(), "a pie while it is on its way");
+    assert!(first(boxes[1], crate::widgets::pie_marker::PIE_MARKER_DISC_CLASS).is_none(), "a settled row is a dot");
+}
+
+#[test]
+fn a_row_with_a_state_but_no_icon_still_shows_its_state() {
+    let section = SidebarSection::create(AzString::from("Open"))
+        .with_row(SidebarRow::create(AzString::from("Draft")).with_pie(1.0, PieTone::Danger).with_tooltip(AzString::from("Draft, Not saved")));
+    let dom = Sidebar::create().with_section(section).with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
+    let boxes = all(&dom, SIDEBAR_ROW_PIE_CLASS);
+    assert_eq!(boxes.len(), 1, "the mark alone, in the room of an icon");
+    assert_eq!(boxes[0].children.as_ref().len(), 1);
+    assert!(shows_a_tooltip(boxes[0]));
 }
 
 #[test]
@@ -678,15 +799,38 @@ fn the_collaboration_icon_says_what_it_is_for_a_screen_reader() {
 }
 
 #[test]
-fn in_the_rail_a_document_keeps_its_icon_and_its_pie_and_loses_the_collaboration_icon() {
+fn in_the_rail_a_document_keeps_its_icon_and_its_dot_and_loses_the_collaboration_icon() {
     let dom = documents().with_state(SidebarState::Rail).dom();
     let buttons = all(&dom, SIDEBAR_BUTTON_CLASS);
     assert_eq!(buttons.len(), 3);
-    let disc = crate::widgets::pie_marker::PIE_MARKER_DISC_CLASS;
-    assert!(first(buttons[0], disc).is_some() && first(buttons[1], disc).is_some());
-    assert!(first(buttons[2], disc).is_none(), "a document that does not sync has no pie");
+    assert!(first(buttons[0], SIDEBAR_ROW_PIE_CLASS).is_some() && first(buttons[1], SIDEBAR_ROW_PIE_CLASS).is_some());
+    assert!(first(buttons[2], SIDEBAR_ROW_PIE_CLASS).is_none(), "a document with no state has no dot");
     assert!(all(&dom, SIDEBAR_COLLAB_CLASS).is_empty());
-    assert!(all(&dom, SIDEBAR_ROW_PIE_CLASS).is_empty(), "the rail's pie is a corner mark, not a button");
+    // The button's own tooltip says the state; the dot adds none of its own.
+    assert!(shows_a_tooltip(buttons[0]));
+}
+
+#[test]
+fn the_shown_row_of_the_rail_is_its_icon_in_the_active_colour_and_has_no_tile_behind_it() {
+    let dom = documents().with_state(SidebarState::Rail).dom();
+    let buttons = all(&dom, SIDEBAR_BUTTON_CLASS);
+    // book1 is selected: the face paints no background of its own at rest (a hover wash is a state, not a fill) ...
+    assert!(!rests_on_a_background(buttons[0]), "no tile behind the shown document's icon");
+    assert!(!rests_on_a_background(buttons[2]));
+    // ... and its glyph is the accent, the others' the quiet ink.
+    let ink_of = |button: &Dom| {
+        let glyph = first(button, SIDEBAR_ROW_PIE_CLASS).map_or_else(|| &button.children.as_ref()[0], |b| &b.children.as_ref()[0]);
+        glyph
+            .root
+            .style
+            .iter_inline_properties()
+            .filter_map(|(p, _)| match p {
+                CssProperty::TextColor(v) => v.get_property().map(|c| format!("{c:?}")),
+                _ => None,
+            })
+            .last()
+    };
+    assert_ne!(ink_of(buttons[0]), ink_of(buttons[2]), "the shown icon is coloured, the others are quiet");
 }
 
 #[test]
@@ -945,18 +1089,18 @@ fn width_px(dom: &Dom) -> Option<f32> {
 }
 
 #[test]
-fn a_phones_rail_is_29_wide_with_20_pt_glyphs_and_keeps_its_48_pt_slots() {
+fn a_phones_rail_is_36_wide_with_22_pt_glyphs_and_keeps_its_48_pt_slots() {
     let dom = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
-    assert!((width_px(&dom).expect("the rail's width") - 29.0).abs() < 0.001);
+    assert!((width_px(&dom).expect("the rail's width") - 36.0).abs() < 0.001);
     for class in [SIDEBAR_LIST_CLASS, SIDEBAR_QUICK_CLASS, SIDEBAR_FOOT_CLASS] {
         let group = first(&dom, class).expect("a group");
-        assert!((width_px(group).expect("a width") - (29.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
+        assert!((width_px(group).expect("a width") - (36.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
     }
     for class in [SIDEBAR_BUTTON_CLASS, SIDEBAR_QUICK_BUTTON_CLASS] {
         for button in all(&dom, class) {
-            assert!((width_px(button).expect("a face") - 27.0).abs() < 0.001, "{class}: the column less 2");
+            assert!((width_px(button).expect("a face") - 34.0).abs() < 0.001, "{class}: the column less 2");
             let glyph = button.children.as_ref().first().expect("the glyph");
-            assert!((font_px(glyph).expect("a glyph size") - 20.0).abs() < 0.001, "{class}: 20 pt glyphs");
+            assert!((font_px(glyph).expect("a glyph size") - 22.0).abs() < 0.001, "{class}: 22 pt glyphs");
         }
     }
 }
@@ -1290,7 +1434,7 @@ fn a_quick_button_says_its_state_to_a_screen_reader() {
     assert!(states(buttons[2]).contains(&AccessibilityState::CheckedTrue));
     assert!(states(buttons[3]).contains(&AccessibilityState::Unavailable));
     assert_eq!(buttons[3].root.get_tab_index(), Some(TabIndex::NoKeyboardFocus), "no stop on what cannot run");
-    // a toggle that is on is drawn lit, like a selected row
+    // a toggle that is on is marked selected, and its icon is the active colour (no tile behind it)
     assert!(has_class(buttons[2], SIDEBAR_SELECTED_CLASS) && !has_class(buttons[1], SIDEBAR_SELECTED_CLASS));
 }
 

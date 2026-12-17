@@ -98,7 +98,7 @@ fn the_sidebar_says_its_toggle_and_its_rows_controls_in_the_language_of_the_wind
         || documents().with_state(SidebarState::Expanded).dom(),
         &[
             ("Sidebar", "Seitenleiste"),
-            ("Collapse the sidebar", "Seitenleiste einklappen"),
+            ("Collapse sidebar", "Seitenleiste einklappen"),
             ("Collapse", "Zuklappen"),
             ("Expand", "Aufklappen"),
             ("Activate collaboration", "Zusammenarbeit aktivieren"),
@@ -107,7 +107,7 @@ fn the_sidebar_says_its_toggle_and_its_rows_controls_in_the_language_of_the_wind
     );
     // the foot row's words are VISIBLE text as well as the name of the button: the German window does not show the English line
     let german = tree_in("de-DE", documents().with_state(SidebarState::Expanded).dom());
-    assert!(!german.iter().any(|w| w == "Collapse the sidebar"), "the visible line is German too: {german:?}");
+    assert!(!german.iter().any(|w| w == "Collapse sidebar"), "the visible line is German too: {german:?}");
     assert_says(|| documents().with_state(SidebarState::Rail).dom(), &[("Expand the sidebar", "Seitenleiste ausklappen")]);
     assert_says(|| documents().with_state(SidebarState::Handle).dom(), &[("Show the sidebar", "Seitenleiste einblenden")]);
 }

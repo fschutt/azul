@@ -20,7 +20,7 @@
 //!   the 18 px rail, the tab row starts after them.
 //! - The TAB RIBBON (`header`) runs over the full width of everything right of the sidebar, the
 //!   Preview included. Its band is as tall for every tab ([`crate::widgets::tabs::TAB_BAND_PX`]).
-//! - On a PHONE the tab row is the full width and the RAIL (29 pt wide) starts BELOW it, beside the tab
+//! - On a PHONE the tab row is the full width and the RAIL (36 pt wide) starts BELOW it, beside the tab
 //!   content, the body, the Preview and the footer (they keep [`AppFrame::rail_inset`] free at the
 //!   left; the app hands the same inset to the ribbon's content). The chevron of the tab row sits
 //!   above the rail.
@@ -61,7 +61,7 @@
 //! 7. TOUCH SIZES: a row of the drawer is 44 pt, a slot of the rail 40 pt and a button of the
 //!    location block 48 px tall on a touch platform (denser than Android's 48 dp on purpose: the
 //!    owner, 2026-12-05); the rail's WIDTH is the one deliberate
-//!    exception (18 px drawn and 36 px hit on a desktop, 29 pt drawn and 47 pt hit on a phone: the
+//!    exception (18 px drawn and 36 px hit on a desktop, 36 pt drawn and 54 pt hit on a phone: the
 //!    wireframe's proportion).
 //! 8. BACK AND ESCAPE: while a phone's drawer is open (the view pushed aside, the catcher over what is left of it) the Escape key,
 //!    which is what the engine's BACK runs after the popups and overlays, asks the app for the rail as a tap on the catcher does

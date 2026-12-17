@@ -1500,15 +1500,15 @@ def e2e_session(args):
         s.check("the server names the sidebar's toggle with a box", bool(toggle), str(toggle))
         dev.settle(2.0)
         device_shot(s, "notes-drawer")
-        s.check("the drawer shows the library", tree_says("All pages") and tree_says("Collapse the sidebar"), "")
+        s.check("the drawer shows the library", tree_says("All pages") and tree_says("Collapse sidebar"), "")
         row = find_named("Packing list")
         s.check("the pages section names the page 'Packing list'", bool(row), str(row))
         if row:
             dev.tap(*row)
             dev.settle(2.0)
         device_shot(s, "notes-page-chosen")
-        # the rail keeps its own label, so the drawer is the state that has the toggle's "Collapse the sidebar"
-        s.check("choosing a page closes the drawer", not tree_says("Collapse the sidebar"), "")
+        # the rail keeps its own label, so the drawer is the state that has the toggle's "Collapse sidebar"
+        s.check("choosing a page closes the drawer", not tree_says("Collapse sidebar"), "")
         # the page leaves the app: File's "..." -> Export as Markdown writes it into the app's folder and hands it to the system's share sheet
         mark = dev.now_mark()
         srv.op("toggle_tab_content", hidden=False)         # a writing app's phone starts with the ribbon folded

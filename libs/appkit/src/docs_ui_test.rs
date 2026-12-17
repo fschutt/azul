@@ -1,20 +1,8 @@
-//! The status slot's pie and the rows of the open documents, as a screen reader and the expanded sidebar say them.
+//! The rows of the open documents and their save dots, as a screen reader and the expanded sidebar say them.
 
 use super::*;
 
 const STATES: [DocSync; 4] = [DocSync::Saved, DocSync::Saving, DocSync::Unsaved, DocSync::Failed];
-
-#[test]
-fn the_sync_pie_is_named_for_what_it_is_and_says_the_state_in_its_text() {
-    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
-    for sync in STATES {
-        let status = sync_status(sync);
-        assert_eq!(status.label.as_str(), t("kit-doc-sync"), "the name is the same whatever the state");
-        assert_eq!(status.text.as_str(), t(sync.key()), "the text is the state");
-        assert_ne!(status.label.as_str(), status.text.as_str(), "a screen reader says \"{}, {}\"", status.label.as_str(), status.text.as_str());
-        assert_eq!(status.detail.as_str(), t(sync.detail_key()), "the popover says what the state means");
-    }
-}
 
 #[test]
 fn a_row_of_an_open_document_says_its_name_and_its_state() {
@@ -28,37 +16,37 @@ fn a_row_of_an_open_document_says_its_name_and_its_state() {
 }
 
 #[test]
-fn a_saved_document_that_is_not_shared_has_no_mark() {
+fn a_document_that_is_not_shared_has_no_invitation_to_share() {
     let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let row = DocRow { name: String::from("Budget"), sync: DocSync::Saved, collab: false, selected: false };
     let rows = doc_rows(&[row], "table_chart", "Untitled");
-    assert!(!rows[0].has_pie(), "no green dot for the normal case");
     assert_eq!(rows[0].collab, SidebarCollab::None, "no invitation to share on every row");
 }
 
 #[test]
-fn a_document_with_news_has_its_pie_in_the_colour_of_the_news() {
+fn every_document_has_its_state_as_a_dot_in_green_yellow_or_red() {
     let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     for (sync, tone) in [
-        (DocSync::Saving, PieTone::Busy),
+        (DocSync::Saved, PieTone::Good),
+        (DocSync::Saving, PieTone::Warning),
         (DocSync::Unsaved, PieTone::Warning),
         (DocSync::Failed, PieTone::Danger),
     ] {
         let row = DocRow { name: String::from("Budget"), sync, collab: false, selected: false };
         let rows = doc_rows(&[row], "table_chart", "Untitled");
-        assert!(rows[0].has_pie(), "{sync:?}");
+        assert!(rows[0].has_pie(), "{sync:?}: a dot on the icon, whatever the state");
         assert_eq!(rows[0].pie_tone, tone, "{sync:?}");
-        assert_eq!(rows[0].pie_fraction, sync.fraction(), "{sync:?}");
+        assert_eq!(rows[0].pie_fraction, 1.0, "{sync:?}: a dot, not a wedge");
     }
 }
 
 #[test]
-fn a_shared_document_has_the_people_glyph_and_nothing_else() {
+fn a_shared_document_has_the_people_glyph_besides_its_dot() {
     let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let row = DocRow { name: String::from("Budget"), sync: DocSync::Saved, collab: true, selected: false };
     let rows = doc_rows(&[row], "table_chart", "Untitled");
     assert_eq!(rows[0].collab, SidebarCollab::On);
-    assert!(!rows[0].has_pie(), "shared and saved: the people glyph alone");
+    assert!(rows[0].has_pie(), "shared and saved: the people glyph and the green dot");
 }
 
 #[test]

@@ -22,7 +22,7 @@
 //! as the rail: that is the widget's own default and needs no line here.
 //!
 //! The rules the wireframe fixes and the widgets already follow, so an app does not repeat them:
-//! the collapsed rail is 18 px on a desktop and 29 pt on a phone (the wireframe's proportion, a
+//! the collapsed rail is 18 px on a desktop and 36 pt on a phone (the wireframe's proportion, a little enlarged, a
 //! phone's chrome is 1.635 times the drawing's), its navigation icons at the top and
 //! the app's quick-access buttons at the bottom (the most used LAST, nearest to the thumb), then
 //! the status slot and the toggle; on a phone the rail starts below the tab row and the open

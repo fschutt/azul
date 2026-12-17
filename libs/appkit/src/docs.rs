@@ -81,6 +81,16 @@ pub enum SaveDot {
 }
 
 impl SaveDot {
+    /// The pie tone the dot is drawn in: green, amber and red ([`Tone`]).
+    #[must_use]
+    pub const fn tone(self) -> Tone {
+        match self {
+            Self::Green => Tone::Good,
+            Self::Yellow => Tone::Warning,
+            Self::Red => Tone::Danger,
+        }
+    }
+
     /// The ink of the dot: the theme's success, warning and danger colours (`system:success`, `system:warning`, `system:danger`), so that a
     /// theme and a dark mode decide the exact colour and an app names no colour of its own.
     #[must_use]

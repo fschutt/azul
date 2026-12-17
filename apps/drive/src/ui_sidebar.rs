@@ -968,7 +968,8 @@ pub(crate) fn section_at(index: usize) -> Option<Section> {
 /// the section's title, the toggle, the help row and a long press did in the source list before.
 fn side_event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: SidebarEvent) {
     match event.kind {
-        SidebarEventKind::RowClicked => {
+        // the state glyph at the end of a row (a drive's) is a part of that row: it chooses it
+        SidebarEventKind::RowClicked | SidebarEventKind::RowStatusClicked => {
             let rows = rows(&sources(s));
             let Some(row) = rows.get(event.tag) else {
                 return;
@@ -1020,10 +1021,9 @@ fn side_event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: 
             }
         }
         SidebarEventKind::QuickAction => crate::ui_quick::run(info, app, s, event.tag),
-        // The rows carry no pie or collaboration icon; a right click is answered apart. The
+        // The rows carry no collaboration icon; a right click is answered apart. The
         // quick tools stay in the rail, so no group of a tools zone folds.
-        SidebarEventKind::RowStatusClicked
-        | SidebarEventKind::RowCollabToggled
+        SidebarEventKind::RowCollabToggled
         | SidebarEventKind::RowMenuRequested
         | SidebarEventKind::ToolGroupToggled => {}
     }

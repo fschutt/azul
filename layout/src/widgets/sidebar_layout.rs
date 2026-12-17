@@ -19,8 +19,8 @@
 //!
 //! Collapsed, the sidebar is a strip [`RAIL_WIDTH`] (18 px) wide on a desktop - "a compromise,
 //! neither too big nor too hard to hit" - with icons of [`RAIL_ICON_PX`] (13 px). On a phone
-//! it keeps the wireframe's proportion instead of its pixels: [`RAIL_WIDTH_PHONE`] (29 pt) wide
-//! with icons of [`RAIL_ICON_PX_PHONE`] (20 pt), see [`PHONE_SCALE`]. What a finger or a pointer
+//! it keeps the wireframe's proportion, a little enlarged, instead of its pixels: [`RAIL_WIDTH_PHONE`] (36 pt) wide
+//! with icons of [`RAIL_ICON_PX_PHONE`] (22 pt) in slots 48 pt tall, see [`PHONE_SCALE`]. What a finger or a pointer
 //! may hit is wider than what is drawn: every button of the rail reaches [`RAIL_SLOP`] (18 px)
 //! inward over the main view, invisibly, and a swipe inward from the rail opens the drawer
 //! ([`EDGE_SWIPE_PX`]). The rail holds two groups: NAVIGATION icons at the top and the app's
@@ -96,7 +96,7 @@ pub enum SidebarState {
     /// Full sidebar showing section titles, row labels and counts, and status rows (rendered as
     /// a drawer on phone form factors).
     Expanded,
-    /// Default collapsed icon rail (18 px on a desktop, 29 pt on a phone) showing top navigation
+    /// Default collapsed icon rail (18 px on a desktop, 36 pt on a phone) showing top navigation
     /// icons, bottom quick-access buttons with tooltips, the status slot, and the toggle.
     #[default]
     Rail,
@@ -236,10 +236,11 @@ pub const PHONE_SCALE: f32 = 412.0 / 252.0;
 pub const RAIL_WIDTH: f32 = 18.0;
 /// The size of the icons in the rail on a desktop, px (12 to 14 in the wireframe).
 pub const RAIL_ICON_PX: f32 = 13.0;
-/// The icon rail's width on a phone, pt: [`RAIL_WIDTH`] at [`PHONE_SCALE`] (29.4).
-pub const RAIL_WIDTH_PHONE: f32 = 29.0;
-/// The size of the icons in the rail on a phone, pt: [`RAIL_ICON_PX`] at [`PHONE_SCALE`] (21).
-pub const RAIL_ICON_PX_PHONE: f32 = 20.0;
+/// The icon rail's width on a phone, pt: a little wider than [`RAIL_WIDTH`] at [`PHONE_SCALE`] (29.4), so that
+/// the icons have room around them and the rail with its slop is a finger's 48 pt slot (the owner, 2026-12-17).
+pub const RAIL_WIDTH_PHONE: f32 = 36.0;
+/// The size of the icons in the rail on a phone, pt: a little larger than [`RAIL_ICON_PX`] at [`PHONE_SCALE`] (21).
+pub const RAIL_ICON_PX_PHONE: f32 = 22.0;
 
 /// The rail's width: [`RAIL_WIDTH_PHONE`] on a phone, [`RAIL_WIDTH`] elsewhere.
 #[must_use]
@@ -359,10 +360,10 @@ pub const DRAWER_MAX_WIDTH: f32 = 360.0;
 /// owner asked for denser rows than Android's 48 dp, 2026-12-05).
 pub const ROW_HEIGHT_DESKTOP: f32 = 28.0;
 pub const ROW_HEIGHT_PHONE: f32 = 44.0;
-/// The height of a button's slot in the rail: 30 px with a pointer, 40 pt under a finger (the slot is
+/// The height of a button's slot in the rail: 30 px with a pointer, 48 pt under a finger (the slot is
 /// the rail's width + [`RAIL_SLOP`] wide, the drawn button the rail's width less 2).
 pub const RAIL_BUTTON_DESKTOP: f32 = 30.0;
-pub const RAIL_BUTTON_PHONE: f32 = 40.0;
+pub const RAIL_BUTTON_PHONE: f32 = 48.0;
 /// How far a nested row steps in, per level, in px.
 pub const INDENT_PER_DEPTH: f32 = 16.0;
 /// The deepest nesting the sidebar draws: a tree deeper than this is drawn at this depth (and a

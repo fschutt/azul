@@ -38,7 +38,7 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-sidebar-label", "Sidebar", "Seitenleiste"),
     ("azul-sidebar-show", "Show the sidebar", "Seitenleiste einblenden"),
     ("azul-sidebar-expand", "Expand the sidebar", "Seitenleiste ausklappen"),
-    ("azul-sidebar-collapse", "Collapse the sidebar", "Seitenleiste einklappen"),
+    ("azul-sidebar-collapse", "Collapse sidebar", "Seitenleiste einklappen"),
     ("azul-sidebar-disclosure-expand", "Expand", "Aufklappen"),
     ("azul-sidebar-disclosure-collapse", "Collapse", "Zuklappen"),
     ("azul-sidebar-collaboration-off", "Activate collaboration", "Zusammenarbeit aktivieren"),

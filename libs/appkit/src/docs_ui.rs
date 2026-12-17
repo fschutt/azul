@@ -1,13 +1,12 @@
 //! The open documents of a document app as azul's sidebar rows (feature `azul`): the rows of
-//! [`crate::docs`] with their marks (only news carries one), the "New or open" row, the section
-//! that holds them, the status slot's pie for the shown document, and the decoding of what the
-//! sidebar reports about them. AzWriter, AzSheets and AzShow call these and nothing else about
+//! [`crate::docs`] with the save state as a dot on each icon, the "New or open" row, the section
+//! that holds them, and the decoding of what the sidebar reports about them. AzWriter, AzSheets and AzShow call only these about
 //! their documents list, so the three behave the same.
 
 use azul::{
     dom::Dom,
     str::String as AzString,
-    widgets::{PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarStatus},
+    widgets::{PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection},
 };
 
 use crate::{
@@ -31,11 +30,10 @@ pub const fn pie_tone(tone: Tone) -> PieTone {
 /// Material name: `description`, `table_chart`, `slideshow`) and its name (`untitled` for a blank
 /// one); the shown one is selected. Every row is a button of the collapsed rail.
 ///
-/// A row carries a mark only when there is news: the sync pie when the document is not saved (a wedge
-/// while it waits or is being written, red when the write failed: [`DocSync::is_news`]) and the people
-/// glyph when it is shared. A saved document that is not shared shows nothing, so the list is names.
-/// The state is in the row's name whatever the marks are (`"Packing list, Unsaved changes"`), which
-/// is what the rail says under the pointer and a long press says.
+/// Every row carries the document's state as a small dot on its own icon: green when it is saved, yellow while
+/// it is being written or waits to be, red when the write failed ([`DocSync::dot`]), and the people glyph when
+/// it is shared. The state is in the row's name as well (`"Packing list, Unsaved changes"`), which is what the
+/// dot says under the pointer and a long press says.
 #[must_use]
 pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> {
     rows.iter()
@@ -48,9 +46,7 @@ pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> 
                 .with_tag(docs::doc_tag(index))
                 .with_selected(row.selected)
                 .with_tooltip(format!("{name}, {}", t(row.sync.key())));
-            if row.sync.is_news() {
-                built = built.with_pie(row.sync.fraction(), pie_tone(row.sync.tone()));
-            }
+            built = built.with_pie(1.0, pie_tone(row.sync.dot().tone()));
             if row.collab {
                 built = built.with_collab(SidebarCollab::On);
             }
@@ -73,17 +69,6 @@ pub fn documents_section(rows: &[DocRow], icon: &str, untitled: &str) -> Sidebar
     let mut rows = doc_rows(rows, icon, untitled);
     rows.push(new_row());
     SidebarSection::create(label("kit-doc-section")).with_rows(rows)
-}
-
-/// The status slot's pie for the shown document: how far its save is, named for what it is
-/// ("Sync": the accessible name and the expanded row's label), the state as the short text beside
-/// it ("Saved"), and the sentence that says what the state means as the popover's detail. (The
-/// name and the text are different words: a screen reader says "Sync, Saved", not "Saved, Saved".)
-#[must_use]
-pub fn sync_status(sync: DocSync) -> SidebarStatus {
-    SidebarStatus::create(label("kit-doc-sync"), sync.fraction(), pie_tone(sync.tone()))
-        .with_text(t(sync.key()))
-        .with_detail(t(sync.detail_key()))
 }
 
 /// The size of the floppy disk of [`save_icon`], in dp.

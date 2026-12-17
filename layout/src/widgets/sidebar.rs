@@ -24,7 +24,7 @@
 //! down to the footer. On a phone its collapsed rail starts below the tab row (`AppFrame`), and its
 //! expanded state is a DRAWER that pushes the whole main view aside, never an overlay with a dim.
 //! It has three states ([`SidebarState`]): the icon RAIL is the collapsed one and the one an app
-//! starts in (18 px on a desktop, 29 pt on a phone, with an invisible hit slop 18 px inward and an
+//! starts in (18 px on a desktop, 36 pt on a phone, with an invisible hit slop 18 px inward and an
 //! edge swipe that opens the drawer); the 16 px HANDLE is supported and never part of the toggle's round unless the app asks
 //! for it.
 //!
@@ -70,7 +70,7 @@
 //!
 //! The expanded sidebar FOLLOWS the system's text size: a row, a section title and a foot row have a
 //! height that is a FLOOR (28 px, 48 px for a finger), so they grow with their text, and an icon's
-//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces (29 pt and 27 pt on a
+//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces (36 pt and 34 pt on a
 //! phone), its glyphs and digits are capped at 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
 //!
 //! # The surface
@@ -168,6 +168,8 @@ pub const SIDEBAR_ROW_PIE_CLASS: &str = "__azul-native-sidebar-row-pie";
 pub const SIDEBAR_COLLAB_CLASS: &str = "__azul-native-sidebar-collab";
 /// A row's state glyph at its end.
 pub const SIDEBAR_STATUS_ICON_CLASS: &str = "__azul-native-sidebar-status-icon";
+/// The press target around a row's state glyph (it reports `RowStatusClicked`).
+pub const SIDEBAR_STATUS_BUTTON_CLASS: &str = "__azul-native-sidebar-status-button";
 /// A button of the rail.
 pub const SIDEBAR_BUTTON_CLASS: &str = "__azul-native-sidebar-button";
 /// The hairline between the sections of the rail and over the foot.
@@ -187,9 +189,10 @@ pub const SIDEBAR_TOGGLE_CLASS: &str = "__azul-native-sidebar-toggle";
 /// The handle's grab pill.
 pub const SIDEBAR_GRAB_CLASS: &str = "__azul-native-sidebar-grab";
 
-/// The pie of a document row, and the small one at the corner of a document's rail button, px.
-const ROW_PIE_PX: f32 = 14.0;
-const RAIL_PIE_PX: f32 = 8.0;
+/// The dot at the corner of a row's icon (a document's save state, a person's presence), px: on a desktop and on a phone. It is
+/// large enough to carry a small mark of its own ([`dot_glyph`]), so the state does not rest on the colour alone.
+const STATE_DOT_PX: f32 = 9.0;
+const STATE_DOT_PX_PHONE: f32 = 12.0;
 
 // ---------------------------------------------------------------------------
 // The surface
@@ -229,6 +232,9 @@ struct SurfaceLook {
     selected: &'static str,
     /// The secondary ink: section titles, counts, icons at rest.
     quiet: &'static str,
+    /// The colour of an icon that is active (the shown document's, a toggle that is on): the icon itself is coloured,
+    /// no tile is laid behind it.
+    active: &'static str,
 }
 
 /// The leather's tint is the tab strip's: pale grey nappa by day, mixed toward black at night.
@@ -238,6 +244,7 @@ static LOOK_THEME: SurfaceLook = SurfaceLook {
     hover: "rgba(127, 127, 127, 0.16)",
     selected: "system:sidebar-selection",
     quiet: "system:secondary-text",
+    active: "system:accent",
 };
 static LOOK_INHERIT: SurfaceLook = SurfaceLook {
     root: "color: system:text;",
@@ -245,6 +252,7 @@ static LOOK_INHERIT: SurfaceLook = SurfaceLook {
     hover: "rgba(127, 127, 127, 0.16)",
     selected: "rgba(127, 127, 127, 0.28)",
     quiet: "system:secondary-text",
+    active: "system:accent",
 };
 static LOOK_LEATHER: SurfaceLook = SurfaceLook {
     root: "background: builtin(leather); color: system:text; --azul-material-tint: #e4e2dd; \
@@ -253,6 +261,7 @@ static LOOK_LEATHER: SurfaceLook = SurfaceLook {
     hover: "rgba(127, 127, 127, 0.18)",
     selected: "rgba(127, 127, 127, 0.30)",
     quiet: "system:secondary-text",
+    active: "system:accent",
 };
 static LOOK_JEANS: SurfaceLook = SurfaceLook {
     root: "background: builtin(bluejeans); color: #eef2fa;",
@@ -260,6 +269,7 @@ static LOOK_JEANS: SurfaceLook = SurfaceLook {
     hover: "rgba(255, 255, 255, 0.14)",
     selected: "rgba(255, 255, 255, 0.26)",
     quiet: "#c3cde3",
+    active: "#ffd37a",
 };
 static LOOK_ALUMINIUM: SurfaceLook = SurfaceLook {
     root: "background: builtin(aluminium); color: #1d1f22;",
@@ -267,6 +277,7 @@ static LOOK_ALUMINIUM: SurfaceLook = SurfaceLook {
     hover: "rgba(0, 0, 0, 0.10)",
     selected: "rgba(0, 0, 0, 0.20)",
     quiet: "#4a4f57",
+    active: "#1f5fc4",
 };
 static LOOK_VELLUM: SurfaceLook = SurfaceLook {
     root: "background: builtin(vellum-leaf); color: #2b2a26;",
@@ -274,6 +285,7 @@ static LOOK_VELLUM: SurfaceLook = SurfaceLook {
     hover: "rgba(60, 50, 30, 0.10)",
     selected: "rgba(60, 50, 30, 0.20)",
     quiet: "#6b6657",
+    active: "#1f5fc4",
 };
 
 impl SidebarSurface {
@@ -1075,7 +1087,8 @@ pub enum SidebarEventKind {
     HelpClicked,
     /// A row was pressed and held (a phone's long press: the app opens its quick-action sheet).
     RowLongPressed,
-    /// A row's own pie was clicked (a document's sync state): the app shows what it says.
+    /// A row's state glyph was pressed (a drive's state, a worksheet's pen): the app shows what
+    /// it says or opens what it edits; the row under it keeps its place.
     RowStatusClicked,
     /// A row's collaboration icon: `index` and `tag` name the row, `expand` says whether
     /// collaboration should be on now.
@@ -1886,12 +1899,12 @@ impl Ctx {
         rail_icon_px(self.phone)
     }
 
-    /// The disc of a document's pie at the corner of its button in the rail.
-    fn rail_pie_px(&self) -> f32 {
+    /// The dot at the corner of an icon (a document's save state): the rail's and the row's.
+    const fn dot_px(&self) -> f32 {
         if self.phone {
-            (RAIL_PIE_PX * PHONE_SCALE).round()
+            STATE_DOT_PX_PHONE
         } else {
-            RAIL_PIE_PX
+            STATE_DOT_PX
         }
     }
 
@@ -1926,7 +1939,7 @@ fn icon(name: &str, px: f32, color: &str) -> Dom {
 }
 
 /// The icon `name` at `px` of the COLLAPSED RAIL, in `color`: chrome, a box of `px + 2` in px (the rail is 18 px
-/// on a desktop and 29 pt on a phone whatever the user's text size is).
+/// on a desktop and 36 pt on a phone whatever the user's text size is).
 fn rail_icon(name: &str, px: f32, color: &str) -> Dom {
     let css = if color.is_empty() {
         format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center;", px + 2.0)
@@ -1938,6 +1951,106 @@ fn rail_icon(name: &str, px: f32, color: &str) -> Dom {
 
 fn rgb_css(c: ColorU) -> String {
     format!("rgb({}, {}, {})", c.r, c.g, c.b)
+}
+
+/// The ink of a state dot: the theme's success, warning and danger colours, so that a theme and a dark mode decide the
+/// exact colour; a plain state or work in progress is the accent.
+const fn dot_ink(tone: PieTone) -> &'static str {
+    match tone {
+        PieTone::Good => "system:success",
+        PieTone::Warning => "system:warning",
+        PieTone::Danger => "system:danger",
+        PieTone::Accent | PieTone::Busy => "system:accent",
+    }
+}
+
+/// The mark inside a state dot, a shape for each tone so that the state does not rest on its colour alone: a check for settled, three
+/// dots for waiting, an exclamation mark for what needs the user. A plain state or work in progress is a plain dot.
+const fn dot_glyph(tone: PieTone) -> &'static str {
+    match tone {
+        PieTone::Good => "check",
+        PieTone::Warning => "more_horiz",
+        PieTone::Danger => "priority_high",
+        PieTone::Accent | PieTone::Busy => "",
+    }
+}
+
+/// The ink of the mark inside a state dot: dark on the warning's yellow, white on the others.
+const fn dot_glyph_ink(tone: PieTone) -> &'static str {
+    match tone {
+        PieTone::Warning => "#1b1b1b",
+        PieTone::Good | PieTone::Danger | PieTone::Accent | PieTone::Busy => "#ffffff",
+    }
+}
+
+/// The state of a row as a mark, `ctx.dot_px()` wide: a dot in the colour of the tone with the tone's own shape inside it, or, while the
+/// row is on its way (a fraction below one), a pie that shows how far. `corner` places it at the lower right of the box that holds it (the
+/// corner of an icon); otherwise it stands where it is put. It has the state in words as its accessible name (the row's tooltip).
+fn state_mark(ctx: &Ctx, row: &SidebarRow, corner: bool) -> Dom {
+    let px = ctx.dot_px();
+    let place = if corner { "position: absolute; right: -3px; bottom: -2px; " } else { "" };
+    let name = AzString::from(row.rail_name());
+    let info = AccessibilityInfo::named(name, AccessibilityRole::Graphic);
+    if row.pie_fraction < 1.0 {
+        let size = px + 3.0;
+        return styled(
+            Dom::create_div().with_child(disc_dom(size, row.pie_fraction, row.pie_tone)),
+            &format!("{place}display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {size}px; height: {size}px;"),
+        )
+        .with_accessibility_info(info);
+    }
+    let glyph = dot_glyph(row.pie_tone);
+    let mut dot = styled(
+        Dom::create_div(),
+        &format!(
+            "{place}display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {px}px; height: {px}px; \
+             border-radius: {}px; background: {};",
+            px / 2.0,
+            dot_ink(row.pie_tone)
+        ),
+    );
+    if !glyph.is_empty() {
+        dot = dot.with_child(icon(glyph, px - 2.0, dot_glyph_ink(row.pie_tone)));
+    }
+    dot.with_accessibility_info(info)
+}
+
+/// A long press on a state dot says the state in words, and it is the dot's: the row under it does not also open its menu.
+extern "C" fn on_dot_press(data: RefAny, mut info: CallbackInfo) -> Update {
+    info.stop_propagation();
+    on_tip_show(data, info)
+}
+
+/// The callbacks of a state dot: its words under the pointer, and on a long press (a touch screen has no pointer to rest).
+fn dot_tip_callbacks(name: &AzString) -> Vec<CoreCallbackData> {
+    alloc::vec![
+        callback(EventFilter::Hover(HoverEventFilter::MouseEnter), RefAny::new(Tip(name.clone())), on_tip_show),
+        callback(EventFilter::Hover(HoverEventFilter::LongPress), RefAny::new(Tip(name.clone())), on_dot_press),
+        callback(EventFilter::Hover(HoverEventFilter::MouseLeave), RefAny::new(()), on_tip_hide),
+    ]
+}
+
+/// `icon` (a box `box_px` square) of a row that has a state, with the state as a small mark at the icon's own corner (green with a
+/// check when it is settled, yellow with three dots while it waits, red with an exclamation mark when it needs the user, a pie while it
+/// is on its way; [`SidebarRow::with_pie`]). A row without an icon has the mark alone in the box. The mark is the icon's, not a mark
+/// beside the row: pointing at it, or pressing and holding it, says the state in words (`tip`, the row's tooltip).
+fn icon_with_dot(ctx: &Ctx, icon: Option<Dom>, box_px: f32, row: &SidebarRow, tip: Option<&AzString>) -> Dom {
+    let corner = icon.is_some();
+    let mut parts: Vec<Dom> = Vec::with_capacity(2);
+    parts.extend(icon);
+    parts.push(state_mark(ctx, row, corner));
+    let wrap = styled(
+        Dom::create_div().with_children(DomVec::from_vec(parts)),
+        &format!(
+            "position: relative; display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
+             width: {box_px}px; height: {box_px}px;"
+        ),
+    )
+    .with_ids_and_classes(classes(SIDEBAR_ROW_PIE_CLASS, &[]));
+    match tip {
+        Some(name) => on_all(wrap, dot_tip_callbacks(name)),
+        None => wrap,
+    }
 }
 
 /// One row of the expanded sidebar.
@@ -2009,7 +2122,18 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     if !row.icon.as_str().is_empty() {
         let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
         let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
-        children.push(icon(row.icon.as_str(), ctx.u(18.0), &color));
+        let glyph = icon(row.icon.as_str(), ctx.u(18.0), &color);
+        children.push(if row.has_pie() {
+            // the state is a dot on the icon, with the state in words under the pointer and on a long press
+            let name = AzString::from(row.rail_name());
+            icon_with_dot(ctx, Some(glyph), ctx.u(18.0) + 2.0, row, Some(&name))
+        } else {
+            glyph
+        });
+    } else if row.has_pie() {
+        // a row without an icon still has its state: the mark alone, in the room of an icon
+        let name = AzString::from(row.rail_name());
+        children.push(icon_with_dot(ctx, None, ctx.u(18.0) + 2.0, row, Some(&name)));
     }
     children.push(styled(
         widget_p_with_text(row.label.clone()),
@@ -2033,47 +2157,38 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         );
     }
 
-    // the row's own state, a glyph at its end (a cloud drive's)
+    // the row's own state, a glyph at its end (a cloud drive's, a worksheet's pen); a press on
+    // it is the row's `RowStatusClicked`, and the row under it is not chosen
     if !row.status_icon.as_str().is_empty() {
-        children.push(
-            icon(row.status_icon.as_str(), ctx.u(16.0), ctx.look.quiet)
-                .with_ids_and_classes(classes(SIDEBAR_STATUS_ICON_CLASS, &[]))
-                .with_accessibility_info(AccessibilityInfo::named(
-                    row.status_tip.clone(),
-                    AccessibilityRole::Graphic,
-                )),
-        );
-    }
-    // an open document: its own pie (sync) and its collaboration switch
-    if row.has_pie() {
-        let pie = styled(
-            Dom::create_div().with_child(disc_dom(ctx.u(ROW_PIE_PX), row.pie_fraction, row.pie_tone)),
+        // the glyph is the button's picture: the button says it, once
+        let glyph = icon(row.status_icon.as_str(), ctx.u(16.0), ctx.look.quiet)
+            .with_ids_and_classes(classes(SIDEBAR_STATUS_ICON_CLASS, &[]))
+            .with_accessibility_info(AccessibilityInfo::named(AzString::from(""), AccessibilityRole::Nothing));
+        let cell = styled(
+            Dom::create_div().with_child(glyph),
             &format!(
                 "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {s}px; \
-                 height: {s}px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
+                 height: {s}px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }} \
+                 :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
                 ctx.look.hover,
-                s = ctx.u(24.0)
+                s = ctx.row_h()
             ),
         )
-        .with_ids_and_classes(classes(SIDEBAR_ROW_PIE_CLASS, &[]))
+        .with_ids_and_classes(classes(SIDEBAR_STATUS_BUTTON_CLASS, &[]))
         .with_accessibility_info(AccessibilityInfo::named(
-            format!("Status of {}", row.label.as_str()),
+            row.status_tip.clone(),
             AccessibilityRole::PushButton,
         ))
-        .with_tab_index(TabIndex::NoKeyboardFocus);
+        // the row that holds the list's Tab stop offers its button to the keyboard (Enter and Space are the engine's synthetic click)
+        .with_tab_index(roving::item_tab_index(index, ctx.stop));
         children.push(on(
-            pie,
+            cell,
             EventFilter::Hover(HoverEventFilter::Click),
-            ctx.part(SidebarEvent {
-                kind: SidebarEventKind::RowStatusClicked,
-                index,
-                tag: row.tag,
-                expand: false,
-                state: ctx.state,
-            }),
+            ctx.part(row_event(ctx, SidebarEventKind::RowStatusClicked, row, index)),
             on_inner_click,
         ));
     }
+    // an open document: its collaboration switch (its save state is the dot on its icon)
     if row.collab != SidebarCollab::None {
         let lit = row.collab == SidebarCollab::On;
         let button = styled(
@@ -2284,7 +2399,7 @@ fn slop(ctx: &Ctx) -> Dom {
 
 /// The face of a slot of the rail: the column's width less 2 px (one px of room before it and
 /// the column's own hairline after it), a slot tall less its margins. 16 px in a desktop's 18 px
-/// column, 27 pt in a phone's 29 pt one.
+/// column, 34 pt in a phone's 36 pt one.
 fn face_css(ctx: &Ctx) -> String {
     format!(
         "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; \
@@ -2296,14 +2411,10 @@ fn face_css(ctx: &Ctx) -> String {
     )
 }
 
-/// The wash of a face under the pointer, or its fill when it is lit (the selected row, a toggle
-/// that is on), and its focus ring.
-fn face_states(ctx: &Ctx, css: &mut String, lit: bool) {
-    if lit {
-        let _ = write!(css, "background: {sel}; :hover {{ background: {sel}; }} ", sel = ctx.look.selected);
-    } else {
-        let _ = write!(css, ":hover {{ background: {h}; }} :active {{ background: {h}; }} ", h = ctx.look.hover);
-    }
+/// The wash of a face under the pointer, and its focus ring. A face that is lit (the shown document, a toggle that is on)
+/// has no fill: its icon is coloured ([`SurfaceLook::active`]).
+fn face_states(ctx: &Ctx, css: &mut String) {
+    let _ = write!(css, ":hover {{ background: {h}; }} :active {{ background: {h}; }} ", h = ctx.look.hover);
     css.push_str(":focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }");
 }
 
@@ -2328,19 +2439,25 @@ fn tip_callbacks(name: &AzString, long_press: bool) -> Vec<CoreCallbackData> {
 /// One navigation button of the rail (a row with an icon).
 fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let mut css = face_css(ctx);
-    face_states(ctx, &mut css, row.selected);
+    face_states(ctx, &mut css);
     let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
-    let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
+    // the shown row is its icon in the active colour (a row with a colour of its own keeps it)
+    let color = if !tint.is_empty() {
+        tint
+    } else if row.selected {
+        String::from(ctx.look.active)
+    } else {
+        String::from(ctx.look.quiet)
+    };
     let name = AzString::from(row.rail_name());
-    let mut face: Vec<Dom> = alloc::vec![rail_icon(row.icon.as_str(), ctx.rail_glyph(), &color)];
-    // a document keeps its pie in the rail: a small one at the corner of its button
-    if row.has_pie() {
-        face.push(styled(
-            disc_dom(ctx.rail_pie_px(), row.pie_fraction, row.pie_tone),
-            "position: absolute; right: 0px; bottom: 1px;",
-        ));
-    }
-    face.push(slop(ctx));
+    let glyph = rail_icon(row.icon.as_str(), ctx.rail_glyph(), &color);
+    // a document's state is a small dot at the corner of its icon
+    let glyph = if row.has_pie() {
+        icon_with_dot(ctx, Some(glyph), ctx.rail_glyph() + 2.0, row, None)
+    } else {
+        glyph
+    };
+    let face: Vec<Dom> = alloc::vec![glyph, slop(ctx)];
     let node = styled(
         Dom::create_div().with_children(DomVec::from_vec(face)),
         &css,
@@ -2410,9 +2527,9 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     if disabled {
         css.push_str("opacity: 0.38; cursor: default; ");
     } else {
-        face_states(ctx, &mut css, on);
+        face_states(ctx, &mut css);
     }
-    let ink = if on { "system:text" } else { ctx.look.quiet };
+    let ink = if on { ctx.look.active } else { ctx.look.quiet };
     let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), ctx.rail_glyph(), ink)];
     if let Some(c) = action.swatch.as_ref() {
         face.push(styled(
@@ -2488,9 +2605,9 @@ fn tool_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     if disabled {
         css.push_str("opacity: 0.38; cursor: default; ");
     } else {
-        face_states(ctx, &mut css, on);
+        face_states(ctx, &mut css);
     }
-    let ink = if on { "system:text" } else { ctx.look.quiet };
+    let ink = if on { ctx.look.active } else { ctx.look.quiet };
     let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), glyph, ink)];
     if let Some(c) = action.swatch.as_ref() {
         face.push(styled(
@@ -2815,7 +2932,7 @@ const STATUS_BLOCK_CSS: &str = "display: block; width: 100%;";
 /// tooltip.
 fn rail_foot_button(ctx: &Ctx, icon_name: &str, name: AzString, class: &'static str, ev: SidebarEvent) -> Dom {
     let mut css = face_css(ctx);
-    face_states(ctx, &mut css, false);
+    face_states(ctx, &mut css);
     let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, ctx.rail_glyph(), ctx.look.quiet), slop(ctx)];
     let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
         .with_ids_and_classes(classes(class, &[]))

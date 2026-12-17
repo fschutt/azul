@@ -429,8 +429,8 @@ fn mode_option(mode: ModePref) -> OptionDarkLightMode {
     }
 }
 
-/// The app config: the app theme and the mode this run uses, and the kit's
-/// icons ([`add_kit_icons`]).
+/// The app config: the app theme and the mode this run uses, the kit's
+/// icons ([`add_kit_icons`]) and the app's typeface, Calmet UI ([`crate::typeface::use_calmet`]).
 #[must_use]
 pub fn app_config(kit: &RefAny) -> AppConfig {
     let mut kit = kit.clone();
@@ -447,6 +447,8 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
         .with_mode(mode_option(mode))
         .with_trust_roots(trust_roots(trust));
     add_kit_icons(&mut config);
+    // Calmet UI is the app's typeface; the framework keeps its own default.
+    crate::typeface::use_calmet(&mut config);
     // appkit's own words (the settings page); an app adds its own with `l10n::register`.
     l10n::set_resources(&mut config, &[]);
     config
