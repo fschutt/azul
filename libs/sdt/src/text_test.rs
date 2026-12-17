@@ -39,3 +39,14 @@ fn base64url_matches_the_rfc_4648_vectors_without_padding() {
     // the two characters that differ from standard base64
     assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
 }
+
+#[test]
+fn standard_base64_has_the_padding_and_the_plus_and_slash_of_rfc_4648() {
+    assert_eq!(base64_std(b""), "");
+    assert_eq!(base64_std(b"f"), "Zg==");
+    assert_eq!(base64_std(b"fo"), "Zm8=");
+    assert_eq!(base64_std(b"foo"), "Zm9v");
+    assert_eq!(base64_std(b"foob"), "Zm9vYg==");
+    assert_eq!(base64_std(&[0xfb, 0xff, 0xbf]), "+/+/");
+    assert_eq!(base64url(&[0xfb, 0xff, 0xbf]), "-_-_");
+}

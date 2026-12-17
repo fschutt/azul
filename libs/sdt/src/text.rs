@@ -67,6 +67,24 @@ pub fn base64url(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64 with padding (RFC 4648, section 4): the form of a hash in a content security policy (`'sha256-...'`).
+#[must_use]
+pub fn base64_std(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let word = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(DIGITS[((word >> 18) & 63) as usize]));
+        out.push(char::from(DIGITS[((word >> 12) & 63) as usize]));
+        out.push(if chunk.len() > 1 { char::from(DIGITS[((word >> 6) & 63) as usize]) } else { '=' });
+        out.push(if chunk.len() > 2 { char::from(DIGITS[(word & 63) as usize]) } else { '=' });
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "text_test.rs"]
 mod tests;
