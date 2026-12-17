@@ -2,14 +2,22 @@
 # The numbers of a `split` over two ssh nodes on this CI runner: the file of the run, its report (text, JSON,
 # HTML), what is not in the file, and the switch that turns the numbers off.
 #   bash libs/azci/metrics-smoke.sh <AzCI> <static binary to install on the nodes>
+# The nodes take the program with the record that the release key signed. AZCI_TEST_RELEASE_KEY names the folder of the test
+# key of this run (`bash libs/azci/release-record.sh key DIR`), and <AzCI> was built with AZCI_RELEASE_PUBLIC_KEY="$(cat DIR/release.pub)".
 set -euo pipefail
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
+test -f "${AZCI_TEST_RELEASE_KEY:-}/release.secret" || { echo "AZCI_TEST_RELEASE_KEY names the folder of a test release key: bash libs/azci/release-record.sh key DIR"; exit 1; }
+here="$(cd "$(dirname "$0")" && pwd)"
 azci="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 binary="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 base="$PWD/target/azci-metrics-smoke-$$"
 export AZCI_HOME="$base/home"
 export AZLIN_CI_RUNS="$base/runs"
 mkdir -p "$base/nomaster"
+# a copy of the program gets the record of the test key; the nodes take the copy
+cp "$binary" "$base/azci-node"
+bash "$here/release-record.sh" sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-node"
+binary="$base/azci-node"
 echo '{"format":1,"tools":[],"tables":{}}' > "$base/nomaster/index.json"
 export AZCI_MASTER_URL="$base/nomaster"
 mkdir -p "$base/checkout" ~/.ssh
