@@ -334,3 +334,26 @@ fn the_integrity_check_finds_nothing_in_a_healthy_database() {
     db.run("pets__insert", &[("id", Val::from("x-1")), ("owner_id", Val::from("p-1"))]).expect("inserts");
     db.integrity_check().expect("healthy");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_database_file_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_database_file_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let path = base.join("erp").join("data.db");
+            {
+                let db = LocalDb::open(&path, Registry::from_parts(vec![people()], Vec::new())).expect("opens");
+                person(&db, "p-1", "Ada");
+            }
+            assert_eq!(mode_bits(&path), 0o600, "the database file");
+            assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "the folder of the database");
+            let again = LocalDb::open(&path, Registry::from_parts(vec![people()], Vec::new())).expect("opens again");
+            let rows = again.run("people__get", &[("id", Val::from("p-1"))]).expect("reads");
+            assert_eq!(rows.get(0, "name"), Some(&Val::from("Ada")));
+        },
+    );
+}

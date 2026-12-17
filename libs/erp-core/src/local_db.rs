@@ -247,9 +247,14 @@ impl LocalDb {
     /// What the engine says: the file is not a database, the disk is full, a table cannot be made.
     pub fn open(path: &Path, reg: Registry) -> Result<LocalDb, DbError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
+            azul_storage::durable::create_private_dirs(parent)
                 .map_err(|e| DbError::Sql(format!("the folder of the database cannot be made: {}", e.kind())))?;
         }
+        azul_storage::durable::open_private(
+            path,
+            std::fs::OpenOptions::new().write(true).create(true).truncate(false),
+        )
+        .map_err(|e| DbError::Sql(format!("the file of the database cannot be made: {}", e.kind())))?;
         let text = path.to_str().ok_or_else(|| DbError::Sql("the path of the database is not valid text".to_string()))?;
         LocalDb::start(text, reg)
     }
