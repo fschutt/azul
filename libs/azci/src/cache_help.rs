@@ -218,7 +218,7 @@ pub static COMMANDS: [Command; 19] = [
             ("Copy every entry of the pool that this folder lacks.", "azci cache pull --all"),
             ("List what would be copied and what would be removed.", "azci cache pull --all --dry"),
             ("Copy what the lock file of a project names.", "azci cache pull --lock Cargo.lock"),
-            ("Copy what one package of the workspace needs, up to two gigabytes.", "azci cache pull --graph azlin-azci --max-mb 2048"),
+            ("Copy what one package of the workspace needs, up to two gibibytes.", "azci cache pull --graph azlin-azci --max-mb 2048"),
         ],
     },
     Command {
@@ -266,7 +266,7 @@ pub static COMMANDS: [Command; 19] = [
             flag("--outputs", "PATH", "a file or a folder the step writes; repeat the flag for more"),
             flag("--bust", "TEXT", "a text that is part of the key; change it to start over"),
             flag("--volatile", "PATTERN", "output files that count by their presence when a repeat run is compared with the entry"),
-            flag("--max-mb", "N", "the most megabytes one entry holds as stored (default 1024)"),
+            flag("--max-mb", "N", "the most mebibytes one entry holds as stored (default 1024)"),
             flag("--scope", "SCOPE", "push or pr: the entries that drop removes (default both)"),
             flag("--root", "DIR", "the checkout the files are read from (default the current folder)"),
             flag("--dir", "DIR", "the cache folder"),

@@ -1,7 +1,7 @@
 //! The two lanes of a step: wasm and native.
 //!
 //! A step of a job runs in a Wasmer instance by default. The compiler there takes longer than the native one, and an
-//! instance holds at most a fixed number of megabytes. A crate whose compile needs more than that cannot run in the wasm lane. Its
+//! instance holds at most a fixed number of mebibytes. A crate whose compile needs more than that leaves the wasm lane. Its
 //! step runs natively, on a node that holds enough memory, allows native steps and has the lockdown.
 //!
 //! The numbers are data, not code (`analysis/lanes.toml`, or a file given to `azci plan --lanes`): the ratio of the speed of
@@ -55,7 +55,7 @@ pub static CLASSES: [&str; 4] = ["build", "dev", "check", "test"];
 /// The numbers that ship with AzCI.
 static BUILT_IN: &str = include_str!("../analysis/lanes.toml");
 
-/// What the compile of one crate took, natively: peak megabytes and seconds, by class.
+/// What the compile of one crate took, natively: peak mebibytes and seconds, by class.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CrateRow {
     pub classes: BTreeMap<String, (u64, u64)>,
@@ -185,7 +185,7 @@ impl LaneModel {
             let value = model.get(key).and_then(number).ok_or_else(|| format!("{label}: model.{key} is missing"))?;
             milli(value, &format!("model.{key}"), label)
         };
-        let megabytes = |key: &str| -> Result<u64, String> {
+        let mebibytes = |key: &str| -> Result<u64, String> {
             let value = model.get(key).and_then(|v| v.as_integer()).ok_or_else(|| format!("{label}: model.{key} is missing"))?;
             u64::try_from(value).ok().filter(|v| (64..=(16 << 20)).contains(v)).ok_or_else(|| format!("{label}: model.{key} is {value}, it is a number of mebibytes"))
         };
@@ -203,12 +203,12 @@ impl LaneModel {
             heap_milli: ratio("wasm_heap_ratio")?,
             private_mb: part("wasm_private_mb")?,
             shared_mb: part("wasm_shared_mb")?,
-            cap_mb: megabytes("memory_cap_mb")?,
-            native_memory_mb: megabytes("native_memory_mb")?,
+            cap_mb: mebibytes("memory_cap_mb")?,
+            native_memory_mb: mebibytes("native_memory_mb")?,
             cache_milli: cache,
-            typical_mb: megabytes("typical_rustc_mb")?,
-            p90_mb: megabytes("p90_rustc_mb")?,
-            p99_mb: megabytes("p99_rustc_mb")?,
+            typical_mb: mebibytes("typical_rustc_mb")?,
+            p90_mb: mebibytes("p90_rustc_mb")?,
+            p99_mb: mebibytes("p99_rustc_mb")?,
             native_lane: true,
             native_reason: match model.get("native_lane_reason") {
                 None => Reason::Memory,
