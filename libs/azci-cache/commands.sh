@@ -13,6 +13,7 @@
 #   URL, TOKEN       the address and the token of the ONE database the step works on: the cache database (read-write token) for init-schema,
 #                    set-capacity, set-pool-list, store, dry, evict and remove-entries; the counter database for init-hits-db
 #   HITS_URL, HITS_TOKEN   the counter database (evict reads its counters; deploy gives the Worker the right to count): given together
+#   HIT_MARK_KEY     deploy: the key of the visitor marks (a keyed hash of the address); the Worker counts hits when it holds it with HITS_URL and HITS_TOKEN
 #   READ_TOKEN       deploy: the read-only token of the cache database, which becomes the secret TURSO_READ_TOKEN of the Worker
 #   CF_TOKEN, CF_ACCOUNT   deploy: the Cloudflare token (Workers Scripts edit) and the account id
 #   MAX_BYTES        set-capacity: the stored bytes the database may hold (raising it later raises the capacity epoch)
@@ -89,6 +90,7 @@ case "$step" in
       if [ -n "${HITS_URL:-}" ] && [ -n "${HITS_TOKEN:-}" ]; then
         export TURSO_HITS_URL="$HITS_URL"
         export TURSO_HITS_TOKEN="$HITS_TOKEN"
+        if [ -n "${HIT_MARK_KEY:-}" ]; then export HIT_MARK_KEY; fi
       else
         echo "no HITS_URL and HITS_TOKEN: the Worker is deployed without the counter database and counts no hit" >&2
       fi

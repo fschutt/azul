@@ -36,7 +36,8 @@
 // Every answer that comes from that cache says `x-azci-edge: hit` (and `x-azci-queries: 0`); an answer that was read from the database says
 // `x-azci-edge: miss`. The pool list, the entries and the parts carry an `etag` (the SHA-256 of the bytes) and answer 304 to a matching
 // `if-none-match`. The count of a found entry goes up on EVERY answer that has the entry, also one from the cache: the count is made when
-// the answer is given, whatever the answer was read from.
+// the answer is given, whatever the answer was read from. The count needs the Worker secret HIT_MARK_KEY (the key of the keyed hash of
+// countOnce); a Worker without it, or without the two counter secrets, counts no hit.
 //
 // The Worker reads the database with its read-only token (TURSO_READ_URL, TURSO_READ_TOKEN); the commands of `azci cache` on the
 // machine of the owner hold the read-write token. The reader checks every signature with the release key it holds, and a database or
@@ -65,7 +66,7 @@ const WARM_CRON = "*/5 * * * *";
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
-const PRIVACY = "this host answers read requests, and for each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, once for each visitor and day (a one-way hash of the address stays for one day in the cache of the edge, and the databases hold the count only).";
+const PRIVACY = "this host answers read requests, and for each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, once for each visitor and day (a keyed hash of the address, made with a key that only the Worker holds, stays for one day in the cache of the edge, and the databases hold the count only).";
 
 export default {
   async fetch(request, env, ctx) {
@@ -243,25 +244,38 @@ function conditional(request, response) {
 // A visitor counts once for each entry and day: its address (cf-connecting-ip, which the edge sets on every request) is hashed with the
 // key and the day, and the hash is kept for a day in the cache of the edge as the mark "counted". A visitor that asks a thousand times
 // raises the count by one, so the count says how many visitors used an entry, and one address raises it by one at most for a day. The
-// mark is a one-way hash of the day, the key and the address; it lives in the cache of the edge only (the hit database gets the count).
-// A request that lacks the address header (a test, a local run) is counted as it comes.
+// mark is a keyed hash (HMAC-SHA-256 with the Worker secret HIT_MARK_KEY) of the day, the key and the address. The Worker alone holds
+// the key, so the mark of an address is known to the Worker alone. It lives in the cache of the edge only (the hit database gets the
+// count). The mark is put after the count was written: when the database fails, the visitor stays unmarked and the next request of
+// the visitor counts. A request that lacks the address header (a test, a local run) is counted as it comes.
 const DAY_SECONDS = 86400;
 
 function countHit(request, env, ctx, key) {
-  if (!env.TURSO_HITS_URL || !env.TURSO_HITS_TOKEN) return;
+  if (!env.TURSO_HITS_URL || !env.TURSO_HITS_TOKEN || !markKey(env)) return;
   ctx.waitUntil(countOnce(request, env, ctx, key).catch((error) => console.log(`hits: ${error.message}`)));
+}
+
+// The key of the keyed hash: the secret HIT_MARK_KEY as it is set, without the white space around it; empty where it is not set.
+function markKey(env) {
+  return typeof env.HIT_MARK_KEY === "string" ? env.HIT_MARK_KEY.trim() : "";
+}
+
+// The mark of a visitor for an entry and a day, in hex: HMAC-SHA-256 over `day key address`.
+async function visitorMark(env, day, key, address) {
+  const secret = await crypto.subtle.importKey("raw", Buffer.from(markKey(env), "utf8"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return Buffer.from(await crypto.subtle.sign("HMAC", secret, Buffer.from(`${day} ${key} ${address}`, "utf8"))).toString("hex");
 }
 
 async function countOnce(request, env, ctx, key) {
   const day = new Date().toISOString().slice(0, 10);
   const address = request.headers.get("cf-connecting-ip");
+  let mark = null;
   if (address) {
-    const visitor = Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(`${day} ${key} ${address.trim()}`, "utf8"))).toString("hex");
-    const mark = new Request(`https://cache.azlin.io/v2/counted/${day}/${visitor}`);
+    mark = new Request(`https://cache.azlin.io/v2/counted/${day}/${await visitorMark(env, day, key, address.trim())}`);
     if (await caches.default.match(mark)) return;
-    ctx.waitUntil(caches.default.put(mark, new Response("", { headers: { "cache-control": `public, max-age=${DAY_SECONDS}` } })));
   }
   await hitsExecute(env, "INSERT INTO hits (day, key, n) VALUES (?1, ?2, 1) ON CONFLICT(day, key) DO UPDATE SET n = n + 1", [day, key]);
+  if (mark) ctx.waitUntil(caches.default.put(mark, new Response("", { headers: { "cache-control": `public, max-age=${DAY_SECONDS}` } })));
 }
 
 async function hitsExecute(env, sql, args) {

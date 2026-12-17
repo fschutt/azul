@@ -6,6 +6,8 @@ workers_dev = false
 # cache.azlin.io is the compile cache of AzCI. The Worker only reads: its secrets are TURSO_READ_URL and TURSO_READ_TOKEN,
 # the read-only token of the database. The read-write token stays on the machine of the owner. For the hit counters it also holds the WRITE token
 # of a second database that has counters only (TURSO_HITS_URL, TURSO_HITS_TOKEN): a leak of that token can only edit counters.
+# A visitor is marked for a day with a keyed hash of its address; the key is the secret HIT_MARK_KEY, which the Worker alone holds. The
+# Worker counts a hit when it holds all three counter secrets.
 routes = [
   { pattern = "cache.azlin.io", custom_domain = true },
 ]

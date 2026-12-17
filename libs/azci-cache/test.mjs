@@ -6,9 +6,9 @@
 // here, and the Worker is given the read token only.
 
 import assert from "node:assert/strict";
-import { createHash, webcrypto } from "node:crypto";
+import { createHash, createHmac, webcrypto } from "node:crypto";
 import zlib from "node:zlib";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,7 +112,7 @@ globalThis.caches = {
   },
 };
 let allowed = true;
-const env = { TURSO_HITS_URL: hitsUrl, TURSO_HITS_TOKEN: "write-token", TURSO_READ_URL: url, TURSO_READ_TOKEN: "read-token", CACHE_STORE_MAX_BYTES: "", LIMITER: { limit: async () => ({ success: allowed }) } };
+const env = { TURSO_HITS_URL: hitsUrl, TURSO_HITS_TOKEN: "write-token", HIT_MARK_KEY: "test-mark-key-one", TURSO_READ_URL: url, TURSO_READ_TOKEN: "read-token", CACHE_STORE_MAX_BYTES: "", LIMITER: { limit: async () => ({ success: allowed }) } };
 const pending = [];
 const ctx = { waitUntil: (promise) => pending.push(promise) };
 const settle = async () => {
@@ -157,7 +157,17 @@ assert.equal((await get(`/v2/entries/pool/${key}`)).status, 200);
 await settle();
 env.TURSO_HITS_URL = goodUrl;
 env.TURSO_HITS_TOKEN = "write-token";
-assert.deepEqual(await hitRows(), [[today, key, "2"]], "no hit was counted while the counter failed");
+// the count needs the key of the visitor marks: a Worker without HIT_MARK_KEY answers as before and counts no hit
+const markKey = env.HIT_MARK_KEY;
+delete env.HIT_MARK_KEY;
+assert.equal((await get(`/v2/entries/pool/${key}`)).status, 200);
+await settle();
+env.HIT_MARK_KEY = markKey;
+env.HIT_MARK_KEY = "   ";
+assert.equal((await get(`/v2/entries/pool/${key}`)).status, 200, "a key of white space is no key");
+await settle();
+env.HIT_MARK_KEY = markKey;
+assert.deepEqual(await hitRows(), [[today, key, "2"]], "no hit was counted while the counter failed or the key of the marks was missing");
 // rows written for the 226 crates of one build of the azul lock, each found once (a hit that the reader keeps is not asked for again)
 const stats = async () => (await (await fetch(`${hitsUrl}/__stats`)).json());
 await fetch(`${hitsUrl}/__reset`, { method: "POST", body: "{}" });
@@ -739,6 +749,92 @@ assert.equal((await get("/v2/anything")).status, 404);
   assert.equal(await countOf(visitedKey), before, "a pull leaves the count");
   await sql("write-token", [["DELETE FROM hits WHERE key = ?1", visitedKey]], hitsUrl);
   console.log("hits: one visitor counts once for each entry and day");
+}
+
+// the mark of a visitor is a keyed hash (HMAC-SHA-256 over `day key address` with HIT_MARK_KEY), and it is put after the count was written
+{
+  const markedKey = "33-" + "9a".repeat(24);
+  await sql("write-token", [["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, 'signer-m', ?2, 'serde', '1.0.0', 5000, 10, 100, 1, 1)", markedKey, JSON.stringify({ format: 2, key: markedKey, crate: "serde", version: "1.0.0" })]]);
+  const countOf = async () => Number((await sql("write-token", [["SELECT COALESCE(SUM(n), 0) FROM hits WHERE key = ?1", markedKey]], hitsUrl))[0].response.result.rows[0][0].value);
+  const visit = async (address, as = env) => {
+    const answer = await worker.fetch(new Request(`https://cache.azlin.io/v2/entries/pool/${markedKey}`, { headers: { "cf-connecting-ip": address } }), as, ctx);
+    assert.equal(answer.status, 200);
+    await answer.arrayBuffer();
+    await settle();
+  };
+  const marks = () => [...store.keys()].filter((url) => url.includes("/v2/counted/")).sort();
+  const markOf = (secret, address) => `https://cache.azlin.io/v2/counted/${today}/${createHmac("sha256", secret).update(`${today} ${markedKey} ${address}`).digest("hex")}`;
+  store.clear();
+  clock = 0;
+  await visit("203.0.113.21");
+  assert.deepEqual(marks(), [markOf("test-mark-key-one", "203.0.113.21")], "the mark is the HMAC-SHA-256 of the day, the key and the address");
+  await visit("203.0.113.22");
+  assert.deepEqual(marks(), [markOf("test-mark-key-one", "203.0.113.21"), markOf("test-mark-key-one", "203.0.113.22")].sort(), "two addresses give two marks");
+  await visit("203.0.113.21");
+  assert.equal(marks().length, 2, "the same address gives the same mark");
+  assert.equal(await countOf(), 2, "two visitors are counted, the repeat is not");
+  await visit("203.0.113.21", { ...env, HIT_MARK_KEY: "test-mark-key-two" });
+  assert.equal(marks().length, 3, "a different key gives a different mark for the same address");
+  assert.ok(marks().includes(markOf("test-mark-key-two", "203.0.113.21")));
+  const plain = createHash("sha256").update(`${today} ${markedKey} 203.0.113.21`).digest("hex");
+  assert.ok(!marks().some((url) => url.endsWith(plain)), "the mark is no plain SHA-256 of the address");
+  assert.ok(marks().every((url) => !url.includes("203.0.113")), "the marks hold no address");
+  // a Worker without the key counts no hit and puts no mark
+  const unkeyed = { ...env };
+  delete unkeyed.HIT_MARK_KEY;
+  const countedBefore = await countOf();
+  const marksBefore = marks().length;
+  await visit("203.0.113.23", unkeyed);
+  assert.equal(await countOf(), countedBefore, "no key, no count");
+  assert.equal(marks().length, marksBefore, "no key, no mark");
+
+  // the database answers 500 once: the visitor stays unmarked, the next request of the same visitor counts, and the one after it does not
+  store.clear();
+  const before = await countOf();
+  const realFetch = globalThis.fetch;
+  const lines = [];
+  const realLog = console.log;
+  let failures = 1;
+  globalThis.fetch = async (input, init) => {
+    if (failures > 0 && String(input.url ?? input).startsWith(hitsUrl)) {
+      failures -= 1;
+      return new Response("{}", { status: 500 });
+    }
+    return realFetch(input, init);
+  };
+  console.log = (...parts) => lines.push(parts.join(" "));
+  try {
+    await visit("203.0.113.31");
+  } finally {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+  }
+  assert.ok(lines.includes("hits: the counter database answered 500"), `the failed count is logged: ${lines.join("|")}`);
+  assert.equal(await countOf(), before, "the count failed");
+  assert.equal(marks().length, 0, "the visitor of a failed count has no mark");
+  await visit("203.0.113.31");
+  assert.equal(await countOf(), before + 1, "the same visitor counts when it asks again");
+  assert.equal(marks().length, 1);
+  await visit("203.0.113.31");
+  assert.equal(await countOf(), before + 1, "and counts once for the day");
+  await sql("write-token", [["DELETE FROM hits WHERE key = ?1", markedKey]], hitsUrl);
+  console.log("hits: the mark of a visitor is a keyed hash, put after the count");
+}
+
+// the secrets of the Worker: the key of the marks goes to the bulk JSON together with the two counter values only
+{
+  const run = (extra) => spawnSync(process.execPath, [join(here, "worker", "secrets.mjs")], { env: { PATH: process.env.PATH, TURSO_READ_URL: "libsql://read.invalid", TURSO_READ_TOKEN: "read-fake", ...extra }, encoding: "utf8" });
+  const hits = { TURSO_HITS_URL: "libsql://hits.invalid", TURSO_HITS_TOKEN: "hits-fake" };
+  let result = run({ ...hits, HIT_MARK_KEY: "mark-fake" });
+  assert.equal(result.status, 0);
+  assert.deepEqual(Object.keys(JSON.parse(result.stdout)).sort(), ["HIT_MARK_KEY", "TURSO_HITS_TOKEN", "TURSO_HITS_URL", "TURSO_READ_TOKEN", "TURSO_READ_URL"]);
+  assert.equal(result.stderr, "");
+  result = run(hits);
+  assert.deepEqual(Object.keys(JSON.parse(result.stdout)).sort(), ["TURSO_HITS_TOKEN", "TURSO_HITS_URL", "TURSO_READ_TOKEN", "TURSO_READ_URL"]);
+  assert.match(result.stderr, /HIT_MARK_KEY is missing/);
+  result = run({ HIT_MARK_KEY: "mark-fake" });
+  assert.deepEqual(Object.keys(JSON.parse(result.stdout)).sort(), ["TURSO_READ_TOKEN", "TURSO_READ_URL"], "the key goes with the two counter values only");
+  assert.ok(!result.stdout.includes("mark-fake"));
 }
 
 // the limiter, and a database that does not answer
