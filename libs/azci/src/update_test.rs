@@ -496,6 +496,7 @@ struct FakeFleet {
     swap: Result<(), String>,
     restore: Result<(), String>,
     smoke: Result<(), String>,
+    store_check: Result<(), String>,
 }
 
 fn next<T: Clone>(queue: &RefCell<VecDeque<T>>) -> T {
@@ -526,6 +527,7 @@ fn fleet() -> FakeFleet {
         swap: Ok(()),
         restore: Ok(()),
         smoke: Ok(()),
+        store_check: Ok(()),
     }
 }
 
@@ -567,6 +569,10 @@ impl Fleet for FakeFleet {
         self.log.borrow_mut().push("smoke".to_string());
         self.smoke.clone()
     }
+    fn store_check(&self, _: &str) -> Result<(), String> {
+        self.log.borrow_mut().push("store_check".to_string());
+        self.store_check.clone()
+    }
 }
 
 fn programs(os: &str, arch: &str) -> Result<Program, String> {
@@ -583,7 +589,7 @@ fn a_node_is_updated_in_the_order_that_keeps_the_old_program_until_the_end() {
     let outcome = update_node(&fleet, "box", &programs, false);
     assert_eq!(
         fleet.said(),
-        ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "swap", "digest", "smoke", "facts"]
+        ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "swap", "digest", "smoke", "facts"]
     );
     let Outcome::Updated(line) = &outcome else { panic!("{outcome:?}") };
     assert!(line.starts_with(&format!("{BOX} -> {HERE} (x86_64-unknown-linux-musl, x86-64-v3, sha384 checked before and after")), "{line}");
@@ -734,4 +740,16 @@ fn a_dry_run_of_a_node_that_is_busy_says_so_and_changes_nothing() {
     *fleet.running.borrow_mut() = VecDeque::from([Some(1)]);
     assert!(matches!(update_node(&fleet, "box", &programs, true), Outcome::Refused(_)));
     assert_eq!(fleet.said(), ["facts", "running"]);
+}
+
+#[test]
+fn folders_that_the_new_program_refuses_keep_the_old_program_in_place_and_the_chmod_lines_are_told() {
+    let lines = "/home/box/.azlin/ci: the folder has mode 0775, and other accounts can write in it, so its files may have been changed. Look through it, then run: chmod 700 /home/box/.azlin/ci\n/home/box/.local/share/azci: the folder has mode 0777, and other accounts can write in it, so its files may have been changed. Look through it, then run: chmod 700 /home/box/.local/share/azci";
+    let fleet = FakeFleet { store_check: Err(lines.to_string()), ..fleet() };
+    let outcome = update_node(&fleet, "box", &programs, false);
+    let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
+    println!("{why}");
+    assert!(why.starts_with("the folders of the node are refused by the new program, and the old program stays in place:\n"), "{why}");
+    assert!(why.contains("run: chmod 700 /home/box/.azlin/ci\n") && why.ends_with("run: chmod 700 /home/box/.local/share/azci"), "{why}");
+    assert_eq!(fleet.said(), ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "discard"]);
 }

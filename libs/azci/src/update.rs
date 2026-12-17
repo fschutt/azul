@@ -648,6 +648,9 @@ pub trait Fleet {
     fn discard(&self, name: &str);
     /// The job of `node add` that prints a line, with the program there.
     fn smoke(&self, name: &str) -> Result<(), String>;
+    /// The check of the folders that the new program makes at its start (`azci.new __store-check`), before the rename: the lines of its
+    /// refusals, each with its chmod command, as the error.
+    fn store_check(&self, name: &str) -> Result<(), String>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -729,7 +732,7 @@ pub fn update_node(
         return Outcome::Planned(vec![
             format!("the node runs {}, a {os} {arch} machine", shown(&before)),
             format!("send {} ({} bytes, sha384 {})", program.file.display(), program.bytes, short(&program.sha384)),
-            "check the sha384 on the node, ask again for running jobs, keep the old program as ~/.local/bin/azci.prev".to_string(),
+            "check the sha384 on the node, ask again for running jobs, let the new program check the folders of the node, keep the old program as ~/.local/bin/azci.prev".to_string(),
             "replace ~/.local/bin/azci in one rename, run a smoke job; the old program goes back if it fails".to_string(),
         ]);
     }
@@ -758,6 +761,11 @@ pub fn update_node(
             fleet.discard(name);
             return Outcome::Failed("cannot tell whether a job runs there".to_string());
         }
+    }
+    // the new program checks the folders of the node the way its start does: a refusal keeps the old program in place
+    if let Err(lines) = fleet.store_check(name) {
+        fleet.discard(name);
+        return Outcome::Failed(format!("the folders of the node are refused by the new program, and the old program stays in place:\n{lines}"));
     }
     if let Err(why) = fleet.swap(name) {
         fleet.discard(name);
@@ -874,6 +882,17 @@ impl Fleet for SshFleet<'_> {
 
     fn smoke(&self, name: &str) -> Result<(), String> {
         node::smoke(self.store, &Node::load(self.store, name)?)
+    }
+
+    fn store_check(&self, name: &str) -> Result<(), String> {
+        let node = Node::load(self.store, name)?;
+        let out = node.ssh(&format!("{THERE_DIR}/azci.new __store-check")).stdin(Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let said = if said.is_empty() { String::from_utf8_lossy(&out.stderr).trim().chars().take(400).collect() } else { said };
+        Err(said)
     }
 }
 
