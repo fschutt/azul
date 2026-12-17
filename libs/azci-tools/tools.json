@@ -15,6 +15,22 @@
     "toolchain_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9",
     "toolchain_license": "MIT OR Apache-2.0"
   },
+  "perl_build": {
+    "perl_version": "5.44.0",
+    "perl_url": "https://www.cpan.org/src/5.0/perl-5.44.0.tar.gz",
+    "perl_sha256": "3b855066b92491cb40e86affb1ca57d1a388aa43e51b91c7806a32c2f65f96c3",
+    "perl_size": 21265451,
+    "perl_released": "2026-07-15",
+    "perl_license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+    "perl_checked_against": "the .sha256.txt next to the archive on cpan.org and the release API of metacpan",
+    "cross_version": "1.6.5",
+    "cross_url": "https://codeload.github.com/arsv/perl-cross/tar.gz/ea2dbb7bd873c98fe4acd894d94f950eea56f513",
+    "cross_commit": "ea2dbb7bd873c98fe4acd894d94f950eea56f513",
+    "cross_sha256": "c963bc5c50f098cd302e1b7517374c7c296a9e3b9be0cec529862f3ae53498e6",
+    "cross_size": 122688,
+    "cross_license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+    "cross_note": "The content equals the git checkout of the commit: diff -r over 127 files is empty."
+  },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
     "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f",
