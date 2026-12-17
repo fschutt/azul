@@ -3138,6 +3138,6 @@ pub(super) fn hyphenator_for(constraints: &UnifiedConstraints) -> Option<Arc<Sta
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "text_layout_hyphenation"))]
 #[path = "line_layout_test.rs"]
 mod line_layout_test;
