@@ -236,6 +236,11 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
 pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), lazy: bool) -> Result<Started, Failure> {
     // Only the folder itself: the folders of the files of a site are made in the folder of the site.
     perm::make_private_dir(store.root())?;
+    let mut capped = limits.clone();
+    if let Some(sentence) = crate::limits::open_files_limit().and_then(|open_files| capped.cap_by_open_files(open_files)) {
+        log(&sentence);
+    }
+    let limits = &capped;
     if let Some(done) = migrate::run(store)? {
         log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }

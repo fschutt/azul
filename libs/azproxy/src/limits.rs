@@ -52,9 +52,16 @@ pub struct Limits {
     pub sdt: SdtLimits,
 }
 
+/// The requests answered at the same moment by default. The value is a number to start from: a thread and a file for each, so a
+/// small server holds some thousands (the unit has [`UNIT_OPEN_FILES`] files), and an operator who sees 503s raises it.
+pub const DEFAULT_CONNECTIONS: usize = 1024;
+/// The requests for one address by default: the most `per-address` can be, so no address is held below the cap of all requests. An
+/// office or a mobile carrier shares one address among thousands of visitors, so a cap per address stays an operator's choice.
+pub const DEFAULT_PER_ADDRESS: usize = 4096;
+
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, per_address: 8, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, link_private: false, record_days: 30, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, link_private: false, record_days: 30, sdt: SdtLimits::default() }
     }
 }
 
@@ -69,8 +76,8 @@ pub struct Setting {
 /// The settings of azproxy itself, in the order the help prints them.
 pub static SETTINGS: [Setting; 17] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
-    Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
-    Setting { name: "per-address", what: "requests answered at the same moment for one address (an IPv6 address counts by its /64)", least: 1, most: 4096 },
+    Setting { name: "connections", what: "requests answered at the same moment; one more gets a 503 that names this setting", least: 1, most: 4096 },
+    Setting { name: "per-address", what: "requests answered at the same moment for one address (an IPv6 address counts by its /64); the default, the highest value, is no cap per address, because offices and mobile carriers share one address", least: 1, most: 4096 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
     Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
@@ -92,6 +99,25 @@ pub static SETTINGS: [Setting; 17] = [
 /// files is some hundreds of KiB.)
 pub const MIN_SITE_MEMORY_BYTES: u64 = 1024 * 1024;
 
+/// The files the unit lets the proxy open (`LimitNOFILE`): the most connections the settings allow, and the files of the sites, the
+/// listeners and the logs, with room to spare.
+pub const UNIT_OPEN_FILES: u64 = 65_536;
+/// The files a proxy needs besides one for each connection: the listeners, the folders and files that are read for a request, the
+/// state files and the log. An estimate that was reasoned, not measured.
+pub const FILE_HEADROOM: u64 = 256;
+
+/// The soft limit of open files in the text of `/proc/self/limits`, `None` for a text that has no such line or "unlimited".
+#[must_use]
+pub fn open_files_in(limits_text: &str) -> Option<u64> {
+    let line = limits_text.lines().find(|line| line.starts_with("Max open files"))?;
+    line.strip_prefix("Max open files")?.split_whitespace().next()?.parse().ok()
+}
+
+/// The soft limit of open files of this process, where the system tells (Linux: `/proc/self/limits`).
+#[must_use]
+pub fn open_files_limit() -> Option<u64> {
+    open_files_in(&std::fs::read_to_string("/proc/self/limits").ok()?)
+}
 
 /// `seconds` made 80 to 120 percent of itself, by `seed`, and at least 1 second.
 #[must_use]
@@ -113,6 +139,7 @@ pub fn seed_of(path: &std::path::Path, round: u64) -> u64 {
     }
     seed ^ round.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
+
 impl Limits {
     /// Sets one cap by its name from text. The names of azproxy are [`SETTINGS`]; every other name is the
     /// file's (`container-bytes`, `entries`, `path-bytes`, `entry-bytes`, `unpacked-bytes`, `ratio`, `meta-bytes`), which
@@ -182,6 +209,35 @@ impl Limits {
     #[must_use]
     pub fn wait_spread(&self, failures: u32, seed: u64) -> u64 {
         spread(self.wait_seconds(failures), seed)
+    }
+
+    /// Whether one address may take every slot: `per_address` is not below the cap of all requests, which is how the default is.
+    #[must_use]
+    pub fn per_address_is_off(&self) -> bool {
+        self.per_address >= self.connections
+    }
+
+    /// The sentence of the 503 for one request more than `connections`.
+    #[must_use]
+    pub fn connections_sentence(&self) -> String {
+        format!("too many connections: the server answers at most {} at the same moment (its setting connections); try again", self.connections)
+    }
+
+    /// The sentence of the 503 for one request more than `per_address` from one address.
+    #[must_use]
+    pub fn per_address_sentence(&self) -> String {
+        format!("too many connections from your address: the server answers at most {} for one address (its setting per-address); finish the ones that are open, then try again", self.per_address)
+    }
+
+    /// Lowers `connections` to what `open_files` (the soft limit of open files) can carry, and says so: each connection holds a file,
+    /// and a count that the service cannot reach would be refused with `EMFILE` with no word of why. Gives the sentence when it lowered.
+    pub fn cap_by_open_files(&mut self, open_files: u64) -> Option<String> {
+        let room = usize::try_from(open_files.saturating_sub(FILE_HEADROOM)).unwrap_or(usize::MAX).max(1);
+        (self.connections > room).then(|| {
+            let was = self.connections;
+            self.connections = room;
+            format!("the setting connections={was} needs more open files than this service may have ({open_files}): the proxy takes {room} connections at the same moment; raise LimitNOFILE in the unit of the service to use the setting")
+        })
     }
 
     /// The memory one site may hold, in bytes: the total divided by the most sites there can be, so that the shares

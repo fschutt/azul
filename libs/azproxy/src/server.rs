@@ -596,7 +596,7 @@ impl Server {
             if count > self.limits.connections {
                 // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
                 if !self.mode.is_tls() {
-                    self.refuse(stream, "too many connections: try again");
+                    self.refuse(stream, &self.limits.connections_sentence());
                 }
                 drop(slot);
                 continue;
@@ -606,7 +606,7 @@ impl Server {
                     Some(held) => Some(held),
                     None => {
                         if !self.mode.is_tls() {
-                            self.refuse(stream, "too many connections from your address: finish the ones that are open, then try again");
+                            self.refuse(stream, &self.limits.per_address_sentence());
                         }
                         drop(slot);
                         continue;

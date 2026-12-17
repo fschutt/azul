@@ -181,7 +181,7 @@ fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections: try again"), "{refused}");
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections: the server answers at most 1 at the same moment (its setting connections)"), "{refused}");
     drop(holder);
     running.finish();
 }
@@ -786,7 +786,7 @@ fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_aga
     let second = TcpStream::connect(running.addr).unwrap();
     // The listener takes the connections in the order they came, so the third is met when both are counted.
     let refused = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
-    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address"), "{refused}");
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address") && refused.contains("at most 2 for one address (its setting per-address)"), "{refused}");
     // The refused connection leaves the count a moment after its answer was sent.
     for _ in 0..50 {
         if running.watch.open() == 2 {

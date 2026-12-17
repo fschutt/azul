@@ -132,8 +132,9 @@ fn the_cap_of_the_old_manifest_is_no_setting_any_more() {
 #[test]
 fn the_requests_for_one_address_are_set_inside_their_range() {
     let mut limits = Limits::default();
-    assert_eq!(limits.per_address, 8);
+    assert!(limits.per_address_is_off());
     limits.set("per-address", "3").unwrap();
+    assert!(!limits.per_address_is_off());
     assert_eq!((limits.per_address, limits.value_of("per-address")), (3, Some(3)));
     for value in ["0", "4097", "x"] {
         assert_eq!(limits.set("per-address", value).unwrap_err().exit, 64, "{value}");
@@ -186,6 +187,35 @@ fn a_record_is_valid_for_thirty_days_unless_the_setting_says_otherwise() {
 }
 
 #[test]
+fn the_defaults_hold_a_thousand_requests_and_set_no_cap_for_one_address() {
+    let limits = Limits::default();
+    assert_eq!((limits.connections, limits.per_address), (1024, 4096));
+    assert!(limits.per_address_is_off(), "an office or a mobile carrier shares one address");
+    let most_connections = SETTINGS.iter().find(|setting| setting.name == "connections").unwrap().most;
+    let most_per_address = SETTINGS.iter().find(|setting| setting.name == "per-address").unwrap().most;
+    assert_eq!(most_per_address, most_connections, "the default of per-address is its most, which no count of requests passes");
+    assert!(limits.connections as u64 + FILE_HEADROOM <= UNIT_OPEN_FILES, "the unit lets the proxy open the files of the default");
+    assert_eq!(limits.clone().cap_by_open_files(UNIT_OPEN_FILES), None, "the unit's limit does not lower the default");
+    let mut capped = Limits::default();
+    capped.set("per-address", "8").unwrap();
+    assert!(!capped.per_address_is_off());
+    let mut few = Limits::default();
+    few.set("connections", "5").unwrap();
+    assert!(few.per_address_is_off(), "a per-address of 4096 is above any cap of all requests");
+}
+
+#[test]
+fn a_503_names_the_setting_and_the_number_that_was_passed() {
+    let mut limits = Limits::default();
+    limits.set("connections", "300").unwrap();
+    limits.set("per-address", "7").unwrap();
+    let all = limits.connections_sentence();
+    assert!(all.starts_with("too many connections") && all.contains("at most 300") && all.contains("setting connections"), "{all}");
+    let one = limits.per_address_sentence();
+    assert!(one.starts_with("too many connections from your address") && one.contains("at most 7") && one.contains("setting per-address"), "{one}");
+}
+
+#[test]
 fn a_wait_is_spread_over_80_to_120_percent_and_is_never_less_than_a_second() {
     for seconds in [1u64, 5, 60, 900, 86_400] {
         let all: Vec<u64> = (0..500).map(|seed| spread(seconds, seed)).collect();
@@ -208,4 +238,30 @@ fn the_seed_of_a_look_differs_by_folder_and_by_the_count_of_looks() {
     assert_ne!(seed_of(a, 0), seed_of(b, 0));
     assert_ne!(seed_of(a, 0), seed_of(a, 1));
     assert_eq!(seed_of(a, 5), seed_of(a, 5));
+}
+
+#[test]
+fn the_open_file_limit_is_read_from_the_text_of_the_system() {
+    let text = "Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax open files            4096                 524288               files     \nMax locked memory         8388608              8388608              bytes     \n";
+    assert_eq!(open_files_in(text), Some(4096));
+    assert_eq!(open_files_in("Max open files            unlimited            unlimited            files\n"), None);
+    assert_eq!(open_files_in(""), None);
+    assert_eq!(open_files_in("Max open files\n"), None);
+}
+
+#[test]
+fn connections_are_lowered_to_what_the_open_files_carry_and_the_sentence_names_the_unit() {
+    let mut limits = Limits::default();
+    limits.set("connections", "4096").unwrap();
+    let said = limits.cap_by_open_files(1024).unwrap();
+    assert_eq!(limits.connections, 1024 - FILE_HEADROOM as usize);
+    assert!(said.contains("connections=4096") && said.contains("1024") && said.contains("768") && said.contains("LimitNOFILE"), "{said}");
+    assert_eq!(limits.cap_by_open_files(1024), None, "the cap is as low as the room allows");
+    let mut roomy = Limits::default();
+    roomy.set("connections", "4096").unwrap();
+    assert_eq!(roomy.cap_by_open_files(UNIT_OPEN_FILES), None);
+    assert_eq!(roomy.connections, 4096);
+    let mut tiny = Limits::default();
+    assert!(tiny.cap_by_open_files(10).is_some());
+    assert_eq!(tiny.connections, 1, "at least one request is answered");
 }

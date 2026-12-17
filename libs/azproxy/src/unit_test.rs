@@ -74,3 +74,13 @@ fn a_name_that_is_no_instance_is_refused_before_any_name_is_made_from_it() {
         assert!(Instance::new(Some(good)).is_ok(), "{good:?}");
     }
 }
+
+#[test]
+fn the_unit_lets_the_service_open_enough_files_for_the_connections_the_settings_allow() {
+    let text = unit_text("/var/lib/azproxy", &Instance::default()).unwrap();
+    assert_eq!(text.lines().filter(|line| *line == "LimitNOFILE=65536").count(), 1, "{text}");
+    let most = crate::limits::SETTINGS.iter().find(|setting| setting.name == "connections").unwrap().most;
+    assert!(most + crate::limits::FILE_HEADROOM <= crate::limits::UNIT_OPEN_FILES, "the most that connections can be fits the files of the unit");
+    let service = text.find("[Service]").unwrap();
+    assert!(text.find("LimitNOFILE").unwrap() > service, "the line is in the section of the service");
+}

@@ -104,6 +104,7 @@ pub fn unit_text(root: &str, instance: &Instance) -> Result<String, Failure> {
     let user = instance.user();
     let config = instance.config_path();
     let which = instance.name().map_or_else(String::new, |name| format!(" (instance {name})"));
+    let open_files = crate::limits::UNIT_OPEN_FILES;
     Ok(format!(
         "[Unit]
 Description=azproxy: serves the newest verified .sdt file of a drive as static pages{which}
@@ -119,6 +120,7 @@ ExecStart={BINARY_PATH} serve --config {config} --root {root}
 Restart=on-failure
 RestartSec=5
 UMask=0077
+LimitNOFILE={open_files}
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

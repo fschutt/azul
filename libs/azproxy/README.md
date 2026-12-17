@@ -80,8 +80,10 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   the higher `q` and `br` when they are equal. A `Range` of one span is a 206 with `Content-Range` and a span after the end is a 416.
   A matching `If-None-Match` is a 304. A page that declares `requires = ["cross-origin-isolation"]` gets
   `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
-* Visitors: one address (an IPv6 address by its /64) has at most `per-address` connections (8 by default) at the same moment, and
-  a response has `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few
+* Visitors: the proxy answers at most `connections` requests at the same moment (1024 by default; the unit lets it open 65536
+  files). One address (an IPv6 address by its /64) has no cap of its own by default, because offices and mobile carriers share one
+  address; a lower `per-address` caps each address. The 503 for one request more names the setting. A response has
+  `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few
   bytes at a time is cut off at that time, and its place is free again. `azproxy status` shows the connections that are open and
   the address with the most, counted every five seconds.
 * A proxy of the first version kept its files in the state folder itself. When the new version starts and finds them, it

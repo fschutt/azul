@@ -114,8 +114,12 @@ fn ago_says_the_largest_unit() {
 }
 
 fn show(proxy: &Store, config: &Config, now: u64, only: Option<&str>) -> String {
+    show_with(proxy, config, &Limits::default(), now, only)
+}
+
+fn show_with(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: Option<&str>) -> String {
     let mut out = Vec::new();
-    status(proxy, config, &Limits::default(), now, only, &mut out).unwrap();
+    status(proxy, config, limits, now, only, &mut out).unwrap();
     lines(out).join("\n")
 }
 
@@ -148,7 +152,12 @@ fn the_connections_that_are_open_are_shown_while_the_proxy_counts_them() {
     assert!(!show(&proxy, &config, 1000, None).contains("connections"), "no count yet");
     crate::status::Connections { checked: 990, open: 5, addresses: vec![("203.0.113.7".to_string(), 3), ("2001:db8::/64".to_string(), 2)] }.save(&proxy).unwrap();
     let text = show(&proxy, &config, 1000, None);
-    assert!(text.contains("connections   5 open now (at most 64 for each listener, setting connections); the address with the most is 203.0.113.7 with 3 (at most 8 for one address, setting per-address)"), "{text}");
+    assert!(text.contains("connections   5 open now (at most 1024 for each listener, setting connections); the address with the most is 203.0.113.7 with 3 (no cap for one address: setting per-address)"), "{text}");
+    let capped = Config { root: dir.path().to_path_buf(), ..Config::default() };
+    let mut limits = Limits::default();
+    limits.set("per-address", "8").unwrap();
+    let text = show_with(&proxy, &capped, &limits, 1000, None);
+    assert!(text.contains("(at most 8 for one address, setting per-address)"), "{text}");
     assert!(!show(&proxy, &config, 2000, None).contains("connections"), "the count of a proxy that stopped is not shown");
 }
 

@@ -516,7 +516,7 @@ pub fn command_help(command: &Command) -> String {
 /// The text of `azproxy help limits`: every cap, its value now, its range, and how to change it.
 #[must_use]
 pub fn limits_help() -> String {
-    format!("Caps. A number over its cap is refused with a sentence that names the setting; nothing crashes. Change one for a run with --limit NAME=VALUE (serve and sync).\n\n  name                         now   range               what it caps\n{}\nThe container caps take digits, or digits with k, m or g.\n", Limits::default().describe())
+    format!("Caps. A number over its cap is refused with a sentence that names the setting; nothing crashes. Change one for a run with --limit NAME=VALUE (serve and sync).\n\n  name                         now   range               what it caps\n{}\nThe container caps take digits, or digits with k, m or g.\n\nThe service unit lets the proxy open {} files (LimitNOFILE), and each request that is answered holds one: the default of {} requests at the same moment leaves room for the files of the sites. A request over the cap gets a 503 that names the setting. One address has no cap of its own by default (per-address is {}, the most it can be), because offices and mobile carriers share one address; a lower value caps each address.\n", Limits::default().describe(), crate::limits::UNIT_OPEN_FILES, Limits::default().connections, Limits::default().per_address)
 }
 
 #[cfg(test)]
