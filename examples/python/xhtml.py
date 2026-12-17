@@ -40,10 +40,11 @@ def layout(data, info):
     except OSError as err:
         return error_dom(str(err))
 
-    parsed = Xml.from_str(src)
-    if parsed.is_ok():
-        return Dom.create_from_parsed_xml(parsed.as_ok())
-    return error_dom(str(parsed.as_err()))
+    try:
+        parsed = Xml.from_str(src)
+    except XmlErrorException as err:
+        return error_dom(str(err))
+    return Dom.create_from_parsed_xml(parsed)
 
 app = App.create(None, AppConfig.create())
 window = WindowCreateOptions.create(layout)
