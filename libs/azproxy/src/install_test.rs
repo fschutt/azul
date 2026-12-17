@@ -287,7 +287,7 @@ fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the
     let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
     assert!(script.contains("<<'AZPROXY_CONTROL_KEY_END'\nazproxy-control-public 1\nsuite 3\nkey 00ff\nAZPROXY_CONTROL_KEY_END\n"), "{script}");
     let keygen = script.find("keygen --root").unwrap();
-    let trust = script.find("trust \"$STAGE/owner-control.pub\" --root \"$ROOT\"").unwrap();
+    let trust = script.find("trust \"$ROOT/control/owner-control.pub\" --root \"$ROOT\"").unwrap();
     let chown = script.find("chown -R").unwrap();
     assert!(keygen < trust && trust < chown, "the folder of the key is made by the user of the proxy: {script}");
     for word in ["CONTROL=set", "CONTROL=unchanged", "CONTROL=other", "AZ-ERROR=trust"] {
@@ -343,7 +343,7 @@ fn the_scripts_of_an_instance_use_its_own_names_and_none_of_the_first_proxy() {
         "if ! id azproxy-two >/dev/null 2>&1; then\n",
         "--shell /usr/sbin/nologin azproxy-two\n",
         "install -d -m 0700 -o azproxy-two -g azproxy-two \"$ROOT\"\n",
-        "chown -R azproxy-two:azproxy-two \"$ROOT\"\n",
+        "chown -R -h azproxy-two:azproxy-two \"$ROOT\"\n",
         "print-unit --root \"$ROOT\" --instance two > \"$STAGE/unit\"\n",
         "systemctl enable azproxy-two.service",
         "systemctl start azproxy-two.service",

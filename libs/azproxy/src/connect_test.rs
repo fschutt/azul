@@ -132,10 +132,10 @@ mod remote {
         let script = connect_script(&bundle, Some("pages.test"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\nazproxy-place 1\nfolder /srv/drive\nobject a.sdt\nfollow latest\nAZPROXY_END_ABABABABABABABAB\n"), "{script}");
         assert!(script.contains("{\"x\":1}\n"));
-        assert!(script.contains("install -m 0600 -o azproxy -g azproxy \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\""));
+        assert!(script.contains("az_put 0600 \"$ROOT/sites/$SITE/drive.json\" < \"$TMP/drive\""));
         assert!(script.contains("systemctl restart azproxy.service"));
         assert!(script.contains("AZ-ERROR=not-installed"));
-        assert!(script.contains("SITE=pages.test\n") && script.contains("\"$TMP/place\" \"$ROOT/sites/$SITE/place.txt\""), "{script}");
+        assert!(script.contains("SITE=pages.test\n") && script.contains("az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\""), "{script}");
         assert!(script.contains("status --root \"$ROOT\" --site \"$SITE\""), "{script}");
         assert!(!script.contains("$ROOT/place.txt") && !script.contains("$ROOT/drive.json"), "nothing is written outside the folder of the site: {script}");
     }
@@ -266,7 +266,7 @@ mod instance {
     #[test]
     fn the_script_of_an_instance_uses_its_own_folder_user_service_and_settings() {
         let script = connect_script(&bundle(), Some("pages.test"), &two(), &mut SeqRng::new(&[0xab; 64])).unwrap();
-        for line in ["ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$TMP/place\"", "systemctl restart azproxy-two.service", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+        for line in ["ROOT=/var/lib/azproxy-two\n", "AS='runuser -u azproxy-two --'", "az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\"", "systemctl restart azproxy-two.service", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
         for never in ["azproxy.service", "ROOT=/var/lib/azproxy\n", "-o azproxy -g", "azproxy.conf"] {

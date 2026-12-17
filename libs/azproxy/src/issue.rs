@@ -144,7 +144,7 @@ pub(crate) mod remote_issue {
         control::RESTART_HINT,
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{link_guard, pick, privilege_line, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         unit::{Instance, BINARY_PATH},
     };
 
@@ -170,22 +170,25 @@ pub(crate) mod remote_issue {
             String::new()
         };
         Ok(format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\n\
+            "set -eu\n{privilege}\
              ROOT={root}\nBIN={BINARY_PATH}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
+             {guard}{FILE_FUNCTIONS}\
              TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n\
              cat > \"$TMP/records.txt\" <<'{word}'\n{bundle}{newline}{word}\n\
-             $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/control\"\n\
-             $SUDO install -m 0600 -o {user} -g {user} \"$TMP/records.txt\" \"$ROOT/control/incoming.txt\"\n\
+             az_dir \"$ROOT/control\"\n\
+             az_put 0600 \"$ROOT/control/incoming.txt\" < \"$TMP/records.txt\"\n\
              RC=0\n\
              OUT=$($AS \"$BIN\" apply \"$ROOT/control/incoming.txt\" --root \"$ROOT\" </dev/null 2>&1) || RC=$?\n\
-             $SUDO rm -f \"$ROOT/control/incoming.txt\"\n\
+             az_rm \"$ROOT/control/incoming.txt\"\n\
              echo \"AZ-RC=$RC\"\n\
              printf '%s\\n' \"$OUT\" | while IFS= read -r LINE; do echo \"AZ-LINE=$LINE\"; done\n\
              {restart}\
              echo 'AZ-STATE=changed'\n",
             root = sh_quote(&root),
             newline = if bundle.ends_with('\n') { "" } else { "\n" },
+            privilege = privilege_line(&user),
+            guard = link_guard("\"$ROOT\" \"$ROOT/control\""),
         ))
     }
 

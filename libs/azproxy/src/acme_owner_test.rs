@@ -292,7 +292,13 @@ mod ssh_flow {
         for step in [Step::Check, Step::Arm, Step::Go] {
             let script = script(&plan, &Instance::default(), step, &mut SeqRng::new(&[0xab; 64])).unwrap();
             parses(&script);
-            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@"] {
+            for line in script.lines().filter(|line| line.contains("$ROOT")) {
+                for command in ["install", "mv", "rm", "chown", "cp", "tee", "mkdir"] {
+                    assert!(!line.trim_start().starts_with(&format!("$SUDO {command}")), "{step:?}: the folder of the proxy is written as the user of the proxy, not as root: {line}");
+                }
+            }
+            assert!(script.contains("az_put 0600 ") || step == Step::Check, "{step:?}: the files of the folder of the proxy are written through the functions");
+            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@", "@PRIVILEGE@", "@FUNCTIONS@"] {
                 assert!(!script.contains(placeholder), "{step:?}: {placeholder} was not replaced\n{script}");
             }
             for line in script.lines().filter(|line| line.contains("$BIN") || line.contains("$SUDO")) {
@@ -315,9 +321,9 @@ mod ssh_flow {
         let (hold, key, acme_txt) = (arm.find("acme-hold\"").unwrap(), arm.find("account.key\"").unwrap(), arm.find("acme.txt\"").unwrap());
         assert!(hold < key && key < acme_txt, "the hold first, the settings (which make a server answer) last\n{arm}");
         assert!(arm.find("acme-check").unwrap() < hold, "the pair is checked before anything is put in place");
-        assert!(arm.contains("install -m 0600 -o azproxy -g azproxy \"$TMP/key\"") && arm.contains("install -d -m 0700 -o azproxy -g azproxy"), "{arm}");
+        assert!(arm.contains("az_put 0600 \"$ROOT/acme/account.key\" < \"$TMP/key\"") && arm.contains("az_dir \"$ROOT/sites\""), "{arm}");
         let go = script(&plan, &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
-        assert!(go.contains("rm -f \"$ROOT/sites/$SITE/state/acme-hold\""), "{go}");
+        assert!(go.contains("az_rm \"$ROOT/sites/$SITE/state/acme-hold\""), "{go}");
         assert!(go.contains(&format!("seq 1 {}", plan.wait_seconds / 2)));
         assert!(go.contains("if [ 0 = 1 ]") && !go.contains("if [ 1 = 1 ]"));
         let renew = script(&plan_of(&dir, true), &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();

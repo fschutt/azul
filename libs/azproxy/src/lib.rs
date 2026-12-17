@@ -95,3 +95,6 @@ mod pki;
 #[cfg(all(test, feature = "install"))]
 #[path = "scripted_test.rs"]
 mod scripted;
+#[cfg(all(test, feature = "install", unix))]
+#[path = "shells_test.rs"]
+mod shells;

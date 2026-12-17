@@ -10,6 +10,24 @@ fn the_unit_runs_the_program_as_its_own_user_with_the_least_power() {
 }
 
 #[test]
+fn the_unit_limits_the_system_calls_and_hides_what_the_program_has_no_use_for() {
+    let text = unit_text("/var/lib/azproxy", &Instance::default()).unwrap();
+    for line in [
+        "SystemCallFilter=@system-service",
+        "ProtectKernelLogs=true",
+        "ProtectClock=true",
+        "ProtectHostname=true",
+        "ProtectProc=invisible",
+        "ProcSubset=pid",
+        "RestrictSUIDSGID=true",
+        "MemoryDenyWriteExecute=true",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+    ] {
+        assert_eq!(text.lines().filter(|l| *l == line).count(), 1, "{line}\n{text}");
+    }
+}
+
+#[test]
 fn a_root_that_could_change_a_line_of_the_unit_is_refused() {
     for bad in ["", "var/lib/azproxy", "/var/lib/my proxy", "/var/../etc", "/var/lib/%h", "/a\nExecStart=/bin/sh", "/x;y"] {
         assert_eq!(unit_text(bad, &Instance::default()).unwrap_err().exit, 64, "{bad:?}");

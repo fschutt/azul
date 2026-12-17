@@ -192,6 +192,8 @@ pub fn discover(settings: &DiscoverSettings) -> Result<Vec<Found>, Failure> {
             Err(error) if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionReset) => continue,
             Err(error) => return Err(Failure::io("the LAN socket", &error)),
         };
+        // The source address says only that the datagram came from a local network: any machine there can announce any name. The host key
+        // that `install --lan` shows and asks about (or `--host-key`) is what tells the right machine.
         if size > MAX_DATAGRAM || !is_lan_address(from.ip()) {
             continue;
         }
