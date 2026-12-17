@@ -382,7 +382,7 @@ impl Site<'_> {
     fn crumbs(&self, module: Option<&str>) -> String {
         let version = self.version;
         let tail = match module {
-            Some(m) => format!(" <span aria-hidden=\"true\">/</span> {m}"),
+            Some(m) => format!(" <span aria-hidden=\"true\">/</span> <span data-i18n-code>{m}</span>"),
             None => String::new(),
         };
         let version_link = if module.is_some() {
@@ -404,7 +404,7 @@ impl Site<'_> {
         }
         let version = self.version;
         let mut out = format!(
-            "            <nav class=\"api-pager\" aria-label=\"Pages of {}\"><span \
+            "            <nav class=\"api-pager\" aria-label=\"Pages of {}\" data-i18n-code><span \
              class=\"api-part\">pages</span>",
             module.name
         );
