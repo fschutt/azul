@@ -323,7 +323,7 @@ fn a_closed_host_costs_one_line_and_no_wait_for_the_crates_after() {
     eprintln!("closed: the first lookup took {first_ms} ms and said one line; 20 more lookups took {rest_ms} ms and said none");
     assert!(first_ms < 3000 && rest_ms < 1000, "{first_ms} ms and {rest_ms} ms");
     let marker: u64 = fs::read_to_string(dir.join("remote-down")).unwrap().trim().parse().unwrap();
-    assert!(marker > cache::now_s() && marker <= cache::now_s() + BACK_OFF_S);
+    assert!(marker > crate::clock::now_s() && marker <= crate::clock::now_s() + BACK_OFF_S);
     // one line only: the store that found the failure said it, the others did not
     let a = store(&url, &dir, 4);
     let _ = a.entries("0-abcdef12");
@@ -353,7 +353,7 @@ fn a_slow_host_is_given_up_at_the_timeout_and_the_next_crates_do_not_wait() {
     assert!(rest_ms < 500, "{rest_ms} ms");
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     // a minute later the host is asked again
-    let later = store(&server.url, &dir, 1).with_clock(Box::new(|| cache::now_s() + BACK_OFF_S + 1));
+    let later = store(&server.url, &dir, 1).with_clock(Box::new(|| crate::clock::now_s() + BACK_OFF_S + 1));
     assert!(!later.marked_down());
 }
 
@@ -399,7 +399,7 @@ fn a_request_that_got_an_error_is_made_once_more_and_a_host_that_is_down_is_aske
     }
     assert_eq!(down.requests.load(Ordering::SeqCst), 2, "the marker of the minute keeps the other processes from asking");
     // a minute later it is asked again
-    let later = store(&down.url, &dir, 2).with_clock(Box::new(|| cache::now_s() + BACK_OFF_S + 1));
+    let later = store(&down.url, &dir, 2).with_clock(Box::new(|| crate::clock::now_s() + BACK_OFF_S + 1));
     assert!(!later.marked_down());
 }
 
@@ -699,7 +699,7 @@ fn a_429_on_a_part_ends_the_fetch_of_the_file_with_one_line_and_no_error_and_no_
     }
     assert_eq!(server.requests.load(Ordering::SeqCst), asked);
     // half a minute later it is asked again
-    let later = store(&server.url, &dir, 4).with_clock(Box::new(|| cache::now_s() + LIMITED_BACK_OFF_S + 1));
+    let later = store(&server.url, &dir, 4).with_clock(Box::new(|| crate::clock::now_s() + LIMITED_BACK_OFF_S + 1));
     let _ = later.entries(&w.key).unwrap();
     assert_eq!(server.requests.load(Ordering::SeqCst), asked + 1);
 }

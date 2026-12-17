@@ -504,7 +504,7 @@ pub fn command(store: &Store, node_name: &str, offer: Offer, secrets: &BTreeSet<
     let github = Github::new(store, &node, &RealGh);
     let repo = GitRepo::open(store, &offer.root, &node)?;
     let keep = crate::forge::folder(store).join(&node.name).join("runs");
-    run(&github, &repo, &offer, &extras, &keep, crate::forge::now_s())
+    run(&github, &repo, &offer, &extras, &keep, crate::clock::now_s())
 }
 
 #[cfg(test)]

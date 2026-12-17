@@ -1,5 +1,5 @@
 use super::*;
-use crate::job::now_ms;
+use crate::clock::now_ms;
 
 fn folder(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("pack-{name}-{}-{}", std::process::id(), now_ms()));

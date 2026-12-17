@@ -25,7 +25,8 @@ use swarm_discovery::{Discoverer, DropGuard, IpClass, Peer};
 
 use crate::{
     follow::Estimate,
-    job::{now_ms, Job, Store},
+    clock::now_ms,
+    job::{Job, Store},
     node::{self, Node},
     plan,
     workflow::{Arch, Os},

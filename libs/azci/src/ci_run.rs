@@ -1070,7 +1070,7 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
 /// What the compile cache did since `since_s`, as the one line a build ends with; `None` when it did no compile and no hit.
 fn compile_cache_line(since_s: u64) -> Option<String> {
     let config = crate::rustc_cache::Config::from_env().ok()?;
-    let rows = config.meta_log().read(crate::cache::now_s());
+    let rows = config.meta_log().read(crate::clock::now_s());
     crate::cache_meta::summary_line(&crate::cache_meta::summarize(&rows, since_s))
 }
 
@@ -1090,7 +1090,7 @@ pub fn expected_compile(root: &Path, entries: &[Entry]) -> Option<(crate::cache_
     } else {
         Vec::new()
     };
-    let stats = crate::cache_meta::aggregate(&config.meta_log().read(crate::cache::now_s()), &kept);
+    let stats = crate::cache_meta::aggregate(&config.meta_log().read(crate::clock::now_s()), &kept);
     let cpu = crate::cache_meta::cpu_class();
     Some((crate::cache_meta::expected_compile(&packages, &stats, &cpu), cpu))
 }
@@ -1179,7 +1179,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     }
     let Some(run) = run else { return Err("a run has no code".to_string()) };
     let began = Instant::now();
-    let began_s = crate::cache::now_s();
+    let began_s = crate::clock::now_s();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut spawner = Spawner {
         exe,

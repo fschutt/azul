@@ -22,7 +22,8 @@ use crate::{
     agent, exit_code,
     hook::{self, Hook},
     say,
-    job::{now_ms, seconds, Code, Job, State, Status, Store},
+    clock::now_ms,
+    job::{seconds, Code, Job, State, Status, Store},
 };
 
 /// The exit code of `wait` and `run --and-wait` while a job still runs: call it again.

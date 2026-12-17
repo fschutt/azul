@@ -4,7 +4,7 @@ use super::*;
 fn store(name: &str) -> Store {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-tests")
-        .join(format!("{name}-{}-{}", std::process::id(), crate::job::now_ms()));
+        .join(format!("{name}-{}-{}", std::process::id(), crate::clock::now_ms()));
     Store { root }
 }
 

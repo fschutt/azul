@@ -22,6 +22,7 @@ use iroh::EndpointId;
 use serde_json::json;
 
 use crate::{
+    clock::now_s,
     job::{Job, Spec, Status, Store},
     remote::{self, Record},
 };
@@ -38,7 +39,7 @@ use super::{
     remote::{follow_in, Setup},
     scratch, signed,
     serve::{Config, Server},
-    util::{hex, now_s, Home},
+    util::{hex, Home},
     wire::{recv_json, send_json, text},
 };
 

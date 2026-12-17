@@ -2,7 +2,7 @@ use super::*;
 use std::{cell::RefCell, collections::VecDeque};
 
 fn scratch(name: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = crate::clock::now_ns();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-forge-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
     path

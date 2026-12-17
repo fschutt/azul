@@ -28,7 +28,8 @@ use std::{
 use azul_crypto::hash::HashRole;
 
 use crate::{
-    job::{now_ms, Job, Status, Store},
+    clock::now_ms,
+    job::{Job, Status, Store},
     native::Allowed,
     cgroup, private, secrets,
 };

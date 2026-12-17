@@ -11,6 +11,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
+    clock::now_s,
     job::Store,
     mesh::{firewall, listener, settings},
     node::{parse_target, Node},
@@ -22,7 +23,7 @@ use super::{
     devices::{self, clean_name},
     endpoint::{self, Lan},
     keys, names, pair,
-    util::{now_s, Home},
+    util::Home,
 };
 
 /// The network of this machine as its list says.

@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use super::*;
-use crate::job::{now_ms, Code, Spec};
+use crate::clock::now_ms;
+use crate::job::{Code, Spec};
 
 /// The job of a small number, as a code.
 fn c(n: u64) -> Code {

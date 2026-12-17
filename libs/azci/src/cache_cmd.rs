@@ -306,7 +306,7 @@ fn stats(args: &[String]) -> Result<u8, String> {
     let tally = rustc_cache::tally(&log);
     let looked = tally.hits + tally.misses;
     let rate = if looked == 0 { 0.0 } else { tally.hits as f64 * 100.0 / looked as f64 };
-    let rows = config.meta_log().read(cache::now_s());
+    let rows = config.meta_log().read(crate::clock::now_s());
     let crates = cache_meta::aggregate(&rows, &local.read_entries());
     let shown = match option_value(args, "--crates")? {
         Some(n) => n.parse::<usize>().map_err(|_| format!("--crates {n:?} is no number"))?.min(cache_meta::MOST_CRATES),
@@ -399,7 +399,7 @@ fn summary(args: &[String]) -> Result<u8, String> {
         Some(text) => crate::logs::parse_since(&text)? / 1000,
         None => 3600,
     };
-    let now = cache::now_s();
+    let now = crate::clock::now_s();
     let found = cache_meta::summarize(&config.meta_log().read(now), now.saturating_sub(ago_s));
     match cache_meta::summary_line(&found) {
         Some(line) => say(&line),
@@ -417,7 +417,7 @@ fn pool_line(config: &Config) -> String {
             "pool list: epoch {} (issued at {}{}), {} signers, {} of them must agree: {}",
             pool.epoch,
             pool.issued_s,
-            pool.age_note(cache::now_s()).map_or_else(String::new, |note| format!(", {note}")),
+            pool.age_note(crate::clock::now_s()).map_or_else(String::new, |note| format!(", {note}")),
             pool.ids().len(),
             trust.quorum(),
             pool.ids().join(" ")
@@ -463,7 +463,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
     match args.split_first() {
         Some((word, rest)) if word == "text" => {
             let mut serial = None;
-            let mut issued = cache::now_s();
+            let mut issued = crate::clock::now_s();
             let mut files = Vec::new();
             let mut at = 0;
             while at < rest.len() {
@@ -511,9 +511,9 @@ fn remote_line(config: &Config) -> String {
     let Some(remote) = cache_http::remote_from(&get, cache_trust::release_key().is_ok()) else {
         return "shared cache: off (AZCI_CACHE_REMOTE names its address)".to_string();
     };
-    let down = fs::read_to_string(config.dir.join("remote-down")).ok().and_then(|t| t.trim().parse::<u64>().ok()).filter(|until| *until > cache::now_s());
+    let down = fs::read_to_string(config.dir.join("remote-down")).ok().and_then(|t| t.trim().parse::<u64>().ok()).filter(|until| *until > crate::clock::now_s());
     let state = match down {
-        Some(until) => format!("marked not reachable for {} more seconds", until - cache::now_s()),
+        Some(until) => format!("marked not reachable for {} more seconds", until - crate::clock::now_s()),
         None => "no failure in the last minute".to_string(),
     };
     format!("shared cache: {}, a request waits at most {} s (the first request of a process {} s), {state}; the host counts the hits of each entry (azci cache evict reads them)", remote.url, remote.seconds, remote.seconds * cache_http::FIRST_WAIT_FACTOR)
@@ -671,7 +671,7 @@ fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
         "gc" => {
             let config = config_of(rest)?;
             let local = LocalStore::open(&config.dir, config.limit_bytes)?;
-            let removed = local.enforce() + config.meta_log().prune(cache::now_s());
+            let removed = local.enforce() + config.meta_log().prune(crate::clock::now_s());
             say(&format!("removed {removed} files; {} used of {}", megabytes(local.usage().bytes), megabytes(local.limit_bytes())));
             Ok(0)
         }

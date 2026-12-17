@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use serde_json::Value;
@@ -42,10 +42,6 @@ const MOST_WAIT_S: u64 = 4 * 3600;
 const HOUR_S: u64 = 3600;
 /// GitHub takes 65535 characters in an input of a dispatch.
 const MOST_COMMAND_BYTES: usize = 60_000;
-
-pub fn now_s() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // the node
@@ -638,7 +634,7 @@ impl<'a> Github<'a> {
             cache: dir_of(store, &node.name).join("cache"),
             poll: Duration::from_secs(LEAST_POLL_S),
             pause: Duration::from_secs(PAUSE_TO_FIND_S),
-            clock: now_s,
+            clock: crate::clock::now_s,
         }
     }
 
@@ -904,7 +900,7 @@ fn list(store: &Store) {
     }
     for name in names {
         if let Ok(node) = ForgeNode::load(store, &name) {
-            let now = now_s();
+            let now = crate::clock::now_s();
             let github = Github::new(store, &node, &RealGh);
             let limits = github.limits();
             crate::say(&format!(

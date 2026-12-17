@@ -23,6 +23,7 @@ use std::{io::BufRead, sync::Arc, time::Duration};
 use serde_json::{json, Value};
 
 use crate::{
+    clock::now_s,
     job::Store,
     mesh::{firewall, listener, settings},
 };
@@ -39,7 +40,7 @@ use super::{
     limits::*,
     pair, release,
     serve::{self, Config, Server},
-    util::{now_s, s, Home},
+    util::{s, Home},
 };
 
 /// `azci mesh ...`, `azci node requests|accept|refuse|ask ...` and `azci join|requests|accept|refuse ...`.

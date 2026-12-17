@@ -7,7 +7,8 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{
-    job::{now_ms, Code, Job, Spec, State, Status, Store},
+    clock::now_ms,
+    job::{Code, Job, Spec, State, Status, Store},
     runner,
     speculate::{apply, changes, copy_tree, read_trace, scan, Change, Reads},
 };

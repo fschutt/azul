@@ -12,7 +12,8 @@ use std::{
 
 use crate::{
     github,
-    job::{now_ms, Spec, Status, Store},
+    clock::now_ms,
+    job::{Spec, Status, Store},
     lost::{self, Health},
     profile::Back,
     runner, runtime,

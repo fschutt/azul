@@ -33,6 +33,7 @@ mod cache_store;
 mod cache_trust;
 mod catalogue;
 mod check;
+mod clock;
 mod artifact;
 mod artifact_guard;
 mod atoms;
@@ -355,7 +356,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         }
         "status" => {
             let job = job_named(&store, rest)?;
-            if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, job::now_ms(), agent::Advice::Cli) {
+            if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, clock::now_ms(), agent::Advice::Cli) {
                 say(&text);
                 return Ok(follow::STILL_RUNNING);
             }
@@ -670,7 +671,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     let cx = jobhook::Cx { store, effects: &real, hook_timeout: jobhook::HOOK_TIMEOUT, config: &config };
     // the fast path: whatever way this function is left, a job that has ended is delivered; the process of `hook-run` is the guarantee
     let _guard = intent.as_ref().map(|_| jobhook::Guard::new(&cx, job.clone()));
-    if let Some(hint) = agent::hint_once(store, &caller, job::now_ms()) {
+    if let Some(hint) = agent::hint_once(store, &caller, clock::now_ms()) {
         eprintln!("{hint}");
     }
     if intent.as_ref().is_some_and(|i| i.parks()) {
@@ -909,7 +910,7 @@ fn list_jobs(store: &Store, caller: &agent::Caller, node: Option<&str>) {
         say(&format!("... and {left} older (azci status CODE shows one)"));
     }
     let (config, _notes) = agentcfg::Config::load(&store.root);
-    if let Some(line) = ghwatch::status_line(store, &config, job::now_ms()) {
+    if let Some(line) = ghwatch::status_line(store, &config, clock::now_ms()) {
         say(&line);
     }
 }
@@ -1106,7 +1107,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
         result.code
     ));
     let mut state = State::new(Status::Running);
-    state.started_ms = job::now_ms();
+    state.started_ms = clock::now_ms();
     let began = Instant::now();
     let mut ended = 0;
     let mut lost = Vec::new();
@@ -1178,7 +1179,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     let passed = outcomes.iter().all(|o| o.passed);
     state.status = if passed { Status::Passed } else { Status::Failed };
     state.exit = Some(i32::from(!passed));
-    state.ended_ms = job::now_ms();
+    state.ended_ms = clock::now_ms();
     result.write_state(&state).map_err(|e| e.to_string())?;
     say(&split::report(&steps, &outcomes, wall_ms, runners.len() * each));
     for line in &lost {

@@ -15,7 +15,8 @@ use std::{
 };
 
 use crate::{
-    job::{now_ms, Job, State, Status, Store},
+    clock::{now_ms, now_s},
+    job::{Job, State, Status, Store},
     remote::{self, Record},
 };
 
@@ -25,7 +26,7 @@ use super::{
     endpoint::{self, Bound, Lan},
     keys::{self, Identity},
     limits::*,
-    util::{now_s, Home},
+    util::Home,
 };
 
 /// What the follower takes from the machine: the folder of the mesh files, the key, and how it looks for the box.

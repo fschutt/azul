@@ -12,7 +12,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use serde_json::{json, Value};
@@ -119,10 +119,6 @@ pub fn parse_peak_kb(text: &str, mac: bool) -> Option<u64> {
     text.lines().rev().map(str::trim).find(|l| !l.is_empty())?.parse().ok()
 }
 
-fn now_ms() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
-}
-
 /// One measured compile: made before the compiler starts, finished when it is done.
 pub struct Plan {
     file: PathBuf,
@@ -160,7 +156,7 @@ impl Plan {
             env,
             added: Vec::new(),
             started: Instant::now(),
-            start_ms: now_ms(),
+            start_ms: u128::from(crate::clock::now_ms()),
         })
     }
 

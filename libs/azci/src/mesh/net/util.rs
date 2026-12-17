@@ -1,19 +1,13 @@
-//! Small things every part of the mesh uses: the folder of its files, hex, the clock. The folder is a value that the commands pass down.
+//! Small things every part of the mesh uses: the folder of its files and hex. The folder is a value that the commands pass down.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// An error of any library as the text the commands of AzCI pass on.
 pub fn s<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
-}
-
-/// Seconds since 1970 by this machine's clock.
-pub fn now_s() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Lower case hex.

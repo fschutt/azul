@@ -124,10 +124,6 @@ fn valid_output_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
-pub fn now_s() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 /// Who made an entry. Nothing here is a user's name, home folder or host name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Producer {
@@ -634,7 +630,7 @@ impl LocalStore {
         }
         // blobs no entry names (a store that was cut short). A blob written a moment ago is waiting
         // for its entry (another process is between the two writes), so it stays.
-        let now = now_s();
+        let now = crate::clock::now_s();
         for (name, (path, size, modified)) in sizes {
             let waiting = now.saturating_sub(modified) < WAITING_FOR_ITS_ENTRY_S;
             if users.get(&name).copied().unwrap_or(0) == 0 && !waiting && fs::remove_file(&path).is_ok() {

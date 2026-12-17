@@ -135,7 +135,7 @@ fn stamp_of(file: &Path) -> Option<Stamp> {
 
 /// The seconds since 1970 on the clock of this machine; 0 when the clock lies before 1970, so that every file is too young.
 fn now_s() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+    i64::try_from(crate::clock::now_s()).unwrap_or(0)
 }
 
 /// Whether the Wasmer under the data folder is the build the manifest pins: it is there, the digest kept when it came from the

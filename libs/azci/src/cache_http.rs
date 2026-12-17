@@ -253,7 +253,7 @@ impl HttpStore {
             strict,
             release,
             manage_pool_list,
-            clock: Box::new(cache::now_s),
+            clock: Box::new(crate::clock::now_s),
             sender: Box::new(Direct::new(https::Client::new(0).logged(dir.join("http.log")))),
             down: Cell::new(false),
             pool_done: Cell::new(false),

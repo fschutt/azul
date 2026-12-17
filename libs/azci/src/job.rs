@@ -15,12 +15,13 @@
 //!                      work/    the checkout, mounted at /work
 //! ```
 
+use crate::clock::now_ms;
 use std::{
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     str::FromStr,
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 use azul_crypto::{rng::OsRng, Rng};
@@ -109,12 +110,6 @@ impl FromStr for Code {
 
 /// A job whose supervisor was silent for this long is lost (killed, or the machine restarted).
 pub const LOST_AFTER_MS: u64 = 15_000;
-
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
 
 pub fn seconds(ms: u64) -> String {
     format!("{:.1} s", ms as f64 / 1000.0)
@@ -430,9 +425,9 @@ impl Store {
         };
         fs::create_dir(job.work())?;
         crate::private::write(&job.dir.join("spec"), spec.to_text())?;
-        let made = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        crate::private::write(&job.dir.join("queued"), made.as_millis().to_string())?;
-        crate::private::write(&job.dir.join("made"), made.as_nanos().to_string())?;
+        let made = crate::clock::now_ns();
+        crate::private::write(&job.dir.join("queued"), (made / 1_000_000).to_string())?;
+        crate::private::write(&job.dir.join("made"), made.to_string())?;
         crate::private::write(&job.log_path(), "")?;
         job.write_state(&State::new(Status::Preparing))?;
         Ok(job)

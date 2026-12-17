@@ -422,7 +422,7 @@ impl<'a> Prog<'a> {
                 os: std::env::consts::OS.to_string(),
                 arch: std::env::consts::ARCH.to_string(),
                 node: String::new(),
-                at_s: cache::now_s(),
+                at_s: crate::clock::now_s(),
             },
             outputs: vec![Output { name: output.to_string(), blob: cache::blob_id(&body), size: body.len() as u64 }],
             stderr: String::new(),

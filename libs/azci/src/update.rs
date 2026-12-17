@@ -11,7 +11,8 @@ use std::{
 };
 
 use crate::{
-    job::{now_ms, Store},
+    clock::now_ms,
+    job::{Store},
     node::{self, Node},
 };
 

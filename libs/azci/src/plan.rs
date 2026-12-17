@@ -500,7 +500,7 @@ impl RealNetwork {
             }
         }
         // what the nodes said of their build is kept for the warning of `azci run`
-        crate::update::record(store, &read, crate::job::now_ms());
+        crate::update::record(store, &read, crate::clock::now_ms());
         out
     }
 }

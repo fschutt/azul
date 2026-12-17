@@ -429,7 +429,7 @@ pub async fn send_leave(endpoint: &Endpoint, home: &Home, identity: &Identity) -
     let id = founder.id.parse::<EndpointId>().map_err(s)?;
     let conn = endpoint::connect(endpoint, id, &hints_of(home, &founder.id)).await?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
-    let message = super::leave::sign(identity, &signed.list.id(), super::util::now_s())?;
+    let message = super::leave::sign(identity, &signed.list.id(), crate::clock::now_s())?;
     send_json(&mut send, &json!({"t": "leave", "leave": message})).await?;
     let _ = send.finish();
     let answer = match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {

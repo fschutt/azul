@@ -24,7 +24,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use azul_crypto::hash::HashRole;
@@ -648,7 +648,7 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
     let mapper = Mapper::new(&places);
 
     // the inputs: rustc says which files it read
-    let scratch = config.dir.join("tmp").join(format!("{}-{}", std::process::id(), cache::now_s()));
+    let scratch = config.dir.join("tmp").join(format!("{}-{}", std::process::id(), crate::clock::now_s()));
     fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let info = dep_info(program, &call, rest, &scratch);
     let _ = fs::remove_dir_all(&scratch);
@@ -1014,7 +1014,7 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         arch: std::env::consts::ARCH.to_string(),
         // the name of a node can be a host name: an entry that may leave the machine holds none
         node: String::new(),
-        at_s: cache::now_s(),
+        at_s: crate::clock::now_s(),
     };
     let entry = Entry {
         key: p.key.clone(),
@@ -1058,7 +1058,7 @@ fn write_row(config: &Config, p: &Prepared, event: cache_meta::Event, key: &str,
     let took = u64::try_from(took_ms).unwrap_or(u64::MAX);
     let row = Row {
         event,
-        at_s: cache::now_s(),
+        at_s: crate::clock::now_s(),
         crate_name: p.call.crate_name.clone(),
         version: p.crate_version.clone(),
         key: key.to_string(),
@@ -1111,7 +1111,7 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
 
 /// A line of the event log: `<ms>\t<event>\t<crate>\t<ms taken>\t<note>`.
 pub(crate) fn log_event(config: &Config, event: &str, crate_name: &str, took_ms: u128, note: &str) {
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let now_ms = crate::clock::now_ms();
     let note: String = note.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
     if let Some(parent) = config.log.parent() {
         let _ = fs::create_dir_all(parent);
@@ -1134,7 +1134,7 @@ pub(crate) fn sampled(config: &Config, key: &str) -> bool {
     if config.verify_every == 1 {
         return true;
     }
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = crate::clock::now_ns();
     let id = cache::id_of(HashRole::Id, &[key.as_bytes(), nanos.to_string().as_bytes()]);
     let tail = id.rsplit('-').next().unwrap_or("");
     let n = u64::from_str_radix(&tail[tail.len().saturating_sub(8)..], 16).unwrap_or(1);

@@ -676,7 +676,7 @@ fn run(verb: Verb, args: &[String], get: &dyn Fn(&str) -> Option<String>, out: O
         out("dry run without the database: the entries are not compared with what it holds");
     }
     let mut sender = Sender::new(db.as_ref());
-    let now = cache::now_s();
+    let now = crate::clock::now_s();
     if matches!(verb, Verb::InitSchema | Verb::InitHits) {
         return init_tables(verb, &mut sender, &o, out);
     }

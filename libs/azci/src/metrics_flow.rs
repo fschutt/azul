@@ -19,7 +19,8 @@ use std::{
 };
 
 use crate::{
-    job::{now_ms, Store},
+    clock::now_ms,
+    job::{Store},
     metrics::{self, Ask, Event, Kind, Record, BUDGET_BYTES_PER_S},
     metrics_report::{self, EventRow, Report, RunData, SampleRow, StepSummary},
     node::Node,

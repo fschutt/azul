@@ -30,7 +30,8 @@ use crate::{
     agent,
     agentcfg::{self, Config, OnLost, Resume},
     follow,
-    job::{now_ms, Code, Job, State, Status, Store},
+    clock::now_ms,
+    job::{Code, Job, State, Status, Store},
     replicate, runner,
 };
 

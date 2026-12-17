@@ -89,7 +89,7 @@ impl BlobStore {
     /// writes of one id (two fetches, two threads) have a part each.
     fn part_path(&self, id: &str) -> PathBuf {
         let random = super::pair::nonce().map_or_else(
-            |_| format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())),
+            |_| format!("{:x}", crate::clock::now_ns()),
             |bytes| hex(&bytes[..8]),
         );
         self.dir.join(format!("{}.{}.{random}.part", id.replace(':', "-"), std::process::id()))

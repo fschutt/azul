@@ -9,7 +9,10 @@
 //! A compile that reads `CARGO_BIN_EXE_<name>` is compiled, because the file behind the variable is a product of the same run.
 //! Entries of a binary have the scope `exe-<scope>` and live in the local store only: they never go to a peer or to the shared cache.
 
-use std::{fs::File, time::Duration};
+use std::{
+    fs::File,
+    time::{Duration, SystemTime},
+};
 
 use super::*;
 use crate::system::Ended;
@@ -156,7 +159,7 @@ pub(super) fn parse_list(data: &[u8]) -> Option<(usize, String)> {
 /// The tests a binary lists: the count and the digest of its answer to `--list`.
 fn list_of(exe: &Path, scratch: &Path) -> Result<(usize, String), String> {
     crate::private::make_folder(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-    let out = scratch.join(format!("list-{}-{}", std::process::id(), cache::now_s()));
+    let out = scratch.join(format!("list-{}-{}", std::process::id(), crate::clock::now_s()));
     let file = File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut command = Command::new(exe);
     command.arg("--list").stdin(Stdio::null()).stdout(file).stderr(Stdio::null());
@@ -202,7 +205,7 @@ fn valid_run_id(id: &str) -> bool {
 
 /// A name for the run of one step.
 pub fn new_run_id() -> String {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = crate::clock::now_ns();
     format!("{}-{nanos}", std::process::id())
 }
 

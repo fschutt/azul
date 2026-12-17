@@ -14,8 +14,8 @@ use std::{
 
 use crate::{
     agent,
-    bench::iso_time,
-    job::{now_ms, Job, Store},
+    clock::{iso_time, now_ms},
+    job::{Job, Store},
 };
 
 pub const USAGE: &str = "usage: azci logs CODE [-f|--follow] [--tail N] [--since DURATION] [--timestamps]";

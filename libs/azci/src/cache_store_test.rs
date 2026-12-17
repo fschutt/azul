@@ -548,7 +548,7 @@ fn only_the_measurement_rows_of_registry_crates_leave_and_no_private_name_is_in_
     m.keep(&spec("serde"), None);
     m.keep(&Spec { registry: false, ..spec("secret_workspace_crate") }, None);
     let log = MetaLog::open(&m.dir, POOL_SCOPE);
-    let now = cache::now_s();
+    let now = crate::clock::now_s();
     for (name, registry) in [("serde", true), ("secret_workspace_crate", false)] {
         let row = Row {
             event: Event::Compile,
@@ -1167,8 +1167,8 @@ fn the_hits_of_the_counter_database_keep_an_entry_that_the_saved_time_alone_woul
     m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["520000"]);
     m.ok(&fake, WRITE, &["--lockfile", &lock.display().to_string()]);
     // beta saves the least for its size; the Worker counted many hits of beta this week, and some of delta three months ago
-    let today = cache_meta::day_of(cache::now_s());
-    let old = cache_meta::day_of(cache::now_s() - 100 * 86_400);
+    let today = cache_meta::day_of(crate::clock::now_s());
+    let old = cache_meta::day_of(crate::clock::now_s() - 100 * 86_400);
     counters
         .db(WRITE)
         .run(&[

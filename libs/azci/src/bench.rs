@@ -143,23 +143,6 @@ impl Stats {
 // ---------------------------------------------------------------------------------------------------------------
 // the result file
 
-/// The date and time of `ms` since 1970 as `YYYY-MM-DDTHH:MM:SSZ`.
-pub fn iso_time(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
-    // days since 1970-01-01 to a date, after Howard Hinnant's civil_from_days
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
-}
-
 /// The commit: `GITHUB_SHA`, else what git says here, else `unknown`.
 fn commit() -> String {
     std::env::var("GITHUB_SHA")
@@ -186,7 +169,7 @@ pub fn result_file(suite: &str, name: &str, run: &str, commit: &str, at_ms: u64,
         "name": name,
         "run_id": run,
         "commit": commit,
-        "at": iso_time(at_ms),
+        "at": crate::clock::iso_time(at_ms),
         "at_ms": at_ms,
         "machine": machine,
         "results": results,
@@ -254,7 +237,7 @@ fn time(store: &crate::job::Store, args: &[String]) -> Result<u8, String> {
     }
     let stats = Stats::of(&seconds).ok_or("no numbers")?;
     let run = run_id()?;
-    let at_ms = crate::job::now_ms();
+    let at_ms = crate::clock::now_ms();
     let value = result_file(&suite, &name, &run, &commit(), at_ms, machine(store, &engine_name(flags)?), vec![stats.to_json("wall", "s")], notes);
     let file = out.unwrap_or_else(|| PathBuf::from(format!("bench-{suite}-{run}.json")));
     write_json(&file, &value)?;

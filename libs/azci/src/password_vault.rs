@@ -6,7 +6,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use azlin_secrets::Zeroizing;
@@ -48,9 +47,7 @@ pub fn write(
     secrets: &[(String, Zeroizing<String>)],
     password: &str,
 ) -> Result<PathBuf, String> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let now = crate::clock::now_s();
     let mut vault = Vault::new(NAME, now);
     for (title, value) in secrets {
         let mut item = Item::new(Kind::Login, title, now);

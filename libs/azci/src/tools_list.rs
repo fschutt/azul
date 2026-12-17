@@ -426,7 +426,7 @@ impl Guard {
 
     /// The guard of this node with the rules of its settings.
     pub fn of_node_by(cache: &Path, rules: Rules) -> Guard {
-        Guard::kept_by(cache, cache_trust::release_key(), crate::cache::now_s(), rules)
+        Guard::kept_by(cache, cache_trust::release_key(), crate::clock::now_s(), rules)
     }
 
     /// The list, when one verified.

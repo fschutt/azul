@@ -6,7 +6,8 @@ use azlin_agent_kit::{
 };
 
 use super::*;
-use crate::job::{now_ms, Spec, State};
+use crate::clock::now_ms;
+use crate::job::{Spec, State};
 
 /// Who calls, with the variable of azci that decides: the rules are in the kit and have their tests there; these prove that azci's own names
 /// are the ones the kit is asked with.

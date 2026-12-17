@@ -32,7 +32,8 @@ use crate::{
     agent,
     agentcfg::{show_seconds, Config},
     forge::{self, Gh, RealGh},
-    job::{now_ms, Job, Spec, State, Status, Store},
+    clock::now_ms,
+    job::{Job, Spec, State, Status, Store},
     jobhook::{self, Clock, Flags, SystemClock},
 };
 

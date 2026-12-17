@@ -21,7 +21,8 @@
 use std::fs;
 
 use crate::{
-    job::{now_ms, Job, Status, Store},
+    clock::now_ms,
+    job::{Job, Status, Store},
     mesh::settings,
 };
 

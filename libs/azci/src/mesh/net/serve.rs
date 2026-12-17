@@ -32,6 +32,7 @@ use iroh::{
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Semaphore};
 
+use crate::clock::now_s;
 use crate::job::{Spec, Store};
 
 use super::{
@@ -46,7 +47,7 @@ use super::{
     pair::{self, Asking},
     release,
     signed::{self, Nonces, Senders},
-    util::{hex, now_s, s, Home},
+    util::{hex, s, Home},
     wire::{recv_json, send_json, send_log, text},
 };
 

@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::{
+    clock::now_s,
     fsio::read_capped,
     job::Store,
     service::{self, Ask, Manager, Run, Unit},
@@ -28,7 +29,7 @@ use super::{
     firewall::{self, Mode},
     net::{
         devices,
-        util::{now_s, Home},
+        util::Home,
     },
     settings,
 };

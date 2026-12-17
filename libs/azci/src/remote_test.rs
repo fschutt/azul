@@ -1,7 +1,7 @@
 use std::process::Command;
 
 use super::*;
-use crate::job::now_ms;
+use crate::clock::now_ms;
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("remote-{name}-{}-{}", std::process::id(), now_ms()));

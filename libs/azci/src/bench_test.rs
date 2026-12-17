@@ -76,14 +76,6 @@ fn runs_are_capped_with_a_note() {
 }
 
 #[test]
-fn the_time_is_written_as_utc() {
-    assert_eq!(iso_time(0), "1970-01-01T00:00:00Z");
-    assert_eq!(iso_time(1_000_000_000_000), "2001-09-09T01:46:40Z");
-    assert_eq!(iso_time(951_782_400_000), "2000-02-29T00:00:00Z");
-    assert_eq!(iso_time(1_797_050_483_000), "2026-12-12T04:41:23Z");
-}
-
-#[test]
 fn a_result_file_says_where_it_ran() {
     let machine = json!({"cpu_model": "x", "cores_logical": 4});
     let stats = Stats::of(&[1.0, 2.0, 3.0, 4.0, 5.0]).unwrap();

@@ -439,7 +439,7 @@ impl StepRun {
             platform: platform_here(),
             busted: get("AZCI_BUST_CACHE").map(|t| t.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default(),
             secrets: crate::rustc_cache::secret_values(env),
-            now_s: cache::now_s(),
+            now_s: crate::clock::now_s(),
         }
     }
 
@@ -1869,7 +1869,7 @@ pub fn command(dir: &Path, env: &[(String, String)], args: &[String]) -> Result<
         }
         "list" => {
             let entries = store.list()?;
-            let now = cache::now_s();
+            let now = crate::clock::now_s();
             for entry in &entries {
                 println!("{}", entry_line(entry, now));
             }

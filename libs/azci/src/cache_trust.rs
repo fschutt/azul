@@ -105,7 +105,7 @@ fn label_of_version(what: &str, version: u32, suite: u16) -> String {
 }
 
 fn policy() -> Policy {
-    Policy::strongest().at(cache::now_s())
+    Policy::strongest().at(crate::clock::now_s())
 }
 
 fn field(out: &mut Vec<u8>, name: &str, value: &str) {

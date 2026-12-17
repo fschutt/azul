@@ -1176,7 +1176,7 @@ pub fn refresh_list(setup: &Setup, say: &mut dyn FnMut(String)) {
     }
     let Some(Location::Web(base)) = &setup.master else { return };
     let Ok(release) = crate::cache_trust::release_key() else { return };
-    if let Some(line) = tools_list::refresh(&setup.cache, base, &|url| location::fetch(url, None), &release, crate::cache::now_s()) {
+    if let Some(line) = tools_list::refresh(&setup.cache, base, &|url| location::fetch(url, None), &release, crate::clock::now_s()) {
         say(line);
     }
 }
@@ -1547,7 +1547,7 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
         text.map(|t| t.parse::<u64>().map_err(|_| format!("{flag} is a whole number, not {t:?}"))).transpose()
     };
     let serial = number(serial, "--serial")?.ok_or(LIST_USAGE)?;
-    let issued = number(issued, "--issued")?.unwrap_or_else(crate::cache::now_s);
+    let issued = number(issued, "--issued")?.unwrap_or_else(crate::clock::now_s);
     let out = out.ok_or(LIST_USAGE)?;
     let source = place(from.as_deref().unwrap_or("master"), "AZCI_FROM_TOKEN")?;
     let setup = Setup::from_env()?;

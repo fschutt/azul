@@ -381,7 +381,7 @@ fn the_crate_that_is_built_is_compiled_directly_and_a_dependency_is_kept() {
         assert!(b.outputs().iter().all(|f| f.exists()));
         assert_eq!(b.chain.local.keys().len(), 0);
         assert!(b.events().is_empty(), "{:?}", b.events());
-        assert!(b.config.meta_log().read(cache::now_s()).is_empty());
+        assert!(b.config.meta_log().read(crate::clock::now_s()).is_empty());
     }
     // the same crate as a dependency: compiled and kept (a workspace crate stays in the local cache, and the store sends none)
     assert_eq!(b.run(), 0);
@@ -431,7 +431,7 @@ fn a_miss_and_a_hit_each_add_a_row_and_a_compile_too_quick_to_keep_is_a_sample()
     assert_eq!(b.run(), 0);
     b.forget_outputs();
     assert_eq!(b.run(), 0);
-    let rows = b.config.meta_log().read(cache::now_s());
+    let rows = b.config.meta_log().read(crate::clock::now_s());
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (compile, hit) = (&rows[0], &rows[1]);
     assert_eq!((compile.event, compile.kept, compile.crate_name.as_str()), (cache_meta::Event::Compile, true, "a"));
@@ -439,7 +439,7 @@ fn a_miss_and_a_hit_each_add_a_row_and_a_compile_too_quick_to_keep_is_a_sample()
     // the hit says what the entry took to compile and what the hit took; the difference is the time it saved
     assert_eq!(hit.compile_ms, compile.compile_ms);
     assert!(compile.out_bytes > 0 && compile.meta.in_files >= 1);
-    let text = fs::read_to_string(b.config.meta_log().read_file_for_test(cache::now_s())).unwrap();
+    let text = fs::read_to_string(b.config.meta_log().read_file_for_test(crate::clock::now_s())).unwrap();
     for place in [b.folder.display().to_string()] {
         assert!(!text.contains(&place), "{place} in {text}");
     }
@@ -449,7 +449,7 @@ fn a_miss_and_a_hit_each_add_a_row_and_a_compile_too_quick_to_keep_is_a_sample()
     config.min_compile_ms = u64::MAX;
     assert_eq!(run_with(&config, &quick.chain, &quick.args()), 0);
     assert_eq!(quick.chain.local.keys().len(), 0);
-    let rows = config.meta_log().read(cache::now_s());
+    let rows = config.meta_log().read(crate::clock::now_s());
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].event, rows[0].kept), (cache_meta::Event::Compile, false));
 }
@@ -1187,7 +1187,7 @@ fn an_entry_left_out_for_being_slower_to_fetch_than_to_compile_is_logged_counted
     let tally = tally(&log);
     assert_eq!((tally.slow_fetches, tally.misses, tally.hits), (1, 1, 0));
     // the row of the compile says why it ran, and the summary line counts it
-    let rows = a.config.meta_log().read(cache::now_s());
+    let rows = a.config.meta_log().read(crate::clock::now_s());
     let summary = cache_meta::summarize(&rows, 0);
     assert_eq!((summary.compiled, summary.slow_fetches), (1, 1), "{rows:?}");
     let text = cache_meta::summary_line(&summary).unwrap();

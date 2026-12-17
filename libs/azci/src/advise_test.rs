@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::{job::now_ms, workflow::Options};
+use crate::{clock::now_ms, workflow::Options};
 
 fn found(text: &str) -> Vec<Finding> {
     let workflow = workflow::read(text, "ci.yml", &Options::default()).unwrap();

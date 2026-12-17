@@ -24,7 +24,8 @@ use serde_json::Value;
 use crate::{
     agent::{self, Advice, Caller},
     follow,
-    job::{now_ms, Code, Job, Store},
+    clock::now_ms,
+    job::{Code, Job, Store},
     nodes::{self, Resolved},
     remote, runner, system,
 };

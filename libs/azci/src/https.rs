@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::ThreadId,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use azlin_tls::agents::{connector, Agents};
@@ -246,7 +246,7 @@ impl Client {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let rest = call.url.split_once("://").map_or(call.url, |(_, rest)| rest);
         let on = rest.find('/').map_or("/", |at| &rest[at..]);
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let at = crate::clock::now_ms();
         let addrs = if !phase.connected || phase.addrs.is_empty() { "-".to_string() } else { phase.addrs.iter().map(SocketAddr::to_string).collect::<Vec<_>>().join(",") };
         let why = error.map_or_else(|| "-".to_string(), |text| text.replace(['\t', '\n', '\r'], " "));
         let line = format!(
