@@ -97,9 +97,8 @@ fn should_emit_enum(e: &EnumDef) -> bool {
 }
 
 fn has_delete_for(class: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == class && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(class)
+        .any(|f| f.kind == FunctionKind::Delete)
 }
 
 // ============================================================================
@@ -378,14 +377,10 @@ fn emit_storage(out: &mut String, ir: &CodegenIR, type_name: &str, c_name: &str)
     out.push_str("        return $this->ptr;\n");
     out.push_str("    }\n\n");
 
-    let delete = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == type_name && f.kind == FunctionKind::Delete);
-    let clone = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == type_name && f.kind == FunctionKind::DeepCopy);
+    let delete = ir.functions_for_class(type_name)
+        .find(|f| f.kind == FunctionKind::Delete);
+    let clone = ir.functions_for_class(type_name)
+        .find(|f| f.kind == FunctionKind::DeepCopy);
     out.push_str("    /**\n");
     out.push_str("     * Move the value out, to hand it to something that takes it by value (a\n");
     out.push_str("     * field setter): this wrapper no longer frees it. A field view hands out a\n");

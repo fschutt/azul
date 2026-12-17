@@ -101,10 +101,7 @@ impl Surface<'_> {
 fn surface<'a>(ir_name: &str, ir: &'a CodegenIR, config: &CodegenConfig) -> Surface<'a> {
     let mut out = Surface::default();
     let string_decoder = has_string_decoder(ir, config);
-    // Not `functions_for_class`: its signature ties the class name's
-    // lifetime to the IR's, which would stop the borrows below outliving
-    // this call.
-    for f in ir.functions.iter().filter(|f| f.class_name == ir_name) {
+    for f in ir.functions_for_class(ir_name) {
         // `should_emit_function` is what decided whether the symbol got an
         // `@JvmStatic external fun` at all. Calling one it filtered out
         // would not compile, so the surface can never be wider than the
@@ -611,10 +608,8 @@ fn string_type(ir: &CodegenIR) -> Option<&StructDef> {
 /// call: a config that filters the string type out leaves nothing to call.
 fn string_delete<'a>(ir: &'a CodegenIR, config: &CodegenConfig) -> Option<&'a FunctionDef> {
     let s = string_type(ir)?;
-    let del = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == s.name && f.kind == FunctionKind::Delete)?;
+    let del = ir.functions_for_class(&s.name)
+        .find(|f| f.kind == FunctionKind::Delete)?;
     should_emit_function(del, ir, config).then_some(del)
 }
 

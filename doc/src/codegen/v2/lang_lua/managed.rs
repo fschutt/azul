@@ -170,9 +170,8 @@ struct LogSink {
 fn failure_log_sink(cb: &CallbackTypedefDef, ir: &CodegenIR) -> Option<LogSink> {
     for (i, a) in cb.args.iter().enumerate() {
         let ty = a.type_name.trim();
-        let Some(f) = ir.functions.iter().find(|f| {
-            f.class_name == ty
-                && matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
+        let Some(f) = ir.functions_for_class(ty).find(|f| {
+            matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
                 // Reports, never answers: a logging call returns nothing.
                 && f.return_type.is_none()
                 // (self, level, message)

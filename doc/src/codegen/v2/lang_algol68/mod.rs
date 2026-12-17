@@ -382,7 +382,7 @@ pub fn map_type_to_algol(rust_type: &str, ir: &CodegenIR) -> String {
             if ir.find_struct(t).is_some()
                 || ir.find_enum(t).is_some()
                 || ir.find_type_alias(t).is_some()
-                || ir.callback_typedefs.iter().any(|c| c.name == t)
+                || ir.is_callback_typedef(t)
             {
                 algol_mode_name(t)
             } else {

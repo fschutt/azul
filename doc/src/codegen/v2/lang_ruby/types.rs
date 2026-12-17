@@ -826,7 +826,7 @@ pub(crate) fn type_with_ref_to_ruby(
     }
 
     // Callback typedef: use the Ruby `callback :name` symbol.
-    if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+    if ir.is_callback_typedef(trimmed) {
         let sym = ruby_symbol_for_callback(&config.apply_prefix(trimmed));
         return format!(":{}", sym);
     }
@@ -847,7 +847,7 @@ pub(crate) fn type_with_ref_to_ruby(
     }
 
     // Unit (non-union) enum: stored as :int.
-    if let Some(en) = ir.enums.iter().find(|e| e.name == trimmed) {
+    if let Some(en) = ir.find_enum(trimmed) {
         if !en.is_union {
             return ":int".to_string();
         }
@@ -938,18 +938,16 @@ pub(crate) fn ruby_symbol_for_callback(name: &str) -> String {
 /// True when the IR has an `Az<payload_ty>_clone` (DeepCopy) export.
 fn ruby_has_clone(payload_ty: &str, ir: &CodegenIR) -> bool {
     use super::super::ir::FunctionKind;
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == payload_ty && matches!(f.kind, FunctionKind::DeepCopy))
+    ir.functions_for_class(payload_ty)
+        .any(|f| matches!(f.kind, FunctionKind::DeepCopy))
 }
 
 /// True when the IR has an `Az<option_ty>_delete` export — needed
 /// to free the outer Option/Result struct after payload extraction.
 fn ruby_has_delete(option_ty: &str, ir: &CodegenIR) -> bool {
     use super::super::ir::FunctionKind;
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == option_ty && matches!(f.kind, FunctionKind::Delete))
+    ir.functions_for_class(option_ty)
+        .any(|f| matches!(f.kind, FunctionKind::Delete))
 }
 
 /// True when the IR's struct for `payload_ty` is categorised as
@@ -978,9 +976,8 @@ pub(super) fn ruby_payload_has_wrapper(payload_ty: &str, ir: &CodegenIR) -> bool
     ) {
         return false;
     }
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == payload_ty && matches!(f.kind, FunctionKind::Delete))
+    ir.functions_for_class(payload_ty)
+        .any(|f| matches!(f.kind, FunctionKind::Delete))
 }
 
 /// Emit the Ruby `def to_opt ... end` body for an `AzOption<T>` enum.

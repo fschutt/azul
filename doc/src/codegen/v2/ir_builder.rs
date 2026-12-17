@@ -87,6 +87,7 @@ impl<'a> IRBuilder<'a> {
             }
         }
 
+        self.ir.index_names();
         Ok(self.ir)
     }
 
@@ -2230,10 +2231,7 @@ impl<'a> IRBuilder<'a> {
         // shapes map to the same `CallbackArgInfo`, so language adapters route
         // through the host-invoker path whichever one api.json declares.
         let (typedef_name, wrapper_name) = match self
-            .ir
-            .structs
-            .iter()
-            .find(|s| s.name == type_name)
+            .ir.find_struct(type_name)
             .and_then(|s| s.callback_wrapper_info.as_ref())
         {
             Some(info) => (info.callback_typedef_name.clone(), type_name.to_string()),

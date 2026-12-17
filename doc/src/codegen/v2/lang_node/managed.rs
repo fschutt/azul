@@ -130,7 +130,7 @@ struct CallbackLogSink {
 fn callback_log_sink(cb: &CallbackTypedefDef, ir: &CodegenIR) -> Option<CallbackLogSink> {
     for (i, a) in cb.args.iter().enumerate() {
         let ty = a.type_name.trim();
-        let Some(f) = ir.functions.iter().find(|f| {
+        let Some(f) = ir.functions_for_class(ty).find(|f| {
             f.class_name == ty
                 // api.json flags no capability as "the diagnostic channel",
                 // and the shape alone (enum level + String message) also

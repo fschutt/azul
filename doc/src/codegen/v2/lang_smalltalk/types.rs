@@ -374,7 +374,7 @@ fn field_entries(
 fn field_type_spec(type_name: &str, ref_kind: &FieldRefKind, ir: &CodegenIR) -> String {
     let t = type_name.trim();
     if *ref_kind == FieldRefKind::Owned {
-        if ir.callback_typedefs.iter().any(|c| c.name == t) {
+        if ir.is_callback_typedef(t) {
             return "void*".to_string();
         }
         if t == "isize" {

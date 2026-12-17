@@ -120,7 +120,7 @@ fn type_layout_inner(name: &str, ir: &CodegenIR, depth: usize) -> Option<AbiLayo
     }
 
     // Callback typedefs are C function pointers.
-    if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+    if ir.is_callback_typedef(trimmed) {
         return Some(PTR);
     }
 

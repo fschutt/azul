@@ -65,9 +65,8 @@ impl<'a> FieldShape<'a> {
 
 /// The export of `kind` on `class`.
 pub fn class_fn<'a>(ir: &'a CodegenIR, class: &str, kind: FunctionKind) -> Option<&'a FunctionDef> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class && f.kind == kind)
+    ir.functions_for_class(class)
+        .find(|f| f.kind == kind)
 }
 
 /// Does a struct of this category get field accessors at all? The

@@ -405,9 +405,8 @@ fn emit_struct_wrapper(out: &mut String, ir: &CodegenIR, s: &StructDef) {
         let has_clone = elem_rust
             .as_deref()
             .map(|t| {
-                ir.functions
-                    .iter()
-                    .any(|f| f.class_name == t && matches!(f.kind, FunctionKind::DeepCopy))
+                ir.functions_for_class(t)
+                    .any(|f| matches!(f.kind, FunctionKind::DeepCopy))
             })
             .unwrap_or(false);
 
@@ -1279,16 +1278,14 @@ fn emit_instance_method(
 
 /// True iff the IR exports `Az<payload_ty>_clone` (FunctionKind::DeepCopy).
 fn lua_has_clone(payload_ty: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == payload_ty && matches!(f.kind, FunctionKind::DeepCopy))
+    ir.functions_for_class(payload_ty)
+        .any(|f| matches!(f.kind, FunctionKind::DeepCopy))
 }
 
 /// True iff the IR exports `Az<option_ty>_delete`.
 fn lua_has_delete(option_ty: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == option_ty && matches!(f.kind, FunctionKind::Delete))
+    ir.functions_for_class(option_ty)
+        .any(|f| matches!(f.kind, FunctionKind::Delete))
 }
 
 /// The `C.Az<T>_delete` finalizer expression to arm on an owned by-value

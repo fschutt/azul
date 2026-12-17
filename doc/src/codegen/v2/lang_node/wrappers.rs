@@ -468,9 +468,8 @@ pub fn should_emit_enum(e: &EnumDef) -> bool {
 }
 
 fn has_delete_for(class: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == class && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(class)
+        .any(|f| f.kind == FunctionKind::Delete)
 }
 
 /// Unit-only enums are exposed as frozen constant tables, not classes.
@@ -1311,9 +1310,8 @@ fn emit_node_iterator_if_vec(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR)
 /// nothing simply gets no member, and a type api.json grows a derive for
 /// gets one without touching this file.
 fn trait_fn<'a>(ir: &'a CodegenIR, type_name: &str, kind: FunctionKind) -> Option<&'a FunctionDef> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == type_name && f.kind == kind)
+    ir.functions_for_class(type_name)
+        .find(|f| f.kind == kind)
 }
 
 /// Does one of this class's api.json methods already land on the JS
@@ -1779,9 +1777,8 @@ fn classify_option_result_node(f: &FunctionDef, ir: &CodegenIR) -> Option<NodeOp
 
 /// True iff `Az<type_name>_delete` is exported by the IR.
 fn node_has_delete(type_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == type_name && matches!(f.kind, FunctionKind::Delete))
+    ir.functions_for_class(type_name)
+        .any(|f| matches!(f.kind, FunctionKind::Delete))
 }
 
 /// True iff `Az<type_name>_deepCopy` (DeepCopy kind) is exported.
@@ -1793,9 +1790,8 @@ fn node_has_clone(type_name: &str, ir: &CodegenIR) -> bool {
 /// has one - never a suffix spelled here (`_deepCopy` named 222 functions
 /// libazul does not export).
 fn node_clone_fn<'a>(type_name: &str, ir: &'a CodegenIR) -> Option<&'a str> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == type_name && matches!(f.kind, FunctionKind::DeepCopy))
+    ir.functions_for_class(type_name)
+        .find(|f| matches!(f.kind, FunctionKind::DeepCopy))
         .map(|f| f.c_name.as_str())
 }
 

@@ -752,7 +752,7 @@ pub fn map_type_to_fortran(rust_type: &str, ir: &CodegenIR) -> String {
                     // are simply not emitted.
                     "integer(c_int)".to_string()
                 }
-            } else if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+            } else if ir.is_callback_typedef(trimmed) {
                 // Callback typedefs are emitted as `abstract interface`
                 // signatures + a `procedure pointer` value; the type itself
                 // is `c_funptr` from `iso_c_binding`. Using `type(AzFoo)`

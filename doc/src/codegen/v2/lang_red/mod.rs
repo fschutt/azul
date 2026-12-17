@@ -412,7 +412,7 @@ fn map_owned_type(rust_type: &str, ir: &CodegenIR, _as_field: bool) -> String {
                 } else {
                     "byte-ptr!".to_string()
                 }
-            } else if ir.callback_typedefs.iter().any(|c| c.name == t) {
+            } else if ir.is_callback_typedef(t) {
                 // Raw fn-ptr typedef.
                 "byte-ptr!".to_string()
             } else if let Some(ta) = ir.find_type_alias(t) {

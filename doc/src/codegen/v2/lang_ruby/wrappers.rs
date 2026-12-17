@@ -59,9 +59,8 @@ use super::{
 /// attach that does not exist (the old `snake_case(class)` spelling
 /// broke on `GLintVec` / `TessellatedGPUSvgNode` / `XWindowTypeVec`).
 fn class_fn<'a>(ir: &'a CodegenIR, class: &str, kind: FunctionKind) -> Option<&'a FunctionDef> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class && f.kind == kind)
+    ir.functions_for_class(class)
+        .find(|f| f.kind == kind)
 }
 
 /// An Option mirror the Ruby surface shows as `nil` / the value: a parameter
@@ -293,7 +292,7 @@ impl<'a> WrapperTarget<'a> {
 /// to the API that exists.
 fn has_idiomatic_surface(target: &WrapperTarget, ir: &CodegenIR) -> bool {
     let name = target.name();
-    let has_fn = ir.functions.iter().any(|f| f.class_name == name);
+    let has_fn = ir.functions_for_class(name).next().is_some();
     let has_const = ir.constants.iter().any(|c| constant_stem(c, name).is_some());
     has_fn || has_const
 }
@@ -1797,7 +1796,7 @@ fn return_wrapper_class(
     config: &CodegenConfig,
 ) -> Option<String> {
     let rt = func.return_type.as_deref()?.trim();
-    let s = ir.structs.iter().find(|st| st.name == rt)?;
+    let s = ir.find_struct(rt)?;
     if !should_emit_struct(s, config) {
         return None;
     }

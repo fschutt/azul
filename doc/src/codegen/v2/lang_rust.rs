@@ -306,6 +306,7 @@ impl LanguageGenerator for RustGenerator {
 
         match &config.cabi_functions {
             CAbiFunctionMode::InternalBindings { export_feature } => {
+                let tables = BodyTables::new(ir, config);
                 for func in &ir.functions {
                     if !config.should_include_type(&func.class_name) {
                         continue;
@@ -322,6 +323,7 @@ impl LanguageGenerator for RustGenerator {
                         config,
                         export_feature,
                         is_export_only_trait_fn,
+                        &tables,
                     );
                 }
             }
@@ -2369,7 +2371,7 @@ impl RustGenerator {
 
             // From<&Vec<T>> for VecRef (if a corresponding Vec type exists)
             // Check if the Vec type exists in the IR
-            let vec_exists = ir.structs.iter().any(|s| s.name == vec_type_name);
+            let vec_exists = ir.find_struct(&vec_type_name).is_some();
             if vec_exists {
                 builder.line(&format!(
                     "impl<'a> From<&'a {}> for {} {{",
@@ -4447,6 +4449,7 @@ impl RustGenerator {
         config: &CodegenConfig,
         export_feature: &str,
         is_export_only: bool,
+        tables: &BodyTables,
     ) {
         // NOTE: the item attributes are NOT emitted here. The pair-pattern branch
         // below emits three separate `extern "C" fn` items and gives each one its
@@ -4493,7 +4496,7 @@ impl RustGenerator {
             } else {
                 self.format_function_args(func, config)
             };
-            let body = self.generate_function_body(func, ir, config);
+            let body = self.generate_function_body(func, ir, config, tables);
             if Self::needs_byref_twin(func, ir) {
                 // The function and its `Byref` twin both run the same body. A body in each of them
                 // is a second copy of every clone, constructor and formatter in the binary, and a
@@ -4554,7 +4557,7 @@ impl RustGenerator {
         // the fn-ptr arg with a reconstituted callback-wrapper struct
         // so the user's `fn_body` (which expects the wrapper struct)
         // works unchanged.
-        let body = self.generate_function_body(func, ir, config);
+        let body = self.generate_function_body(func, ir, config, tables);
 
         // Raw variant: original c_name, fn-ptr args, ctx: None prologue.
         let args_raw = self.format_function_args_for_cabi_pair_raw(func, config);
@@ -4718,6 +4721,7 @@ impl RustGenerator {
         func: &FunctionDef,
         ir: &CodegenIR,
         config: &CodegenConfig,
+        tables: &BodyTables,
     ) -> String {
         let prefixed_name = config.apply_prefix(&func.class_name);
 
@@ -4836,13 +4840,6 @@ impl RustGenerator {
                 // For regular API functions, use the fn_body from api.json
                 // and transform it using generate_transmuted_fn_body
                 if let Some(ref body) = func.fn_body {
-                    // Build the type_to_external map for this function
-                    let type_to_external: std::collections::BTreeMap<String, String> = ir
-                        .type_to_external
-                        .iter()
-                        .map(|(k, v)| (config.apply_prefix(k), v.clone()))
-                        .collect();
-
                     // Format fn_args - for EnumVariantConstructor, use the regular version
                     // (no callback wrapper substitution) because enum variants need exact types.
                     // For other functions, use the CABI version which replaces callback wrappers
@@ -4874,13 +4871,13 @@ impl RustGenerator {
                         is_constructor,
                         &return_type,
                         &config.type_prefix,
-                        &type_to_external,
+                        &tables.type_to_external,
                         &fn_args,
                         true,             // is_for_dll
                         false,            // keep_self_name
                         false,            // force_clone_self
                         &BTreeSet::new(), // skip_args - empty, we want to transmute all args
-                        &types_that_are_their_own_external(ir, config),
+                        &tables.same_type,
                     )
                 } else {
                     // No fn_body - generate error or stub
@@ -5538,6 +5535,22 @@ fn option_default_is_derived(enum_def: &EnumDef, config: &CodegenConfig) -> bool
 /// (clippy: `useless_transmute`): a type alias of a primitive (`GLuint = u32`) or of a pointer to one
 /// (`X11Visual = *const c_void`), and a callback typedef whose arguments and result are primitives or `c_void`
 /// pointers (`RefAnyDestructorType`). Names carry the config's prefix.
+/// The two tables every function body of one run reads: the external path of each type under the prefix of the config, and the types
+/// that are their own external type. Both depend on the IR and the config only, so a run builds them once, before its first function.
+struct BodyTables {
+    type_to_external: BTreeMap<String, String>,
+    same_type: BTreeSet<String>,
+}
+
+impl BodyTables {
+    fn new(ir: &CodegenIR, config: &CodegenConfig) -> Self {
+        Self {
+            type_to_external: ir.type_to_external.iter().map(|(k, v)| (config.apply_prefix(k), v.clone())).collect(),
+            same_type: types_that_are_their_own_external(ir, config),
+        }
+    }
+}
+
 fn types_that_are_their_own_external(ir: &CodegenIR, config: &CodegenConfig) -> BTreeSet<String> {
     let mut same = BTreeSet::new();
     // `*mut c_void` and `&u32` are as plain as `u32`: a pointer to a primitive is the same type on both sides

@@ -68,17 +68,15 @@ pub struct AccessField<'a> {
 /// `Az<T>_delete` of a type, if the C API has one.
 pub fn delete_fn<'a>(ir: &'a CodegenIR, ty: &str) -> Option<&'a FunctionDef> {
     let ty = ty.trim();
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == ty && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(ty)
+        .find(|f| f.kind == FunctionKind::Delete)
 }
 
 /// `Az<T>_clone` (the deep copy) of a type, if the C API has one.
 pub fn clone_fn<'a>(ir: &'a CodegenIR, ty: &str) -> Option<&'a FunctionDef> {
     let ty = ty.trim();
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == ty && f.kind == FunctionKind::DeepCopy)
+    ir.functions_for_class(ty)
+        .find(|f| f.kind == FunctionKind::DeepCopy)
 }
 
 /// The API's string class, if the IR has one.
@@ -99,9 +97,8 @@ pub fn is_string(ir: &CodegenIR, ty: &str) -> bool {
 /// host string's buffer never has to outlive the call.
 pub fn string_copy_fn(ir: &CodegenIR) -> Option<&FunctionDef> {
     let st = string_class(ir)?;
-    ir.functions.iter().find(|f| {
-        f.class_name == st.name
-            && f.args.len() == 3
+    ir.functions_for_class(&st.name).find(|f| {
+        f.args.len() == 3
             && f.args[1].type_name.trim() == "usize"
             && f.args[2].type_name.trim() == "usize"
             && f.return_type.as_deref().map(str::trim) == Some(st.name.as_str())
@@ -173,7 +170,7 @@ pub fn classify<'a>(
     }
     // Callbacks, their wrappers and the type-erased handle are wired up by
     // the closure plumbing, never by poking bytes into a field.
-    if ir.callback_typedefs.iter().any(|c| c.name == ty)
+    if ir.is_callback_typedef(ty)
         || managed_host_invoker::is_callback_wrapper(ir, ty)
         || managed_lang_helpers::is_refany_type(ty, ir)
     {

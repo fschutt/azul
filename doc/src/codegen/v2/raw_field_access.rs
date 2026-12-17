@@ -87,15 +87,13 @@ fn kind_fn<'a>(
     kind: FunctionKind,
     emitted: &dyn Fn(&FunctionDef) -> bool,
 ) -> Option<&'a FunctionDef> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class && f.kind == kind && emitted(*f))
+    ir.functions_for_class(class)
+        .find(|f| f.kind == kind && emitted(*f))
 }
 
 fn has_kind_fn(ir: &CodegenIR, class: &str, kind: FunctionKind) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == class && f.kind == kind)
+    ir.functions_for_class(class)
+        .any(|f| f.kind == kind)
 }
 
 /// Does a value of `t` own heap memory - does it, or anything it holds by

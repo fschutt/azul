@@ -176,10 +176,8 @@ fn is_az_string_cs(raw: &str, ir: &CodegenIR) -> bool {
 /// export exists in the IR.
 fn format_option_delete_block_cs(option_type_name: &str, ir: &CodegenIR) -> Option<String> {
     use super::super::ir::FunctionKind;
-    let has_delete = ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == option_type_name && matches!(f.kind, FunctionKind::Delete));
+    let has_delete = ir.functions_for_class(option_type_name)
+        .any(|f| matches!(f.kind, FunctionKind::Delete));
     if !has_delete {
         return None;
     }
@@ -200,10 +198,8 @@ fn format_option_delete_block_cs(option_type_name: &str, ir: &CodegenIR) -> Opti
 
 fn format_clone_call_cs(payload_type_name: &str, ir: &CodegenIR) -> Option<String> {
     use super::super::ir::FunctionKind;
-    let has_clone = ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == payload_type_name && matches!(f.kind, FunctionKind::DeepCopy));
+    let has_clone = ir.functions_for_class(payload_type_name)
+        .any(|f| matches!(f.kind, FunctionKind::DeepCopy));
     if !has_clone {
         return None;
     }
@@ -1032,9 +1028,9 @@ fn emit_cs_equals_hashcode_if_supported(
     ir: &CodegenIR,
 ) {
     let eq_sym = format!("Az{}_partialEq", type_name);
-    let has_eq = traits.is_partial_eq && ir.functions.iter().any(|f| f.c_name == eq_sym);
+    let has_eq = traits.is_partial_eq && ir.has_function(&eq_sym);
     let hash_sym = format!("Az{}_hash", type_name);
-    let has_hash = traits.is_hash && ir.functions.iter().any(|f| f.c_name == hash_sym);
+    let has_hash = traits.is_hash && ir.has_function(&hash_sym);
 
     if has_eq {
         builder.line(&format!(
@@ -1130,17 +1126,15 @@ fn emit_cs_to_string_if_supported(
         return;
     }
     let dbg_sym = format!("Az{}_toDbgString", type_name);
-    let has_dbg = traits.is_debug && ir.functions.iter().any(|f| f.c_name == dbg_sym);
+    let has_dbg = traits.is_debug && ir.has_function(&dbg_sym);
     if !has_dbg {
         return;
     }
     // Skip when the user-facing surface already defines `ToString()`
     // (e.g. `AzUrl_toString` / `AzJson_toString` map to `Url.ToString` /
     // `Json.ToString`). Avoid CS0111 duplicate-member errors.
-    if ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == type_name && idiomatic_method_name(&f.method_name) == "ToString")
+    if ir.functions_for_class(type_name)
+        .any(|f| idiomatic_method_name(&f.method_name) == "ToString")
     {
         return;
     }
@@ -2404,7 +2398,7 @@ fn emit_wrapper_method(
     // lifetime before the call.
     let is_raw_callback_arg = |a: &&FunctionArg| -> bool {
         let tn = a.type_name.trim();
-        ir.callback_typedefs.iter().any(|c| c.name == tn)
+        ir.is_callback_typedef(tn)
     };
 
     // Build argument signature.

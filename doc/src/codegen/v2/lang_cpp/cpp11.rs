@@ -157,10 +157,8 @@ impl CppDialect for Cpp11Generator {
         let class_name = &struct_def.name;
 
         // Constructor implementations (including Default)
-        for func in ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == *class_name && is_constructor_or_default(f))
+        for func in ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() == Some(class_name.as_str()))
         {
             let cpp_fn_name = escape_method_name(&func.method_name);
@@ -183,10 +181,8 @@ impl CppDialect for Cpp11Generator {
         }
 
         // Factory methods (return Option/Result)
-        for func in ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == *class_name && is_constructor_or_default(f))
+        for func in ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() != Some(class_name.as_str()))
         {
             let cpp_fn_name = escape_method_name(&func.method_name);
@@ -215,10 +211,7 @@ impl CppDialect for Cpp11Generator {
         }
 
         // Instance methods
-        for func in ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == *class_name)
+        for func in ir.functions_for_class(class_name)
             // `is_constructor_or_default`, NOT `should_skip_method`: the
             // latter also drops every `is_trait_function()` kind, which is why
             // C++11 and C++14 alone shipped wrapper classes with no
@@ -554,10 +547,8 @@ impl Cpp11Generator {
         config: &CodegenConfig,
     ) {
         // True constructors (return Self)
-        let constructors: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == class_name && is_constructor_or_default(f))
+        let constructors: Vec<_> = ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() == Some(class_name))
             .collect();
 
@@ -577,10 +568,8 @@ impl Cpp11Generator {
         }
 
         // Factory methods (return Option/Result)
-        let factories: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == class_name && is_constructor_or_default(f))
+        let factories: Vec<_> = ir.functions_for_class(class_name)
+            .filter(|f| is_constructor_or_default(f))
             .filter(|f| f.return_type.as_deref() != Some(class_name))
             .collect();
 
@@ -604,10 +593,7 @@ impl Cpp11Generator {
         ir: &CodegenIR,
         config: &CodegenConfig,
     ) {
-        let methods: Vec<_> = ir
-            .functions
-            .iter()
-            .filter(|f| f.class_name == class_name)
+        let methods: Vec<_> = ir.functions_for_class(class_name)
             .filter(|f| is_wrapper_method(f))
             .collect();
 

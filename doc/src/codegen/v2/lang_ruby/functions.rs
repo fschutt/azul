@@ -76,10 +76,10 @@ fn should_emit_function(func: &FunctionDef, ir: &CodegenIR, config: &CodegenConf
 }
 
 fn class_is_emitted(name: &str, ir: &CodegenIR, config: &CodegenConfig) -> bool {
-    if let Some(s) = ir.structs.iter().find(|s| s.name == name) {
+    if let Some(s) = ir.find_struct(name) {
         return should_emit_struct(s, config);
     }
-    if let Some(e) = ir.enums.iter().find(|e| e.name == name) {
+    if let Some(e) = ir.find_enum(name) {
         return should_emit_enum(e, config);
     }
     // Free functions / orphan c_names: emit anyway.
@@ -87,7 +87,7 @@ fn class_is_emitted(name: &str, ir: &CodegenIR, config: &CodegenConfig) -> bool 
 }
 
 fn skip_reason(func: &FunctionDef, ir: &CodegenIR, config: &CodegenConfig) -> String {
-    if let Some(s) = ir.structs.iter().find(|s| s.name == func.class_name) {
+    if let Some(s) = ir.find_struct(&func.class_name) {
         if !should_emit_struct(s, config) {
             return format!(
                 "owning struct {} skipped (category={})",
@@ -96,7 +96,7 @@ fn skip_reason(func: &FunctionDef, ir: &CodegenIR, config: &CodegenConfig) -> St
             );
         }
     }
-    if let Some(e) = ir.enums.iter().find(|e| e.name == func.class_name) {
+    if let Some(e) = ir.find_enum(&func.class_name) {
         if !should_emit_enum(e, config) {
             return format!(
                 "owning enum {} skipped (category={})",

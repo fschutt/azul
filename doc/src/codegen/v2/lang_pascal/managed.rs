@@ -255,7 +255,7 @@ fn callback_param_name(cb: &CallbackTypedefDef, idx: usize, ir: &CodegenIR, used
 /// enum and a `String`. Returns `(param index, C symbol, level constant)`.
 fn mismatch_logger(params: &[(String, &str)], ir: &CodegenIR) -> Option<(usize, String, String)> {
     for (i, (_, ty)) in params.iter().enumerate() {
-        let Some(f) = ir.functions.iter().find(|f| {
+        let Some(f) = ir.functions_for_class(ty).find(|f| {
             f.class_name == *ty
                 // api.json flags no capability as "the diagnostic channel",
                 // and the shape alone (enum level + String message) also
@@ -325,10 +325,8 @@ pub(super) fn callback_sig(cb: &CallbackTypedefDef, ir: &CodegenIR, targets: &BT
         let rt = cb.return_type.as_deref().unwrap().trim();
         let raw = map_type_to_pascal(rt, ir);
         let wrapper = if targets.contains(rt) { Some(pascal_class_name(rt)) } else { None };
-        let default_ctor = ir
-            .functions
-            .iter()
-            .find(|f| f.class_name == rt && f.kind == FunctionKind::Default)
+        let default_ctor = ir.functions_for_class(rt)
+            .find(|f| f.kind == FunctionKind::Default)
             .map(|f| f.c_name.clone());
         Some(CallbackReturn { ptr: pascal_pointer_type(&raw), raw, wrapper, default_ctor })
     } else {
@@ -666,7 +664,7 @@ fn flatten_options(root: &StructDef, ir: &CodegenIR, config: &CodegenConfig, res
                 }
                 continue;
             }
-            if ir.find_type_alias(ty).is_some() || ir.callback_typedefs.iter().any(|c| c.name == ty) {
+            if ir.find_type_alias(ty).is_some() || ir.is_callback_typedef(ty) {
                 continue;
             }
             let pas = map_type_to_pascal(ty, ir);
@@ -690,10 +688,8 @@ pub(super) fn app_helper_info(ir: &CodegenIR, config: &CodegenConfig, targets: &
         .iter()
         .find(|s| config.should_include_type(&s.name) && targets.contains(&s.name) && layout_callback_factory_info(s, ir).is_some())?;
     let options = layout_callback_factory_info(options_struct, ir)?;
-    let options_delete = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == options_struct.name && f.kind == FunctionKind::Delete)?
+    let options_delete = ir.functions_for_class(&options_struct.name)
+        .find(|f| f.kind == FunctionKind::Delete)?
         .c_name
         .clone();
     for s in ir.structs.iter().filter(|s| config.should_include_type(&s.name) && targets.contains(&s.name)) {
@@ -734,11 +730,9 @@ pub(super) fn app_helper_info(ir: &CodegenIR, config: &CodegenConfig, targets: &
                 continue;
             }
             let ty = a.type_name.trim();
-            let default = ir
-                .functions
-                .iter()
-                .find(|f| f.class_name == ty && f.kind == FunctionKind::Default)
-                .or_else(|| ir.functions.iter().find(|f| f.class_name == ty && f.kind == FunctionKind::Constructor && f.args.is_empty()));
+            let default = ir.functions_for_class(ty)
+                .find(|f| f.kind == FunctionKind::Default)
+                .or_else(|| ir.functions_for_class(ty).find(|f| f.kind == FunctionKind::Constructor && f.args.is_empty()));
             match default {
                 Some(d) => ctor_args.push(AppCtorArg::Default(d.c_name.clone())),
                 None => {

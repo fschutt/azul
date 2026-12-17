@@ -1032,7 +1032,7 @@ pub fn map_type_to_koffi(rust_type: &str, ir: &CodegenIR) -> String {
                 }
                 return ffi_type_name(trimmed);
             }
-            if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+            if ir.is_callback_typedef(trimmed) {
                 ffi_type_name(trimmed)
             } else {
                 "void *".to_string()

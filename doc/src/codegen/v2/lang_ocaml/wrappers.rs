@@ -550,10 +550,8 @@ fn oc_payload(payload: &str, ir: &CodegenIR, records: &BTreeSet<&str>) -> Option
     } else if records.contains(payload) {
         OcInner::Record {
             name: ocaml_wrapper_type_name(payload),
-            clone: ir
-                .functions
-                .iter()
-                .find(|f| f.class_name == payload && f.kind == FunctionKind::DeepCopy)
+            clone: ir.functions_for_class(payload)
+                .find(|f| f.kind == FunctionKind::DeepCopy)
                 .map(|f| ocaml_binding_name(&f.c_name)),
         }
     } else {
@@ -576,10 +574,8 @@ fn oc_result(t: &str, ir: &CodegenIR, records: &BTreeSet<&str>) -> Option<OcRes>
         ffi: ocaml_ffi_type_name(t),
         ok,
         err: oc_payload(err?, ir, records)?,
-        delete: ir
-            .functions
-            .iter()
-            .find(|f| f.class_name == t && f.kind == FunctionKind::Delete)
+        delete: ir.functions_for_class(t)
+            .find(|f| f.kind == FunctionKind::Delete)
             .map(|f| ocaml_binding_name(&f.c_name)),
     };
     res.of_ffi("x")?;
@@ -595,9 +591,8 @@ pub(super) fn oc_option(t: &str, ir: &CodegenIR, records: &BTreeSet<&str>) -> Op
     let none = ir.variant_constructor(t, "None")?;
     let some = ir.variant_constructor(t, "Some")?;
     let binding = |kind: FunctionKind, class: &str| {
-        ir.functions
-            .iter()
-            .find(|f| f.class_name == class && f.kind == kind)
+        ir.functions_for_class(class)
+            .find(|f| f.kind == kind)
             .map(|f| ocaml_binding_name(&f.c_name))
     };
     let c_enum = ir.find_enum(payload).is_some_and(|p| !p.is_union);
@@ -2045,10 +2040,7 @@ fn detect_vec_to_list_shape(s: &StructDef, ir: &CodegenIR) -> Option<VecToListSp
     // element owns independent heap allocations. Without `_clone` we
     // skip — handing the user a `Ctypes.structure` over the Vec's
     // internal buffer would dangle as soon as the Vec is closed.
-    let has_clone = ir
-        .functions
-        .iter()
-        .any(|f| f.class_name == elem_rust && matches!(f.kind, FunctionKind::DeepCopy));
+    let has_clone = ir.functions_for_class(&elem_rust).any(|f| matches!(f.kind, FunctionKind::DeepCopy));
     if !has_clone {
         return None;
     }
@@ -2303,9 +2295,9 @@ fn emit_ocaml_eq_hash_if_supported(
     has_wrapper: bool,
 ) {
     let eq_sym = format!("Az{}_partialEq", s.name);
-    let has_eq = s.traits.is_partial_eq && ir.functions.iter().any(|f| f.c_name == eq_sym);
+    let has_eq = s.traits.is_partial_eq && ir.has_function(&eq_sym);
     let hash_sym = format!("Az{}_hash", s.name);
-    let has_hash = s.traits.is_hash && ir.functions.iter().any(|f| f.c_name == hash_sym);
+    let has_hash = s.traits.is_hash && ir.has_function(&hash_sym);
 
     let self_a = if has_wrapper { "a.raw" } else { "a" };
     let self_b = if has_wrapper { "b.raw" } else { "b" };
@@ -2991,7 +2983,7 @@ fn emit_unit_enum_module(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR)
 /// reach.
 fn ocaml_has_compare(s: &StructDef, ir: &CodegenIR) -> bool {
     let sym = format!("Az{}_cmp", s.name);
-    (s.traits.is_ord || s.traits.is_partial_ord) && ir.functions.iter().any(|f| f.c_name == sym)
+    (s.traits.is_ord || s.traits.is_partial_ord) && ir.has_function(&sym)
 }
 
 /// `compare` routed through `Az<X>_cmp`.
@@ -3030,13 +3022,13 @@ fn emit_ocaml_compare_if_supported(
 /// Does this class get a module-level `equal`? Shared by both emitters.
 fn ocaml_has_equal(s: &StructDef, ir: &CodegenIR) -> bool {
     let sym = format!("Az{}_partialEq", s.name);
-    s.traits.is_partial_eq && ir.functions.iter().any(|f| f.c_name == sym)
+    s.traits.is_partial_eq && ir.has_function(&sym)
 }
 
 /// Does this class get a module-level `hash`? Shared by both emitters.
 fn ocaml_has_hash(s: &StructDef, ir: &CodegenIR) -> bool {
     let sym = format!("Az{}_hash", s.name);
-    s.traits.is_hash && ir.functions.iter().any(|f| f.c_name == sym)
+    s.traits.is_hash && ir.has_function(&sym)
 }
 
 /// The name this class's `_toDbgString` is emitted under, or `None` when
@@ -3055,7 +3047,7 @@ fn ocaml_has_hash(s: &StructDef, ir: &CodegenIR) -> bool {
 /// the implementation did not define.
 fn ocaml_debug_string_name(s: &StructDef, ir: &CodegenIR) -> Option<&'static str> {
     let sym = format!("Az{}_toDbgString", s.name);
-    if !(s.traits.is_debug && ir.functions.iter().any(|f| f.c_name == sym)) {
+    if !(s.traits.is_debug && ir.has_function(&sym)) {
         return None;
     }
     // The string type decodes its own bytes under `to_string` (a wrapper
@@ -3087,7 +3079,7 @@ fn ocaml_has_partial_compare(s: &StructDef, ir: &CodegenIR) -> bool {
         return false;
     }
     let sym = format!("Az{}_partialCmp", s.name);
-    s.traits.is_partial_ord && ir.functions.iter().any(|f| f.c_name == sym)
+    s.traits.is_partial_ord && ir.has_function(&sym)
 }
 
 /// `partial_compare` routed through `Az<X>_partialCmp`.

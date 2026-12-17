@@ -600,9 +600,8 @@ impl<'a> Ctx<'a> {
             .map(|s| s.name.clone());
         let find = |class: &Option<String>, method: &str| {
             class.as_ref().and_then(|c| {
-                ir.functions
-                    .iter()
-                    .find(|f| &f.class_name == c && f.method_name == method)
+                ir.functions_for_class(c)
+                    .find(|f| f.method_name == method)
                     .map(|f| f.c_name.clone())
             })
         };
@@ -612,9 +611,8 @@ impl<'a> Ctx<'a> {
         // allow-api-name: no kind or shape distinguishes this constructor.
         let string_from_bytes = find(&string_class, "copy_from_bytes");
         let string_delete = string_class.as_ref().and_then(|c| {
-            ir.functions
-                .iter()
-                .find(|f| &f.class_name == c && f.kind == FunctionKind::Delete)
+            ir.functions_for_class(c)
+                .find(|f| f.kind == FunctionKind::Delete)
                 .map(|f| f.c_name.clone())
         });
         // The type-erased handle: found by category, like the String class
@@ -626,9 +624,8 @@ impl<'a> Ctx<'a> {
             .find(|s| s.category == TypeCategory::RefAny)
             .map(|s| s.name.clone());
         let refany_clone = refany.as_ref().and_then(|c| {
-            ir.functions
-                .iter()
-                .find(|f| &f.class_name == c && f.kind == FunctionKind::DeepCopy)
+            ir.functions_for_class(c)
+                .find(|f| f.kind == FunctionKind::DeepCopy)
                 .map(|f| f.c_name.clone())
         });
         Self {
@@ -1194,7 +1191,7 @@ fn emit_show_instance(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx) {
         return;
     }
     let helper = format!("Az{}_toDbgString", s.name);
-    if !ctx.ir.functions.iter().any(|f| f.c_name == helper) || ctx.string_delete.is_none() {
+    if !ctx.ir.has_function(&helper) || ctx.string_delete.is_none() {
         return;
     }
     let w = haskell_data_name(&s.name);
@@ -1218,7 +1215,7 @@ fn emit_eq_instance(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx) {
         return;
     }
     let helper = format!("Az{}_partialEq", s.name);
-    if !ctx.ir.functions.iter().any(|f| f.c_name == helper) {
+    if !ctx.ir.has_function(&helper) {
         return;
     }
     let w = haskell_data_name(&s.name);
@@ -1251,7 +1248,7 @@ fn emit_ord_instance(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx) {
     else {
         return;
     };
-    if !ctx.ir.functions.iter().any(|f| f.c_name == eq) {
+    if !ctx.ir.has_function(&eq) {
         return;
     }
     let w = haskell_data_name(&s.name);
@@ -1495,7 +1492,7 @@ fn mismatch_logger<'b>(
         // method name is the only handle, and the shape check below - three
         // arguments whose last one is the IR's String category - is what
         // keeps an unrelated `log` from being mistaken for it.
-        let Some(f) = ir.functions.iter().find(|f| {
+        let Some(f) = ir.functions_for_class(t).find(|f| {
             f.class_name == t
                 // allow-api-name: the shared reporting rule, shape-checked below.
                 && f.method_name == "log"

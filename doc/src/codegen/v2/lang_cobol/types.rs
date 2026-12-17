@@ -625,7 +625,7 @@ pub fn pic_for_type(rust_type: &str, ir: &CodegenIR) -> String {
             if ir.find_struct(trimmed).is_some()
                 || ir.find_enum(trimmed).is_some()
                 || ir.find_type_alias(trimmed).is_some()
-                || ir.callback_typedefs.iter().any(|c| c.name == trimmed)
+                || ir.is_callback_typedef(trimmed)
             {
                 let inner = cobol_identifier(&format!("TYAZ-{}", to_cobol_case(trimmed)));
                 format!("USAGE {}", inner)

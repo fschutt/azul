@@ -146,9 +146,8 @@ fn declared_fn<'a>(
     ir: &'a CodegenIR,
     config: &CodegenConfig,
 ) -> Option<&'a FunctionDef> {
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class_name && f.kind == kind)
+    ir.functions_for_class(class_name)
+        .find(|f| f.kind == kind)
         .filter(|f| should_emit_function(*f, ir, config))
 }
 
@@ -203,10 +202,8 @@ fn string_free(ir: &CodegenIR) -> Option<(&str, String, String)> {
         .structs
         .iter()
         .find(|s| s.category == TypeCategory::String)?;
-    let del = ir
-        .functions
-        .iter()
-        .find(|f| f.class_name == s.name && f.kind == FunctionKind::Delete)?;
+    let del = ir.functions_for_class(&s.name)
+        .find(|f| f.kind == FunctionKind::Delete)?;
     Some((
         s.name.as_str(),
         ffi_type_name(&s.name),

@@ -350,10 +350,7 @@ impl<'a> Ctx<'a> {
             }
             let mut procs = Vec::new();
             let funcs: Vec<&'a FunctionDef> = self
-                .ir
-                .functions
-                .iter()
-                .filter(|f| f.class_name == s.name)
+                .ir.functions_for_class(&s.name)
                 .filter(|f| should_emit_function(f, self.ir, self.config))
                 .filter(|f| {
                     !matches!(
@@ -535,7 +532,7 @@ fn find_string_class(ir: &CodegenIR) -> Option<StringClass> {
         .iter()
         .filter(|s| s.category == TypeCategory::String)
     {
-        let copy = ir.functions.iter().find(|f| {
+        let copy = ir.functions_for_class(&s.name).find(|f| {
             f.class_name == s.name
                 // The String class carries several `(ptr, len) -> String`
                 // constructors; a host `character(len=*)` must go through

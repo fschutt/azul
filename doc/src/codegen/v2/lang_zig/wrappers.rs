@@ -134,7 +134,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_callback_typedef(&self, ty: &str) -> bool {
-        self.ir.callback_typedefs.iter().any(|c| c.name == ty)
+        self.ir.is_callback_typedef(ty)
     }
 
     /// Does the IR export `Az<class>_<suffix>`?
@@ -307,9 +307,8 @@ fn should_emit_enum_helper(e: &EnumDef) -> bool {
 }
 
 fn has_destructor(class_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == class_name && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(class_name)
+        .any(|f| f.kind == FunctionKind::Delete)
 }
 
 /// The class's `Delete`, if the binding may surface it.
@@ -329,11 +328,8 @@ fn destructor_of<'a>(class_name: &str, ir: &'a CodegenIR) -> Option<&'a Function
     if borrowed {
         return None;
     }
-    // Not `functions_for_class`: its signature ties the class name's lifetime
-    // to the IR's, which would force every caller to own the name.
-    ir.functions
-        .iter()
-        .find(|f| f.class_name == class_name && f.kind == FunctionKind::Delete)
+    ir.functions_for_class(class_name)
+        .find(|f| f.kind == FunctionKind::Delete)
 }
 
 /// The Zig names a class's wrapper or namespace declares.
@@ -351,9 +347,8 @@ fn reserved_names(class_name: &str, ir: &CodegenIR) -> HashSet<String> {
 }
 
 fn has_useful_method(class_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions.iter().any(|f| {
-        f.class_name == class_name
-            && matches!(
+    ir.functions_for_class(class_name).any(|f| {
+        matches!(
                 f.kind,
                 FunctionKind::Constructor
                     | FunctionKind::Method

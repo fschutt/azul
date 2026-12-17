@@ -564,7 +564,7 @@ pub fn map_type_to_cffi(rust_type: &str, ir: &CodegenIR) -> String {
                     // AZ-FOO` error CFFI raises for undeclared names.
                     map_type_to_cffi(&ta.target, ir)
                 }
-            } else if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+            } else if ir.is_callback_typedef(trimmed) {
                 // Function-pointer typedefs: pass as :pointer in CFFI.
                 ":pointer".to_string()
             } else {

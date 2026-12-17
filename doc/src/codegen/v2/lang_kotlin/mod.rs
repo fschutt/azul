@@ -1119,7 +1119,7 @@ pub fn ref_kind_kt_field(
             // can't no-arg-default them. They have the same byte layout
             // as a function pointer, so collapse to `Pointer?`.
             let trimmed = type_name.trim();
-            if ir.callback_typedefs.iter().any(|c| c.name == trimmed) {
+            if ir.is_callback_typedef(trimmed) {
                 "Pointer?".to_string()
             } else {
                 let raw = base_map_jvm_type(type_name, ir);
@@ -1165,7 +1165,7 @@ fn kt_default_for_ir(kt_type: &str, ir: &CodegenIR) -> String {
     }
     // Callback typedefs are JNA `Callback` interfaces — can't be no-arg
     // constructed. Emit a lambda that ignores its args.
-    if ir.callback_typedefs.iter().any(|c| c.name == unprefixed) {
+    if ir.is_callback_typedef(unprefixed) {
         return format!("{} {{ _, _, _, _ -> }}", base);
     }
     format!("{}()", kt_type)

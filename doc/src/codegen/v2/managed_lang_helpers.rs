@@ -105,10 +105,9 @@ pub fn has_wrapper_class(type_name: &str, ir: &CodegenIR) -> bool {
         return false;
     }
     has_delete_function(type_name, ir)
-        || ir.functions.iter().any(|f| {
-            f.class_name == type_name.trim()
-                && matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
-        })
+        || ir
+            .functions_for_class(type_name.trim())
+            .any(|f| matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut))
 }
 
 /// Does the C API own native resources for this type, i.e. is there an
@@ -117,9 +116,7 @@ pub fn has_wrapper_class(type_name: &str, ir: &CodegenIR) -> bool {
 /// the engine for the duration of a callback; POD value types) MUST NOT —
 /// there is nothing to call.
 pub fn has_delete_function(type_name: &str, ir: &CodegenIR) -> bool {
-    ir.functions
-        .iter()
-        .any(|f| f.class_name == type_name.trim() && matches!(f.kind, FunctionKind::Delete))
+    ir.functions_for_class(type_name.trim()).any(|f| matches!(f.kind, FunctionKind::Delete))
 }
 
 /// Is `type_name` the engine's `RefAny` (the type that carries host handles
@@ -187,9 +184,8 @@ pub fn vec_item_type(s: &StructDef) -> Option<String> {
 #[must_use]
 pub fn vec_list<'a>(s: &StructDef, ir: &'a CodegenIR) -> Option<VecList<'a>> {
     let item = vec_item_type(s)?;
-    let copy = ir.functions.iter().find(|f| {
-        f.class_name == s.name
-            && f.method_name
+    let copy = ir.functions_for_class(&s.name).find(|f| {
+        f.method_name
                 .chars()
                 .filter(|c| *c != '_')
                 .collect::<String>()

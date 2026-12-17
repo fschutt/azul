@@ -78,10 +78,8 @@ fn log_method<'a>(class: &str, ir: &'a CodegenIR) -> Option<&'a FunctionDef> {
         ir.find_struct(t.trim())
             .is_some_and(|s| matches!(s.category, TypeCategory::String))
     };
-    // Not `functions_for_class`: it ties the class name's lifetime to the IR's.
-    ir.functions.iter().find(|f| {
-        f.class_name == class
-            && matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
+    ir.functions_for_class(class).find(|f| {
+        matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut)
             && f.return_type
                 .as_deref()
                 .map(str::trim)
@@ -241,7 +239,7 @@ fn unit_enum_name(t: &str, ir: &CodegenIR) -> Option<String> {
 /// move for `t`, or `None` when the binding has no value form for it
 /// (callback typedefs, recursive structs, unknown names).
 fn blittable_cs_type(t: &str, ir: &CodegenIR) -> Option<String> {
-    if ir.callback_typedefs.iter().any(|c| c.name == t) {
+    if ir.is_callback_typedef(t) {
         return None;
     }
     let cs = map_type_to_csharp(t, ir);

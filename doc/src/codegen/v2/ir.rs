@@ -4,7 +4,8 @@
 //! API surface in a language-agnostic way. The IR is built from api.json
 //! and then consumed by language-specific generators.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -49,6 +50,74 @@ pub struct CodegenIR {
     /// Version-bearing emitters (rockspec/gemspec/package.json/cabal/asd/
     /// Perl $VERSION/…) MUST use this instead of hardcoding a release number.
     pub api_version: String,
+
+    /// Name lookups over the lists above, made by [`CodegenIR::index_names`] when the IR is
+    /// complete. A lookup uses it while the lists have the lengths they had then and the entry
+    /// it names still has that name, and scans the list otherwise, so a test that adds a
+    /// struct to the IR after the index was made still finds it.
+    pub index: Option<Arc<IrIndex>>,
+}
+
+/// Name lookups over a [`CodegenIR`]: the position of the first definition of each name.
+#[derive(Debug, Clone, Default)]
+pub struct IrIndex {
+    /// The lengths of structs, enums, type_aliases, functions and callback_typedefs when the index was made.
+    lengths: [usize; 5],
+    structs: HashMap<String, usize>,
+    enums: HashMap<String, usize>,
+    type_aliases: HashMap<String, usize>,
+    functions_by_c_name: HashMap<String, usize>,
+    /// The places in `functions` of the functions of each class, in the order of the list.
+    functions_by_class: HashMap<String, Vec<usize>>,
+    callback_typedefs: HashSet<String>,
+}
+
+impl IrIndex {
+    fn lengths_of(ir: &CodegenIR) -> [usize; 5] {
+        [ir.structs.len(), ir.enums.len(), ir.type_aliases.len(), ir.functions.len(), ir.callback_typedefs.len()]
+    }
+
+    fn build(ir: &CodegenIR) -> Self {
+        fn first_positions<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<String, usize> {
+            let mut positions = HashMap::new();
+            for (position, name) in names.enumerate() {
+                positions.entry(name.to_string()).or_insert(position);
+            }
+            positions
+        }
+        let mut functions_by_class: HashMap<String, Vec<usize>> = HashMap::new();
+        for (position, f) in ir.functions.iter().enumerate() {
+            functions_by_class.entry(f.class_name.clone()).or_default().push(position);
+        }
+        Self {
+            lengths: Self::lengths_of(ir),
+            structs: first_positions(ir.structs.iter().map(|s| s.name.as_str())),
+            enums: first_positions(ir.enums.iter().map(|e| e.name.as_str())),
+            type_aliases: first_positions(ir.type_aliases.iter().map(|t| t.name.as_str())),
+            functions_by_c_name: first_positions(ir.functions.iter().map(|f| f.c_name.as_str())),
+            functions_by_class,
+            callback_typedefs: ir.callback_typedefs.iter().map(|c| c.name.clone()).collect(),
+        }
+    }
+}
+
+/// The functions of one class, as [`CodegenIR::functions_for_class`] gives them.
+pub enum ClassFunctions<'a> {
+    /// Through the index of the IR: only the functions of the class are visited.
+    Indexed { functions: &'a [FunctionDef], positions: std::slice::Iter<'a, usize> },
+    /// Through a scan of the list, for an IR whose lists changed after the index was made.
+    Scan { functions: std::slice::Iter<'a, FunctionDef>, class_name: String },
+}
+
+impl<'a> Iterator for ClassFunctions<'a> {
+    type Item = &'a FunctionDef;
+
+    fn next(&mut self) -> Option<&'a FunctionDef> {
+        match self {
+            Self::Indexed { functions, positions } => positions.next().map(|&position| &functions[position]),
+            Self::Scan { functions, class_name } => functions.find(|f| f.class_name == *class_name),
+        }
+    }
 }
 
 impl CodegenIR {
@@ -65,7 +134,21 @@ impl CodegenIR {
             type_to_external: BTreeMap::new(),
             module_docs: BTreeMap::new(),
             api_version: String::new(),
+            index: None,
         }
+    }
+
+    /// Makes the name lookups of [`Self::find_struct`], [`Self::find_enum`], [`Self::find_type_alias`],
+    /// [`Self::find_function`], [`Self::functions_for_class`], [`Self::variant_constructor`] and
+    /// [`Self::is_value_aggregate`]: a hash lookup in place of a scan of the list. Call it when the lists are
+    /// complete; a list that changes after it is scanned again by the lookups.
+    pub fn index_names(&mut self) {
+        self.index = Some(Arc::new(IrIndex::build(self)));
+    }
+
+    /// The index while it describes the lists as they are now.
+    fn fresh_index(&self) -> Option<&IrIndex> {
+        self.index.as_deref().filter(|ix| ix.lengths == IrIndex::lengths_of(self))
     }
 
     /// Get all types (structs + enums) in definition order
@@ -77,6 +160,13 @@ impl CodegenIR {
 
     /// Find a struct by name
     pub fn find_struct(&self, name: &str) -> Option<&StructDef> {
+        if let Some(position) = self.fresh_index().and_then(|ix| ix.structs.get(name)) {
+            if let Some(found) = self.structs.get(*position).filter(|s| s.name == name) {
+                return Some(found);
+            }
+        } else if self.fresh_index().is_some() {
+            return None;
+        }
         self.structs.iter().find(|s| s.name == name)
     }
 
@@ -88,11 +178,54 @@ impl CodegenIR {
             enum_name,
             super::ir_builder::variant_constructor_method_name(variant)
         );
+        if let Some(position) = self.fresh_index().and_then(|ix| ix.functions_by_c_name.get(&c_name)) {
+            if let Some(found) = self.functions.get(*position).filter(|f| f.c_name == c_name) {
+                return Some(found);
+            }
+        } else if self.fresh_index().is_some() {
+            return None;
+        }
         self.functions.iter().find(|f| f.c_name == c_name)
+    }
+
+    /// The first function whose C name is `c_name` (`AzTabIndex_overrideInParent`).
+    pub fn find_function(&self, c_name: &str) -> Option<&FunctionDef> {
+        if let Some(position) = self.fresh_index().and_then(|ix| ix.functions_by_c_name.get(c_name)) {
+            if let Some(found) = self.functions.get(*position).filter(|f| f.c_name == c_name) {
+                return Some(found);
+            }
+        } else if self.fresh_index().is_some() {
+            return None;
+        }
+        self.functions.iter().find(|f| f.c_name == c_name)
+    }
+
+    /// Whether a function has the C name `c_name`.
+    pub fn has_function(&self, c_name: &str) -> bool {
+        self.find_function(c_name).is_some()
+    }
+
+    /// The functions of the class `class_name` (the type the function belongs to, unprefixed), in the order of
+    /// [`Self::functions`]. The result borrows the IR only, not the name.
+    pub fn functions_for_class<'a>(&'a self, class_name: &str) -> ClassFunctions<'a> {
+        match self.fresh_index() {
+            Some(ix) => {
+                let positions = ix.functions_by_class.get(class_name).map_or(&[][..], Vec::as_slice);
+                ClassFunctions::Indexed { functions: &self.functions, positions: positions.iter() }
+            }
+            None => ClassFunctions::Scan { functions: self.functions.iter(), class_name: class_name.to_string() },
+        }
     }
 
     /// Find an enum by name
     pub fn find_enum(&self, name: &str) -> Option<&EnumDef> {
+        if let Some(position) = self.fresh_index().and_then(|ix| ix.enums.get(name)) {
+            if let Some(found) = self.enums.get(*position).filter(|e| e.name == name) {
+                return Some(found);
+            }
+        } else if self.fresh_index().is_some() {
+            return None;
+        }
         self.enums.iter().find(|e| e.name == name)
     }
 
@@ -152,7 +285,22 @@ impl CodegenIR {
 
     /// Find a type alias by name
     pub fn find_type_alias(&self, name: &str) -> Option<&TypeAliasDef> {
+        if let Some(position) = self.fresh_index().and_then(|ix| ix.type_aliases.get(name)) {
+            if let Some(found) = self.type_aliases.get(*position).filter(|t| t.name == name) {
+                return Some(found);
+            }
+        } else if self.fresh_index().is_some() {
+            return None;
+        }
         self.type_aliases.iter().find(|t| t.name == name)
+    }
+
+    /// Whether `name` is a callback typedef of the IR.
+    pub fn is_callback_typedef(&self, name: &str) -> bool {
+        match self.fresh_index() {
+            Some(ix) => ix.callback_typedefs.contains(name),
+            None => self.callback_typedefs.iter().any(|c| c.name == name),
+        }
     }
 
     /// Is `type_name` an aggregate that crosses the C ABI by value as a
@@ -172,7 +320,7 @@ impl CodegenIR {
     /// must agree on it, so none of them may re-derive it from the name.
     pub fn is_value_aggregate(&self, type_name: &str) -> bool {
         let name = type_name.trim();
-        if self.callback_typedefs.iter().any(|c| c.name == name) {
+        if self.is_callback_typedef(name) {
             return false;
         }
         if let Some(s) = self.find_struct(name) {
@@ -231,16 +379,6 @@ impl CodegenIR {
                 | "f32" | "f64" | "bool"
         )
         .then_some(lower)
-    }
-
-    /// Find functions for a specific class
-    pub fn functions_for_class<'a>(
-        &'a self,
-        class_name: &'a str,
-    ) -> impl Iterator<Item = &'a FunctionDef> + 'a {
-        self.functions
-            .iter()
-            .filter(move |f| f.class_name == class_name)
     }
 
     /// Get all trait functions (deepCopy, delete, partialEq, etc.)
@@ -1252,3 +1390,7 @@ impl TypeTraits {
         self.has_custom_drop || !self.is_copy
     }
 }
+
+#[cfg(test)]
+#[path = "ir_test.rs"]
+mod tests;
