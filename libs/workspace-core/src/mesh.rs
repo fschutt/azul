@@ -287,7 +287,7 @@ pub fn clean_text(text: &str, max: usize) -> String {
 }
 
 /// The characters that turn text around or hide it: the marks of direction, the isolates, the zero-width ones.
-fn is_bidi(c: char) -> bool {
+pub(crate) fn is_bidi(c: char) -> bool {
     matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
 }
 

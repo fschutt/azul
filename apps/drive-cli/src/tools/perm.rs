@@ -131,19 +131,24 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<(), Failure> {
 
 /// Writes a file with the mode (0600 for a secret, 0644 for a public key). The bytes go to a
 /// file next to it and are renamed, so a reader sees the old file or the new one. With
-/// `replace` false an existing file is never touched.
+/// `replace` false the file is made only where none is: the finished file is linked to its name, which fails when the
+/// name is taken, so of several writers (threads, programs) that race for one name exactly one wins and the others are
+/// told `exists`. On a disk that cannot link, the file is checked once more and renamed.
 ///
 /// # Errors
 ///
 /// A failure (73, `exists`) when the file is there and `replace` is false; (74) for an error of
 /// the disk.
 pub fn write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result<(), Failure> {
-    if !replace && path.exists() {
-        return Err(Failure::new(
+    let exists = || {
+        Failure::new(
             CANNOT_CREATE,
             "exists",
             format!("{} is there already. It is not replaced without --force", path.display()),
-        ));
+        )
+    };
+    if !replace && path.exists() {
+        return Err(exists());
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         make_private_dir(parent)?;
@@ -151,25 +156,36 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result
     let name = path
         .file_name()
         .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().to_string());
-    let temp = path.with_file_name(format!(".{name}.azdrive-tmp-{}", std::process::id()));
+    // The name of the temporary file is of this process and this thread, so that two threads that write the same
+    // file at the same moment do not share it.
+    let thread: String = format!("{:?}", std::thread::current().id())
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    let temp = path.with_file_name(format!(".{name}.azdrive-tmp-{}-{thread}", std::process::id()));
     let result = (|| -> Result<(), Failure> {
         let mut file = open_new(&temp, mode).map_err(|e| Failure::io(&temp.display().to_string(), &e))?;
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::io(&temp.display().to_string(), &e))?;
         drop(file);
-        if !replace && path.exists() {
-            return Err(Failure::new(
-                CANNOT_CREATE,
-                "exists",
-                format!("{} is there already", path.display()),
-            ));
+        if replace {
+            return fs::rename(&temp, path).map_err(|e| Failure::io(&path.display().to_string(), &e));
         }
-        fs::rename(&temp, path).map_err(|e| Failure::io(&path.display().to_string(), &e))
+        match fs::hard_link(&temp, path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
+            Err(_) => {
+                // A disk without links: the best that is left is the check and the rename.
+                if path.exists() {
+                    return Err(exists());
+                }
+                fs::rename(&temp, path).map_err(|e| Failure::io(&path.display().to_string(), &e))
+            }
+        }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
+    // The name of the finished file is a second link to it, or (a failure, a rename) the temporary file is gone or unfinished.
+    let _ = fs::remove_file(&temp);
     result
 }
 

@@ -9,7 +9,7 @@ use azul_storage::testing::TempDir;
 use crate::{
     limits::Limits,
     ssh::{
-        check_host_key, classify_ssh_failure, known_host_name, pin, pinned_fingerprints, valid_host, valid_user, validate,
+        check_host_key, classify_ssh_failure, known_host_name, option_value, pin, pinned_fingerprints, plain_lines, valid_host, valid_user, validate,
         HostKey, HostKeyRecord, HostTrust, OpenSsh, Output, PolicySsh, SshTransport, Target,
     },
     ssh_keys::generate,
@@ -414,4 +414,35 @@ fn a_host_key_record_holds_both_fingerprints_and_a_key_matches_only_when_both_do
     assert!(!half.matches(&key), "the second fingerprint counts as much as the first");
     let wrong_algorithm = HostKey { algorithm: "ssh-rsa".to_string(), ..key };
     assert!(!record.matches(&wrong_algorithm));
+}
+
+#[test]
+fn what_a_server_prints_keeps_its_lines_and_loses_the_escape_codes_and_the_marks_that_turn_text_around() {
+    let printed = "AZ-LINE=\u{1b}[2Jdone\r\nLOG=\u{202e}drowssap\u{200b}\nPLAIN=ok\tvalue\n";
+    let shown = plain_lines(printed);
+    assert_eq!(shown, "AZ-LINE=[2Jdone\nLOG=drowssap\nPLAIN=ok\tvalue\n");
+    assert_eq!(crate::stalwart_plan::values(&shown, "AZ-LINE", 400), vec!["[2Jdone"]);
+    assert_eq!(crate::stalwart_plan::values(&shown, "LOG", 400), vec!["drowssap"]);
+    assert_eq!(plain_lines("a\u{7}b\u{0}c\u{9b}d"), "abcd");
+    assert_eq!(plain_lines("\u{e4}\u{4e2d}\u{1f600} ok"), "\u{e4}\u{4e2d}\u{1f600} ok", "letters of other scripts stay");
+}
+
+#[test]
+fn a_known_hosts_path_with_a_space_is_one_file_for_ssh_and_a_changed_key_names_the_file() {
+    let dir = TempDir::new("ssh-space");
+    let mut target = target(&dir);
+    target.known_hosts = dir.path().join("Mary Ann").join("known_hosts");
+    let args = OpenSsh::default().arguments(&target);
+    let option = args.iter().find(|arg| arg.starts_with("UserKnownHostsFile=")).unwrap();
+    assert_eq!(option, &format!("UserKnownHostsFile=\"{}\"", target.known_hosts.display()), "the path is one word of the list of files");
+    // A path without white space is written as it was.
+    let plain = OpenSsh::default().arguments(&self::target(&dir));
+    assert!(plain.iter().any(|arg| arg == &format!("UserKnownHostsFile={}", dir.path().join("known_hosts").display())), "{plain:?}");
+    assert_eq!(option_value("/a b/c"), "\"/a b/c\"");
+    assert_eq!(option_value("/a/b"), "/a/b");
+    assert_eq!(option_value("/a\"b/c d"), "\"/a\\\"b/c d\"");
+    assert_eq!(option_value("C:\\Users\\Mary Ann\\h"), "\"C:\\\\Users\\\\Mary Ann\\\\h\"");
+    let words = classify_ssh_failure("Host key verification failed.", &target);
+    assert_eq!(words.key, "azworkspace-ssh-host-key-changed");
+    assert_eq!(words.get("known_hosts"), Some(target.known_hosts.display().to_string().as_str()));
 }

@@ -50,3 +50,27 @@ fn standard_base64_has_the_padding_and_the_plus_and_slash_of_rfc_4648() {
     assert_eq!(base64_std(&[0xfb, 0xff, 0xbf]), "+/+/");
     assert_eq!(base64url(&[0xfb, 0xff, 0xbf]), "-_-_");
 }
+
+#[test]
+fn the_words_of_a_machine_have_no_escape_no_line_break_and_no_mark_that_turns_text_around() {
+    assert_eq!(plain_words("hello\u{1b}[2Jworld", 100), "hello [2Jworld");
+    assert_eq!(plain_words("  a\r\n\tb   c  ", 100), "a b c");
+    assert_eq!(plain_words("paid \u{202e}drowssap\u{202c} now", 100), "paid drowssap now");
+    assert_eq!(plain_words("zero\u{200b}width\u{feff}joined\u{2066}x", 100), "zero width joined x");
+    assert_eq!(plain_words("\u{1b}\u{202e}  \n", 100), "");
+    assert_eq!(plain_words("", 100), "");
+    for mark in ['\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{206f}', '\u{feff}'] {
+        assert!(is_format_mark(mark), "{mark:?}");
+    }
+    assert!(!is_format_mark('a') && !is_format_mark(' ') && !is_format_mark('\u{e4}'));
+}
+
+#[test]
+fn the_words_are_cut_between_two_words_at_the_most_bytes() {
+    assert_eq!(plain_words("aaa bbb ccc", 100), "aaa bbb ccc");
+    assert_eq!(plain_words("aaa bbb ccc", 11), "aaa bbb ccc");
+    assert_eq!(plain_words("aaa bbb ccc", 10), "aaa bbb", "a word is counted with the space before it");
+    assert_eq!(plain_words("aaa bbb ccc", 6), "aaa");
+    assert_eq!(plain_words("aaaaaaaaaaaa", 5), "");
+    assert!(plain_words(&"word ".repeat(1000), 200).len() <= 200);
+}

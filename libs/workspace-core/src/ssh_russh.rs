@@ -55,7 +55,7 @@ use zeroize::Zeroizing;
 use crate::{
     limits::Limits,
     policy::{choose_kex, KexList, PeerRule},
-    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, valid_host, valid_remote_path, validate, HostKey, Output, SshTransport, Target},
+    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, HostKey, Output, SshTransport, Target},
     ssh_keys::fingerprint_of_line,
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -374,8 +374,8 @@ impl SshTransport for RusshSsh {
         let kex = seen.lock().unwrap_or_else(PoisonError::into_inner).kex.take();
         Ok(Output {
             code: i32::try_from(code).unwrap_or(255),
-            stdout: String::from_utf8_lossy(&finished.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&finished.stderr).into_owned(),
+            stdout: plain_lines(&String::from_utf8_lossy(&finished.stdout)),
+            stderr: plain_lines(&String::from_utf8_lossy(&finished.stderr)),
             truncated: finished.truncated,
             kex,
         })

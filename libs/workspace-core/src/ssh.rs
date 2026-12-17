@@ -106,6 +106,26 @@ pub struct Output {
     pub kex: Option<String>,
 }
 
+/// A value of an option of `ssh` (`-o NAME=VALUE`). `ssh` reads a value such as the list of files of `UserKnownHostsFile` as words that are
+/// split at white space, so a value that holds white space or a quote is written in double quotes, with a backslash and a double quote in
+/// it written after a backslash.
+#[must_use]
+pub fn option_value(text: &str) -> String {
+    if text.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        text.to_string()
+    }
+}
+
+/// What a machine printed, made safe for a terminal and for a status line: the new lines and the tabs stay, every other control character
+/// (ESC, a carriage return) and the marks that turn text around or hide it are dropped. Every [`Output`] of a transport goes through this,
+/// so that a server cannot rewrite the screen of the operator with the lines of its answer.
+#[must_use]
+pub fn plain_lines(text: &str) -> String {
+    text.chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || crate::mesh::is_bidi(*c))).collect()
+}
+
 /// Runs commands on a server and reads its host key.
 pub trait SshTransport: Send + Sync {
     /// The host key `host:port` shows.
@@ -210,7 +230,13 @@ pub fn classify_ssh_failure(stderr: &str, target: &Target) -> Words {
     } else {
         "azworkspace-ssh-failed"
     };
-    Words::new(key).arg("host", host).arg("user", &target.user)
+    let words = Words::new(key).arg("host", host).arg("user", &target.user);
+    // The file that holds the key that was confirmed: a sentence that says the key is not the one that was confirmed names it.
+    if key == "azworkspace-ssh-host-key-changed" {
+        words.arg("known_hosts", &target.known_hosts.display().to_string())
+    } else {
+        words
+    }
 }
 
 /// The result of running a program: its output cut at the cap.
@@ -335,7 +361,7 @@ impl OpenSsh {
         let mut options = vec![
             "BatchMode=yes".to_string(),
             "StrictHostKeyChecking=yes".to_string(),
-            format!("UserKnownHostsFile={}", target.known_hosts.display()),
+            format!("UserKnownHostsFile={}", option_value(&target.known_hosts.display().to_string())),
             format!("GlobalKnownHostsFile={no_global_file}"),
             "IdentitiesOnly=yes".to_string(),
             "PasswordAuthentication=no".to_string(),
@@ -428,7 +454,7 @@ impl OpenSsh {
         if raw.code == 255 {
             return Err(classify_ssh_failure(&stderr, target));
         }
-        Ok(Output { code: raw.code, stdout: String::from_utf8_lossy(&raw.stdout).into_owned(), stderr, truncated: raw.truncated, kex: negotiated })
+        Ok(Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated })
     }
 }
 

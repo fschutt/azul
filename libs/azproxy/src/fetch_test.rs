@@ -131,6 +131,11 @@ fn the_words_of_a_refusing_server_are_shown_cleaned_and_capped() {
     assert!(!said.is_empty() && said.len() <= SERVER_TEXT_MAX && said.starts_with("word word"), "{said:?}");
     let binary = HttpReply { status: 403, headers: Vec::new(), body: vec![0, 1, 2, 0xff, 0xfe, 10, 13] };
     assert!(!server_text(&binary).chars().any(char::is_control));
+    // A right-to-left override and an escape sequence of the body never reach the status line.
+    let turned = HttpReply { status: 403, headers: Vec::new(), body: "paid \u{202e}drowssap\u{202c}\n\u{1b}]0;title\u{7}done".as_bytes().to_vec() };
+    let shown = server_text(&turned);
+    assert_eq!(shown, "paid drowssap ]0;title done");
+    assert!(!shown.chars().any(|c| c.is_control() || azlin_sdt::text::is_format_mark(c)));
 }
 
 #[test]

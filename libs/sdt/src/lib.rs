@@ -20,6 +20,7 @@ pub mod builds;
 pub mod convert;
 pub mod custody;
 pub mod error;
+pub mod filelock;
 pub mod folder;
 pub mod hashed;
 pub mod json;

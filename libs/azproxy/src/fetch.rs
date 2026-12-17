@@ -43,23 +43,12 @@ pub const ETAG_MAX: usize = 256;
 /// The most bytes of the body of a refusing answer that are kept to be shown.
 pub const SERVER_TEXT_MAX: usize = 200;
 
-/// What a server wrote in the body of an answer, as one short line to show: at most [`SERVER_TEXT_MAX`] bytes, a control
-/// character is a space, spaces in a row are one. Empty when the body holds no words.
+/// What a server wrote in the body of an answer, as one short line to show: at most [`SERVER_TEXT_MAX`] bytes, a control character
+/// or a mark that turns text around is a space, spaces in a row are one. Empty when the body holds no words.
 #[must_use]
 pub fn server_text(reply: &HttpReply) -> String {
     let text = String::from_utf8_lossy(&reply.body[..reply.body.len().min(4 * SERVER_TEXT_MAX)]).into_owned();
-    let words: Vec<&str> = text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|word| !word.is_empty()).collect();
-    let mut line = String::new();
-    for word in words {
-        if line.len() + word.len() + 1 > SERVER_TEXT_MAX {
-            break;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    line
+    azlin_sdt::text::plain_words(&text, SERVER_TEXT_MAX)
 }
 
 fn said(text: &str) -> String {

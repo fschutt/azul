@@ -1199,20 +1199,24 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     let (_, store) = resolve(parsed)?;
     let bundle = control::read_bundle(Path::new(file))?;
     let report = control::apply(&store, &bundle, env.now)?;
-    print_report(&report, out)
+    print_report(&report, false, out)
 }
 
 /// What `apply` says about a bundle: a line for each record, the counts, and the restart when settings were written.
-fn print_report(report: &control::Report, out: &mut dyn Write) -> Result<i32, Failure> {
+///
+/// With `signed_now` the records were signed by this run: one that the proxy took for a record it had applied before did not change
+/// anything, so it is a refusal. Without it (a file of records that is applied) it is not an error: a bundle that is made again holds the
+/// records of before.
+fn print_report(report: &control::Report, signed_now: bool, out: &mut dyn Write) -> Result<i32, Failure> {
     for line in &report.lines {
         say(out, &format!("{line}\n"))?;
     }
-    // A record that was applied before is not an error: a bundle that is made again holds the records of before.
-    let refused = report.refused - report.replayed;
-    if report.replayed == 0 {
+    let replayed = if signed_now { 0 } else { report.replayed };
+    let refused = report.refused - replayed;
+    if replayed == 0 {
         say(out, &format!("{} applied, {refused} refused\n", report.applied))?;
     } else {
-        say(out, &format!("{} applied, {} already applied, {refused} refused\n", report.applied, report.replayed))?;
+        say(out, &format!("{} applied, {replayed} already applied, {refused} refused\n", report.applied))?;
     }
     if report.restart {
         say(out, &format!("the settings are read when the proxy starts again: {}\n", control::RESTART_HINT))?;
@@ -1366,7 +1370,7 @@ fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bo
     }
     if let Some(store) = &aim.root {
         let report = control::apply(store, &bundle, env.now)?;
-        return print_report(&report, out);
+        return print_report(&report, true, out);
     }
     match &aim.proxy {
         Some(name) => deliver_records(name, &bundle, restart, home, out, err),

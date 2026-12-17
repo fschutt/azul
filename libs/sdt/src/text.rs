@@ -13,6 +13,30 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// The characters that turn text around or hide it: the marks of direction, the isolates, the zero-width ones and the byte order mark.
+#[must_use]
+pub fn is_format_mark(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+}
+
+/// What a machine or an authority wrote, as words that are safe to print on a terminal or to keep in a file: a control character (ESC, a
+/// line break), a white space and a format mark each end a word, the words are joined by one space, and the line is at most `max` bytes (it
+/// ends between two words). Empty when the text holds no word.
+#[must_use]
+pub fn plain_words(text: &str, max: usize) -> String {
+    let mut line = String::new();
+    for word in text.split(|c: char| c.is_control() || c.is_whitespace() || is_format_mark(c)).filter(|word| !word.is_empty()) {
+        if line.len() + word.len() + 1 > max {
+            break;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line
+}
+
 fn nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),

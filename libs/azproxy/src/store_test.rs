@@ -92,6 +92,40 @@ fn prune_leaves_a_young_half_decoded_folder_and_the_version_that_state_current_n
 }
 
 #[test]
+fn a_half_decoded_folder_of_a_process_that_is_running_is_kept_however_old_it_is_and_one_of_a_process_that_is_gone_is_not() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    let name = version_name(1, &root_of(1));
+    let own = store.versions_dir().join(format!("{name}.{}-3.partial", std::process::id()));
+    let gone = store.versions_dir().join(format!("{name}.4294967295-3.partial"));
+    let nameless = store.versions_dir().join(format!("{name}.partial"));
+    for folder in [&own, &gone, &nameless] {
+        fs::create_dir(folder).unwrap();
+        fs::create_dir(folder.join("f")).unwrap();
+    }
+    // Every folder is older than the grace of this call (none): a slow decode of the running process is still writing in its `f` folder.
+    store.prune_with(5, &name, std::time::Duration::ZERO);
+    assert!(own.join("f").is_dir(), "the process of this folder is running");
+    assert!(!gone.exists(), "the process of this folder is gone");
+    assert!(!nameless.exists(), "a folder that names no process goes by its age alone");
+    // After a day the number may belong to another program: the folder goes.
+    let old = std::time::SystemTime::now() - 2 * PARTIAL_ALIVE_GRACE;
+    fs::File::open(&own).unwrap().set_modified(old).unwrap();
+    store.prune_with(5, &name, std::time::Duration::ZERO);
+    assert!(!own.exists(), "a folder older than {PARTIAL_ALIVE_GRACE:?} is taken away whatever its number says");
+}
+
+#[test]
+fn the_process_of_a_half_decoded_folder_is_read_from_its_name() {
+    assert_eq!(partial_process("00000000000000000002-ab.4242-7.partial"), Some(4242));
+    assert_eq!(partial_process("00000000000000000002-ab.4242.partial"), Some(4242));
+    assert_eq!(partial_process("00000000000000000002-ab.partial"), None);
+    assert_eq!(partial_process("00000000000000000002-ab.x-7.partial"), None);
+    assert_eq!(partial_process("2.4242-7"), None);
+}
+
+#[test]
 fn the_bridge_key_is_read_from_a_private_file_only() {
     let dir = TempDir::new("azproxy-store");
     let store = Store::new(dir.path());
