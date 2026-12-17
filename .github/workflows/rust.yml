@@ -8741,16 +8741,16 @@ jobs:
           cp target/release/libazul.so "$pkg/lib/libazul.so"
           [ -f dll-share/libazul.dylib ] && cp dll-share/libazul.dylib "$pkg/lib/libazul.dylib" && echo "ruby: + libazul.dylib" || true
           [ -f dll-share/azul.dll ] && cp dll-share/azul.dll "$pkg/lib/azul.dll" && echo "ruby: + azul.dll" || true
-          ruby -e '
+          PKG="$pkg" ruby - <<'RUBY'
             v = ENV["AZUL_VERSION"]
-            path = "'"$pkg"'/azul.gemspec"
+            path = "#{ENV["PKG"]}/azul.gemspec"
             s = File.read(path)
-            s = s.sub(/s\.version\s*=\s*.*/, "s.version     = \x27#{v}\x27")
+            s = s.sub(/s\.version\s*=\s*.*/, "s.version     = '#{v}'")
             s = s.sub(/s\.files\s*=\s*\[.*?\]/m,
-                      "s.files = Dir[\x27lib/**/*\x27]")
+                      "s.files = Dir['lib/**/*']")
             File.write(path, s)
             puts "gemspec version => #{v}"
-          '
+          RUBY
 
       - name: Build gem (always - validates packaging)
         working-directory: target/package/ruby
