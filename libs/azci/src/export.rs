@@ -24,7 +24,7 @@ use crate::{
 const MOST_STEPS: usize = 500;
 const MOST_BYTES: usize = 4 << 20;
 /// How deep a composite action may open another.
-const DEEPEST_ACTION: usize = 3;
+pub(crate) const DEEPEST_ACTION: usize = 3;
 
 /// What to do with a step whose `if:` is not known (a cache that missed, an output of an earlier step).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

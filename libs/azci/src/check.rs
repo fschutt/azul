@@ -42,6 +42,12 @@ const DEEPEST_SCRIPT: usize = 5;
 const LARGEST_SCRIPT: u64 = 1 << 20;
 /// More findings than this are not kept.
 const MOST_FINDINGS: usize = 200_000;
+/// The most calls of scripts that one job of a check follows; the calls after that are only counted.
+const MOST_SCRIPT_CALLS: usize = 10_000;
+/// A script that one step calls this often or more is told in one diagnostic with its count.
+const MANY_CALLS: usize = 10;
+/// Diagnostics beyond this number are dropped.
+const MOST_DIAGNOSTICS: usize = 1_000;
 
 /// How bad a finding is. The worst of a job's findings is the job's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -216,6 +222,9 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         findings: Vec::new(),
         diagnostics: Vec::new(),
         scripts: BTreeMap::new(),
+        walked: BTreeMap::new(),
+        script_calls: BTreeMap::new(),
+        open_actions: Vec::new(),
         installed: BTreeSet::new(),
         packages: Vec::new(),
         apt_commands: 0,
@@ -391,6 +400,13 @@ struct Checker<'a> {
     diagnostics: Vec<String>,
     /// Scripts read once: their commands, or `None` when there is no such file.
     scripts: BTreeMap<String, Option<Vec<Command>>>,
+    /// The scripts that a step has walked, by job, matrix cell, step and path: the smallest depth they were walked at, and how many
+    /// times the step called them. A call of a script that was walked is counted, and the script is walked once.
+    walked: BTreeMap<(String, String, Option<usize>, String), (usize, usize)>,
+    /// How many calls of scripts each job has followed.
+    script_calls: BTreeMap<String, usize>,
+    /// The local actions that are being read, the outermost first.
+    open_actions: Vec<String>,
     /// Crates a job installs with `cargo install`, by job id.
     installed: BTreeSet<(String, String)>,
     packages: Vec<PackageUse>,
@@ -726,9 +742,24 @@ impl Checker<'_> {
         Some(shell::commands(&text, shell))
     }
 
+    /// Keeps a line for the report once.
+    fn tell(&mut self, text: String) {
+        if self.diagnostics.len() < MOST_DIAGNOSTICS && !self.diagnostics.contains(&text) {
+            self.diagnostics.push(text);
+        }
+    }
+
     fn script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
         let path = path.trim_start_matches("./");
         if seen.iter().any(|p| p == path) {
+            return;
+        }
+        let calls = self.script_calls.entry(site.job.clone()).or_insert(0);
+        *calls += 1;
+        if *calls > MOST_SCRIPT_CALLS {
+            if *calls == MOST_SCRIPT_CALLS + 1 {
+                self.tell(format!("{}: scripts were called more than {MOST_SCRIPT_CALLS} times: the calls after that are only counted", site.job));
+            }
             return;
         }
         if self.root.is_none() {
@@ -751,15 +782,26 @@ impl Checker<'_> {
                     .to_string(),
             ),
             Some(commands) => {
-                self.add(
-                    site,
-                    Need::Script,
-                    path,
-                    Verdict::Ok,
-                    format!("read: {} commands", commands.len()),
-                );
+                // a script is walked once for each step: a call of it counts, and walks it again only from a smaller depth
+                let key = (site.job.clone(), site.cell.clone(), site.step, path.to_string());
+                let entry = self.walked.entry(key).or_insert((usize::MAX, 0));
+                entry.1 += 1;
+                let first = entry.0 == usize::MAX;
+                if entry.0 <= depth {
+                    return;
+                }
+                entry.0 = depth;
+                if first {
+                    self.add(
+                        site,
+                        Need::Script,
+                        path,
+                        Verdict::Ok,
+                        format!("read: {} commands", commands.len()),
+                    );
+                }
                 if depth >= DEEPEST_SCRIPT {
-                    self.diagnostics.push(format!("{path}: scripts call scripts deeper than {DEEPEST_SCRIPT}"));
+                    self.tell(format!("{path}: scripts call scripts deeper than {DEEPEST_SCRIPT}"));
                     return;
                 }
                 seen.push(path.to_string());
@@ -769,10 +811,11 @@ impl Checker<'_> {
                     step: site.step,
                     via: Some(path.to_string()),
                 };
-                if let Some(text) = checkout_text(self.root, path) {
-                    self.variable_demands(&inner, &text);
+                let text = checkout_text(self.root, path);
+                if let Some(text) = &text {
+                    self.variable_demands(&inner, text);
                 }
-                let own = checkout_text(self.root, path).map(|text| step_class::functions_of(&text)).unwrap_or_default();
+                let own = text.as_deref().map(step_class::functions_of).unwrap_or_default();
                 let saved = std::mem::replace(&mut self.functions, own);
                 for command in &commands {
                     self.command(&inner, command, depth + 1, seen);
@@ -947,6 +990,16 @@ impl Checker<'_> {
             };
             match local.kind {
                 ActionKind::Composite => {
+                    if self.open_actions.iter().any(|open| open == action) {
+                        self.tell(format!("{action}: an action that uses itself, or opens an action that opens it: it is read once"));
+                        self.add(site, Need::Action, action, Verdict::Unsure, "an action that uses itself is read once".to_string());
+                        return;
+                    }
+                    if self.open_actions.len() >= crate::export::DEEPEST_ACTION {
+                        self.tell(format!("{action}: local actions that open local actions are read {} levels deep", crate::export::DEEPEST_ACTION));
+                        self.add(site, Need::Action, action, Verdict::Unsure, "nested deeper than the levels that are read".to_string());
+                        return;
+                    }
                     self.add(site, Need::Action, action, Verdict::Ok, "a local composite action".to_string());
                     let inner = Site {
                         job: site.job.clone(),
@@ -956,6 +1009,7 @@ impl Checker<'_> {
                     };
                     let inputs = workflow::bind_inputs(local, with);
                     self.scope.push(inputs);
+                    self.open_actions.push(action.to_string());
                     for step in &local.steps {
                         if step.condition == Tri::False {
                             continue;
@@ -963,6 +1017,7 @@ impl Checker<'_> {
                         self.step_needs(&inner, step);
                         self.what(&inner, workflow, &step.what, step.condition, false);
                     }
+                    self.open_actions.pop();
                     self.scope.pop();
                 }
                 ActionKind::JavaScript => {
@@ -1112,6 +1167,9 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
         findings: Vec::new(),
         diagnostics: workflow.diagnostics.clone(),
         scripts: BTreeMap::new(),
+        walked: BTreeMap::new(),
+        script_calls: BTreeMap::new(),
+        open_actions: Vec::new(),
         installed: BTreeSet::new(),
         packages: Vec::new(),
         apt_commands: 0,
@@ -1124,6 +1182,19 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
     // a job whose `if:` is false for the run does not run: its steps are not read
     for job in workflow.jobs.iter().filter(|job| job.condition != Tri::False) {
         checker.job(workflow, job);
+    }
+    // a script that a step called often is told once, with its count
+    let repeated: Vec<String> = checker
+        .walked
+        .iter()
+        .filter(|(_, (_, calls))| *calls >= MANY_CALLS)
+        .map(|((job, _, step, path), (_, calls))| {
+            let place = step.map_or("the job".to_string(), |index| format!("step {}", index + 1));
+            format!("{path}: called {calls} times in {place} of {job}: it is read once")
+        })
+        .collect();
+    for line in repeated {
+        checker.tell(line);
     }
     let readiness = ready::judge(workflow, &checker.demands);
     let mut jobs: BTreeMap<String, Verdict> = BTreeMap::new();

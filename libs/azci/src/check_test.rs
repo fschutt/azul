@@ -884,3 +884,102 @@ fn the_step_cache_lines_are_steps_of_azci_itself_and_azci_in_another_line_is_a_p
     assert!(report.findings.iter().all(|f| f.what != "azci"), "{:?}", report.findings);
     assert_eq!(finding(&of("      - run: azci run ci:push\n"), "azci").what, "azci");
 }
+
+#[test]
+fn five_scripts_that_each_call_the_next_one_fifty_times_are_checked_in_under_a_second_with_the_diagnostic() {
+    let files: Vec<(String, String)> = (0..5)
+        .map(|n| {
+            let text = if n < 4 { format!("./s{}.sh\n", n + 1).repeat(50) } else { "ls\n".to_string() };
+            (format!("s{n}.sh"), text)
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let root = scripts("fifty-calls", &refs);
+    let started = std::time::Instant::now();
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./s0.sh\n", Some(&root));
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    let read: Vec<&str> = report.findings.iter().filter(|f| f.kind == Need::Script).map(|f| f.what.as_str()).collect();
+    assert_eq!(read, ["s0.sh", "s1.sh", "s2.sh", "s3.sh", "s4.sh"], "each script is read once");
+    assert_eq!(finding(&report, "ls").via.as_deref(), Some("s4.sh"));
+    for n in 1..=4 {
+        let line = format!("s{n}.sh: called 50 times in step 1 of a: it is read once");
+        assert!(report.diagnostics.contains(&line), "{line}: {:?}", report.diagnostics);
+    }
+    assert_eq!(report.diagnostics.len(), 4, "s0.sh is called once: {:?}", report.diagnostics);
+}
+
+#[test]
+fn the_calls_of_scripts_that_one_job_follows_are_budgeted_with_a_diagnostic() {
+    let root = scripts("many-calls", &[("a.sh", "ls\n"), ("b.sh", "./a.sh\n".repeat(12_000).as_str())]);
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./b.sh\n", Some(&root));
+    assert!(report.diagnostics.contains(&"a: scripts were called more than 10000 times: the calls after that are only counted".to_string()), "{:?}", report.diagnostics);
+    assert!(report.diagnostics.contains(&"a.sh: called 9999 times in step 1 of a: it is read once".to_string()), "{:?}", report.diagnostics);
+    assert_eq!(report.findings.iter().filter(|f| f.what == "a.sh").count(), 1);
+    assert_eq!(finding(&report, "ls").via.as_deref(), Some("a.sh"));
+}
+
+#[test]
+fn a_script_that_is_called_twice_is_read_once_and_a_call_from_a_smaller_depth_reads_what_the_deeper_call_cut_off() {
+    // c5.sh is first reached at depth 5 through a chain, where the reading stops, and is called by the step itself after that: its own
+    // calls are read from depth 0
+    let mut files: Vec<(String, String)> = (0..5).map(|n| (format!("c{n}.sh"), format!("./c{}.sh\n", n + 1))).collect();
+    files.push(("c5.sh".to_string(), "./x.sh\n".to_string()));
+    files.push(("x.sh".to_string(), "./y.sh\n".to_string()));
+    files.push(("y.sh".to_string(), "ls\n".to_string()));
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let root = scripts("depth-twice", &refs);
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: |\n          ./c0.sh\n          ./c5.sh\n", Some(&root));
+    assert!(report.diagnostics.iter().any(|d| d.starts_with("c5.sh: scripts call scripts deeper than 5")), "{:?}", report.diagnostics);
+    let read: Vec<&str> = report.findings.iter().filter(|f| f.kind == Need::Script).map(|f| f.what.as_str()).collect();
+    assert!(read.contains(&"x.sh") && read.contains(&"y.sh"), "{read:?}");
+    assert_eq!(read.iter().filter(|name| **name == "c5.sh").count(), 1, "c5.sh has one finding, from its first walk: {read:?}");
+    assert_eq!(finding(&report, "ls").via.as_deref(), Some("y.sh"));
+}
+
+#[test]
+fn a_composite_action_whose_step_uses_the_action_itself_is_read_once_and_the_check_ends() {
+    let root = scripts(
+        "action-self",
+        &[(".github/actions/loop/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/loop\n    - run: ls\n      shell: bash\n")],
+    );
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/loop\n", Some(&root));
+    assert!(report.diagnostics.iter().any(|d| d.contains("an action that uses itself")), "{:?}", report.diagnostics);
+    let own: Vec<&Finding> = report.findings.iter().filter(|f| f.what == "./.github/actions/loop").collect();
+    assert_eq!(own.len(), 2, "the first level is read, the second is told: {own:?}");
+    assert_eq!(own[0].verdict, Verdict::Ok);
+    assert_eq!(own[1].verdict, Verdict::Unsure);
+    assert_eq!(finding(&report, "ls").via.as_deref(), Some("./.github/actions/loop"));
+}
+
+#[test]
+fn two_composite_actions_that_open_each_other_end_with_the_same_diagnostic() {
+    let root = scripts(
+        "action-pair",
+        &[
+            (".github/actions/ping/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/pong\n"),
+            (".github/actions/pong/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/ping\n    - run: ls\n      shell: bash\n"),
+        ],
+    );
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/ping\n", Some(&root));
+    assert!(report.diagnostics.iter().any(|d| d.starts_with("./.github/actions/ping: an action that uses itself")), "{:?}", report.diagnostics);
+    assert_eq!(finding(&report, "ls").via.as_deref(), Some("./.github/actions/pong"));
+}
+
+#[test]
+fn local_actions_are_read_three_levels_deep_and_the_next_one_is_told() {
+    let files: Vec<(String, String)> = (0..6)
+        .map(|n| {
+            let step = if n < 5 { format!("    - uses: ./.github/actions/c{}\n", n + 1) } else { "    - run: ls\n      shell: bash\n".to_string() };
+            (format!(".github/actions/c{n}/action.yml"), format!("runs:\n  using: composite\n  steps:\n{step}"))
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let root = scripts("action-deep", &refs);
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/c0\n", Some(&root));
+    assert!(report.diagnostics.iter().any(|d| d == "./.github/actions/c3: local actions that open local actions are read 3 levels deep"), "{:?}", report.diagnostics);
+    for n in 0..3 {
+        assert_eq!(finding(&report, &format!("./.github/actions/c{n}")).verdict, Verdict::Ok);
+    }
+    assert!(report.findings.iter().all(|f| f.what != "ls"), "the step of the last action is left unread");
+}
