@@ -282,16 +282,18 @@ def main():
     fa["artifacts"][4]["module"] = fa["artifacts"][3]["module"]  # m4 is the same wasm file as m3: one artifact, as gzip, gunzip and zcat
     (folder / "from-runs" / "1" / "azci-out" / "artifacts.json").write_text(json.dumps(fa))
     rule = {"rekey": [{"from": old, "to": now, "target": "x86_64-unknown-linux-gnu", "proof": "run 1: the bytes are the same",
-                       "measured": {"names": ["m0"], "text": "m0 in run 1, sha256 equal"}}]}
+                       "measured": {"names": ["m0"], "text": "m0 in run 1, sha256 equal"},
+                       "not_compared": [{"patches": ["a.patch"], "text": "a.patch only touches lib/wasix"}]}]}
     (rk / "rule.json").write_text(json.dumps(rule))
     code, out = runpy(join, ["--rekey", str(rk / "rule.json"), "--tools-json", str(rk / "tools.json"), str(folder)])
     got = {a["name"]: a["patch_set"] for a in json.loads((folder / "artifacts.json").read_text())["artifacts"]}
     check("store-join --rekey: the x86 artifact of the old set gets the key of tools.json, the Arm one and the unknown one stay",
           code == 0 and got == {"m0": now, "m1": old, "m2": "sha384:other", "m3": now} and "re-keyed: 2 artifacts (x86_64-unknown-linux-gnu)" in out, "%d %s %s" % (code, out, got))
     code, out = runpy(join, [str(folder), "--show"])
-    check("store-join --show: the re-key says what was measured and how many modules were not (a repeated module is not counted twice)",
-          code == 0 and "RE-KEYED" in out and "2 artifacts for x86_64-unknown-linux-gnu" in out and "re-keyed by rule, measured on 1 modules: m0 in run 1, sha256 equal" in out
-          and "the other 1 modules: re-keyed by rule, not compared (the patches stay outside the compile path)" in out and "proof: run 1: the bytes are the same" in out, out)
+    check("store-join --show: the re-key says what was compared, how many modules were not and which hop rests on an argument (a repeated module is not counted twice)",
+          code == 0 and "RE-KEYED" in out and "2 artifacts for x86_64-unknown-linux-gnu" in out and "re-keyed by rule, compared on 1 modules: m0 in run 1, sha256 equal" in out
+          and "the other 1 modules: re-keyed by rule, not compared" in out and "hop not compared (argued), patch files a.patch: a.patch only touches lib/wasix" in out
+          and "proof: run 1: the bytes are the same" in out, out)
     stale = rk_folder("stale", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3")])
     (rk / "stale.json").write_text(json.dumps({"rekey": [{"from": old, "to": "sha384:" + "11" * 48, "target": "x86_64-unknown-linux-gnu", "proof": "run 1"}]}))
     code, out = runpy(join, ["--rekey", str(rk / "stale.json"), "--tools-json", str(rk / "tools.json"), str(stale)])
@@ -305,10 +307,53 @@ def main():
     realrk = json.loads((HERE.parent / "store-rekey.json").read_text())["rekey"]
     tj = json.loads((HERE.parent / "tools.json").read_text())
     real_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]).encode()).hexdigest()
-    check("store-rekey.json: every rule has from, to, target and a proof, and every `to` is the patch_set of tools.json now (a changed patch file needs a new proof)",
-          all(r.get("from", "").startswith("sha384:") and r.get("target") and len(r.get("proof", "")) > 40 and r.get("to") == real_now
-              and (r.get("measured", {}).get("names") or r.get("measured", {}).get("text", "").startswith("nothing compared")) and len(r["measured"].get("text", "")) > 40
-              for r in realrk) and len(realrk) >= 1, "%s now %s" % ([r.get("to") for r in realrk], real_now))
+    # The crates of lib/ whose code cannot change what a compiled module holds. A hop of a rule that rests on an argument (not_compared) may only change these.
+    allowed_crates = {"virtual-fs", "wasix"}
+    repo = HERE.parent.parent.parent
+    row_files = {p["file"] for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]}
+
+    def crates_of(patch_file):
+        """The crates a patch file touches, read from its `diff --git a/lib/<crate>/` headers, and the paths that are not under lib/<crate>/."""
+        found, outside = set(), []
+        for line in patch_file.read_text().splitlines():
+            if line.startswith("diff --git a/"):
+                path = line.split(" ")[2][2:].split("/")
+                if path[0] == "lib" and len(path) > 2:
+                    found.add(path[1])
+                else:
+                    outside.append("/".join(path))
+        return found, outside
+
+    def rule_problem(r):
+        if not (r.get("from", "").startswith("sha384:") and r.get("target") and len(r.get("proof", "")) > 40 and r.get("to") == real_now):
+            return "from, target, proof or a `to` that is not the patch_set of tools.json"
+        measured, hops = r.get("measured", {}), r.get("not_compared", [])
+        if not measured.get("names") and not hops:
+            return "no compared module and no argued hop"
+        if len(measured.get("text", "")) < 40:
+            return "measured.text is too short"
+        for hop in hops:
+            if not hop.get("patches") or len(hop.get("text", "")) < 40:
+                return "a not_compared hop needs patch files and a text"
+            for name in hop["patches"]:
+                if name not in row_files:
+                    return "%s is not a patch of the wasmer row" % name
+                found, outside = crates_of(repo / name)
+                if outside or not found or not found <= allowed_crates:
+                    return "%s touches %s outside the allowed crates %s" % (name, sorted(found | set(outside)), sorted(allowed_crates))
+        return None
+
+    problems = [(r.get("from", "")[:15], r.get("target"), rule_problem(r)) for r in realrk if rule_problem(r)]
+    check("store-rekey.json: every rule has from, to, target and a proof, every `to` is the patch_set of tools.json now (a changed patch file needs a new proof), and a rule with "
+          "an argued hop names the patch files of it, which touch only the crates virtual-fs and wasix",
+          not problems and len(realrk) >= 1, "%s; now %s" % (problems, real_now))
+    compiler_patch = work / "compiler-hop.patch"
+    compiler_patch.write_text("diff --git a/lib/compiler/src/engine/link.rs b/lib/compiler/src/engine/link.rs\n--- a/lib/compiler/src/engine/link.rs\n")
+    found, outside = crates_of(compiler_patch)
+    check("store-rekey.json: a patch file that touches lib/compiler is outside the allowed crates", found == {"compiler"} and not found <= allowed_crates, str(found))
+    toplevel_patch = work / "toplevel-hop.patch"
+    toplevel_patch.write_text("diff --git a/Cargo.lock b/Cargo.lock\n")
+    check("store-rekey.json: a patch file that touches a path outside lib/<crate>/ is outside the allowed crates", crates_of(toplevel_patch)[1] == ["Cargo.lock"], "")
     real = json.loads((HERE.parent / "store-exclusions.json").read_text())["exclude"]
     check("store-exclusions.json: no rule now (the Arm LLVM artifacts are in), and every rule that is added has a match and a reason",
           isinstance(real, list) and all(r.get("match") and len(r.get("reason", "")) > 40 for r in real) and real == [], str(real))
