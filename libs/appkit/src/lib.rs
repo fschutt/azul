@@ -123,6 +123,8 @@ pub mod app_state;
 pub mod app_state_ref_any;
 #[cfg(test)]
 mod app_state_test;
+#[cfg(test)]
+mod private_state_test;
 // The shared config, in a crate of its own so that libazul can contain the storage engine
 // (see azlin-appkit-config's description). The modules keep their paths here.
 pub use azul_appkit_config::{anchors, args, azlin_config, data, phrase};

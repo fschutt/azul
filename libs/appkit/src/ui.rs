@@ -205,6 +205,17 @@ impl Kit {
     }
 }
 
+/// Makes the data root of every Azlin app when it is missing, for this user alone: `rwx------`
+/// whatever the umask is, with the folders above it that are missing. A root that is there is
+/// left as it is.
+///
+/// # Errors
+///
+/// The I/O error that stopped it.
+pub(crate) fn make_data_root(root: &Path) -> std::io::Result<()> {
+    azul_storage::durable::create_private_dirs(root)
+}
+
 /// The user's data folder from the OS.
 fn os_data_dir() -> Option<PathBuf> {
     FilePath::get_data_dir()
@@ -295,6 +306,9 @@ pub fn create_kit_in(
         if !migration.moved.is_empty() || !migration.failed.is_empty() {
             eprintln!("[{}] {}", spec.binary, migration.summary(&data_root));
         }
+    }
+    if let Err(e) = make_data_root(&data_root) {
+        eprintln!("[{}] {}: {e}", spec.binary, data_root.display());
     }
     let drive = LocalDrive::new(&data_root);
     let key = app_key(about.app_folder, SETTINGS_FILE);

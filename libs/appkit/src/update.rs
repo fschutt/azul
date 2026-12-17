@@ -298,7 +298,7 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
 ///
 /// The I/O error that stopped the write.
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    durable::replace(path, bytes, Mode::Shared)
+    durable::replace(path, bytes, Mode::Private)
 }
 
 /// Writes `value` to `path` as JSON, creating the folder: staged beside the name, synced, renamed
@@ -312,7 +312,7 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// The I/O error that stopped the write.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
-    durable::replace(path, text.as_bytes(), Mode::Shared)
+    durable::replace(path, text.as_bytes(), Mode::Private)
 }
 
 /// Whether `a` and `b` name the same program: the same path, or the same file once links are
