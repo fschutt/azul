@@ -1082,12 +1082,13 @@ pub fn open_private(path: &Path, options: &std::fs::OpenOptions) -> io::Result<F
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         create_private_dirs(parent)?;
     }
-    let mut options = options.clone();
     #[cfg(unix)]
-    {
+    let options = {
         use std::os::unix::fs::OpenOptionsExt;
+        let mut options = options.clone();
         options.mode(0o600);
-    }
+        options
+    };
     #[cfg(windows)]
     let existed = path.exists();
     let file = options.open(path)?;

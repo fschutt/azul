@@ -285,6 +285,6 @@ impl Adopter<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "adopt_test.rs"]
 mod tests;

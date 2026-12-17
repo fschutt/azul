@@ -99,6 +99,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "identity_test.rs"]
 mod identity_test;
