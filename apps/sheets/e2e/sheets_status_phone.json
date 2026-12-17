@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a simulated phone (390 x 844): there is no status bar and no zoom. The sheets are in the sidebar and the sums are in the drawer. The same window as a desktop keeps the status bar with the zoom.",
+    "description": "AzSheets on a simulated phone (390 x 844): there is no status bar and no zoom. The sheets are in the sidebar. The same window as a desktop has no status bar and no zoom slider either; its zoom is in the View tab.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -74,7 +74,11 @@
         "timeout_ms": 3000
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-statusbar"
+      },
+      {
+        "op": "assert_not_exists",
         "selector": ".__azul-native-statusbar-zoom"
       },
       {

@@ -112,6 +112,8 @@ fn classify(command: &Command) -> Class {
         Command::MergeCenter { area } | Command::Unmerge { area } => Class::Layout(Touch::Merges { sheet: area.sheet }),
         Command::AddConditional { .. } | Command::ClearConditional { .. } => Class::Other("azsheets-lossy-conditional"),
         Command::AddSheet | Command::RenameSheet { .. } | Command::DeleteSheet { .. } | Command::MoveSheet { .. } => Class::Sheets,
+        // the copy's cells, looks and sizes are not in the file: it is written whole
+        Command::DuplicateSheet { .. } => Class::Other("azsheets-lossy-sheets"),
         Command::SheetColor { sheet, .. } => Class::Layout(Touch::Color { sheet: *sheet }),
         Command::DefineName { .. } | Command::DeleteName { .. } => Class::Names,
     }

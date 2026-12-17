@@ -14,9 +14,7 @@ pub const NAME_BOX: AzString = AzString::from_const_str("__azsheets_name-box");
 pub const FORMULA_ROW: AzString = AzString::from_const_str("__azsheets_formula-row");
 /// The formula autocomplete's row.
 pub const SUGGESTIONS: AzString = AzString::from_const_str("__azsheets_suggestions");
-/// The sheet tab strip.
-pub const SHEET_TABS: AzString = AzString::from_const_str("__azsheets_sheet-tabs");
-/// The field a sheet tab is renamed in.
+/// The field a sheet is renamed in.
 pub const SHEET_RENAME: AzString = AzString::from_const_str("__azsheets_sheet-rename");
 /// The side panel (Insert Function, Name Manager, Find, Charts).
 pub const SIDE_PANEL: AzString = AzString::from_const_str("__azsheets_side-panel");
@@ -28,17 +26,11 @@ pub const BACKSTAGE_PANE: AzString = AzString::from_const_str("__azsheets_backst
 pub const NEW_BLANK: AzString = AzString::from_const_str("__azsheets_new-blank");
 /// Backstage > New > the sample.
 pub const NEW_SAMPLE: AzString = AzString::from_const_str("__azsheets_new-sample");
-/// The workbook screen (formula bar, grid, tabs).
+/// The workbook screen (formula bar, grid).
 pub const WORKBOOK: AzString = AzString::from_const_str("__azsheets_workbook");
 
-/// The prefix of a sheet tab: `__azsheets_sheet-tab-<sheet index>`.
-pub const SHEET_TAB_PREFIX: &str = "__azsheets_sheet-tab-";
-
-/// The id of the tab of sheet `index`.
-#[must_use]
-pub fn sheet_tab(index: u32) -> AzString {
-    AzString::from(format!("{SHEET_TAB_PREFIX}{index}"))
-}
+/// The strip of pages of the page view.
+pub const PAGES: AzString = AzString::from_const_str("__azsheets_pages");
 
 /// The prefix of the Open list's rows: `__azsheets_open-<index>`.
 pub const OPEN_ROW_PREFIX: &str = "__azsheets_open-";
@@ -49,7 +41,7 @@ pub fn open_row(index: usize) -> AzString {
     AzString::from(format!("{OPEN_ROW_PREFIX}{index}"))
 }
 
-/// The frame of the window (azul's `AppFrame`): the sidebar, the ribbon, the grid, the status bar.
+/// The frame of the window (azul's `AppFrame`): the sidebar, the ribbon, the grid.
 pub const FRAME: AzString = AzString::from_const_str("__azsheets_frame");
 /// The sidebar: the open workbooks, the sheets, the names; collapsed, the rail.
 pub const SIDEBAR: AzString = AzString::from_const_str("__azsheets_sidebar");

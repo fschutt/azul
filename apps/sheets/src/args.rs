@@ -28,7 +28,7 @@ pub const SPEC: AppSpec = AppSpec {
 /// The screen AzSheets starts on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Screen {
-    /// The workbook: ribbon, formula bar, grid, sheet tabs, status bar.
+    /// The workbook: ribbon, formula bar, grid.
     #[default]
     Workbook,
     /// The backstage on "Info".

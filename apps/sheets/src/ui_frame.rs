@@ -4,14 +4,13 @@
 //! desktop                                          phone (the rail; the drawer pushes it all aside)
 //! +----+------------------------------------+      +---------------------------+
 //! | ●●●| ^ File | Home | Insert | Formulas ..|      | [^][H][I][F][D][V]        |  <- in the status bar's
-//! |    | Range  B3 - D9   fx v x Σ ...      |      |  B3 - D9   fx v x Σ ...   |     band, round the camera
+//! |    | Range  B3:D9    fx v x S ...       |      |  B3:D9   fx v x S ...     |     band, round the camera
 //! |the | =SUM(B1:B2)                        |      |  =SUM(B1:B2)              |
 //! |side+------------------------------------+      +-+-------------------------+
-//! |bar | the grid: dots, no lines           |      |r| the grid                |
+//! |bar | the grid: dots, no lines, no numbers|      |r| the grid                |
 //! |    |                                    |      |a|                         |
-//! |    +------------------------------------+      +-+-------------------------+
-//! |    | sheet tabs     status bar     zoom |      | sheet tabs, status bar    |
-//! +----+------------------------------------+      +---------------------------+
+//! |    |                                    |      +-+-------------------------+
+//! +----+------------------------------------+      |  a message, while there is one
 //!      the pane (functions, names, find, chart) opens at the right (a phone: at the bottom) on demand and is closed by default
 //! ```
 //!
@@ -31,7 +30,7 @@ use azul_appkit::shell::Shell;
 
 use crate::{ids, ui_pane, ui_sheet, ui_sidebar, AppState};
 
-/// The workbook's frame: the sidebar, the ribbon, the grid, the status bar and the pane when it is open.
+/// The workbook's frame: the sidebar, the ribbon, the grid, the message bar while there is one and the pane when it is open.
 #[must_use]
 pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo, phone: bool) -> Dom {
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
@@ -39,14 +38,12 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
     let header = crate::ribbon(s, app, &shell.strip);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
     let body = crate::workbook_body(s, app);
-    // A phone has no status bar to keep up: the sheets are in its sidebar and the sums are in the drawer. What the app has to say
-    // (a search that found nothing, an error, a workbook that is loading) is still said, in a bar that exists only while there is something to say.
-    let footer = if !phone {
-        crate::status_bar(s, app)
-    } else if !crate::has_to_say(s) {
-        Dom::create_div()
-    } else {
+    // No status line: the sheets are in the sidebar and the zoom is in the View tab. What the app has to say (a search without
+    // a hit, an error, a workbook that is loading) is said in a bar that exists only while there is something to say.
+    let footer = if crate::has_to_say(s) {
         crate::message_bar(s, app)
+    } else {
+        Dom::create_div()
     };
     let frame = shell.frame(
         header,

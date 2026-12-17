@@ -170,7 +170,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a desktop (1280 x 800): the Home band (the three rows, then the groups) and the File band are both 106 px tall; the sheet tab strip, the status bar and the column letters and row numbers stay on a desktop, and the selection has no address label.",
+    "description": "AzSheets on a desktop (1280 x 800): the Home band (the three rows, then the groups) and the File band are both 106 px tall; the sheets are in the sidebar, so a desktop has no sheet tab strip and no status bar, and it has no column letters or row numbers; the selection carries its address.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -207,19 +207,19 @@
         "tolerance": 3.0
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#__azsheets_sheet-tabs"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": ".__azul-native-statusbar"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": ".__azul-native-cell-grid-header"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": ".__azul-native-cell-grid-address"
       },
       {

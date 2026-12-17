@@ -1,5 +1,5 @@
-//! What the sidebar lists: the open workbooks with their pies and icons, the sheets, the names, the rail's quick access and the status
-//! slot, and the tags that tell the rows apart.
+//! What the sidebar lists: the open workbooks with their save dots and icons, the sheets, the names and the rail's quick access, and
+//! the tags that tell the rows apart.
 
 use std::path::PathBuf;
 
@@ -59,7 +59,8 @@ fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
     assert_eq!(rows[0].label.as_str(), "Budget");
     assert_eq!(rows[1].label.as_str(), "Prices");
     assert!(!rows[0].selected && rows[1].selected);
-    assert!(!rows[0].has_pie() && !rows[1].has_pie(), "a saved workbook carries no pie");
+    assert!(rows[0].has_pie() && rows[1].has_pie(), "a saved workbook carries the green dot on its icon");
+    assert!(rows[0].pie_tone == azul::widgets::PieTone::Good && rows[1].pie_tone == azul::widgets::PieTone::Good);
     assert_eq!(rows[0].collab, SidebarCollab::None, "a workbook that is not shared carries no invitation");
     assert_eq!(rows[1].collab, SidebarCollab::On, "a shared one carries the people glyph");
     assert!(rows[0].tooltip.as_str().starts_with("Budget, "), "the state stays in the name the rail and a long press say: {}", rows[0].tooltip.as_str());
@@ -82,10 +83,11 @@ fn the_sheets_of_the_shown_workbook_are_a_section_with_the_shown_sheet_selected_
     assert_eq!(titles(&sidebar), vec!["Open documents", "Sheets"]);
     let rows = rows_of(&sidebar, 1);
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, vec!["Budget", "Archive"]);
+    assert_eq!(labels, vec!["Budget", "Archive", "New sheet"], "the shown workbook's sheets, and the row that adds one");
     assert_eq!(rows[0].tag, sheet_tag(0));
     assert_eq!(rows[1].tag, sheet_tag(2), "a row keeps the sheet's own index");
-    assert!(!rows[0].selected && rows[1].selected);
+    assert_eq!(rows[2].tag, NEW_SHEET_TAG);
+    assert!(!rows[0].selected && rows[1].selected && !rows[2].selected);
 }
 
 #[test]
@@ -191,15 +193,16 @@ fn the_status_slot_holds_the_shown_workbooks_save() {
     let _words = crate::l10n::in_english();
     let mut s = state();
     let sidebar = build(&s, &RefAny::new(()));
-    assert_eq!(sidebar.statuses.as_slice().len(), 1);
-    assert_eq!(sidebar.statuses.as_slice()[0].text.as_str(), "Saved");
+    assert!(sidebar.statuses.as_slice().is_empty(), "the save is not a status beside the list");
+    let tone = |s: &AppState| rows_of(&build(s, &RefAny::new(())), 0)[0].pie_tone;
+    assert_eq!(tone(&s), PieTone::Good, "saved: green");
     s.doc.dirty = true;
-    assert_eq!(shown_sync(&s), DocSync::Unsaved);
+    assert_eq!(tone(&s), PieTone::Warning, "changes waiting: yellow");
     s.saving = 1;
-    assert_eq!(shown_sync(&s), DocSync::Saving);
+    assert_eq!(tone(&s), PieTone::Warning, "being written: yellow");
     s.saving = 0;
     s.save_failed = true;
-    assert_eq!(shown_sync(&s), DocSync::Failed);
+    assert_eq!(tone(&s), PieTone::Danger, "the write failed: red");
 }
 
 #[test]
@@ -227,17 +230,23 @@ fn the_drawer_of_a_phone_closes_after_a_choice_and_a_desktops_sidebar_stays() {
 }
 
 #[test]
-fn a_phones_sheets_end_with_the_row_that_adds_one_because_it_has_no_tab_strip_with_a_plus() {
+fn the_sheets_end_with_the_row_that_adds_one_and_each_sheet_has_a_pen_that_opens_its_quick_actions() {
     let _words = crate::l10n::in_english();
     let mut s = state();
     let snapshot = crate::worker::Snapshot { sheets: sheets(&["Budget", "Prices"]), ..crate::worker::Snapshot::default() };
     s.cache = std::sync::Arc::new(crate::ViewCache::of(snapshot));
-    let desktop = rows_of(&build(&s, &RefAny::new(())), 1);
-    assert_eq!(desktop.len(), 2, "a desktop lists the sheets: its tab strip has the plus");
-    s.phone = true;
-    let phone = rows_of(&build(&s, &RefAny::new(())), 1);
-    assert_eq!(phone.len(), 3, "the sheets and the new-sheet row");
-    assert_eq!(phone[2].label.as_str(), "New sheet");
-    assert_eq!(phone[2].tag, NEW_SHEET_TAG);
+    for phone in [false, true] {
+        s.phone = phone;
+        let rows = rows_of(&build(&s, &RefAny::new(())), 1);
+        assert_eq!(rows.len(), 3, "the sheets and the new-sheet row, phone {phone}");
+        assert_eq!(rows[2].label.as_str(), "New sheet");
+        assert_eq!(rows[2].tag, NEW_SHEET_TAG);
+        assert_eq!(rows[2].icon.as_str(), "add", "the plus is the row's icon");
+        assert!(!rows[2].is_rail_button(), "the rail keeps the workbooks, not a plus");
+        for row in &rows[..2] {
+            assert_eq!(row.status_icon.as_str(), "edit", "each sheet has a pen");
+            assert_eq!(row.status_tip.as_str(), "Edit sheet");
+        }
+    }
     assert!(sheet_of_tag(NEW_SHEET_TAG).is_none() && name_of_tag(NEW_SHEET_TAG).is_none(), "no sheet and no name has that tag");
 }

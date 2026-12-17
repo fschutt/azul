@@ -1,7 +1,7 @@
 //! The phone's quick-action sheet for an open workbook (azul's `ActionSheet`): Show, switch collaboration on or off, the exports (CSV,
 //! PDF: written into the exports folder, then handed to the person by `share_out`), Close. It opens from a long press on a
 //! workbook's row of the sidebar and lies over the whole frame; a scrim tap or Escape closes it. A desktop has no sheet (it has the
-//! ribbon, the File pages and the keys).
+//! ribbon, the File pages and the keys). While the quick actions of a worksheet are open (`ui_worksheet`), its sheet takes the place.
 
 use azul::{
     callbacks::{ActionSheetOnEventCallbackType, CallbackInfo, RefAny, Update},
@@ -72,6 +72,9 @@ pub(crate) const fn collab_key(on: bool) -> &'static str {
 /// The sheet over the frame, when a phone has one open.
 #[must_use]
 pub(crate) fn sheet(s: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
+    if let Some(worksheet) = crate::ui_worksheet::sheet(s, app, phone) {
+        return Some(worksheet);
+    }
     let id = s.sheet_book.clone().filter(|_| phone)?;
     let (title, sync, collab) = s.row_of(&id)?;
     let sheet = ActionSheet::create()

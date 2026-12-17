@@ -1,6 +1,6 @@
 //! The limits of what is typed or pasted into a cell. Plain Rust (no azul types), tested without a window.
 //!
-//! A limit is a realistic ceiling and never a crash: an input over it is cut, and the person is told in a sentence (the status bar's
+//! A limit is a realistic ceiling and never a crash: an input over it is cut, and the person is told in a sentence (the message bar's
 //! `azsheets-limit-...` keys). The workbook's own size is limited where it comes in (`OPEN_CAP_BYTES`, `csv_tsv::MAX_ROWS`).
 
 use crate::worker::Command;
@@ -23,7 +23,7 @@ pub enum Cut {
 }
 
 impl Cut {
-    /// The status bar's sentence for the cut (`azsheets-limit-...`; its `max` is the limit: characters of a cell, MiB of a paste).
+    /// The message bar's sentence for the cut (`azsheets-limit-...`; its `max` is the limit: characters of a cell, MiB of a paste).
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {

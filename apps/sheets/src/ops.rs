@@ -1,5 +1,5 @@
-//! What AzSheets does on top of any [`SheetEngine`]: the status bar's
-//! statistics, sort, remove duplicates, filter, find, CSV export and the
+//! What AzSheets does on top of any [`SheetEngine`]: the statistics of a
+//! selection, sort, remove duplicates, filter, find, CSV export and the
 //! AutoSum range. IronCalc has no sort / filter / find (excel.md §1), so these
 //! run app-side over the engine's cells, each write as ONE undo step
 //! (`set_inputs`).
@@ -8,9 +8,9 @@ use std::{cmp::Ordering, collections::HashSet};
 
 use azul_appkit::find::{self, TextMatch};
 
-use crate::engine::{CellAddr, CellArea, CellValue, EngineError, HAlign, SheetEngine, StylePatch};
+use crate::engine::{CellAddr, CellArea, CellStyle, CellValue, EngineError, HAlign, SheetEngine, StylePatch};
 
-/// Count / Sum / Min / Max of a selection (the status bar's Average comes
+/// Count / Sum / Min / Max of a selection (the Average comes
 /// from [`SelectionStats::average`]).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct SelectionStats {
@@ -384,6 +384,142 @@ pub fn merge_and_center(engine: &mut dyn SheetEngine, area: CellArea) -> Result<
     engine.merge(area)
 }
 
+/// The name of a copy of the sheet `name`: "Budget (2)", the first number that no sheet of the workbook has.
+#[must_use]
+pub fn copy_name(sheets: &[crate::engine::SheetInfo], name: &str) -> String {
+    (2..)
+        .map(|n| format!("{name} ({n})"))
+        .find(|candidate| !sheets.iter().any(|s| s.name.eq_ignore_ascii_case(candidate)))
+        .unwrap_or_else(|| format!("{name} (2)"))
+}
+
+/// What a cell's look needs to be written as, relative to the plain cell: the fields that differ.
+fn look_patches(style: &CellStyle, plain: &CellStyle) -> Vec<StylePatch> {
+    let mut patches = Vec::new();
+    if style.bold != plain.bold {
+        patches.push(StylePatch::Bold(style.bold));
+    }
+    if style.italic != plain.italic {
+        patches.push(StylePatch::Italic(style.italic));
+    }
+    if style.underline != plain.underline {
+        patches.push(StylePatch::Underline(style.underline));
+    }
+    if style.strike != plain.strike {
+        patches.push(StylePatch::Strike(style.strike));
+    }
+    if style.font_size != plain.font_size {
+        patches.push(StylePatch::FontSize(style.font_size));
+    }
+    if style.font_color != plain.font_color {
+        patches.push(StylePatch::FontColor(style.font_color.clone()));
+    }
+    if style.fill != plain.fill {
+        patches.push(StylePatch::Fill(style.fill.clone()));
+    }
+    if style.h_align != plain.h_align {
+        patches.push(StylePatch::HAlign(style.h_align));
+    }
+    if style.v_align != plain.v_align {
+        patches.push(StylePatch::VAlign(style.v_align));
+    }
+    if style.wrap != plain.wrap {
+        patches.push(StylePatch::Wrap(style.wrap));
+    }
+    if style.num_fmt != plain.num_fmt {
+        patches.push(StylePatch::NumberFormat(style.num_fmt.clone()));
+    }
+    patches
+}
+
+/// The most cells [`duplicate_sheet`] walks when the engine cannot say which cells a sheet holds something for: a sheet whose used range
+/// is larger than this (two cells in far corners) is not copied.
+pub const MAX_COPY_WALK: usize = 4_000_000;
+
+/// A copy of `sheet` as the last sheet of the workbook, named by [`copy_name`]: the input and the look (without the borders) of
+/// every cell it holds, the widths and heights that are not the sheet's plain ones, the frozen panes and the tab color. The steps
+/// are one step for Undo and Redo. When the engine refuses a step, the steps made so far are taken back: no half copy stays.
+pub fn duplicate_sheet(engine: &mut dyn SheetEngine, sheet: u32) -> Result<(), EngineError> {
+    let sheets = engine.sheets();
+    let Some(from) = sheets.get(sheet as usize) else {
+        return Err(crate::engine::keyed_error("azsheets-no-such-sheet", ""));
+    };
+    let name = copy_name(&sheets, &from.name);
+    let color = from.color.clone();
+    let (rows, columns) = engine.extent(sheet);
+    let cells = match engine.occupied(sheet) {
+        Some(cells) => cells,
+        None => {
+            let area = usize::try_from(rows).unwrap_or(0).saturating_mul(usize::try_from(columns).unwrap_or(0));
+            if area > MAX_COPY_WALK {
+                return Err(crate::engine::keyed_error("azsheets-sheet-too-big-to-copy", ""));
+            }
+            (1..=rows).flat_map(|r| (1..=columns).map(move |c| (r, c))).collect()
+        }
+    };
+    let (frozen_rows, frozen_columns) = engine.frozen(sheet);
+
+    let mut calls = 0usize;
+    let outcome = (|| -> Result<(), EngineError> {
+        engine.add_sheet()?;
+        calls += 1;
+        let to = u32::try_from(engine.sheets().len().saturating_sub(1)).unwrap_or(0);
+        // what a plain cell, column and row of a sheet are is what the new sheet starts with
+        let plain_style = engine.cell_own_style(CellAddr::new(to, crate::engine::LAST_ROW, crate::engine::LAST_COLUMN));
+        let plain_width = engine.column_width(to, crate::engine::LAST_COLUMN);
+        let plain_height = engine.row_height(to, crate::engine::LAST_ROW);
+        engine.rename_sheet(to, &name)?;
+        calls += 1;
+        if let Some(color) = color.as_deref() {
+            engine.set_sheet_color(to, Some(color))?;
+            calls += 1;
+        }
+        for (row, column) in cells {
+            let source = CellAddr::new(sheet, row, column);
+            let target = CellAddr::new(to, row, column);
+            let input = engine.cell_input(source);
+            if !input.is_empty() {
+                engine.set_cell_input(target, &input)?;
+                calls += 1;
+            }
+            let patches = look_patches(&engine.cell_own_style(source), &plain_style);
+            if !patches.is_empty() {
+                engine.update_styles(CellArea::cell(target), &patches)?;
+                calls += 1;
+            }
+        }
+        for column in 1..=columns {
+            let width = engine.column_width(sheet, column);
+            if (width - plain_width).abs() > f64::EPSILON {
+                engine.set_column_width(to, column, column, width)?;
+                calls += 1;
+            }
+        }
+        for row in 1..=rows {
+            let height = engine.row_height(sheet, row);
+            if (height - plain_height).abs() > f64::EPSILON {
+                engine.set_row_height(to, row, row, height)?;
+                calls += 1;
+            }
+        }
+        if (frozen_rows, frozen_columns) != (0, 0) {
+            engine.set_frozen(to, frozen_rows, frozen_columns)?;
+            calls += 1;
+        }
+        Ok(())
+    })();
+    if outcome.is_err() {
+        // the copy stopped where the engine refused: what was made is taken back step by step
+        for _ in 0..calls {
+            if !engine.can_undo() || engine.undo().is_err() {
+                break;
+            }
+        }
+    }
+    grouped(engine, calls, &outcome);
+    outcome
+}
+
 /// The sheet's used range as CSV (RFC 4180 quoting, `\n` lines), the
 /// displayed values.
 #[must_use]
@@ -653,3 +789,7 @@ mod tests {
         let _ = before_undo;
     }
 }
+
+#[cfg(test)]
+#[path = "ops_sheet_copy_test.rs"]
+mod ops_sheet_copy_test;

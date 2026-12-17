@@ -51,7 +51,7 @@ pub struct Book {
     pub doc: DocInfo,
     /// The name box's text while typed in.
     pub name_box: Option<String>,
-    /// A sheet tab being renamed.
+    /// A sheet being renamed.
     pub renaming: Option<(u32, String)>,
     /// The collaboration icon of its row (UI only).
     pub collab: bool,
@@ -78,7 +78,7 @@ impl Book {
             sheet: 0,
             view: CellGridView::create(),
             zoom: 100,
-            show_headers: true,
+            show_headers: false,
             doc: DocInfo {
                 id: id.to_string(),
                 title: title.to_string(),

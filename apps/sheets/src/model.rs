@@ -1,6 +1,6 @@
 //! The UI model's arithmetic, without azul's UI: which cells to fetch for the
 //! window in view, what a fill drag means for the engine, number-format
-//! steps, the status bar's numbers (grouped by azul's one number formatter,
+//! steps, numbers (grouped by azul's one number formatter,
 //! `MoneyInput::format_amount`), colours. Tested on its own.
 
 use azul::widgets::{MoneyCurrency, MoneyInput, MoneyLocale};
@@ -136,7 +136,7 @@ pub fn step_decimals(format: &str, more: bool) -> String {
     out
 }
 
-/// A number as the status bar shows it: thousands separated, at most two
+/// A number in plain form: thousands separated, at most two
 /// decimals, no trailing zeros ("1,234.5", "-0.25", "12"). The grouping is
 /// azul's (`MoneyInput::format_amount` of the whole cents, no symbol); a
 /// number beyond whole cents in an i64 is written as Excel writes it
@@ -165,8 +165,7 @@ pub fn format_number(v: f64) -> String {
         .to_string()
 }
 
-/// The status bar's statistics of a selection: Excel shows Average and Sum
-/// only when numbers are selected, Count when more than one cell is.
+/// The statistics of a selection: Excel shows Average and Sum only when numbers are selected, Count when more than one cell is.
 #[must_use]
 pub fn stats_segments(stats: &SelectionStats) -> Vec<String> {
     let mut out = Vec::new();
@@ -182,6 +181,18 @@ pub fn stats_segments(stats: &SelectionStats) -> Vec<String> {
         out.push(t_args("azsheets-stats-sum", &[("value", Arg::from(format_number(stats.sum)))]));
     }
     out
+}
+
+/// The words at the end of the first line of the band: the statistics of the selection, on a phone only the sum (the line has the room
+/// of a few words there). Empty while the selection holds no cell to count.
+#[must_use]
+pub fn band_note(stats: &SelectionStats, phone: bool) -> String {
+    let mut segments = stats_segments(stats);
+    if phone {
+        // the sum is the last of them, and there is one only where there are numbers
+        return if stats.numbers > 0 { segments.pop().unwrap_or_default() } else { String::new() };
+    }
+    segments.join("  \u{b7}  ")
 }
 
 /// The width that fits the widest of `texts` at `font_px` (an estimate
@@ -294,39 +305,6 @@ mod tests {
         );
     }
 
-    /// Grouping goes through azul's money formatter, whose amounts are whole cents in an i64:
-    /// a sum beyond that is written as Excel's status bar writes it.
-    #[test]
-    fn a_status_bar_number_beyond_whole_cents_is_written_in_scientific_notation() {
-        assert_eq!(format_number(1e20), "1E+20");
-        assert_eq!(format_number(-2.5e19), "-2.5E+19");
-        assert_eq!(format_number(9e15), "9,000,000,000,000,000");
-    }
-
-    #[test]
-    fn the_status_bar_numbers_are_grouped_and_trimmed() {
-        assert_eq!(format_number(1234.5), "1,234.5");
-        assert_eq!(format_number(1_000_000.0), "1,000,000");
-        assert_eq!(format_number(-0.25), "-0.25");
-        assert_eq!(format_number(0.004), "0");
-        assert_eq!(format_number(f64::NAN), "#NUM!");
-        assert_eq!(format_number(-1_234_567.891), "-1,234,567.89");
-        let stats = SelectionStats {
-            count: 4,
-            numbers: 3,
-            sum: 15.0,
-            min: Some(4.0),
-            max: Some(6.0),
-        };
-        let _words = crate::l10n::in_english();
-        assert_eq!(stats_segments(&stats), vec!["Average: 5", "Count: 4", "Sum: 15"]);
-        let text_only = SelectionStats {
-            count: 1,
-            ..SelectionStats::default()
-        };
-        assert!(stats_segments(&text_only).is_empty(), "one text cell: nothing to say");
-    }
-
     #[test]
     fn colours_widths_tsv_and_titles() {
         // The engine's "#RRGGBB" colours are read by `ColorU::parse_hex`
@@ -357,3 +335,7 @@ mod tests {
         assert_eq!(step_sheet(&[sheet("Only", false)], 0, true), None);
     }
 }
+
+#[cfg(test)]
+#[path = "model_test.rs"]
+mod model_test;

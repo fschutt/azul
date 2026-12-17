@@ -25,8 +25,8 @@ pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
         .with_accessibility_name(label("azsheets-close"));
     Some(
         Preview::create(Dom::create_div(), content)
-            .with_title(label(title))
-            .with_header_end(close)
+            .with_title(title)
+            .with_header_end(header_end)
             .with_dom_id(ids::PREVIEW)
             .with_size(s.pane_size)
             .with_open(true)

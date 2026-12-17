@@ -2,9 +2,9 @@
 //! the DocumentShell: the title row, the ribbon (FILE opens the backstage:
 //! New / Open / Save / Save As / Export; HOME, INSERT, FORMULAS, DATA,
 //! VIEW), the formula bar (the name box, fx and the cell's formula with
-//! function autocomplete), the CellGrid widget, the sheet tabs and the
-//! status bar (READY / CALCULATING, the selection's Average / Count / Sum,
-//! the zoom).
+//! function autocomplete) and the CellGrid widget. The sheets are in the
+//! sidebar (a pen on each row opens its quick actions); the only footer is
+//! a thin message bar that exists while the app has something to say.
 //!
 //! THE ENGINE is IronCalc behind the `SheetEngine` trait (`engine.rs`), on
 //! its own thread with a 256 MB stack (`worker.rs`: IronCalc evaluates
@@ -61,6 +61,7 @@ mod ui_location;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
+mod ui_worksheet;
 mod unlock;
 pub mod undo_groups;
 pub mod worker;
@@ -79,29 +80,27 @@ use azul::{
         BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType,
         CellGridDataSourceCallbackType, CellGridOnEventCallbackType,
         CellGridStyleSourceCallbackType, RibbonOnTabClickCallbackType,
-        CloseGuardOnEventCallbackType, SliderOnValueChangeCallbackType,
+        CloseGuardOnEventCallbackType,
         StandardDialogOnEventCallbackType,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
-    css::{FocusEventFilter, HoverEventFilter},
     dialog::{FileDialog, FileOpenResult},
-    dom::{AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId, LifecycleEvent, TabIndex, VirtualKeyCode},
+    dom::{AttributeType, LifecycleEvent, VirtualKeyCode},
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
     pdf::Pdf,
     prelude::*,
     shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
-    svg::{CssPath, CssPathSelector},
-    vec::{AccessibilityStateVec, BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, StringVec},
+    vec::{BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, StringVec},
     widgets::{
         AboutDialog, Backstage, BackstageNavItem, Button, CellGrid, CellGridCell,
         CloseGuardEvent, CloseGuardEventKind,
         CellGridCellKind, CellGridCellRef, CellGridCellStyle, CellGridEditMode, CellGridEvent,
         CellGridEventKind, CellGridHorizontalAlign, CellGridRange, CellGridSize,
         CellGridVerticalAlign, CellGridView, OnTextInputReturn, Ribbon,
-        RibbonGroup, RibbonItem, RibbonTab, SliderState, StatusBar,
+        RibbonGroup, RibbonItem, RibbonTab, StatusBar,
         FindReplaceDialog, SidebarState, StandardDialogEvent, StandardDialogEventKind, StatusBarSegment,
-        StatusBarZoom, TextInput, TextInputState,
+        TextInput, TextInputState,
         TextInputValid, Titlebar,
     },
 };
@@ -110,7 +109,7 @@ use azul_appkit::{
     job::{Board, JobId, Outcome, Stop, Token},
     job_ui,
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
-    ribbon::{column, group, icon_button, large, row, small, toggle, RibbonCommand},
+    ribbon::{column, group, icon_button, large, large_toggle, row, small, toggle, RibbonCommand},
     shell,
     ui as kit, AboutInfo, Shortcut,
 };
@@ -127,9 +126,11 @@ use crate::{
     worker::{Command, EngineMsg, Reply, Snapshot, ValueKind, ViewRequest},
 };
 
-/// The px the chrome around the grid takes (title row, ribbon, formula bar,
-/// sheet tabs, status bar) - the rest of the window is the grid's viewport.
-const CHROME_HEIGHT: f32 = 236.0;
+/// The least px the chrome above the grid takes (the tab strip, the ribbon's band and the formula line: measured 136 px on a desktop of
+/// 1280 x 800, more on a phone). There is no sheet tab strip and no status bar under the grid. The rest of the window is the grid's
+/// viewport; the viewport is never smaller than the room the grid has (rows the grid shows beyond the viewport are fetched too, and a
+/// viewport that is too small leaves the row numbers and the cells short of the bottom), so this is a floor and not an estimate.
+const CHROME_HEIGHT: f32 = 120.0;
 /// The suggestions the formula bar offers at most.
 const SUGGESTIONS: usize = 6;
 
@@ -330,7 +331,7 @@ pub struct AppState {
     pub ribbon_tab: usize,
     /// The name box's text while the user types in it.
     pub name_box: Option<String>,
-    /// A sheet tab being renamed: (sheet, text).
+    /// A sheet being renamed: (sheet, text).
     pub renaming: Option<(u32, String)>,
     pub panel: Panel,
     /// The Find / Replace dialog's fields, options and result line.
@@ -347,7 +348,7 @@ pub struct AppState {
     /// A workbook the person asked for is being read ("Opening ..." is the message): when it is open the message says so. A workbook
     /// opened at the start is no such request, and says nothing.
     pub opening: bool,
-    /// The running jobs of the app: the status bar says "Opening ..." and offers Cancel for the one in front.
+    /// The running jobs of the app: the message bar says "Opening ..." and offers Cancel for the one in front.
     pub board: Board,
     /// The workbook each opening job is for (the job's number, the file id), until its load answers or it is stopped.
     pub opening_jobs: Vec<(JobId, String)>,
@@ -410,6 +411,8 @@ pub struct AppState {
     pub phone: bool,
     /// The workbook whose quick-action sheet is open (a long press on its row, on a phone).
     pub sheet_book: Option<String>,
+    /// The worksheet whose quick actions are open in an action sheet (the pen of its row, a long press on it, on a phone).
+    pub sheet_menu: Option<u32>,
     /// Save As renames, `(old id, new id)`, newest last: a reply that was on its way under the old id (`AppState::current_id`).
     pub renamed: Vec<(String, String)>,
     /// The size the person dragged the pane to (0: the default).
@@ -452,7 +455,7 @@ impl AppState {
             sheet: 0,
             view: CellGridView::create(),
             zoom: 100,
-            show_headers: true,
+            show_headers: false,
             doc: DocInfo {
                 id: id.clone(),
                 title: model::next_book_title(&[]),
@@ -502,6 +505,7 @@ impl AppState {
             text_scale: 1.0,
             phone: false,
             sheet_book: None,
+            sheet_menu: None,
             renamed: Vec::new(),
             pane_size: 0.0,
             chart: ui_chart::ChartDraft::default(),
@@ -531,12 +535,18 @@ impl AppState {
             .collect()
     }
 
-    /// The zoom the grid is laid out at: the person's own (the status bar's slider) times the system's text size, so that the rows, the
+    /// The zoom the grid is laid out at: the person's own (the View tab's zoom buttons) times the system's text size, so that the rows, the
     /// columns and the glyphs of a grid that pins the system's size grow together for a user with a large text size.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn grid_zoom(&self) -> f32 {
         self.zoom.max(10) as f32 / 100.0 * self.text_scale.clamp(0.5, 3.0)
+    }
+
+    /// The height in px the grid is given as its viewport: the window's below the chrome's floor (at least 120 px).
+    #[must_use]
+    pub fn grid_viewport_height(&self) -> f32 {
+        (self.window.1 - CHROME_HEIGHT).max(120.0)
     }
 
     /// Rows and columns the grid shows at once (an estimate from the
@@ -545,7 +555,7 @@ impl AppState {
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn window_cells(&self) -> (i32, i32) {
         let zoom = self.grid_zoom();
-        let rows = ((self.window.1 - CHROME_HEIGHT).max(100.0) / (20.0 * zoom)).ceil();
+        let rows = (self.grid_viewport_height() / (20.0 * zoom)).ceil();
         let columns = (self.window.0.max(200.0) / (64.0 * zoom)).ceil();
         (rows as i32, columns as i32)
     }
@@ -555,7 +565,7 @@ impl AppState {
     pub fn view_request(&self) -> ViewRequest {
         let (rows, columns) = self.window_cells();
         let snap = &self.cache.snapshot;
-        let (row_spans, column_spans) = model::spans_to_fetch(
+        let (mut row_spans, mut column_spans) = model::spans_to_fetch(
             i32::try_from(self.view.top_row).unwrap_or(LAST_ROW - 1) + 1,
             i32::try_from(self.view.left_column).unwrap_or(LAST_COLUMN - 1) + 1,
             rows,
@@ -635,7 +645,7 @@ pub fn a1_area(area: CellArea) -> String {
     format!("{first}:{last}")
 }
 
-/// The selected range as the File band says it: "B3 - D9" ("B7" for one cell).
+/// The selected range as the band says it: "B3:D9" ("B7" for one cell).
 #[must_use]
 pub fn range_text(area: CellArea) -> String {
     let first = a1(CellAddr::new(area.sheet, area.row, area.column));
@@ -643,10 +653,10 @@ pub fn range_text(area: CellArea) -> String {
         return first;
     }
     let last = a1(CellAddr::new(area.sheet, area.last_row(), area.last_column()));
-    format!("{first} - {last}")
+    format!("{first}:{last}")
 }
 
-/// What the name box names: "B7", "B3:D6", "B3 - D6", "Sheet2!A1" (`sheets`
+/// What the name box names: "B7", "B3:D6" (also written "B3 - D6"), "Sheet2!A1" (`sheets`
 /// resolves the sheet name) - the sheet and the 0-based range.
 #[must_use]
 pub fn parse_reference(text: &str, sheets: &[SheetInfo], current: u32) -> Option<(u32, CellGridRange)> {
@@ -887,7 +897,7 @@ fn send(
     };
     s.seq += 1;
     // a save or an export takes a while on the engine's thread, and so may an edit of a heavy workbook (every edit calculates the whole
-    // of it): the status bar says so until the message is answered, an edit only when it takes longer than a second
+    // of it): the message bar says so until the message is answered, an edit only when it takes longer than a second
     let verb = match &command {
         Command::Save => Some(("kit-job-saving", true)),
         Command::ExportCsv { .. } => Some(("kit-job-exporting", true)),
@@ -929,7 +939,7 @@ fn send(
 
 /// `send` for a command with no extras and no post step.
 fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command) {
-    // what is typed or pasted into a cell is held to the limits, and the status bar says so
+    // what is typed or pasted into a cell is held to the limits, and the message bar says so
     let (command, cut) = limits::capped(command);
     if let Some(cut) = cut {
         s.message = t_args(cut.key(), &[("max", Arg::from(cut.max()))]);
@@ -1413,7 +1423,7 @@ fn first_look(bytes: &[u8], sheet: Option<usize>) -> Result<Option<Arc<azoffice:
     Ok(scan.is_heavy().then(|| azoffice::xlsx_peek::Peek::open(bytes, sheet).ok()).flatten().map(Arc::new))
 }
 
-/// What a job says it does, to what, and how the status bar shows it: the listing of the workbooks is no news until it takes a while, and
+/// What a job says it does, to what, and how the message bar shows it: the listing of the workbooks is no news until it takes a while, and
 /// a write has no Cancel.
 fn job_label(job: &Job) -> (&'static str, String, job_ui::How) {
     let name_of = |path: &std::path::Path| path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -1539,6 +1549,7 @@ fn job_hooks(app: &RefAny) -> job_ui::Hooks {
 /// workbook is replaced by a new blank one.
 fn abandon_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     s.sheet_book = None;
+    s.sheet_menu = None;
     if !s.is_open(id) {
         return;
     }
@@ -1687,6 +1698,7 @@ fn spawn_book_engine() -> std::io::Result<Sender<EngineMsg>> {
 fn switch_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     s.screen = Screen::Workbook;
     s.sheet_book = None;
+    s.sheet_menu = None;
     if s.show_book(id) {
         // the window may have changed size while it was parked
         fetch_if_needed(info, app, s);
@@ -1697,6 +1709,7 @@ fn switch_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str
 /// into its place is shown. The only open workbook is replaced by a new blank one.
 fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     s.sheet_book = None;
+    s.sheet_menu = None;
     if !s.is_open(id) {
         return;
     }
@@ -1831,7 +1844,7 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     .with_id(ids::GRID)
     .with_accessibility_name(AzString::from(name))
     .with_view(s.view.clone())
-    .with_viewport(s.window.0, (s.window.1 - CHROME_HEIGHT).max(120.0))
+    .with_viewport(s.window.0, s.grid_viewport_height())
     .with_zoom(s.grid_zoom())
     .with_default_sizes(column_default, row_default)
     .with_column_widths(size_overrides(&snap.column_widths, column_default))
@@ -1847,10 +1860,11 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
         u32::try_from(snap.extent.0).unwrap_or(0),
         u32::try_from(snap.extent.1).unwrap_or(0),
     )
-    // no lines: a dot where the corners of the cells would be (the workbook's gridlines setting turns the dots on or off)
+    // no lines: a small cross where the corners of the cells would be (the workbook's gridlines setting turns the crosses on or off)
     .with_show_grid_lines(false)
     .with_grid_dots(snap.grid_lines)
-    // A phone shows no column letters and no row numbers: the address of the selection stands in the band.
+    // No column letters and no row numbers unless the View tab asks for them (a phone never): the address of the selection stands on
+    // the selection itself.
     .with_show_headers(s.show_headers && !s.phone)
     .with_data_source(source.clone(), cell_data as CellGridDataSourceCallbackType)
     .with_style_source(source, cell_look as CellGridStyleSourceCallbackType)
@@ -1914,6 +1928,7 @@ pub enum Action {
     /// Collaboration of the workbook on screen: on when it is off, off when it is on (the command `/collaboration`; UI only).
     ToggleCollab,
     DeleteSheet,
+    DuplicateSheet,
     RenameSheet,
     SheetLeft,
     SheetRight,
@@ -2310,12 +2325,12 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
 
 /// The Home tab's band, three rows.
 ///
-/// - The selected range, small, in a fixed-width face, with a pencil.
-/// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
-///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages (the fourth slot, the
-///   menu). On a phone and on a touch platform the pencils are left out (a tap on the text edits it) and the quadrant stands over the
-///   whole height of the band.
-/// - A search bar for the sheet. A line that starts with a slash is a command.
+/// - The selected range, small, in a fixed-width face, with a pencil in front (the name box: a cell address typed there goes to the cell).
+/// - The content of the cell, or what is being typed, big and without a box, with a pencil in front. Beside the rows stand four buttons
+///   of one size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages (the fourth
+///   slot, the menu). The quadrant stands over the whole height of the band.
+/// - A search bar for the sheet, a line of italic text with a magnifier in front and, on a desktop, the quick actions of the Font,
+///   Alignment and Number groups at its right end. A line that starts with a slash is a command.
 ///
 /// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.
 ///
@@ -2338,7 +2353,7 @@ fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let idle = (!editing).then_some("azsheets-not-editing");
     let band = HomeBand::create(
         ids::FORMULA_ROW.as_str(),
-        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
+        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox).with_note(&model::band_note(&s.cache.snapshot.stats, phone))),
         Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
         azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width),
     )
@@ -2348,12 +2363,42 @@ fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
         band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
         band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
     ])
+    .with_quick_actions(quick_row(s, app))
     .with_phone(phone);
     if phone {
         band.dom()
     } else {
         band.with_width(azul_appkit::home_band::LEAD_PX).dom()
     }
+}
+
+/// The quick actions at the right end of a desktop's search line, in the order of Excel's Home tab: the Font group (bold, italic,
+/// underline) and the Alignment group (left, center, right); the Number group stands in the ribbon. A lit one is what the active cell has.
+fn quick_row(s: &AppState, app: &RefAny) -> Vec<Dom> {
+    let style = s
+        .cache
+        .cell(s.active().row, s.active().column)
+        .and_then(|c| s.cache.snapshot.styles.get(c.style as usize))
+        .cloned()
+        .unwrap_or_default();
+    let small = |icon: &str, key: &str, action: Action, lit: bool| {
+        azul_appkit::edit_line::quick_icon(
+            icon,
+            key,
+            action_ref(app, action),
+            on_action as ButtonOnClickCallbackType,
+            lit,
+            None,
+        )
+    };
+    vec![
+        small("format_bold", "azsheets-bold", Action::Bold, style.bold),
+        small("format_italic", "azsheets-italic", Action::Italic, style.italic),
+        small("format_underlined", "azsheets-underline", Action::Underline, style.underline),
+        small("format_align_left", "azsheets-align-left", Action::AlignLeft, style.h_align == HAlign::Left),
+        small("format_align_center", "azsheets-align-center", Action::AlignCenter, style.h_align == HAlign::Center),
+        small("format_align_right", "azsheets-align-right", Action::AlignRight, style.h_align == HAlign::Right),
+    ]
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
@@ -2389,7 +2434,8 @@ fn suggestions(s: &AppState, app: &RefAny) -> Option<Dom> {
     Some(row)
 }
 
-/// The workbook's body: the autocomplete row while a formula is typed, the grid, the sheet tabs, the Format Cells dialog while open.
+/// The workbook's body: the autocomplete row while a formula is typed, the name a sheet is being given, the grid, the Format Cells
+/// dialog while open. The worksheets are in the sidebar (each with its pen) and not under the grid.
 fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
     let mut document = Dom::create_div()
         .with_id(ids::WORKBOOK)
@@ -2397,130 +2443,46 @@ fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
     if let Some(row) = suggestions(s, app) {
         document.add_child(row);
     }
+    if let Some(row) = rename_row(s, app) {
+        document.add_child(row);
+    }
     document.add_child(
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
             .with_child(grid(s, app)),
     );
-    // A phone lists the sheets in its sidebar and keeps the room for the grid.
-    if !s.phone {
-        document.add_child(sheet_tabs(s, app));
-    }
     if let Some(d) = &s.format {
         document.add_child(format_dialog::dialog(d, app));
     }
     document
 }
 
-// ==== The sheet tabs ====
+// ==== The name of a sheet ====
 
-struct TabRef {
-    app: RefAny,
-    sheet: u32,
+/// The row above the grid while a sheet is being renamed (the pen of its row in the sidebar opens it): the sheet's name in a field,
+/// Enter keeps it and Escape leaves it as it was. `None` while no sheet is being renamed.
+fn rename_row(s: &AppState, app: &RefAny) -> Option<Dom> {
+    let (_, text) = s.renaming.as_ref()?;
+    Some(
+        Dom::create_div()
+            .with_css(
+                "display: flex; flex-direction: row; align-items: center; flex-grow: 0; padding: 4px 8px; \
+                 border-bottom: 1px solid rgba(128, 128, 128, 0.35); @theme(flora) { border-bottom: 1px solid system:separator; }",
+            )
+            .with_child(
+                field(app, Field::Rename, text, "azsheets-sheet-name")
+                    .with_accessibility_name(label("azsheets-sheet-name"))
+                    .dom()
+                    .with_id(ids::SHEET_RENAME)
+                    .with_attribute(AttributeType::Autofocus)
+                    .with_css("flex-grow: 1; max-width: 320px; margin: 0px;"),
+            ),
+    )
 }
 
-/// Excel's sheet tab strip under the grid: a tab list (one Tab stop - the
-/// active sheet's tab; Left / Right on it and Ctrl+PageUp / PageDown
-/// anywhere switch sheets), the active tab bold and underlined, a tab's
-/// colour under it, a double-click renames, "+" adds a sheet.
-fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
-    let mut row = Dom::create_div()
-        .with_id(ids::SHEET_TABS)
-        .with_css(
-            "display: flex; flex-direction: row; align-items: stretch; flex-grow: 0; padding: 0px 8px 2px 8px; \
-             border-top: 1px solid rgba(128, 128, 128, 0.35); @theme(flora) { border-top: 1px solid \
-             system:separator; }",
-        );
-    // An icon-only button, named for assistive technology ("New sheet"): not a tab, so it stands outside the tab list (a list that holds
-    // a button besides its active tab is two Tab stops).
-    row.add_child(
-        Button::create(AzString::from(""))
-            .with_icon(AzString::from("add"))
-            .with_on_click(action_ref(app, Action::InsertSheet), on_action as ButtonOnClickCallbackType)
-            .dom()
-            .with_accessibility_name(label("azsheets-new-sheet"))
-            .with_css("flex-grow: 0; margin: 2px 6px 0px 0px;"),
-    );
-    let mut tabs = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: stretch; flex-grow: 0;")
-        .with_accessibility_info(AccessibilityInfo::named(label("azsheets-sheets"), AccessibilityRole::PageTabList));
-    for (i, info) in s.cache.snapshot.sheets.iter().enumerate() {
-        let sheet = u32::try_from(i).unwrap_or(0);
-        if info.hidden {
-            continue;
-        }
-        if let Some((renaming, text)) = &s.renaming {
-            if *renaming == sheet {
-                tabs.add_child(
-                    field(app, Field::Rename, text, "azsheets-sheet-name")
-                        .with_accessibility_name(label("azsheets-sheet-name"))
-                        .dom()
-                        .with_id(ids::SHEET_RENAME)
-                        .with_css("width: 140px; flex-grow: 0; margin: 2px 4px 0px 0px;"),
-                );
-                continue;
-            }
-        }
-        let active = sheet == s.sheet;
-        let tab_color = info
-            .color
-            .as_deref()
-            .and_then(|h| ColorU::parse_hex(h).into_option())
-            .map(|c| format!("rgb({}, {}, {})", c.r, c.g, c.b));
-        // The active tab: bold, attached to the grid (no top edge), its
-        // underline the tab colour or Excel's green (under flora the
-        // theme's stone - the app's green spin - between the separator's
-        // edges); the others: flat, only their own colour under them.
-        let look = if active {
-            format!(
-                "font-weight: 600; border-left: 1px solid rgba(128, 128, 128, 0.5); \
-                 border-right: 1px solid rgba(128, 128, 128, 0.5); border-bottom: 3px solid {}; \
-                 @theme(flora) {{ border-left: 1px solid system:separator; border-right: 1px solid \
-                 system:separator; border-bottom: 3px solid {}; }}",
-                tab_color.as_deref().unwrap_or("#217346"),
-                tab_color.as_deref().unwrap_or("system:accent")
-            )
-        } else {
-            format!(
-                "border-left: 1px solid transparent; border-right: 1px solid transparent; border-bottom: 3px solid {};",
-                tab_color.as_deref().unwrap_or("transparent")
-            )
-        };
-        let data = RefAny::new(TabRef {
-            app: app.clone(),
-            sheet,
-        });
-        let states = if active {
-            AccessibilityStateVec::from_vec(vec![AccessibilityState::Selected])
-        } else {
-            AccessibilityStateVec::from_vec(vec![AccessibilityState::Unselected])
-        };
-        tabs.add_child(
-            Dom::create_div()
-                .with_id(ids::sheet_tab(sheet))
-                .with_css(format!(
-                    "display: flex; flex-direction: row; align-items: center; flex-grow: 0; padding: 3px 14px; \
-                     margin-right: 1px; cursor: pointer; {look}"
-                ))
-                .with_tab_index(if active { TabIndex::Auto } else { TabIndex::NoKeyboardFocus })
-                .with_accessibility_info(AccessibilityInfo {
-                    states,
-                    ..AccessibilityInfo::named(AzString::from(info.name.as_str()), AccessibilityRole::PageTab)
-                })
-                .with_child(Dom::create_p_with_text(AzString::from(info.name.as_str())).with_css("margin: 0px; font-size: 12px;"))
-                .with_callback(EventFilter::Hover(HoverEventFilter::MouseDown), data.clone(), on_tab_click)
-                .with_callback(EventFilter::Hover(HoverEventFilter::DoubleClick), data.clone(), on_tab_double_click)
-                .with_callback(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), data, on_tab_key),
-        );
-    }
-    row.add_child(tabs);
-    row
-}
+// ==== Zoom and labels ====
 
-// ==== The status bar ====
-
-/// The zoom range in percent: what the zoom buttons reach and what the
-/// status bar's slider spans.
+/// The zoom range in percent: what the zoom buttons and the zoom commands reach.
 const ZOOM_MIN: u32 = 10;
 /// See [`ZOOM_MIN`].
 const ZOOM_MAX: u32 = 400;
@@ -2539,7 +2501,8 @@ fn action_ref(app: &RefAny, action: Action) -> RefAny {
     })
 }
 
-/// The thin bar of a phone. It exists only while the app has something to say: a job that runs (its line and Cancel) or a message.
+/// The thin bar at the foot of the window. It exists only while the app has something to say: a job that runs (its line and Cancel) or a
+/// message.
 fn message_bar(s: &AppState, app: &RefAny) -> Dom {
     let mut segments = job_ui::segments(&s.board, Some(job_hooks(app)));
     if !s.message.is_empty() {
@@ -2548,44 +2511,9 @@ fn message_bar(s: &AppState, app: &RefAny) -> Dom {
     StatusBar::create(segments).dom()
 }
 
-/// Whether a phone's thin bar has something to say.
+/// Whether the thin bar at the foot has something to say.
 pub(crate) fn has_to_say(s: &AppState) -> bool {
     !s.message.is_empty() || s.board.line().is_some()
-}
-
-fn status_bar(s: &AppState, app: &RefAny) -> Dom {
-    // While a job runs the status bar says what it does, how far it is, and offers Cancel (the kit's one place for it).
-    let mut segments = job_ui::segments(&s.board, Some(job_hooks(app)));
-    if segments.is_empty() {
-        let state = if s.in_flight > 0 { "azsheets-calculating" } else { "azsheets-ready" };
-        segments.push(StatusBarSegment::create(label(state)));
-    }
-    if !s.message.is_empty() {
-        segments.push(StatusBarSegment::create(AzString::from(s.message.as_str())));
-    }
-    for text in model::stats_segments(&s.cache.snapshot.stats) {
-        segments.push(StatusBarSegment::create(AzString::from(text)));
-    }
-    // The slider spans the buttons' whole range: a fixed 10..190 window
-    // pinned a 400 % zoom's thumb to its end (DEDUP_OFFICE D28).
-    let zoom = StatusBarZoom::create(s.zoom as f32, ZOOM_MIN as f32, ZOOM_MAX as f32)
-        .with_on_zoom_out(action_ref(app, Action::ZoomOut), on_action as ButtonOnClickCallbackType)
-        .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
-        .with_on_slider_change(app.clone(), on_zoom_slider as SliderOnValueChangeCallbackType);
-    StatusBar::create(segments).with_zoom(zoom).dom()
-}
-
-/// The status bar's zoom slider moved: the zoom follows it (whole percent,
-/// inside the buttons' range), the window in view is fetched if it grew.
-extern "C" fn on_zoom_slider(mut data: RefAny, mut info: CallbackInfo, slider: SliderState) -> Update {
-    with_app(&mut data, &mut info, |info, app, s| {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let percent = slider.value.round().clamp(ZOOM_MIN as f32, ZOOM_MAX as f32) as u32;
-        if percent != s.zoom {
-            s.zoom = percent;
-            fetch_if_needed(info, app, s);
-        }
-    })
 }
 
 // ==== The side panel ====
@@ -3321,6 +3249,12 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             s.sheet = next;
             s.view = CellGridView::create();
         }
+        Action::DuplicateSheet => {
+            let next = u32::try_from(s.cache.snapshot.sheets.len()).unwrap_or(0);
+            run(info, app, s, Command::DuplicateSheet { sheet });
+            s.sheet = next;
+            s.view = CellGridView::create();
+        }
         Action::ToggleCollab => {
             let on = s.toggle_collab();
             s.message = if on { t(azul_appkit::docs::COLLAB_NOTE_KEY) } else { String::new() };
@@ -3804,13 +3738,6 @@ extern "C" fn on_panel_close(mut data: RefAny, mut info: CallbackInfo) -> Update
     with_app(&mut data, &mut info, |_, _, s| s.panel = Panel::None)
 }
 
-extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, sheet)) = data.downcast_ref::<TabRef>().map(|r| (r.app.clone(), r.sheet)) else {
-        return Update::DoNothing;
-    };
-    with_app(&mut app, &mut info, |info, app, s| switch_sheet(info, app, s, sheet))
-}
-
 /// Switches to `sheet`: a fresh view of it, fetched.
 fn switch_sheet(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sheet: u32) {
     if s.sheet != sheet {
@@ -3818,46 +3745,6 @@ fn switch_sheet(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sheet: 
         s.view = CellGridView::create();
         send(info, app, s, Command::Fetch, Pending::Other, Post::None);
     }
-}
-
-/// Left / Right on the active tab: the previous / next sheet, its tab the
-/// focused one (the list's one Tab stop moves with it).
-extern "C" fn on_tab_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(mut app) = data.downcast_ref::<TabRef>().map(|r| r.app.clone()) else {
-        return Update::DoNothing;
-    };
-    let forward = match info.get_current_keyboard_state().current_virtual_keycode.into_option() {
-        Some(VirtualKeyCode::Right) => true,
-        Some(VirtualKeyCode::Left) => false,
-        _ => return Update::DoNothing,
-    };
-    with_app(&mut app, &mut info, |info, app, s| {
-        if let Some(next) = model::step_sheet(&s.cache.snapshot.sheets, s.sheet, forward) {
-            switch_sheet(info, app, s, next);
-            info.set_focus_to_path(
-                DomId { inner: 0 },
-                CssPath {
-                    selectors: vec![CssPathSelector::Id(ids::sheet_tab(next))].into(),
-                },
-            );
-        }
-    })
-}
-
-extern "C" fn on_tab_double_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, sheet)) = data.downcast_ref::<TabRef>().map(|r| (r.app.clone(), r.sheet)) else {
-        return Update::DoNothing;
-    };
-    with_app(&mut app, &mut info, |_, _, s| {
-        let name = s
-            .cache
-            .snapshot
-            .sheets
-            .get(sheet as usize)
-            .map(|x| x.name.clone())
-            .unwrap_or_default();
-        s.renaming = Some((sheet, name));
-    })
 }
 
 /// Enters the backstage's `pane`; the Open pane lists the data folder. Options is the kit's

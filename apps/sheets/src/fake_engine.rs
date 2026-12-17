@@ -1,6 +1,6 @@
 //! A small in-memory [`SheetEngine`] for the tests: cells hold their input,
 //! numbers and booleans parse, a formula stays unevaluated EXCEPT
-//! `=SUM(<range>)`, which it sums (enough for the status bar and AutoSum).
+//! `=SUM(<range>)`, which it sums (enough for the totals and AutoSum).
 //! Every mutating call snapshots the workbook for undo (`set_inputs` and
 //! `paste_tsv` snapshot once). `save_xlsx` writes JSON, not xlsx: the fake
 //! only has to read back what it wrote.
@@ -82,6 +82,8 @@ pub struct FakeEngine {
     undo: Vec<FakeBook>,
     redo: Vec<FakeBook>,
     groups: UndoGroups,
+    /// For a test of a failing command: this many more cell inputs are taken, then every one is refused.
+    pub refuse_inputs_after: Option<usize>,
 }
 
 impl Default for FakeEngine {
@@ -99,6 +101,7 @@ impl FakeEngine {
             undo: Vec::new(),
             redo: Vec::new(),
             groups: UndoGroups::default(),
+            refuse_inputs_after: None,
         }
     }
 
@@ -635,6 +638,12 @@ impl SheetEngine for FakeEngine {
 
     fn set_cell_input(&mut self, at: CellAddr, input: &str) -> Result<(), EngineError> {
         self.check_sheet(at.sheet)?;
+        if let Some(left) = self.refuse_inputs_after.as_mut() {
+            if *left == 0 {
+                return Err(String::from("The engine refused this cell."));
+            }
+            *left -= 1;
+        }
         self.checkpoint();
         self.write_rows(at, &[vec![input.to_string()]])
     }

@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the band's search line takes a /command: /fill gives the selection its fill, /chart opens the chart pane (with the chart). One picture after each.",
+  "description": "AzSheets on a Pixel 8: the band's search line takes a /command: /fill gives the selection its fill, /chart anchors a chart at the selected cell and opens it in the drawer (with the chart). One picture after each.",
   "steps": [
    {
     "op": "set_display_preset",

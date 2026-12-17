@@ -19,8 +19,8 @@ fn book(names: &[&str]) -> Vec<SheetInfo> {
 }
 
 #[test]
-fn the_band_says_a_range_with_a_dash_and_a_cell_alone() {
-    assert_eq!(range_text(CellArea::spanning(0, 3, 2, 9, 4)), "B3 - D9");
+fn the_band_says_a_range_with_a_colon_and_no_spaces_and_a_cell_alone() {
+    assert_eq!(range_text(CellArea::spanning(0, 3, 2, 9, 4)), "B3:D9");
     assert_eq!(range_text(CellArea::cell(CellAddr::new(0, 7, 2))), "B7");
     assert_eq!(range_text(CellArea::spanning(0, 1, 1, 1, 1)), "A1");
 }
@@ -29,7 +29,7 @@ fn the_band_says_a_range_with_a_dash_and_a_cell_alone() {
 fn the_name_box_reads_the_range_the_band_says_and_the_colon_form() {
     let sheets = book(&["Budget", "Prices"]);
     let expected = Some((0, CellGridRange { first: cell(2, 1), last: cell(8, 3) }));
-    assert_eq!(parse_reference("B3 - D9", &sheets, 0), expected, "the band's own words");
+    assert_eq!(parse_reference("B3:D9", &sheets, 0), expected, "the band's own words");
     assert_eq!(parse_reference("B3:D9", &sheets, 0), expected);
     assert_eq!(parse_reference("  B3 \u{2013} D9 ", &sheets, 0), expected, "an en dash, spaces around");
     assert_eq!(

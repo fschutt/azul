@@ -201,6 +201,10 @@ pub enum Command {
     DeleteSheet {
         sheet: u32,
     },
+    /// A copy of the sheet as the last sheet ([`ops::duplicate_sheet`]).
+    DuplicateSheet {
+        sheet: u32,
+    },
     MoveSheet {
         sheet: u32,
         to: u32,
@@ -572,6 +576,7 @@ fn run(
         Command::AddSheet => engine.add_sheet(),
         Command::RenameSheet { sheet, name } => engine.rename_sheet(*sheet, name),
         Command::DeleteSheet { sheet } => engine.delete_sheet(*sheet),
+        Command::DuplicateSheet { sheet } => ops::duplicate_sheet(engine, *sheet),
         Command::MoveSheet { sheet, to } => engine.move_sheet(*sheet, *to),
         Command::SheetColor { sheet, color } => engine.set_sheet_color(*sheet, color.as_deref()),
         Command::DefineName {

@@ -1,5 +1,6 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzSheets shares with the other document apps: the OPEN WORKBOOKS (the tabs: each
-//! row is marked only when there is news, the sync pie of an unsaved workbook and the people glyph of a shared one; a "New or open" row after them), then the SHEETS of the shown workbook and the
+//! row is marked only when there is news, the sync pie of an unsaved workbook and the people glyph of a shared one; a "New or open" row after them), then the SHEETS of the shown workbook
+//! (each with a pen at its end that opens its quick actions, `ui_worksheet`, and a row with a plus that adds one) and the
 //! NAMES defined in it. Collapsed it is the 18 px rail: the open workbooks' icons at the top, the quick access (fill colour, percent,
 //! undo, the function catalogue, chart: the chart nearest to the thumb; the sum is in the Home band's quadrant and not offered twice) at
 //! the bottom, then the status slot (the shown workbook's save) and the toggle. A phone's rail holds as many quick buttons as its
@@ -11,13 +12,14 @@
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
     css::ColorU,
+    str::String as AzString,
     widgets::{
         Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarRow, SidebarSection, SidebarState,
         SidebarSurface,
     },
 };
 use azul_appkit::{
-    docs::{self, DocSync},
+    docs,
     docs_ui::{self, DocEvent},
     l10n::{label, t},
 };
@@ -30,11 +32,11 @@ const DOC_ICON: &str = "table_chart";
 /// What a row of a workbook that has no name says.
 const UNTITLED: &str = "Book";
 
-/// The most sheets and the most names the sidebar lists (a workbook may hold far more; the rest is in the sheet tabs and the Name
-/// Manager).
+/// The most sheets and the most names the sidebar lists (a workbook may hold far more; the rest is in the Name Manager and the
+/// ribbon's sheet buttons).
 pub(crate) const MAX_ROWS: usize = 200;
 
-/// The sidebar tag of the row that adds a sheet (a phone has no sheet tab strip with a plus).
+/// The sidebar tag of the row that adds a sheet.
 pub(crate) const NEW_SHEET_TAG: usize = docs::APP_TAG_BASE + 2_000;
 
 /// The sidebar tag of the sheet at `index`: the app's own rows start at [`docs::APP_TAG_BASE`].
@@ -183,13 +185,7 @@ pub(crate) fn build(s: &AppState, app: &RefAny) -> Sidebar {
     if let Some(section) = names_section(s) {
         sidebar = sidebar.with_section(section);
     }
-    sidebar.with_status(docs_ui::sync_status(shown_sync(s)))
-}
-
-/// Where the shown workbook's save stands.
-#[must_use]
-pub(crate) fn shown_sync(s: &AppState) -> DocSync {
-    DocSync::of(s.doc.dirty, s.saving > 0, s.save_failed)
+    sidebar
 }
 
 /// The sidebar of the window now, with the window's width and the room of its controls.
@@ -199,9 +195,9 @@ pub(crate) fn sidebar(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> 
     azul_appkit::frame::sidebar_in_window(sidebar, info)
 }
 
-/// The SHEETS section: the visible sheets of the shown workbook, the shown one selected. `None` before the first snapshot.
+/// The SHEETS section: the visible sheets of the shown workbook, the shown one selected, each with its pen; then the row that adds a
+/// sheet. `None` before the first snapshot.
 fn sheets_section(s: &AppState) -> Option<SidebarSection> {
-    let phone = s.phone;
     let rows: Vec<SidebarRow> = s
         .cache
         .snapshot
@@ -214,12 +210,17 @@ fn sheets_section(s: &AppState) -> Option<SidebarSection> {
             SidebarRow::create(info.name.clone())
                 .with_tag(sheet_tag(i))
                 .with_selected(u32::try_from(i).is_ok_and(|i| i == s.sheet))
+                .with_status(AzString::from(SHEET_PEN), label("azsheets-edit-sheet"))
         })
         .collect();
-    // A phone has no sheet tab strip, so the plus that adds a sheet is a row of the list.
     let mut rows = rows;
-    if phone && !rows.is_empty() {
-        rows.push(SidebarRow::create(label("azsheets-new-sheet")).with_tag(NEW_SHEET_TAG));
+    if !rows.is_empty() {
+        rows.push(
+            SidebarRow::create(label("azsheets-new-sheet"))
+                .with_icon(AzString::from("add"))
+                .with_in_rail(false)
+                .with_tag(NEW_SHEET_TAG),
+        );
     }
     (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-sheets-title")).with_rows(rows))
 }
@@ -326,6 +327,14 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         }
         // the toggle, the handle, a swipe from the rail, a tap on the pushed-aside view
         SidebarEventKind::StateChanged => crate::with_app(&mut data, &mut info, |_, _, s| s.sidebar = event.state),
+        // the pen of a sheet's row, a right click on it or a long press: its quick actions
+        SidebarEventKind::RowStatusClicked | SidebarEventKind::RowMenuRequested | SidebarEventKind::RowLongPressed => {
+            crate::with_app(&mut data, &mut info, |info, app, s| {
+                if let Some(sheet) = sheet_of_tag(event.tag).and_then(|index| u32::try_from(index).ok()) {
+                    crate::ui_worksheet::open(info, app, s, sheet);
+                }
+            })
+        }
         _ => Update::DoNothing,
     }
 }
