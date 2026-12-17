@@ -444,3 +444,24 @@ fn the_signed_end_of_a_version_is_in_its_head_and_in_the_site() {
     assert_eq!(Live::read(&dir.path().join("v")).unwrap().until, Some(2_500_000_000));
     assert_eq!(Live::of(&site).until, Some(2_500_000_000));
 }
+
+#[test]
+fn the_tag_of_a_file_is_made_of_its_content_and_its_type() {
+    let digest = format!("sha256-{}", "ab".repeat(32));
+    let (html, plain) = (etag_of(&digest, "text/html; charset=utf-8"), etag_of(&digest, "text/plain; charset=utf-8"));
+    assert_ne!(html, plain, "a change of the type alone is a new tag, so a browser that asks with the old one gets the file");
+    assert_eq!(html, etag_of(&digest, "text/html; charset=utf-8"), "the same on every proxy");
+    assert_eq!((html.len(), plain.len()), (22, 22), "16 bytes in base64url, as before");
+    assert!(html.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+    assert_ne!(html, etag_of(&format!("sha256-{}", "ac".repeat(32)), "text/html; charset=utf-8"), "the content is in it");
+    assert_eq!(etag_of("not a digest", "text/html"), "not a digest", "a digest that is no hash is kept as it was");
+}
+
+#[test]
+fn two_files_with_other_bytes_have_other_tags_and_the_tag_is_the_one_the_answer_names() {
+    let dir = TempDir::new("azproxy-site");
+    let (site, _) = decoded(&dir);
+    let tags: std::collections::HashSet<&str> = site.files().iter().map(|file| file.etag.as_str()).collect();
+    assert_eq!(tags.len(), 4, "{tags:?}");
+    assert!(site.files().iter().all(|file| file.etag.len() == 22));
+}

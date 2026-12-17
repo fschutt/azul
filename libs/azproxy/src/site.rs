@@ -49,6 +49,22 @@ use azlin_sdt::{
     SdtError, Suite,
 };
 
+/// The tag of a file: 16 bytes of the hash of its content together with its content type, so a change of the type alone (a new
+/// `[[type]]` rule for the same bytes) is a new tag, and a browser that asks with the old one gets the file and not a 304. The same for
+/// every proxy: both are in the signed file.
+#[must_use]
+pub fn etag_of(digest: &str, content_type: &str) -> String {
+    match unhex::<32>(digest.strip_prefix("sha256-").unwrap_or(digest)) {
+        Some(hash) => {
+            let mut input = hash.to_vec();
+            input.push(0);
+            input.extend_from_slice(content_type.as_bytes());
+            base64url(&azul_crypto::compat::sha256(&input)[..16])
+        }
+        None => digest.to_string(),
+    }
+}
+
 /// The first line of the index of a version of the first form.
 pub const SITE_HEADER: &str = "azproxy-site 1";
 /// The file of a version that holds `sdt.toml` as it was signed.
@@ -418,11 +434,12 @@ impl Site {
                 let number = files.len();
                 let size = fs::metadata(dir.join("f").join(number.to_string())).map_err(|error| io(&dir.join("f").join(number.to_string()), &error))?.len();
                 let bytes = check(&dir.join("f").join(number.to_string()), digest, size)?;
-                let etag = unhex::<32>(digest.strip_prefix("sha256-").unwrap_or(digest)).map_or_else(|| digest.clone(), |hash| base64url(&hash[..16]));
+                let content_type = type_of(&meta.types, path);
+                let etag = etag_of(digest, &content_type);
                 let wanted = size <= PIN_FILE_BYTES && (size <= PIN_SMALL_BYTES || !with_copy.contains(path.strip_prefix('/').unwrap_or(path)));
                 let identity = keep(size, wanted).then(|| Arc::<[u8]>::from(bytes));
                 pinned.push(Pinned { identity, br: None, gzip: None });
-                files.push(SiteFile { number, size, etag, immutable: false, content_type: type_of(&meta.types, path), path: path.strip_prefix('/').unwrap_or(path).to_string(), br: None, gzip: None });
+                files.push(SiteFile { number, size, etag, immutable: false, content_type, path: path.strip_prefix('/').unwrap_or(path).to_string(), br: None, gzip: None });
                 by_name.insert(path, number);
             } else if let Some(rest) = name.strip_prefix("variants/") {
                 let (kind, path) = rest.split_once('/').map_or((rest, ""), |(kind, path)| (kind, path));

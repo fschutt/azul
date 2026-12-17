@@ -38,7 +38,9 @@ use crate::{
 
 /// The first line of a network file.
 pub const NETWORK_HEADER: &str = "azproxy-network 1";
-/// The most proxies in one network.
+/// The most proxies in one network. A file of a site is sealed for the proxies of its network, one key slot each, and a file has
+/// [`MAX_SLOTS`] slots of which one is the owner's: a fleet of more proxies than this is more than one network (a proxy may be in
+/// two), or its proxies follow a public link of the page.
 pub const MAX_MEMBERS: usize = MAX_FILE_PROXIES;
 /// The most networks this module lists.
 pub const MAX_NETWORKS: usize = 256;
@@ -89,7 +91,7 @@ impl Network {
             Ok(_) => Ok(false),
             Err(at) => {
                 if self.members.len() >= MAX_MEMBERS {
-                    return Err(SdtError::input("sdt-network-full", format!("the network {} has {MAX_MEMBERS} proxies, the most there can be: a file has {MAX_SLOTS} key slots and one is yours. Take one out first", self.name)));
+                    return Err(SdtError::input("sdt-network-full", format!("the network {} has {MAX_MEMBERS} proxies, the most there can be: a file has {MAX_SLOTS} key slots and one is yours. Take one out first, or start a second network for the new proxy", self.name)));
                 }
                 self.members.insert(at, proxy.to_string());
                 Ok(true)

@@ -802,7 +802,7 @@ fn a_reader_that_takes_a_little_at_a_time_is_cut_off_at_the_deadline_of_the_whol
     let mut wire = Wire::Plain(TcpStream::connect(addr).unwrap());
     let started = Instant::now();
     // Each write may take five seconds, so a reader that never lets a write time out is not cut off by that; the deadline of the response is 700 ms.
-    let mut paced = Paced { wire: &mut wire, deadline: started + Duration::from_millis(700), each: Duration::from_secs(5) };
+    let mut paced = Paced { wire: &mut wire, deadline: started + Duration::from_millis(700), each: Duration::from_secs(5), set: None };
     let result = paced.write_all(&vec![0u8; 64 * 1024 * 1024]);
     let took = started.elapsed();
     assert!(result.is_err(), "the body is far more than the sockets hold, and the reader takes about 50 KB a second");
@@ -818,7 +818,7 @@ fn a_write_that_starts_after_the_deadline_fails_at_once() {
     let mut wire = Wire::Plain(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
     let deadline = Instant::now().checked_sub(Duration::from_millis(1)).unwrap_or_else(Instant::now);
     thread::sleep(Duration::from_millis(5));
-    let mut paced = Paced { wire: &mut wire, deadline, each: Duration::from_secs(30) };
+    let mut paced = Paced { wire: &mut wire, deadline, each: Duration::from_secs(30), set: None };
     assert_eq!(paced.write(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
 
@@ -1040,4 +1040,25 @@ fn the_version_before_is_kept_when_another_one_takes_over_and_dropped_when_a_rol
     assert_eq!(rolling[0].root, one.root);
     shared.set_picture(Picture::default());
     assert!(shared.older(Some(&two)).is_empty(), "a rollout drops the version before, so that three versions are never held: it is not back when the rollout ends");
+}
+
+#[test]
+fn the_write_timeout_of_a_socket_is_set_once_and_again_only_when_the_time_that_is_left_has_fallen_by_a_second() {
+    let each = Duration::from_secs(30);
+    assert_eq!(timeout_to_set(Duration::from_secs(100), each, None), Some(each), "the first piece sets it");
+    assert_eq!(timeout_to_set(Duration::from_secs(100), each, Some(each)), None, "a long time is left: the timeout stays");
+    assert_eq!(timeout_to_set(Duration::from_secs(30), each, Some(each)), None);
+    assert_eq!(timeout_to_set(Duration::from_millis(29_500), each, Some(each)), None, "half a second is inside the allowance");
+    assert_eq!(timeout_to_set(Duration::from_secs(29), each, Some(each)), Some(Duration::from_secs(29)), "a second less is set");
+    assert_eq!(timeout_to_set(Duration::from_millis(10), each, Some(Duration::from_secs(2))), Some(Duration::from_millis(10)), "near the end it follows the deadline");
+    assert_eq!(timeout_to_set(Duration::from_millis(1500), each, Some(Duration::from_secs(2))), None);
+    // A response of many pieces asks the system a handful of times, not once for each piece.
+    let (mut set, mut calls) = (None, 0u32);
+    for left_ms in (0..=120_000u64).rev().step_by(5) {
+        if let Some(time) = timeout_to_set(Duration::from_millis(left_ms), each, set) {
+            set = Some(time);
+            calls += 1;
+        }
+    }
+    assert!(calls <= 35, "{calls} calls for 24,000 pieces");
 }

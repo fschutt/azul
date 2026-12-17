@@ -55,6 +55,7 @@ fn the_most_members_is_one_less_than_the_slots_of_a_file_and_the_sentence_says_s
     let error = made.add("one-too-many").unwrap_err();
     assert_eq!(error.code, "sdt-network-full");
     assert!(error.detail.contains("15") && error.detail.contains("16 key slots"), "{}", error.detail);
+    assert!(error.detail.contains("second network"), "a fleet over the most is told what to do: {}", error.detail);
     assert_eq!(made.members.len(), 15);
     assert!(!made.add("proxy-00").unwrap(), "a member that is there is no change, even when the network is full");
 }

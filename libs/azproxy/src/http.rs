@@ -62,7 +62,14 @@ pub enum Refusal {
 /// Where the head of a request ends: the offset of the empty line that closes it, and the offset after it.
 #[must_use]
 pub fn head_end(buffer: &[u8]) -> Option<(usize, usize)> {
-    let mut at = 0;
+    head_end_from(buffer, 0)
+}
+
+/// [`head_end`] for a buffer that grows: the bytes before `from` were looked at already (`from` is the length they had, less 3 for an end
+/// that was cut in two by the reads), so each read costs its own bytes and not all that came before.
+#[must_use]
+pub fn head_end_from(buffer: &[u8], from: usize) -> Option<(usize, usize)> {
+    let mut at = from.min(buffer.len());
     while at < buffer.len() {
         if buffer[at..].starts_with(b"\r\n\r\n") {
             return Some((at, at + 4));
@@ -283,10 +290,17 @@ pub fn encode_path(path: &str) -> String {
     out
 }
 
-/// Whether an `If-None-Match` header names `etag` (or is `*`). A weak tag matches its strong twin.
+/// Whether an `If-None-Match` header names `etag` (or is `*`). A weak tag matches its strong twin. A tag is written in double quotes
+/// (`"abc"` or `W/"abc"`), as in RFC 9110: one without them, or with more, is not the tag.
 #[must_use]
 pub fn etag_matches(header: &str, etag: &str) -> bool {
-    header.split(',').map(str::trim).any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag).trim_matches('"') == etag)
+    header.split(',').map(str::trim).any(|tag| {
+        if tag == "*" {
+            return true;
+        }
+        let quoted = tag.strip_prefix("W/").unwrap_or(tag);
+        quoted.len() >= 2 && quoted.starts_with('"') && quoted.ends_with('"') && quoted[1..quoted.len() - 1] == *etag
+    })
 }
 
 /// What is sent after the head.

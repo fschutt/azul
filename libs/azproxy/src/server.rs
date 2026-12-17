@@ -276,12 +276,28 @@ struct Paced<'a> {
     wire: &'a mut Wire,
     deadline: Instant,
     each: Duration,
+    /// The write timeout the socket has now: it is set again only when the time that is left has fallen by a second (a call to the system
+    /// for every piece of a large file would be many thousands of them).
+    set: Option<Duration>,
+}
+
+/// The write timeout to set for a piece, given the `left` of the deadline, the limit of `each` write and the timeout `set` before: `None`
+/// when the one that is set is within a second of it (the piece may then take up to a second more than the deadline gives).
+fn timeout_to_set(left: Duration, each: Duration, set: Option<Duration>) -> Option<Duration> {
+    let wanted = left.min(each);
+    match set {
+        Some(set) if set.saturating_sub(wanted) < Duration::from_secs(1) => None,
+        _ => Some(wanted),
+    }
 }
 
 impl Write for Paced<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let left = self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
-        self.wire.set_write_timeout(left.min(self.each))?;
+        if let Some(time) = timeout_to_set(left, self.each, self.set) {
+            self.wire.set_write_timeout(time)?;
+            self.set = Some(time);
+        }
         self.wire.write(&buf[..buf.len().min(PIECE_BYTES)])
     }
 
@@ -377,11 +393,12 @@ fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
     let deadline = Instant::now() + Duration::from_secs(limits.read_seconds);
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    let mut seen = 0usize;
     loop {
-        if let Some((end, _)) = http::head_end(&buffer) {
         if proxy_protocol::is_header(&buffer) {
             return Err(HeadError::ProxyHeader);
         }
+        if let Some((end, _)) = http::head_end_from(&buffer, seen.saturating_sub(3)) {
             if end > limits.header_bytes {
                 return Err(HeadError::TooLarge);
             }
@@ -391,6 +408,7 @@ fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
         if buffer.len() > limits.header_bytes {
             return Err(HeadError::TooLarge);
         }
+        seen = buffer.len();
         match wire.read_by(&mut chunk, deadline) {
             Ok(0) => return Err(HeadError::Gone),
             Ok(count) => buffer.extend_from_slice(&chunk[..count]),
@@ -555,7 +573,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         http::add_hsts(&mut response);
     }
     let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
-    let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds) };
+    let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds), set: None };
     let _ = http::write_response(&mut paced, &response, site.as_deref());
     let _ = wire.flush();
     wire.finish();

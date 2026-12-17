@@ -133,11 +133,16 @@ pub fn process(pid: u32) -> Process {
     }
 }
 
+/// The program that tells when a process started, by its full path: a name that the shell looks up in `PATH` could be another program
+/// (every system this runs on has `ps` in `/bin`).
+#[cfg(all(unix, not(target_os = "linux")))]
+const PS_PROGRAM: &str = "/bin/ps";
+
 /// The process `pid`.
 #[cfg(all(unix, not(target_os = "linux")))]
 #[must_use]
 pub fn process(pid: u32) -> Process {
-    match std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output() {
+    match std::process::Command::new(PS_PROGRAM).args(["-o", "lstart=", "-p", &pid.to_string()]).output() {
         Ok(output) => {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if text.is_empty() {
@@ -200,11 +205,42 @@ fn in_use(holder: Option<&Holder>) -> Failure {
 }
 
 fn open(path: &Path) -> Result<File, Failure> {
+    if fs::symlink_metadata(path).is_ok_and(|named| named.file_type().is_symlink()) {
+        return Err(link_failure(path, "is a link"));
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map_err(|error| Failure::io(&path.display().to_string(), &error))
+    let file = options.open(path).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+    check_not_a_link(path, &file)?;
+    Ok(file)
+}
+
+/// The lock file is the file that the folder names, not a link to another one: the folder is private, and a link in it would make
+/// the program lock and write a file of someone else's. The check is made on the file that was opened (the same device and file number
+/// as what the path names now), so a link that is put there between the two steps is found as well.
+fn link_failure(path: &Path, why: &str) -> Failure {
+    Failure::new(exit::REFUSED, "lock-link", format!("{} {why}: the lock file of a folder is a plain file that the program made", path.display()))
+}
+
+fn check_not_a_link(path: &Path, file: &File) -> Result<(), Failure> {
+    let refuse = |why: &str| link_failure(path, why);
+    let named = fs::symlink_metadata(path).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+    if named.file_type().is_symlink() || !named.file_type().is_file() {
+        return Err(refuse("is a link or not a file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(refuse("changed while it was opened"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
 }
 
 /// Whether a program holds the lock of the folder `dir` now. A folder with no lock file is not held.

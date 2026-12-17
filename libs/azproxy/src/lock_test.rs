@@ -194,3 +194,35 @@ fn a_lock_file_of_the_older_format_whose_process_lives_stops_the_program_with_a_
     drop(acquire(dir.path(), "azproxy 0.2.0", SHORT).unwrap());
     assert_eq!(fs::read_to_string(lock_path(&dir)).unwrap(), "", "the name of the holder goes with the lock");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_lock_file_is_refused_and_the_file_it_names_is_not_touched() {
+    let dir = TempDir::new("azproxy-lock");
+    let elsewhere = TempDir::new("azproxy-lock-target");
+    let target = elsewhere.path().join("someone-elses-file");
+    std::fs::write(&target, "mine, not a lock").unwrap();
+    std::os::unix::fs::symlink(&target, lock_path(&dir)).unwrap();
+    let error = acquire(dir.path(), "azproxy test", WAIT).map(|_| ()).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (exit::REFUSED, "lock-link"), "{}", error.message);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine, not a lock", "the file that the link names keeps its text");
+    let missing = elsewhere.path().join("not-there");
+    std::fs::remove_file(lock_path(&dir)).unwrap();
+    std::os::unix::fs::symlink(&missing, lock_path(&dir)).unwrap();
+    assert!(acquire(dir.path(), "azproxy test", WAIT).is_err());
+    assert!(!missing.exists(), "a link to a file that is not there does not make that file");
+}
+
+#[test]
+fn the_lock_file_a_program_made_is_a_plain_file_that_passes_the_check() {
+    let dir = TempDir::new("azproxy-lock");
+    let lock = acquire(dir.path(), "azproxy test", WAIT).unwrap();
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(lock_path(&dir)).unwrap();
+    assert!(check_not_a_link(&lock_path(&dir), &file).is_ok());
+    let other = TempDir::new("azproxy-lock-other");
+    std::fs::write(other.path().join("x"), "").unwrap();
+    let wrong = std::fs::File::open(other.path().join("x")).unwrap();
+    #[cfg(unix)]
+    assert_eq!(check_not_a_link(&lock_path(&dir), &wrong).unwrap_err().code, "lock-link", "a file that is not the one the path names is found");
+    drop((lock, wrong));
+}

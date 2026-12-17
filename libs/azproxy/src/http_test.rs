@@ -77,6 +77,27 @@ fn an_entity_tag_matches_as_a_list_a_weak_tag_or_a_star() {
 }
 
 #[test]
+fn an_entity_tag_in_a_request_must_be_quoted_as_the_standard_says() {
+    for lenient in ["abc", "\"abc", "abc\"", "\"\"abc\"\"", "W/abc", "'abc'", "\"abc\"x", "W/\"abd\""] {
+        assert!(!etag_matches(lenient, "abc"), "{lenient}");
+    }
+    assert!(etag_matches("W/\"abc\"", "abc") && etag_matches("  \"x\" ,\t\"abc\"  ", "abc"));
+    assert!(!etag_matches("\"\"", "abc") && !etag_matches("\"", "abc") && etag_matches("\"\"", ""));
+}
+
+#[test]
+fn the_end_of_a_head_is_found_from_where_the_last_look_stopped_and_across_two_reads() {
+    let head = b"GET / HTTP/1.1\r\nHost: a\r\n\r\nrest";
+    for cut in 1..head.len() {
+        let (first, whole) = (&head[..cut], &head[..]);
+        let seen = if head_end_from(first, 0).is_some() { continue } else { cut };
+        assert_eq!(head_end_from(whole, seen.saturating_sub(3)), head_end(whole), "cut at {cut}");
+    }
+    assert_eq!(head_end_from(b"abc", 99), None, "a start past the end looks at no bytes");
+    assert_eq!(head_end_from(b"x\n\ny", 1), Some((1, 3)));
+}
+
+#[test]
 fn a_file_is_answered_with_its_headers_and_bytes_and_a_head_without_the_bytes() {
     let dir = TempDir::new("azproxy-http");
     let site = site(&dir);
