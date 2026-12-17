@@ -9,16 +9,32 @@
 
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Command,
 };
 
+use azul_crypto::hash::{HashAlg, Hasher};
 use serde_json::Value;
+
+use crate::{private, runtime};
 
 /// The folder of the unpacked archive, below the store.
 pub const FOLDER: &str = "node22";
 /// The file of that folder that holds the digest of the archive that was unpacked. It is written last.
 const DIGEST_FILE: &str = "archive.sha256";
+/// The file of that folder that holds the digest of the unpacked tree. It is written ahead of the digest of the archive.
+const TREE_FILE: &str = "tree.sha256";
+/// The archive of 22.24.0 has about 30 MiB; a larger one is cut.
+const MOST_ARCHIVE_BYTES: u64 = 128 << 20;
+/// The download of the archive takes at most this long.
+const DOWNLOAD_SECONDS: u64 = 600;
+/// A tree of more files than this is a tree other than Node: the digest of it stops.
+const MOST_FILES: usize = 100_000;
+/// A tree of more bytes than this is another tree too.
+const MOST_BYTES: u64 = 2 << 30;
+/// The first bytes of the digest of a tree: what the digest is of.
+const TREE_TAG: &[u8] = b"azci node22 tree 1\n";
 /// The row of `tools.json` that pins the archive.
 const ROW: &str = "node22";
 /// The only address a pin may have: the downloads of nodejs.org.
@@ -144,6 +160,216 @@ pub fn answer_of(program: &Path) -> Option<String> {
 pub fn own_copy_is_pinned(store: &Path, pin: &Pin) -> bool {
     let digest = fs::read_to_string(store.join(FOLDER).join(DIGEST_FILE)).unwrap_or_default();
     digest.split_whitespace().next() == Some(pin.sha256.as_str()) && pin.program(store).is_file()
+}
+
+/// The programs that unpack the archive: `tar` by its name or its path, and the folders of the path of the node, where `tar` looks
+/// for `xz`.
+#[derive(Clone, Debug)]
+pub struct Host {
+    pub tar: String,
+    pub path: Vec<PathBuf>,
+}
+
+impl Host {
+    pub fn here() -> Host {
+        let path = std::env::var_os("PATH").map(|text| std::env::split_paths(&text).collect()).unwrap_or_default();
+        Host { tar: "tar".to_string(), path }
+    }
+}
+
+/// Fetches the archive of the pin from nodejs.org to the file `to`: the download of the apt indexes, with its retry.
+pub fn fetch_archive(pin: &Pin, to: &Path) -> Result<(), String> {
+    crate::apt_index::download_with("curl", &pin.url, to, MOST_ARCHIVE_BYTES, DOWNLOAD_SECONDS)
+}
+
+/// A scratch folder that goes when the install ends, whatever way it ends.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Puts the pinned archive into the folder `node22` of `store` and returns the path of its `node` program. The archive is fetched into
+/// a scratch folder of the store, its SHA-256 is checked, and only an archive of the pinned digest is unpacked: into a fresh empty
+/// folder of mode 0700, with `--no-same-owner`. The folders and files then get their modes explicitly: 0700 for each folder
+/// and each program (a file below a folder `bin`, or a file that the archive makes runnable), 0600 for every other file. The digest of
+/// the tree and, last, the digest of the archive are written. A copy that the folder holds is replaced.
+pub fn install(store: &Path, pin: &Pin, host: &Host, fetch: &dyn Fn(&Pin, &Path) -> Result<(), String>) -> Result<PathBuf, String> {
+    let folder = store.join(FOLDER);
+    private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let scratch = Scratch(folder.join(format!("incoming.{}", std::process::id())));
+    let _ = fs::remove_dir_all(&scratch.0);
+    private::make_folder(&scratch.0).map_err(|e| format!("{}: {e}", scratch.0.display()))?;
+    let archive = scratch.0.join(&pin.file);
+    fetch(pin, &archive)?;
+    let digest = runtime::sha256(&archive)?;
+    if digest != pin.sha256 {
+        return Err(format!("{}: the archive has the digest {digest} and the pin says {}; the archive stays packed", pin.file, pin.sha256));
+    }
+    let tree = scratch.0.join("tree");
+    private::make_folder(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
+    unpack(host, &archive, &tree)?;
+    let top = tree.join(pin.top());
+    if !top.join("bin").join("node").is_file() {
+        return Err(format!("{}: the archive lacks the folder {} with bin/node", pin.file, pin.top()));
+    }
+    set_modes(&top)?;
+    let tree_digest = tree_digest(&top)?;
+    let place = folder.join(pin.top());
+    // the digest of the archive goes last: a stop in between leaves a folder that the next start replaces
+    let _ = fs::remove_file(folder.join(DIGEST_FILE));
+    if fs::symlink_metadata(&place).is_ok() {
+        fs::rename(&place, scratch.0.join("replaced")).map_err(|e| format!("{}: {e}", place.display()))?;
+    }
+    fs::rename(&top, &place).map_err(|e| format!("{}: {e}", place.display()))?;
+    private::write(&folder.join(TREE_FILE), format!("{tree_digest}\n")).map_err(|e| format!("{}: {e}", folder.join(TREE_FILE).display()))?;
+    private::write(&folder.join(DIGEST_FILE), format!("{}  {}\n", pin.sha256, pin.file)).map_err(|e| format!("{}: {e}", folder.join(DIGEST_FILE).display()))?;
+    Ok(pin.program(store))
+}
+
+/// Unpacks `archive` into the empty folder `into`: `tar -xJf ARCHIVE -C INTO --no-same-owner`, in an environment of its own that holds
+/// the path of the node.
+fn unpack(host: &Host, archive: &Path, into: &Path) -> Result<(), String> {
+    let path = std::env::join_paths(&host.path).map_err(|e| format!("the path of the node: {e}"))?;
+    let output = Command::new(&host.tar)
+        .arg("-xJf")
+        .arg(archive)
+        .arg("-C")
+        .arg(into)
+        .arg("--no-same-owner")
+        .env_clear()
+        .env("PATH", path)
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", host.tar))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(format!("{} failed to unpack {}: {}", host.tar, archive.display(), said.trim().chars().take(300).collect::<String>()))
+}
+
+/// The modes of the unpacked tree: 0700 for a folder and for a program (a file below a folder `bin`, or a file that the archive made
+/// runnable for its owner), 0600 for every other file. A link keeps what it is, and a thing other than a folder, file or link is an error.
+#[cfg(unix)]
+fn set_modes(root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    fn walk(dir: &Path, below_bin: bool) -> Result<(), String> {
+        let set = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| format!("{}: {e}", path.display()));
+        set(dir, 0o700)?;
+        let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if meta.is_dir() {
+                let bin = below_bin || path.file_name().is_some_and(|name| name == "bin");
+                walk(&path, bin)?;
+            } else if meta.is_file() {
+                set(&path, if below_bin || meta.mode() & 0o100 != 0 { 0o700 } else { 0o600 })?;
+            } else if !meta.file_type().is_symlink() {
+                return Err(format!("{}: the archive holds a thing other than a folder, file or link", path.display()));
+            }
+        }
+        Ok(())
+    }
+    walk(root, false)
+}
+
+#[cfg(not(unix))]
+fn set_modes(_: &Path) -> Result<(), String> {
+    Err("Node 22 is unpacked on a Linux node".to_string())
+}
+
+/// The digest of a tree: SHA-256 over the names, the kinds, the modes, the contents of the files and the targets of the links, in the
+/// order of the names. A file that is added, removed, changed or given another mode changes it.
+pub fn tree_digest(root: &Path) -> Result<String, String> {
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    hasher.update(TREE_TAG);
+    let (mut files, mut bytes) = (0usize, 0u64);
+    digest_folder(root, root, &mut hasher, &mut files, &mut bytes)?;
+    Ok(azul_crypto::vectors::encode_hex(&hasher.finalize().bytes))
+}
+
+fn digest_folder(root: &Path, dir: &Path, hasher: &mut Hasher, files: &mut usize, bytes: &mut u64) -> Result<(), String> {
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let mut names: Vec<std::ffi::OsString> = fs::read_dir(dir).map_err(|e| failed(dir, e))?.filter_map(|entry| entry.ok().map(|entry| entry.file_name())).collect();
+    names.sort();
+    for name in names {
+        let path = dir.join(&name);
+        let meta = fs::symlink_metadata(&path).map_err(|e| failed(&path, e))?;
+        *files += 1;
+        if *files > MOST_FILES {
+            return Err(format!("{}: over {MOST_FILES} files, and a Node 22 tree has fewer", root.display()));
+        }
+        let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
+        let kind: u8 = if meta.is_dir() {
+            b'd'
+        } else if meta.is_file() {
+            b'f'
+        } else if meta.file_type().is_symlink() {
+            b'l'
+        } else {
+            return Err(format!("{}: a thing other than a folder, file or link", path.display()));
+        };
+        hasher.update(&[kind]);
+        hasher.update(&mode_of(&meta).to_be_bytes());
+        hasher.update(&(relative.len() as u32).to_be_bytes());
+        hasher.update(relative.as_bytes());
+        match kind {
+            b'd' => digest_folder(root, &path, hasher, files, bytes)?,
+            b'l' => {
+                let target = fs::read_link(&path).map_err(|e| failed(&path, e))?.to_string_lossy().into_owned();
+                hasher.update(&(target.len() as u32).to_be_bytes());
+                hasher.update(target.as_bytes());
+            }
+            _ => {
+                *bytes = bytes.saturating_add(meta.len());
+                if *bytes > MOST_BYTES {
+                    return Err(format!("{}: over {} MiB of files, and a Node 22 tree has fewer", root.display(), MOST_BYTES >> 20));
+                }
+                hasher.update(&meta.len().to_be_bytes());
+                let mut file = fs::File::open(&path).map_err(|e| failed(&path, e))?;
+                let mut chunk = vec![0u8; 1 << 20];
+                loop {
+                    let n = file.read(&mut chunk).map_err(|e| failed(&path, e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&chunk[..n]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn mode_of(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    meta.mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn mode_of(_: &fs::Metadata) -> u32 {
+    0
+}
+
+/// The program of the folder `node22` of `store`, when the folder is the pinned archive and its tree is the one that was unpacked:
+/// the digest file names the pin, and the digest of the tree is the one that the install wrote. The tree is read in full on every call.
+pub fn verified_program(store: &Path, pin: &Pin) -> Result<PathBuf, String> {
+    let folder = store.join(FOLDER);
+    if !own_copy_is_pinned(store, pin) {
+        return Err(format!("{}: the folder lacks the unpacked archive {}", folder.display(), pin.file));
+    }
+    let wanted = fs::read_to_string(folder.join(TREE_FILE)).map_err(|e| format!("{}: {e}", folder.join(TREE_FILE).display()))?;
+    let found = tree_digest(&folder.join(pin.top()))?;
+    if wanted.trim() != found {
+        return Err(format!("{}: the tree has the digest {found} and the install wrote {}", folder.join(pin.top()).display(), wanted.trim()));
+    }
+    Ok(pin.program(store))
 }
 
 #[cfg(test)]

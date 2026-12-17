@@ -1,4 +1,7 @@
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use super::*;
 
@@ -84,4 +87,157 @@ fn a_folder_holds_the_pinned_archive_when_its_digest_file_names_the_pin_and_the_
     assert!(own_copy_is_pinned(&store, &pin));
     fs::write(store.join(FOLDER).join(DIGEST_FILE), format!("{}  {}\n", "0".repeat(64), pin.file)).unwrap();
     assert!(!own_copy_is_pinned(&store, &pin), "another digest is another archive");
+}
+
+/// The bytes of the archive of the tests.
+const ARCHIVE: &[u8] = b"the bytes of an archive";
+
+/// The digest of the bytes of the archive of the tests.
+fn archive_digest(root: &Path) -> String {
+    let file = root.join("digest-of");
+    fs::create_dir_all(root).unwrap();
+    fs::write(&file, ARCHIVE).unwrap();
+    runtime::sha256(&file).unwrap()
+}
+
+/// What the fetch of a test writes: the bytes of the archive.
+fn write_archive(_: &Pin, to: &Path) -> Result<(), String> {
+    fs::write(to, ARCHIVE).map_err(|e| e.to_string())
+}
+
+/// A pin for the archive of the tests, and a `tar` that makes the tree of the archive with wide modes (the modes of an archive that was
+/// made with a umask of 000) and writes down what it was asked and how many entries the folder held.
+#[cfg(unix)]
+fn rig(root: &Path) -> (Pin, Host, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let record = root.join("record");
+    fs::create_dir_all(&record).unwrap();
+    let script = root.join("fake-tar");
+    let text = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "bsdtar 3.7.0 - libarchive 3.7.0 zlib/1.3 liblzma/5.4.5"; exit 0; fi
+echo "$@" > "{record}/args"
+umask 000
+into=""
+while [ $# -gt 0 ]; do if [ "$1" = "-C" ]; then into="$2"; fi; shift; done
+ls -A "$into" | wc -l | tr -d ' ' > "{record}/entries"
+top="$into/node-v22.24.0-linux-x64"
+mkdir -p "$top/bin" "$top/lib/node_modules/npm/bin" "$top/lib/node_modules/corepack/dist" "$top/include"
+printf 'node program' > "$top/bin/node"; chmod 775 "$top/bin/node"
+printf 'cli' > "$top/lib/node_modules/npm/bin/npm-cli.js"; chmod 664 "$top/lib/node_modules/npm/bin/npm-cli.js"
+printf 'corepack' > "$top/lib/node_modules/corepack/dist/corepack.js"; chmod 775 "$top/lib/node_modules/corepack/dist/corepack.js"
+printf 'header' > "$top/include/node.h"; chmod 664 "$top/include/node.h"
+ln -s ../lib/node_modules/npm/bin/npm-cli.js "$top/bin/npm"
+"#,
+        record = record.display()
+    );
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let pin = Pin {
+        version: "22.24.0".to_string(),
+        floor: 22,
+        file: "node-v22.24.0-linux-x64.tar.xz".to_string(),
+        url: "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz".to_string(),
+        sha256: archive_digest(&root.join("digest")),
+    };
+    (pin, Host { tar: script.display().to_string(), path: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")] }, record)
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+#[test]
+fn an_archive_of_the_pinned_digest_is_unpacked_into_an_empty_folder_and_each_mode_is_set_explicitly() {
+    let root = folder("install");
+    let (pin, host, record) = rig(&root);
+    let store = root.join("store");
+    let program = install(&store, &pin, &host, &write_archive).unwrap();
+    assert_eq!(program, pin.program(&store));
+    assert!(program.is_file());
+    let asked = fs::read_to_string(record.join("args")).unwrap();
+    assert!(asked.starts_with("-xJf ") && asked.contains(" -C ") && asked.trim_end().ends_with("--no-same-owner"), "{asked}");
+    assert_eq!(fs::read_to_string(record.join("entries")).unwrap().trim(), "0", "the folder of the unpack was empty");
+    let folder = store.join(FOLDER);
+    let top = folder.join(pin.top());
+    for path in [&folder, &top, &top.join("bin"), &top.join("include"), &top.join("lib/node_modules/npm/bin")] {
+        assert_eq!(mode(path), 0o700, "{}", path.display());
+    }
+    // a program: below bin/, or a file that the archive made runnable
+    for path in [top.join("bin/node"), top.join("lib/node_modules/npm/bin/npm-cli.js"), top.join("lib/node_modules/corepack/dist/corepack.js")] {
+        assert_eq!(mode(&path), 0o700, "{}", path.display());
+    }
+    assert_eq!(mode(&top.join("include/node.h")), 0o600);
+    assert_eq!(fs::read_link(top.join("bin/npm")).unwrap(), Path::new("../lib/node_modules/npm/bin/npm-cli.js"));
+    for file in [DIGEST_FILE, TREE_FILE] {
+        assert_eq!(mode(&folder.join(file)), 0o600, "{file}");
+    }
+    let mut names: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, vec![DIGEST_FILE.to_string(), pin.top().to_string(), TREE_FILE.to_string()], "the scratch folder is gone");
+    assert_eq!(verified_program(&store, &pin).unwrap(), program);
+    // a second install replaces the copy that the folder holds
+    fs::write(top.join("stale"), "left over").unwrap();
+    install(&store, &pin, &host, &write_archive).unwrap();
+    assert!(!top.join("stale").exists());
+    assert_eq!(verified_program(&store, &pin).unwrap(), program);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_archive_of_another_digest_stays_packed() {
+    let root = folder("digest");
+    let (pin, host, record) = rig(&root);
+    let store = root.join("store");
+    let other = |_: &Pin, to: &Path| fs::write(to, b"the bytes of another archive").map_err(|e| e.to_string());
+    let why = install(&store, &pin, &host, &other).unwrap_err();
+    assert!(why.contains(&pin.sha256) && why.contains("the archive has the digest") && why.ends_with("the archive stays packed"), "{why}");
+    assert!(!record.join("args").exists(), "tar stayed unstarted");
+    let folder = store.join(FOLDER);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "the folder is empty");
+    assert!(!own_copy_is_pinned(&store, &pin));
+    assert!(verified_program(&store, &pin).unwrap_err().contains("lacks the unpacked archive"));
+    let broken = |_: &Pin, _: &Path| Err("the address is unreachable".to_string());
+    assert_eq!(install(&store, &pin, &host, &broken).unwrap_err(), "the address is unreachable");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_digest_of_the_tree_follows_each_name_mode_content_and_link_of_the_unpacked_folder() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = folder("tree");
+    let (pin, host, _) = rig(&root);
+    let store = root.join("store");
+    install(&store, &pin, &host, &write_archive).unwrap();
+    let top = store.join(FOLDER).join(pin.top());
+    let said = |store: &Path| verified_program(store, &pin).unwrap_err();
+    let header = fs::read(top.join("include/node.h")).unwrap();
+    // the content of a program, with the same size
+    let program = top.join("bin/node");
+    fs::write(&program, "node PROGRAM").unwrap();
+    assert!(said(&store).contains("the tree has the digest"), "content");
+    fs::write(&program, "node program").unwrap();
+    assert!(verified_program(&store, &pin).is_ok());
+    // a mode
+    fs::set_permissions(top.join("include/node.h"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(said(&store).contains("the tree has the digest"), "mode");
+    fs::set_permissions(top.join("include/node.h"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(verified_program(&store, &pin).is_ok());
+    // a file that is added and one that is taken away
+    fs::write(top.join("include/added.h"), "x").unwrap();
+    assert!(said(&store).contains("the tree has the digest"), "added");
+    fs::remove_file(top.join("include/added.h")).unwrap();
+    fs::remove_file(top.join("include/node.h")).unwrap();
+    assert!(said(&store).contains("the tree has the digest"), "removed");
+    fs::write(top.join("include/node.h"), &header).unwrap();
+    fs::set_permissions(top.join("include/node.h"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(verified_program(&store, &pin).is_ok());
+    // the target of a link
+    fs::remove_file(top.join("bin/npm")).unwrap();
+    symlink("../lib/node_modules/npm/bin/other.js", top.join("bin/npm")).unwrap();
+    assert!(said(&store).contains("the tree has the digest"), "link");
 }
