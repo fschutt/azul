@@ -33,6 +33,23 @@ cat >> ext/re/re_top.h <<'H'
 #define Perl_get_ANYOFM_contents                  my_get_ANYOFM_contents
 #define Perl_get_ANYOFHbbm_contents               my_get_ANYOFHbbm_contents
 H
+# errno-patch begin
+# ext/Errno/Errno_pm.PL runs under miniperl of the host, so its $^O is linux and it reads /usr/include/errno.h of the host. The values of the
+# errno names of perl are the ones of the target: the script reads the errno.h of the sysroot of the compiler (AZCI_ERRNO_H names another file),
+# and its preprocessor call (wasixcc -E -P -, the source on standard input) gets the sysroot as a flag (AZCI_ERRNO_FLAGS names other flags).
+SYSROOT="${AZCI_SYSROOT:-$(wasixccenv print-sysroot 2>/dev/null | tail -n 1)}"
+case "$SYSROOT" in *" "*) echo "build.sh: the sysroot path '$SYSROOT' holds a space" >&2; exit 2 ;; esac
+export AZCI_ERRNO_H="${AZCI_ERRNO_H:-$SYSROOT/include/errno.h}"
+export AZCI_ERRNO_FLAGS="${AZCI_ERRNO_FLAGS---sysroot=$SYSROOT}"
+[ -f "$AZCI_ERRNO_H" ] || { echo "build.sh: no errno.h at $AZCI_ERRNO_H (the sysroot of the compiler, AZCI_SYSROOT names it)" >&2; exit 2; }
+chmod u+w ext/Errno/Errno_pm.PL
+sed -i.orig -e 's/^    my \$linux_errno_h;$/    my $linux_errno_h = $ENV{AZCI_ERRNO_H};/' \
+  -e "s/^    if (\\\$^O eq 'linux') {\$/    if (\\\$^O eq 'linux' \\&\\& !\\\$linux_errno_h) {/" \
+  -e 's/^    return "\$cppstdin \$Config{cppflags} \$Config{cppminus}";$/    return "$cppstdin $Config{cppflags} " . ($ENV{AZCI_ERRNO_FLAGS} || "") . " $Config{cppminus}";/' ext/Errno/Errno_pm.PL
+grep -q 'my \$linux_errno_h = \$ENV{AZCI_ERRNO_H};$' ext/Errno/Errno_pm.PL && grep -q "if (\\\$^O eq 'linux' && !\\\$linux_errno_h) {\$" ext/Errno/Errno_pm.PL \
+  && grep -q 'ENV{AZCI_ERRNO_FLAGS}' ext/Errno/Errno_pm.PL \
+  || { echo "build.sh: Errno_pm.PL of this perl has no lines for the errno.h and the preprocessor call of the host" >&2; exit 2; }
+# errno-patch end
 t0=$(date +%s)
 # the compile and link tests of configure run the compiler a thousand times; the link step of wasixcc skips wasm-opt for them
 READELF="$HERE/readelf-wasm" OBJDUMP="$(command -v objdump)" WASIXCC_RUN_WASM_OPT=no ./configure --target=wasm32-unknown-wasi --targetarch=wasm32-unknown-wasi --prefix="$PREFIX" \
@@ -47,6 +64,9 @@ for round in 1 2 3; do
   grep -q 'Please rerun the make command' "make$round.out" && [ "$round" -lt 3 ] && { echo "build.sh: make asked for a rerun (round $round)"; continue; }
   tail -n 60 "make$round.out" >&2; echo "build.sh: make failed" >&2; exit 4
 done
+# Errno_pm.PL writes an Errno.pm with an empty list of names when its preprocessor call fails; make finishes green anyway
+ERRNO_N=$(grep -c -E '^[[:space:]]*E[A-Z0-9_]+ => [0-9]+' ext/Errno/Errno.pm || true)
+[ "$ERRNO_N" -ge 100 ] || { echo "build.sh: ext/Errno/Errno.pm holds $ERRNO_N error names (at least 100 are expected)" >&2; exit 4; }
 echo "build.sh: made in $(( $(date +%s) - t0 )) s"
 t0=$(date +%s)
 [ -z "$(ls -A "$STAGE" 2>/dev/null)" ] || { echo "build.sh: $STAGE holds files, name an empty folder" >&2; exit 2; }
