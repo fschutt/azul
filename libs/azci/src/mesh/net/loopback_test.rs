@@ -825,3 +825,101 @@ async fn a_machine_that_joins_another_network_is_taken_out_of_its_own_and_both_l
     let home = devices::load(&home_node.home).unwrap().unwrap().list;
     assert_eq!(home.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["net3-home", "net3-mover"], "home has it");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_that_the_list_took_out_is_refused_on_the_connection_it_had_open() {
+    let node = serve(founder_home("fix1-s01-box"), "box", ShellExecutor::new("fix1-s01-exec"), Duration::from_secs(60)).await;
+    let (_home, mac, _) = join_and_accept(&node, "fix1-s01-mac").await;
+    let (_endpoint, conn) = dial(&mac, &node).await;
+    client::ping(&conn).await.unwrap();
+    node.server.edit_list(|list| list.remove(&mac.id_hex())).unwrap();
+    let why = client::ping(&conn).await.unwrap_err();
+    assert!(!why.is_empty(), "the ping of a machine that is out of the list is refused on its open connection");
+    until("the box to say it refused the machine that is out", || node.server.said().iter().any(|l| l.contains("taken out of the list")).then_some(())).await;
+    let (_second, again) = dial(&mac, &node).await;
+    assert!(client::ping(&again).await.is_err(), "a new connection of that machine is a stranger's and is refused");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strangers_that_sit_idle_are_closed_and_never_take_the_places_of_members() {
+    let node = serve(founder_home("fix1-s08-box"), "box", ShellExecutor::new("fix1-s08-exec"), Duration::from_secs(60)).await;
+    node.server.set_stranger_idle(Duration::from_millis(700));
+    let (_home, mac, _) = join_and_accept(&node, "fix1-s08-mac").await;
+    // more strangers than the box has places for them, each with a key of its own, each of them idle
+    let mut strangers = Vec::new();
+    for _ in 0..7 {
+        strangers.push(dial(&Identity::generate().unwrap(), &node).await);
+    }
+    let (_endpoint, conn) = dial(&mac, &node).await;
+    client::ping(&conn).await.unwrap();
+    for (_endpoint, stranger) in &strangers {
+        tokio::time::timeout(Duration::from_secs(20), stranger.closed()).await.expect("the box closes a stranger that sits idle");
+    }
+    assert!(node.server.said().iter().any(|l| l.contains("sat idle")), "{:?}", node.server.said());
+    client::ping(&conn).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_box_that_goes_silent_after_it_accepted_ends_the_start_with_a_named_error() {
+    let boxed = Identity::generate().unwrap();
+    let bound = endpoint::bind(&boxed, None, Lan::Off).await.unwrap();
+    let addr = SocketAddr::from(([127, 0, 0, 1], endpoint::port_of(&bound.endpoint).unwrap()));
+    let listening = bound.endpoint.clone();
+    tokio::spawn(async move {
+        let Some(incoming) = listening.accept().await else { return };
+        let Ok(conn) = incoming.await else { return };
+        let Ok((mut send, mut recv)) = conn.accept_bi().await else { return };
+        let _ = recv_json(&mut recv).await;
+        let _ = send_json(&mut send, &json!({"t": "accepted"})).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(conn);
+    });
+    let lap = Identity::generate().unwrap();
+    let lap_bound = endpoint::bind(&lap, None, Lan::Off).await.unwrap();
+    let conn = endpoint::connect(&lap_bound.endpoint, boxed.id(), &[addr]).await.unwrap();
+    let error = client::start_on_within(&conn, &json!({"x": 1}), Duration::from_secs(1), Duration::from_secs(1)).await.unwrap_err();
+    assert!(error.why.contains("the box was silent for 1 seconds"), "{error:?}");
+    assert!(error.ran, "the box had accepted the job: it may run");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_the_box_refuses_for_being_full_keeps_its_nonce_for_the_next_try() {
+    let exec = ShellExecutor::new("fix1-s22-exec");
+    let box_node = serve(founder_home("fix1-s22-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _) = join_and_accept(&box_node, "fix1-s22-mac").await;
+    let box_id = box_node.id.to_string();
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let (_endpoint, conn) = dial(&lap, &box_node).await;
+    let mut codes = Vec::new();
+    for n in 0..2 {
+        let code = client::start_detached(&conn, &lap, &box_id, &store, tree_with(&scratch(&format!("fix1-s22-tree-{n}")), "x"), &job("sleep 30"), now_s()).await.unwrap();
+        codes.push(code);
+    }
+    let tree = format!("sha384:{}", "1".repeat(96));
+    let body = signed::new_body(&lap, &box_id, &tree, &job("echo again").to_text(), now_s()).unwrap();
+    let message = json!({"t": "job", "job": signed::sign(&lap, &body).unwrap()});
+    let ask = |message: serde_json::Value| {
+        let conn = conn.clone();
+        async move {
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send_json(&mut send, &message).await.unwrap();
+            recv_json(&mut recv).await.unwrap()
+        }
+    };
+    let full = ask(message.clone()).await;
+    assert_eq!(text(&full, "t").unwrap(), "rejected", "{full}");
+    assert!(text(&full, "why").unwrap().contains("2 jobs already"), "{full}");
+    for code in &codes {
+        client::cancel_job(&conn, &lap, &box_id, code, now_s()).await.unwrap();
+    }
+    let mut answer = full;
+    for _ in 0..60 {
+        answer = ask(message.clone()).await;
+        if !text(&answer, "why").unwrap_or("").contains("2 jobs already") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(text(&answer, "t").unwrap(), "accepted", "the same signed job is taken once a place is free: {answer}");
+    conn.close(0u32.into(), b"done");
+}

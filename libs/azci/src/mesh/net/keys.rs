@@ -26,7 +26,7 @@ use azul_crypto::{
 };
 use iroh::{EndpointId, SecretKey};
 
-use super::util::{hex, now_s, read_capped, s, unhex, unhex32, write_private, Home};
+use super::util::{check_private, hex, now_s, read_capped, s, unhex, unhex32, write_private, Home};
 
 /// The domain of the signature of a job. A signature of one domain never verifies in another.
 pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";
@@ -108,12 +108,13 @@ impl Identity {
 /// The key of this machine: read, or made and kept on the first use.
 pub fn load_or_create(home: &Home) -> Result<Identity, String> {
     let path = home.key_file();
+    home.ensure()?;
     if path.is_file() {
+        check_private(&path)?;
         let bytes = read_capped(&path, MAX_KEYS_BYTES)?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?;
         return Identity::parse(&text).map_err(|why| format!("{}: {why}", path.display()));
     }
-    home.ensure()?;
     let identity = Identity::generate()?;
     write_private(&path, identity.to_text().as_bytes())?;
     Ok(identity)
@@ -185,6 +186,7 @@ pub fn load_owner(home: &Home) -> Result<Option<Owner>, String> {
     if !path.is_file() {
         return Ok(None);
     }
+    check_private(&path)?;
     let bytes = read_capped(&path, MAX_KEYS_BYTES)?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?;
     Owner::parse(&text).map(Some).map_err(|why| format!("{}: {why}", path.display()))

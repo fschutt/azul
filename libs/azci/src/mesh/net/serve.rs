@@ -21,7 +21,7 @@ use std::{
     collections::HashSet,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use iroh::{
@@ -116,11 +116,35 @@ pub struct Server {
     list_lock: Mutex<()>,
     endpoint: Mutex<Option<Endpoint>>,
     jobs: Arc<Semaphore>,
+    /// Connections on their way up: one place each until the handshake is done.
+    handshakes: Arc<Semaphore>,
+    /// The places of members, and the places of strangers: the two kinds are counted apart.
     connections: Arc<Semaphore>,
     strangers: Arc<Semaphore>,
+    /// The addresses that hold a stranger connection: one each.
+    stranger_from: Mutex<HashSet<String>>,
+    /// How long a stranger connection may sit idle with every stream closed before the box closes it.
+    stranger_idle: Mutex<Duration>,
+    /// The list of members as the file had it (its size, time and file) and what it said: a stream looks at the list every time.
+    listed: Mutex<Option<(ListKey, Signed)>>,
     /// Everything said on the console, newest last (capped); the tests read it.
     said: Mutex<Vec<String>>,
     pub quiet: bool,
+}
+
+/// What tells that the file of the list is the same one: its size, its time and (where the system has it) its file number.
+type ListKey = (u64, Option<SystemTime>, u64);
+
+/// A stranger connection of one address: the address is free for the next one when this is dropped.
+struct StrangerSlot {
+    server: Arc<Server>,
+    from: String,
+}
+
+impl Drop for StrangerSlot {
+    fn drop(&mut self) {
+        locked(&self.server.stranger_from).remove(&self.from);
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -179,8 +203,12 @@ impl Server {
             list_lock: Mutex::new(()),
             endpoint: Mutex::new(None),
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
+            handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             strangers: Arc::new(Semaphore::new(MAX_STRANGERS)),
+            stranger_from: Mutex::new(HashSet::new()),
+            stranger_idle: Mutex::new(Duration::from_secs(STRANGER_IDLE_S)),
+            listed: Mutex::new(None),
             said: Mutex::new(Vec::new()),
             quiet,
         };
@@ -213,6 +241,31 @@ impl Server {
     /// The list of members as this machine has it.
     pub fn list(&self) -> Result<Signed, String> {
         devices::load(&self.home)?.ok_or_else(|| "this machine has no list of members".to_string())
+    }
+
+    /// The list as the file has it now, read and checked again only when the file changed: a stream looks at it every time.
+    fn list_now(&self) -> Result<Signed, String> {
+        let key = std::fs::metadata(self.home.members_file()).ok().map(|meta| {
+            #[cfg(unix)]
+            let number = std::os::unix::fs::MetadataExt::ino(&meta);
+            #[cfg(not(unix))]
+            let number = 0;
+            (meta.len(), meta.modified().ok(), number)
+        });
+        if let (Some(key), Some((kept, signed))) = (key, locked(&self.listed).as_ref()) {
+            if *kept == key {
+                return Ok(signed.clone());
+            }
+        }
+        let signed = self.list()?;
+        *locked(&self.listed) = key.map(|key| (key, signed.clone()));
+        Ok(signed)
+    }
+
+    /// How long a stranger connection may sit idle with every stream closed (the tests make it short).
+    #[cfg(test)]
+    pub fn set_stranger_idle(&self, idle: Duration) {
+        *locked(&self.stranger_idle) = idle;
     }
 
     /// Changes the list (only the founder can) and keeps it, signed. One change at a time.
@@ -594,16 +647,20 @@ impl Server {
                 IncomingAddr::Ip(address) => address.ip().to_string(),
                 _ => "relay".to_string(),
             };
-            let Ok(permit) = self.connections.clone().try_acquire_owned() else {
+            // a connection on its way up takes a place of its own and a time limit: whether it comes from a member is known
+            // after the handshake, and the places of the members are taken then
+            let Ok(place) = self.handshakes.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
             };
             let me = self.clone();
             tokio::spawn(async move {
-                let _permit = permit;
-                match incoming.await {
-                    Ok(conn) => me.connection(conn, from).await,
-                    Err(why) => me.say(&format!("a connection did not come up: {why}")),
+                let up = tokio::time::timeout(Duration::from_secs(HANDSHAKE_S), async { incoming.await }).await;
+                drop(place);
+                match up {
+                    Ok(Ok(conn)) => me.connection(conn, from).await,
+                    Ok(Err(why)) => me.say(&format!("a connection did not come up: {why}")),
+                    Err(_) => me.say(&format!("a connection from {from} took more than {HANDSHAKE_S} seconds to come up")),
                 }
             });
         }
@@ -611,27 +668,53 @@ impl Server {
 
     async fn connection(self: Arc<Self>, conn: Connection, from: String) {
         let remote = conn.remote_id().to_string();
-        let device = match self.list() {
+        // the peers that come over a relay share the address of the relay: each is counted by its endpoint id
+        let from = if from == "relay" { format!("relay:{remote}") } else { from };
+        let device = match self.list_now() {
             Ok(signed) => signed.list.find(&remote).cloned(),
             Err(why) => {
                 self.say(&format!("the list of members could not be read: {why}"));
                 None
             }
         };
-        let _stranger = if device.is_none() {
-            match self.strangers.clone().try_acquire_owned() {
-                Ok(permit) => Some(permit),
+        // a member takes one of the places of the members, a stranger one of the places of the strangers and the one of its
+        // address: however many strangers there are, the places of the members are left alone
+        let (_member_place, _stranger_place, _stranger_from) = if device.is_some() {
+            match self.connections.clone().try_acquire_owned() {
+                Ok(permit) => (Some(permit), None, None),
                 Err(_) => {
                     conn.close(VarInt::from_u32(BUSY), b"busy");
                     return;
                 }
             }
         } else {
-            None
+            let place = self.strangers.clone().try_acquire_owned().ok();
+            let slot = place.as_ref().and_then(|_| locked(&self.stranger_from).insert(from.clone()).then(|| StrangerSlot { server: self.clone(), from: from.clone() }));
+            if place.is_none() || slot.is_none() {
+                conn.close(VarInt::from_u32(BUSY), b"busy");
+                return;
+            }
+            (None, place, slot)
         };
+        let idle = *locked(&self.stranger_idle);
         let session = Arc::new(Session { remote, from, device, served: blobs::served() });
         let streams = Arc::new(Semaphore::new(MAX_STREAMS));
-        while let Ok((send, recv)) = conn.accept_bi().await {
+        loop {
+            let accepted = if session.device.is_none() {
+                match tokio::time::timeout(idle, conn.accept_bi()).await {
+                    Ok(accepted) => accepted,
+                    // a stranger whose request still waits for a person has a stream open: the connection stays
+                    Err(_) if streams.available_permits() < MAX_STREAMS => continue,
+                    Err(_) => {
+                        self.say(&format!("closed a connection of {} that sat idle for {} seconds", short(&session.remote), idle.as_secs()));
+                        conn.close(VarInt::from_u32(BUSY), b"idle");
+                        break;
+                    }
+                }
+            } else {
+                conn.accept_bi().await
+            };
+            let Ok((send, recv)) = accepted else { break };
             let Ok(permit) = streams.clone().try_acquire_owned() else { continue };
             let me = self.clone();
             let conn = conn.clone();
@@ -657,6 +740,11 @@ impl Server {
             conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
             self.say(&format!("refused a {kind:?} request from {}: not a member", short(&session.remote)));
             send_json(&mut send, &json!({"t": "error", "why": "this machine is not a member of the mesh"})).await
+        } else if !matches!(self.list_now().map(|signed| signed.list.find(&session.remote).is_some()), Ok(true)) {
+            // the list as it is at this stream: a machine that was taken out after its connection came up is refused on that connection
+            conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
+            self.say(&format!("refused a {kind:?} request from {}: its machine was taken out of the list", short(&session.remote)));
+            send_json(&mut send, &json!({"t": "error", "why": "this machine was taken out of the list of members of the mesh"})).await
         } else {
             match kind.as_str() {
                 "ping" => self.ping_stream(&mut send).await,
@@ -912,11 +1000,6 @@ impl Server {
                 return send_json(send, &reject(&why)).await;
             }
         };
-        let taken = locked(&self.nonces).take(&body.nonce, body.expires, now);
-        if let Err(why) = taken {
-            self.say(&format!("refused a job from {}: {why}", device.name));
-            return send_json(send, &reject(&why)).await;
-        }
         let spec = Spec::parse(&body.spec);
         if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
             return send_json(send, &reject("the job has no command, a command over the cap or too many tools")).await;
@@ -924,6 +1007,12 @@ impl Server {
         let Ok(permit) = self.jobs.clone().try_acquire_owned() else {
             return send_json(send, &reject(&format!("the box runs {MAX_JOBS} jobs already"))).await;
         };
+        // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
+        let taken = locked(&self.nonces).take(&body.nonce, body.expires, now, &device.id);
+        if let Err(why) = taken {
+            self.say(&format!("refused a job from {}: {why}", device.name));
+            return send_json(send, &reject(&why)).await;
+        }
         send_json(send, &json!({"t": "accepted"})).await?;
         self.say(&format!("job from {}: {}", device.name, spec.command.lines().next().unwrap_or("")));
         let failed = |why: String| json!({"t": "failed", "why": why, "ran": false});
@@ -1076,7 +1165,7 @@ impl Server {
                 return send_json(send, &reject(&why)).await;
             }
         };
-        let taken = locked(&self.nonces).take(&control.nonce, control.expires, now);
+        let taken = locked(&self.nonces).take(&control.nonce, control.expires, now, &device.id);
         if let Err(why) = taken {
             self.say(&format!("refused a message from {}: {why}", device.name));
             return send_json(send, &reject(&why)).await;
