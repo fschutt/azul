@@ -207,7 +207,7 @@ def provenance(t):
     """Where the tool comes from and what we changed on it. No patches means the original."""
     if "base" in t:
         base = t["base"]
-    elif "crate" in t:  # our own crate, built from this checkout
+    elif "crate" in t or "program" in t:  # our own crate, built from this checkout
         git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
         commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
@@ -316,6 +316,25 @@ def build_cargo(t):
         ok, log = run([WASMER, "package", "build", "--out", str(path), str(work)])
         if not ok:
             raise RuntimeError(f"wasmer package build failed: {log[-1500:]}")
+    return path
+
+
+def build_program(t):
+    """A Rust program of this checkout for wasm32-wasip1: the crate has its own workspace and its own Cargo.lock,
+    and cargo builds it with --locked. "program": {"crate": the folder, "bin": the program}."""
+    crate = REPO / t["program"]["crate"]
+    target = OUT / "work" / ("target-" + t["name"])
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    env.pop("GH_TOKEN", None)  # the build scripts of the crates do not get the token
+    env.pop("GITHUB_TOKEN", None)
+    p = subprocess.run(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasip1"], cwd=crate, env=env,
+                       capture_output=True, timeout=1800)
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo build failed")
+    out = target / "wasm32-wasip1" / "release" / (t["program"]["bin"] + ".wasm")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+    shutil.copyfile(out, path)
     return path
 
 
@@ -467,6 +486,8 @@ for t in spec["tools"]:
             make, smoke = fetch, smoke_file
         elif "cargo" in t:
             make, smoke = build_cargo, smoke_file
+        elif "program" in t:
+            make, smoke = build_program, smoke_file
         elif "base" in t:
             make, smoke = build_native, smoke_native
         elif "manifest" in t:

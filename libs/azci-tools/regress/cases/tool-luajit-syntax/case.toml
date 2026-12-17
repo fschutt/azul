@@ -1,0 +1,22 @@
+id = "tool-luajit-syntax"
+title = "the smoke test of tools.json for luajit-syntax 0.1.0 still gives what it expects"
+guards = ["luajit-syntax"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["luajit-syntax"]
+network = false
+
+[run]
+setup = "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"
+command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_LUAJIT_SYNTAX\" -- -bl /w/a.lua"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["parses"]
+
+[stock]
+result = "unknown"

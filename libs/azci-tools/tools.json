@@ -364,6 +364,14 @@
       "smoke": {"args": ["-l", "-p", "/src/examples/lua/hello-world.lua"], "expect": "main <", "mount_source": true}
     },
     {
+      "name": "luajit-syntax",
+      "version": "0.1.0",
+      "needed_by": "luajit -bl FILE, the Lua syntax check of scripts/check.sh and of the snippet checkers of doc/ (azci check, item 12 of 17 Dec 2026); the program parses the file as LuaJIT source with full_moon 3.2.0",
+      "get": "build",
+      "program": {"crate": "libs/azci-tools/luajit-syntax", "bin": "luajit-syntax"},
+      "smoke": {"args": ["-bl", "/src/examples/lua/hello-world.lua"], "expect": "parses", "mount_source": true}
+    },
+    {
       "name": "diff",
       "version": "0.6.0",
       "needed_by": "run: steps and scripts (11 calls), also cmp",

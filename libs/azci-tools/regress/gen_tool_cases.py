@@ -9,15 +9,15 @@ import json, pathlib, re, shlex, sys
 ROOT = pathlib.Path(__file__).resolve().parent
 spec = json.loads((ROOT.parent / "tools.json").read_text())
 BY_HAND = {"node", "wasmer", "azul-srcgate"}
-BUILT = {"git", "awk", "jq", "diff", "lua5.4", "luac5.4"}
-SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt", "git": 'cp "$AZCI_TOOL_GIT" git', "luac5.4": "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"}
+BUILT = {"git", "awk", "jq", "diff", "lua5.4", "luac5.4", "luajit-syntax"}
+SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt", "git": 'cp "$AZCI_TOOL_GIT" git', "luac5.4": "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua", "luajit-syntax": "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"}
 # git takes its command from the name of the program and drops a leading "git-": the file git-2.51.0.wasm would be the command "2.51.0.wasm".
 # The case runs a copy that is named git, as the smoke test of ingest.sh does (run_as in tools.json).
 RUN_AS = {"git": "{work}/git"}
 OVERRIDE = {"git": ({"args": ["--version"], "expect": "git version"}, "the smoke of tools.json lists files of a checkout; this case only runs the program")}
 SKIP = {}
-ARGS = {"diff": ["-q", "/w/a.txt", "/w/b.txt"], "luac5.4": ["-l", "-p", "/w/a.lua"]}
-FLAGS = {"diff": ["--volume", "{work}:/w"], "luac5.4": ["--volume", "{work}:/w"]}
+ARGS = {"diff": ["-q", "/w/a.txt", "/w/b.txt"], "luac5.4": ["-l", "-p", "/w/a.lua"], "luajit-syntax": ["-bl", "/w/a.lua"]}
+FLAGS = {"diff": ["--volume", "{work}:/w"], "luac5.4": ["--volume", "{work}:/w"], "luajit-syntax": ["--volume", "{work}:/w"]}
 
 
 def q(s):

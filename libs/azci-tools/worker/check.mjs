@@ -161,6 +161,7 @@ export const TABLE = {
     ["clang",["clang","clang++","cc","c++","gcc","g++","ar","ld","ranlib","nm"]],
     ["cargo",["cargo"]],
     ["rustc",["rustc","rustdoc"]],
+    ["luajit-syntax",["luajit"]],
   ],
   builtins: [
     "cd",
