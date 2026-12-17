@@ -326,3 +326,86 @@ fn a_version_of_the_first_form_keeps_no_body_in_memory() {
     assert_eq!(site.pinned_bytes(), 0);
     assert_eq!(kept(&site, "index.html"), (false, false, false));
 }
+
+/// A web-lifted app as the lifter hands it over: two pages, a boot script, the engine and a layout module with a content hash in the name.
+fn lifted_app() -> azlin_sdt::appdesc::AppDescription {
+    use azlin_sdt::appdesc::{content_name, AppDescription, AppFile, RouteDesc, RuntimeDesc};
+    let wasm = |stem: &str, bytes: &[u8], role: &str| {
+        let mut content = b"\0asm\x01\0\0\0".to_vec();
+        content.extend_from_slice(bytes);
+        AppFile { path: content_name(stem, &content, "wasm"), bytes: content, role: role.to_string(), hashed: true }
+    };
+    let plain = |path: &str, bytes: &[u8], role: &str| AppFile { path: path.to_string(), bytes: bytes.to_vec(), role: role.to_string(), hashed: false };
+    let core = wasm("/engine/core", b"core", "runtime");
+    let main = wasm("/engine/main", b"main", "layout");
+    let runtime = |id: &str, file: &AppFile| RuntimeDesc { id: id.to_string(), src: file.path.clone(), load: "eager".to_string(), requires: vec!["wasm".to_string()] };
+    let route = |pattern: &str, first_paint: Option<&str>| RouteDesc { pattern: pattern.to_string(), layout: "main".to_string(), first_paint: first_paint.map(str::to_string) };
+    AppDescription {
+        name: "Lifted".to_string(),
+        hosts: vec!["lifted.test".to_string()],
+        title: "Lifted".to_string(),
+        lang: "en".to_string(),
+        start: "/".to_string(),
+        shell: "/index.html".to_string(),
+        routes: vec![route("/", Some("/index.html")), route("/about", Some("/pages/about.html")), route("/user/:id", None), route("/user/new", None)],
+        files: vec![
+            plain("/index.html", b"<!DOCTYPE html><html><head><title>Lifted</title><style>body{margin:0}</style></head><body><script>window.az=1</script><script src=\"/engine/boot.js\"></script></body></html>\n", "shell"),
+            plain("/pages/about.html", b"<!DOCTYPE html><html><head><title>About</title></head><body>about</body></html>\n", "shell"),
+            plain("/engine/boot.js", b"boot();\n", "loader"),
+            core.clone(),
+            main.clone(),
+        ],
+        runtimes: vec![runtime("core", &core), runtime("main", &main)],
+        persist: "none".to_string(),
+        requires: vec!["cross-origin-isolation".to_string()],
+        ..AppDescription::default()
+    }
+}
+
+#[test]
+fn a_packaged_web_lifted_app_answers_every_deep_link_with_its_shell_under_one_policy() {
+    use azlin_sdt::{
+        appdesc_write::{package_app, AppRequest},
+        pack::FixedLedger,
+    };
+    let dir = TempDir::new("azproxy-app");
+    let keys = keyset();
+    let request = AppRequest { out_dir: dir.path(), now: 1_800_000_000, generator: "azproxy test" };
+    let made = package_app(&lifted_app(), &request, &mut FixedLedger { site_id: SITE, highest: None }, &keys.owner, &azlin_sdt::Limits::default(), &mut azul_crypto::rng::OsRng).unwrap();
+    assert_eq!(made.packaged.name, "Lifted");
+    let opened = open(fs::read(&made.path).unwrap(), &keys);
+    crate::fixtures::decode(&opened, &dir.path().join("v")).unwrap();
+    let site = Site::load(&dir.path().join("v")).unwrap();
+    let routed = |path: &str| match site.route(path, None) {
+        Route::File { file, status } => format!("{} {status}", file.path),
+        Route::Redirect { to, status } => format!("redirect {to} {status}"),
+        Route::Denied(_) => "denied".to_string(),
+        Route::Missing => "missing".to_string(),
+    };
+    assert_eq!(routed("/"), "index.html 200");
+    assert_eq!(routed("/index.html"), "index.html 200");
+    assert_eq!(routed("/about"), "pages/about.html 200", "the pre-rendered page of a static route");
+    assert_eq!(routed("/about/"), "pages/about.html 200");
+    for path in ["/user/42", "/user/42/", "/user/new", "/user/new/", "/user/a-b_c"] {
+        assert_eq!(routed(path), "index.html 200", "{path}");
+    }
+    for path in ["/user/", "/user/42/more", "/nope", "/about/more", "/engine/missing.js"] {
+        assert_eq!(routed(path), "missing", "{path}");
+    }
+    assert_eq!(routed("/engine/boot.js"), "engine/boot.js 200");
+    assert_eq!(routed("/app/routes.json"), "app/routes.json 200");
+    // The shell answers a deep link under the policy of the app, and the hash of its inline script is in it.
+    let Route::File { file, .. } = site.route("/user/42", None) else { panic!("a deep link has a file") };
+    let dress = site.dress(file, "/user/42");
+    let header = |name: &str| dress.extra.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone());
+    let policy = header("Content-Security-Policy").expect("the shell has a policy at a deep link");
+    assert!(policy.starts_with("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-"), "{policy}");
+    assert!(!policy.contains("'unsafe-inline'"), "{policy}");
+    assert_eq!(header("X-Content-Type-Options").as_deref(), Some("nosniff"));
+    assert_eq!(header("Cross-Origin-Opener-Policy").as_deref(), Some("same-origin"), "the edge adds the two headers of isolation");
+    assert_eq!(header("Cross-Origin-Embedder-Policy").as_deref(), Some("require-corp"));
+    assert_eq!(dress.cache_control, "no-cache", "a page is asked for again each time");
+    // The engine has a content hash in its name: kept for a year.
+    let engine = site.files().iter().find(|file| file.path.starts_with("engine/core.")).expect("the engine file");
+    assert_eq!(site.dress(engine, &format!("/{}", engine.path)).cache_control, "public, max-age=31536000, immutable");
+}
