@@ -87,7 +87,7 @@ fn io_failure(error: &SdtError) -> Failure {
 /// An IO failure (74).
 pub(crate) fn lock_adoption(store: &Store) -> Result<fs::File, Failure> {
     let path = store.state_dir().join("adopt.lock");
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+    let lock = azul_storage::durable::open_private(&path, fs::OpenOptions::new().create(true).truncate(false).write(true)).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
     lock.lock().map_err(|error| Failure::io(&path.display().to_string(), &error))?;
     Ok(lock)
 }
@@ -282,3 +282,7 @@ impl Adopter<'_> {
         Ok(if staged { Outcome::Staged(site) } else { Outcome::Switched(site) })
     }
 }
+
+#[cfg(test)]
+#[path = "adopt_test.rs"]
+mod tests;

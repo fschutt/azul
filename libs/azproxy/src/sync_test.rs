@@ -269,3 +269,24 @@ fn a_file_longer_than_one_range_is_put_together() {
     assert_eq!(site.get("big.bin").unwrap().size, big.len() as u64);
     assert!(setup.ranges() >= 2, "{} ranges", setup.ranges());
 }
+
+#[cfg(unix)]
+#[test]
+fn the_part_file_of_a_download_is_0600_in_the_incoming_folder_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_part_file_of_a_download_is_0600_in_the_incoming_folder_under_umask_002",
+        |_base| {
+            let mut setup = Setup::new();
+            setup.publish_version(1, &[("index.html", b"one")]);
+            let key = setup.place.object.clone();
+            let info = setup.drive.head(&key).unwrap();
+            let part = setup.store.incoming_dir().join("download.part");
+            setup.syncer().download(&key, &info, &part).unwrap();
+            assert_eq!(mode_bits(&part), 0o600, "the part file");
+            assert_eq!(mode_bits(&setup.store.incoming_dir()), 0o700, "the incoming folder");
+        },
+    );
+}
