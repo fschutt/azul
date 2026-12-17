@@ -237,7 +237,7 @@ impl Pinned {
     fn matches(&self, account: &Account) -> bool {
         match &self.id {
             Some(id) => *id == account.id,
-            None => self.login.eq_ignore_ascii_case(&account.login),
+            None => app_form(&self.login) == app_form(&account.login),
         }
     }
 }
@@ -268,7 +268,7 @@ impl Accepted {
 fn push_account(list: &mut Vec<Pinned>, new: Pinned) {
     let same = |known: &Pinned| match (&known.id, &new.id) {
         (Some(a), Some(b)) => a == b,
-        (None, None) => known.login.eq_ignore_ascii_case(&new.login),
+        (None, None) => app_form(&known.login) == app_form(&new.login),
         _ => false,
     };
     if !list.iter().any(same) {
@@ -283,6 +283,41 @@ fn pinned(account: &Account) -> Pinned {
 /// An app (`dependabot[bot]`, `app/dependabot`) has an id of another kind than a user: it is compared by its login.
 fn is_app_login(login: &str) -> bool {
     login.contains('[') || login.contains('/')
+}
+
+/// The form of a login that both spellings of an app share: `gh pr view` prints `app/dependabot` and the REST API prints
+/// `dependabot[bot]`, and both are the one app. A login with either mark is an app; a person named `dependabot` is another account.
+fn app_form(login: &str) -> String {
+    let lower = login.to_ascii_lowercase();
+    match lower.strip_prefix("app/") {
+        Some(name) => format!("{name}[bot]"),
+        None => lower,
+    }
+}
+
+/// When the watcher asks GitHub again for the accounts that it left unnamed: the gap doubles after each answer that is still incomplete, up
+/// to `MOST_ASK_PAUSE` looks, so that a mistyped `--accept` name leaves the quota of GitHub alone.
+#[derive(Debug, Default)]
+pub struct Reask {
+    wait: u64,
+    gap: u64,
+}
+
+impl Reask {
+    /// Whether this look asks. A look that skips the ask counts down the wait.
+    pub fn due(&mut self) -> bool {
+        if self.wait == 0 {
+            return true;
+        }
+        self.wait -= 1;
+        false
+    }
+
+    /// The answer of an ask: a complete one clears the gap, an incomplete one doubles it.
+    pub fn asked(&mut self, incomplete: bool) {
+        self.gap = if incomplete { (self.gap * 2).clamp(1, MOST_ASK_PAUSE) } else { 0 };
+        self.wait = self.gap;
+    }
 }
 
 /// The accounts whose pull requests run, and the lines to say when the watcher starts. GitHub names the owner of the repository, the
@@ -1044,10 +1079,13 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let file = state_file(store, &repo, &arguments.remote, &arguments.word);
     let mut state = State::load(&file);
     let mut last_failure = String::new();
+    let mut reask = Reask::default();
+    reask.asked(accept.incomplete);
     loop {
-        if accept.incomplete {
-            // GitHub left an account unnamed at the start: it is asked again, and the lines are said when they change
+        if accept.incomplete && reask.due() {
+            // GitHub left an account unnamed: it is asked again after a gap that grows, and the lines are said when they change
             let (again, lines) = policy(&arguments, &git);
+            reask.asked(again.incomplete);
             if lines != said {
                 for line in &lines {
                     crate::say(line);

@@ -1070,6 +1070,40 @@ fn the_line_of_the_install_says_when_every_account_runs() {
 }
 
 #[test]
+fn an_app_is_the_same_account_in_the_spelling_of_gh_and_in_the_spelling_of_the_rest_api() {
+    let git = owned();
+    for spelling in ["dependabot[bot]", "app/dependabot", "App/Dependabot"] {
+        let (accept, _) = accepted(&[spelling.to_string()], false, "origin", &git);
+        for login in ["dependabot[bot]", "app/dependabot", "Dependabot[BOT]"] {
+            let author = Author { who: Account { id: "BOT_1".to_string(), login: login.to_string() }, head: acct("owner") };
+            assert!(accept.allows(&author), "{spelling} accepts {login}");
+        }
+        let person = Author { who: Account { id: "U_1".to_string(), login: "dependabot".to_string() }, head: acct("owner") };
+        assert!(!accept.allows(&person), "{spelling}: a person with the name of the app is another account");
+        let (both, _) = accepted(&[spelling.to_string(), "dependabot[bot]".to_string(), "app/dependabot".to_string()], false, "origin", &git);
+        assert_eq!(both.accounts.len(), 3, "the owner, the login of gh and one app: {both:?}");
+    }
+}
+
+#[test]
+fn the_gap_to_the_next_ask_for_unnamed_accounts_doubles_up_to_the_most_and_a_complete_answer_clears_it() {
+    let mut reask = Reask::default();
+    assert!(reask.due(), "the first ask is due");
+    let mut gaps = Vec::new();
+    for _ in 0..9 {
+        reask.asked(true);
+        let mut skipped = 0;
+        while !reask.due() {
+            skipped += 1;
+        }
+        gaps.push(skipped);
+    }
+    assert_eq!(gaps, [1, 2, 4, 8, 16, 32, 64, 64, 64]);
+    reask.asked(false);
+    assert!(reask.due(), "a complete answer clears the wait");
+}
+
+#[test]
 fn an_account_that_github_fails_to_name_is_asked_again_and_an_app_is_compared_by_its_login() {
     let git = owned();
     git.unknown.borrow_mut().insert("carol".to_string());
