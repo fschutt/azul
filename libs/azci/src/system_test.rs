@@ -111,6 +111,7 @@ fn a_group_that_azci_made_is_ended_after_its_leader_exited_and_was_reaped() {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     use std::sync::mpsc;
+    use std::time::Duration;
     let mut leader = std::process::Command::new("sh").args(["-c", "sleep 31 & exit 0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
     let pid = leader.id();
     let mut pipe = leader.stdout.take().unwrap();
