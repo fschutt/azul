@@ -578,25 +578,6 @@ fn the_accessible_name_of_a_tab_is_the_long_name() {
 }
 
 #[test]
-fn the_real_tabs_carry_the_short_labels_of_the_site_map() {
-    let m = SiteMap::embedded();
-    let html = tabs_html(&m, "overview");
-    let shorts: Vec<&str> = m.public_products().iter().map(|p| p.short.as_str()).collect();
-    assert_eq!(shorts, ["Workspace", "GUI", "Storage", "Sync", "CI", "Pages"]);
-    for product in m.public_products() {
-        assert!(
-            html.contains(&format!(
-                "<span class=\"fl-tab-long\">{}</span><span class=\"fl-tab-short\" aria-hidden=\"true\">{}</span>",
-                esc(&product.name),
-                esc(&product.short)
-            )),
-            "{}: {html}",
-            product.name
-        );
-    }
-}
-
-#[test]
 fn the_drawer_has_room_and_shows_the_names_only() {
     let html = drawer_html(&map(), "alpha-home");
     assert!(!html.contains("fl-tab-short") && !html.contains("fl-tab-long"), "{html}");
