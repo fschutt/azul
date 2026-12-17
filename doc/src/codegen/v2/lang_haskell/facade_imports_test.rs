@@ -99,9 +99,10 @@ fn files() -> Vec<HsFile> {
         file("User.One", "module User.One where\nimport qualified Azul.Internal.Handles as H\nx = H.fooMake + H.Foo\n"),
         file("User.Two", "module User.Two where\nimport Azul.Internal.Handles\ny = barRun\n"),
         file("User.Three", "module User.Three where\nimport qualified Azul.Internal.Handles as H\nimport Azul.Internal.Handles\nz = 1\n"),
-        file("User.Four", "module User.Four (module Azul.Internal.Handles) where\nimport Azul.Internal.Handles\n"),
+        file("User.Four", "module User.Four\n  ( module Azul.Internal.Handles\n  ) where\nimport Azul.Internal.Handles\n"),
         file("User.Five", "module User.Five where\nimport qualified Azul.Internal.Handles as Q\nw = Q.barRun + Q.Bar 1 + H.fooMake + Q.nothingHere + Q.carRun\n"),
         file("User.Six", "module User.Six where\nimport qualified Azul.Internal.Handles as H.Deep\nv = H.Deep.fooMake\n"),
+        file("User.Seven", "module User.Seven (module Azul.Internal.Handles) where\nimport Azul.Internal.Handles\n"),
     ]
 }
 
@@ -130,7 +131,9 @@ fn a_qualified_import_keeps_the_members_whose_names_the_file_uses_after_the_qual
     assert_eq!(src("User.One"), "module User.One where\nimport qualified Azul.Internal.A as H\nx = H.fooMake + H.Foo\n");
     assert_eq!(src("User.Two"), "module User.Two where\nimport Azul.Internal.B\ny = barRun\n");
     assert_eq!(src("User.Three"), "module User.Three where\nz = 1\n");
-    assert_eq!(src("User.Four"), "module User.Four (module Azul.Internal.Handles) where\nimport Azul.Internal.Handles\n");
+    // An export list with `module Azul.Internal.Handles` on a line of its own keeps the whole import; the same words inside the first line are no re-export.
+    assert_eq!(src("User.Four"), "module User.Four\n  ( module Azul.Internal.Handles\n  ) where\nimport Azul.Internal.Handles\n");
+    assert_eq!(src("User.Seven"), "module User.Seven (module Azul.Internal.Handles) where\n");
     assert_eq!(
         src("User.Five"),
         "module User.Five where\nimport qualified Azul.Internal.B as Q\nimport qualified Azul.Internal.C as Q\nw = Q.barRun + Q.Bar 1 + H.fooMake + Q.nothingHere + Q.carRun\n"
