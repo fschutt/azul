@@ -23,6 +23,11 @@
 //! than the highest seen is refused, an equal one is accepted. A list that was issued longer ago than `[tools] list_days` of
 //! `ci.toml` (30 by default) keeps its tool lines and gives its modules up; the modules are compiled here until a newer list arrives.
 //! The pins of `tools.json` for bash, coreutils and Wasmer stay in the binary and hold on their own.
+//!
+//! A machine that holds secrets can ask for more (`[tools]` of `ci.toml`). With `require_list = true` a tool of the store is taken
+//! only when a signed list that verified here names it. The refusal names the setting and the reason: the list is absent, another
+//! key signed it, or it is older than `tool_days`. With the setting off, a machine that has no verified list takes the rows of the
+//! store on the digests of the rows, as before.
 
 use std::{
     collections::BTreeSet,
@@ -350,46 +355,88 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), String> {
 enum State {
     /// Tools and modules pass whole (a store of the user's own, a test).
     Off,
-    /// A list that verified. `stale` is said when its modules wait for a newer list.
-    Verified { list: Box<List>, stale: Option<String> },
+    /// A list that verified. `stale` is said when its modules wait for a newer list, `tools_stale` when its tool lines are too old
+    /// for a machine that requires a list.
+    Verified { list: Box<List>, stale: Option<String>, tools_stale: Option<String> },
     /// The reason that a list is unverified here.
     Unverified(String),
+}
+
+/// How strictly a node reads the signed list: the `[tools]` table of `ci.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// Days after its issue that the modules of a list are used.
+    pub list_days: u64,
+    /// Days after its issue that the tool lines of a list are used when `require` is set; an empty value lets a list of any age stand.
+    pub tool_days: Option<u64>,
+    /// A tool of the store is taken only when a signed list that is in date names it.
+    pub require: bool,
+}
+
+impl Rules {
+    /// The rules of a node that sets the days of the modules only.
+    pub fn with_days(list_days: u64) -> Rules {
+        Rules { list_days, tool_days: None, require: false }
+    }
+
+    /// The rules of the settings of a node.
+    pub fn of(chosen: &crate::mesh::settings::Settings) -> Rules {
+        Rules { list_days: chosen.tools_list_days.unwrap_or(LIST_DAYS), tool_days: chosen.tools_tool_days, require: chosen.tools_require_list == Some(true) }
+    }
 }
 
 /// The judge of the rows of the master: [`Guard::tool`] and [`Guard::module`] answer with the reason when a row is refused.
 #[derive(Debug)]
 pub struct Guard {
     state: State,
+    /// `[tools] require_list`: a tool is taken only on a list that verified and is in date.
+    require: bool,
 }
 
 impl Guard {
     /// A guard that lets every row pass.
     pub fn off() -> Guard {
-        Guard { state: State::Off }
+        Guard { state: State::Off, require: false }
     }
 
     /// The guard of the list kept beside `cache`. `release` is the key that signed it; `list_days` is how long the modules of a list
     /// are used.
     pub fn kept(cache: &Path, release: Result<VerifyKeys, String>, now_s: u64, list_days: u64) -> Guard {
+        Guard::kept_by(cache, release, now_s, Rules::with_days(list_days))
+    }
+
+    /// [`Guard::kept`] with the rules of the node.
+    pub fn kept_by(cache: &Path, release: Result<VerifyKeys, String>, now_s: u64, rules: Rules) -> Guard {
+        let require = rules.require;
         let kept = Kept::beside(cache);
         let (Ok(text), Ok(signature)) = (fs::read(&kept.list), fs::read(&kept.signature)) else {
-            return Guard { state: State::Unverified("the signed list of the tool store is absent from this machine".to_string()) };
+            return Guard { state: State::Unverified("the signed list of the tool store is absent from this machine".to_string()), require };
         };
         let verified = release.and_then(|key| verify(&text, &signature, &key, kept.seen()));
         match verified {
-            Err(why) => Guard { state: State::Unverified(format!("the kept list is refused: {why}")) },
+            Err(why) => Guard { state: State::Unverified(format!("the kept list is refused: {why}")), require },
             Ok(list) => {
                 let age_days = now_s.saturating_sub(list.issued_s) / DAY_S;
+                let list_days = rules.list_days;
                 let stale = (age_days > list_days)
                     .then(|| format!("the signed list (serial {}) was issued {age_days} days ago, and a list of {list_days} days is used for modules", list.serial));
-                Guard { state: State::Verified { list: Box::new(list), stale } }
+                let tools_stale = rules
+                    .tool_days
+                    .filter(|tool_days| age_days > *tool_days)
+                    .map(|tool_days| format!("the signed list (serial {}) was issued {age_days} days ago, and a list of {tool_days} days is used for tools", list.serial));
+                Guard { state: State::Verified { list: Box::new(list), stale, tools_stale }, require }
             }
         }
     }
 
     /// The guard of this node: the kept list, the release key of this build and the days of the setting.
     pub fn of_node(cache: &Path, list_days: u64) -> Guard {
-        Guard::kept(cache, cache_trust::release_key(), crate::cache::now_s(), list_days)
+        Guard::of_node_by(cache, Rules::with_days(list_days))
+    }
+
+    /// The guard of this node with the rules of its settings.
+    pub fn of_node_by(cache: &Path, rules: Rules) -> Guard {
+        Guard::kept_by(cache, cache_trust::release_key(), crate::cache::now_s(), rules)
     }
 
     /// The list, when one verified.
@@ -410,13 +457,24 @@ impl Guard {
         }
     }
 
-    /// Whether a row of `tools` may be taken. Until a list verifies, the pins of the binary are the floor and every row passes.
+    /// Whether a row of `tools` may be taken. Until a list verifies, the pins of the binary are the floor and every row passes; on a
+    /// machine that requires a list (`[tools] require_list`), a row of the store passes only with a list that verified and is in date.
     pub fn tool(&self, row: &Row) -> Result<(), String> {
-        let State::Verified { list, .. } = &self.state else { return Ok(()) };
         if is_signed_text(row) {
             return Ok(());
         }
         let (name, version, target, digest) = (field(row, "name"), field(row, "version"), field(row, "target"), field(row, "digest"));
+        let list = match &self.state {
+            State::Off => return Ok(()),
+            State::Unverified(why) if self.require => {
+                return Err(format!("{name} {version} ({target}): [tools] require_list is set and {why}: refused before the download"));
+            }
+            State::Unverified(_) => return Ok(()),
+            State::Verified { tools_stale: Some(why), .. } if self.require => {
+                return Err(format!("{name} {version} ({target}): [tools] require_list is set and {why}: refused before the download"));
+            }
+            State::Verified { list, .. } => list,
+        };
         match list.tool_line(name, version, target) {
             Some(line) if line.digest == digest => Ok(()),
             Some(_) => Err(format!(
