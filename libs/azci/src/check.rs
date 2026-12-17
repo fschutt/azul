@@ -1017,7 +1017,11 @@ impl Checker<'_> {
                     return;
                 }
                 if !explained {
-                    self.program(site, name);
+                    // a tool that covers one use of a program (`luajit -bl FILE`, the verbs of gpg) provides the program for that use
+                    match crate::catalogue::outside_of_tool(name, &command.args) {
+                        Some(note) => self.add(site, Need::Program, name, Verdict::Missing, note.to_string()),
+                        None => self.program(site, name),
+                    }
                 }
                 if matches!(name, "apt-get" | "apt") {
                     self.apt(site, command);

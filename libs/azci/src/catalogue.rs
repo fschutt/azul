@@ -5,7 +5,7 @@
 //! planned. The tool store says what is there: a store row is always a tool that exists, and
 //! it says whether the tool is patched. A row of the store wins over the manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -77,6 +77,67 @@ static PROVIDES: [(&str, &[&str]); 22] = [
     ("gpg-sign", &["gpg", "gpg2"]),
     ("createrepo-c", &["createrepo_c", "createrepo"]),
 ];
+
+/// What the tool luajit-syntax takes of `luajit`.
+static LUAJIT_CALL: &str = "luajit runs here only as `luajit -bl FILE`";
+/// What the tool gpg-sign takes of `gpg` and `gpg2`.
+static GPG_CALL: &str = "gpg runs here only as the tool gpg-sign takes it: one verb of --import, --detach-sign, --clearsign, --export, with the options --batch, --yes, --armor, --homedir DIR, --local-user KEY, -o OUT";
+
+/// The verbs of the tool gpg-sign, each with the words that mean it.
+static GPG_VERBS: [&[&str]; 6] = [
+    &["--import", "--fast-import"],
+    &["--detach-sign", "-b"],
+    &["--clearsign"],
+    &["--export"],
+    &["--version"],
+    &["--help", "-h"],
+];
+/// The options of the tool gpg-sign that stand alone.
+static GPG_FLAGS: [&str; 10] =
+    ["--batch", "--no-tty", "--quiet", "-q", "--no-greeting", "--no-secmem-warning", "--yes", "--armor", "--armour", "-a"];
+/// The options of the tool gpg-sign that take the next word as their value.
+static GPG_VALUE_FLAGS: [&str; 5] = ["--homedir", "--local-user", "-u", "--output", "-o"];
+
+/// Whether the words of a `luajit` call are the ones of the tool luajit-syntax: `-bl FILE [OUTPUT]` or `-v`.
+fn luajit_call_fits(args: &[String]) -> bool {
+    match args {
+        [flag] => flag == "-v",
+        [flag, _] | [flag, _, _] => flag == "-bl",
+        _ => false,
+    }
+}
+
+/// Whether the words of a `gpg` call are the ones of the tool gpg-sign: one verb (an alias is its verb), the options of the tool,
+/// and a value after each option that takes one.
+fn gpg_call_fits(args: &[String]) -> bool {
+    let mut verbs: BTreeSet<usize> = BTreeSet::new();
+    let mut at = 0;
+    while at < args.len() {
+        let word = args[at].as_str();
+        if let Some(verb) = GPG_VERBS.iter().position(|words| words.contains(&word)) {
+            verbs.insert(verb);
+        } else if GPG_VALUE_FLAGS.contains(&word) {
+            at += 1;
+            if at == args.len() {
+                return false;
+            }
+        } else if word.starts_with('-') && word != "-" && !GPG_FLAGS.contains(&word) {
+            return false;
+        }
+        at += 1;
+    }
+    verbs.len() == 1
+}
+
+/// The note for a call that lies outside of what the tool of its program takes: the tools luajit-syntax and gpg-sign cover one use
+/// of their program each. `None` for a call the tool takes, and for a program that a tool covers whole.
+pub fn outside_of_tool(program: &str, args: &[String]) -> Option<&'static str> {
+    match program {
+        "luajit" if !luajit_call_fits(args) => Some(LUAJIT_CALL),
+        "gpg" | "gpg2" if !gpg_call_fits(args) => Some(GPG_CALL),
+        _ => None,
+    }
+}
 
 impl Catalogue {
     pub fn is_empty(&self) -> bool {

@@ -63,6 +63,50 @@ fn a_program_without_a_tool_is_missing_and_the_exit_code_is_3() {
 }
 
 #[test]
+fn luajit_and_gpg_are_provided_for_the_calls_their_tools_take_and_missing_for_other_calls() {
+    let manifest = r#"{"tools": [{"name": "luajit-syntax", "version": "0.1.0", "get": "build"}, {"name": "gpg-sign", "version": "0.2.0", "get": "build"}]}"#;
+    let catalogue = Catalogue::from_manifest(manifest, "tools.json").unwrap();
+    let judged = |call: &str| -> (Verdict, String, Verdict) {
+        let text = format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: {call}\n");
+        let workflow = workflow::read(&text, "t.yml", &Options::default()).unwrap();
+        let report = check(&workflow, &catalogue, None);
+        let program = call.split_whitespace().next().unwrap();
+        let found = finding(&report, program);
+        (found.verdict, found.note.clone(), report.jobs["a"])
+    };
+    for call in [
+        "luajit -bl x.lua",
+        "luajit -bl x.lua out.bc",
+        "luajit -v",
+        "gpg --batch --import",
+        "gpg --batch --yes --armor --detach-sign -o out.asc file",
+        "gpg --batch --yes --armor -b --homedir keys -o out.asc file",
+        "gpg2 --batch --yes --clearsign --local-user ABCD -o out.asc file",
+        "gpg --batch --armor --export",
+    ] {
+        let (verdict, note, job) = judged(call);
+        assert_eq!((verdict, job), (Verdict::Ok, Verdict::Ok), "{call}: {note}");
+        assert!(note.starts_with("luajit-syntax 0.1.0") || note.starts_with("gpg-sign 0.2.0"), "{call}: {note}");
+    }
+    let luajit = "luajit runs here only as `luajit -bl FILE`";
+    let gpg = "gpg runs here only as the tool gpg-sign takes it: one verb of --import, --detach-sign, --clearsign, --export, with the options --batch, --yes, --armor, --homedir DIR, --local-user KEY, -o OUT";
+    for (call, note) in [
+        ("luajit x.lua", luajit),
+        ("luajit -b x.lua out.bc", luajit),
+        ("luajit -bl", luajit),
+        ("luajit -bl a b c", luajit),
+        ("gpg --batch --list-keys", gpg),
+        ("gpg --batch --yes --armor", gpg),
+        ("gpg --import --export", gpg),
+        ("gpg --batch --export -o", gpg),
+        ("gpg2 --verify out.asc file", gpg),
+        ("gpg --batch --yes --sign file", gpg),
+    ] {
+        assert_eq!(judged(call), (Verdict::Missing, note.to_string(), Verdict::Missing), "{call}");
+    }
+}
+
+#[test]
 fn a_program_nobody_knows_is_missing() {
     let report = of("      - run: frobnicate --now\n");
     assert_eq!(finding(&report, "frobnicate").verdict, Verdict::Missing);
