@@ -1,0 +1,177 @@
+//! A Markdown file on the disk and the deck it makes: the pictures beside the file are read into the new deck's folder,
+//! a deck is written as a folder (`<title>/deck.md` and `media/`) the way Marp and Slidev users keep theirs.
+//!
+//! - [`import_markdown`]: reads the file (`markdown::import`), then each picture it names, from the folder the file is in. A
+//!   picture is stored under a plain name of the deck's folder (`media/md-<n>-<name>`), whatever path the file gave it. A
+//!   picture that is missing, too big for the caps or past the count is left out and counted; the deck draws a
+//!   placeholder in its place.
+//! - [`export_markdown`]: writes `show/exports/<title>/deck.md` and the pictures it names beside it under the keys the
+//!   text uses.
+//!
+//! Blocking calls on the storage thread, like the deck's own. The words of a failure are English (a worker has no language).
+
+use std::path::Path;
+
+use azul_storage::{Drive, DriveError};
+
+use crate::{
+    limits::{MAX_FILE_PICTURE_BYTES, MAX_MARKDOWN_PICTURES},
+    markdown::{export, import, ExportOptions, ExportReport, ImportOptions, ImportReport},
+    model::{Deck, Element, ElementKind},
+    storage::{deck_key, good_media_key, media_key, LoadedDeck, APP_FOLDER},
+    template::slug,
+};
+
+fn why(e: DriveError) -> String {
+    e.to_string()
+}
+
+/// A deck made from a Markdown file.
+#[derive(Debug, Clone)]
+pub struct MarkdownImport {
+    /// The deck and its pictures (key, bytes); both are written to the deck's folder already.
+    pub loaded: LoadedDeck,
+    /// The name of the template the file asks for; the window looks for one of that name.
+    pub template: Option<String>,
+    /// What was read as plain text, cut or left out.
+    pub report: ImportReport,
+    /// Pictures the file names that could not be read, were too many or too big.
+    pub pictures_missing: usize,
+}
+
+/// The key a picture of the file has in the deck's folder: one plain name, the number first so that two files of the
+/// same name stay two.
+fn flat_key(n: usize, path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let flat: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
+        .take(60)
+        .collect();
+    format!("media/md-{n:03}-{flat}")
+}
+
+fn rekey_element(element: &mut Element, renames: &[(String, String)]) {
+    match &mut element.kind {
+        ElementKind::Image { media, .. } | ElementKind::Video { media } => {
+            if let Some((_, new)) = renames.iter().find(|(old, _)| old == media) {
+                media.clone_from(new);
+            }
+        }
+        ElementKind::Group { children } => {
+            for child in children {
+                rekey_element(child, renames);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The deck's picture keys changed as `renames` say, `(key in the file, key in the deck)`.
+pub fn rekey_deck(deck: &mut Deck, renames: &[(String, String)]) {
+    for slide in &mut deck.slides {
+        for element in &mut slide.elements {
+            rekey_element(element, renames);
+        }
+        if let Some(background) = &mut slide.background_image {
+            if let Some((_, new)) = renames.iter().find(|(old, _)| *old == background.media) {
+                background.media.clone_from(new);
+            }
+        }
+    }
+}
+
+/// Reads the Markdown file at `path` as a deck of its own (`options.id` is its folder), with the pictures beside the file,
+/// and writes the deck and the pictures to `drive` (the pictures first, `deck.json` last).
+///
+/// # Errors
+/// The file cannot be read, or the drive fails. A file that is no good Markdown is read as far as it goes: the report says
+/// what was cut.
+pub fn import_markdown(drive: &dyn Drive, path: &Path, options: &ImportOptions) -> Result<MarkdownImport, String> {
+    let bytes = azul_appkit::files::read_outside(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let made = import(&text, options);
+    let mut deck = made.deck;
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut missing = 0_usize;
+    let mut total = 0_usize;
+    for (n, relative) in made.media.iter().enumerate() {
+        if n >= MAX_MARKDOWN_PICTURES {
+            missing += made.media.len() - n;
+            break;
+        }
+        let new = flat_key(n, relative);
+        renames.push((relative.clone(), new.clone()));
+        match azul_appkit::files::read_outside(&folder.join(relative)) {
+            Ok(bytes) if total.saturating_add(bytes.len()) <= MAX_FILE_PICTURE_BYTES && good_media_key(&deck.id, &new) => {
+                total += bytes.len();
+                pictures.push((new, bytes));
+            }
+            _ => missing += 1,
+        }
+    }
+    rekey_deck(&mut deck, &renames);
+    for (key, bytes) in &pictures {
+        drive.put(&media_key(&deck.id, key), bytes).map_err(why)?;
+    }
+    drive.put(&deck_key(&deck.id), deck.to_json().as_bytes()).map_err(why)?;
+    Ok(MarkdownImport {
+        loaded: (Box::new(deck), pictures),
+        template: made.template,
+        report: made.report,
+        pictures_missing: missing,
+    })
+}
+
+/// A deck written as Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownExport {
+    /// The key of the Markdown file (`show/exports/<title>/deck.md`).
+    pub key: String,
+    /// What stays in the deck file only.
+    pub report: ExportReport,
+    /// Pictures the text names that the deck's folder lacks.
+    pub pictures_missing: usize,
+}
+
+/// The folder an export goes to: the title as a plain name, `deck` when it has none.
+#[must_use]
+pub fn export_folder(title: &str) -> String {
+    let name = slug(title);
+    let name = if name.is_empty() { String::from("deck") } else { name };
+    format!("{APP_FOLDER}/exports/{name}")
+}
+
+/// Writes `deck` as `show/exports/<title>/deck.md` and the pictures it names beside it, under the keys the text uses
+/// (the text last: a file that is there has its pictures).
+///
+/// # Errors
+/// The drive fails.
+pub fn export_markdown(drive: &dyn Drive, deck: &Deck, options: &ExportOptions) -> Result<MarkdownExport, String> {
+    let written = export(deck, options);
+    let base = export_folder(&deck.title);
+    let mut missing = 0_usize;
+    for key in &written.media {
+        if !good_media_key(&deck.id, key) {
+            missing += 1;
+            continue;
+        }
+        match drive.get(&media_key(&deck.id, key)) {
+            Ok(bytes) => drive.put(&format!("{base}/{key}"), &bytes).map_err(why)?,
+            Err(_) => missing += 1,
+        }
+    }
+    let key = format!("{base}/deck.md");
+    drive.put(&key, written.markdown.as_bytes()).map_err(why)?;
+    Ok(MarkdownExport {
+        key,
+        report: written.report,
+        pictures_missing: missing,
+    })
+}
+
+#[cfg(test)]
+#[path = "md_files_test.rs"]
+mod md_files_test;

@@ -45,6 +45,7 @@ pub mod limits;
 pub mod markdown;
 mod md_dialect;
 mod md_export;
+pub mod md_files;
 mod md_import;
 mod md_read;
 mod md_scan;

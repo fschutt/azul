@@ -132,3 +132,4 @@ const _: () = assert!(MAX_TEMPLATE_BYTES as u64 <= azul_appkit::docs::MAX_OPEN_B
 const _: () = assert!(MAX_TEMPLATE_PICTURE_BYTES * 2 <= MAX_TEMPLATE_BYTES, "a template holds more than one picture");
 const _: () = assert!(MAX_TEMPLATE_FIXED >= 4 && MAX_TEMPLATE_SPECS >= 8, "a layout with a logo, a footer and a number fits");
 const _: () = assert!(MIN_TEXT_SIZE >= 1.0 && MAX_TEXT_SIZE >= 200.0, "a title of a poster fits");
+const _: () = assert!(MAX_MARKDOWN_PICTURES >= MAX_SLIDES, "a deck of one picture a slide fits");

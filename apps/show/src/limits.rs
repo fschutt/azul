@@ -55,6 +55,10 @@ pub const MAX_SLIDE_PARTS: usize = 2_000;
 /// The most characters of a picture's path or of a directive's value in a Markdown file.
 pub const MAX_MARKDOWN_VALUE_CHARS: usize = 1_000;
 
+/// The most pictures and videos one Markdown file names (about two per slide at the slide cap): the files beside the file that
+/// are read for a deck, each within the bytes of [`MAX_FILE_PICTURE_BYTES`] together.
+pub const MAX_MARKDOWN_PICTURES: usize = 2_000;
+
 /// The most bytes of one template file (`.azshowtpl`, the JSON and its pictures as base64): 32 MiB, half of
 /// what the kit opens. A larger file is refused with its size told.
 pub const MAX_TEMPLATE_BYTES: usize = 32 << 20;
