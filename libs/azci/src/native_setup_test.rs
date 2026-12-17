@@ -95,7 +95,7 @@ fn the_lines_make_a_user_of_its_own_and_tell_what_the_node_holds() {
     assert_eq!(lines[0], "# as root: azci prints these lines, and you run them");
     assert_eq!(lines[1], "useradd --system --create-home --home-dir /var/lib/builder --shell /usr/sbin/nologin --groups kvm builder");
     assert_eq!(lines[2], "chmod 700 /var/lib/builder");
-    assert!(lines.contains(&"Delegate=pids memory cpu"), "{said}");
+    assert!(lines.contains(&"Delegate=pids memory cpu") && lines.contains(&"DelegateSubgroup=azci"), "{said}");
     assert!(said.contains("# as builder: the list of the programs is the file /home/azci/.azci/native-allow with mode 600"), "{said}");
     assert!(lines.contains(&"azci native allow linux PROGRAM"), "{said}");
     assert!(lines.contains(&"list file: in order"), "{said}");

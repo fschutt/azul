@@ -172,3 +172,33 @@ fn the_folder_of_a_step_is_removed_when_it_is_empty_and_the_reason_is_told_when_
     let why = remove(&full).unwrap_err();
     assert!(full.join("file").exists(), "{why}");
 }
+
+#[test]
+fn a_unit_with_a_subgroup_for_azci_gives_the_folders_of_the_steps_the_cgroup_above_it() {
+    let mount = folder("above");
+    let above = mount.join("azci.service");
+    let leaf = above.join("azci");
+    fs::create_dir_all(&leaf).unwrap();
+    fs::write(above.join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
+    // azci runs in the subgroup: its processes are there, and a request for controllers is refused (a folder stands in place of the file)
+    fs::create_dir(leaf.join("cgroup.subtree_control")).unwrap();
+    let own = mount.join("proc-self-cgroup");
+    fs::write(&own, "0::/azci.service/azci\n").unwrap();
+    let source = Source { mount: mount.clone(), own, memory_mb: 16384, cores: 8 };
+    let group = make(&source, "above").unwrap();
+    assert_eq!(group.dir, above.join("azci-step-above"));
+    assert!(group.lost.is_empty(), "{:?}", group.lost);
+    assert_eq!(read(&group.dir, "pids.max"), "4096");
+    assert_eq!(look(&source).unwrap(), format!("{} hands down cpu memory pids and takes folders from this user", above.display()));
+    // the cgroup above refuses too: the folders go to the cgroup of azci, and the diagnostic names what it lacks
+    fs::remove_file(above.join("cgroup.subtree_control")).unwrap();
+    fs::create_dir(above.join("cgroup.subtree_control")).unwrap();
+    let why = make(&source, "refused").unwrap_err();
+    assert!(why.contains(&leaf.display().to_string()) && why.contains("does not hand it to its children"), "{why}");
+    assert!(!above.join("azci-step-refused").exists());
+    // a cgroup directly below the mount has no cgroup above it to try
+    let own = mount.join("proc-root");
+    fs::write(&own, "0::/azci.service\n").unwrap();
+    let source = Source { mount: mount.clone(), own, memory_mb: 16384, cores: 8 };
+    assert!(make(&source, "mount").unwrap_err().contains("does not hand it to its children"));
+}

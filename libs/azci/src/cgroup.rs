@@ -139,20 +139,27 @@ pub struct Group {
     pub lost: Vec<String>,
 }
 
-/// Makes the folder of the step `code` below the cgroup of azci and sets the limits the node gives. An error is the reason that no
-/// limit is set at all.
-pub fn make(source: &Source, code: &str) -> Result<Group, String> {
-    let text = fs::read_to_string(&source.own).map_err(|e| format!("{}: {e}", source.own.display()))?;
-    let own = own_path(&text)?;
-    let base = source.mount.join(own.trim_start_matches('/'));
-    if !base.is_dir() {
-        return Err(format!("{} is not a folder: cgroup v2 is not mounted at {}", base.display(), source.mount.display()));
+/// The cgroup that holds the folders of the steps, and what it hands down.
+struct Home {
+    base: PathBuf,
+    enabled: BTreeSet<String>,
+    /// The controllers that it refused to hand down, each with the reason.
+    refused: Vec<(&'static str, String)>,
+}
+
+impl Home {
+    fn complete(&self) -> bool {
+        CONTROLLERS.iter().all(|c| self.enabled.contains(*c))
     }
+}
+
+/// What `base` hands down. With `change`, a controller that it keeps for itself is handed down, one by one, so a failing write leaves
+/// the others to proceed.
+fn hand_down(base: PathBuf, change: bool) -> Home {
     let mut enabled = enabled_in(&base);
-    // a controller that the cgroup of azci keeps for itself is handed down, one by one, so a failing write leaves the others to proceed
-    let mut refused: Vec<(&str, String)> = Vec::new();
-    let absent: Vec<&str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
-    for controller in absent {
+    let mut refused = Vec::new();
+    let absent: Vec<&'static str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
+    for controller in absent.into_iter().filter(|_| change) {
         match fs::write(base.join("cgroup.subtree_control"), format!("+{controller}")) {
             Ok(()) => {
                 enabled.insert(controller.to_string());
@@ -160,6 +167,35 @@ pub fn make(source: &Source, code: &str) -> Result<Group, String> {
             Err(e) => refused.push((controller, e.to_string())),
         }
     }
+    Home { base, enabled, refused }
+}
+
+/// The cgroup for the folders of the steps: the cgroup of azci, or the one above it. A cgroup with processes of its own hands no
+/// controller down, so a unit that runs azci in a subgroup of its own (`DelegateSubgroup=`) keeps the cgroup above it empty for this.
+fn home_of(source: &Source, change: bool) -> Result<Home, String> {
+    let text = fs::read_to_string(&source.own).map_err(|e| format!("{}: {e}", source.own.display()))?;
+    let own = own_path(&text)?;
+    let own_dir = source.mount.join(own.trim_start_matches('/'));
+    if !own_dir.is_dir() {
+        return Err(format!("{} is not a folder: cgroup v2 is not mounted at {}", own_dir.display(), source.mount.display()));
+    }
+    let first = hand_down(own_dir.clone(), change);
+    if !first.complete() {
+        let above = own_dir.parent().filter(|parent| parent.starts_with(&source.mount) && *parent != source.mount.as_path());
+        if let Some(parent) = above {
+            let second = hand_down(parent.to_path_buf(), change);
+            if second.complete() && (!change || may_make_in(parent)) {
+                return Ok(second);
+            }
+        }
+    }
+    Ok(first)
+}
+
+/// Makes the folder of the step `code` in the cgroup of azci (or the one above it) and sets the limits the node gives. An error is
+/// the reason that no limit is set at all.
+pub fn make(source: &Source, code: &str) -> Result<Group, String> {
+    let Home { base, enabled, refused } = home_of(source, true)?;
     let dir = base.join(format!("azci-step-{}", clean(code)));
     match fs::create_dir(&dir) {
         Ok(()) => {}
@@ -269,22 +305,17 @@ fn may_make_in(dir: &Path) -> bool {
     }
 }
 
-/// What this node gives a step, as a look at the files: the cgroup of azci, the controllers it hands down, and whether this user may
-/// make a folder in it. Nothing is made. An error is the reason that a step runs with no limit or with fewer.
+/// What this node gives a step, as a look at the files: the cgroup of azci (or the one above it), the controllers it hands down, and
+/// whether this user may make a folder in it. Nothing is made. An error is the reason that a step runs with no limit or with fewer.
 pub fn look(source: &Source) -> Result<String, String> {
-    let text = fs::read_to_string(&source.own).map_err(|e| format!("{}: {e}", source.own.display()))?;
-    let own = own_path(&text)?;
-    let base = source.mount.join(own.trim_start_matches('/'));
-    if !base.is_dir() {
-        return Err(format!("{} is not a folder: cgroup v2 is not mounted at {}", base.display(), source.mount.display()));
-    }
-    let enabled = enabled_in(&base);
+    let Home { base, enabled, .. } = home_of(source, false)?;
     let absent: Vec<&str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
     if !may_make_in(&base) {
         return Err(format!("{} refuses folders from this user: the unit of this node needs Delegate=pids memory cpu", base.display()));
     }
     if !absent.is_empty() {
-        return Err(format!("{} hands down {}, and {} are missing: the unit of this node needs Delegate=pids memory cpu", base.display(), if enabled.is_empty() { "an empty list".to_string() } else { enabled.iter().cloned().collect::<Vec<_>>().join(" ") }, absent.join(" ")));
+        let handed = if enabled.is_empty() { "an empty list".to_string() } else { enabled.iter().cloned().collect::<Vec<_>>().join(" ") };
+        return Err(format!("{} hands down {handed}, and {} are missing: the unit of this node needs Delegate=pids memory cpu and DelegateSubgroup=azci", base.display(), absent.join(" ")));
     }
     Ok(format!("{} hands down {} and takes folders from this user", base.display(), enabled.iter().cloned().collect::<Vec<_>>().join(" ")))
 }
