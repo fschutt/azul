@@ -414,6 +414,8 @@ pub struct AppState {
     pub phone: bool,
     /// The open deck whose action sheet shows (a phone's long press on its row).
     pub sheet_deck: Option<usize>,
+    /// The list whose action sheet shows (a phone's "+", text or shape button, or the group icon of the rail).
+    pub insert_sheet: Option<crate::insert::Overflow>,
     /// The name of the deck is a text field in the location now.
     pub renaming: bool,
     /// What the band's search line holds and where its last find was (the find pane has its own, `find`).
@@ -422,6 +424,9 @@ pub struct AppState {
     pub bar: azul_appkit::command_bar::BarState,
     /// What the field holds.
     pub rename_text: String,
+    /// The section whose title is being typed in the row over the slides: the id of the slide it starts at (the slide may move or go
+    /// while the title is typed; its place does not name it), and what is typed so far.
+    pub renaming_section: Option<(u64, String)>,
     /// The snap guides of the drag in flight, handed back to the adorner.
     pub guides: Vec<AdornerGuide>,
     /// The marquee of the drag in flight.
@@ -522,10 +527,12 @@ impl AppState {
             form_seen: None,
             phone: false,
             sheet_deck: None,
+            insert_sheet: None,
             renaming: false,
             search: crate::find::FindState::default(),
             bar: azul_appkit::command_bar::BarState::default(),
             rename_text: String::new(),
+            renaming_section: None,
             guides: Vec::new(),
             marquee: None,
             decks: Vec::new(),
@@ -786,6 +793,10 @@ pub enum Command {
     ImportDeck,
     /// The shown deck takes this title (typed in the location).
     Rename(String),
+    /// The section that starts at the slide with this id takes this title (typed in the row over the slides).
+    RenameSection(u64, String),
+    /// Opens a list of actions at the button that asked for it: a menu, on a phone an action sheet (`insert`).
+    Overflow(crate::insert::Overflow),
     // ---- edit ----
     Undo,
     Redo,

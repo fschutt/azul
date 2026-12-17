@@ -73,4 +73,18 @@ fn the_save_icon_says_no_file_path_and_no_word_but_the_states() {
     }
 }
 
+#[test]
+fn the_state_of_a_document_is_the_dot_and_what_the_sidebar_reports_of_a_document_is_four_things() {
+    use azul::widgets::SidebarState;
+    let event = |kind, tag| SidebarEvent { kind, index: 0, tag, expand: true, state: SidebarState::Expanded };
+    let tag = docs::doc_tag(2);
+    assert_eq!(doc_event(&event(SidebarEventKind::RowClicked, tag)), Some(DocEvent::Switch(2)));
+    assert_eq!(doc_event(&event(SidebarEventKind::RowClicked, docs::NEW_TAG)), Some(DocEvent::New));
+    assert_eq!(doc_event(&event(SidebarEventKind::RowCollabToggled, tag)), Some(DocEvent::Collab { index: 2, on: true }));
+    assert_eq!(doc_event(&event(SidebarEventKind::RowLongPressed, tag)), Some(DocEvent::Menu(2)));
+    // the state is the dot (its words under the pointer and on a long press on it), not a button of its own: a status button's
+    // press belongs to the app's own rows
+    assert_eq!(doc_event(&event(SidebarEventKind::RowStatusClicked, tag)), None);
+}
+
 const _: () = assert!(SAVE_DOT_PX < SAVE_ICON_PX, "the dot is smaller than the disk");

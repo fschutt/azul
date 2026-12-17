@@ -3,9 +3,20 @@
 use super::*;
 
 #[test]
-fn the_rail_has_the_theme_colour_alone_because_the_band_has_the_other_four() {
-    assert_eq!(SHOW_QUICK, [Quick::ThemeColour]);
-    assert_eq!(SHOW_QUICK.last(), Some(&Quick::ThemeColour), "the last button is the nearest to the thumb");
+fn the_rail_has_the_theme_colour_and_the_groups_of_the_insert_tab_in_the_order_of_the_tab() {
+    assert_eq!(SHOW_QUICK.len(), 1 + crate::insert::GROUPS.len());
+    assert_eq!(SHOW_QUICK[0], Quick::ThemeColour);
+    for (quick, group) in SHOW_QUICK[1..].iter().zip(crate::insert::GROUPS) {
+        assert_eq!(*quick, Quick::Insert(group));
+    }
+    assert_eq!(SHOW_QUICK.last(), Some(&Quick::Insert(Group::Media)), "the last button is the nearest to the thumb");
+}
+
+#[test]
+fn a_group_button_is_named_by_its_action_and_shows_the_groups_icon() {
+    assert_eq!(Quick::Insert(Group::Tables).key(), "azshow-table");
+    assert_eq!(Quick::Insert(Group::Illustrations).key(), "azshow-illustrations");
+    assert_eq!(Quick::Insert(Group::Media).icon(), "movie");
 }
 
 #[test]

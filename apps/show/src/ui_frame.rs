@@ -25,7 +25,7 @@
 //!   it (a phone: under it, on demand), the slide sorter, the outline or the notes page. The
 //!   notes pane (`ui_notes`) is no standing pane: it comes on demand beside the slide, or as the
 //!   bottom pane of a phone.
-//! - The footer is the status bar. A phone's quick-action sheet (`ui_sheet`) lies over it all.
+//! - The footer is the status bar. A phone's action sheet (`ui_sheet` for a deck, `ui_insert` for a list of actions) lies over it all.
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, LayoutCallbackInfo, RefAny},
@@ -38,7 +38,7 @@ use azul_appkit::shell::Shell;
 use crate::{
     app::{command, AppState, BackstagePage, Command, OpenDeck, PresenterMonitor, View},
     commands::on_command,
-    ids, pane, ribbon, s, ui_notes, ui_sheet, ui_sidebar, views,
+    ids, pane, ribbon, s, ui_insert, ui_notes, ui_section, ui_sheet, ui_sidebar, views,
 };
 
 /// The width beside the slide in the main view, px: the column of thumbnails or the outline at its
@@ -103,7 +103,7 @@ fn outline_column(app: &RefAny, d: &OpenDeck) -> Dom {
              border-right: 1px solid system:separator;",
             pane::OUTLINE_WIDTH
         ))
-        .with_child(views::outline(app, &d.editor))
+        .with_child(views::outline(app, &d.editor, false))
 }
 
 /// The main view of the shown deck: what the view and the form of the window ask for.
@@ -129,14 +129,10 @@ fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::
                 column(vec![canvas])
             }
         }
-        (View::Sorter, _) => Dom::create_div()
-            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px; padding: 8px;")
-            .with_child(
-                views::strip(app, d, ThumbnailStripLayout::Grid, if phone { 120.0 } else { 220.0 }).with_css("flex-grow: 1;"),
-            ),
+        (View::Sorter, _) => views::sorter(app, st, d, room.width),
         (View::Outline, false) => row(vec![outline_column(app, d), views::canvas(app, st, d, scale, false)]),
         // a phone's outline is the whole view: a slide is one tap on its number away
-        (View::Outline, true) => column(vec![views::outline(app, &d.editor)]),
+        (View::Outline, true) => column(vec![views::outline(app, &d.editor, true)]),
         (View::NotesPage, false) => {
             let mut kids = Vec::new();
             if st.thumbs {
@@ -185,8 +181,17 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
         Some(d) => main_view(app, st, d, scale, room, phone),
         None => empty_state(app),
     };
+    // the title of a section is typed in a row over the view (the pen of a section header asks for it)
+    let body = match ui_section::rename_row(app, st, phone) {
+        Some(row) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px;")
+            .with_child(row)
+            .with_child(body),
+        None => body,
+    };
     // the notes pane is the frame's: beside the body, or under it on a phone
-    let frame = shell.frame(header, body, footer, ui_notes::pane(app, st), ui_sheet::sheet(st, app, phone), ids::FRAME);
+    let sheet = ui_sheet::sheet(st, app, phone).or_else(|| ui_insert::sheet(st, app, phone));
+    let frame = shell.frame(header, body, footer, ui_notes::pane(app, st), sheet, ids::FRAME);
     // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
     azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
 }

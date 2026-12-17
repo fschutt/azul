@@ -81,3 +81,25 @@ fn a_deck_at_the_slide_cap_has_the_new_slide_button_of_the_band_idle_and_says_wh
     assert_eq!(new_slide_reason(&st), Some("azshow-new-slide-full"), "the cap is reached");
     assert_ne!(t("azshow-new-slide-full"), "azshow-new-slide-full", "the reason has its words");
 }
+
+#[test]
+fn the_four_buttons_of_the_band_are_the_plus_the_text_a_new_slide_and_the_shapes() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    open(&mut st, "a", "Alpha");
+    let grid = quadrant(&st);
+    let commands: Vec<Command> = grid.iter().map(|(_, _, cmd, _)| cmd.clone()).collect();
+    assert_eq!(
+        commands,
+        vec![
+            Command::Overflow(Overflow::Insert),
+            Command::Overflow(Overflow::Text),
+            Command::NewSlide(NEW_SLIDE_LAYOUT),
+            Command::Overflow(Overflow::Shapes)
+        ]
+    );
+    for (icon, key, _, _) in grid {
+        assert!(!icon.is_empty());
+        assert_ne!(t(key), key, "{key} has its words");
+    }
+}

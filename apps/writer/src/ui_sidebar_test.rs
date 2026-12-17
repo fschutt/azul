@@ -211,13 +211,3 @@ fn the_sidebar_starts_where_the_state_says() {
     st.sidebar = SidebarState::Rail;
     assert_eq!(build(&st, &RefAny::new(())).state, SidebarState::Rail);
 }
-
-#[test]
-fn a_pressed_pie_says_what_the_save_means_and_where_collaboration_stands() {
-    let _words = crate::l10n::in_english();
-    let saved_note = status_notice("Alpha", DocSync::Saved, false);
-    assert_eq!(saved_note, "Alpha: The document is saved on this device.");
-    let collab = status_notice("Alpha", DocSync::Unsaved, true);
-    assert!(collab.starts_with("Alpha: The changes are written"), "{collab}");
-    assert!(collab.contains("sync kit"), "the note says collaboration is not connected yet: {collab}");
-}

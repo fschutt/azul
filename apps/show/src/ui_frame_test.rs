@@ -2,6 +2,8 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
+use azul::{dom::NodeType, str::String as AzString};
+
 use super::*;
 use crate::{
     args::Args,
@@ -113,4 +115,47 @@ fn the_notes_page_is_the_only_place_of_the_notes_field_in_its_view() {
     let d = st.deck().expect("a deck");
     let dom = main_view(&RefAny::new(()), &st, d, 0.3, ROOM, false);
     assert!(has_id(&dom, ids::NOTES.as_str()), "the page of the shown slide has its notes field");
+}
+
+#[test]
+fn every_slide_title_of_the_outline_is_a_line_with_the_pen_in_front_of_it() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.view = View::Outline;
+    for phone in [false, true] {
+        let d = st.deck().expect("a deck");
+        let dom = main_view(&RefAny::new(()), &st, d, 0.3, ROOM, phone);
+        for index in 0..d.editor.deck.slides.len() {
+            assert!(has_id(&dom, &views::outline_title_id(index)), "slide {index}, phone {phone}");
+        }
+        assert!(has_bare_button(&dom), "the pen is a plain button the window leaves as it is: the icon alone");
+    }
+}
+
+/// A button node that the window leaves as it is (`data-azul-widget="none"`): the kit's pen is one.
+fn has_bare_button(dom: &Dom) -> bool {
+    let bare = format!("{:?}", dom.root.get_attribute(AzString::from("data-azul-widget"))).contains("\"none\"");
+    (matches!(dom.root.node_type, NodeType::Button) && bare) || dom.children.as_ref().iter().any(has_bare_button)
+}
+
+#[test]
+fn the_organizing_view_is_one_endless_column_of_slides_with_a_plus_at_its_end() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.view = View::Sorter;
+    for phone in [false, true] {
+        let d = st.deck().expect("a deck");
+        let dom = main_view(&RefAny::new(()), &st, d, 0.3, ROOM, phone);
+        assert!(has_id(&dom, ids::SORTER.as_str()), "the column, phone {phone}");
+        assert!(has_id(&dom, ids::SORTER_ADD.as_str()), "the plus that adds a slide, phone {phone}");
+        assert!(dom.root.has_id(ids::SORTER.as_str()), "the column is the view itself");
+    }
+}
+
+#[test]
+fn a_slide_of_the_organizing_view_is_as_wide_as_the_room_lets_it_be_between_two_limits() {
+    assert_eq!(views::sorter_slide_width(2000.0), views::SORTER_MAX_SLIDE_PX);
+    assert_eq!(views::sorter_slide_width(100.0), views::SORTER_MIN_SLIDE_PX);
+    let mid = views::sorter_slide_width(400.0);
+    assert!(mid > views::SORTER_MIN_SLIDE_PX && mid < views::SORTER_MAX_SLIDE_PX, "{mid}");
 }

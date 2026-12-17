@@ -12,7 +12,7 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, PreviewOnEventCallbackType, RefAny, Update},
     dom::Dom,
     str::String as AzString,
-    widgets::{Button, Preview, PreviewEvent, PreviewEventKind},
+    widgets::{Button, ButtonType, Preview, PreviewEvent, PreviewEventKind},
 };
 use azul_appkit::l10n::label;
 
@@ -22,13 +22,13 @@ use crate::{
     find_ui, ids, pane, views,
 };
 
-/// The key of the pane's title: the notes, or the Find while only that is open.
+/// The key of the pane's title: the Find while one is open. The card of the notes carries no title: its field says what it is for.
 #[must_use]
-pub(crate) const fn title_key(holds_notes: bool) -> &'static str {
-    if holds_notes {
-        "azshow-pane-notes"
+pub(crate) const fn title_key(find_open: bool) -> Option<&'static str> {
+    if find_open {
+        Some("azshow-pane-find")
     } else {
-        "azshow-pane-find"
+        None
     }
 }
 
@@ -53,9 +53,9 @@ fn content(app: &RefAny, st: &AppState) -> Dom {
 }
 
 /// The pane's close button, at the end of its header: it closes the notes and a Find. The pane never
-/// closes itself: the cross is the app's.
+/// closes itself: the cross is the app's. It is the icon alone, with no border.
 fn close_button(app: &RefAny) -> Dom {
-    Button::create(AzString::from(""))
+    Button::with_type(AzString::from(""), ButtonType::Link)
         .with_icon(AzString::from("close"))
         .with_on_click(command(app, Command::ClosePane), on_command as ButtonOnClickCallbackType)
         .dom()
@@ -72,7 +72,9 @@ pub(crate) fn pane(app: &RefAny, st: &AppState) -> Option<Preview> {
     }
     Some(
         Preview::create(Dom::create_div(), content(app, st))
-            .with_title(label(title_key(st.pane_holds_notes())))
+            .with_title(title_key(st.find.is_some()).map_or_else(|| AzString::from(""), label))
+            // the card of the notes has no word over it; a screen reader hears what it holds
+            .with_accessibility_name(label("azshow-notes-prompt"))
             .with_header_end(close_button(app))
             .with_dom_id(ids::PANE)
             .with_size(st.notes_size)

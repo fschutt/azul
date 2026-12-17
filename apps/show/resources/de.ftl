@@ -171,7 +171,7 @@ azshow-copyright = Copyright 2026 Felix Schuett. MIT-Lizenz.
 azshow-slide-n-title = Folie { $n }: { $title }
 azshow-slides = Folien
 azshow-slide-of = Folie { $n } von { $count }
-azshow-notes-prompt = Klicken, um Notizen hinzuzufügen
+azshow-notes-prompt = Sprechernotizen
 azshow-notes = Notizen
 azshow-outline-title = Titel
 azshow-outline-slide-title = Titel von Folie { $n }
@@ -232,7 +232,6 @@ azshow-increase-font-size = Schriftgrad vergrößern
 azshow-increase-list-level = Listenebene erhöhen
 azshow-italic = Kursiv
 azshow-justify = Blocksatz
-azshow-layout = Layout
 azshow-line = Linie
 azshow-longer = Länger
 azshow-media = Medien
@@ -304,11 +303,6 @@ azshow-slides-loading = { $count ->
    *[other] { $count } weitere Folien werden geladen...
  }
 azshow-read-only-opening = Schreibgeschützt, bis die ganze Datei geöffnet ist.
-azshow-status-slides-label = Folien
-azshow-status-slides-detail = { $count ->
-    [one] Die Präsentation hat { $count } Folie.
-   *[other] Die Präsentation hat { $count } Folien.
- }
 azshow-location-presentations = Präsentationen
 azshow-sheet-show = Anzeigen
 azshow-sheet-collab-on = Zusammenarbeit einschalten
@@ -321,10 +315,12 @@ azshow-save-copy-pptx = PowerPoint-Datei speichern...
 azshow-pptx-failed = Die PowerPoint-Datei konnte nicht erstellt werden: { $why }
 azshow-sheet-export-deck = Kopie als .show speichern
 azshow-sheet-close = Schließen
-azshow-pane-notes = Notizen
 azshow-pane-find = Suchen und Ersetzen
 azshow-close-pane = Bereich schließen
 azshow-quick-next-layout = Nächstes Layout
+azshow-quick-insert = Einfügen
+azshow-quick-text = Markierten Text ändern
+azshow-drawing = Zeichnen
 azshow-quick-next-theme = Nächste Designfarbe
 azshow-quick-play = Präsentation starten
 azshow-tab-present = PRÄSENTIEREN
@@ -359,3 +355,5 @@ azshow-where = Folie { $n } von { $count }
 azshow-search-name = In den Folien suchen
 azshow-deck-title = Titel der Präsentation
 azshow-pptx-rewritten = Beim Speichern wird die PowerPoint-Datei aus dem aktuellen Foliensatz neu erstellt. Nicht unterstützte Elemente (Folienmaster, Animationen, Diagramme) fehlen darin.
+azshow-section-name = Abschnittsname
+azshow-section-blank = Ein Abschnittsname darf nicht leer sein: der Abschnitt behält seinen Namen.

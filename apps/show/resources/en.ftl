@@ -171,7 +171,7 @@ azshow-copyright = Copyright 2026 Felix Schuett. MIT license.
 azshow-slide-n-title = Slide { $n }: { $title }
 azshow-slides = Slides
 azshow-slide-of = Slide { $n } of { $count }
-azshow-notes-prompt = Click to add notes
+azshow-notes-prompt = Speaker notes
 azshow-notes = Notes
 azshow-outline-title = Title
 azshow-outline-slide-title = Slide { $n } title
@@ -232,7 +232,6 @@ azshow-increase-font-size = Increase font size
 azshow-increase-list-level = Increase list level
 azshow-italic = Italic
 azshow-justify = Justify
-azshow-layout = Layout
 azshow-line = Line
 azshow-longer = Longer
 azshow-media = Media
@@ -304,11 +303,6 @@ azshow-slides-loading = { $count ->
    *[other] Loading { $count } more slides...
  }
 azshow-read-only-opening = Read only until the whole file is open.
-azshow-status-slides-label = Slides
-azshow-status-slides-detail = { $count ->
-    [one] The deck has { $count } slide.
-   *[other] The deck has { $count } slides.
- }
 azshow-location-presentations = Presentations
 azshow-sheet-show = Show
 azshow-sheet-collab-on = Switch collaboration on
@@ -321,10 +315,12 @@ azshow-save-copy-pptx = Save a PowerPoint file...
 azshow-pptx-failed = Could not create PowerPoint file: { $why }
 azshow-sheet-export-deck = Save a copy as .show
 azshow-sheet-close = Close
-azshow-pane-notes = Notes
 azshow-pane-find = Find and replace
 azshow-close-pane = Close the pane
 azshow-quick-next-layout = Next layout
+azshow-quick-insert = Insert
+azshow-quick-text = Change the selected text
+azshow-drawing = Drawing
 azshow-quick-next-theme = Next theme color
 azshow-quick-play = Start the show
 azshow-tab-present = PRESENT
@@ -359,3 +355,5 @@ azshow-where = Slide { $n } of { $count }
 azshow-search-name = Search the slides
 azshow-deck-title = Presentation title
 azshow-pptx-rewritten = Saving writes a new PowerPoint file from the current deck. Unsupported elements (masters, animations, charts) are omitted.
+azshow-section-name = Section name
+azshow-section-blank = A section name cannot be empty: the section keeps its name.

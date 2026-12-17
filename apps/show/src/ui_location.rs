@@ -13,8 +13,8 @@
 //! There is no small line of "Slide 3 of 11" over the title: it says nothing the person needs while editing. The count is there on demand:
 //! the command `/slide count` says it in the status line ([`where_text`]), and File > Info has the number of slides.
 //!
-//! At the side of the rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo). On a desktop the
-//! groups of the Home tab follow the band.
+//! At the side of the rows stand four buttons of one size in a grid of two by two: the "+" that inserts, the text, a new slide and the
+//! shapes (`insert`: the "+", the text and the shape button open a list). On a desktop the groups of the Home tab follow the band.
 
 use azul::{
     callbacks::{
@@ -36,7 +36,9 @@ use azul_appkit::{
 use crate::{
     app::{command, AppState, BackstagePage, Command, NEW_SLIDE_LAYOUT},
     commands::on_command,
-    ids, limits,
+    ids,
+    insert::Overflow,
+    limits,
 };
 
 /// The tag of the "Presentations" crumb.
@@ -136,6 +138,18 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
     crate::commands::run(&mut data, cmd, &mut info)
 }
 
+/// The four buttons of the band's grid, in the order of its cells: the icon, the key of the name, the command a press runs and why the
+/// button is idle (a key of the resources).
+#[must_use]
+pub(crate) fn quadrant(st: &AppState) -> [(&'static str, &'static str, Command, Option<&'static str>); 4] {
+    [
+        ("add", "azshow-quick-insert", Command::Overflow(Overflow::Insert), None),
+        ("text_format", "azshow-quick-text", Command::Overflow(Overflow::Text), None),
+        ("add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), new_slide_reason(st)),
+        ("category", "azshow-shapes", Command::Overflow(Overflow::Shapes), None),
+    ]
+}
+
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
 pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
@@ -145,15 +159,16 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         .with_on_text(app.clone(), on_title_text as TextInputOnTextInputCallbackType)
         .with_on_key(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
         .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType);
-    // The four buttons of the grid are what the rail has at hand for a slide.
+    // The four buttons of the grid: the "+" that inserts (its list: table, pictures, shapes and charts, text box, video), the text
+    // button (its list changes the selected text), a new slide and the shapes (their list).
     let band =
         HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Edit(title), command_bar::<AppState>(app, st, window_width))
-        .with_buttons(vec![
-            band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), new_slide_reason(st), phone),
-            band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, None, phone),
-            band_icon(app, "play_arrow", "azshow-quick-play", Command::StartShow { from_current: false }, None, phone),
-            band_icon(app, "undo", "azshow-undo", Command::Undo, None, phone),
-        ])
+        .with_buttons(
+            quadrant(st)
+                .into_iter()
+                .map(|(icon, key, cmd, reason)| band_icon(app, icon, key, cmd, reason, phone))
+                .collect::<Vec<Dom>>(),
+        )
         .with_phone(phone);
     if phone {
         band.dom()

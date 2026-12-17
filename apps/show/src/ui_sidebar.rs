@@ -1,9 +1,8 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzShow shares with the other document apps:
 //! the OPEN DECKS (the tabs: a row is marked only when there is news, the sync pie of an unsaved deck and the people glyph of a
 //! shared one; a "New or open" row after them) and the SLIDES of the shown deck. Collapsed it is the 18 px rail: the
-//! open decks' icons at the top, the quick access (the next theme colour: what the Home band's
-//! quadrant of a new slide, the next layout, the show and undo has not) at the bottom, then the
-//! status slot (the shown deck's save, its slide count) and the toggle. A phone's rail holds as many
+//! open decks' icons at the top, the quick access (the next theme colour and the groups of the Insert tab: Tables, Images,
+//! Illustrations, Text, Media) at the bottom, then the toggle (the slide count stands in the status bar; the deck's save is the dot on its icon). A phone's rail holds as many
 //! quick buttons as its window's height leaves room for (`azul_appkit::rail_budget`).
 //!
 //! What the rows are and how their tags are told apart is `nav.rs` and azlin-appkit's `docs`; the
@@ -14,9 +13,10 @@
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
     css::ColorU,
+    str::String as AzString,
     widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow,
-        SidebarSection, SidebarState, SidebarStatus, SidebarSurface,
+        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection, SidebarState,
+        SidebarSurface, SidebarToolPlace,
     },
 };
 use azul_appkit::{
@@ -49,9 +49,6 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
     if let Some(ed) = st.editor() {
         sidebar = sidebar.with_section(slides_section(ed, still_loading(st, ed)));
-        for status in statuses(st, ed) {
-            sidebar = sidebar.with_status(status);
-        }
     }
     sidebar
 }
@@ -67,7 +64,7 @@ pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) ->
 #[must_use]
 pub(crate) fn quick_state(quick: Quick, st: &AppState) -> SidebarQuickState {
     let ready = match quick {
-        Quick::ThemeColour => st.editor().is_some(),
+        Quick::ThemeColour | Quick::Insert(_) => st.editor().is_some(),
     };
     if ready {
         SidebarQuickState::Plain
@@ -77,7 +74,8 @@ pub(crate) fn quick_state(quick: Quick, st: &AppState) -> SidebarQuickState {
 }
 
 /// The rail's quick-access buttons, in the order of [`SHOW_QUICK`] (the last is the nearest to the
-/// thumb). The theme colour's button carries a bar of the deck's accent.
+/// thumb). The theme colour's button carries a bar of the deck's accent; the groups of the Insert tab are in the expanded sidebar too,
+/// under the title "Insert".
 fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
     SHOW_QUICK
         .iter()
@@ -85,6 +83,10 @@ fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
             let action = SidebarQuickAction::create(label(quick.key()), quick.icon())
                 .with_tag(quick.tag())
                 .with_state(quick_state(*quick, st));
+            let action = match quick {
+                Quick::Insert(_) => action.with_group(AzString::from(t("azshow-quick-insert"))).with_place(SidebarToolPlace::Both),
+                Quick::ThemeColour => action,
+            };
             match (quick, st.editor()) {
                 (Quick::ThemeColour, Some(ed)) => {
                     let c = ed.deck.theme.colors.accent;
@@ -101,11 +103,12 @@ fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
         .collect()
 }
 
-/// The command a tap on a quick button runs: the very command of the ribbon's button.
+/// The command a tap on a quick button runs: the very command of the ribbon's button (a group with several actions opens its list).
 #[must_use]
 pub(crate) fn quick_command(quick: Quick) -> Command {
     match quick {
         Quick::ThemeColour => Command::NextTheme,
+        Quick::Insert(group) => group.command(),
     }
 }
 
@@ -154,17 +157,6 @@ fn slides_section(ed: &Editor, loading: usize) -> SidebarSection {
     SidebarSection::create(label("azshow-slides")).with_rows(rows)
 }
 
-/// What the status slot holds: the shown deck's save (a pie) and its slide count (a badge). The
-/// slot is the app's data: nothing here is the widget's.
-fn statuses(st: &AppState, ed: &Editor) -> Vec<SidebarStatus> {
-    let count = ed.deck.slides.len();
-    vec![
-        docs_ui::sync_status(st.sync_of(st.active)),
-        SidebarStatus::badge(label("azshow-status-slides-label"), count.to_string(), PieTone::Accent)
-            .with_detail(t_args("azshow-status-slides-detail", &[("count", Arg::from(count))])),
-    ]
-}
-
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.
 fn after_choice(st: &mut AppState) {
     if st.phone && st.sidebar == SidebarState::Expanded {
@@ -178,17 +170,6 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
         DocEvent::Switch(index) => commands::run(data, Command::SwitchDeck(index), info),
         DocEvent::New => commands::run(data, Command::OpenBackstage(BackstagePage::Open), info),
         DocEvent::Collab { index, on } => commands::run(data, Command::Collab(index, on), info),
-        DocEvent::Status(index) => {
-            let Some(mut st) = data.downcast_mut::<AppState>() else {
-                return Update::DoNothing;
-            };
-            let Some(d) = st.open.get(index) else {
-                return Update::DoNothing;
-            };
-            let said = docs_ui::status_notice(&d.editor.deck.title, d.sync(), d.collab);
-            st.message = said;
-            Update::RefreshDom
-        }
         DocEvent::Menu(index) => {
             let Some(mut st) = data.downcast_mut::<AppState>() else {
                 return Update::DoNothing;

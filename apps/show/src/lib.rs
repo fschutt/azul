@@ -39,6 +39,7 @@ pub mod flow;
 pub mod flow_doc;
 pub mod flow_view;
 pub mod ids;
+pub mod insert;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
@@ -68,8 +69,10 @@ pub mod text;
 mod text_edit;
 pub mod themes;
 mod ui_frame;
+mod ui_insert;
 mod ui_location;
 mod ui_notes;
+mod ui_section;
 mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;

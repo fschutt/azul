@@ -108,18 +108,6 @@ pub fn save_icon_name(sync: DocSync) -> AzString {
     AzString::from(format!("{}: {}", t(sync.key()), t(sync.detail_key())))
 }
 
-/// The sentence a notice says when a document's sync pie is pressed: what the state means, and where collaboration stands (UI only,
-/// until the sync kit exists).
-#[must_use]
-pub fn status_notice(title: &str, sync: DocSync, collab: bool) -> String {
-    let mut said = format!("{title}: {}", t(sync.detail_key()));
-    if collab {
-        said.push(' ');
-        said.push_str(&t(docs::COLLAB_NOTE_KEY));
-    }
-    said
-}
-
 /// What the sidebar reported about the open documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocEvent {
@@ -129,8 +117,6 @@ pub enum DocEvent {
     New,
     /// The collaboration icon of this document was pressed; `on` is the state asked for.
     Collab { index: usize, on: bool },
-    /// The sync pie of this document was pressed: the app says what it means.
-    Status(usize),
     /// This document's row was pressed and held (a phone's long press: its quick actions).
     Menu(usize),
 }
@@ -144,7 +130,6 @@ pub fn doc_event(event: &SidebarEvent) -> Option<DocEvent> {
         SidebarEventKind::RowClicked if event.tag == docs::NEW_TAG => Some(DocEvent::New),
         SidebarEventKind::RowClicked => index.map(DocEvent::Switch),
         SidebarEventKind::RowCollabToggled => index.map(|index| DocEvent::Collab { index, on: event.expand }),
-        SidebarEventKind::RowStatusClicked => index.map(DocEvent::Status),
         SidebarEventKind::RowLongPressed => index.map(DocEvent::Menu),
         _ => None,
     }

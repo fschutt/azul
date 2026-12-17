@@ -66,13 +66,13 @@ fn every_tab_names_an_icon_for_the_pills_of_a_phone() {
 }
 
 #[test]
-fn home_holds_the_slides_the_clipboard_the_text_the_shapes_and_how_they_are_arranged() {
+fn home_holds_the_clipboard_the_slides_the_text_the_drawing_and_the_editing_in_that_order() {
     let _words = crate::l10n::in_english();
     let st = state();
     let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert_eq!(
         labels(&tabs[1]),
-        vec!["Slides", "Layout", "Clipboard", "Font", "Paragraph", "Shapes", "Arrange", "Editing"]
+        vec!["Clipboard", "Slides", "Font", "Paragraph", "Drawing", "Editing"]
     );
 }
 

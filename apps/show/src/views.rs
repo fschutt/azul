@@ -18,15 +18,18 @@ use azul::{
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
     widgets::{
-        AdornerFrame, AdornerItem, Button, NumberInput, NumberInputState, OnTextInputReturn, RichTextEditorState,
+        AdornerFrame, AdornerItem, Button, ButtonType, NumberInput, NumberInputState, OnTextInputReturn, RichTextEditorState,
         SelectionAdorner, SelectionAdornerEvent, SelectionAdornerEventKind, SliderState, StatusBar, StatusBarSegment,
-        StatusBarView, StatusBarViewSwitcher, StatusBarZoom, TextArea, TextAreaState, TextInput, TextInputState,
+        StatusBarView, StatusBarViewSwitcher, StatusBarZoom, TextArea, TextAreaState, TextInputState,
         TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent, ThumbnailStripEventKind,
         ThumbnailStripLayout,
     },
 };
 
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    edit_line::EditLine,
+    l10n::{t, t_args, Arg},
+};
 
 use crate::{
     app::{command, AppState, Command, OpenDeck, Play, TransitionFrom, View, NEW_SLIDE_LAYOUT},
@@ -84,8 +87,46 @@ pub fn strip(app: &RefAny, d: &OpenDeck, layout: ThumbnailStripLayout, width: f3
         .with_active(ed.current)
         .with_thumb_size(width, height)
         .with_accessibility_name(s("azshow-slides"))
+        .with_rename_sections(true)
         .with_on_event(app.clone(), on_strip_event as ThumbnailStripOnEventCallbackType)
         .dom()
+}
+
+/// The widest a slide of the organizing view is, px: wide enough to read, narrow enough that one column stays a column on a wide screen.
+pub const SORTER_MAX_SLIDE_PX: f32 = 480.0;
+/// The narrowest, px.
+pub const SORTER_MIN_SLIDE_PX: f32 = 160.0;
+
+/// How wide a slide of the organizing view is in a view `room_width` px wide: the room less the padding, the number column and the
+/// indent of a section, between the two limits above.
+#[must_use]
+pub fn sorter_slide_width(room_width: f32) -> f32 {
+    (room_width - 16.0 - 24.0 - 16.0 - 16.0 - 8.0).clamp(SORTER_MIN_SLIDE_PX, SORTER_MAX_SLIDE_PX)
+}
+
+/// The organizing view (the slide sorter): the slides in ONE endless column that scrolls, a section as a header with a fold control and
+/// a pen, its slides indented under it, and a plus at the end of the column that adds a slide.
+#[must_use]
+pub fn sorter(app: &RefAny, st: &AppState, d: &OpenDeck, room_width: f32) -> Dom {
+    let width = sorter_slide_width(room_width);
+    let mut add = Button::with_type(s(""), ButtonType::Link)
+        .with_icon(s("add"))
+        .with_on_click(command(app, Command::NewSlide(NEW_SLIDE_LAYOUT)), on_command as ButtonOnClickCallbackType);
+    if let Some(reason) = crate::ui_location::new_slide_reason(st) {
+        add = add.with_disabled(s(reason));
+    }
+    Dom::create_div()
+        .with_id(crate::ids::SORTER)
+        .with_css(
+            "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px; overflow-y: auto; \
+             overflow-x: hidden; padding: 8px 8px 24px 8px;",
+        )
+        .with_child(strip(app, d, ThumbnailStripLayout::Column, width).with_css("flex-grow: 0; flex-shrink: 0; overflow-y: visible;"))
+        .with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: row; justify-content: center; flex-shrink: 0; padding: 8px 0px;")
+                .with_child(add.dom().with_id(crate::ids::SORTER_ADD).with_accessibility_name(s("azshow-new-slide"))),
+        )
 }
 
 /// The rail's and the sorter's events.
@@ -126,6 +167,12 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
         }
         ThumbnailStripEventKind::Delete => ed.delete_slides(),
         ThumbnailStripEventKind::SectionToggled => ed.toggle_fold(event.index),
+        // the pen of a header: its title is typed in the row over the slides
+        ThumbnailStripEventKind::SectionRename => {
+            if let Some(slide) = ed.deck.slides.get(event.index) {
+                st.renaming_section = Some((slide.id, slide.section.clone().unwrap_or_default()));
+            }
+        }
         ThumbnailStripEventKind::SelectAll => ed.rail_select_all(),
         // The rail of the slides is not windowed, so no scroll of it is ever sent.
         ThumbnailStripEventKind::Scroll => return Update::DoNothing,
@@ -576,12 +623,39 @@ pub fn next_cell(shape: &[usize], row: usize, col: usize, back: bool) -> Option<
 
 // ==== Notes ====
 
-/// The field of the shown slide's speaker notes: in the pane, and on the notes page.
+/// The box of the notes field: no border and no background (the card under it is the surface), as tall as four lines to start with, and
+/// Calmet UI Italic, the face of a hint ([`azul_appkit::typeface::HINT_TEXT_CSS`]).
+#[must_use]
+pub fn notes_box_css() -> String {
+    format!(
+        "position: relative; cursor: text; box-sizing: border-box; flex-grow: 1; height: 96px; min-height: 96px; padding: 4px 2px; \
+         border: none; background: transparent; overflow-x: hidden; overflow-y: auto; text-align: left; white-space: pre-wrap; \
+         font-size: 15px; color: system:text; {}",
+        azul_appkit::typeface::HINT_TEXT_CSS
+    )
+}
+
+/// The text of the notes field: the same face as its box, wrapping long lines.
+#[must_use]
+pub fn notes_line_css() -> String {
+    format!(
+        "display: block; flex-grow: 0; position: relative; font-size: 15px; color: system:text; white-space: pre-wrap; {}",
+        azul_appkit::typeface::HINT_TEXT_CSS
+    )
+}
+
+/// The ink of the hint of an empty notes field.
+pub const NOTES_HINT_CSS: &str = "color: system:secondary-text;";
+
+/// The field of the shown slide's speaker notes: in the pane, and on the notes page. Its hint says what the field is for ("Speaker
+/// notes") and goes when the first letter is typed; hint and notes are Calmet UI Italic.
 #[must_use]
 pub fn notes_field(app: &RefAny, notes: &str) -> Dom {
     TextArea::create()
         .with_text(s(notes))
         .with_placeholder(s("azshow-notes-prompt"))
+        .with_container_style(azul_appkit::edit_line::bare_style(&notes_box_css()))
+        .with_label_style(azul_appkit::edit_line::bare_style_with_hint(&notes_line_css(), NOTES_HINT_CSS))
         .with_accessibility_name(s("azshow-notes"))
         .with_on_text_input(app.clone(), on_notes_input as TextAreaOnTextInputCallbackType)
         .with_on_focus_lost(app.clone(), on_notes_done as TextAreaOnFocusLostCallbackType)
@@ -676,9 +750,15 @@ fn text_of(slide: &Slide, role: PlaceholderRole) -> Option<String> {
     slide.placeholder(role).and_then(|e| e.body()).map(TextBody::text)
 }
 
-/// The outline: every slide's number and title, its body's lines under it.
+/// The DOM id of the title line of slide `index` in the outline.
 #[must_use]
-pub fn outline(app: &RefAny, ed: &Editor) -> Dom {
+pub fn outline_title_id(index: usize) -> String {
+    format!("{}{index}", crate::ids::OUTLINE_TITLE_PREFIX)
+}
+
+/// The outline: every slide's number and title (a line with the pen in front: the title can be changed), its body's lines under it.
+#[must_use]
+pub fn outline(app: &RefAny, ed: &Editor, phone: bool) -> Dom {
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; overflow-y: auto; padding: 8px;");
     for (i, slide) in ed.deck.slides.iter().enumerate() {
@@ -700,12 +780,14 @@ pub fn outline(app: &RefAny, ed: &Editor) -> Dom {
                             .dom(),
                     )
                     .with_child(
-                        TextInput::create()
-                            .with_text(s(&slide.title()))
-                            .with_placeholder(s("azshow-outline-title"))
-                            .with_accessibility_name(s(&t_args("azshow-outline-slide-title", &[("n", Arg::from((i + 1).to_string()))])))
-                            .with_on_focus_lost(field(PlaceholderRole::Title), on_outline_title as TextInputOnFocusLostCallbackType)
-                            .dom(),
+                        EditLine::create(
+                            &outline_title_id(i),
+                            &slide.title(),
+                            &t_args("azshow-outline-slide-title", &[("n", Arg::from((i + 1).to_string()))]),
+                        )
+                        .with_placeholder("azshow-outline-title")
+                        .with_on_focus_lost(field(PlaceholderRole::Title), on_outline_title as TextInputOnFocusLostCallbackType)
+                        .dom(phone),
                     ),
             );
         let body_role = [PlaceholderRole::Body, PlaceholderRole::Subtitle]

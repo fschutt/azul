@@ -856,6 +856,12 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             s.ribbon_tab = *i;
             return Update::RefreshDom;
         }
+        C::Overflow(list) => {
+            if s.editor().is_none() {
+                return Update::DoNothing;
+            }
+            return crate::ui_insert::open(info, app, s, *list);
+        }
         C::PresenterMonitor(choice) => {
             s.presenter_monitor = *choice;
             if let Some(kit_ref) = s.kit.as_ref() {
@@ -963,6 +969,27 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             if let Some(ed) = s.editor_mut() {
                 if ed.rename(&title) {
                     println!("AZSHOW_RENAMED {title}");
+                }
+            }
+            return Update::RefreshDom;
+        }
+        C::RenameSection(slide_id, typed) => {
+            s.renaming_section = None;
+            let title = match limits::clean_title(&typed) {
+                limits::Title::Kept(title) => title,
+                limits::Title::Cut(title) => {
+                    s.message = t_args("azshow-title-cut", &[("count", Arg::from(limits::MAX_TITLE_CHARS))]);
+                    title
+                }
+                limits::Title::Blank => {
+                    s.message = t("azshow-section-blank");
+                    return Update::RefreshDom;
+                }
+            };
+            if let Some(ed) = s.editor_mut() {
+                if ed.rename_section_of(slide_id, &title) {
+                    let place = ed.deck.slides.iter().position(|sl| sl.id == slide_id).map_or(0, |at| at + 1);
+                    println!("AZSHOW_SECTION {place} {title}");
                 }
             }
             return Update::RefreshDom;

@@ -1,7 +1,8 @@
-//! The quick access of the collapsed rail: the one button AzShow keeps within a thumb's reach (the next theme colour), as plain Rust (no
-//! azul types, tested without a window). A new slide, the next layout, the show and undo are the four buttons of the Home band's
-//! quadrant, so the rail does not offer them again. `ui_sidebar` builds the widgets from this and runs what a tap on one of them asks
-//! for.
+//! The quick access of the sidebar: the next theme colour and the groups of the Insert tab (Tables, Images, Illustrations, Text, Media),
+//! as plain Rust (no azul types, tested without a window). A group with one action runs it at once, Illustrations opens its list
+//! (`insert`). A new slide, the shapes, the text and the "+" of the groups are the four buttons of the Home band's quadrant, so the
+//! rail offers the groups as the other way to the same actions. `ui_sidebar` builds the widgets from this and runs what a tap on one of
+//! them asks for.
 //!
 //! The rail anchors the buttons at the bottom, in the order of [`SHOW_QUICK`]: the LAST is the nearest to the thumb of a right-handed
 //! hand holding the phone upright. Their tags are below [`TAG_LIMIT`], the range azlin-appkit leaves to the quick buttons of an app.
@@ -10,16 +11,27 @@
 /// formatting button of the writing apps is below it too).
 pub const TAG_LIMIT: usize = 1000;
 
+use crate::insert::Group;
+
 /// A button of the rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quick {
     /// The deck takes the next theme (the next accent colour).
     ThemeColour,
+    /// A group of the Insert tab: its action, or the list of its actions.
+    Insert(Group),
 }
 
 /// The buttons in the order the rail draws them, top to bottom: the last is the nearest to the
 /// thumb.
-pub static SHOW_QUICK: [Quick; 1] = [Quick::ThemeColour];
+pub static SHOW_QUICK: [Quick; 6] = [
+    Quick::ThemeColour,
+    Quick::Insert(Group::Tables),
+    Quick::Insert(Group::Images),
+    Quick::Insert(Group::Illustrations),
+    Quick::Insert(Group::Text),
+    Quick::Insert(Group::Media),
+];
 
 impl Quick {
     /// The tag the sidebar reports for this button (below [`TAG_LIMIT`]).
@@ -27,16 +39,14 @@ impl Quick {
     pub const fn tag(self) -> usize {
         match self {
             Self::ThemeColour => 0,
+            Self::Insert(group) => 1 + group.index(),
         }
     }
 
     /// The button a reported tag names; `None` for any other tag.
     #[must_use]
-    pub const fn of_tag(tag: usize) -> Option<Self> {
-        match tag {
-            0 => Some(Self::ThemeColour),
-            _ => None,
-        }
+    pub fn of_tag(tag: usize) -> Option<Self> {
+        SHOW_QUICK.iter().copied().find(|quick| quick.tag() == tag)
     }
 
     /// The Material icon of the button.
@@ -44,6 +54,7 @@ impl Quick {
     pub const fn icon(self) -> &'static str {
         match self {
             Self::ThemeColour => "palette",
+            Self::Insert(group) => group.icon(),
         }
     }
 
@@ -52,6 +63,7 @@ impl Quick {
     pub const fn key(self) -> &'static str {
         match self {
             Self::ThemeColour => "azshow-quick-next-theme",
+            Self::Insert(group) => group.button_key(),
         }
     }
 }

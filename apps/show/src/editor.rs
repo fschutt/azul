@@ -249,6 +249,31 @@ impl Editor {
         self.slide_mut().section = Some(title.to_string());
     }
 
+    /// The section that starts at slide `index` takes `title`; `false` when no section starts there (or the title is the same).
+    pub fn rename_section(&mut self, index: usize, title: &str) -> bool {
+        let same = self.deck.slides.get(index).and_then(|s| s.section.as_deref()).map_or(true, |t| t == title);
+        if same {
+            return false;
+        }
+        self.checkpoint();
+        match self.deck.slides.get_mut(index) {
+            Some(slide) => {
+                slide.section = Some(title.to_string());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// [`Self::rename_section`] for the section that starts at the slide with id `slide_id`, wherever that slide stands now: the title was
+    /// typed over a stretch of time in which slides may have been added, moved or removed. A slide that is gone is not renamed.
+    pub fn rename_section_of(&mut self, slide_id: u64, title: &str) -> bool {
+        match self.deck.slides.iter().position(|s| s.id == slide_id) {
+            Some(index) => self.rename_section(index, title),
+            None => false,
+        }
+    }
+
     /// Folds or unfolds the section starting at slide `index` in the rail.
     pub fn toggle_fold(&mut self, index: usize) {
         let Some(id) = self.deck.slides.get(index).map(|s| s.id) else {

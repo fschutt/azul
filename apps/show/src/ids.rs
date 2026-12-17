@@ -29,6 +29,15 @@ pub const PANE_CLOSE: AzString = AzString::from_const_str("__azshow_pane_close")
 /// The column of the notes pages on the notes page view.
 pub const NOTES_PAGE: AzString = AzString::from_const_str("__azshow_notes_page");
 
+/// The organizing view: the endless column of slides.
+pub const SORTER: AzString = AzString::from_const_str("__azshow_sorter");
+/// The plus at the end of the organizing view's column.
+pub const SORTER_ADD: AzString = AzString::from_const_str("__azshow_sorter_add");
+/// The line where the title of a section is typed (over the slides).
+pub const SECTION_NAME: AzString = AzString::from_const_str("__azshow_section-name");
+/// The prefix of the title line of a slide in the outline: `__azshow_outline-title-<slide index>`.
+pub const OUTLINE_TITLE_PREFIX: &str = "__azshow_outline-title-";
+
 /// The prefix of a text box's ids: `__azshow_tb<element>` is its host (the
 /// contenteditable root), `__azshow_tb<element>-<paragraph>` a paragraph.
 pub const TEXT_PREFIX: &str = "__azshow_tb";

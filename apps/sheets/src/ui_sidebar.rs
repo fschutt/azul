@@ -275,11 +275,6 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
                 s.message = if on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
             }
         }
-        DocEvent::Status(index) => {
-            if let Some((title, sync, collab)) = s.id_at(index).and_then(|id| s.row_of(&id)) {
-                s.message = docs_ui::status_notice(&title, sync, collab);
-            }
-        }
         DocEvent::Menu(index) => s.sheet_book = s.id_at(index),
     })
 }

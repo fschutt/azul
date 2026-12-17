@@ -19,7 +19,6 @@ use azul::{
     },
 };
 use azul_appkit::{
-    docs::DocSync,
     docs_ui::{self, DocEvent},
     flow::{self, Quick},
     l10n::{label, t_args, Arg},
@@ -139,13 +138,6 @@ fn pages_section(doc: &model::DocumentModel) -> SidebarSection {
     SidebarSection::create(label("azwriter-pages-title")).with_rows(rows)
 }
 
-/// The sentence the notice says when a document's sync pie is pressed: what the state means, and
-/// where collaboration stands (UI only, until the sync kit exists).
-#[must_use]
-pub(crate) fn status_notice(title: &str, sync: DocSync, collab: bool) -> String {
-    docs_ui::status_notice(title, sync, collab)
-}
-
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.
 fn after_choice(st: &mut AppState) {
     if st.phone && st.sidebar == SidebarState::Expanded {
@@ -159,17 +151,6 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
         DocEvent::Switch(index) => commands::run(data, Command::Switch(index), info),
         DocEvent::New => commands::run(data, Command::OpenBackstage(BackstagePage::Open), info),
         DocEvent::Collab { index, on } => commands::run(data, Command::Collab(index, on), info),
-        DocEvent::Status(index) => {
-            let Some(mut st) = data.downcast_mut::<AppState>() else {
-                return Update::DoNothing;
-            };
-            let Some(doc) = st.open.get(index) else {
-                return Update::DoNothing;
-            };
-            let said = status_notice(&doc.title(), st.sync_of(index), doc.collab);
-            st.notice = said;
-            Update::RefreshDom
-        }
         DocEvent::Menu(index) => {
             let Some(mut st) = data.downcast_mut::<AppState>() else {
                 return Update::DoNothing;

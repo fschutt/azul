@@ -10,6 +10,7 @@ use super::*;
 use crate::{
     app::OpenDeck,
     args::Args,
+    insert::{Group, Overflow},
     model::{Deck, LayoutKind, PlaceholderRole, SlideSize, Theme},
     quick::TAG_LIMIT,
 };
@@ -75,8 +76,8 @@ fn every_open_deck_is_a_row_and_only_news_is_marked_on_it() {
     assert_eq!(rows[0].tag, docs::doc_tag(0));
     assert_eq!(rows[1].tag, docs::doc_tag(1));
     assert!(!rows[0].selected && rows[1].selected, "the shown deck is the selected row");
-    assert!(!rows[0].has_pie(), "saved: no pie, a saved deck has nothing to say");
-    assert!(rows[1].has_pie() && rows[1].pie_fraction < 1.0, "changed: a wedge");
+    assert!(rows[0].has_pie() && rows[0].pie_tone == azul::widgets::PieTone::Good, "saved: the green dot");
+    assert!(rows[1].has_pie() && rows[1].pie_tone == azul::widgets::PieTone::Warning, "changed: the yellow dot");
     assert_eq!(rows[0].collab, SidebarCollab::None, "not shared: no invitation");
     assert_eq!(rows[1].collab, SidebarCollab::On, "shared: the people glyph");
     assert_eq!(rows[0].tooltip.as_str(), "release.show, Saved", "the state stays in the name");
@@ -131,16 +132,29 @@ fn a_deck_of_more_slides_than_the_cap_lists_the_cap_and_says_how_many_it_leaves_
 }
 
 #[test]
-fn the_rails_quick_access_is_the_theme_colour_alone_and_nothing_stands_twice() {
+fn the_rails_quick_access_is_the_theme_colour_and_the_groups_of_the_insert_tab_in_the_order_of_the_tab() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
     let labels: Vec<&str> = quick.iter().map(|q| q.label.as_str()).collect();
-    assert_eq!(labels, vec!["Next theme color"], "a new slide, the next layout, the show and undo are the band's quadrant");
-    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::ThemeColour.tag()));
+    assert_eq!(labels, vec!["Next theme color", "Table", "Pictures", "Illustrations", "Text Box", "Video"]);
+    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Insert(Group::Media).tag()), "the last is the nearest to the thumb");
     assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
     assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");
+}
+
+#[test]
+fn the_insert_groups_are_in_the_rail_and_in_the_expanded_sidebar_under_the_title_insert_and_the_theme_colour_is_in_the_rail_only() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.open.push(deck("a", "d", &["Title"]));
+    let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
+    assert_eq!(quick[0].place, SidebarToolPlace::Rail);
+    for tool in &quick[1..] {
+        assert_eq!(tool.place, SidebarToolPlace::Both, "{}", tool.label.as_str());
+        assert_eq!(tool.group.as_str(), "Insert");
+    }
 }
 
 #[test]
@@ -177,6 +191,14 @@ fn the_theme_colour_button_carries_a_bar_of_the_decks_accent() {
 #[test]
 fn the_quick_button_runs_the_command_of_the_ribbon() {
     assert_eq!(quick_command(Quick::ThemeColour), Command::NextTheme);
+    assert_eq!(quick_command(Quick::Insert(Group::Tables)), Command::Table);
+    assert_eq!(quick_command(Quick::Insert(Group::Images)), Command::Picture);
+    assert_eq!(quick_command(Quick::Insert(Group::Media)), Command::Video);
+    assert_eq!(
+        quick_command(Quick::Insert(Group::Illustrations)),
+        Command::Overflow(Overflow::Group(Group::Illustrations)),
+        "a group with several actions opens its list"
+    );
 }
 
 #[test]
@@ -191,18 +213,15 @@ fn a_short_phone_with_no_room_for_a_quick_button_has_none_and_the_rest_of_the_si
 }
 
 #[test]
-fn the_status_slot_holds_the_shown_decks_save_and_its_slide_count() {
+fn the_sidebar_has_no_status_slot_and_the_decks_save_is_the_dot_on_its_icon() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["One", "Two", "Three"]));
     let sidebar = build(&st, &RefAny::new(()));
-    let statuses = sidebar.statuses.as_slice();
-    assert_eq!(statuses.len(), 2);
-    assert_eq!(statuses[0].text.as_str(), "Saved");
-    assert_eq!(statuses[1].text.as_str(), "3", "three slides");
+    assert!(sidebar.statuses.as_slice().is_empty(), "the slide count stands in the status bar, not in the sidebar");
     st.open[0].saving = true;
     let again = build(&st, &RefAny::new(()));
-    assert_eq!(again.statuses.as_slice()[0].text.as_str(), "Saving");
+    assert_eq!(rows_of(&again, 0)[0].pie_tone, azul::widgets::PieTone::Warning, "being written: the yellow dot");
 }
 
 #[test]

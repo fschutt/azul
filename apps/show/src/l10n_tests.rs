@@ -45,11 +45,11 @@ fn the_words_of_the_window_the_rail_and_the_pane_speak_german_too() {
     let _words = crate::l10n::in_english();
     assert_eq!(t("azshow-tab-present"), "PRESENT");
     assert_eq!(t("azshow-quick-next-layout"), "Next layout");
-    assert_eq!(t("azshow-pane-notes"), "Notes");
+    assert_eq!(t("azshow-pane-find"), "Find and replace");
     let _language = set_locale("de-DE");
     assert_eq!(t("azshow-tab-present"), "PR\u{c4}SENTIEREN");
     assert_eq!(t("azshow-quick-next-layout"), "N\u{e4}chstes Layout");
-    assert_eq!(t("azshow-pane-notes"), "Notizen");
+    assert_eq!(t("azshow-pane-find"), "Suchen und Ersetzen");
     let _language = set_locale("en-US");
 }
 

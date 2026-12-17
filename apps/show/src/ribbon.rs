@@ -211,32 +211,10 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
     let accent2 = ed.map_or(Color::rgb(0xc5, 0x5a, 0x11), |e| e.deck.theme.colors.accent2);
     let ink = ed.map_or(Color::rgb(0x26, 0x26, 0x26), |e| e.deck.theme.colors.text);
 
-    // the slides, the clipboard, the text, the shapes and how they stand on each other
+    // the groups of the Home tab of a presentation program, in its order: the clipboard, the slides (with the layouts), the font, the
+    // paragraph and the drawing (the shapes, how they stand on each other and their quick styles); the editing group is last
     RibbonTab::create(s(TABS[1]))
         .with_icon(TAB_ICONS[1])
-        .with_group(group(
-            "azshow-slides",
-            vec![
-                large(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT)),
-                column(vec![
-                    small(app, "restart_alt", "azshow-reset", Command::ResetSlide),
-                    small(app, "segment", "azshow-section", Command::AddSection),
-                    small(app, "visibility_off", "azshow-hide-slide", Command::ToggleHidden),
-                ]),
-            ],
-        ))
-        .with_group(
-            group(
-                "azshow-layout",
-                vec![gallery(
-                    app,
-                    GalleryKind::Layout,
-                    LayoutKind::ALL.iter().map(|l| layout_cell(*l)).collect(),
-                    layout_index,
-                )],
-            )
-            .with_fills_space(false),
-        )
         .with_group(group(
             "azshow-clipboard",
             vec![
@@ -248,6 +226,26 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
                 ]),
             ],
         ))
+        .with_group(
+            group(
+                "azshow-slides",
+                vec![
+                    large(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT)),
+                    gallery(
+                        app,
+                        GalleryKind::Layout,
+                        LayoutKind::ALL.iter().map(|l| layout_cell(*l)).collect(),
+                        layout_index,
+                    ),
+                    column(vec![
+                        small(app, "restart_alt", "azshow-reset", Command::ResetSlide),
+                        small(app, "segment", "azshow-section", Command::AddSection),
+                        small(app, "visibility_off", "azshow-hide-slide", Command::ToggleHidden),
+                    ]),
+                ],
+            )
+            .with_fills_space(false),
+        )
         .with_group(group(
             "azshow-font",
             vec![column(vec![
@@ -288,22 +286,19 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
             ])],
         ))
         .with_group(group(
-            "azshow-shapes",
-            vec![column(
-                ShapeKind::ALL
-                    .chunks(3)
-                    .map(|three| {
-                        row(three
-                            .iter()
-                            .map(|k| icon_button(app, k.icon(), &word("shape", k.label()), Command::Shape(*k), false))
-                            .collect())
-                    })
-                    .collect(),
-            )],
-        ))
-        .with_group(group(
-            "azshow-arrange",
+            "azshow-drawing",
             vec![
+                column(
+                    ShapeKind::ALL
+                        .chunks(3)
+                        .map(|three| {
+                            row(three
+                                .iter()
+                                .map(|k| icon_button(app, k.icon(), &word("shape", k.label()), Command::Shape(*k), false))
+                                .collect())
+                        })
+                        .collect(),
+                ),
                 column(vec![
                     small(app, "flip_to_front", "azshow-bring-front", Command::Arrange(ZOrder::BringToFront)),
                     small(app, "flip_to_back", "azshow-send-back", Command::Arrange(ZOrder::SendToBack)),
