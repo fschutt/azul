@@ -94,12 +94,15 @@ fn summary_html(summary: &str) -> String {
     }
 }
 
-fn look_words(look: Look) -> String {
-    format!(
-        "{} style, {} theme",
-        if look.flora { "Flora" } else { "Flat" },
-        if look.dark { "dark" } else { "light" }
-    )
+/// The alternative text of a picture of a widget: the widget, the style and the theme, in the words of the reader's language.
+fn shot_alt(class: &str, look: Look) -> String {
+    let key = if look.dark { "wg-shot-alt-dark" } else { "wg-shot-alt-light" };
+    crate::l10n::attr(key, &[("widget", class), ("style", if look.flora { "Flora" } else { "Flat" })])
+}
+
+/// A label that names a widget: `wg-api-label`, `wg-link-label` or `wg-code-label` of `doc/l10n/en/widgets.ftl`.
+fn widget_label(key: &str, class: &str) -> String {
+    crate::l10n::attr(key, &[("widget", class)])
 }
 
 /// The words on the button that copies the address of a card. Its accessible name adds the widget: `Copy link to Button`.
@@ -116,7 +119,8 @@ pub fn card_id(class: &str) -> String {
 #[must_use]
 pub fn link_html(class: &str) -> String {
     format!(
-        "<button type=\"button\" class=\"wg-link\" aria-label=\"{LINK_LABEL} to {class}\">{LINK_LABEL}</button>"
+        "<button type=\"button\" class=\"wg-link\" aria-label=\"{}\">{LINK_LABEL}</button>",
+        widget_label("wg-link-label", class)
     )
 }
 
@@ -127,14 +131,15 @@ fn gap_card_html(card: &Card, reason: &str, class_href: &dyn Fn(&str) -> String)
     format!(
         r##"    <article class="wg-card wg-gap" id="{id}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h3 id="h-{class}"><a href="#{id}">{class}</a></h3>
-        <a class="wg-api" href="{api}" aria-label="{class} in the API reference">API reference</a>
+        <h3 id="h-{class}" data-i18n-code><a href="#{id}">{class}</a></h3>
+        <a class="wg-api" href="{api}" aria-label="{api_label}">API reference</a>
         {link}
 {summary}      </header>
       <p class="wg-note">No picture and no code: {reason}</p>
     </article>
 "##,
         link = link_html(class),
+        api_label = widget_label("wg-api-label", class),
         summary = summary_html(&card.summary),
         reason = inline(reason),
     )
@@ -151,13 +156,13 @@ fn card_html(card: &Card, class_href: &dyn Fn(&str) -> String) -> String {
     for s in &card.shots {
         let _ = writeln!(
             shots,
-            r#"        <div class="wg-shot" data-look="{look}" style="background:{ground}"><img src="{UI_PATH}/{IMAGE_DIR}/{file}" width="{w}" height="{h}" loading="lazy" decoding="async" alt="{class} widget, {words}"></div>"#,
+            r#"        <div class="wg-shot" data-look="{look}" style="background:{ground}"><img src="{UI_PATH}/{IMAGE_DIR}/{file}" width="{w}" height="{h}" loading="lazy" decoding="async" alt="{alt}"></div>"#,
             look = s.look.name(),
             ground = esc(&s.ground),
             file = esc(&s.file),
             w = s.width,
             h = s.height,
-            words = look_words(s.look),
+            alt = shot_alt(class, s.look),
         );
     }
     let stage = match &card.blank {
@@ -170,14 +175,16 @@ fn card_html(card: &Card, class_href: &dyn Fn(&str) -> String) -> String {
     format!(
         r##"    <article class="wg-card" id="{id}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h3 id="h-{class}"><a href="#{id}">{class}</a></h3>
-        <a class="wg-api" href="{api}" aria-label="{class} in the API reference">API reference</a>
+        <h3 id="h-{class}" data-i18n-code><a href="#{id}">{class}</a></h3>
+        <a class="wg-api" href="{api}" aria-label="{api_label}">API reference</a>
         {link}
 {summary}      </header>
-{stage}      <section class="wg-code" aria-label="{class} code"></section>
+{stage}      <section class="wg-code" aria-label="{code_label}"></section>
     </article>
 "##,
         link = link_html(class),
+        api_label = widget_label("wg-api-label", class),
+        code_label = widget_label("wg-code-label", class),
         summary = summary_html(&card.summary),
     )
 }
