@@ -178,3 +178,67 @@ fn only_a_struct_without_a_create_of_its_own_is_built_from_its_fields() {
         assert!(owning_record_shapes(s, ir(), &config).is_none(), "{own} keeps its own create");
     }
 }
+
+/// The text between `from` and the first `to` after it.
+fn between<'a>(src: &'a str, from: &str, to: &str) -> &'a str {
+    let start = src.find(from).unwrap_or_else(|| panic!("no `{from}` in:\n{src}")) + from.len();
+    let end = src[start..].find(to).unwrap_or_else(|| panic!("no `{to}` after `{from}` in:\n{src}")) + start;
+    &src[start..end]
+}
+
+#[test]
+fn an_owning_wrapper_registers_a_cleaner_action_that_holds_only_the_raw_pointer() {
+    let tab = wrapper_source("RibbonTab");
+    let action = between(&tab, "AzulCleaner.INSTANCE.register(this, () -> {", "});");
+    assert!(action.contains("__guard.compareAndSet(false, true)"), "{action}");
+    assert!(action.contains("AzRibbonTab_delete(__p)"), "{action}");
+    assert!(!action.contains("this"), "the action must not capture the wrapper: {action}");
+    assert!(!action.contains("ptr"), "the action must use its own copy of the pointer: {action}");
+    assert!(tab.contains("final Pointer __p = ptr;"), "{tab}");
+    assert!(tab.contains("if (owned && ptr != null) {"), "{tab}");
+}
+
+#[test]
+fn an_owning_wrapper_has_no_finalizer_to_race_the_memory_of_old_jna() {
+    for name in ["RibbonTab", "Dom", "StringVec", "App"] {
+        let class = wrapper_source(name);
+        assert!(!class.contains("finalize()"), "{name} still has a finalizer:\n{class}");
+        assert!(class.contains("AzulCleaner.INSTANCE.register(this"), "{name}:\n{class}");
+    }
+}
+
+#[test]
+fn close_and_consume_flip_the_guard_the_cleaner_action_shares() {
+    let tab = wrapper_source("RibbonTab");
+    let close = method(&tab, "public void close()");
+    assert!(close.contains("if (owned && __freed.compareAndSet(false, true)) AzulNativeWidgets.INSTANCE.AzRibbonTab_delete(ptr);"), "{close}");
+    let consume = method(&tab, "void __consume()");
+    assert!(consume.contains("closed = true;"), "{consume}");
+    assert!(consume.contains("__freed.set(true);"), "{consume}");
+    assert!(tab.contains("private final java.util.concurrent.atomic.AtomicBoolean __freed"), "{tab}");
+}
+
+#[test]
+fn a_borrowed_wrapper_and_a_view_register_nothing() {
+    let tab = wrapper_source("RibbonTab");
+    assert!(tab.contains("static RibbonTab __borrow(Pointer ptr) { return new RibbonTab(ptr, false); }"), "{tab}");
+    assert!(tab.contains("RibbonTab w = new RibbonTab(ptr, false); w.__parentOpen = parentOpen; return w; }"), "{tab}");
+    assert!(tab.contains("RibbonTab(Pointer ptr) { this(ptr, true); }"), "{tab}");
+}
+
+#[test]
+fn a_type_without_a_delete_has_neither_guard_nor_cleaner() {
+    let info = wrapper_source("CallbackInfo");
+    assert!(!info.contains("__freed"), "{info}");
+    assert!(!info.contains("AzulCleaner"), "{info}");
+    assert!(info.contains("CallbackInfo(Pointer ptr) { this.ptr = ptr; this.closed = false; this.owned = true; }"), "{info}");
+}
+
+#[test]
+fn the_library_has_one_cleaner_for_every_owning_wrapper() {
+    let mut out = String::new();
+    emit_cleaner_file(&mut out, &CodegenConfig::c_header()).expect("the cleaner file");
+    assert!(out.contains("AzulCleaner.java"), "{out}");
+    assert!(out.contains("static final java.lang.ref.Cleaner INSTANCE = java.lang.ref.Cleaner.create();"), "{out}");
+    assert_eq!(out.matches("Cleaner.create()").count(), 1, "{out}");
+}

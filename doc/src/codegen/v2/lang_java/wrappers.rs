@@ -8,7 +8,7 @@
 //! - Holds the underlying JNA `Pointer` in a private field
 //! - Provides `close()` calling `AzulNative.INSTANCE.Az<Type>_delete(ptr)` when the type has a
 //!   `_delete` (`has_delete_function`); types without one (engine-borrowed `CallbackInfo`, POD
-//!   value types) get a no-op `close()` and no finalizer
+//!   value types) get a no-op `close()` and no cleaner action
 //! - Surfaces every non-trait method on the IR class as either an instance method (`fn(self, ...)`)
 //!   or a `public static` factory (`fn() -> Self`)
 //! - Adds idiomatic siblings derived from shared IR descriptors: typed `<T> withOn<Event>(T,
@@ -91,6 +91,7 @@ pub fn emit_all_wrapper_files(
     }
 
     super::options::emit_options_file(out, ir, config)?;
+    emit_cleaner_file(out, config)?;
 
     for e in &ir.enums {
         if !should_emit_union_helper(e, config) {
@@ -223,6 +224,12 @@ fn emit_wrapper_class(
     // args, Vec elements yielded without `_clone`); close() must never
     // `_delete` it, only invalidate the wrapper.
     builder.line("private boolean owned;");
+    if has_delete {
+        // The one-shot guard shared with the cleaning action registered by the
+        // constructor: whoever wins the compare-and-set frees the value, so
+        // `close()`, `__consume()` and the GC safety net never free it twice.
+        builder.line("private final java.util.concurrent.atomic.AtomicBoolean __freed = new java.util.concurrent.atomic.AtomicBoolean(false);");
+    }
     builder.blank();
 
     // Internal pointer-wrapping constructor (package-private).
@@ -238,24 +245,35 @@ fn emit_wrapper_class(
             ffi_name, ffi_name
         ));
     }
-    builder.line(&format!(
-        "{}(Pointer ptr) {{ this.ptr = ptr; this.closed = false; this.owned = true; }}",
-        class_name
-    ));
+    if has_delete {
+        emit_owning_constructors(builder, &class_name, &s.name, ir);
+    } else {
+        builder.line(&format!(
+            "{}(Pointer ptr) {{ this.ptr = ptr; this.closed = false; this.owned = true; }}",
+            class_name
+        ));
+    }
     builder.blank();
     builder.line(&format!(
         "/** Internal: wrap a pointer the ENGINE owns (a callback argument, a Vec element) — \
          never freed by this wrapper; the codegen bridge invalidates it with close() when the \
          engine's borrow ends. */"
     ));
-    builder.line(&format!(
-        "static {} __borrow(Pointer ptr) {{ {} w = new {}(ptr); w.owned = false; return w; }}",
-        class_name, class_name, class_name
-    ));
+    if has_delete {
+        builder.line(&format!(
+            "static {} __borrow(Pointer ptr) {{ return new {}(ptr, false); }}",
+            class_name, class_name
+        ));
+    } else {
+        builder.line(&format!(
+            "static {} __borrow(Pointer ptr) {{ {} w = new {}(ptr); w.owned = false; return w; }}",
+            class_name, class_name, class_name
+        ));
+    }
     builder.blank();
     // A field getter hands out a VIEW: a borrowed wrapper over the field's
     // bytes inside another wrapper. `parentOpen` is that wrapper's
-    // `__isOpen` - capturing it keeps the parent reachable (its finalizer
+    // `__isOpen` - capturing it keeps the parent reachable (its cleaning action
     // cannot free the memory under the view), and once the parent is
     // closed or moved the view refuses every call instead of reading
     // freed memory.
@@ -264,11 +282,19 @@ fn emit_wrapper_class(
     builder.line(&format!(
         "/** Internal: a live view of a field inside another wrapper (see the field getters). */"
     ));
-    builder.line(&format!(
-        "static {} __view(Pointer ptr, java.util.function.BooleanSupplier parentOpen) {{ {} w = \
-         new {}(ptr); w.owned = false; w.__parentOpen = parentOpen; return w; }}",
-        class_name, class_name, class_name
-    ));
+    if has_delete {
+        builder.line(&format!(
+            "static {} __view(Pointer ptr, java.util.function.BooleanSupplier parentOpen) {{ {} w = \
+             new {}(ptr, false); w.__parentOpen = parentOpen; return w; }}",
+            class_name, class_name, class_name
+        ));
+    } else {
+        builder.line(&format!(
+            "static {} __view(Pointer ptr, java.util.function.BooleanSupplier parentOpen) {{ {} w = \
+             new {}(ptr); w.owned = false; w.__parentOpen = parentOpen; return w; }}",
+            class_name, class_name, class_name
+        ));
+    }
     builder.line(
         "/** Internal: usable - not closed or moved, and (for a view) its parent neither. */",
     );
@@ -1906,9 +1932,8 @@ fn detect_vec_elem_type_jvm(s: &StructDef) -> Option<String> {
 ///
 /// If the element type doesn't expose a `_clone` C export, fall
 /// back to a borrow-shape iterator that yields wrappers backed by
-/// the Vec's buffer + arms the wrappers consumed so their
-/// finalize-time `AzX_delete` doesn't try to free Vec-internal
-/// memory.
+/// the Vec's buffer: borrowed wrappers register no cleaner action and
+/// `close()` never calls `AzX_delete` on Vec-internal memory.
 fn emit_jvm_vec_iterator(
     builder: &mut CodeBuilder,
     s: &StructDef,
@@ -1931,7 +1956,7 @@ fn emit_jvm_vec_iterator(
         builder.line(" * the Vec being closed.");
     } else {
         builder.line(" * element is a non-owning wrapper over the Vec's buffer (no");
-        builder.line(" * finalize-time AzX_delete on Vec-internal memory). Don't store");
+        builder.line(" * AzX_delete on Vec-internal memory). Don't store");
         builder.line(" * yielded wrappers past the Vec's lifetime.");
     }
     builder.line(" */");
@@ -1977,8 +2002,8 @@ fn emit_jvm_vec_iterator(
         ));
     } else {
         // No _clone available — yield a NON-OWNING wrapper over the
-        // Vec's buffer (usable, but close()/finalize() never
-        // AzX_delete Vec-internal memory).
+        // Vec's buffer (usable, but neither close() nor a cleaner
+        // action ever AzX_deletes Vec-internal memory).
         builder.line(&format!(
             "return {}.__borrow(__ep);",
             elem_wrapper
@@ -2174,13 +2199,14 @@ fn emit_jvm_vec_primitive_array(builder: &mut CodeBuilder, s: &StructDef, elem_r
     builder.blank();
 }
 
-/// `close()` / `finalize()` / `__consume()`.
+/// `close()` / the cleaner action / `__consume()`.
 ///
 /// * `has_delete_function`: `close()` calls `Az<X>_delete(ptr)` (then `extra_close_lines`),
-///   and a defensive `finalize()` calls `close()`.
+///   and the constructor registers the cleaner action that frees the value of a wrapper the user
+///   never closed (no `finalize()`).
 /// * no `_delete` (engine-borrowed `CallbackInfo`, POD value types): `close()` only marks the
-///   wrapper closed and there is NO finalizer — nothing to free, and a finalizer would only cost
-///   a GC pass.
+///   wrapper closed and registers NO cleaner action: there is no value to free, and a registration would only
+///   cost a GC pass.
 fn emit_close_method(
     builder: &mut CodeBuilder,
     raw_type_name: &str,
@@ -2198,7 +2224,7 @@ fn emit_close_method(
         builder.indent();
         builder.line("if (closed || ptr == null) return;");
         builder.line(&format!(
-            "if (owned) {}.INSTANCE.Az{}_delete(ptr);",
+            "if (owned && __freed.compareAndSet(false, true)) {}.INSTANCE.Az{}_delete(ptr);",
             super::functions::native_class_for_class(raw_type_name, ir),
             raw_type_name
         ));
@@ -2238,6 +2264,9 @@ fn emit_close_method(
     builder.line("void __consume() {");
     builder.indent();
     builder.line("closed = true;");
+    if has_delete {
+        builder.line("__freed.set(true);");
+    }
     builder.dedent();
     builder.line("}");
     builder.blank();
@@ -2287,16 +2316,76 @@ fn emit_close_method(
         builder.blank();
     }
 
-    if has_delete {
-        // Defensive finalizer in case the user forgets try-with-resources.
-        builder.line("@Override");
-        builder.line("@SuppressWarnings(\"deprecation\")");
-        builder.line("protected void finalize() throws Throwable {");
-        builder.indent();
-        builder.line("try { close(); } finally { super.finalize(); }");
-        builder.dedent();
-        builder.line("}");
-    }
+    // No `finalize()`: the Cleaner action the constructor registers is the safety net
+    // for a wrapper whose user forgot try-with-resources. A finalizer would race the
+    // finalizer of the JNA `Memory` that holds the value (JNA before 5.10 frees the
+    // block in `Memory.finalize()`, so the delete could run on a freed block).
+}
+
+/// The constructors of a wrapper whose type has a `_delete`.
+///
+/// `X(Pointer)` takes ownership, `X(Pointer, boolean owned)` is the one both it and the
+/// borrowed factories use. An owning wrapper registers one cleaning action with the shared
+/// `AzulCleaner` cleaner (see [`emit_cleaner_file`]): the action holds only the raw pointer (so the
+/// JNA `Memory` behind it stays strongly reachable until the delete has run) and the
+/// one-shot guard `__freed`, never the wrapper itself, which would keep it reachable for
+/// ever. A borrowed wrapper registers no action.
+fn emit_owning_constructors(builder: &mut CodeBuilder, class_name: &str, raw_type_name: &str, ir: &CodegenIR) {
+    builder.line(&format!(
+        "{class_name}(Pointer ptr) {{ this(ptr, true); }}"
+    ));
+    builder.blank();
+    builder.line(&format!(
+        "/** Internal: {class_name} over `ptr`; an owned one is freed by close() or, when the user forgot it, by the cleaner. */"
+    ));
+    builder.line(&format!("{class_name}(Pointer ptr, boolean owned) {{"));
+    builder.indent();
+    builder.line("this.ptr = ptr;");
+    builder.line("this.closed = false;");
+    builder.line("this.owned = owned;");
+    builder.line("if (owned && ptr != null) {");
+    builder.indent();
+    builder.line("final Pointer __p = ptr;");
+    builder.line("final java.util.concurrent.atomic.AtomicBoolean __guard = __freed;");
+    builder.line("AzulCleaner.INSTANCE.register(this, () -> {");
+    builder.indent();
+    builder.line(&format!(
+        "if (__guard.compareAndSet(false, true)) {}.INSTANCE.Az{}_delete(__p);",
+        super::functions::native_class_for_class(raw_type_name, ir),
+        raw_type_name
+    ));
+    builder.dedent();
+    builder.line("});");
+    builder.dedent();
+    builder.line("}");
+    builder.dedent();
+    builder.line("}");
+}
+
+/// `AzulCleaner.java`: the one `java.lang.ref.Cleaner` every owning wrapper registers with
+/// (one background thread for the whole library).
+pub(super) fn emit_cleaner_file(out: &mut String, config: &CodegenConfig) -> anyhow::Result<()> {
+    let chunk = emit_file(
+        "AzulCleaner.java",
+        |b| {
+            b.line("/**");
+            b.line(" * The cleaner behind the GC safety net of every owning wrapper: a wrapper that is");
+            b.line(" * garbage collected without {@code close()} has its native value freed by the action it");
+            b.line(" * registered. One cleaner means one daemon thread for the whole library.");
+            b.line(" */");
+            b.line("final class AzulCleaner {");
+            b.indent();
+            b.line("static final java.lang.ref.Cleaner INSTANCE = java.lang.ref.Cleaner.create();");
+            b.blank();
+            b.line("private AzulCleaner() {}");
+            b.dedent();
+            b.line("}");
+            Ok(())
+        },
+        config,
+    )?;
+    out.push_str(&chunk);
+    Ok(())
 }
 
 /// Phase I.5.1: how the wrapper method should idiomise an Option<T> /
