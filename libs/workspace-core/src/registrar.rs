@@ -524,15 +524,13 @@ impl JournalStore for FileJournal {
         let mut side = self.path.clone().into_os_string();
         side.push(".new");
         let side = PathBuf::from(side);
-        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            azul_storage::durable::create_private_dirs(parent).map_err(|_| failed())?;
-        }
-        let mut file = fs::File::create(&side).map_err(|_| failed())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&side, fs::Permissions::from_mode(0o600)).map_err(|_| failed())?;
-        }
+        // a side file that an earlier run left is replaced by a new one, which is made with mode 0600
+        let _ = fs::remove_file(&side);
+        let mut file = azul_storage::durable::open_private(
+            &side,
+            fs::OpenOptions::new().write(true).create_new(true),
+        )
+        .map_err(|_| failed())?;
         file.write_all(bytes).map_err(|_| failed())?;
         file.sync_all().map_err(|_| failed())?;
         drop(file);

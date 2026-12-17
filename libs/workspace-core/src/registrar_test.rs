@@ -699,6 +699,27 @@ fn the_accounts_of_the_token_are_listed() {
     assert_eq!(found, vec![Account { id: ACCOUNT.to_string(), name: "Acme".to_string() }]);
 }
 
+/// A side file of an older build (0664) is replaced by one that is made with mode 0600, and the journal comes out 0600.
+#[cfg(unix)]
+#[test]
+fn the_journal_is_0600_when_an_earlier_run_left_a_side_file_of_0664_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_journal_is_0600_when_an_earlier_run_left_a_side_file_of_0664_under_umask_002",
+        |base| {
+            let path = base.join("registrar").join("journal.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let side = base.join("registrar").join("journal.json.new");
+            std::fs::write(&side, b"old").unwrap();
+            std::fs::set_permissions(&side, std::os::unix::fs::PermissionsExt::from_mode(0o664)).unwrap();
+            FileJournal::new(&path).save(b"[]").unwrap();
+            assert_eq!(mode_bits(&path), 0o600, "the journal");
+        },
+    );
+}
+
 /// S653: the journal of a purchase names the account and the price.
 #[cfg(unix)]
 #[test]
