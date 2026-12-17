@@ -389,7 +389,8 @@ jobs:
         run: |
           rm -rf /tmp/codegen-run1
           cp -r target/codegen /tmp/codegen-run1
-          cargo run -r -p azul-doc codegen all
+          # --force: a run that finds the output of its own key ends at once, and a second run is the point of this step
+          cargo run -r -p azul-doc codegen all --force
           if ! diff -r /tmp/codegen-run1 target/codegen; then
             echo "::error::'azul-doc codegen all' is not deterministic - the same inputs produced different output."
             exit 1
