@@ -506,7 +506,7 @@ fn a_rollout_that_is_not_told_the_versions_takes_the_newest_staged_one_and_the_l
     assert_eq!(sharing.default_new().unwrap().version, 5, "a share of 100 is done");
     let nothing = info("a.test", Some(3));
     let why = nothing.default_new().unwrap_err();
-    assert!(why.contains("nothing is staged for a.test") && why.contains("azproxy deploy FOLDER"), "{why}");
+    assert!(why.contains("no version is staged for a.test") && why.contains("azproxy deploy FOLDER"), "{why}");
     let nothing_live = SiteInfo { live: None, ..info("a.test", None) };
     assert!(nothing_live.default_old().unwrap_err().contains("nothing is live for a.test yet"));
 }

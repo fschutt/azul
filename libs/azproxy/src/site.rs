@@ -158,7 +158,7 @@ pub enum Route<'a> {
     Redirect { to: String, status: u16 },
     /// A path the version refuses to give (403), with the page that the version names for it.
     Denied(Option<&'a SiteFile>),
-    /// Nothing, and no page of the site for it.
+    /// No file of the version, and no page of the site for it.
     Missing,
 }
 

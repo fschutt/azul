@@ -1667,10 +1667,10 @@ fn a_share_without_numbers_finds_the_site_and_the_versions_on_the_servers_and_sa
     // the only site the servers have is the site; nothing is staged, so there is nothing to give a share of
     let (code, out, err) = go(&env, &format!("deploy --percent 5 --root {}", root.display()));
     assert_eq!(code, 2, "{out}");
-    assert!(err.contains("deploy: nothing is staged for local on the servers") && err.contains("azproxy deploy FOLDER"), "{err}");
+    assert!(err.contains("deploy: no version is staged for local on the servers") && err.contains("azproxy deploy FOLDER"), "{err}");
     let (code, _, err) = go(&env, &format!("preview --site local --root {}", root.display()));
     assert_eq!(code, 2);
-    assert!(err.contains("preview: nothing is staged for local"), "{err}");
+    assert!(err.contains("preview: no version is staged for local"), "{err}");
     // nothing older is kept, so there is no way back
     let (code, _, err) = go(&env, &format!("rollback --root {}", root.display()));
     assert_eq!(code, 2);

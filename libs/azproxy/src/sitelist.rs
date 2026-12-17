@@ -397,7 +397,7 @@ impl SiteInfo {
         if let Some(rollout) = self.share_is_on() {
             return rollout.new_version.map(|version| VersionRef { version, root: rollout.new_root.clone() }).ok_or_else(|| format!("the version that {} gives to a share is not on this server yet: send it again, or name a version with --version N", self.host));
         }
-        self.staged.last().cloned().ok_or_else(|| format!("nothing is staged for {} on the servers: deploy a new version first (azproxy deploy FOLDER), or name a version with --version N", self.host))
+        self.staged.last().cloned().ok_or_else(|| format!("no version is staged for {} on the servers: deploy a new version first (azproxy deploy FOLDER), or name a version with --version N", self.host))
     }
 
     /// The version the rest of the visitors get when none was named: the old one of the share that is on, else the live one.

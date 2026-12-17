@@ -18,7 +18,7 @@ requires = ["opfs"]
 shell = "/index.html"
 # Where the app keeps its state in the browser, and the most megabytes it asks for.
 state = { persist = "opfs", quota_mb = 100 }
-# The hosts the app may fetch from: "none" lets it fetch nothing.
+# The hosts the app may fetch from: "none" keeps it to its own files.
 network = "none"
 
 # One table for each runtime file. The build of the app writes the file; the table says when it loads.

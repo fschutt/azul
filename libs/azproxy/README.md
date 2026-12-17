@@ -172,8 +172,8 @@ azproxy status --network main
   folder that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
   built can be rolled out too. `rollback` puts everybody back on the version before; the new one stays on the servers.
 * One file for every proxy. The owner key signs the file; each proxy checks the signature against the publisher it has pinned.
-  No key of a proxy is in the file, so a proxy that is added later takes the same file, and nothing is packaged again.
-* A network has at most 15 proxies. The limit is a constant of this program, and a sentence says so when it is passed.
+  No key of a proxy is in the file, so a proxy that is added later takes the same file as it is.
+* A network has at most 15 proxies: each takes one of the 16 key slots of the sealed file, and one slot is the owner's. A sentence says so when the limit is passed, and a proxy beyond it goes into a second network (a proxy may be in two).
 * The proxies do not talk to each other. Each one follows the same public link on its own, or gets the same file from a
   deploy. A new file reaches them within `poll-seconds` of each other, not at one moment. Each proxy switches at once and
   whole, so a visitor sees one version at a time from one proxy. Two proxies may show two versions for up to that long.
@@ -330,7 +330,7 @@ server never has it, and it is not on by default. Without it, or on a computer w
 the keys are the file `owner.key` in the folder of azproxy (mode 0600), as before.
 
 Only `package`, `deploy` of a folder and `connect` (which pins the owner key) reach for the key. The program makes its keyring at start behind a gate that
-is open for those commands and closed for every other one, and it calls nothing until a command needs the key.
+is open for those commands and closed for every other one, and it makes its first call when a command needs the key.
 A file of the first version moves into the keyring once: the keys are put there, read back and compared, and only then
 is the file removed, with one line on the error output. A keyring that does not give the keys back leaves the file. A
 keyring and a file that hold different keys stop the command and change nothing.
@@ -379,7 +379,7 @@ time it was issued.
 * `azproxy trust KEYFILE` (on the server) sets the one owner key a proxy takes records from. Another key is refused unless
   `--replace` is given.
 * `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter, the date (at most a
-  day ahead) and its age (see below). A record that fails a check changes nothing, takes no counter, and the others go
+  day ahead) and its age (see below). A record that fails a check leaves the proxy as it was and keeps its counter, and the others go
   on. Exit status 0 when every record was applied or was applied before, 2 when one was refused.
 * A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted.
   The proxy stops serving the site within a second. A site that is not there is taken away already.
