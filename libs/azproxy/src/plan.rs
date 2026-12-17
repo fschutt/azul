@@ -233,7 +233,7 @@ impl Plan {
     pub fn update<T>(store: &Store, change: impl FnOnce(&mut Plan) -> Result<T, Failure>) -> Result<T, Failure> {
         store.ensure()?;
         let path = store.plan_lock_file();
-        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+        let lock = azul_storage::durable::open_private(&path, fs::OpenOptions::new().create(true).truncate(false).write(true)).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
         lock.lock().map_err(|error| Failure::io(&path.display().to_string(), &error))?;
         let mut plan = Plan::load(store)?;
         let result = change(&mut plan)?;

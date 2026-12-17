@@ -236,3 +236,22 @@ fn what_the_proxy_sends_is_what_the_endpoint_lines_say() {
     assert!(header("User-Agent").unwrap().starts_with("azproxy/"));
     assert!(call.headers.iter().all(|(key, _)| !key.eq_ignore_ascii_case("authorization") && !key.eq_ignore_ascii_case("cookie")), "no credential of any kind");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_part_file_of_a_fetch_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_part_file_of_a_fetch_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let sim = LinkSim::new();
+            sim.put(ID, b"a small page");
+            let part = base.join("incoming").join("download.part");
+            LinkFetch { transport: &*sim, link: &link(), limits: &Limits::default() }.fetch(None, &part).unwrap();
+            assert_eq!(mode_bits(&part), 0o600, "the part file");
+            assert_eq!(mode_bits(part.parent().unwrap()), 0o700, "the folder of the part file");
+        },
+    );
+}
