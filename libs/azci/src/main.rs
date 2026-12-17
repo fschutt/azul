@@ -683,7 +683,6 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     } else {
         // the code alone on stdout, so that CODE=$(azci run ...) holds it; what a person reads goes to stderr
         say(&job.code.to_string());
-        next_hint(&job);
         update_hint(store);
         #[cfg(feature = "lan")]
         if node.is_none() {
@@ -698,14 +697,6 @@ fn attach(job: &Job) -> Result<u8, String> {
     let options = logs::Options { follow: true, tail: None, since_ms: None, timestamps: false };
     logs::show(job, &options, &mut io::stdout().lock()).map_err(|e| format!("logs: {e}"))?;
     Ok(exit_code(&job.state()))
-}
-
-/// After the code: for a person at a terminal, what to type next. It goes to stderr.
-fn next_hint(job: &Job) {
-    use io::IsTerminal;
-    if io::stderr().is_terminal() {
-        eprintln!("AzCI: follow it with: azci logs -f {}", job.code);
-    }
 }
 
 /// After the code: the nodes that run another build of azci than this machine, from what was read of them before. Only for
