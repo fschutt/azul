@@ -50,6 +50,7 @@ pub mod render;
 mod ribbon;
 mod show;
 pub mod storage;
+pub mod structure;
 pub mod text;
 mod text_edit;
 pub mod themes;
