@@ -404,6 +404,8 @@ mod command_line_tests;
 mod model_sidebar_test;
 #[cfg(test)]
 mod args_form_test;
+#[cfg(test)]
+mod args_help_test;
 /// The commands of the bar: the table the kit lists and what each one runs.
 mod bar_commands;
 /// The bar's host glue: what the kit's bar asks of AzDrive's window.
@@ -4547,6 +4549,13 @@ impl DriveState {
 }
 
 pub fn start() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand,
+    // before anything else of the start runs.
+    if azlin_start_mode::asks_for_help(&argv) {
+        azlin_start_mode::print_help(&args::usage());
+        std::process::exit(azlin_start_mode::EXIT_HELP);
+    }
     // This thread runs the window: it never waits for a network answer, or every frame would
     // wait with it (debug builds assert it).
     azul_storage::ui_thread::mark_ui_thread();
@@ -4558,9 +4567,10 @@ pub fn start() {
         azcloud_kit::hello::announce(hello);
     }
     // The switches; a variable an older build read fills in a switch that is absent.
-    let args = match args::Args::parse(std::env::args().skip(1)) {
+    let args = match args::Args::parse(argv) {
         Ok(args) => args.with_env_fallbacks(|var| std::env::var(var).ok()),
         Err(text) => {
+            // A switch nobody knows or a missing value: what was wrong, on stderr, with the usage under it.
             eprintln!("{text}");
             std::process::exit(2);
         }

@@ -1267,6 +1267,7 @@ dependencies = [
  "azlin-sdt",
  "azlin-search",
  "azlin-search-index",
+ "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-termkit",

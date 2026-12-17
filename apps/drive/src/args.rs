@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
+use azlin_start_mode::asks_for_help;
 use azul_appkit::{args::help, AppArgs, AppSpec};
 use azul_storage::{config::DRIVES_VAR, Drive, LocalDrive};
 
@@ -108,36 +109,20 @@ pub const SPEC: AppSpec = AppSpec {
     files_help: "",
 };
 
-/// AzDrive's own switches, after appkit's in the usage text.
+/// AzDrive's own switches, after appkit's in the usage text: one switch on each line.
 const AZDRIVE_HELP: &str = concat!(
     "\nAZDRIVE:\n",
-    "    --layout <NAME>          extra-large-icons | large-icons | medium-icons | small-icons |\n",
-    "                             list | details | tiles | content\n",
-    "    --home <DIR>             The folder the Home drive shows (default: $AZDRIVE_HOME, else\n",
-    "                             your home folder)\n",
-    "    --downloads <DIR>        Where Download saves (default: $AZDRIVE_DOWNLOADS, else your\n",
-    "                             Downloads folder)\n",
-    "    --drives <FILE>          The drives file, shared with AzMail (default: $AZUL_DRIVES,\n",
-    "                             else <config dir>/azul-storage/drives.json)\n",
-    "    --dialogs <HOW>          window | inline: the dialogs as windows, or as sheets inside\n",
-    "                             the window (default: $AZDRIVE_DIALOGS, else window)\n",
-    "    --form <FORM>            auto | desktop | phone: the layout the window is built for\n",
-    "                             (default: $AZDRIVE_FORM, else auto: the window decides)\n",
-    "    --cache-dir <DIR>        Where a cloud drive's last listing and the drives' search\n",
-    "                             indexes are kept (default: $AZDRIVE_CACHE, else\n",
-    "                             <cache dir>/AzDrive; none in a --shot run)\n",
-    "    --open <PATH>            Open at a place as the address bar names it: This PC,\n",
-    "                             Home/Documents (File > Open new window passes it)\n",
-    "    --token-url <URL>        The Azlin token server of Add drive > Buy storage (a test build\n",
-    "                             only - built with --features test-hooks; default:\n",
-    "                             $AZLIN_TOKEN_URL, else the shared Azlin config's endpoints,\n",
-    "                             else the profile's). AzDrive as shipped talks to the live\n",
-    "                             token server and ignores it.\n",
-    "    --profile <NAME>         local | trial | production: whose addresses are the defaults\n",
-    "                             (a test build only; default: $AZLIN_PROFILE, else the shared\n",
-    "                             config's, else local. AzDrive as shipped is production.)\n",
-    "    --pick                   Answer another app's file request (one JSON line on stdin) as\n",
-    "                             its file picker: one AZPICK line on stdout, then end\n",
+    "    --layout <NAME>          extra-large-icons | large-icons | medium-icons | small-icons | list | details | tiles | content\n",
+    "    --home <DIR>             The folder the Home drive shows (default: $AZDRIVE_HOME, else your home folder)\n",
+    "    --downloads <DIR>        Where Download saves (default: $AZDRIVE_DOWNLOADS, else your Downloads folder)\n",
+    "    --drives <FILE>          The drives file, shared with AzMail (default: $AZUL_DRIVES, else <config dir>/azul-storage/drives.json)\n",
+    "    --dialogs <HOW>          window | inline: the dialogs as windows, or as sheets inside the window (default: $AZDRIVE_DIALOGS, else window)\n",
+    "    --form <FORM>            auto | desktop | phone: the layout the window is built for (default: $AZDRIVE_FORM, else auto: the window decides)\n",
+    "    --cache-dir <DIR>        Where a cloud drive's last listing and the drives' search indexes are kept (default: $AZDRIVE_CACHE, else <cache dir>/AzDrive; a --shot run keeps no cache)\n",
+    "    --open <PATH>            Open at a place as the address bar names it: This PC, Home/Documents (File > Open new window passes it)\n",
+    "    --token-url <URL>        The Azlin token server of Add drive > Buy storage (test builds only, built with --features test-hooks; default: $AZLIN_TOKEN_URL, else the shared Azlin config, else the profile; AzDrive as shipped uses the live server)\n",
+    "    --profile <NAME>         local | trial | production: whose addresses are the defaults (test builds only; default: $AZLIN_PROFILE, else the shared config, else local; AzDrive as shipped is production)\n",
+    "    --pick                   Answer another app's file request (one JSON line on stdin) as its file picker: one AZPICK line on stdout, then end\n",
 );
 
 /// AzDrive's own switches that take a value (after a space or an equals sign), and what the
@@ -216,7 +201,7 @@ impl Args {
         S: Into<String>,
     {
         let argv: Vec<String> = argv.into_iter().map(Into::into).collect();
-        if argv.iter().any(|a| a == "-h" || a == "--help") {
+        if asks_for_help(&argv) {
             return Err(usage());
         }
         let mut args = Args::default();
