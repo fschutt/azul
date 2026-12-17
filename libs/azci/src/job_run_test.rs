@@ -389,6 +389,102 @@ jobs:
     assert_eq!(json(&report)["blockers"][0]["native"].as_str().unwrap().split(':').next(), Some("memory"));
 }
 
+const MEMORY_FLOW: &str = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: before
+        run: echo before
+      - name: test the engine
+        run: cargo test -p azul-layout
+      - name: after
+        run: echo after
+";
+
+fn memory_sentence_of(number: usize) -> String {
+    format!("step {number} needs about 7828 MiB (azul_layout); a wasm guest has 4096 MiB: it runs on a native node, or allow the program with `azci native allow linux cargo`")
+}
+
+#[test]
+fn a_guest_step_over_the_memory_of_a_guest_ends_as_not_run_with_the_sentence_and_the_steps_after_it_wait() {
+    let workflow = of(MEMORY_FLOW);
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new("memory-refused", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    let big = report.steps.iter().find(|s| s.label == "test the engine").unwrap();
+    assert_eq!(big.state, StepState::NotRun);
+    assert_eq!(big.reason, memory_sentence_of(big.number));
+    assert!(big.lane.is_empty(), "{}", big.lane);
+    assert_eq!(state_of(&report, "before"), StepState::Passed);
+    let after = report.steps.iter().find(|s| s.label == "after").unwrap();
+    assert_eq!(after.state, StepState::NotRun);
+    assert_eq!(after.reason, format!("step {} could not run", big.number));
+    // one command was started: the step before; the heavy step and the one after it were left at the door
+    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
+    // the step is the cause and the one blocker; the step after it is a consequence
+    assert_eq!(report.blockers.len(), 1);
+    assert_eq!(report.blockers[0].number, big.number);
+    assert_eq!(report.blockers[0].reason, memory_sentence_of(big.number));
+    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MiB)"), "{}", report.blockers[0].native);
+    assert_eq!(reasons_text(&report), "memory 1");
+    assert!(text(&report).contains(&memory_sentence_of(big.number)), "{}", text(&report));
+
+    // a step that may fail lets the job go on: the step after it runs
+    let may_fail = MEMORY_FLOW.replace("      - name: test the engine\n", "      - name: test the engine\n        continue-on-error: true\n");
+    let workflow = of(&may_fail);
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new("memory-refused-goes-on", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!(state_of(&report, "test the engine"), StepState::NotRun);
+    assert_eq!(state_of(&report, "after"), StepState::Passed);
+    assert_eq!(exec.commands.len(), 2, "{:?}", exec.commands);
+}
+
+#[test]
+fn keep_going_runs_a_step_over_the_memory_of_a_guest_and_the_reason_of_the_step_carries_the_sentence() {
+    let workflow = of(MEMORY_FLOW);
+    let plan = plan_of_first(&workflow);
+    let options = Options { keep_going: true, ..Options::default() };
+    let mut exec = Fake::new("memory-keep-going", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!(exec.commands.len(), 3, "{:?}", exec.commands);
+    let big = report.steps.iter().find(|s| s.label == "test the engine").unwrap();
+    assert_eq!(big.state, StepState::Passed);
+    assert_eq!(big.reason, format!("{}; --keep-going runs it in this guest", memory_sentence_of(big.number)));
+    assert!(text(&report).contains("--keep-going runs it in this guest"), "{}", text(&report));
+    // a run that failed keeps its own end in front of the sentence, and the step is a blocker with the reason memory
+    let mut exec = Fake::new("memory-keep-going-fails", Place::Guest, vec![(0, Vec::new()), (101, vec!["error: out of memory".to_string()])]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    let big = report.steps.iter().find(|s| s.label == "test the engine").unwrap();
+    assert_eq!(big.state, StepState::Failed);
+    assert!(big.reason.starts_with("exit 101: ") && big.reason.ends_with("; --keep-going runs it in this guest"), "{}", big.reason);
+    assert!(big.reason.contains(&memory_sentence_of(big.number)), "{}", big.reason);
+    assert_eq!(report.blockers.len(), 1);
+    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MiB)"), "{}", report.blockers[0].native);
+}
+
+#[test]
+fn a_native_place_and_a_step_that_fits_a_guest_run_as_before() {
+    let workflow = of(MEMORY_FLOW);
+    let plan = plan_of_first(&workflow);
+    let mut native = Fake::new("memory-native", Place::Native, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut native, &Options::default(), &[]);
+    assert_eq!(native.commands.len(), 3, "{:?}", native.commands);
+    let big = report.steps.iter().find(|s| s.label == "test the engine").unwrap();
+    assert_eq!(big.state, StepState::Passed);
+    assert!(big.reason.is_empty(), "{}", big.reason);
+    assert!(big.lane.starts_with("native because memory: azul_layout (7828 MiB)"), "{}", big.lane);
+    // a crate under the cap fits
+    let small = MEMORY_FLOW.replace("cargo test -p azul-layout", "cargo build -p azul-css");
+    let workflow = of(&small);
+    let plan = plan_of_first(&workflow);
+    let mut guest = Fake::new("memory-fits", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut guest, &Options::default(), &[]);
+    assert_eq!(guest.commands.len(), 3, "{:?}", guest.commands);
+    assert!(report.steps.iter().all(|s| s.state == StepState::Passed && s.reason.is_empty()), "{:?}", report.steps);
+}
+
 #[test]
 fn a_program_a_package_has_is_added_once_unless_it_was_named() {
     let flow = "
