@@ -887,3 +887,28 @@ fn a_search_is_remembered_newest_first_once_and_six_at_most() {
     }
     assert_eq!(recent, vec!["e5", "d4", "c3", "b2", "a1", "steuer"]);
 }
+
+/// S653: the listing cache names the user's files: its file is `rw-------`, its folders `rwx------`.
+#[cfg(unix)]
+#[test]
+fn a_kept_listing_is_0600_in_folders_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "a_kept_listing_is_0600_in_folders_of_0700_under_umask_002",
+        |base| {
+            let cache = base.join("cache").join("AzDrive");
+            let file = find::listing_file(&cache, "s3:some/bucket");
+            let listing = find::CachedListing {
+                prefix: String::from("Docs/"),
+                at: 1,
+                objects: vec![object("Docs/a.txt", 5)],
+            };
+            find::write_listing(&file, &listing).expect("written");
+            assert_eq!(mode_bits(&file), 0o600, "the listing file");
+            assert_eq!(mode_bits(file.parent().unwrap()), 0o700, "its folder");
+            assert_eq!(mode_bits(&cache), 0o700, "the cache folder");
+        },
+    );
+}
