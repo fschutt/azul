@@ -176,11 +176,12 @@ pub fn parse_refs_counted(answer: &str, pull_requests: bool) -> (BTreeMap<String
     (out, dropped)
 }
 
-/// Whether a ref name follows the rules of `git check-ref-format`: printable characters other than space, `~`, `^`, `:`, `?`, `*`, `[` and
-/// backslash; the sequences `..`, `@{` and `//` stay out; every component starts with a character other than a dot and ends with
-/// something other than `.lock`; the name ends in a character other than a dot or a slash.
+/// Whether a ref name follows the rules of `git check-ref-format`: printable characters other than space, `~`, `^`, `:`, `?`, `*`, `[`,
+/// backslash and U+FFFD (the character that stands for bytes of invalid UTF-8); the sequences `..`, `@{` and `//` stay out; every
+/// component starts with a character other than a dot and ends with something other than `.lock`; the name ends in a character other
+/// than a dot or a slash.
 pub fn ref_name_is_fine(name: &str) -> bool {
-    if name.is_empty() || name == "@" || name.chars().any(|c| c.is_control() || c == ' ' || "~^:?*[\\".contains(c)) {
+    if name.is_empty() || name == "@" || name.chars().any(|c| c.is_control() || c == ' ' || c == '\u{FFFD}' || "~^:?*[\\".contains(c)) {
         return false;
     }
     if name.contains("..") || name.contains("@{") || name.contains("//") || name.ends_with('/') || name.ends_with('.') {
@@ -564,11 +565,13 @@ pub fn limited_text(command: &mut Command, scratch: &Path, number: u64, limit: D
     let open = |file: &Path| fs::File::create(file).map_err(|e| format!("{}: {e}", file.display()));
     command.stdout(Stdio::from(open(&out_file)?)).stderr(Stdio::from(open(&err_file)?));
     let ended = crate::system::run_limited_how(command, limit, grace);
-    let (out, err) = (fs::read_to_string(&out_file).unwrap_or_default(), fs::read_to_string(&err_file).unwrap_or_default());
+    // bytes of invalid UTF-8 become U+FFFD, so one odd byte in a long answer leaves the rest of it as it is
+    let read = |file: &Path| fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).map_err(|e| format!("{}: {e}", file.display()));
+    let (out, err) = (read(&out_file), read(&err_file).unwrap_or_default());
     let _ = fs::remove_file(&out_file);
     let _ = fs::remove_file(&err_file);
     match ended {
-        Ok(crate::system::Ended::Code(0)) => Ok(out.trim_end().to_string()),
+        Ok(crate::system::Ended::Code(0)) => out.map(|text| text.trim_end().to_string()).map_err(|why| format!("{what}: the answer is unreadable: {why}")),
         Ok(crate::system::Ended::Limit) => Err(format!("{what} took longer than {limit:?} and was ended")),
         Ok(_) => Err(err.trim().lines().last().map_or_else(|| format!("{what} failed"), |line| format!("{what}: {line}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && what == "gh" => Err(format!("gh: {e}; install the GitHub command line and log in with `gh auth login`")),

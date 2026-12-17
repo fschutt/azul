@@ -954,6 +954,19 @@ fn a_call_gives_its_whole_answer_and_the_last_line_of_a_failure_and_clears_its_f
     assert_eq!(left, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_ref_name_in_latin_1_is_skipped_and_the_other_refs_of_the_list_stay() {
+    let folder = scratch("latin1");
+    let script = format!("printf '{}\\trefs/heads/main\\n{}\\trefs/heads/caf\\351\\n{}\\trefs/heads/last\\n'", sha(1), sha(2), sha(3));
+    let answer = limited_text(Command::new("sh").args(["-c", &script]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
+    assert_eq!(answer.lines().count(), 3, "{answer:?}");
+    assert!(answer.contains('\u{fffd}'), "{answer:?}");
+    assert!(!ref_name_is_fine("refs/heads/caf\u{fffd}"));
+    let refs = parse_refs(&answer, false);
+    assert_eq!(refs.keys().map(String::as_str).collect::<Vec<_>>(), ["refs/heads/last", "refs/heads/main"]);
+}
+
 #[test]
 fn a_token_in_the_address_of_a_remote_stays_out_of_every_line() {
     assert_eq!(without_login("https://x-access-token:ghs_TOKEN@example.invalid/o/n"), "https://example.invalid/o/n");
