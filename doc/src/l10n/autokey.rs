@@ -14,10 +14,18 @@
 //!   links named `a1`, `a2` and so on (the page keeps the address of each);
 //! - an element that holds one text: that text, in place;
 //! - a text next to other elements: the text in a `span` of its own;
+//! - the first paragraph of a page with its drop cap (`class="has-dropcap"`, the first letter in `span.dropcap`): the letter and
+//!   the words after it are one message, and the paragraph gets `data-i18n-dc` with the key, so that the script puts the
+//!   initial of the translation in its place;
 //! - the value of an attribute that holds words.
 //!
-//! The text is the English of the page with its spaces collapsed, its entities read, and the names of the product written as
-//! the terms of `brands.ftl`.
+//! The text is the English of the page with its spaces collapsed (the ASCII spaces only: a no-break space stays), its entities
+//! read, and the names of the product written as the terms of `brands.ftl`. A short text (up to [`TEMPLATE_WORDS`] words) has its
+//! whole numbers as variables. A new term in `brands.ftl` is a new spelling of every text that holds the word, and so a new key
+//! for each of them: `sync-pages` writes the keys again, and the other languages carry their text over.
+//!
+//! The English of a key is the value in the file, and `unit` takes a key only when that value is the text of the page. The
+//! catalog refuses a value of `pages-*.ftl` that does not hash to its key (see `Catalog::from_sources`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +35,9 @@ use super::{
     scan::{attr, scan, Attr, Ev},
     tree::{has_words, is_command, CODE_LIKE, WORD_ATTRS},
 };
+
+/// The longest text, in words, whose whole numbers are variables of its key. A longer text keeps its numbers.
+pub const TEMPLATE_WORDS: usize = 16;
 
 /// The elements a message may hold.
 static INLINE: [&str; 5] = ["a", "code", "em", "strong", "br"];
@@ -128,15 +139,15 @@ pub fn decode(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// The spaces of a text collapsed to one, as a browser sets it.
-fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The spaces of a text collapsed to one, as a browser sets it. Only the ASCII spaces: a no-break space is a letter of the text.
+pub(super) fn collapse(text: &str) -> String {
+    text.split(|c: char| c.is_ascii_whitespace()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// A short text with its whole numbers as variables: `10 fields` is `{ $n1 } fields` and `n1` is 10, so the many counts of a
+/// A short text (see [`TEMPLATE_WORDS`]) with its whole numbers as variables: `10 fields` is `{ $n1 } fields` and `n1` is 10, so the many counts of a
 /// page are one key. A number that is part of something (`0.2.0`, `v2`, `2026-12-01`) stays in the text.
 fn templated(source: &str) -> (String, Vec<(String, String)>) {
-    if source.split_whitespace().count() > 8 || source.contains('<') {
+    if source.split_whitespace().count() > TEMPLATE_WORDS || source.contains('<') {
         return (source.to_string(), Vec::new());
     }
     let chars: Vec<char> = source.chars().collect();
@@ -308,11 +319,17 @@ impl Keyer<'_> {
     /// One unit: the key of the value, a token for it when the catalog has the key.
     fn unit(&mut self, source: &str) -> Option<String> {
         let key = key_of(source);
-        if self.english.message(&key).is_some() {
-            Some(key)
-        } else {
-            self.out.learned.insert(key.clone(), source.to_string());
-            None
+        match self.english.message(&key) {
+            Some(message) if message.value == source => Some(key),
+            Some(_) => {
+                // the value was edited by hand, or two texts have one key: the page is not given English that is not its own
+                self.out.refused.push(format!("the English of {key} is not the text of the page: {}", shorten(source)));
+                None
+            }
+            None => {
+                self.out.learned.insert(key.clone(), source.to_string());
+                None
+            }
         }
     }
 
@@ -337,17 +354,21 @@ impl Keyer<'_> {
                 Child::Text(s, e) => {
                     let text = self.text_of(*s, *e)?;
                     let raw = &self.html[*s..*e];
-                    if raw.starts_with(char::is_whitespace) && !out.is_empty() && !out.ends_with(' ') {
+                    if raw.starts_with(|c: char| c.is_ascii_whitespace()) && !out.is_empty() && !out.ends_with(' ') {
                         out.push(' ');
                     }
-                    let trimmed = text.trim();
+                    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
                     out.push_str(&fluent_text(trimmed, &self.english.terms)?);
-                    if raw.ends_with(char::is_whitespace) && !trimmed.is_empty() {
+                    if raw.ends_with(|c: char| c.is_ascii_whitespace()) && !trimmed.is_empty() {
                         out.push(' ');
                     }
                 }
                 Child::Elem(i) => {
                     let node = &self.nodes[*i];
+                    if let Some(letter) = self.dropcap_letter(id, *i) {
+                        out.push(letter);
+                        continue;
+                    }
                     if !INLINE.contains(&node.name.as_str()) || self.is_island_rich(node) {
                         return None;
                     }
@@ -402,6 +423,33 @@ impl Keyer<'_> {
         node.name != "code" && self.is_island(node)
     }
 
+    /// The letter of the drop cap when `id` is the `span.dropcap` that starts the paragraph `parent` (`has-dropcap`).
+    fn dropcap_letter(&self, parent: usize, id: usize) -> Option<char> {
+        let has_class = |node: &Node, name: &str| attr(&node.attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == name));
+        let node = &self.nodes[id];
+        if node.name != "span" || !has_class(node, "dropcap") || !has_class(&self.nodes[parent], "has-dropcap") {
+            return None;
+        }
+        let (start, end) = node.inner?;
+        let mut letters = self.html[start..end].chars();
+        let letter = letters.next()?;
+        (letters.next().is_none() && letter.is_ascii_uppercase()).then_some(letter)
+    }
+
+    /// The links below `id`, in the order of the page: the places of `a1`, `a2` and so on of a message.
+    fn links_of(&self, id: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        for child in &self.nodes[id].children {
+            if let Child::Elem(i) = child {
+                if self.nodes[*i].name == "a" {
+                    out.push(*i);
+                }
+                out.extend(self.links_of(*i));
+            }
+        }
+        out
+    }
+
     /// The words in the direct texts of the children of `id` (the texts in links and the like do not count).
     fn direct_words(&self, id: usize) -> bool {
         self.nodes[id].children.iter().any(|c| match c {
@@ -416,11 +464,8 @@ impl Keyer<'_> {
             return;
         }
         let covers_all = node.attrs.iter().any(|a| a.name == "data-i18n" || a.name == "data-i18n-dc");
-        if covers_all {
-            return;
-        }
         let covers_first = node.attrs.iter().any(|a| a.name == "data-i18n-t");
-        // the attributes that hold words
+        // the attributes that hold words: an element whose text a marker covers may still have a `title` or an `alt` of its own
         if id != 0 {
             let marked: Vec<String> = attr(&node.attrs, "data-i18n-attr")
                 .map(|list| list.split(',').filter_map(|p| p.split(':').next()).map(str::to_string).collect())
@@ -448,12 +493,37 @@ impl Keyer<'_> {
                 }
             }
         }
+        if covers_all {
+            return;
+        }
         let children: Vec<usize> = self.nodes[id]
             .children
             .iter()
             .filter_map(|c| if let Child::Elem(i) = c { Some(*i) } else { None })
             .collect();
         let has_elem = !children.is_empty();
+        // the first paragraph of a page that has its drop cap and that no generator keyed: the letter and the words after it are
+        // one message, and the paragraph says which key it is
+        if id != 0 && children.first().is_some_and(|first| self.dropcap_letter(id, *first).is_some()) {
+            let mut anchors = Vec::new();
+            match self.rich_source(id, &mut anchors) {
+                Some(source) => {
+                    if let Some(key) = self.unit(&source) {
+                        let at = self.nodes[id].ins;
+                        self.edits.push((at, at, format!(" data-i18n-dc=\"{key}\"")));
+                        for (n, link) in self.links_of(id).into_iter().enumerate() {
+                            let at = self.nodes[link].ins;
+                            self.edits.push((at, at, format!(" data-n=\"a{}\"", n + 1)));
+                        }
+                    }
+                }
+                None => self.out.refused.push(format!(
+                    "a paragraph with a drop cap holds more than words and links (the element starts at byte {})",
+                    self.nodes[id].open_start
+                )),
+            }
+            return;
+        }
         // one message for words and inline elements
         if id != 0 && has_elem && !covers_first && self.nodes[id].inner.is_some() && self.direct_words(id) {
             let mut anchors = Vec::new();
@@ -516,8 +586,8 @@ impl Keyer<'_> {
     /// The range of `from..to` without the spaces at its ends.
     fn trimmed(&self, from: usize, to: usize) -> Option<(usize, usize)> {
         let text = &self.html[from..to];
-        let lead = text.len() - text.trim_start().len();
-        let end = text.trim_end().len();
+        let lead = text.len() - text.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+        let end = text.trim_end_matches(|c: char| c.is_ascii_whitespace()).len();
         if end <= lead {
             None
         } else {

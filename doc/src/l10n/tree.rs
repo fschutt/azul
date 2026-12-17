@@ -82,8 +82,7 @@ pub fn has_words(text: &str, brands: &BTreeSet<String>) -> bool {
 /// API reference (`data-raw`, `data-k`, `data-self`), or anything a generator marks with `data-i18n-code`. What a person types and
 /// what a program calls is no text of the page.
 pub(super) fn is_command(attrs: &[Attr]) -> bool {
-    // a paragraph with a drop cap that no generator keyed: its first letter is an element of its own, and the text cannot be cut there
-    attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == "command" || t == "has-dropcap"))
+    attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == "command"))
         || attrs.iter().any(|a| matches!(a.name.as_str(), "data-raw" | "data-k" | "data-self" | "data-i18n-code"))
 }
 

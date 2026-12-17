@@ -17,13 +17,16 @@ translation is shown in English, never empty and never an error.
 
 `azul-doc l10n docs` lists the documents of each group and how many have a translation in each released language.
 
-## How a reader switches
+## Design: how a reader will switch
 
-A translated document is its own page at `/de/<address of the English page>`, written at build time from the translated file
-and only when the file exists. The English page names it as the alternative for German (`<link rel="alternate" hreflang="de">`),
-and the language line in the footer opens it when the reader picks `de`. The translated page has `lang="de"`, its menu and
-its buttons come from the dictionaries as on every page, and its text is the document. The code `en` on it opens the English
-address. A document is read without JavaScript. The script only keeps the choice of the reader.
+This part is the design, and the build does not write these pages yet (see "What the code does today" below). A translated
+document will be its own page at `/de/<address of the English page>`, written at build time from the translated file and only
+when the file exists. The English page will name it as the alternative for German (`<link rel="alternate" hreflang="de">`),
+and the language line in the footer will open it when the reader picks `de`. The translated page will have `lang="de"`, its menu
+and its buttons will come from the dictionaries as on every page, and its text will be the document. The code `en` on it will
+open the English address. A document will be read without JavaScript, and the script will only keep the choice of the reader.
+
+## A document with no translation
 
 A page that has no translation keeps the footer line as it is: the language is chosen for the menu and the buttons, and the
 document under them stays English. Such a document sits in an element marked `data-i18n-en`, so the build does not count it as

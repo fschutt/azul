@@ -162,3 +162,73 @@ fn the_counts_of_a_page_are_one_key_with_the_number_as_a_variable() {
     assert_eq!(templated("Since 1.5 the page is shown").0, "Since 1.5 the page is shown");
     assert_eq!(templated("Date 2026-12-01").0, "Date 2026-12-01");
 }
+
+#[test]
+fn a_counted_sentence_of_up_to_sixteen_words_is_one_key_and_a_longer_one_keeps_its_numbers() {
+    let nine = "Showing 12 of the 40 types in this module of the API";
+    assert_eq!(templated(nine).0, "Showing { $n1 } of the { $n2 } types in this module of the API");
+    let long = "Showing 12 of the 40 types in this module of the API, with the fields and the methods of each one in a list";
+    assert!(long.split_whitespace().count() > TEMPLATE_WORDS);
+    assert_eq!(templated(long).0, long);
+}
+
+#[test]
+fn a_no_break_space_is_a_letter_of_the_text_and_not_a_space_to_collapse() {
+    assert_eq!(collapse("a \n  b\u{a0}c  d"), "a b\u{a0}c d");
+    let value = "Free\u{a0}space is shown";
+    let key = key_of(value);
+    let (html, keyed, left) = run("<p>Free&nbsp;space is shown</p>", &[value]);
+    assert_eq!(html, format!("<p data-i18n=\"{key}\">Free\u{a0}space is shown</p>"));
+    assert!(keyed.learned.is_empty() && left.is_empty(), "{keyed:?} {left:?}");
+}
+
+#[test]
+fn the_title_of_an_element_that_a_marker_covers_is_keyed_too() {
+    let value = "Copy the link";
+    let key = key_of(value);
+    let page = "<button data-i18n=\"x-key\" title=\"Copy the link\">Copy</button>";
+    let catalog = catalog_with(&[value]);
+    let keyed = key_page(page, &catalog, &brand_words(&catalog));
+    assert_eq!(keyed.html, format!("<button data-i18n=\"x-key\" title=\"{}\">Copy</button>", make_token(&key, &[], &[], None)));
+    assert!(keyed.learned.is_empty(), "{keyed:?}");
+    // the key that is not in the catalog is learned, so that `sync-pages` can write it
+    let catalog = catalog_with(&[]);
+    let keyed = key_page(page, &catalog, &brand_words(&catalog));
+    assert_eq!(keyed.html, page);
+    assert_eq!(keyed.learned.get(&key).map(String::as_str), Some(value));
+}
+
+#[test]
+fn a_paragraph_with_a_drop_cap_that_no_generator_keyed_is_one_message_with_its_letter() {
+    let value = "Thank you for reading. Open an issue on <a n=\"a1\">GitHub</a>.";
+    let key = key_of(value);
+    let page = "<p class=\"has-dropcap dc-T\" data-accent=\"blue\"><span class=\"dropcap\">T</span>hank you for reading. Open an issue on <a href=\"/issues\">GitHub</a>.</p>";
+    let (html, keyed, left) = run(page, &[value]);
+    assert_eq!(
+        html,
+        format!(
+            "<p class=\"has-dropcap dc-T\" data-accent=\"blue\" data-i18n-dc=\"{key}\"><span class=\"dropcap\">T</span>hank you for reading. Open an issue on <a href=\"/issues\" data-n=\"a1\">GitHub</a>.</p>"
+        )
+    );
+    assert!(keyed.learned.is_empty() && keyed.refused.is_empty(), "{keyed:?}");
+    assert!(left.is_empty(), "{left:?}");
+    // without the key in the catalog the whole paragraph is learned, with the letter, and the page refuses it
+    let (html, keyed, left) = run(page, &[]);
+    assert_eq!(html, page);
+    assert_eq!(keyed.learned.get(&key).map(String::as_str), Some(value));
+    assert!(!left.is_empty(), "an unkeyed paragraph with a drop cap is not left out of the check");
+}
+
+#[test]
+fn a_key_whose_english_is_another_text_is_refused_and_not_used() {
+    // the value of the file was edited by hand: the key of the page text finds another English
+    let key = key_of("Read the guide first.");
+    let catalog = Catalog::from_sources(
+        "en",
+        &[("pages-test".to_string(), format!("{key} = Read the guide last.\n"))],
+    );
+    assert!(catalog.problems.iter().any(|p| p.contains("is not the key of its value")), "{:?}", catalog.problems);
+    let keyed = key_page("<p>Read the guide first.</p>", &catalog, &BTreeSet::new());
+    assert_eq!(keyed.html, "<p>Read the guide first.</p>");
+    assert!(keyed.refused.iter().any(|r| r.contains("is not the text of the page")), "{keyed:?}");
+}

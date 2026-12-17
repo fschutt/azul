@@ -13,10 +13,11 @@ use std::{
 
 use fluent_syntax::{ast::Entry, parser};
 
+use super::autokey::{collapse, key_of};
 use super::message::{literal_text, parse_pattern, Part, Terms};
 
-/// The files of the English catalog: the area and the compiled-in text. Every file of `doc/l10n/en/` is in it (`build.rs`
-/// writes the list).
+// The files of the English catalog: the area and the compiled-in text. Every file of `doc/l10n/en/` is in it (`build.rs`
+// writes the list).
 include!(concat!(env!("OUT_DIR"), "/en_files.rs"));
 
 /// The areas whose keys are written by `azul-doc l10n sync-mirrors` from a file that owns the English (the site map, the
@@ -42,6 +43,8 @@ pub struct Message {
     pub terms: BTreeSet<String>,
     /// The text of the value that was typed by hand: what is left when the terms are taken out.
     pub literal: String,
+    /// The value as the file has it, its spaces collapsed: the text that the key of a `pages-*` file is the hash of.
+    pub value: String,
 }
 
 /// The messages of one language.
@@ -169,6 +172,16 @@ impl Catalog {
                         let mut used = BTreeSet::new();
                         match parse_pattern(pattern, &catalog.terms, &mut used) {
                             Ok(parts) => {
+                                let value = find_entry(text, &key)
+                                    .and_then(|entry| entry.split_once('='))
+                                    .map(|(_, value)| collapse(value))
+                                    .unwrap_or_default();
+                                if lang == "en" && area.starts_with("pages-") && key_of(&value) != key {
+                                    catalog.problems.push(format!(
+                                        "{name}: {key} is not the key of its value (`{}`): the key is the hash of the English, and the file is written by `azul-doc l10n sync-pages`, not by hand",
+                                        value.chars().take(50).collect::<String>()
+                                    ));
+                                }
                                 let owned_elsewhere = lang == "en" && is_generated_area(area.as_str());
                                 if let Some(bad) = quote_in(&parts).filter(|_| !owned_elsewhere) {
                                     catalog.problems.push(format!(
@@ -184,6 +197,7 @@ impl Catalog {
                                         parts,
                                         terms: used,
                                         literal: literal_text(pattern),
+                                        value,
                                     },
                                 );
                             }

@@ -61,12 +61,26 @@ fn a_released_language_must_have_every_key() {
 fn a_released_language_may_lack_the_text_of_a_prepared_page_and_no_other_text() {
     let dir = checkout(None, None);
     let l10n = dir.path().join("doc").join("l10n");
-    std::fs::write(l10n.join("en").join("pages-docs.ftl"), "t-0123456789 = Read the guide first.\n").unwrap();
+    let key = crate::l10n::autokey::key_of("Read the guide first.");
+    std::fs::write(l10n.join("en").join("pages-docs.ftl"), format!("{key} = Read the guide first.\n")).unwrap();
     // German has no `pages-docs.ftl`: the page shows English there
     check(dir.path()).unwrap();
     // a key of any other area is still required
     std::fs::write(l10n.join("en").join("extra.ftl"), "extra-key = Another text.\n").unwrap();
     let error = check(dir.path()).unwrap_err().to_string();
     assert!(error.contains("de/extra-key: missing in a released language"), "{error}");
-    assert!(!error.contains("t-0123456789"), "{error}");
+    assert!(!error.contains(&key), "{error}");
+}
+
+#[test]
+fn a_value_of_a_pages_file_that_was_edited_by_hand_fails_the_check() {
+    let dir = checkout(None, None);
+    let l10n = dir.path().join("doc").join("l10n");
+    std::fs::write(l10n.join("en").join("pages-docs.ftl"), "t-0123456789 = Read the guide first.\n").unwrap();
+    let error = check(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("t-0123456789 is not the key of its value"), "{error}");
+    // the file as `sync-pages` writes it passes
+    let key = crate::l10n::autokey::key_of("Read the guide first.");
+    std::fs::write(l10n.join("en").join("pages-docs.ftl"), format!("{key} = Read the guide first.\n")).unwrap();
+    check(dir.path()).unwrap();
 }
