@@ -1085,3 +1085,38 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
     let gone = sub(&base, "gone");
     assert!(resolve_own_node(&gone, &pin, current_uid()).unwrap_err().contains("lacks the unpacked archive"));
 }
+
+#[test]
+fn the_toolchain_folder_is_named_for_a_rustup_proxy_of_a_cargo_folder_only() {
+    let base = folder("rustup-home-fn");
+    let home = sub(&base, "home");
+    let bin = sub(&home, ".cargo/bin");
+    let program = bin.join("rustup");
+    assert_eq!(rustup_home(&program), None, "the folder .rustup is still to be made");
+    let toolchains = sub(&home, ".rustup");
+    assert_eq!(rustup_home(&program), Some(toolchains));
+    assert_eq!(rustup_home(&bin.join("cargo")), None, "the name of the file is rustup");
+    assert_eq!(rustup_home(&home.join(".cargo/rustup")), None, "the file sits in a folder called bin");
+    assert_eq!(rustup_home(&home.join("tools/bin/rustup")), None, "the folder above bin is called .cargo");
+    assert_eq!(rustup_home(Path::new("rustup")), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rustup_proxy_runs_with_the_toolchain_folder_of_the_node_and_the_home_of_the_job() {
+    let mut scene = scene("rustup-home");
+    let base = scene.work.parent().unwrap().to_path_buf();
+    let bin = sub(&base, "node-home/.cargo/bin");
+    let toolchains = sub(&base, "node-home/.rustup");
+    fs::write(bin.join("rustup"), "#!/bin/sh\necho \"RUSTUP_HOME=$RUSTUP_HOME HOME=$HOME\"\n").unwrap();
+    set_mode(&bin.join("rustup"), 0o755);
+    std::os::unix::fs::symlink("rustup", bin.join("cargo")).unwrap();
+    scene.place.folders = vec![bin];
+    scene.allow("cargo");
+    let done = scene.go("@linux cargo build");
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    let log = scene.log();
+    let toolchains = fs::canonicalize(&toolchains).unwrap();
+    assert!(log.contains(&format!("RUSTUP_HOME={} ", toolchains.display())), "{log}");
+    assert!(log.contains(&format!("HOME={}\n", scene.home.display())), "{log}");
+}

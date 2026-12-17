@@ -449,6 +449,17 @@ impl Step {
     }
 }
 
+/// The folder with the toolchains of a rustup proxy: the allowed program is `<home>/.cargo/bin/rustup`, the toolchains are in
+/// `<home>/.rustup`. The value comes from the path on the list of the node, so a job has no say in it.
+fn rustup_home(program: &Path) -> Option<PathBuf> {
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let bin = program.parent().filter(|_| named(program, "rustup"))?;
+    let cargo = bin.parent().filter(|_| named(bin, "bin"))?;
+    let home = cargo.parent().filter(|_| named(cargo, ".cargo"))?;
+    let toolchains = home.join(".rustup");
+    toolchains.is_dir().then_some(toolchains)
+}
+
 /// The first position in a text that matches, found in linear time: the pattern is a literal piece of text.
 struct Finder {
     pattern: Vec<u8>,
@@ -648,6 +659,10 @@ impl Place {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            // the step has a HOME of its own, and a rustup proxy looks for its toolchains below HOME
+            if let Some(toolchains) = rustup_home(&entry.path) {
+                command.env("RUSTUP_HOME", toolchains);
+            }
             private::like_the_user(&mut command);
             #[cfg(unix)]
             {
