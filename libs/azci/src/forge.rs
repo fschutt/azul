@@ -743,11 +743,13 @@ impl Forge for Github<'_> {
                 Err(why) => {
                     failed += 1;
                     if failed >= 3 {
+                        self.running.remove(held, now);
                         return Err(format!("the run was started (tag {tag}) but it could not be looked for: {why}"));
                     }
                 }
             }
         }
+        self.running.remove(held, now);
         Err(format!("the run did not appear in {TRIES_TO_FIND} looks (tag {tag}); it may still start: azci forge ls shows the runs of the workflow"))
     }
 

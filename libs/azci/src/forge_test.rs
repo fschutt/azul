@@ -417,7 +417,21 @@ fn a_run_that_does_not_appear_says_its_tag() {
     let github = github(&dir, &node, &gh);
     let why = github.dispatch(&request()).unwrap_err();
     assert!(why.contains(&tag()) && why.contains("did not appear"), "{why}");
+    assert_eq!(github.running.count(fixed_clock()), 0, "the place that was held for the run is free again");
+}
+
+#[test]
+fn a_run_that_could_not_be_looked_for_says_its_tag_and_gives_its_place_back() {
+    let dir = scratch("no-look");
+    let node = node();
+    let gh = FakeGh::default().says("workflows/remote.yml/runs", vec![Err("gh timed out".to_string())]);
+    let github = github(&dir, &node, &gh);
+    let why = github.dispatch(&request()).unwrap_err();
+    assert!(why.contains(&tag()) && why.contains("could not be looked for") && why.contains("gh timed out"), "{why}");
     assert_eq!(github.running.count(fixed_clock()), 0);
+    // the next dispatch finds the place free
+    let again = github.dispatch(&request()).unwrap_err();
+    assert!(again.contains("could not be looked for"), "{again}");
 }
 
 #[test]
