@@ -130,7 +130,7 @@ fn is_pinned_build_as(store: &Store, pin: &str) -> bool {
         return true;
     }
     if replicate::sha384_of(&own).is_ok_and(|found| found == pin) {
-        let _ = fs::write(seen_file(store), format!("{seen}\n"));
+        let _ = crate::private::write(&seen_file(store), format!("{seen}\n"));
         return true;
     }
     false
@@ -275,10 +275,10 @@ fn install(store: &Store, file: &Path, digest: &str, patches: &[String]) -> Resu
     fs::create_dir_all(folder(store).join("bin")).map_err(failed)?;
     let (set, lines): (Vec<&String>, Vec<&String>) = patches.iter().partition(|line| line.starts_with(PATCH_SET_LINE));
     let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    fs::write(patches_file(store), lines).map_err(failed)?;
+    crate::private::write(&patches_file(store), lines).map_err(failed)?;
     // the set of the Wasmer that was here before is not the set of this one
     match set.first().and_then(|line| line.strip_prefix(PATCH_SET_LINE)) {
-        Some(set) => fs::write(patch_set_file(store), format!("{set}\n")).map_err(failed)?,
+        Some(set) => crate::private::write(&patch_set_file(store), format!("{set}\n")).map_err(failed)?,
         None => {
             let _ = fs::remove_file(patch_set_file(store));
         }
@@ -287,7 +287,7 @@ fn install(store: &Store, file: &Path, digest: &str, patches: &[String]) -> Resu
     let _ = fs::remove_file(digest_file(store));
     let _ = fs::remove_file(seen_file(store));
     fs::rename(&part, &own).map_err(failed)?;
-    fs::write(digest_file(store), format!("{digest}\n")).map_err(failed)
+    crate::private::write(&digest_file(store), format!("{digest}\n")).map_err(failed)
 }
 
 /// Puts a Wasmer under the data folder, from the tool store: the one the manifest pins for this system. The store is the only

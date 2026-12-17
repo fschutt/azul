@@ -19,7 +19,7 @@ pub fn io_error(path: &Path, error: &std::io::Error) -> String {
 pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let lock_path = file.with_file_name(format!("{}.lock", name_of(file, "counter")));
     if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let lock = crate::private::options_for_lock(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
     let began = Instant::now();

@@ -786,11 +786,20 @@ fn download(url: &str, to: &Path, seconds: u64) -> Result<(), String> {
 }
 
 /// [`download`] with the program that fetches an https address and the longest body named.
-fn download_with(program: &str, url: &str, to: &Path, most: u64, seconds: u64) -> Result<(), String> {
+pub(crate) fn download_with(program: &str, url: &str, to: &Path, most: u64, seconds: u64) -> Result<(), String> {
     let partial = to.with_extension("part");
     let failed = |e: std::io::Error| format!("{}: {e}", partial.display());
     if let Some(path) = url.strip_prefix("file://") {
-        fs::copy(path, &partial).map_err(|e| format!("{url}: {e}"))?;
+        // the part is a new file with mode 0600, whatever the mode of the file it copies
+        let mut from = fs::File::open(path).map_err(|e| format!("{url}: {e}"))?;
+        let _ = fs::remove_file(&partial);
+        let mut file = crate::private::create(&partial).map_err(failed)?;
+        let copied = std::io::copy(&mut (&mut from).take(most + 1), &mut file).map_err(failed);
+        drop(file);
+        if copied.as_ref().map_or(true, |bytes| *bytes > most) {
+            let _ = fs::remove_file(&partial);
+            return Err(copied.err().unwrap_or_else(|| format!("{url}: the answer is longer than {most} bytes and was cut")));
+        }
     } else if url.starts_with("https://") {
         let mut file = crate::private::create(&partial).map_err(failed)?;
         let spawned = Command::new(program).args(download_arguments(url, seconds)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();

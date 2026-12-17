@@ -396,6 +396,20 @@ fn made_under_umask_002(base: &Path) {
     // the checks of the start: the third file (the rotated audit file) is missing and passes
     check_files(&files).unwrap();
     check_all(&[store.root.as_path(), base.join("node").as_path()], &[base.join("up").as_path()]).unwrap();
+    // the folders and the lock file of a counter that processes take turns on
+    crate::fsio::locked(&base.join("counters/deep/count"), || Ok(())).unwrap();
+    assert_eq!(mode_of(&base.join("counters")), 0o700);
+    assert_eq!(mode_of(&base.join("counters/deep")), 0o700);
+    assert_eq!(mode_of(&base.join("counters/deep/count.lock")), 0o600);
+    // the copy of a file of a mirror on the disk is a file of this user alone, whatever the mode of its source
+    let source = base.join("mirror-file");
+    fs::write(&source, "Release text").unwrap();
+    assert_ne!(mode_of(&source) & 0o020, 0, "the source is open to the group under the umask 002");
+    let copy = base.join("copy");
+    crate::apt_index::download_with("curl", &format!("file://{}", source.display()), &copy, 1000, 5).unwrap();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "Release text");
+    assert_eq!(mode_of(&copy), 0o600);
+    assert!(!base.join("copy.part").exists());
 }
 
 #[test]
