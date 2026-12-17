@@ -113,3 +113,14 @@ fn a_node_file_with_a_login_that_ssh_reads_as_an_option_is_damaged_and_the_login
     assert_eq!(args[at - 1], "--", "{args:?}");
     assert_eq!(args[at + 1], "true");
 }
+
+#[test]
+fn a_join_ends_with_what_the_probe_of_the_node_said_about_the_device() {
+    let vps = "cores=8\nmemory_mb=16384\nos=linux\narch=x64\ntools=git\nkvm=no\nkvm_why=there is no /dev/kvm on this machine\n";
+    let boxed = "cores=16\nmemory_mb=65536\nos=linux\narch=x64\ntools=git\nkvm=yes\nkvm_why=/dev/kvm opens for reading and writing by this user\n";
+    assert_eq!(kvm_line("azbuild-vps1", Some(vps)), "/dev/kvm on azbuild-vps1: kvm no: there is no /dev/kvm on this machine");
+    assert_eq!(kvm_line("box", Some(boxed)), "/dev/kvm on box: kvm yes: /dev/kvm opens for reading and writing by this user");
+    assert!(kvm_line("far", None).contains("the node gave no answer"), "{}", kvm_line("far", None));
+    assert!(kvm_line("far", Some("hello")).contains("the node gave no answer"));
+}
+

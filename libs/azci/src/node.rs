@@ -538,11 +538,20 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
 
     eprintln!("[4/4] a smoke job");
     smoke(store, &node)?;
+    eprintln!("{}", kvm_line(&node.name, facts(&node).as_deref()));
 
     let nodes = store.root.join("nodes");
     fs::create_dir_all(&nodes).map_err(|e| crate::fsio::io_error(&nodes, &e))?;
     fs::write(nodes.join(&node.name), node.to_text()).map_err(|e| crate::fsio::io_error(&nodes.join(&node.name), &e))?;
     Ok(node)
+}
+
+/// The line that closes a join: what the node answered about /dev/kvm, from the probe that ran on the node.
+pub(crate) fn kvm_line(name: &str, facts: Option<&str>) -> String {
+    match facts.and_then(|text| crate::plan::parse_facts(name, text)) {
+        Some(report) => format!("/dev/kvm on {name}: {}", report.kvm_answer()),
+        None => format!("/dev/kvm on {name}: the node gave no answer to azci __facts"),
+    }
 }
 
 /// A job that prints a line, on the node: the program there starts, takes a job and answers.
