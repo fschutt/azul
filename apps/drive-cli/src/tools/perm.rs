@@ -90,17 +90,18 @@ pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
     }
 }
 
-/// Makes the folder (and its parents) with mode 0700 where it is new.
+/// Makes the folder (and its parents) with mode 0700 where it is new. A folder that is there is checked and not changed: it must not
+/// be open for writing to every user (a folder with the sticky bit, such as `/tmp`, may be: others cannot rename or delete what is
+/// not theirs in it).
 ///
 /// # Errors
 ///
-/// A failure (74).
+/// A failure (74), and a failure (78, `dir-too-open`) for a folder that every user can write to.
 pub fn make_private_dir(dir: &Path) -> Result<(), Failure> {
     if dir.is_dir() {
-        return Ok(());
+        return check_not_open_to_all(dir);
     }
-    fs::create_dir_all(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
-    set_mode(dir, 0o700)
+    create_dir_with_mode(dir, 0o700)
 }
 
 /// Makes the folder (and its parents) with this mode where it is new. A folder that is there is not
@@ -113,8 +114,46 @@ pub fn make_dir(dir: &Path, mode: u32) -> Result<(), Failure> {
     if dir.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
+    create_dir_with_mode(dir, mode)
+}
+
+/// The folder and the parents that are not there, each with `mode` (the umask can only take bits off), and the folder itself with exactly `mode`.
+fn create_dir_with_mode(dir: &Path, mode: u32) -> Result<(), Failure> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
+    builder.create(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
     set_mode(dir, mode)
+}
+
+/// A folder that holds secrets must not be one that every user can write to (without the sticky bit).
+#[cfg(unix)]
+fn check_not_open_to_all(dir: &Path) -> Result<(), Failure> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::metadata(dir) else { return Ok(()) };
+    let mode = meta.permissions().mode();
+    if mode & 0o002 != 0 && mode & 0o1000 == 0 {
+        return Err(Failure::config(
+            "dir-too-open",
+            format!("{} can be changed by every user (mode {:03o}): a file in it could be taken away and put back. Run: chmod o-w {}", dir.display(), mode & 0o777, dir.display()),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_not_open_to_all(_dir: &Path) -> Result<(), Failure> {
+    Ok(())
+}
+
+/// Writes the folder `dir` to the disk: the names in it (a file that was renamed into it) are there after a power loss.
+///
+/// # Errors
+///
+/// The error of the disk, for a folder that cannot be opened or written out (a system that cannot write out a folder, such as Windows, gives one).
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(unix)]
@@ -186,6 +225,13 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result
     })();
     // The name of the finished file is a second link to it, or (a failure, a rename) the temporary file is gone or unfinished.
     let _ = fs::remove_file(&temp);
+    if result.is_ok() {
+        // The name is in the folder when the bytes are on the disk: without this a power loss can leave the old name or none (`seen.txt`
+        // must not go back to an older state). A system that cannot write a folder out keeps the file as it was.
+        if let Some(parent) = path.parent() {
+            let _ = sync_dir(if parent.as_os_str().is_empty() { Path::new(".") } else { parent });
+        }
+    }
     result
 }
 

@@ -182,7 +182,8 @@ impl UreqTransport {
 /// Whether `ip` is an address of this computer or of a network that is not the public internet: loopback, private (10/8, 172.16/12,
 /// 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10: the metadata service of a cloud machine is at 169.254.169.254), shared
 /// address space (100.64/10), unspecified, multicast and reserved ranges. An IPv4 address inside an IPv6 address (`::ffff:a.b.c.d`,
-/// NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged by the IPv4 address in it.
+/// NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged by the IPv4 address in it. The local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215) is local: it is
+/// for networks of the operator and is not routed on the internet.
 #[must_use]
 pub fn is_local_address(ip: IpAddr) -> bool {
     match ip {
@@ -219,6 +220,7 @@ fn local_v6(ip: Ipv6Addr) -> bool {
         || (words[0] & 0xfe00) == 0xfc00
         || (words[0] & 0xffc0) == 0xfe80
         || (words[0] == 0x64 && words[1] == 0xff9b && words[2..6] == [0; 4] && inside(words[6], words[7]))
+        || (words[0] == 0x64 && words[1] == 0xff9b && words[2] == 1)
         || (words[0] == 0x2002 && inside(words[1], words[2]))
 }
 

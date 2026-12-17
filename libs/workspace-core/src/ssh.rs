@@ -106,15 +106,16 @@ pub struct Output {
     pub kex: Option<String>,
 }
 
-/// A value of an option of `ssh` (`-o NAME=VALUE`). `ssh` reads a value such as the list of files of `UserKnownHostsFile` as words that are
-/// split at white space, so a value that holds white space or a quote is written in double quotes, with a backslash and a double quote in
-/// it written after a backslash.
+/// A value of an option of `ssh` (`-o NAME=VALUE`) that names a file, such as `UserKnownHostsFile`. `ssh` reads such a value as words that are split at white space, so
+/// a value that holds white space or a quote is written in double quotes, with a backslash and a double quote in it written after a backslash.
+/// `ssh` also reads `%` and a letter in such a value as a token (`%h` is the host, `%d` the home folder), so a `%` of the path is written `%%`.
 #[must_use]
 pub fn option_value(text: &str) -> String {
+    let text = text.replace('%', "%%");
     if text.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
         format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
-        text.to_string()
+        text
     }
 }
 

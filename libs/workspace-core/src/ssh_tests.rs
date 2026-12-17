@@ -442,6 +442,8 @@ fn a_known_hosts_path_with_a_space_is_one_file_for_ssh_and_a_changed_key_names_t
     assert_eq!(option_value("/a/b"), "/a/b");
     assert_eq!(option_value("/a\"b/c d"), "\"/a\\\"b/c d\"");
     assert_eq!(option_value("C:\\Users\\Mary Ann\\h"), "\"C:\\\\Users\\\\Mary Ann\\\\h\"");
+    assert_eq!(option_value("/home/100%/known_hosts"), "/home/100%%/known_hosts", "a % is not a token of ssh");
+    assert_eq!(option_value("/home/a b/%h"), "\"/home/a b/%%h\"");
     let words = classify_ssh_failure("Host key verification failed.", &target);
     assert_eq!(words.key, "azworkspace-ssh-host-key-changed");
     assert_eq!(words.get("known_hosts"), Some(target.known_hosts.display().to_string().as_str()));

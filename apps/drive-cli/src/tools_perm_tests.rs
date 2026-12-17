@@ -66,3 +66,69 @@ fn a_file_that_is_there_is_not_replaced_without_the_word_and_is_with_it() {
     let names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(names, ["secret.key"], "{names:?}");
 }
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn set_mode_of(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_folder_is_made_with_mode_0700_for_every_folder_that_is_new_and_not_only_the_last() {
+    use crate::tools::perm::{make_dir, make_private_dir};
+    let dir = TempDir::new("perm-private");
+    set_mode_of(dir.path(), 0o755);
+    let deep = dir.path().join("one/two/three");
+    make_private_dir(&deep).unwrap();
+    for name in ["one", "one/two", "one/two/three"] {
+        assert_eq!(mode_of(&dir.path().join(name)), 0o700, "{name}");
+    }
+    assert_eq!(mode_of(dir.path()), 0o755, "a folder that was there is not changed");
+    let public = dir.path().join("pub/key");
+    make_dir(&public, 0o755).unwrap();
+    assert_eq!((mode_of(&dir.path().join("pub")), mode_of(&public)), (0o755, 0o755));
+    write_file(&dir.path().join("other/deeper/file"), b"x", 0o600, false).unwrap();
+    assert_eq!((mode_of(&dir.path().join("other")), mode_of(&dir.path().join("other/deeper"))), (0o700, 0o700));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_every_user_can_write_to_is_refused_for_a_secret_unless_it_has_the_sticky_bit() {
+    use crate::tools::perm::make_private_dir;
+    let dir = TempDir::new("perm-open");
+    let target = dir.path().join("shared");
+    fs::create_dir(&target).unwrap();
+    for ok in [0o700, 0o750, 0o755, 0o775, 0o1777] {
+        set_mode_of(&target, ok);
+        make_private_dir(&target).unwrap_or_else(|failure| panic!("{ok:o}: {}", failure.message));
+    }
+    set_mode_of(&target, 0o777);
+    let failure = make_private_dir(&target).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (78, "dir-too-open"), "{}", failure.message);
+    assert!(failure.message.contains("chmod o-w"), "{}", failure.message);
+    let refused = write_file(&target.join("secret.key"), b"x", 0o600, false).unwrap_err();
+    assert_eq!(refused.code, "dir-too-open");
+    assert!(!target.join("secret.key").exists(), "the open folder stays as it was");
+    set_mode_of(&target, 0o700);
+}
+
+#[test]
+fn a_folder_is_written_out_after_a_file_was_renamed_into_it() {
+    use crate::tools::perm::sync_dir;
+    let dir = TempDir::new("perm-sync");
+    write_file(&dir.path().join("seen.txt"), b"one", 0o600, true).unwrap();
+    write_file(&dir.path().join("seen.txt"), b"two", 0o600, true).unwrap();
+    assert_eq!(fs::read(dir.path().join("seen.txt")).unwrap(), b"two");
+    #[cfg(unix)]
+    assert!(sync_dir(dir.path()).is_ok());
+    assert!(sync_dir(&dir.path().join("not-there")).is_err());
+    let names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names, ["seen.txt"], "{names:?}");
+}
