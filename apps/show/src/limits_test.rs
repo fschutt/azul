@@ -86,3 +86,44 @@ fn a_typed_position_is_held_to_the_slides_neighbourhood_and_a_non_number_is_zero
     assert_eq!(frame_value(f32::INFINITY), 0.0);
     assert_eq!(frame_value(f32::NEG_INFINITY), 0.0);
 }
+
+const _: () = assert!(MAX_MARKDOWN_BYTES >= MAX_OUTLINE_CHARS * 4, "a slide's longest text fits in the file");
+const _: () = assert!(MAX_MARKDOWN_BYTES as u64 <= azul_appkit::docs::MAX_OPEN_BYTES, "the kit opens every file this app reads");
+const _: () = assert!(MAX_TABLE_ROWS >= 100 && MAX_TABLE_COLUMNS >= 12, "a table of a talk fits");
+const _: () = assert!(MAX_SLIDE_PARTS >= 100, "a slide of a talk fits");
+const _: () = assert!(MAX_DIV_DEPTH >= 4, "a group in a column in a pinned wrapper fits");
+
+#[test]
+fn a_markdown_file_within_the_cap_is_read_whole() {
+    assert_eq!(markdown_head(""), ("", None));
+    assert_eq!(markdown_head("# a\n---\n# b\n"), ("# a\n---\n# b\n", None));
+    let exact = "x".repeat(MAX_MARKDOWN_BYTES);
+    assert_eq!(markdown_head(&exact).1, None);
+}
+
+#[test]
+fn a_markdown_file_over_the_cap_is_cut_after_a_line_end_and_says_its_size() {
+    let line = format!("{}\n", "x".repeat(99));
+    let text = line.repeat(MAX_MARKDOWN_BYTES / 100 + 50);
+    let (head, whole) = markdown_head(&text);
+    assert_eq!(whole, Some(text.len()));
+    assert!(head.len() <= MAX_MARKDOWN_BYTES);
+    assert!(head.ends_with('\n'), "the cut leaves whole lines");
+    assert!(head.len() + 100 > MAX_MARKDOWN_BYTES, "only the last line is lost");
+}
+
+#[test]
+fn a_markdown_file_cut_inside_a_character_or_a_line_never_splits_a_character() {
+    // one line of two-byte characters with no line end: the cut falls between characters
+    let text = "\u{e4}".repeat(MAX_MARKDOWN_BYTES / 2 + 10);
+    let (head, whole) = markdown_head(&text);
+    assert_eq!(whole, Some(text.len()));
+    assert!(head.len() <= MAX_MARKDOWN_BYTES);
+    assert!(head.chars().all(|c| c == '\u{e4}'));
+    // a four-byte character that straddles the cap
+    let mut text = "a".repeat(MAX_MARKDOWN_BYTES - 2);
+    text.push('\u{1f600}');
+    text.push_str("tail");
+    let (head, _) = markdown_head(&text);
+    assert_eq!(head.len(), MAX_MARKDOWN_BYTES - 2);
+}

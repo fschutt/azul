@@ -27,6 +27,34 @@ pub const MAX_NOTES_CHARS: usize = 20_000;
 /// The most characters of a slide's title or body text typed in the outline view.
 pub const MAX_OUTLINE_CHARS: usize = 20_000;
 
+/// The most bytes of one Markdown file (4 MiB, about 700,000 words): a file with more is cut at a
+/// line, the slides before the cut are read and the person is told. The old outline's
+/// [`MAX_OUTLINE_CHARS`] stays the cap of one text on a slide.
+pub const MAX_MARKDOWN_BYTES: usize = 4 << 20;
+
+/// The most lines of a front matter block (a deck's `title`, `size`, `template`, `lang` and the
+/// keys other tools add): the lines past it are left out.
+pub const MAX_FRONT_MATTER_LINES: usize = 200;
+
+/// The deepest list level a paragraph takes (PowerPoint's five levels, counted from 0); a deeper
+/// nested item is read at this level. The text editor's own cap is `text::MAX_LEVEL`.
+pub const MAX_LIST_LEVEL: u8 = 4;
+
+/// The deepest nesting of fenced divs (a group inside a group, a column inside columns); a deeper
+/// one is read as part of the div that holds it.
+pub const MAX_DIV_DEPTH: usize = 8;
+
+/// The most rows and the most columns a table read from Markdown takes; the cells past it are left out.
+pub const MAX_TABLE_ROWS: usize = 500;
+/// See [`MAX_TABLE_ROWS`].
+pub const MAX_TABLE_COLUMNS: usize = 50;
+
+/// The most parts (paragraphs and objects) one slide takes from a Markdown file; the parts past it are left out.
+pub const MAX_SLIDE_PARTS: usize = 2_000;
+
+/// The most characters of a picture's path or of a directive's value in a Markdown file.
+pub const MAX_MARKDOWN_VALUE_CHARS: usize = 1_000;
+
 /// The most a position or a size of an object may be, in slide units: ten slides wide.
 pub const MAX_FRAME: f32 = 20_000.0;
 
@@ -39,6 +67,27 @@ pub fn frame_value(typed: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// The part of a Markdown text that is read: the whole text when it has at most
+/// [`MAX_MARKDOWN_BYTES`] bytes, else its first lines that fit (the cut falls after a line end, or
+/// between two characters in a text whose first line is longer than the cap). The second value
+/// is the size of the whole text when it was cut.
+#[must_use]
+pub fn markdown_head(text: &str) -> (&str, Option<usize>) {
+    if text.len() <= MAX_MARKDOWN_BYTES {
+        return (text, None);
+    }
+    let mut at = MAX_MARKDOWN_BYTES;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let head = &text[..at];
+    let kept = match head.rfind('\n') {
+        Some(end) => &head[..=end],
+        None => head,
+    };
+    (kept, Some(text.len()))
 }
 
 /// Whether one more deck may be opened while `open` decks are open.
