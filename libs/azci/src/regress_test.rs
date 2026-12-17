@@ -364,6 +364,25 @@ fn a_case_that_runs_too_long_is_killed_with_what_it_started() {
 }
 
 #[test]
+fn a_case_over_its_limit_is_asked_to_end_first_and_answers_124() {
+    let dir = scratch("term");
+    let log = dir.join("term.log");
+    let ran = shell("trap 'echo caught >&2; exit 0' TERM; sleep 60 & wait", &dir, &[], 1, &log).unwrap();
+    assert!(ran.timed_out);
+    assert_eq!(ran.code, 124);
+    assert!(fs::read_to_string(&log).unwrap().contains("caught"), "the case got SIGTERM and wrote its line");
+    assert!(ran.seconds < 4.0, "{} s", ran.seconds);
+}
+
+#[test]
+fn a_case_that_a_signal_ends_answers_128_plus_the_signal() {
+    let dir = scratch("signal");
+    let ran = shell("kill -9 $$", &dir, &[], 30, &dir.join("signal.log")).unwrap();
+    assert!(!ran.timed_out);
+    assert_eq!(ran.code, 137);
+}
+
+#[test]
 fn a_case_that_cannot_be_read_is_a_row_of_its_own_and_exit_2() {
     let dir = scratch("invalid");
     add_case(&dir, "fine", &case_toml("fine", "", "true", "exit = 0"));

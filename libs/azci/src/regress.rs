@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, textfmt::{cut, id12}, tool_use};
+use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, system::{Ended, LIMIT_EXIT}, textfmt::{cut, id12}, tool_use};
 
 /// The format of `baseline.toml`.
 const BASELINE_FORMAT: i64 = 1;
@@ -825,41 +825,10 @@ pub struct Shelled {
     pub timed_out: bool,
 }
 
-/// Kills the process and what it started: its process group where there is one, its tree on Windows.
-fn kill_group(pid: u32) {
-    #[cfg(unix)]
-    let _ = Command::new("bash")
-        .arg("-c")
-        .arg(format!("kill -KILL -- -{pid}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    #[cfg(windows)]
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    #[cfg(not(any(unix, windows)))]
-    let _ = pid;
-}
+/// After the limit the group of a case gets `SIGTERM`, and `SIGKILL` this long after.
+const SHELL_GRACE: Duration = Duration::from_secs(5);
 
-/// The number of the signal that ended a process, 0 where a system has none.
-fn signal_of(status: &std::process::ExitStatus) -> i64 {
-    #[cfg(unix)]
-    {
-        i64::from(std::os::unix::process::ExitStatusExt::signal(status).unwrap_or(0))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = status;
-        0
-    }
-}
-
-/// `bash -c script` in `cwd`, its output appended to `log`. After `timeout_s` its whole process group is killed.
+/// `bash -c script` in `cwd`, its output appended to `log`. After `timeout_s` its whole process group is ended (`system::run_limited_how`).
 pub fn shell(script: &str, cwd: &Path, env: &[(String, String)], timeout_s: u64, log: &Path) -> Result<Shelled, String> {
     let file = fs::OpenOptions::new().create(true).append(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
     let errors = file.try_clone().map_err(|e| e.to_string())?;
@@ -874,27 +843,15 @@ pub fn shell(script: &str, cwd: &Path, env: &[(String, String)], timeout_s: u64,
     for (name, value) in env {
         command.env(name, value);
     }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let began = Instant::now();
-    let mut child = command.spawn().map_err(|e| format!("starting bash: {e}"))?;
-    let limit = Duration::from_secs(timeout_s);
-    let (status, timed_out) = loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => break (status, false),
-            None if began.elapsed() >= limit => {
-                kill_group(child.id());
-                let _ = child.kill();
-                break (child.wait().map_err(|e| e.to_string())?, true);
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
+    let ended = crate::system::run_limited_how(&mut command, Duration::from_secs(timeout_s), SHELL_GRACE).map_err(|e| format!("starting bash: {e}"))?;
+    let (code, timed_out) = match ended {
+        Ended::Code(code) => (i64::from(code), false),
+        Ended::Limit => (i64::from(LIMIT_EXIT), true),
+        Ended::Signal(signal) => (128 + i64::from(signal), false),
+        Ended::Unknown => (128, false),
     };
-    let code = match status.code() {
-        Some(c) => i64::from(c),
-        None => 128 + signal_of(&status),
-    };
-    Ok(Shelled { code: if timed_out { 124 } else { code }, seconds: began.elapsed().as_secs_f64(), timed_out })
+    Ok(Shelled { code, seconds: began.elapsed().as_secs_f64(), timed_out })
 }
 
 /// The log, from its end if it is longer than the most.

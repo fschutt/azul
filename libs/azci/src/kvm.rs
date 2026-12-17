@@ -617,11 +617,6 @@ fn remove_files(path: &Path) {
     let _ = fs::remove_dir(path);
 }
 
-/// Ends the process group of the guest.
-fn kill_group(pid: u32) {
-    crate::system::kill_group(pid);
-}
-
 /// The guest while it runs: when this is dropped, its whole process group is ended.
 struct Guest {
     child: std::process::Child,
@@ -759,7 +754,7 @@ pub fn sweep(root: &Path) -> Vec<String> {
             let line = fs::read(format!("/proc/{qemu}/cmdline")).unwrap_or_default();
             let boot = path.join("boot.img").to_string_lossy().into_owned();
             if String::from_utf8_lossy(&line).contains(boot.as_str()) {
-                kill_group(qemu);
+                crate::system::kill_group(qemu);
                 said.push_str(&format!(" and ended its guest (process {qemu})"));
             }
         }
