@@ -30,6 +30,10 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 azlin-crypto = { path = "../crypto" }
 zeroize = { version = "1.8", features = ["alloc"] }
 
+[dev-dependencies]
+# The one temporary folder and the umask 002 child of a test (azul_storage::testing).
+azlin-storage = { path = "../storage", features = ["testing"] }
+
 [lib]
 name = "azul_room_core"
 path = "src/lib.rs"
