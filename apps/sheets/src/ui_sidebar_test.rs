@@ -189,7 +189,8 @@ fn a_short_phone_keeps_the_last_quick_buttons_and_the_chart_stays_at_every_heigh
 }
 
 #[test]
-fn the_status_slot_holds_the_shown_workbooks_save() {
+fn the_shown_workbooks_save_is_the_dot_on_its_icon_and_there_is_no_status_slot() {
+    use azul::widgets::PieTone;
     let _words = crate::l10n::in_english();
     let mut s = state();
     let sidebar = build(&s, &RefAny::new(()));

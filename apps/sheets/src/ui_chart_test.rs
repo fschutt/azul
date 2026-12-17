@@ -1,4 +1,5 @@
-//! The chart pane: its types, the default, and that the pane says what is missing before it draws and says why Insert is disabled.
+//! The chart view: its types, what each control changes in the chart's record, the chart anchored where the person stands, and the size of
+//! the chart in the drawer and in the sidebar. No window.
 
 use std::path::PathBuf;
 
@@ -35,53 +36,193 @@ fn number(row: i32, column: i32, shown: &str) -> CellView {
     }
 }
 
+fn text_of(dom: &Dom) -> Vec<String> {
+    let mut said = Vec::new();
+    texts(dom, &mut said);
+    said
+}
+
+/// A state with a small table in A1:B4 (names down the side, numbers beside) and the cursor on B2.
+fn state_with_table() -> AppState {
+    let mut s = state_with(vec![
+        CellView { row: 1, column: 1, formatted: "Month".into(), input: "Month".into(), kind: ValueKind::Text, style: 0 },
+        CellView { row: 1, column: 2, formatted: "Sales".into(), input: "Sales".into(), kind: ValueKind::Text, style: 0 },
+        CellView { row: 2, column: 1, formatted: "Jan".into(), input: "Jan".into(), kind: ValueKind::Text, style: 0 },
+        number(2, 2, "10"),
+        CellView { row: 3, column: 1, formatted: "Feb".into(), input: "Feb".into(), kind: ValueKind::Text, style: 0 },
+        number(3, 2, "20"),
+        CellView { row: 4, column: 1, formatted: "Mar".into(), input: "Mar".into(), kind: ValueKind::Text, style: 0 },
+        number(4, 2, "30"),
+    ]);
+    let at = crate::to_cell(crate::engine::CellAddr::new(0, 2, 2));
+    s.view.active = at;
+    s.view.anchor = at;
+    s.view.ranges = azul::vec::CellGridRangeVec::from_vec(vec![azul::widgets::CellGridRange { first: at, last: at }]);
+    s
+}
+
 #[test]
-fn the_pane_offers_every_type_of_the_chart_widget_once_and_starts_on_columns() {
-    let kinds: Vec<ChartKind> = KINDS.iter().map(|(kind, _)| *kind).collect();
+fn the_view_offers_every_type_of_the_chart_widget_once_in_the_order_of_the_records_names() {
+    let kinds: Vec<ChartKind> = KINDS.iter().map(|(kind, _, _)| *kind).collect();
     for (i, a) in kinds.iter().enumerate() {
         assert!(!kinds[i + 1..].contains(a), "{a:?} is offered twice");
     }
     assert_eq!(kinds.len(), 7);
-    assert_eq!(ChartDraft::default().chart_kind(), ChartKind::Bar);
-    assert_eq!(ChartDraft { kind: 99 }.chart_kind(), ChartKind::Donut, "a choice past the list is the last one");
-    for (_, key) in &KINDS {
+    assert_eq!(KINDS.len(), KIND_NAMES.len());
+    for (_, key, icon) in &KINDS {
         assert!(key.starts_with("azsheets-chart-kind-"));
+        assert!(!icon.is_empty());
     }
+    let columns = ChartSpec::default();
+    assert_eq!(kind_of(&columns), ChartKind::Bar, "columns, as in every spreadsheet");
+    let donut = ChartSpec { kind: "donut".into(), ..ChartSpec::default() };
+    assert_eq!(kind_of(&donut), ChartKind::Donut);
 }
 
 #[test]
-fn with_nothing_to_draw_the_pane_says_so_and_still_shows_the_disabled_insert_with_its_reason() {
+fn a_new_chart_is_anchored_at_the_selected_cell_and_draws_the_block_of_cells_around_it() {
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).expect("room for a chart");
+    let spec = charts::find(&s.charts, id).unwrap();
+    assert_eq!((spec.row, spec.column), (2, 2), "the bubble is at the bottom right corner of the selected cell");
+    assert_eq!((spec.first_row, spec.first_column, spec.last_row, spec.last_column), (1, 1, 4, 2));
+    assert!(s.doc.dirty, "the chart is saved with the workbook");
+    assert_eq!(open_or_add(&mut s), Some(id), "the cell has its chart: it opens, no second one is added");
+    assert_eq!(s.charts.len(), 1);
+}
+
+#[test]
+fn a_selected_range_is_what_the_new_chart_draws() {
+    let mut s = state_with_table();
+    s.view.ranges = azul::vec::CellGridRangeVec::from_vec(vec![crate::to_range(CellArea::spanning(0, 2, 1, 3, 2))]);
+    let id = open_or_add(&mut s).unwrap();
+    let spec = charts::find(&s.charts, id).unwrap();
+    assert_eq!((spec.first_row, spec.first_column, spec.last_row, spec.last_column), (2, 1, 3, 2));
+}
+
+#[test]
+fn each_control_changes_the_chart_it_belongs_to_and_the_workbook_has_unwritten_changes() {
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    s.doc.dirty = false;
+    apply(&mut s, id, Change::Kind(5));
+    assert_eq!(charts::find(&s.charts, id).unwrap().kind, "pie");
+    apply(&mut s, id, Change::Palette(3));
+    assert_eq!(charts::find(&s.charts, id).unwrap().palette, 3);
+    apply(&mut s, id, Change::ByRows(true));
+    assert!(charts::find(&s.charts, id).unwrap().by_rows);
+    apply(&mut s, id, Change::Legend(false));
+    apply(&mut s, id, Change::Grid(false));
+    let spec = charts::find(&s.charts, id).unwrap();
+    assert!(!spec.legend && !spec.grid);
+    assert!(s.doc.dirty);
+    apply(&mut s, id, Change::Kind(99));
+    assert_eq!(charts::find(&s.charts, id).unwrap().kind, "donut", "a type past the list is the last one");
+    apply(&mut s, id, Change::Palette(250));
+    assert_eq!(charts::find(&s.charts, id).unwrap().palette_index(), charts::PALETTES - 1);
+}
+
+#[test]
+fn the_cross_closes_the_view_and_keeps_the_chart_and_delete_takes_it_away() {
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    s.chart_open = Some(id);
+    s.panel = crate::Panel::Chart;
+    s.doc.dirty = false;
+    apply(&mut s, id, Change::Close);
+    assert_eq!(s.chart_open, None);
+    assert_eq!(s.panel, crate::Panel::None);
+    assert_eq!(s.charts.len(), 1);
+    assert!(!s.doc.dirty, "closing leaves the workbook as it was");
+    s.chart_open = Some(id);
+    apply(&mut s, id, Change::Delete);
+    assert!(s.charts.is_empty());
+    assert_eq!(s.chart_open, None);
+    assert!(s.doc.dirty);
+}
+
+#[test]
+fn the_header_has_an_icon_for_each_type_and_a_cross_and_no_title() {
     let _words = crate::l10n::in_english();
-    let s = state_with(Vec::new());
-    let mut said = Vec::new();
-    texts(&content(&s, &RefAny::new(())), &mut said);
-    assert!(said.iter().any(|t| t.starts_with("Select a range with numbers")), "{said:?}");
-    assert!(said.iter().any(|t| t == "Insert"), "{said:?}");
-    assert!(said.iter().any(|t| t == "Export as PDF"), "the export stands there too, disabled: {said:?}");
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    assert!(header(&s, &RefAny::new(())).is_none(), "no chart is open");
+    s.chart_open = Some(id);
+    let dom = header(&s, &RefAny::new(())).expect("the header of the open chart");
+    assert!(text_of(&dom).iter().all(|t| t != "Charts" && t != "Type"), "icons in the place of the title: {:?}", text_of(&dom));
 }
 
 #[test]
-fn with_numbers_selected_the_pane_draws_a_preview_and_not_the_missing_range_sentence() {
+fn the_body_draws_the_chart_then_only_the_options_of_this_chart() {
     let _words = crate::l10n::in_english();
-    let mut s = state_with(vec![number(1, 1, "1"), number(2, 1, "2"), number(3, 1, "3")]);
-    s.view.ranges = azul::vec::CellGridRangeVec::from_vec(vec![crate::to_range(crate::engine::CellArea::spanning(0, 1, 1, 3, 1))]);
-    let dom = content(&s, &RefAny::new(()));
-    let mut said = Vec::new();
-    texts(&dom, &mut said);
-    assert!(!said.iter().any(|t| t.starts_with("Select a range with numbers")), "{said:?}");
-    assert!(said.iter().any(|t| t.starts_with("Data: A1 - A3")), "{said:?}");
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    s.chart_open = Some(id);
+    let said = text_of(&body(&s, &RefAny::new(())).expect("the body of the open chart"));
+    for word in ["Colors", "Series", "Legend", "Gridlines", "Delete chart"] {
+        assert!(said.iter().any(|t| t == word), "{word} is not in {said:?}");
+    }
+    for gone in ["Type", "Insert", "Export as PDF"] {
+        assert!(!said.iter().any(|t| t == gone), "{gone} left the drawer: {said:?}");
+    }
+    // a pie has no axes, so it has no gridlines to switch
+    apply(&mut s, id, Change::Kind(5));
+    let said = text_of(&body(&s, &RefAny::new(())).unwrap());
+    assert!(!said.iter().any(|t| t == "Gridlines"), "{said:?}");
+    assert!(said.iter().any(|t| t == "Legend"));
 }
 
 #[test]
-fn a_phones_preview_takes_the_width_beside_the_rail_and_a_desktops_keeps_its_size() {
+fn with_nothing_to_draw_the_view_says_so_and_still_has_its_options() {
     let _words = crate::l10n::in_english();
     let mut s = state_with(Vec::new());
-    assert_eq!(preview_size(&s), (PREVIEW_WIDTH, PREVIEW_HEIGHT), "a desktop");
+    let id = charts::add(&mut s.charts, 0, (1, 1), (1, 1, 1, 1)).unwrap();
+    s.chart_open = Some(id);
+    let said = text_of(&body(&s, &RefAny::new(())).unwrap());
+    assert!(said.iter().any(|t| t.starts_with("Select a range with numbers")), "{said:?}");
+    assert!(said.iter().any(|t| t == "Colors"));
+}
+
+#[test]
+fn the_range_is_written_with_a_colon() {
+    let _words = crate::l10n::in_english();
+    let spec = ChartSpec { first_row: 2, first_column: 1, last_row: 6, last_column: 4, ..ChartSpec::default() };
+    assert_eq!(range_text(area_of(&spec)), "A2:D6");
+}
+
+#[test]
+fn a_phones_chart_takes_the_width_beside_the_rail_and_a_desktops_keeps_the_width_of_the_sidebar() {
+    let _words = crate::l10n::in_english();
+    let mut s = state_with(Vec::new());
+    assert_eq!(chart_size(&s), (SIDEBAR_CHART_WIDTH, SIDEBAR_CHART_HEIGHT), "a desktop");
     s.phone = true;
     s.window = (383.0, 915.0);
-    assert_eq!(preview_size(&s), (367.0, 220.0), "the width less the pane's padding, at the proportions of a wide chart");
+    assert_eq!(chart_size(&s), (367.0, 220.0), "the width less the padding, at the proportions of a wide chart");
     s.window = (100.0, 915.0);
-    assert_eq!(preview_size(&s).0, 240.0, "never narrower than a chart can be read");
+    assert_eq!(chart_size(&s).0, 240.0, "never narrower than a chart can be read");
     s.window = (3000.0, 915.0);
-    assert_eq!(preview_size(&s).0, 520.0, "never wider than the pane is worth");
+    assert_eq!(chart_size(&s).0, 520.0, "never wider than the drawer is worth");
+}
+
+#[test]
+fn the_first_colour_scheme_is_the_charts_own_and_the_others_have_their_own_swatch() {
+    let first = swatch_of(0);
+    for index in 1..PALETTES {
+        assert_ne!(swatch_of(index), first, "scheme {index}");
+    }
+    assert_eq!(swatch_of(200), swatch_of(PALETTES - 1), "a scheme past the list is the last one");
+}
+
+#[test]
+fn a_change_of_a_control_and_a_new_chart_are_steps_of_undo_and_the_engine_is_not_asked() {
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    apply(&mut s, id, Change::Kind(5));
+    assert_eq!(charts::find(&s.charts, id).unwrap().kind, "pie");
+    assert!(!s.chart_turn(&crate::worker::Command::Undo));
+    assert_eq!(charts::find(&s.charts, id).unwrap().kind, "bar", "the type is back");
+    assert!(!s.chart_turn(&crate::worker::Command::Undo));
+    assert!(s.charts.is_empty(), "so is the workbook without the chart");
+    assert!(!s.chart_turn(&crate::worker::Command::Redo));
+    assert_eq!(s.charts.len(), 1);
 }

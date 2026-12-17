@@ -11,7 +11,7 @@ use azul::{
 };
 use azul_appkit::l10n::label;
 
-use crate::{ids, AppState};
+use crate::{ids, ui_chart, AppState, Panel};
 
 /// The pane for the panel that is asked for; `None` while none is.
 #[must_use]
@@ -23,6 +23,12 @@ pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
         .with_on_click(app.clone(), crate::on_panel_close as ButtonOnClickCallbackType)
         .dom()
         .with_accessibility_name(label("azsheets-close"));
+    // the drawer of a chart has the chart's types in the place of its title, and its own cross
+    let (title, header_end) = if s.panel == Panel::Chart {
+        (AzString::from(""), ui_chart::header(s, app).unwrap_or(close))
+    } else {
+        (label(title), close)
+    };
     Some(
         Preview::create(Dom::create_div(), content)
             .with_title(title)

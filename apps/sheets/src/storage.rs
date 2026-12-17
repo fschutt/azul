@@ -54,6 +54,8 @@ pub struct Sidecar {
     /// The file the workbook was opened from on a desktop (a path the person picked or named): a save writes it back there too.
     /// `None` for a workbook made here, one the system handed over as a working copy, and every workbook on a phone.
     pub origin: Option<String>,
+    /// The charts anchored in the workbook (`crate::charts`); a file written before charts were anchored has none.
+    pub charts: Vec<crate::charts::ChartSpec>,
 }
 
 impl Default for Sidecar {
@@ -66,6 +68,7 @@ impl Default for Sidecar {
             top_left: (1, 1),
             modified: 0,
             origin: None,
+            charts: Vec::new(),
         }
     }
 }
@@ -199,6 +202,7 @@ mod tests {
             top_left: (3, 1),
             modified: 1_790_000_000,
             origin: Some(String::from("/home/me/Budget.xlsx")),
+            charts: Vec::new(),
         };
         let json = serde_json::to_string(&sidecar).unwrap();
         assert_eq!(serde_json::from_str::<Sidecar>(&json).unwrap(), sidecar);

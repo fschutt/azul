@@ -49,3 +49,11 @@ pub const SIDEBAR: AzString = AzString::from_const_str("__azsheets_sidebar");
 pub const RIBBON: AzString = AzString::from_const_str("__azsheets_ribbon");
 /// The pane that opens on demand (functions, names, find, chart, conditional formatting).
 pub const PREVIEW: AzString = AzString::from_const_str("__azsheets_pane");
+
+/// The view of a chart in the sidebar of a desktop.
+pub const CHART_VIEW: AzString = AzString::from_const_str("__azsheets_chart-view");
+/// The chart types in the header of the chart view.
+pub const CHART_TYPES: AzString = AzString::from_const_str("__azsheets_chart-types");
+/// The data range of the chart in the chart view.
+pub const CHART_RANGE: AzString = AzString::from_const_str("__azsheets_chart-range");
+

@@ -145,3 +145,48 @@ fn the_preview_draws_at_most_the_series_and_categories_a_chart_can_show_and_says
     assert_eq!(data.cut_rows, 40);
     assert_eq!(data.cut_columns, 3);
 }
+
+#[test]
+fn the_series_can_run_along_the_rows_as_well_as_down_the_columns() {
+    // A1:D3 with the names down the side and the months along the top
+    let c = cache(vec![
+        text(1, 1, ""),
+        text(1, 2, "Jan"),
+        text(1, 3, "Feb"),
+        text(1, 4, "Mar"),
+        text(2, 1, "North"),
+        number(2, 2, "1"),
+        number(2, 3, "2"),
+        number(2, 4, "3"),
+        text(3, 1, "South"),
+        number(3, 2, "4"),
+        number(3, 3, "5"),
+        number(3, 4, "6"),
+    ]);
+    let area = CellArea::spanning(0, 1, 1, 3, 4);
+    let by_rows = from_range_by(&c, area, true);
+    assert_eq!(by_rows.categories, vec!["Jan", "Feb", "Mar"]);
+    let names: Vec<&str> = by_rows.series.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["North", "South"]);
+    assert_eq!(by_rows.series[1].values, vec![4.0, 5.0, 6.0]);
+    assert_eq!(from_range(&c, area), from_range_by(&c, area, false), "by columns is the reading there always was");
+}
+
+#[test]
+fn one_selected_cell_draws_the_block_of_filled_cells_around_it() {
+    let c = cache(vec![
+        text(2, 2, "Month"),
+        text(2, 3, "North"),
+        text(3, 2, "Jan"),
+        number(3, 3, "1"),
+        text(4, 2, "Feb"),
+        number(4, 3, "2"),
+        number(9, 9, "9"),
+    ]);
+    let region = region_around(&c, 0, 3, 3);
+    assert_eq!((region.row, region.column, region.last_row(), region.last_column()), (2, 2, 4, 3));
+    let alone = region_around(&c, 0, 9, 9);
+    assert_eq!((alone.row, alone.column, alone.width, alone.height), (9, 9, 1, 1), "a lone cell is itself");
+    let empty = region_around(&c, 0, 20, 20);
+    assert_eq!((empty.width, empty.height), (1, 1));
+}

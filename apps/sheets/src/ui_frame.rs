@@ -14,13 +14,16 @@
 //!      the pane (functions, names, find, chart) opens at the right (a phone: at the bottom) on demand and is closed by default
 //! ```
 //!
-//! - The LEFT sidebar (`ui_sidebar`) lists the open workbooks (sync pie, collaboration icon), the sheets of the shown one and its
-//!   names; collapsed it is the 18 px rail with the quick access (fill, sum, percent, undo, chart) at the bottom, where the thumb is.
+//! - The LEFT sidebar (`ui_sidebar`) lists the open workbooks (save dot on the icon, collaboration icon), the sheets of the shown one
+//!   (each with a pen that opens its quick actions, `ui_worksheet`, and a row with a plus that adds one) and its names; collapsed it is
+//!   the 18 px rail with the quick access (fill, sum, percent, undo, chart) at the bottom, where the thumb is.
 //! - The tab strip is the title bar. File (tab 0) holds the selected range and the formula (`band` in `lib.rs`), then Home, Insert,
 //!   Formulas, Data, View. On a phone the strip stands IN the status bar's band, round the camera cutout.
-//! - The body is the grid and the sheet tabs. No standing Preview: the pane (`ui_pane`) is opened by a quick action or by Insert >
-//!   Chart, Formulas > Insert Function and the like.
-//! - The footer is the status bar. A phone's quick-action sheet (`ui_sheet`) lies over it all.
+//! - The body is the grid, and above it the name of a sheet while one is renamed. No standing Preview: the pane (`ui_pane`) is opened
+//!   by a quick action or by Insert > Chart, Formulas > Insert Function and the like.
+//! - There is no status line and no sheet tab strip on any platform. The footer is a thin message bar that exists only while the app
+//!   has something to say (a search without a hit, an error, a workbook that is loading, a job that runs with its Cancel). A
+//!   phone's quick-action sheet (`ui_sheet`, `ui_worksheet`) lies over it all.
 
 use azul::{
     callbacks::{LayoutCallbackInfo, RefAny},

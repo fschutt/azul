@@ -34,6 +34,7 @@
 pub mod args;
 pub mod books;
 pub mod chart_data;
+pub mod charts;
 pub mod conditional_panel;
 pub mod csv_tsv;
 pub mod engine;
@@ -206,7 +207,7 @@ pub enum Panel {
     Names,
     /// Find.
     Find,
-    /// The chart placeholder (the engine has no charts).
+    /// The view of the open chart: the drawer of a phone (a desktop shows it in the sidebar).
     Chart,
     /// Conditional Formatting: add a rule to the selection, clear, list.
     Conditional,
@@ -944,12 +945,27 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command
     if let Some(cut) = cut {
         s.message = t_args(cut.key(), &[("max", Arg::from(cut.max()))]);
     }
+    // the charts are anchored to cells: rows and columns inserted or deleted move them with their cells
+    if let Some(edit) = chart_edit(&command) {
+        charts::shift_all(&mut s.charts, edit);
+    }
     let changes = !matches!(command, Command::Fetch | Command::Save | Command::ExportCsv { .. });
     if changes {
         send_changing(info, app, s, command, Pending::Other, Post::None);
     } else {
         send(info, app, s, command, Pending::Other, Post::None);
     }
+}
+
+/// What the charts have to follow in `command`: rows or columns inserted or deleted.
+fn chart_edit(command: &Command) -> Option<charts::Edit> {
+    Some(match *command {
+        Command::InsertRows { sheet, row, count } => charts::Edit::InsertRows { sheet, at: row, count },
+        Command::DeleteRows { sheet, row, count } => charts::Edit::DeleteRows { sheet, at: row, count },
+        Command::InsertColumns { sheet, column, count } => charts::Edit::InsertColumns { sheet, at: column, count },
+        Command::DeleteColumns { sheet, column, count } => charts::Edit::DeleteColumns { sheet, at: column, count },
+        _ => return None,
+    })
 }
 
 /// Whether a workbook still has unwritten changes after the save whose message was number `save_seq` was written: the save covers the
@@ -1369,7 +1385,7 @@ static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
 };
 
 /// A workbook file checked before the engine sees it: within the limits, no zip bomb, an Excel file; and what it has that the app does
-/// not keep (charts, pivot tables, notes, pictures on the sheet), for the status bar. An old `.xls` file or one with a default
+/// not keep (charts, pivot tables, notes, pictures on the sheet), for the message bar. An old `.xls` file or one with a default
 /// password comes back as the package the engine reads.
 struct Checked {
     package: Vec<u8>,
@@ -1590,6 +1606,10 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
         origin: sidecar.origin.clone(),
     };
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+    s.charts = sidecar.charts.clone();
+    s.charts.truncate(charts::MAX_CHARTS);
+    s.chart_open = None;
+    s.chart_range = None;
     s.screen = Screen::Workbook;
     let active = to_cell(CellAddr::new(sidecar.sheet, sidecar.active.0.max(1), sidecar.active.1.max(1)));
     go_to(s, sidecar.sheet, CellGridRange { first: active, last: active });
@@ -1665,6 +1685,7 @@ fn sidecar_of(s: &AppState) -> Sidecar {
         ),
         modified: storage::now_secs(),
         origin: s.doc.origin.clone(),
+        charts: s.charts.clone(),
     }
 }
 
@@ -1851,6 +1872,15 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     .with_row_heights(size_overrides(&snap.row_heights, row_default))
     .with_merges(CellGridRangeVec::from_vec(
         snap.merges.iter().map(|m| to_range(*m)).collect(),
+    ))
+    // each chart is a bubble at the bottom right corner of its anchor cell: the flow of the sheet is the plain grid and the bubbles
+    .with_markers(CellGridRangeVec::from_vec(
+        charts::on_sheet(&s.charts, s.sheet)
+            .map(|c| {
+                let cell = to_cell(CellAddr::new(c.sheet, c.row, c.column));
+                CellGridRange { first: cell, last: cell }
+            })
+            .collect(),
     ))
     .with_frozen(
         u32::try_from(snap.frozen.0).unwrap_or(0),
@@ -2164,7 +2194,13 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
     let insert = tab(
         "azsheets-tab-insert",
         vec![
-            group("azsheets-charts", vec![large(app, "insert_chart", "azsheets-chart", Action::Chart)]),
+            group(
+                "azsheets-charts",
+                vec![
+                    large(app, "insert_chart", "azsheets-chart", Action::Chart),
+                    column(vec![small(app, "picture_as_pdf", "azsheets-chart-export-pdf", Action::ExportChartPdf)]),
+                ],
+            ),
             group("azsheets-functions", vec![large(app, "functions", "azsheets-function", Action::InsertFunction)]),
         ],
     );
@@ -2282,6 +2318,8 @@ enum Field {
     NameBox,
     Formula,
     Rename,
+    /// The data range in the view of a chart.
+    ChartRange,
 }
 
 struct FieldRef {
@@ -2595,7 +2633,7 @@ fn panel_content(s: &AppState, app: &RefAny) -> Option<(&'static str, Dom)> {
             let title = if s.show_replace { "azsheets-find-replace" } else { "azsheets-find" };
             Some((title, body().with_child(dialog.dom().with_id(ids::FIND))))
         }
-        Panel::Chart => Some(("azsheets-charts", ui_chart::content(s, app))),
+        Panel::Chart => ui_chart::body(s, app).map(|body| ("", body)),
     }
 }
 
@@ -3075,6 +3113,14 @@ fn grid_event(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, event: Ce
             let areas = s.areas();
             run(info, app, s, Command::Clear { areas });
         }
+        CellGridEventKind::MarkerClicked => {
+            // a bubble of the sheet: the chart anchored at its cell opens (the selection stays where it was)
+            let at = to_addr(sheet, event.range.first);
+            let id = charts::on_sheet(&s.charts, sheet).find(|c| c.row == at.row && c.column == at.column).map(|c| c.id);
+            if let Some(id) = id {
+                show_chart(s, id);
+            }
+        }
         _ => {}
     }
 }
@@ -3391,13 +3437,10 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::CancelEdit => cancel_edit(s),
         Action::FilePages => backstage_pane(info, app, s, 0),
         Action::ExportChartPdf => export_chart_pdf(info, app, s),
-        Action::Chart => {
-            s.panel = Panel::Chart;
-            // A phone's pane opens at 60 % of the window height the first time. The default peek is too short to show the chart.
-            if s.phone && s.pane_size <= 0.0 {
-                s.pane_size = (s.window.1 * 0.6).round();
-            }
-        }
+        Action::Chart => match ui_chart::open_or_add(s) {
+            Some(id) => show_chart(s, id),
+            None => s.message = t_args("azsheets-chart-too-many", &[("max", Arg::from(charts::MAX_CHARTS))]),
+        },
         Action::InsertFunction => s.panel = Panel::Functions,
         Action::NameManager => s.panel = Panel::Names,
         Action::DefineName => {
@@ -3515,7 +3558,14 @@ fn export_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
 /// The chart of the selected range (what the chart pane previews) as a one-page PDF, written to `exports/<title>-chart.pdf` from a
 /// worker thread and handed to the person by `share_out`.
 fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
-    let data = chart_data::from_range(&s.cache, s.current_area());
+    // the chart on view, else the selected range as columns
+    let (spec, data) = match s.chart_open.and_then(|id| charts::find(&s.charts, id)).cloned() {
+        Some(spec) => {
+            let data = chart_data::from_range_by(&s.cache, ui_chart::area_of(&spec), spec.by_rows);
+            (spec, data)
+        }
+        None => (charts::ChartSpec::default(), chart_data::from_range(&s.cache, s.current_area())),
+    };
     if data.series.is_empty() {
         s.message = t("azsheets-chart-nothing-to-export");
         return;
@@ -3526,7 +3576,7 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
             Dom::create_p_with_text(AzString::from(s.doc.title.as_str()))
                 .with_css("font-size: 16px; font-weight: bold; margin: 0px 0px 12px 0px;"),
         )
-        .with_child(ui_chart::chart_dom(s.chart.chart_kind(), &data, 640.0, 400.0));
+        .with_child(ui_chart::chart_dom(&spec, &data, 640.0, 400.0));
     let bytes = Pdf::create().from_dom_in_callback(*info, doc, 794.0, 1123.0).as_ref().to_vec();
     if bytes.is_empty() {
         s.message = t("azsheets-pdf-empty");
@@ -3573,6 +3623,7 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
                 s.renaming = Some((sheet, text));
             }
         }
+        Field::ChartRange => s.chart_range = Some(text),
         Field::Formula => {
             // The formula bar edits the active cell: the grid shows the
             // same edit in the cell.
@@ -3585,6 +3636,44 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
         }
     });
     text_return(if rebuild { Update::RefreshDom } else { Update::DoNothing })
+}
+
+/// Gives the open chart the data range typed ("A2:D6"): a range on the chart's own sheet. Anything else is said in the message bar and the
+/// chart keeps its range.
+fn set_chart_range(s: &mut AppState, text: &str) {
+    s.chart_range = None;
+    let Some(id) = s.chart_open else {
+        return;
+    };
+    let sheets = s.cache.snapshot.sheets.clone();
+    let on = charts::find(&s.charts, id).map_or(s.sheet, |c| c.sheet);
+    match parse_reference(text, &sheets, on) {
+        Some((sheet, range)) if sheet == on => {
+            if let Some(spec) = charts::find_mut(&mut s.charts, id) {
+                spec.first_row = range.first.row.min(range.last.row) as i32 + 1;
+                spec.first_column = range.first.column.min(range.last.column) as i32 + 1;
+                spec.last_row = range.first.row.max(range.last.row) as i32 + 1;
+                spec.last_column = range.first.column.max(range.last.column) as i32 + 1;
+                s.doc.dirty = true;
+            }
+        }
+        _ => s.message = t_args("azsheets-not-a-reference", &[("text", Arg::from(text))]),
+    }
+}
+
+/// Opens the view of chart `id`: the drawer of a phone, the top of the sidebar of a desktop.
+pub(crate) fn show_chart(s: &mut AppState, id: u32) {
+    s.chart_open = Some(id);
+    s.chart_range = None;
+    if s.phone {
+        s.panel = Panel::Chart;
+        // The drawer opens at 60 % of the window height the first time. The default peek is too short to show the chart.
+        if s.pane_size <= 0.0 {
+            s.pane_size = (s.window.1 * 0.6).round();
+        }
+    } else {
+        s.sidebar = SidebarState::Expanded;
+    }
 }
 
 /// Gives up the edit in progress (Escape in the formula field, the cross of the File band).
@@ -3678,6 +3767,8 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
             }
         }
         (Field::Rename, _) => s.renaming = None,
+        (Field::ChartRange, Some(VirtualKeyCode::Return)) => set_chart_range(s, &text),
+        (Field::ChartRange, _) => s.chart_range = None,
     });
     text_return(update)
 }

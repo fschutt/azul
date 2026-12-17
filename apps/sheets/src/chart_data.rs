@@ -68,21 +68,45 @@ fn shown(cache: &ViewCache, row: i32, column: i32) -> String {
     cache.shown(row, column)
 }
 
-/// The range `area` as a chart reads it. An empty range, or one with no number in it, has no series.
+/// The range `area` as a chart reads it, the series down its columns. An empty range, or one with no number in it, has no series.
 #[must_use]
 pub fn from_range(cache: &ViewCache, area: CellArea) -> ChartData {
-    let (first_row, last_row) = (area.row, area.last_row());
-    let (first_column, last_column) = (area.column, area.last_column());
+    from_range_by(cache, area, false)
+}
+
+/// The range `area` as a chart reads it: the series down its columns, or along its rows (`by_rows`: the first column of the range holds
+/// the names of the series and its first row the categories, as the columns reading has them the other way round).
+#[must_use]
+pub fn from_range_by(cache: &ViewCache, area: CellArea, by_rows: bool) -> ChartData {
+    // the reading is done on a grid whose rows are the area's rows (or, by rows, its columns)
+    let (first_row, last_row, first_column, last_column) = if by_rows {
+        (area.column, area.last_column(), area.row, area.last_row())
+    } else {
+        (area.row, area.last_row(), area.column, area.last_column())
+    };
+    let actual = |row: i32, column: i32| if by_rows { (column, row) } else { (row, column) };
+    let number = |row: i32, column: i32| {
+        let (r, c) = actual(row, column);
+        is_number(cache, r, c)
+    };
+    let shown_at = |row: i32, column: i32| {
+        let (r, c) = actual(row, column);
+        shown(cache, r, c)
+    };
+    let present = |row: i32, column: i32| {
+        let (r, c) = actual(row, column);
+        cache.cell(r, c).is_some()
+    };
     if last_row < first_row || last_column < first_column {
         return ChartData::default();
     }
     // a header: more than one row, and no number among the cells of the first
-    let header = last_row > first_row && !(first_column..=last_column).any(|c| is_number(cache, first_row, c));
+    let header = last_row > first_row && !(first_column..=last_column).any(|c| number(first_row, c));
     let data_first = if header { first_row + 1 } else { first_row };
     // categories: more than one column, and no number in the first column below the header
     let categories_column = last_column > first_column
-        && !(data_first..=last_row).any(|r| is_number(cache, r, first_column))
-        && (data_first..=last_row).any(|r| cache.cell(r, first_column).is_some());
+        && !(data_first..=last_row).any(|r| number(r, first_column))
+        && (data_first..=last_row).any(|r| present(r, first_column));
     let value_first = if categories_column { first_column + 1 } else { first_column };
     let rows_all = usize::try_from(last_row - data_first + 1).unwrap_or(0);
     let rows = rows_all.min(MAX_CATEGORIES);
@@ -94,17 +118,17 @@ pub fn from_range(cache: &ViewCache, area: CellArea) -> ChartData {
         ..ChartData::default()
     };
     if categories_column {
-        data.categories = (data_first..=last_kept).map(|r| shown(cache, r, first_column)).collect();
+        data.categories = (data_first..=last_kept).map(|r| shown_at(r, first_column)).collect();
     }
     for column in (value_first..=last_column).take(MAX_SERIES) {
         // a column with no number at all draws nothing (a note column beside the data)
-        if !(data_first..=last_kept).any(|r| is_number(cache, r, column)) {
+        if !(data_first..=last_kept).any(|r| number(r, column)) {
             continue;
         }
         let values = (data_first..=last_kept)
-            .map(|r| parse_number(&shown(cache, r, column)).map_or(0.0, |v| v as f32))
+            .map(|r| parse_number(&shown_at(r, column)).map_or(0.0, |v| v as f32))
             .collect();
-        let name = if header { shown(cache, first_row, column) } else { String::new() };
+        let name = if header { shown_at(first_row, column) } else { String::new() };
         data.series.push(Series { name, values });
     }
     // nothing to draw: the caps and the categories of an empty reading mean nothing
@@ -113,6 +137,40 @@ pub fn from_range(cache: &ViewCache, area: CellArea) -> ChartData {
     }
     data
 }
+
+/// The block of filled cells around (`row`, `column`), found in what the snapshot holds: what a chart of one selected cell draws. The block
+/// reaches up, down, left and right until an empty row or column (at most [`REGION_ROWS`] rows and [`REGION_COLUMNS`] columns); the cell
+/// alone when its neighbours are empty.
+#[must_use]
+pub fn region_around(cache: &ViewCache, sheet: u32, row: i32, column: i32) -> CellArea {
+    let filled = |r: i32, c: i32| cache.cell(r, c).is_some_and(|v| !v.formatted.is_empty());
+    let (mut top, mut bottom, mut left, mut right) = (row, row, column, column);
+    loop {
+        let before = (top, bottom, left, right);
+        if top > 1 && top - row > -REGION_ROWS && (left..=right).any(|c| filled(top - 1, c)) {
+            top -= 1;
+        }
+        if bottom - row < REGION_ROWS && (left..=right).any(|c| filled(bottom + 1, c)) {
+            bottom += 1;
+        }
+        if left > 1 && (top..=bottom).any(|r| filled(r, left - 1)) && column - left < REGION_COLUMNS {
+            left -= 1;
+        }
+        if right - column < REGION_COLUMNS && (top..=bottom).any(|r| filled(r, right + 1)) {
+            right += 1;
+        }
+        if (top, bottom, left, right) == before {
+            break;
+        }
+    }
+    CellArea::spanning(sheet, top, left, bottom, right)
+}
+
+/// How far [`region_around`] reaches from the cell down and up, in rows.
+pub const REGION_ROWS: i32 = 200;
+
+/// How far [`region_around`] reaches from the cell to the left and right, in columns.
+pub const REGION_COLUMNS: i32 = 26;
 
 #[cfg(test)]
 #[path = "chart_data_test.rs"]

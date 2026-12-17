@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a desktop: the sidebar folded to the rail first (the quick access is the rail's), a range selected, the chart quick action of the rail opens the pane with the type options and the live preview (Insert disabled with its reason).",
+    "description": "AzSheets on a desktop: the sidebar folded to the rail first (the quick access is the rail's), a range selected, the chart quick action of the rail anchors a chart at the bottom right corner of the selected cell and opens its view at the top of the sidebar: the chart types as icons, the live chart, the data range with its pen, the colors, the grouping and the options of the chart.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -208,7 +208,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a Pixel 8: the same, the pane is the bottom pane.",
+    "description": "AzSheets on a Pixel 8: the same, the chart opens in the drawer at the bottom, the chart types as icons beside the grab handle.",
     "steps": [
       {
         "op": "set_display_preset",

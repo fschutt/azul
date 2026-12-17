@@ -29,6 +29,9 @@ use crate::{ids, Action, AppState};
 /// The icon of an open workbook's row: with `azul-appkit/haiku-icons`, flora draws a table for it.
 const DOC_ICON: &str = "table_chart";
 
+/// The pen at the end of a sheet's row: it opens the sheet's quick actions.
+const SHEET_PEN: &str = "edit";
+
 /// What a row of a workbook that has no name says.
 const UNTITLED: &str = "Book";
 
@@ -179,6 +182,12 @@ pub(crate) fn build(s: &AppState, app: &RefAny) -> Sidebar {
         .with_surface(SidebarSurface::Theme)
         .with_dom_id(ids::SIDEBAR)
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    // a desktop shows the open chart at the top of the sidebar (a phone's chart is in the drawer, `ui_pane`)
+    if !s.phone {
+        if let Some(view) = crate::ui_chart::sidebar_view(s, app) {
+            sidebar = sidebar.with_header(view);
+        }
+    }
     if let Some(section) = sheets_section(s) {
         sidebar = sidebar.with_section(section);
     }
