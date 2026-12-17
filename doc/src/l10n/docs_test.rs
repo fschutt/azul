@@ -18,6 +18,10 @@ fn the_language_folder_or_the_code_before_the_extension_is_the_twin() {
     assert_eq!(twin_path(Path::new("doc/app_docs/drive/changelog.md"), "pt-BR"), Path::new("doc/app_docs/drive/changelog.pt-BR.md"));
     // a file that is called en is no language folder
     assert_eq!(twin_path(Path::new("doc/x/en"), "de"), Path::new("doc/x/en.de"));
+    // a checkout in a folder that is called `en` is no language folder, and a document with a `doc` folder of its own is found
+    assert_eq!(twin_path(Path::new("/home/en/azul/doc/guide/en/x.md"), "de"), Path::new("/home/en/azul/doc/guide/de/x.md"));
+    assert_eq!(twin_path(Path::new("/home/en/azul/doc/ci_docs/docs.md"), "de"), Path::new("/home/en/azul/doc/ci_docs/docs.de.md"));
+    assert_eq!(twin_path(Path::new("doc/guide/en/doc/x.md"), "de"), Path::new("doc/guide/de/doc/x.md"));
 }
 
 #[test]

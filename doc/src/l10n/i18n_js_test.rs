@@ -5,7 +5,7 @@ use std::{path::Path, process::Command};
 const SCRIPT: &str = include_str!("../../templates/i18n.js");
 
 /// The number of checks of the harness. A check that is dropped by mistake is seen here.
-const CHECKS: usize = 75;
+const CHECKS: usize = 77;
 
 fn node() -> bool {
     if Command::new("node").arg("--version").output().is_ok() {

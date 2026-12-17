@@ -426,6 +426,9 @@
     var links = doc.querySelectorAll('[data-site-lang]');
     Array.prototype.forEach.call(links, function (link) {
       link.addEventListener('click', function (event) {
+        /* a click with Ctrl, Cmd, Shift or Alt held, or with a button other than the first, belongs to the browser: it opens the
+           address of the link in a new tab or window */
+        if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || (event.button && event.button !== 0))) return;
         if (event && event.preventDefault) event.preventDefault();
         show(win, link.getAttribute('data-site-lang'), true);
         forget(win);

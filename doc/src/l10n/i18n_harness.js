@@ -304,6 +304,13 @@ async function whole() {
   same(doc2.events, ['azlin:i18n:de'], 'an event tells the scripts');
   same(api.t('lamp', 'Light'), 'Hell / dunkel', 'a script asks for a key');
   same(api.t('nothing', 'Fallback'), 'Fallback', 'and gets its own words for a key that is missing');
+  let followed = true;
+  for (const fn of linkDe.listeners.click) fn({ preventDefault: () => (followed = false), ctrlKey: true });
+  for (const fn of linkDe.listeners.click) fn({ preventDefault: () => (followed = false), metaKey: true });
+  check(followed, 'a click with Ctrl or Cmd held is left to the browser, which opens the address in a new tab');
+  for (const fn of linkDe.listeners.click) fn({ preventDefault: () => (followed = false), button: 1 });
+  for (const fn of linkDe.listeners.click) fn({ preventDefault: () => (followed = false), shiftKey: true });
+  check(followed, 'so is a click of another button or with Shift held');
   let prevented = false;
   for (const fn of linkEn.listeners.click) fn({ preventDefault: () => (prevented = true) });
   await new Promise((resolve) => setImmediate(resolve));

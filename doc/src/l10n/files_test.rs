@@ -47,12 +47,14 @@ fn the_compiled_in_english_is_every_file_of_the_folder() {
     let mut on_disk: Vec<String> = std::fs::read_dir(dir().join("en"))
         .unwrap()
         .filter_map(Result::ok)
-        .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ftl"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .collect();
     on_disk.sort();
     let mut compiled: Vec<String> = super::catalog::EN_FILES.iter().map(|(a, _)| a.to_string()).collect();
     compiled.sort();
-    assert_eq!(compiled, on_disk, "a new file of doc/l10n/en/ is listed in EN_FILES of catalog.rs");
+    assert_eq!(compiled, on_disk, "every .ftl file of doc/l10n/en/ is compiled in: build.rs writes the list EN_FILES");
 }
 
 #[test]

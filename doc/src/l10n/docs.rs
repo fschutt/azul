@@ -20,8 +20,16 @@ pub fn is_code(code: &str) -> bool {
 /// The path of the translation of the English document `english` into `code`.
 pub fn twin_path(english: &Path, code: &str) -> PathBuf {
     let parts: Vec<OsString> = english.iter().map(OsString::from).collect();
-    // a folder `en` (not the file itself) is the language folder
-    let folder = parts.len().checked_sub(1).and_then(|last| parts[..last].iter().rposition(|p| p == "en"));
+    // a folder `en` (not the file itself) below the folder `doc` of the checkout is the language folder: a checkout that lies
+    // in a folder named `en` has no say. A path with no `doc` in it has its last folder `en`.
+    let folder = parts.len().checked_sub(1).and_then(|last| {
+        let below = |doc: usize| parts[doc + 1..last].iter().position(|p| p == "en").map(|i| doc + 1 + i);
+        match (0..last).rev().filter(|i| parts[*i] == "doc").find_map(below) {
+            Some(at) => Some(at),
+            None if parts[..last].iter().any(|p| p == "doc") => None,
+            None => parts[..last].iter().rposition(|p| p == "en"),
+        }
+    });
     if let Some(at) = folder {
         let mut out = PathBuf::new();
         for (i, part) in parts.iter().enumerate() {
