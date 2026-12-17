@@ -359,10 +359,10 @@ fn a_signer_that_left_the_pool_loses_its_entries_here_and_the_own_key_and_unsign
     }
     let mut dry = settings();
     dry.dry = true;
-    let seen = w.pull(&dry, &w.index(2), Some(&own), u64::MAX);
+    let seen = w.pull(&dry, &w.index(2), Some(own.as_str()), u64::MAX);
     assert_eq!((seen.would_remove, seen.removed), (1, 0));
     assert!(local.holds(&key_of("gone")), "a dry pull removes none");
-    let report = w.pull(&settings(), &w.index(2), Some(&own), u64::MAX);
+    let report = w.pull(&settings(), &w.index(2), Some(own.as_str()), u64::MAX);
     assert_eq!(report.removed, 1);
     assert!(!local.holds(&key_of("gone")) && local.holds(&key_of("own")) && local.holds(&key_of("member")) && local.holds(&key_of("plain")));
     assert_eq!(local.blob(&blob_id(&data_of("gone"))).unwrap(), None, "the file of the removed entry goes with it");
