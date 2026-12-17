@@ -9,7 +9,9 @@
 //!   gpg --batch --armor --export                         the public key on standard output
 //!
 //! The keys live in `azci-keys.pgp` of the folder `--homedir DIR`, or `$GNUPGHOME`, or `$HOME/.gnupg`. A key that has no
-//! passphrase signs; a key with a passphrase is named in the message and stays unused.
+//! passphrase signs; a key with a passphrase is named in the message. The folder is created with the mode 0700 and the file with
+//! the mode 0600 on the platforms that set modes (unix); a WASI run keeps the mode of the folder that the job made, so the job
+//! makes it private (mode 0700) before `--import`.
 //!
 //! Source of this program and of sequoia-openpgp (LGPL-2.0-or-later): https://github.com/fschutt/azul/tree/master/libs/azci-tools/gpg-sign
 //! and https://crates.io/crates/sequoia-openpgp/2.6.0; a copy of both is available on request at the address of the
@@ -54,6 +56,7 @@ fn help() -> String {
     format!(
         "usage: {NAME} [--batch] [--yes] [--armor] [--homedir DIR] [--local-user KEY] [-o OUT] VERB [FILE]\n\
          verbs: --import (key on standard input), --detach-sign FILE, --clearsign FILE, --export, --version, --help\n\
+         The folder of the keys (--homedir, $GNUPGHOME or $HOME/.gnupg) is created with the mode 0700 and the key file with the mode 0600 where the platform sets modes; a WASI run has the modes of the folder that the job made, so make it 0700 before --import.\n\
          {RSA_SENTENCE}\n\
          The source of this program and of sequoia-openpgp (LGPL-2.0-or-later) is at https://github.com/fschutt/azul/tree/master/libs/azci-tools/gpg-sign."
     )
@@ -154,21 +157,46 @@ fn read_keyring(home: &Path) -> Result<Vec<Cert>> {
     certs
 }
 
-/// Writes the keys of the folder with the mode 0600, the file as a whole.
+/// The folder of the keys, with the mode 0700 where the platform sets modes: the mode is part of the call that makes the folder.
+fn make_private_folder(home: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(home)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(home)
+    }
+}
+
+/// A new file with the mode 0600 where the platform sets modes: the mode is part of the call that makes the file. An older file of
+/// the name is removed first, so the mode of the new file is the one named here.
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(bytes)
+}
+
+/// Writes the keys of the folder as a whole: the folder is private and the file is made private (see the help for WASI).
 fn write_keyring(home: &Path, certs: &[Cert]) -> Result<()> {
-    fs::create_dir_all(home)?;
+    make_private_folder(home)?;
     let mut bytes = Vec::new();
     for cert in certs {
         cert.as_tsk().serialize(&mut bytes)?;
     }
     let path = home.join(KEYRING);
     let part = home.join(format!("{KEYRING}.part"));
-    fs::write(&part, &bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&part, fs::Permissions::from_mode(0o600))?;
-    }
+    write_private_file(&part, &bytes)?;
     fs::rename(&part, &path)?;
     Ok(())
 }

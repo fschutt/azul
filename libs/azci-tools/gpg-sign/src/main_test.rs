@@ -123,6 +123,34 @@ fn an_ed25519_key_is_imported_signs_detached_and_the_signature_verifies() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn the_folder_and_the_file_of_the_keys_are_made_private_and_a_wide_old_file_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let (_cert, text) = key_text(CipherSuite::Cv25519, None);
+    let base = folder("private-modes");
+    // two new levels: both are made with the mode 0700, and a umask can only narrow that
+    let home = base.join("one").join("two");
+    run(&strings(&["--import", "--homedir", home.to_str().unwrap()]), &mut text.as_slice()).unwrap();
+    assert_eq!(mode_of(&home), 0o700);
+    assert_eq!(mode_of(home.parent().unwrap()), 0o700);
+    assert_eq!(mode_of(&home.join(KEYRING)), 0o600);
+    // a half-written file of an earlier run with a wide mode is replaced by a private one
+    let part = home.join(format!("{KEYRING}.part"));
+    fs::write(&part, b"old").unwrap();
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o666)).unwrap();
+    run(&strings(&["--import", "--homedir", home.to_str().unwrap()]), &mut text.as_slice()).unwrap();
+    assert!(!part.exists());
+    assert_eq!(mode_of(&home.join(KEYRING)), 0o600);
+}
+
+#[test]
+fn the_help_says_what_the_modes_are_and_what_a_wasi_job_does() {
+    let text = help();
+    assert!(text.contains("mode 0700") && text.contains("mode 0600") && text.contains("WASI"), "{text}");
+}
+
 #[test]
 fn a_binary_signature_and_the_default_names_of_gpg() {
     let (cert, text) = key_text(CipherSuite::Cv25519, None);
