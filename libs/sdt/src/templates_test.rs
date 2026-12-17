@@ -84,12 +84,24 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
     assert!(next.contains("931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798"));
     assert!(next.contains("blog/app/wp-content/db.php") && next.contains("azproxy package blog blog.sdt"));
     let paths: Vec<&str> = wordpress.files.iter().map(|file| file.path).collect();
-    assert_eq!(paths.len(), 9);
+    assert_eq!(paths.len(), 10);
     for path in &paths {
         assert!(!path.contains("wp-includes") && !path.contains("wp-admin") && !path.ends_with("wp-load.php") && !path.contains("wp-content/plugins/"), "{path}");
     }
     let mu = wordpress.files.iter().find(|file| file.path.ends_with("mu-plugins/azrun.php")).unwrap();
     assert!(mu.text.contains("License: GPL-2.0-or-later"));
+}
+
+#[test]
+fn the_wordpress_template_installs_the_site_in_a_job_before_the_first_version_is_live() {
+    let wordpress = find("wordpress").unwrap();
+    let toml = wordpress.files.iter().find(|file| file.path == "sdt.toml").unwrap().text;
+    let job = toml.split("[[run.job]]").find(|part| part.contains("name = \"wp-install\"")).expect("the job wp-install");
+    assert!(job.contains("/app/azrun-install.php") && job.contains("when = \"before-switch\""), "{job}");
+    assert!(toml.contains("\"/wp-admin/install.php\""), "the installer page of WordPress is denied");
+    let script = wordpress.files.iter().find(|file| file.path == "app/azrun-install.php").unwrap().text;
+    assert!(script.contains("PHP_SAPI !== 'cli'") && script.contains("random_bytes") && script.contains("pre_wp_mail"));
+    assert!(!script.contains("echo $password") && !script.contains("echo $text"), "the script prints no secret");
 }
 
 #[test]

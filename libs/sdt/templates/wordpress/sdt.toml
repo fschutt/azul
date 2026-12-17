@@ -18,9 +18,10 @@ root = "app"
 exclude = ["wp-content/uploads/*", "wp-content/database/*", "wp-content/cache/*", "*.log", "*.sqlite", "*.sqlite-journal"]
 
 [routes]
-# A path that is no file runs index.php; azrun-router.php does that, so the proxy sends every path to the app unchanged.
+# A path that is no file runs index.php; azrun-router.php does that, so the proxy sends every path to the app unchanged. The job wp-install
+# installs the site, so the installer page of WordPress is closed.
 error_503 = "/azrun-503.html"
-deny = ["/wp-config.php", "/wp-cron.php", "/xmlrpc.php", "/readme.html", "/license.txt", "/azrun-*", "/wp-admin/includes/*", "/wp-content/database/*", "/.git*", "/.ht*", "/.env*", "*.sqlite"]
+deny = ["/wp-config.php", "/wp-cron.php", "/xmlrpc.php", "/readme.html", "/license.txt", "/azrun-*", "/wp-admin/install.php", "/wp-admin/includes/*", "/wp-content/database/*", "/.git*", "/.ht*", "/.env*", "*.sqlite"]
 
 # Files that the proxy answers itself, from the files of the version or from a folder that stays.
 [[routes.static]]
@@ -105,7 +106,8 @@ overlap = false
 secrets = ["WP_SECRET"]
 
 [run.limits]
-memory_mb = 512
+# The memory of the whole engine process counts, and PHP in the engine holds about 450 MiB before the app runs a line.
+memory_mb = 1024
 request_seconds = 60
 body_mb = 64
 concurrency = 1
@@ -117,6 +119,8 @@ drain_seconds = 30
 [run.env]
 WP_HOME = "https://${HOST}"
 WP_ENVIRONMENT_TYPE = "production"
+WP_TITLE = "@NAME@"
+WP_ADMIN_EMAIL = "admin@${HOST}"
 WP_DB_DIR = "/data/db"
 WP_UPLOADS_DIR = "/data/uploads"
 WP_SECRET = "${secret:WP_SECRET}"
@@ -150,6 +154,14 @@ guest = "/data/cache"
 persist = "cache"
 quota_mb = 256
 preview = "empty"
+
+# Installs WordPress on the first version of the site, before that version goes live. The admin gets a name and a password that the job
+# makes, and both go into /data/backup/admin-login.txt. A site that is installed ends the job at once.
+[[run.job]]
+name = "wp-install"
+command = ["php", "-c", "/app/azrun.ini", "/app/azrun-install.php"]
+when = "before-switch"
+timeout_seconds = 300
 
 [[run.job]]
 name = "wp-cron"
@@ -190,7 +202,8 @@ interval_seconds = 30
 fail_after = 3
 
 [deploy]
-# The first version is reachable through a preview link only, so that nobody else can run the installer of WordPress before you.
+# The first version is reachable through a preview link only, until you move it to 100 percent. The job wp-install installs the site
+# before that version goes live, so no visitor reaches the installer of WordPress.
 first = "staged"
 preview = true
 percent = 100
