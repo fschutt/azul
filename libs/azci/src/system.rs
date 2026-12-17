@@ -37,6 +37,127 @@ pub fn disk_kb(_folder: &Path) -> Option<(u64, u64)> {
     None
 }
 
+/// The inodes of the disk that holds `folder`: all of them and the free ones. `None` for a file system that reports zero inodes.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub fn inodes(folder: &Path) -> Option<(u64, u64)> {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let path = CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut st = MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: the path ends with a zero byte, the call writes one statvfs into the buffer.
+    if unsafe { libc::statvfs(path.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the call wrote the struct.
+    let st = unsafe { st.assume_init() };
+    (st.f_files as u64 > 0).then(|| (st.f_files as u64, st.f_ffree as u64))
+}
+
+/// The inodes of the disk that holds `folder`.
+#[cfg(not(unix))]
+pub fn inodes(_folder: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// The load of the last minute, as the system counts it.
+#[cfg(unix)]
+pub fn load_average() -> Option<f64> {
+    let mut loads = [0f64; 3];
+    // SAFETY: the call writes at most three numbers into the array.
+    let got = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+    (got >= 1).then_some(loads[0])
+}
+
+/// The load of the last minute, as the system counts it.
+#[cfg(not(unix))]
+pub fn load_average() -> Option<f64> {
+    None
+}
+
+/// How many ticks of the clock a second of processor time has (`getconf CLK_TCK`).
+#[cfg(unix)]
+pub fn clock_ticks() -> Option<u64> {
+    // SAFETY: the call reads a constant of the system.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    u64::try_from(ticks).ok().filter(|n| *n > 0)
+}
+
+/// How many ticks of the clock a second of processor time has.
+#[cfg(not(unix))]
+pub fn clock_ticks() -> Option<u64> {
+    None
+}
+
+/// The name and the release of the kernel: `Linux 6.8.0-1` or `Darwin 24.5.0` (`uname -sr`).
+#[cfg(unix)]
+pub fn kernel() -> Option<String> {
+    let mut name = std::mem::MaybeUninit::<libc::utsname>::zeroed();
+    // SAFETY: the call writes one utsname into the buffer.
+    if unsafe { libc::uname(name.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the call wrote the struct.
+    let name = unsafe { name.assume_init() };
+    let text = |field: &[libc::c_char]| -> String {
+        let bytes: Vec<u8> = field.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Some(format!("{} {}", text(&name.sysname), text(&name.release)))
+}
+
+/// The name and the release of the kernel.
+#[cfg(not(unix))]
+pub fn kernel() -> Option<String> {
+    None
+}
+
+/// A text value of `sysctl` by its name, on macOS: `machdep.cpu.brand_string`.
+#[cfg(target_os = "macos")]
+pub fn sysctl_text(name: &str) -> Option<String> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut size = 0usize;
+    // SAFETY: the name ends with a zero; the first call asks for the size and writes only that.
+    if unsafe { libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    // SAFETY: the call writes at most `size` bytes into the buffer.
+    if unsafe { libc::sysctlbyname(name.as_ptr(), buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+    let text = String::from_utf8_lossy(&buffer[..end]).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A text value of `sysctl` by its name, on macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn sysctl_text(_name: &str) -> Option<String> {
+    None
+}
+
+/// A number value of `sysctl` by its name, on macOS: `hw.physicalcpu`.
+#[cfg(target_os = "macos")]
+pub fn sysctl_number(name: &str) -> Option<u64> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut value = 0u64;
+    let mut size = std::mem::size_of::<u64>();
+    // SAFETY: the name ends with a zero, the call writes at most `size` bytes into `value`.
+    let done = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) };
+    match (done, size) {
+        (0, 8) => Some(value),
+        (0, 4) => Some(value & 0xFFFF_FFFF),
+        _ => None,
+    }
+}
+
+/// A number value of `sysctl` by its name, on macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn sysctl_number(_name: &str) -> Option<u64> {
+    None
+}
+
 /// The name of this machine.
 #[cfg(unix)]
 pub fn host_name() -> Option<String> {

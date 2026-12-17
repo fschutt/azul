@@ -17,8 +17,7 @@ fn what_is_allowed_is_read_back_and_an_empty_file_allows_nothing() {
 }
 
 #[test]
-fn load_and_memory_are_read_from_what_the_mac_says() {
-    assert_eq!(parse_load("{ 2.10 2.00 1.90 }\n"), Some(2.1));
+fn the_free_memory_is_read_from_what_the_mac_says() {
     let pressure = "The system has 8589934592 (524288 pages).\n\
                     System-wide memory free percentage: 63%\n";
     assert_eq!(parse_free_memory(pressure), Some(63));

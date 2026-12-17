@@ -115,11 +115,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The 1 minute load from `sysctl -n vm.loadavg`: `{ 2.10 2.00 1.90 }`.
-pub fn parse_load(text: &str) -> Option<f64> {
-    text.split_whitespace().find_map(|word| word.parse().ok())
-}
-
 /// The percentage in the last line of `memory_pressure -Q`:
 /// `System-wide memory free percentage: 63%`.
 pub fn parse_free_memory(text: &str) -> Option<u64> {
@@ -135,7 +130,7 @@ fn ask(program: &str, args: &[&str]) -> Option<String> {
 /// Whether the machine can take a step now. What cannot be measured does not hold it up.
 fn has_room(allowed: Allowed) -> bool {
     let cpus = thread::available_parallelism().map_or(1, usize::from) as f64;
-    let load = ask("sysctl", &["-n", "vm.loadavg"]).and_then(|t| parse_load(&t));
+    let load = crate::system::load_average();
     let free = ask("memory_pressure", &["-Q"]).and_then(|t| parse_free_memory(&t));
     load.is_none_or(|load| load / cpus <= allowed.busy_load)
         && free.is_none_or(|free| free >= allowed.free_memory)

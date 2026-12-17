@@ -95,3 +95,25 @@ fn a_command_over_its_limit_ends_with_the_exit_code_of_the_limit_on_windows() {
     quick.args(["/C", "exit 7"]);
     assert_eq!(run_limited(&mut quick, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), Some(7));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_system_tells_the_load_the_inodes_the_clock_ticks_and_the_kernel() {
+    assert!(load_average().is_some_and(|load| load >= 0.0));
+    let (total, free) = inodes(&std::env::temp_dir()).expect("the inodes of the temp folder");
+    assert!(total > 0 && free <= total, "{total} {free}");
+    assert!(inodes(Path::new("/this/folder/is/missing/at/all")).is_none());
+    assert!(clock_ticks().is_some_and(|n| n >= 1));
+    let kernel = kernel().expect("a kernel name");
+    let name = if cfg!(target_os = "macos") { "Darwin " } else { "Linux " };
+    assert!(kernel.starts_with(name) && kernel.len() > name.len() + 1, "{kernel}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sysctl_gives_a_text_and_a_number_on_macos() {
+    assert!(sysctl_text("machdep.cpu.brand_string").is_some_and(|text| !text.is_empty()));
+    assert!(sysctl_number("hw.physicalcpu").is_some_and(|n| n >= 1));
+    assert!(sysctl_number("hw.memsize").is_some_and(|n| n >= 1 << 30));
+    assert!(sysctl_text("hw.no_such_name").is_none() && sysctl_number("hw.no_such_name").is_none());
+}
