@@ -12,3 +12,17 @@ st_ino_size=8
 d_fcntl_can_lock='undef'
 # 64-bit integers (-Duse64bitint) on a little-endian target; the byte order is set here
 byteorder='12345678'
+# the C library of WASIX is derived from musl: the length modifier of a 64-bit integer is ll, and L stands for long double (perl-cross guesses Ld, and vsnprintf of %Ld fails: panic: snprintf buffer overflow)
+ivdformat='"lld"'
+uvoformat='"llo"'
+uvuformat='"llu"'
+uvxformat='"llx"'
+uvXUformat='"llX"'
+sPRId64='"lld"'
+sPRIi64='"lli"'
+sPRIo64='"llo"'
+sPRIu64='"llu"'
+sPRIx64='"llx"'
+sPRIXU64='"llX"'
+# a static perl takes its XS code from its own binary: DynaLoader is built from dl_none.xs
+dlsrc='dl_none.xs'

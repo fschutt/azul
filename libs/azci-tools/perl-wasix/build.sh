@@ -50,6 +50,15 @@ grep -q 'my \$linux_errno_h = \$ENV{AZCI_ERRNO_H};$' ext/Errno/Errno_pm.PL && gr
   && grep -q 'ENV{AZCI_ERRNO_FLAGS}' ext/Errno/Errno_pm.PL \
   || { echo "build.sh: Errno_pm.PL of this perl has no lines for the errno.h and the preprocessor call of the host" >&2; exit 2; }
 # errno-patch end
+# static-dynaloader begin
+# perl-cross leaves DynaLoader out of a build that has static extensions only, and perl then lacks DynaLoader::boot_DynaLoader. Cwd.pm, re.pm,
+# if.pm and Unicode/UCD.pm boot their XS code when that sub exists, so Cwd needs it (its Perl fallback returned an empty result). A static perl
+# takes all XS code from its own binary: dl_none.xs (named in the hints) gives DynaLoader the shape of a loader for static extensions only, and
+# the edit below lets Makefile.config.SH list DynaLoader for this build, as the Configure of perl does for -Uusedl.
+chmod u+w Makefile.config.SH
+sed -i.orig "s/^\tdynaloader=''\$/\tdynaloader=DynaLoader/" Makefile.config.SH
+grep -q "^[[:space:]]dynaloader=DynaLoader\$" Makefile.config.SH || { echo "build.sh: Makefile.config.SH of this perl-cross has no line dynaloader='' for a build without dynamic loading" >&2; exit 2; }
+# static-dynaloader end
 t0=$(date +%s)
 # the compile and link tests of configure run the compiler a thousand times; the link step of wasixcc skips wasm-opt for them
 READELF="$HERE/readelf-wasm" OBJDUMP="$(command -v objdump)" WASIXCC_RUN_WASM_OPT=no ./configure --target=wasm32-unknown-wasi --targetarch=wasm32-unknown-wasi --prefix="$PREFIX" \
