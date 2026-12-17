@@ -2005,4 +2005,23 @@ mod deploy_acme {
         assert!(!err.contains("is on the servers"), "{err}");
         assert_eq!(ssh.scripts().len(), 3, "the check, the settings and the order");
     }
+
+    #[test]
+    fn a_certificate_on_a_share_or_a_link_is_refused_with_the_command_that_orders_it() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        for line in ["deploy --percent 25 --proxy web --acme --accept-terms", "deploy --proxy web --acme --accept-terms", "deploy https://pages.example.org/site.sdt --proxy web --acme --accept-terms"] {
+            let (code, out, err) = go(&env, line);
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.contains("--acme goes with a folder or a .sdt file") && err.contains("azproxy cert HOST --acme --accept-terms --network NAME"), "{line}: {err}");
+        }
+        for line in ["deploy --percent 25 --proxy web --accept-terms", "deploy https://pages.example.org/site.sdt --proxy web --staging", "deploy --proxy web --email me@example.test"] {
+            let (code, out, err) = go(&env, line);
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.contains("goes with --acme"), "{line}: {err}");
+        }
+        let (code, _, err) = go(&env, "deploy --percent 25 --proxy web --acme");
+        assert_eq!(code, 64);
+        assert!(err.contains("add --accept-terms"), "the flags of the certificate are read first: {err}");
+    }
 }

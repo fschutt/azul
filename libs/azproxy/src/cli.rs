@@ -418,18 +418,32 @@ struct Job<'a> {
     folder: Option<PathBuf>,
 }
 
+/// `--acme` for the forms of `deploy` that put no file on the servers: the sentence says how to order the certificate instead.
+fn refuse_acme_without_file(parsed: &Parsed, form: &str) -> Result<(), Failure> {
+    if parsed.has("acme") {
+        return Err(Failure::usage(format!("deploy: --acme goes with a folder or a .sdt file: the certificate is ordered once that file is on the servers. For {form}, order the certificate by itself: azproxy cert HOST --acme --accept-terms --network NAME (or --proxy NAME)")));
+    }
+    Ok(())
+}
+
 fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    check_acme_flags(parsed)?;
     let percent_flag = parsed.value("percent").map(percent_of).transpose()?;
     match parsed.positionals.first() {
-        None => roll_out(parsed, env, percent_flag.unwrap_or(100), out, err),
-        Some(link) if link.contains("://") => follow_link("deploy", parsed, env, out, err),
+        None => {
+            refuse_acme_without_file(parsed, "a share (--percent)")?;
+            roll_out(parsed, env, percent_flag.unwrap_or(100), out, err)
+        }
+        Some(link) if link.contains("://") => {
+            refuse_acme_without_file(parsed, "a link")?;
+            follow_link("deploy", parsed, env, out, err)
+        }
         Some(path) => deploy_build(parsed, env, path, percent_flag, out, err),
     }
 }
 
 /// `deploy FOLDER` and `deploy FILE.sdt`: package when it is a folder, put the file on the servers, and sign the share.
 fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    check_acme_flags(parsed)?;
     let home = home_of(env)?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
