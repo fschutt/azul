@@ -1,9 +1,13 @@
 //! Native steps: a step of a split that names a runner type, `@macos <program> [args]`,
 //! runs on this machine and not in WASM. It runs a program that the earlier steps (or the
-//! checkout) put into the job's folder, never a command of the system.
+//! checkout) put into the job's folder.
 //!
 //! Off by default: this machine runs such a step only after its user typed `azci native
 //! allow macos` here. It waits until the machine has CPU and memory to spare.
+//!
+//! The steps of a Linux node (`@linux PROGRAM ...`) run programs of the system: `native_linux.rs`.
+//! A system program runs natively only when the person at the node put it on that node's own list, or in the built-in kvm self-test
+//! with its fixed argv.
 
 use std::{
     fs,
@@ -13,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{job::Store, split::Outcome};
+use crate::{job::Store, native_linux, split::Outcome};
 
 /// The one runner type there is.
 const MACOS: &str = "macos";
@@ -68,23 +72,54 @@ impl Allowed {
     }
 }
 
-fn file(store: &Store) -> PathBuf {
-    store.root.join("native-allow")
-}
-
 fn allowed(store: &Store) -> Option<Allowed> {
-    Allowed::parse(&fs::read_to_string(file(store)).ok()?)
+    native_linux::read(&store.root).0.macos
 }
 
-/// `azci native [allow macos [--busy-load X] [--free-memory N] | forbid macos]`
+/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => crate::say(match allowed(store) {
-            Some(_) => "this machine runs @macos steps",
-            None => "this machine runs no native steps (`azci native allow macos`)",
-        }),
+        [] | ["list"] => {
+            let (list, why) = native_linux::read(&store.root);
+            crate::say(&native_linux::list_text(&list, why.as_deref()));
+        }
+        ["allow", "linux", name] => {
+            if !cfg!(target_os = "linux") {
+                return Err("this is not a Linux machine".to_string());
+            }
+            let place = native_linux::Place::of(store);
+            if place.me == 0 {
+                return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
+            }
+            let entry = native_linux::resolve(name, &place.folders, place.me)?;
+            let (mut list, why) = native_linux::read(&store.root);
+            if let Some(why) = why {
+                return Err(format!("the list of this node is refused: {why}"));
+            }
+            let said = format!(
+                "{} is {} ({} bytes). A step `{} {} WORDS` of a job runs it here as this user, with the words as its argv.",
+                entry.name,
+                entry.path.display(),
+                entry.size,
+                native_linux::MARK,
+                entry.name
+            );
+            list.linux.retain(|known| known.name != entry.name);
+            list.linux.push(entry);
+            native_linux::write(&store.root, &list)?;
+            crate::say(&said);
+        }
+        ["forbid", "linux", name] => {
+            let (mut list, why) = native_linux::read(&store.root);
+            if let Some(why) = why {
+                return Err(format!("the list of this node is refused: {why}"));
+            }
+            list.linux.retain(|known| known.name != *name);
+            native_linux::write(&store.root, &list)?;
+            crate::say(&format!("{name} is off the list of this node"));
+        }
         ["allow", MACOS, rest @ ..] => {
             if !cfg!(target_os = "macos") {
                 return Err("this is not a Mac".to_string());
@@ -99,16 +134,19 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
                     _ => return Err(USAGE.to_string()),
                 }
             }
-            fs::create_dir_all(&store.root).map_err(|e| e.to_string())?;
-            fs::write(file(store), allowed.to_text()).map_err(|e| e.to_string())?;
+            let (mut list, _) = native_linux::read(&store.root);
+            list.macos = Some(allowed);
+            native_linux::write(&store.root, &list)?;
             crate::say(
                 "this machine now runs @macos steps. Such a step is a program that a job \
                  built: it can do whatever you can do here.",
             );
         }
         ["forbid", MACOS] => {
-            fs::write(file(store), "").map_err(|e| e.to_string())?;
-            crate::say("this machine runs no native steps");
+            let (mut list, _) = native_linux::read(&store.root);
+            list.macos = None;
+            native_linux::write(&store.root, &list)?;
+            crate::say("this machine runs no @macos steps");
         }
         _ => return Err(USAGE.to_string()),
     }
