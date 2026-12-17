@@ -121,10 +121,10 @@ fn a_session_folder_is_0700_and_the_hint_mark_0600_under_umask_002() {
 
     under_umask_002(module_path!(), "a_session_folder_is_0700_and_the_hint_mark_0600_under_umask_002", |base| {
         let sessions = Sessions { dir: base.join("agent"), name_of: digest };
+        assert_eq!(sessions.hint_once(&agent("one"), HINT, 1), Some(HINT));
         let dir = sessions.dir_of(Some("one")).unwrap();
         assert_eq!(mode_bits(&dir), 0o700, "the session folder");
         assert_eq!(mode_bits(&sessions.dir), 0o700, "the folder of the sessions");
-        std::io::Write::write_all(&mut private_options().open(dir.join("hinted")).unwrap(), b"1").unwrap();
         assert_eq!(mode_bits(&dir.join("hinted")), 0o600, "the hint mark");
     });
 }
