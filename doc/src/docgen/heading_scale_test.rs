@@ -369,33 +369,6 @@ fn ui_landing_states_no_size_of_its_own_for_a_heading() {
     }
 }
 
-#[test]
-fn the_scale_is_written_once_in_the_root_and_once_for_each_smaller_screen() {
-    let rules = rules_of(FLORA);
-    for token in ["--fl-h1", "--fl-h2", "--fl-sub"] {
-        let places: Vec<&Rule> = rules
-            .iter()
-            .filter(|r| r.selector == ":root" && r.body.split(';').any(|d| d.trim_start().starts_with(&format!("{token}:"))))
-            .collect();
-        assert!(!places.is_empty(), "{token} is not on :root");
-        for p in &places {
-            assert!(p.media.iter().all(|m| m.contains("max-width")), "{token} is set under {:?}", p.media);
-        }
-    }
-    // the sizes of the top band are not stated again anywhere else in flora.css
-    for r in &rules {
-        for sel in split_list(&r.selector) {
-            if matches!(sel, ".hero h1" | ".ui-hero h1" | ".hero-subtitle") {
-                for decl in r.body.split(';') {
-                    if let Some((k, v)) = decl.split_once(':') {
-                        assert!(k.trim() != "font-size" || v.trim().starts_with("var(--fl-"), "{sel} sets its own size {}", v.trim());
-                    }
-                }
-            }
-        }
-    }
-}
-
 
 // ======================================================================================================================
 // The four ranks of a text

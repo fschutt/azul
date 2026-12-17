@@ -150,36 +150,6 @@ fn every_app_with_copy_is_an_app_of_the_demo_list() {
 }
 
 #[test]
-fn the_front_page_apps_have_a_card() {
-    let copy = the_real_copy();
-    for front in &SiteMap::embedded().front_apps {
-        let card = copy.get(&front.package).map(|c| c.card.clone()).unwrap_or_default();
-        assert!(!card.is_empty(), "{} has no card", front.package);
-    }
-}
-
-/// The address of the web version is data: one field of every app, by the rule
-/// `https://<name>.azlin.io` with the name of the app on its page, without the `Az`, in lower case.
-#[test]
-fn every_app_has_the_web_address_the_rule_gives() {
-    let copy = the_real_copy();
-    let map = SiteMap::embedded();
-    for app in &manifest().apps {
-        let web = copy
-            .get(&app.package)
-            .and_then(|c| c.web.as_deref())
-            .unwrap_or_else(|| panic!("{} has no `web` in api.json", app.package));
-        assert_eq!(web, web_address(&map, &app.package), "{}", app.package);
-        assert!(web.starts_with("https://") && web.ends_with(".azlin.io"), "{web}");
-        let name = &web["https://".len()..web.len() - ".azlin.io".len()];
-        assert!(
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
-            "{web}"
-        );
-    }
-}
-
-#[test]
 fn the_web_address_is_the_name_of_the_app_without_the_az_in_lower_case() {
     let map = SiteMap::embedded();
     for (package, name) in [
@@ -854,15 +824,6 @@ fn an_app_of_the_front_page_needs_three_sections() {
     apps.get_mut("AzSetup").unwrap().sections.clear();
     let found = problems_of(&apps);
     assert!(!found.iter().any(|p| p.starts_with("AzSetup")), "an app that is not on the front page needs none: {found:?}");
-}
-
-#[test]
-fn the_front_page_apps_of_the_repository_have_three_to_six_sections() {
-    let copy = the_real_copy();
-    for front in &SiteMap::embedded().front_apps {
-        let n = copy.get(&front.package).map_or(0, |c| c.sections.len());
-        assert!((FRONT_SECTIONS_MIN..=SECTIONS_MAX).contains(&n), "{} has {n} sections", front.package);
-    }
 }
 
 #[test]

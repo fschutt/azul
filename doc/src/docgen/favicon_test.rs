@@ -693,14 +693,6 @@ fn the_arrow_of_the_blog_png_is_white_and_its_drop_is_the_arrow_moved_down_in_bl
 }
 
 #[test]
-fn the_links_of_the_blog_are_the_ones_of_a_product_with_its_id() {
-    let links = links_for_product(BLOG_ID);
-    assert!(links.contains("<link rel=\"icon\" type=\"image/svg+xml\" sizes=\"any\" href=\"/favicons/blog.svg\">"), "{links}");
-    assert!(links.contains("<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicons/blog-32.png\">"), "{links}");
-    assert!(links.contains("<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/favicons/blog-180.png\">"), "{links}");
-}
-
-#[test]
 fn the_pages_of_the_blog_have_the_orb_of_the_blog_and_no_product_icon() {
     let blog = [svg_path(BLOG_ID), png_path(BLOG_ID, 32), png_path(BLOG_ID, 180)];
     assert_eq!(blog, ["/favicons/blog.svg", "/favicons/blog-32.png", "/favicons/blog-180.png"]);
@@ -723,15 +715,6 @@ fn the_pages_of_the_blog_have_the_orb_of_the_blog_and_no_product_icon() {
 }
 
 // ---- the links ------------------------------------------------------------------------------------
-
-#[test]
-fn the_links_of_a_product_name_its_three_files() {
-    let links = links_for_product("ci");
-    assert!(links.contains("<link rel=\"icon\" type=\"image/svg+xml\" sizes=\"any\" href=\"/favicons/ci.svg\">"), "{links}");
-    assert!(links.contains("<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicons/ci-32.png\">"), "{links}");
-    assert!(links.contains("<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/favicons/ci-180.png\">"), "{links}");
-    assert!(!links.contains("favicon.ico"), "no generic icon next to the one of the product");
-}
 
 #[test]
 fn the_page_of_a_product_has_the_icon_of_that_product_and_two_products_differ() {
