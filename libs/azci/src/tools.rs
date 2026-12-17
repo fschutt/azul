@@ -119,7 +119,7 @@ impl Database {
             return Err(format!("the tool store answered HTTP {}", answer.status));
         }
         let answer: Value = serde_json::from_str(&answer.body)
-            .map_err(|_| "the answer of the tool store cannot be read".to_string())?;
+            .map_err(|e| format!("the answer of the tool store cannot be read: {e}; it begins with {:?}", answer.body.chars().take(80).collect::<String>()))?;
         let first = &answer["results"][0];
         if first["type"] != "ok" {
             let why = first["error"]["message"].as_str().unwrap_or("no reason given");

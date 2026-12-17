@@ -9,6 +9,11 @@ fn name_of(file: &Path, fallback: &str) -> String {
     file.file_name().map_or_else(|| fallback.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// The text of an error of a file call, with the path in front: `/a/b: No such file or directory (os error 2)`.
+pub fn io_error(path: &Path, error: &std::io::Error) -> String {
+    format!("{}: {error}", path.display())
+}
+
 /// Runs `work` while this process holds the lock `<file>.lock`. Processes of one node that read a counter, change it and write it
 /// take turns, so a change is counted once. The system drops the lock with the process, however it ends.
 pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {

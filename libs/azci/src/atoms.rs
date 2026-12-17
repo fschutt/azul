@@ -181,14 +181,14 @@ impl<'a> Bytes<'a> {
 
     fn take(&mut self, count: u64) -> Result<&'a [u8], String> {
         let end = usize::try_from(count).ok().and_then(|count| self.at.checked_add(count)).filter(|end| *end <= self.data.len());
-        let end = end.ok_or("the data ends too soon")?;
+        let end = end.ok_or_else(|| format!("the data ends too soon: {count} bytes are wanted at offset {} and the data has {} bytes", self.at, self.data.len()))?;
         let found = &self.data[self.at..end];
         self.at = end;
         Ok(found)
     }
 
     fn peek(&self) -> Result<u8, String> {
-        self.data.get(self.at).copied().ok_or_else(|| "the data ends too soon".to_string())
+        self.data.get(self.at).copied().ok_or_else(|| format!("the data ends too soon: a byte is wanted at offset {} and the data has {} bytes", self.at, self.data.len()))
     }
 
     fn byte(&mut self) -> Result<u8, String> {
@@ -210,7 +210,7 @@ impl<'a> Bytes<'a> {
 fn bytes_at<F: Read + Seek>(file: &mut F, at: u64, count: usize) -> Result<Vec<u8>, String> {
     file.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
     let mut out = vec![0u8; count];
-    file.read_exact(&mut out).map_err(|_| "the file is cut off".to_string())?;
+    file.read_exact(&mut out).map_err(|e| format!("the file is cut off: {count} bytes are wanted at offset {at}: {e}"))?;
     Ok(out)
 }
 
@@ -295,7 +295,7 @@ fn digest_of<F: Read + Seek>(file: &mut F, start: u64, size: u64) -> Result<Stri
         if copied == size {
             Ok(())
         } else {
-            Err("the file is cut off".to_string())
+            Err(format!("the file is cut off: {size} bytes are wanted at offset {start} and the file has {copied} of them"))
         }
     })
 }

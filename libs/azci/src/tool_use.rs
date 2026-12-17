@@ -321,9 +321,10 @@ pub fn take(store: &Store, used: &Used, from: impl Read) -> Result<(), String> {
     let mut file = fs::File::create(&part).map_err(failed)?;
     std::io::copy(&mut from.take(LARGEST_TOOL), &mut file).map_err(failed)?;
     drop(file);
-    if replicate::sha384_of(&part)? != used.digest {
+    let found = replicate::sha384_of(&part)?;
+    if found != used.digest {
         let _ = fs::remove_file(&part);
-        return Err(format!("what arrived of {} does not have its digest", used.name));
+        return Err(format!("what arrived of {} does not have its digest: it has {found} and the pinned digest is {}", used.name, used.digest));
     }
     fs::rename(&part, &blob).map_err(failed)
 }

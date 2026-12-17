@@ -546,7 +546,7 @@ impl Exec for NativeExec {
         self.count += 1;
         let log = self.work.join(WORK).join(format!("log.{}", self.count));
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let errors = file.try_clone().map_err(|e| e.to_string())?;
+        let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
         let (kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref());
         if !self.told && !left.is_empty() {
@@ -638,7 +638,7 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
     }
     for (artifact, from, _) in &found {
         let to = if name.is_some() || merge { work.join(path) } else { work.join(path).join(artifact) };
-        if let Err(why) = fs::create_dir_all(&to).map_err(|e| e.to_string()).and_then(|_| copy_tree(from, &to)) {
+        if let Err(why) = fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| copy_tree(from, &to)) {
             return (StepState::NotRun, format!("copying artifact {artifact}: {why}"));
         }
     }
@@ -712,9 +712,9 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
     for source in sources {
         let done = if source.is_dir() {
             let to = if one_folder { target.clone() } else { target.join(source.file_name().unwrap_or_default()) };
-            fs::create_dir_all(&to).map_err(|e| e.to_string()).and_then(|_| copy_tree(&source, &to))
+            fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| copy_tree(&source, &to))
         } else if source.exists() {
-            fs::copy(&source, target.join(source.file_name().unwrap_or_default())).map(|_| ()).map_err(|e| e.to_string())
+            fs::copy(&source, target.join(source.file_name().unwrap_or_default())).map(|_| ()).map_err(|e| crate::fsio::io_error(&source, &e))
         } else {
             continue;
         };
