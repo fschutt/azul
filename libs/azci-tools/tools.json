@@ -1386,6 +1386,47 @@
       "engine": "the Wasmer of the row wasmer; no patch beyond the ten of the store engine is needed",
       "sysroot": "the std of the musl target (rust-std, the crt files, libc.a) is not built from the fork yet: the tests use the public sysroots unit (yk/sysroot-x86) as /sysroot",
       "measured": "2026-12-17 on the box with the ten-patch engine, one command line with --enable-threads, RUSTC_BOOTSTRAP=1, RUSTC_SYSROOT=/sysroot: rustc --version cold 55.7 s, warm 2.2 s; --emit=obj of a hello with a HashMap and a thread 3.5 s; with the lld inside rustc 2.9 s, output 4957968 bytes sha256 56e8888ed9624b2b1d61cfa5289533b731f1c94809ea8cc272fa56e544d1928a, runs natively; the link line of rustc through wild.wasm 0.3 to 0.5 s, output 4945904 bytes sha256 8b92f7b002b8057ea2f4af99bf0a391506a23608e2c8bafeda0264bc1c600829 in two runs, runs natively. The public module (sha256 8cfe1f2aa455dd070f9d2725c64051554ce1542c4218ed57f9e9a0be22b23410) has the same size, 6066539 bytes differ, and gives the same two outputs."
+    },
+    {
+      "name": "clang-x86-64",
+      "version": "22.1.8",
+      "needed_by": "clang and the ELF lld as WASI modules that write x86-64 Linux programs (static): C and C++ for the ELF toolchain and the kernel build without a native compiler (draft of 18 Dec 2026)",
+      "get": "fork",
+      "fork": {
+        "repo": "https://github.com/fschutt/wasm-llvm",
+        "branch": "ci-wip/x86-64-cross-make",
+        "tag": "azlin-wasm-llvm-x86-64-make-3",
+        "commit": "9cff69d5cc7dd96fe59dc7d98ef3f6512255ac25",
+        "base": "https://github.com/seo-rii/wasm-llvm, pull request 53 (head 250cdd6f6cf91da17ee02e1f291a4d4918337159, profile x86_64-linux-gnu; our commits are on top of that head)"
+      },
+      "fork_commits": [
+        "569b6746d90e4d1aa058354b0984e040608edece: the cross profile builds with Unix Makefiles instead of ninja, needs no emsdk or wasm-opt, skips the memfs packaging and the LTO flag, sets CLANG_TOOL_HOST off, and links a start object that does chdir(getenv(\"PWD\")) (a WASI module starts in \"/\")",
+        "49f9b7fa2a4f0f371417a8fff1e6afc3623686b7: WASM_LLVM_RESUME=1 continues in an existing build directory (the recipe stopped at a non-empty one)",
+        "9cff69d5cc7dd96fe59dc7d98ef3f6512255ac25: the generated WASI toolchain file sets WASI itself (CMake 3.28 does not set the variable that LLVM's HandleLLVMOptions.cmake tests)"
+      ],
+      "inputs": [
+        "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-x86_64-linux.tar.gz sha256 0ba8b5bfaeb2adf3f29bab5841d76cf5318ab8e1642ea195f88baba1abd47bce",
+        "https://github.com/llvm/llvm-project tag llvmorg-22.1.8 commit ca7933e47d3a3451d81e72ac174dcb5aa28b59d1 (git)",
+        "https://github.com/YoWASP/llvm-project commit 97196c8eeb1d495fa43bb8af2fb26af5ef5b89fb (git, fetched by the recipe as a source patch for the WASI host)"
+      ],
+      "license": "LLVM, clang and lld: Apache-2.0 WITH LLVM-exception; wasi-sdk and wasi-libc: Apache-2.0 WITH LLVM-exception, Apache-2.0 and MIT (the licenses of that release); wasm-llvm (the recipe): MIT",
+      "build": [
+        "git clone --branch azlin-wasm-llvm-x86-64-make-3 https://github.com/fschutt/wasm-llvm",
+        "bash libs/azci-tools/clang-x86-64/build.sh (checks each input against the pin above, then runs: CLANG_TARGET_PROFILE=x86_64-linux-gnu WASM_LLVM_TOOLCHAIN_WORK_DIR=<work, about 6 GB> WASM_LLVM_TOOLCHAIN_OUT_DIR=<out> NINJA_JOBS=<jobs> node producer/clang-browser/scripts/build-toolchain.mjs --compiler-only)"
+      ],
+      "build_needs": "node 18 or newer, cmake 3.28, make, gcc, g++, python3, git, curl, tar; about 12 GiB free at the start; the same folders resume after a cut; vps1 (8 cores) took two runs, 616 s and 585 s, the box (4 jobs) needed about 80 more minutes after four pieces",
+      "build_script": {
+        "file": "libs/azci-tools/clang-x86-64/build.sh",
+        "sha256": "92bac601400320c3ef4b120cc62d3382a40f70255dc1443e6e0c721c8821cf73"
+      },
+      "modules": [
+        {"file": "compiler/clang", "what": "the llvm multi-call driver (clang, started as clang)", "sha256": "0532f0b6169613cdfb1f45657e9dce4df788249f1932d08ede6de2e7474c6818", "size": 57461900},
+        {"file": "compiler/lld", "what": "ELF-only lld (flavor gnu)", "sha256": "658bb76e63e4f17167b63b332be0e1a403698476ab954e3c4d46cff7b8503569", "size": 33373342},
+        {"file": "compiler/resource-include/", "what": "the clang resource headers (275 files, 8 MB), the -resource-dir /res/include of the tests", "sha256": "401ad68deed3e4c494a3bb2c1bae4fa10c8a7376b24d407240e865904462a4b8 (sha256 of the sorted sha256sum listing of the 275 files)"}
+      ],
+      "imports": "only wasi_snapshot_preview1 (clang 27, lld 25); no host import",
+      "engine": "the Wasmer of the row wasmer; no patch beyond the ones of the store engine is needed; the module starts in \"/\" and the start object does chdir(getenv(\"PWD\")), so run it with --env PWD=<work folder> and --volume for the folders",
+      "measured": "2026-12-18 on the box (AMD FX-8320) with the engine of the row wasmer (7.6.0, sha384 b0ebb7529ddacb2a...), proof script libs/azci-tools/clang-x86-64/accept.sh (sha256 0087a8725b4e87c0086d7957da2ab19eaa424bf5fb0cb14428b87b7ac93d9c7e; the run of tickets TOOLS-ELF-E3A used the version without the header note and the exit argument, cc90833b...), tickets TOOLS-ELF-E3A and TOOLS-ELF-E3B, both VERDICT ok, the outputs equal in both: clang --version 0.97 s (24 s on the very first start, before the engine cache); hello.c (freestanding, stdint.h and stddef.h from the resource headers) to an object 1.0 s, 1056 bytes sha256 860bafa54da7c8e47ac3a115f6c367661ff23078fc1e4d8c24248bd149d5c146, equal in two runs; link with lld.wasm 0.58 s, 1184 bytes sha256 53f169eb6e7338288c36a45855a92e05528e8acee129d8766cca33a37b4d8b87, equal in two runs, runs natively; link of the same object with wild.wasm 0.24 s, 1464 bytes sha256 71c4a15cd28e4c10badbb2d2d6b63b3c36d4f7942b964b544eb98c906ed97cc6, equal in two runs, runs natively; a 308-line C file at -O2: -march=x86-64 3.5 s (object 14456 bytes bfc1a4f59a884292..., lld link 13584 bytes bb99b33b614fda80..., runs natively) and -march=x86-64-v3 4.1 s (object 17144 bytes ca0d12f8ebc8a12c..., link 16736 bytes f104d4717dc7f73b..., linked and not run: the FX-8320 has no avx2). The build on vps1 (EPYC 9355P, 8 jobs): 1535 objects in 616 s, then 1095 objects and the links in 585 s, VERDICT ok."
     }
   ]
 }
