@@ -80,6 +80,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod node;
+mod fsio;
 mod nodehome;
 mod nodes;
 mod offload;

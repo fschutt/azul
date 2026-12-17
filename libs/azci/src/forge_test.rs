@@ -167,6 +167,33 @@ fn calls_are_counted_for_an_hour_and_the_limit_refuses_the_next() {
 }
 
 #[test]
+fn two_threads_that_spend_calls_and_add_runs_at_once_lose_none_of_them() {
+    let dir = scratch("budget-threads");
+    let store = Store { root: dir };
+    let mut node = node();
+    node.calls_per_hour = 100_000;
+    node.parallel = 1000;
+    std::thread::scope(|scope| {
+        for turn in 0..2u64 {
+            let (store, node) = (&store, &node);
+            scope.spawn(move || {
+                let budget = Budget::of(store, node);
+                let running = Running::of(store, node);
+                for call in 0..150u64 {
+                    budget.spend(1000, 1).unwrap();
+                    running.add(turn * 1000 + call, 1000).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(Budget::of(&store, &node).used(1001), 300, "every call is counted once");
+    assert_eq!(Running::of(&store, &node).count(1001), 300, "every run is in the list");
+    let folder = dir_of(&store, &node.name);
+    let names: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
+}
+
+#[test]
 fn runs_in_flight_are_counted_and_an_old_one_is_forgotten() {
     let dir = scratch("running");
     let store = Store { root: dir };

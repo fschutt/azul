@@ -19,6 +19,11 @@ pub fn create(path: &Path) -> io::Result<File> {
     options().write(true).create(true).truncate(true).open(path)
 }
 
+/// A file for a lock: made with mode 0600 when it is missing, and left as it is when it is there.
+pub fn options_for_lock(path: &Path) -> io::Result<File> {
+    options().write(true).create(true).truncate(false).open(path)
+}
+
 /// A file opened for appending, made with mode 0600 when it is missing.
 pub fn append(path: &Path) -> io::Result<File> {
     options().append(true).create(true).open(path)
