@@ -1,5 +1,5 @@
-WASIX call fd_chmod(fd, mode) and VirtualFile::set_mode: a program can mark a file it made on a host directory as executable.
-fschutt/wasmer feat/wasix-fd-chmod at 497d80aac665 (draft PR of the fork). Applies to wasmer v7.6.0 (5684dea91d).
+WASIX call fd_chmod(fd, mode) and VirtualFile::set_mode: a program can mark a file it made on a host directory as executable (rwx bits only: setuid, setgid and sticky are left out).
+fschutt/wasmer feat/wasix-fd-chmod at 8c476eb3b7ee (two commits, draft PR of the fork). Applies to wasmer v7.6.0 (5684dea91d).
 
 diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
 index ba28b08..2c24e12 100644
@@ -32,7 +32,7 @@ index c3b0fa9..3833faf 100644
          let mut inner = self.inner.lock().unwrap();
          inner.unlink()
 diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
-index 8d2b7fd..18ce8b3 100644
+index 8d2b7fd..c6bcba5 100644
 --- a/lib/virtual-fs/src/host_fs.rs
 +++ b/lib/virtual-fs/src/host_fs.rs
 @@ -439,6 +439,14 @@ impl VirtualFile for File {
@@ -43,7 +43,7 @@ index 8d2b7fd..18ce8b3 100644
 +    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
 +        use std::os::unix::fs::PermissionsExt;
 +        self.inner_std
-+            .set_permissions(fs::Permissions::from_mode(mode & 0o7777))
++            .set_permissions(fs::Permissions::from_mode(mode & 0o777))
 +            .map_err(Into::into)
 +    }
 +
@@ -51,15 +51,17 @@ index 8d2b7fd..18ce8b3 100644
          fs::remove_file(&self.host_path).map_err(Into::into)
      }
 diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
-index 5336a0c..af38c93 100644
+index 5336a0c..2b16d3f 100644
 --- a/lib/virtual-fs/src/lib.rs
 +++ b/lib/virtual-fs/src/lib.rs
-@@ -367,6 +367,12 @@ pub trait VirtualFile:
+@@ -367,6 +367,14 @@ pub trait VirtualFile:
      /// the extra bytes will be allocated and zeroed
      fn set_len(&mut self, new_size: u64) -> Result<()>;
  
-+    /// Change the permission bits of the file (`fchmod`). The default says no:
-+    /// only a file of the host filesystem has permission bits to change.
++    /// Change the permission bits of the file (`fchmod`). Only the nine bits
++    /// rwx for owner, group and other are applied; setuid, setgid and sticky
++    /// are left out. The default says no: only a file of the host filesystem
++    /// has permission bits to change.
 +    fn set_mode(&mut self, _mode: u32) -> Result<()> {
 +        Err(FsError::Unsupported)
 +    }
@@ -139,10 +141,10 @@ index 734bca2..6fba1c9 100644
          "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
 diff --git a/lib/wasix/src/syscalls/wasix/fd_chmod.rs b/lib/wasix/src/syscalls/wasix/fd_chmod.rs
 new file mode 100644
-index 0000000..09fcfd1
+index 0000000..ee52116
 --- /dev/null
 +++ b/lib/wasix/src/syscalls/wasix/fd_chmod.rs
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,44 @@
 +use super::*;
 +use crate::syscalls::*;
 +
@@ -154,7 +156,8 @@ index 0000000..09fcfd1
 +/// - `Fd fd`
 +///     File descriptor of a file opened for writing
 +/// - `u32 mode`
-+///     The new permission bits, for example 0o755
++///     The new permission bits, for example 0o755; only rwx for owner, group
++///     and other (0o777) are applied
 +#[instrument(level = "trace", skip_all, fields(%fd, mode), ret)]
 +pub fn fd_chmod(
 +    mut ctx: FunctionEnvMut<'_, WasiEnv>,
