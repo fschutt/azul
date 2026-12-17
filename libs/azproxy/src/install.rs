@@ -38,6 +38,7 @@ use crate::{
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
     remote::{link_guard, pick, pick_key, privilege_line, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+    proxy_protocol::Trusted,
     tls::Policy,
     unit::{Instance, BINARY_PATH},
 };
@@ -64,6 +65,8 @@ pub struct InstallArgs {
     pub redirect_port: Option<u16>,
     /// Refuse a visitor that lists no hybrid key exchange group.
     pub require_post_quantum: bool,
+    /// The addresses of the balancers in front of the proxy (`proxy-from`, see [`crate::proxy_protocol`]); `none` takes the line out.
+    pub proxy_from: Option<String>,
     pub host_key: Option<String>,
     /// The name of the instance on the server, when this proxy is not the first one there (`--instance`).
     pub instance: Option<String>,
@@ -251,6 +254,20 @@ pub fn https_lines(args: &InstallArgs) -> Result<Option<String>, Failure> {
     Ok(Some(text[at..].to_string()))
 }
 
+/// The `proxy-from` line of the settings file from what `install` was given: `None` when it was given no value (the server keeps the
+/// line it has), the text of the list (`""` for `none`).
+///
+/// # Errors
+///
+/// A usage failure (64) for a list that [`Trusted::parse`] refuses.
+pub fn proxy_from_line(args: &InstallArgs) -> Result<Option<String>, Failure> {
+    match args.proxy_from.as_deref() {
+        None => Ok(None),
+        Some("none") => Ok(Some(String::new())),
+        Some(list) => Trusted::parse(list).map(|trusted| Some(trusted.to_text())).map_err(|why| Failure::usage(format!("--proxy-from {list:?}: {why}"))),
+    }
+}
+
 /// `user@host[:port]` as the login and the ssh port.
 ///
 /// # Errors
@@ -373,7 +390,7 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str)
 /// the only key it takes records from, unless it has another one (then the script says `CONTROL=other` and changes nothing).
 #[must_use]
 #[allow(clippy::too_many_arguments)]
-pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>, control_public: &str, instance: &Instance) -> String {
+pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>, proxy_from: Option<&str>, control_public: &str, instance: &Instance) -> String {
     let (service, user, root, config, instance_flag) = (instance.service(), instance.user(), instance.root(), instance.config_path(), instance.instance_flag());
     format!(
         r#"set -eu
@@ -388,6 +405,8 @@ PORT={port}
 FORCE={force}
 HTTPS={https}
 HTTPS_GIVEN={https_given}
+PROXY_FROM={proxy_from}
+PROXY_GIVEN={proxy_given}
 trap 'rm -rf "$STAGE"' EXIT
 GOT=$(sha256sum "$STAGE/azproxy" | awk '{{ print $1 }}')
 if [ "$GOT" != "$WANT" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
@@ -415,12 +434,17 @@ if ! $SUDO test -f "$CONF" || [ "$FORCE" = 1 ]; then
     P=$($SUDO sed -n 's/^poll //p' "$CONF" | head -n 1)
     if [ -n "$P" ]; then POLL=$P; fi
   fi
+  if [ "$PROXY_GIVEN" != 1 ] && $SUDO test -f "$CONF"; then
+    PROXY_FROM=$($SUDO sed -n 's/^proxy-from //p' "$CONF" | head -n 1)
+  fi
+  if [ -n "$PROXY_FROM" ]; then PROXY_FROM="proxy-from $PROXY_FROM
+"; fi
   if [ "$HTTPS_GIVEN" != 1 ] && $SUDO test -f "$CONF"; then
     HTTPS=$($SUDO sed -n '/^https-bind /,$p' "$CONF")
     if [ -n "$HTTPS" ]; then HTTPS="$HTTPS
 "; fi
   fi
-  printf 'azproxy-config 1\nroot %s\nbind %s\nport %s\npoll %s\n%s' "$ROOT" "$BIND" "$PORT" "$POLL" "$HTTPS" > "$STAGE/conf"
+  printf 'azproxy-config 1\nroot %s\nbind %s\nport %s\npoll %s\n%s%s' "$ROOT" "$BIND" "$PORT" "$POLL" "$PROXY_FROM" "$HTTPS" > "$STAGE/conf"
   if ! $SUDO test -f "$CONF" || ! $SUDO cmp -s "$STAGE/conf" "$CONF"; then
     $SUDO install -m 0644 "$STAGE/conf" "$CONF"
     CONF_CHANGED=1
@@ -468,6 +492,8 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         force = u8::from(force_config),
         https = sh_quote(https.unwrap_or("")),
         https_given = u8::from(https.is_some()),
+        proxy_from = sh_quote(proxy_from.unwrap_or("")),
+        proxy_given = u8::from(proxy_from.is_some()),
         poll = Config::default().poll_seconds,
         control = if control_public.ends_with('\n') { control_public.to_string() } else { format!("{control_public}\n") },
         privilege = privilege_line(&user),
@@ -636,6 +662,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         return Err(Failure::usage("--port is from 1 to 65535"));
     }
     let https = https_lines(args)?;
+    let proxy_from = proxy_from_line(args)?;
     if let Ok(known) = home.record(&name) {
         if known.login != login || known.ssh_port != ssh_port {
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is a proxy on {}:{}; give this one another name with --name", known.login, known.ssh_port)));
@@ -672,7 +699,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
+    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
     let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
     let changed = state(&installed) == StepState::Changed;

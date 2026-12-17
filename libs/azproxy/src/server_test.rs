@@ -47,8 +47,14 @@ impl Running {
     }
 
     fn start_sites(sites: Arc<Sites>, limits: Limits) -> Running {
+        Running::start_behind(sites, limits, "")
+    }
+
+    /// A listener that takes a PROXY protocol header from the addresses in `trusted` (a list of `proxy-from`; empty: none).
+    fn start_behind(sites: Arc<Sites>, limits: Limits, trusted: &str) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
-        let server = Server::bind("127.0.0.1", 0, sites, limits, clock).unwrap();
+        let trusted = if trusted.is_empty() { crate::proxy_protocol::Trusted::default() } else { crate::proxy_protocol::Trusted::parse(trusted).unwrap() };
+        let server = Server::bind("127.0.0.1", 0, sites, limits, clock).unwrap().with_trusted(trusted);
         let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
         Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) }
     }
@@ -321,6 +327,46 @@ mod https {
         let mut out = Vec::new();
         let _ = stream.read_to_end(&mut out);
         assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+        running.finish();
+    }
+
+    #[test]
+    fn a_header_of_a_balancer_comes_before_the_handshake_and_the_visitor_is_the_address_in_it() {
+        let dir = TempDir::new("azproxy-server");
+        let pki = pki::make(&["example.test"], pki::LONG, 1);
+        let certificates = certificates(&pki);
+        let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+        let clock: Clock = Arc::new(|| 784_111_777);
+        let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+        let limits = Limits { per_address: 1, ..Limits::default() };
+        let trusted = crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates: Arc::clone(&certificates) }, one_site(shared), limits, clock).unwrap().with_trusted(trusted);
+        let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
+        let running = Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) };
+        // The first visitor holds its connection: a handshake that is begun and not finished.
+        let mut held = TcpStream::connect(running.addr).unwrap();
+        held.write_all(&header_v4([203, 0, 113, 7])).unwrap();
+        held.write_all(&[0x16, 0x03, 0x01]).unwrap();
+        for _ in 0..50 {
+            if running.watch.addresses() == vec![("203.0.113.7".to_string(), 1)] {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(running.watch.addresses(), vec![("203.0.113.7".to_string(), 1)], "the visitor is counted, not the balancer");
+        let ask_with = |source: [u8; 4]| {
+            let mut sock = TcpStream::connect(running.addr).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            sock.write_all(&header_v4(source)).unwrap();
+            let mut stream = StreamOwned::new(ClientConnection::new(client(&pki), ServerName::try_from("example.test".to_string()).unwrap()).unwrap(), sock);
+            let _ = stream.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+            let mut text = Vec::new();
+            let _ = stream.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        assert!(ask_with([203, 0, 113, 8]).starts_with("HTTP/1.1 200 OK\r\n"), "another visitor is served");
+        assert!(!ask_with([203, 0, 113, 7]).starts_with("HTTP/1.1 200"), "the visitor over its cap is not: the connection is closed");
+        drop(held);
         running.finish();
     }
 
@@ -806,6 +852,135 @@ fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_aga
     }
     assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
     drop(second);
+    running.finish();
+}
+
+/// A PROXY protocol v2 header for a TCP connection over IPv4 from `source`.
+fn header_v4(source: [u8; 4]) -> Vec<u8> {
+    let mut bytes = crate::proxy_protocol::SIGNATURE.to_vec();
+    bytes.extend_from_slice(&[0x21, 0x11, 0x00, 0x0c]);
+    bytes.extend_from_slice(&source);
+    bytes.extend_from_slice(&[192, 0, 2, 1, 0x30, 0x39, 0x00, 0x50]);
+    bytes
+}
+
+fn with_header(source: [u8; 4], request: &[u8]) -> Vec<u8> {
+    let mut bytes = header_v4(source);
+    bytes.extend_from_slice(request);
+    bytes
+}
+
+#[test]
+fn behind_a_balancer_the_cap_per_address_counts_the_visitor_and_not_the_balancer() {
+    let limits = Limits { per_address: 1, ..Limits::default() };
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let running = Running::start_behind(one_site(shared), limits, "127.0.0.1");
+    // A visitor holds a connection that has sent its header and part of its request.
+    let mut held = TcpStream::connect(running.addr).unwrap();
+    held.write_all(&with_header([203, 0, 113, 7], b"GET / HT")).unwrap();
+    for _ in 0..50 {
+        if running.watch.addresses() == vec![("203.0.113.7".to_string(), 1)] {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(running.watch.addresses(), vec![("203.0.113.7".to_string(), 1)], "the address of the header is counted, and 127.0.0.1 is not");
+    let refused = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\n\r\n"));
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address") && refused.contains("its setting per-address"), "{refused}");
+    let served = talk(running.addr, &with_header([203, 0, 113, 8], b"GET / HTTP/1.1\r\n\r\n"));
+    assert!(served.starts_with("HTTP/1.1 200 ") && served.ends_with("<h1>front</h1>"), "another visitor behind the same balancer is served: {served}");
+    drop(held);
+    for _ in 0..50 {
+        if running.watch.addresses().is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(running.watch.addresses().is_empty(), "{:?}", running.watch.addresses());
+    let again = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\n\r\n"));
+    assert!(again.starts_with("HTTP/1.1 200 "), "the visitor is served again when its connection is closed: {again}");
+    running.finish();
+}
+
+#[test]
+fn behind_a_balancer_the_rollout_bucket_is_made_of_the_address_of_the_visitor() {
+    let dir = TempDir::new("azproxy-server");
+    let (running, _tag) = rollout_running(&dir, 50);
+    // `rollout_running` starts a listener that takes no header: a second one for the same pages takes it from 127.0.0.1.
+    running.finish();
+    let old = Arc::new(decoded(&dir, "old2", 1, &[("index.html", b"<h1>old</h1>")]));
+    let new = Arc::new(decoded(&dir, "new2", 2, &[("index.html", b"<h1>new</h1>")]));
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(Arc::clone(&old));
+    shared.set_picture(Picture { complete: true, host: "example.test".to_string(), split: Some(crate::rollout::Split { new, old, percent: 50 }), ..Picture::default() });
+    let behind = Running::start_behind(one_site(Arc::clone(&shared)), Limits::default(), "127.0.0.1");
+    let mut versions = Vec::new();
+    for last in 1..=40u8 {
+        let answer = talk(behind.addr, &with_header([203, 0, 113, last], b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n"));
+        versions.push(answer.ends_with("<h1>new</h1>"));
+    }
+    assert!(versions.iter().any(|new| *new) && versions.iter().any(|new| !*new), "visitors behind one balancer, with one User-Agent, see both versions of a 50 percent rollout: {versions:?}");
+    let first = talk(behind.addr, &with_header([203, 0, 113, 5], b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n"));
+    let second = talk(behind.addr, &with_header([203, 0, 113, 5], b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n"));
+    assert_eq!(first.rsplit("\r\n\r\n").next(), second.rsplit("\r\n\r\n").next(), "one visitor gets one version");
+    behind.finish();
+    // The same visitors through a listener with no balancer are all the address of the connection: one bucket for all of them.
+    let plain = Running::start_behind(one_site(shared), Limits::default(), "");
+    let mut same = std::collections::HashSet::new();
+    for _ in 0..10 {
+        same.insert(talk(plain.addr, b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n").ends_with("<h1>new</h1>"));
+    }
+    assert_eq!(same.len(), 1, "{same:?}");
+    plain.finish();
+}
+
+#[test]
+fn an_address_that_is_not_listed_cannot_write_its_address_into_a_header() {
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let running = Running::start_behind(one_site(shared), Limits::default(), "10.9.9.9");
+    let answer = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\n\r\n"));
+    assert!(answer.starts_with("HTTP/1.1 400 ") && answer.contains("not in proxy-from"), "{answer}");
+    assert!(!answer.contains("<h1>"), "{answer}");
+    let plain = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    assert!(plain.starts_with("HTTP/1.1 200 "), "a visitor that is no balancer is served as before: {plain}");
+    running.finish();
+}
+
+#[test]
+fn a_listed_address_that_sends_no_header_or_a_bad_one_is_told_what_to_change() {
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let limits = Limits { read_seconds: 1, ..Limits::default() };
+    let running = Running::start_behind(one_site(shared), limits, "127.0.0.0/8");
+    let none = talk(running.addr, b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    assert!(none.starts_with("HTTP/1.1 400 ") && none.contains("listed in proxy-from") && none.contains("PROXY protocol v2 header"), "{none}");
+    let mut version_one = header_v4([1, 2, 3, 4]);
+    version_one[12] = 0x11;
+    let other = talk(running.addr, &version_one);
+    assert!(other.starts_with("HTTP/1.1 400 ") && other.contains("version 2"), "{other}");
+    let mut too_long = crate::proxy_protocol::SIGNATURE.to_vec();
+    too_long.extend_from_slice(&[0x21, 0x11, 0xff, 0xff]);
+    let long = talk(running.addr, &too_long);
+    assert!(long.starts_with("HTTP/1.1 400 ") && long.contains("bad length"), "{long}");
+    let started = std::time::Instant::now();
+    let silent = talk(running.addr, b"");
+    assert!(silent.starts_with("HTTP/1.1 400 ") && silent.contains("did not arrive in time"), "{silent}");
+    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    running.finish();
+}
+
+#[test]
+fn a_check_of_the_balancer_keeps_the_address_of_the_connection() {
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let running = Running::start_behind(one_site(shared), Limits::default(), "127.0.0.1");
+    let mut local = crate::proxy_protocol::SIGNATURE.to_vec();
+    local.extend_from_slice(&[0x20, 0x00, 0x00, 0x00]);
+    local.extend_from_slice(b"GET / HTTP/1.1\r\n\r\n");
+    let served = talk(running.addr, &local);
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
     running.finish();
 }
 

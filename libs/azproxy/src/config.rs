@@ -5,13 +5,14 @@
 //! `bind` and `port` are the plain listener, which is on this computer's own address only. The lines after `poll` are
 //! the public part, and each is optional: `https-bind` and `https-port` (the HTTPS listener), `redirect-port` (plain
 //! HTTP on the same address that sends visitors to HTTPS), and `groups` (`hybrid`, the default, or
-//! `post-quantum-only`).
+//! `post-quantum-only`). One more line may follow `poll`: `proxy-from`, the addresses of the balancers in front of this proxy
+//! (see [`crate::proxy_protocol`]): a connection from one of them starts with a PROXY protocol v2 header that names the visitor.
 
 use std::path::PathBuf;
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use crate::{strict::Lines, tls::Policy};
+use crate::{proxy_protocol::Trusted, strict::Lines, tls::Policy};
 
 /// The first line of the file.
 pub const HEADER: &str = "azproxy-config 1";
@@ -43,6 +44,9 @@ pub struct Config {
     pub bind: String,
     pub port: u16,
     pub poll_seconds: u64,
+    /// The balancers in front of the proxy: a connection from one of these addresses starts with a PROXY protocol header that
+    /// names the visitor, and that address is the one the cap and the rollout use. Empty: no balancer.
+    pub proxy_from: Trusted,
     /// `None`: no HTTPS, only the plain listener on this computer.
     pub https: Option<Https>,
     /// Who may reach the plain listener. It is never in the file: only `azproxy serve --file` sets more than this computer.
@@ -51,7 +55,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, https: None, exposure: Exposure::ThisComputer }
+        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer }
     }
 }
 
@@ -126,6 +130,9 @@ impl Config {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = format!("{HEADER}\nroot {}\nbind {}\nport {}\npoll {}\n", self.root.display(), self.bind, self.port, self.poll_seconds);
+        if !self.proxy_from.is_empty() {
+            text.push_str(&format!("proxy-from {}\n", self.proxy_from.to_text()));
+        }
         if let Some(https) = &self.https {
             text.push_str(&format!("https-bind {}\nhttps-port {}\n", https.bind, https.port));
             if let Some(port) = https.redirect_port {
@@ -150,6 +157,7 @@ impl Config {
         let bind = lines.line("bind")?;
         let port = lines.line("port")?;
         let poll = lines.line("poll")?;
+        let proxy_from = lines.optional("proxy-from")?;
         let https_bind = lines.optional("https-bind")?;
         let https_port = if https_bind.is_some() { Some(lines.line("https-port")?) } else { None };
         let redirect = lines.optional("redirect-port")?;
@@ -157,6 +165,10 @@ impl Config {
         lines.end()?;
         let bad = |what: &str| Failure::config("config-bad", format!("the config file has a bad {what}"));
         let port_of = |text: &str, what: &str| -> Result<u16, Failure> { text.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad(what)) };
+        let proxy_from = match proxy_from {
+            Some(text) => Trusted::parse(text).map_err(|why| bad(&format!("proxy-from ({why})")))?,
+            None => Trusted::default(),
+        };
         let https = match (https_bind, https_port) {
             (Some(bind), Some(port)) => {
                 if !valid_bind(bind) {
@@ -184,7 +196,7 @@ impl Config {
         }
         let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port (1 to 65535)"))?;
         let poll_seconds: u64 = poll.parse().ok().filter(|poll| (5..=86_400).contains(poll)).ok_or_else(|| bad("poll (5 to 86400 seconds)"))?;
-        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, https, exposure: Exposure::ThisComputer })
+        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, exposure: Exposure::ThisComputer })
     }
 }
 

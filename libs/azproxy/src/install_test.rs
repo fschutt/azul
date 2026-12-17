@@ -44,15 +44,15 @@ const CONTROL: &str = "azproxy-control-public 1\nsuite 3\nkey 00ff\n";
 #[test]
 fn the_scripts_are_valid_shell() {
     assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677")));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None, CONTROL, &Instance::default())));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None, CONTROL, &Instance::default())));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), CONTROL, &Instance::default())));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None, None, CONTROL, &Instance::default())));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None, None, CONTROL, &Instance::default())));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), None, CONTROL, &Instance::default())));
     assert!(parses(&check_script(&Instance::default())));
 }
 
 #[test]
 fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_is_as_wanted() {
-    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None, None, CONTROL, &Instance::default());
     let hash_at = script.find("AZ-ERROR=checksum").unwrap();
     let first_change = script.find("useradd").unwrap();
     assert!(hash_at < first_change, "the hash is checked before the first change");
@@ -60,7 +60,7 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
     for line in [want.as_str(), "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
         assert!(script.contains(line), "{line}");
     }
-    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, CONTROL, &Instance::default()).contains("FORCE=1"));
+    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, None, CONTROL, &Instance::default()).contains("FORCE=1"));
     // The poll interval of a new settings file is the default of the program, not a number of its own.
     assert!(script.contains(&format!("POLL={}\n", Config::default().poll_seconds)), "{script}");
 }
@@ -278,13 +278,13 @@ fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next()
 
 #[test]
 fn an_install_without_an_https_flag_keeps_the_https_lines_the_server_has() {
-    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None, CONTROL, &Instance::default());
+    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None, None, CONTROL, &Instance::default());
     assert!(script.contains("HTTPS_GIVEN=0") && script.contains("/^https-bind /,$p"), "{script}");
 }
 
 #[test]
 fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the_folder_to_the_user() {
-    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
+    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, None, CONTROL, &Instance::default());
     assert!(script.contains("<<'AZPROXY_CONTROL_KEY_END'\nazproxy-control-public 1\nsuite 3\nkey 00ff\nAZPROXY_CONTROL_KEY_END\n"), "{script}");
     let keygen = script.find("keygen --root").unwrap();
     let trust = script.find("trust \"$ROOT/control/owner-control.pub\" --root \"$ROOT\"").unwrap();
@@ -293,7 +293,7 @@ fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the
     for word in ["CONTROL=set", "CONTROL=unchanged", "CONTROL=other", "AZ-ERROR=trust"] {
         assert!(script.contains(word), "{word}");
     }
-    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, "azproxy-control-public 1\nsuite 3\nkey 00ff", &Instance::default()).contains("key 00ffAZPROXY"), "the text ends with a line end");
+    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, None, "azproxy-control-public 1\nsuite 3\nkey 00ff", &Instance::default()).contains("key 00ffAZPROXY"), "the text ends with a line end");
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn two() -> Instance {
 
 #[test]
 fn the_scripts_of_an_instance_use_its_own_names_and_none_of_the_first_proxy() {
-    let script = install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 18081, true, None, CONTROL, &two());
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 18081, true, None, None, CONTROL, &two());
     assert!(parses(&script) && parses(&check_script(&two())));
     for line in [
         "ROOT=/var/lib/azproxy-two\n",
@@ -366,7 +366,7 @@ fn the_scripts_of_an_instance_use_its_own_names_and_none_of_the_first_proxy() {
 
 #[test]
 fn the_scripts_of_the_first_proxy_are_what_they_always_were() {
-    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
+    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, None, CONTROL, &Instance::default());
     for line in ["CONF=/etc/azproxy/azproxy.conf\n", "ROOT=/var/lib/azproxy\n", "UNIT=/etc/systemd/system/azproxy.service\n", "--shell /usr/sbin/nologin azproxy\n", "print-unit --root \"$ROOT\" > \"$STAGE/unit\"\n", "systemctl restart azproxy.service"] {
         assert!(script.contains(line), "{line:?}\n{script}");
     }
@@ -573,4 +573,55 @@ fn the_sentence_about_the_firewall_names_the_command_of_the_firewall_that_is_on(
     let sentence = firewall_sentence(Some("firewalld"), Some(" 443 80")).unwrap();
     assert!(sentence.contains("(firewalld)") && sentence.contains("sudo firewall-cmd --permanent --add-port=443/tcp && sudo firewall-cmd --permanent --add-port=80/tcp && sudo firewall-cmd --reload"), "{sentence}");
     assert_eq!(firewall_sentence(Some("pf"), Some(" 443")), None);
+}
+
+#[test]
+fn the_proxy_from_flag_is_checked_and_becomes_the_line_the_settings_file_has() {
+    let line = |text: Option<&str>| proxy_from_line(&InstallArgs { proxy_from: text.map(str::to_string), ..InstallArgs::default() });
+    assert_eq!(line(None).unwrap(), None, "no flag: the server keeps its line");
+    assert_eq!(line(Some("none")).unwrap().as_deref(), Some(""), "none takes the line out");
+    assert_eq!(line(Some("10.0.0.1, 192.168.0.0/16")).unwrap().as_deref(), Some("10.0.0.1,192.168.0.0/16"));
+    for bad in ["", "example.org", "10.0.0.0/33", "0.0.0.0/0", "10.0.0.1,,10.0.0.2"] {
+        let error = line(Some(bad)).unwrap_err();
+        assert_eq!(error.exit, 64, "{bad:?}");
+        assert!(error.message.contains("--proxy-from"), "{}", error.message);
+    }
+}
+
+/// Runs the part of the install script that writes the settings file, on a settings file in a folder of its own, and gives the file it wrote.
+fn rewritten(existing: Option<&str>, https: Option<&str>, proxy_from: Option<&str>) -> Option<String> {
+    let dir = TempDir::new("azproxy-install");
+    let conf = dir.path().join("azproxy.conf");
+    if let Some(text) = existing {
+        std::fs::write(&conf, text).unwrap();
+    }
+    let stage = dir.path().join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let script = install_script(stage.to_str().unwrap(), "ab", "127.0.0.1", 8080, true, https, proxy_from, CONTROL, &Instance::default());
+    let header = &script[script.find("\nSTAGE='").unwrap()..script.find("\ntrap ").unwrap()];
+    let start = script.find("if ! $SUDO test -f \"$CONF\" || [ \"$FORCE\" = 1 ]; then").unwrap();
+    let body = &script[start..script.find("\nKEYS=$(").unwrap()];
+    let program = format!("set -eu\nSUDO=\n{header}\nCONF={}\nCHANGED=0\nCONF_CHANGED=0\n{body}\n", conf.display());
+    let out = Command::new("sh").arg("-c").arg(&program).output().unwrap();
+    assert!(out.status.success(), "{}\n{program}", String::from_utf8_lossy(&out.stderr));
+    std::fs::read_to_string(&conf).ok()
+}
+
+#[test]
+fn the_script_keeps_the_proxy_from_line_and_replaces_or_takes_it_out_when_it_is_given() {
+    let kept = "azproxy-config 1\nroot /var/lib/azproxy\nbind 127.0.0.1\nport 8080\npoll 60\nproxy-from 10.0.0.1,192.168.0.0/16\nhttps-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n";
+    let same = rewritten(Some(kept), None, None).unwrap();
+    assert_eq!(same, kept, "a rewrite for --port keeps the line and the HTTPS lines");
+    assert_eq!(Config::parse(&same).unwrap().proxy_from.to_text(), "10.0.0.1,192.168.0.0/16");
+    let new = rewritten(Some(kept), None, Some("172.16.0.0/12")).unwrap();
+    assert!(new.contains("poll 60\nproxy-from 172.16.0.0/12\nhttps-bind 0.0.0.0\n") && !new.contains("10.0.0.1"), "{new}");
+    assert_eq!(Config::parse(&new).unwrap().proxy_from.to_text(), "172.16.0.0/12");
+    let gone = rewritten(Some(kept), None, Some("")).unwrap();
+    assert!(!gone.contains("proxy-from") && gone.contains("https-bind 0.0.0.0"), "{gone}");
+    assert!(Config::parse(&gone).unwrap().proxy_from.is_empty());
+    let fresh = rewritten(None, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), Some("10.1.1.1")).unwrap();
+    let parsed = Config::parse(&fresh).unwrap();
+    assert!(parsed.https.is_some() && parsed.proxy_from.contains("10.1.1.1".parse().unwrap()), "{fresh}");
+    let plain = rewritten(None, None, None).unwrap();
+    assert!(!plain.contains("proxy-from") && Config::parse(&plain).unwrap().proxy_from.is_empty(), "{plain}");
 }

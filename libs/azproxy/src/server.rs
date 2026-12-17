@@ -36,6 +36,7 @@ use crate::{
     acme_site::{self, Challenge, Responder},
     http,
     limits::Limits,
+    proxy_protocol::{self, Trusted},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
     sites::{Route, Sites},
@@ -154,6 +155,8 @@ pub struct Server {
     active: Arc<AtomicUsize>,
     /// The connections that are open, for each address.
     per_address: Arc<AddressCounts>,
+    /// The addresses of the balancers in front: a connection from one of them starts with a PROXY protocol header.
+    trusted: Trusted,
     /// The refused connections whose rest of a request is still being read and thrown away.
     draining: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -305,6 +308,10 @@ impl Drop for Slot {
 enum HeadError {
     TooLarge,
     Gone,
+    /// The connection starts with a PROXY protocol header, and its address is not one of `proxy-from`.
+    ProxyHeader,
+    /// The answer is due before any request is read: the PROXY header of a balancer was bad, or its visitor has too many connections.
+    Early(http::Response),
 }
 
 /// One connection, plain or TLS.
@@ -372,6 +379,9 @@ fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
     let mut chunk = [0u8; 1024];
     loop {
         if let Some((end, _)) = http::head_end(&buffer) {
+        if proxy_protocol::is_header(&buffer) {
+            return Err(HeadError::ProxyHeader);
+        }
             if end > limits.header_bytes {
                 return Err(HeadError::TooLarge);
             }
@@ -473,11 +483,39 @@ fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, v
     }
 }
 
-fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock) {
+/// The first thing a connection from a balancer does: read its PROXY header, take the address in it as the visitor's, and count the
+/// connection for that address. `Err` is the answer that is due (it is dropped over HTTPS, where a client cannot read it).
+fn behind_balancer(stream: &TcpStream, counts: &Arc<AddressCounts>, limits: &Limits, address: &mut Option<IpAddr>, now: u64) -> Result<Option<AddressSlot>, http::Response> {
+    match proxy_protocol::read_header(stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
+        Ok(Some(visitor)) => *address = Some(visitor),
+        Ok(None) => {}
+        Err(fault) => return Err(http::plain(400, fault.sentence(), now)),
+    }
+    match *address {
+        Some(ip) => match AddressCounts::enter(counts, ip, limits.per_address) {
+            Some(held) => Ok(Some(held)),
+            None => Err(http::plain(503, &limits.per_address_sentence(), now)),
+        },
+        None => Ok(None),
+    }
+}
+
+/// Answers one connection. `behind` is the count of the addresses of this listener when the connection comes from a balancer
+/// (`proxy-from`): it starts with a PROXY header, which is read here, and the address in it is counted here.
+fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock, behind: Option<&Arc<AddressCounts>>) {
     let _ = stream.set_nodelay(true);
-    let address = stream.peer_addr().ok().map(|peer| peer.ip());
+    let mut address = stream.peer_addr().ok().map(|peer| peer.ip());
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
+    let mut early = None;
+    let mut _visitor_slot = None;
+    if let Some(counts) = behind {
+        match behind_balancer(&stream, counts, limits, &mut address, now) {
+            Ok(slot) => _visitor_slot = slot,
+            Err(_) if mode.is_tls() => return,
+            Err(response) => early = Some(response),
+        }
+    }
     let mut server_name = None;
     let mut wire = match mode {
         Mode::Tls { config, certificates } => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
@@ -491,9 +529,15 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         },
         _ => Wire::Plain(stream),
     };
-    let (mut response, site) = match read_head(&mut wire, limits) {
+    let head = match early {
+        Some(response) => Err(HeadError::Early(response)),
+        None => read_head(&mut wire, limits),
+    };
+    let (mut response, site) = match head {
         Err(HeadError::Gone) => return,
         Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
+        Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
+        Err(HeadError::Early(response)) => (response, None),
         Ok(head) => match http::parse(&head) {
             Ok(request) => {
                 let extras = http::extras(&head);
@@ -571,7 +615,15 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+    }
+
+    /// Names the addresses of the balancers in front of this listener (`proxy-from`). A connection from one of them starts with a
+    /// PROXY protocol v2 header; the address in it is the visitor's, for the cap per address and for the rollout bucket.
+    #[must_use]
+    pub fn with_trusted(mut self, trusted: Trusted) -> Server {
+        self.trusted = trusted;
+        self
     }
 
     /// The counts of this listener, which stay readable while it runs.
@@ -646,8 +698,12 @@ impl Server {
                 drop(slot);
                 continue;
             }
-            let own = match stream.peer_addr().ok().map(|peer| peer.ip()) {
-                Some(ip) => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
+            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
+            // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
+            // of the connection (the header has not arrived yet).
+            let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));
+            let own = match peer {
+                Some(ip) if behind.is_none() => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
                     Some(held) => Some(held),
                     None => {
                         if !self.mode.is_tls() {
@@ -657,13 +713,13 @@ impl Server {
                         continue;
                     }
                 },
-                None => None,
+                _ => None,
             };
             let (mode, sites, limits, clock) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock));
             let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
                 let _slot = slot;
                 let _own = own;
-                answer(stream, &mode, &sites, &limits, &clock);
+                answer(stream, &mode, &sites, &limits, &clock, behind.as_ref());
             });
         }
     }

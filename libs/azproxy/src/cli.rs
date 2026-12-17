@@ -1051,6 +1051,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         https_port: parsed.value("https-port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--https-port is from 1 to 65535"))).transpose()?,
         redirect_port: parsed.value("redirect-port").map(|port| port.parse::<u16>().ok().ok_or_else(|| Failure::usage("--redirect-port is from 1 to 65535, or 0 for none"))).transpose()?,
         require_post_quantum: parsed.has("tls-require-post-quantum"),
+        proxy_from: parsed.value("proxy-from").map(str::to_string),
         host_key: parsed.value("host-key").map(str::to_string).or_else(|| server.as_ref().and_then(|entry| entry.host_key.clone())),
         instance: parsed.value("instance").map(str::to_string),
     };

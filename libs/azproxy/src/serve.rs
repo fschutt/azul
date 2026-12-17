@@ -250,7 +250,7 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         log("no site yet: run azproxy follow LINK --site HOST");
     }
     let mut servers = Vec::new();
-    let plain = Server::bind_exposed(&config.bind, config.port, Mode::Plain, config.exposure, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
+    let plain = Server::bind_exposed(&config.bind, config.port, Mode::Plain, config.exposure, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
     let addr = plain.addr();
     log(&match config.exposure {
         Exposure::ThisComputer => format!("listening on http://{addr}/ (this computer only)"),
@@ -258,16 +258,19 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         Exposure::Public => format!("listening on http://{addr}/ (a PUBLIC address: plain HTTP, for debugging)"),
     });
     servers.push(plain);
+    if !config.proxy_from.is_empty() {
+        log(&format!("connections from {} start with a PROXY protocol v2 header, and the address in it is the visitor's (proxy-from)", config.proxy_from.to_text()));
+    }
     let (mut https_addr, mut redirect_addr) = (None, None);
     if let (Some(https), Some(certificates)) = (&config.https, &fleet.certificates) {
         let tls_config = tls::server_config(Arc::clone(certificates), https.policy)?;
-        let secure = Server::bind_mode(&https.bind, https.port, Mode::Tls { config: tls_config, certificates: Arc::clone(certificates) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
+        let secure = Server::bind_mode(&https.bind, https.port, Mode::Tls { config: tls_config, certificates: Arc::clone(certificates) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
         let secure_port = secure.addr().port();
         https_addr = Some(secure.addr());
         log(&format!("listening on https://{}/ (key exchange: {})", secure.addr(), https.policy.word()));
         servers.push(secure);
         if let Some(port) = https.redirect_port {
-            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates), acme: Some(Arc::new(Responder::new(store))) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
+            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates), acme: Some(Arc::new(Responder::new(store))) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
             redirect_addr = Some(redirect.addr());
             log(&format!("listening on http://{}/ (sends every request to https)", redirect.addr()));
             servers.push(redirect);
