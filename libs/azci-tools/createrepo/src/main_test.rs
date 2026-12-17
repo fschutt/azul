@@ -49,7 +49,7 @@ fn the_rpm_files_below_a_folder_are_found_in_order_and_the_repodata_is_left_out(
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, b"x").unwrap();
     }
-    let found: Vec<String> = find_rpms(&dir).unwrap().iter().map(|p| href_of(&dir, p)).collect();
+    let found: Vec<String> = find_rpms(&dir, MAX_RPMS).unwrap().iter().map(|p| href_of(&dir, p)).collect();
     assert_eq!(found, ["a.rpm", "b.rpm", "sub/c.rpm", "sub/deeper/d.rpm"]);
 }
 
@@ -208,4 +208,76 @@ fn the_names_in_repomd_get_the_checksum_in_front_and_a_second_pass_changes_nothi
     assert!(prefix_with_checksums(&no_sum).unwrap_err().contains("without a sha256 checksum"));
     let no_location = repomd.replace("<location href", "<place href");
     assert!(prefix_with_checksums(&no_location).unwrap_err().contains("without a location"));
+}
+
+#[test]
+fn more_rpm_files_than_the_limit_are_refused_and_the_limit_itself_is_taken() {
+    let dir = folder("count");
+    for name in ["a.rpm", "b.rpm", "c.rpm"] {
+        fs::write(dir.join(name), b"x").unwrap();
+    }
+    assert_eq!(find_rpms(&dir, 3).unwrap().len(), 3);
+    let why = find_rpms(&dir, 2).unwrap_err();
+    assert!(why.contains("more than 2 .rpm files") && why.contains("the limit of this tool"), "{why}");
+    assert_eq!(MAX_RPMS, 100_000);
+}
+
+/// The bytes of a file that starts like an rpm: the lead, a signature header of `sig` entries and `sig_data` bytes (with
+/// the padding), and a main header of `main` entries and `main_data` bytes named in the intro; the file holds only `body` bytes
+/// after the intros, so a large number in an intro names more than the file has.
+fn fake_rpm(sig: (u32, u32), main: Option<(u32, u32)>, body: usize) -> Vec<u8> {
+    let mut bytes = vec![0xed, 0xab, 0xee, 0xdb];
+    bytes.resize(96, 0);
+    let intro = |entries: u32, data: u32| {
+        let mut intro = vec![0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0];
+        intro.extend(entries.to_be_bytes());
+        intro.extend(data.to_be_bytes());
+        intro
+    };
+    bytes.extend(intro(sig.0, sig.1));
+    if sig.0 == 0 {
+        bytes.resize(96 + 16 + sig.1 as usize, 0);
+        let padded = bytes.len().div_ceil(8) * 8;
+        bytes.resize(padded, 0);
+    }
+    if let Some((entries, data)) = main {
+        bytes.extend(intro(entries, data));
+    }
+    bytes.resize(bytes.len() + body, 0);
+    bytes
+}
+
+#[test]
+fn a_header_that_names_more_than_the_file_has_is_refused_before_the_rpm_is_read() {
+    let dir = folder("headers");
+    let check = |name: &str, bytes: Vec<u8>| {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        check_rpm_headers(&path)
+    };
+    // 2 billion entries and 4 billion data bytes in the signature header: the rpm crate would make a buffer of that size
+    let why = check("huge-signature.rpm", fake_rpm((0x7fff_ffff, 0xffff_fff0), None, 64)).unwrap_err();
+    assert!(why.contains("huge-signature.rpm") && why.contains("the signature header names") && why.contains("cut or damaged"), "{why}");
+    // a good signature header and a main header that is longer than the rest of the file
+    let why = check("huge-main.rpm", fake_rpm((0, 0), Some((0x1000_0000, 0xffff_ff00)), 64)).unwrap_err();
+    assert!(why.contains("the main header names") && why.contains("cut or damaged"), "{why}");
+    // headers that fit are taken, also with data in the signature header and the padding after it
+    assert_eq!(check("fits.rpm", fake_rpm((0, 13), Some((1, 4)), 16 + 4)), Ok(()));
+    // a file that is too short, and files that do not start like an rpm
+    assert!(check("short.rpm", vec![0xed, 0xab, 0xee, 0xdb, 0, 0]).unwrap_err().contains("too few for an rpm package"));
+    let mut wrong_lead = fake_rpm((0, 0), Some((0, 0)), 0);
+    wrong_lead[0] = 0;
+    assert!(check("wrong-lead.rpm", wrong_lead).unwrap_err().contains("rpm magic"));
+    let mut wrong_header = fake_rpm((0, 0), Some((0, 0)), 0);
+    wrong_header[96] = 0;
+    assert!(check("wrong-header.rpm", wrong_header).unwrap_err().contains("header magic"));
+    // a package that the rpm crate wrote is taken
+    write_rpm(&dir.join("real.rpm"), "real", "1.0");
+    assert_eq!(check_rpm_headers(&dir.join("real.rpm")), Ok(()));
+    // a run over a folder with such a file names the file and writes no repodata
+    let bad = folder("headers-run");
+    fs::write(bad.join("huge.rpm"), fake_rpm((0x7fff_ffff, 0xffff_fff0), None, 64)).unwrap();
+    let why = run(&[bad.display().to_string()]).unwrap_err();
+    assert!(why.contains("huge.rpm") && why.contains("cut or damaged"), "{why}");
+    assert!(!bad.join("repodata").exists());
 }
