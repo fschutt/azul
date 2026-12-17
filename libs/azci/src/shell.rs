@@ -130,6 +130,56 @@ struct Scanner<'a> {
     pending: Vec<(String, bool)>,
 }
 
+/// Whether an argument as written has a line break inside its quotes. A line break after a backslash joins the lines, and a line
+/// break inside `$( )` or backticks belongs to a command that makes the text, so both are left out of the count.
+fn has_line_break(arg: &str) -> bool {
+    let chars: Vec<char> = arg.chars().collect();
+    let (mut at, mut quote, mut depth) = (0usize, None::<char>, 0usize);
+    while at < chars.len() {
+        let c = chars[at];
+        if depth > 0 {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote == Some('\'') {
+            if c == '\n' {
+                return true;
+            }
+        } else if c == '\\' {
+            // the next character is escaped, a line break included
+            at += 1;
+        } else if c == '$' && chars.get(at + 1) == Some(&'(') {
+            depth = 1;
+            at += 1;
+        } else if c == '`' {
+            at += 1;
+            while at < chars.len() && chars[at] != '`' {
+                at += 1;
+            }
+        } else if quote.is_none() && (c == '\'' || c == '"') {
+            quote = Some(c);
+        } else if quote == Some('"') && c == '\n' {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// The first argument of a program that has a line break inside its quotes, as written. Bash in the guest of the WASM lane hands
+/// the arguments of a program on separated by line breaks, so such an argument is cut at the first line: `python3 -c 'a` with a
+/// second line runs the first line only. A builtin (`echo`, `printf`) is run by the shell itself and keeps its arguments whole.
+pub fn broken_argument(command: &Command) -> Option<&str> {
+    if command.kind != Kind::Program {
+        return None;
+    }
+    command.args.iter().map(String::as_str).find(|arg| has_line_break(arg))
+}
+
 /// The commands of a script, in the order they stand.
 pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
     if script.len() > LARGEST_SCRIPT {
