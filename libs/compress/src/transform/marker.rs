@@ -194,7 +194,7 @@ impl Marker {
     }
 
     fn enter_kind(dir: &Path, name: String, kind: Kind) -> Entered {
-        if fs::create_dir_all(dir).is_err() {
+        if make_private_dirs(dir).is_err() {
             return Entered::Unavailable;
         }
         let path = dir.join(name);
@@ -212,10 +212,7 @@ impl Marker {
         if before >= kind.tries() {
             return Entered::Left;
         }
-        let written = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
+        let written = private_options()
             .open(&path)
             .and_then(|mut file| {
                 file.write_all(format!("{} {}\n", kind.suffix(), before + 1).as_bytes())?;
@@ -229,6 +226,31 @@ impl Marker {
             Err(_) => Entered::Unavailable,
         }
     }
+}
+
+/// Makes `dir` and the folders above it that are missing, for this user alone (`rwx------` on Unix,
+/// whatever the umask is).
+fn make_private_dirs(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// The options of a marker file: written, made when new `rw-------` on Unix whatever the umask is.
+fn private_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
 }
 
 impl Drop for Marker {
@@ -632,3 +654,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "marker_test.rs"]
+mod marker_test;
