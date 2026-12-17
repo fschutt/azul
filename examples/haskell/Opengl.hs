@@ -14,6 +14,7 @@ import qualified Azul.HidpiAdjustedBounds
   as HidpiAdjustedBounds
 import qualified Azul.ImageRef as ImageRef
 import qualified Azul.Json as Json
+import qualified Azul.JsonParseError as JsonParseError
 import qualified Azul.PixelValue as PixelValue
 import qualified Azul.RenderImageCallback
   as RenderImageCallback
@@ -38,6 +39,7 @@ import qualified Azul.Timer as Timer
 import qualified Azul.TimerCallbackReturn
   as TimerCallbackReturn
 import qualified Azul.TimerId as TimerId
+import qualified Azul.Types.Svg as T
 import qualified Azul.WindowCreateOptions
   as WindowCreateOptions
 import qualified Azul.WindowFlags as WindowFlags
@@ -83,11 +85,11 @@ coordinate index pair = do
   value <- maybe (pure Nothing) Json.asFloat item
   pure (realToFrac <$> value)
 
-pointOf :: Json -> IO (Maybe SvgPoint)
+pointOf :: Json -> IO (Maybe T.SvgPoint)
 pointOf pair = do
   x <- coordinate 0 pair
   y <- coordinate 1 pair
-  pure (SvgPoint <$> fmap (project 13.804483) x
+  pure (T.SvgPoint <$> fmap (project 13.804483) x
     <*> fmap (project 51.05274) y)
 
 ringPath :: Json -> IO SvgPath
@@ -116,7 +118,7 @@ parseMultipolygons text = do
   parsed <- Json.parse text
   case parsed of
     Left err -> do
-      message <- azStringToString (jsonParseErrorMessage err)
+      message <- JsonParseError.getMessage err
       hPutStrLn stderr ("Error parsing JSON: " ++ message)
       pure []
     Right json ->
