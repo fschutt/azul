@@ -38,6 +38,15 @@
     "cpanm_license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
     "cpanm_checked_against": "the release API of metacpan and the CHECKSUMS file of the author on cpan.metacpan.org"
   },
+  "node22": {
+    "version": "22.24.0",
+    "floor": 22,
+    "linux_amd64_file": "node-v22.24.0-linux-x64.tar.xz",
+    "linux_amd64_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+    "linux_amd64_sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+    "checked_against": "the SHASUMS256.txt of https://nodejs.org/dist/v22.24.0/, approved by the owner on 2026-12-17; other platforms get a pin with a new approval",
+    "license": "MIT"
+  },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
     "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f",

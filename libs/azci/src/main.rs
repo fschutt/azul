@@ -88,6 +88,7 @@ mod node;
 mod environment;
 mod fsio;
 mod nodehome;
+mod nodejs;
 mod nodes;
 mod offload;
 mod pack;
