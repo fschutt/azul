@@ -106,7 +106,7 @@ impl Fleet {
             site
         };
         let shared = Arc::new(Shared::new(site));
-        let keeper = self.certificates.as_ref().zip(self.policy).map(|(certificates, policy)| Keeper { certificates: Arc::clone(certificates), policy, host: host.to_string() });
+        let keeper = self.certificates.as_ref().zip(self.policy).map(|(certificates, policy)| Keeper::new(Arc::clone(certificates), policy, host.to_string()));
         if let Some(keeper) = &keeper {
             if let (_, Some(line)) = keeper.look(&store, &self.limits, (self.clock)()) {
                 log(&format!("{host}: {line}"));

@@ -422,15 +422,70 @@ fn the_days_of_validity_are_the_setting_of_the_proxy() {
 }
 
 #[test]
-fn a_settings_file_that_is_damaged_leaves_the_days_at_thirty() {
+fn a_settings_file_that_is_damaged_stops_the_records_and_does_not_set_the_days_back_to_thirty() {
     let bench = trusting();
     make_site(&bench, "a.example.org");
     perm::make_private_dir(&dir(&bench.store)).unwrap();
-    fs::write(limits_file(&bench.store), "azproxy-limits 1\nrecord-days 400\n").unwrap();
-    let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 1, "a.example.org", 29)]), NOW).unwrap();
-    assert_eq!(report.applied, 1, "{:?}", report.lines);
+    // The days of validity are the owner's setting: a file that cannot be read is no reason to take records of the last 30 days.
+    for damaged in ["azproxy-limits 1\nrecord-days 400\n", "not the header\nrecord-days 7\n", "azproxy-limits 1\nrecord-days\n", "azproxy-limits 1\nunknown-setting 1\n"] {
+        fs::write(limits_file(&bench.store), damaged).unwrap();
+        let failure = apply(&bench.store, &bundle(&bench, &[aged(&bench, 1, "a.example.org", 29)]), NOW).unwrap_err();
+        assert_eq!((failure.exit, failure.code.as_str()), (78, "limits-damaged"), "{damaged:?}: {}", failure.message);
+        assert!(failure.message.contains("limits.txt"), "{}", failure.message);
+    }
+    assert_eq!(bench.store.site_names(), ["a.example.org"], "no record was applied");
+    assert!(!seen_file(&bench.store).exists(), "no counter was taken");
+    fs::write(limits_file(&bench.store), "azproxy-limits 1\nrecord-days 40\n").unwrap();
+    let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 1, "a.example.org", 39)]), NOW).unwrap();
+    assert_eq!(report.applied, 1, "the setting of the owner is read again and stands: {:?}", report.lines);
+    fs::remove_file(limits_file(&bench.store)).unwrap();
     let report = apply(&bench.store, &bundle(&bench, &[aged(&bench, 2, "b.example.org", 31)]), NOW).unwrap();
-    assert!(report.lines[0].contains("record-days=30"), "{:?}", report.lines);
+    assert!(report.lines[0].contains("record-days=30"), "no file: the default of 30 days: {:?}", report.lines);
+}
+
+#[test]
+fn the_counters_are_changed_under_a_lock_that_a_second_apply_waits_for() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    perm::make_private_dir(&dir(&bench.store)).unwrap();
+    let lock_path = azlin_sdt::filelock::beside(&seen_file(&bench.store));
+    let held = azlin_sdt::filelock::hold(&lock_path).unwrap();
+    let text = bundle(&bench, &[removal(&bench, 1, "a.example.org")]);
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    let store = &bench.store;
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let report = apply(store, &text, NOW).unwrap();
+            finished.store(true, std::sync::atomic::Ordering::SeqCst);
+            report
+        });
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!finished.load(std::sync::atomic::Ordering::SeqCst), "apply waits while another one holds the counters");
+        assert_eq!(store.site_names(), ["a.example.org"], "and has left the site list as it was");
+        drop(held);
+        let report = waiting.join().unwrap();
+        assert_eq!((report.applied, report.refused), (1, 0), "{:?}", report.lines);
+    });
+    assert!(bench.store.site_names().is_empty());
+}
+
+#[test]
+fn two_applies_of_the_same_bundle_at_once_take_each_record_once() {
+    let bench = trusting();
+    for host in ["a.example.org", "b.example.org", "c.example.org", "d.example.org"] {
+        make_site(&bench, host);
+    }
+    let records: Vec<Record> = ["a", "b", "c", "d"].iter().enumerate().map(|(at, name)| removal(&bench, 1 + at as u64, &format!("{name}.example.org"))).collect();
+    // Four records of four counters: each is applied by one of the two and refused as replayed by the other.
+    let text = bundle(&bench, &records);
+    let (first, second) = std::thread::scope(|scope| {
+        let store = &bench.store;
+        let (one, two) = (scope.spawn(|| apply(store, &text, NOW).unwrap()), scope.spawn(|| apply(store, &text, NOW).unwrap()));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert_eq!(first.applied + second.applied, 4, "{:?} {:?}", first.lines, second.lines);
+    assert_eq!(first.replayed + second.replayed, 4, "{:?} {:?}", first.lines, second.lines);
+    assert!(bench.store.site_names().is_empty());
 }
 
 #[test]

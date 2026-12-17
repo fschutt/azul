@@ -15,7 +15,10 @@
 //! left where it is: the old certificate keeps serving, and the line of `state/certificate.txt` says why the new one
 //! was not taken. So a bad rotation costs a line in the status, never the site.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -273,16 +276,32 @@ pub struct Keeper {
     pub policy: Policy,
     /// The host of the site: the name its certificate must carry and the entry of the table it replaces.
     pub host: String,
+    /// What the last look saw of the bundle file (its date and length) and the status it wrote.
+    last: Mutex<Option<(Option<(SystemTime, u64)>, CertStatus)>>,
 }
 
 impl Keeper {
+    #[must_use]
+    pub fn new(certificates: Arc<Certificates>, policy: Policy, host: String) -> Keeper {
+        Keeper { certificates, policy, host, last: Mutex::new(None) }
+    }
+
     /// One look: reads the bundle of the site, takes it if it loads, names the host and differs from the one in use, and
     /// writes `state/certificate.txt`. Returns the line for the log when something changed.
+    ///
+    /// A bundle file that has the date and the length of the last look, while the certificate in use has not run out, is not read and
+    /// proved again (the proof of the key is the costly part), and the status is written only when it differs from the one written last
+    /// (the time of the look aside).
     pub fn look(&self, store: &Store, limits: &Limits, now: u64) -> (CertStatus, Option<String>) {
         let mut log = None;
         let mut note = String::new();
         let mut refused = false;
-        match perm::read_capped(&store.bundle_file(), bundle_cap(limits) as u64 + 1) {
+        let stamp = std::fs::metadata(store.bundle_file()).ok().and_then(|meta| meta.modified().ok().map(|time| (time, meta.len())));
+        let held_before = self.certificates.get(&self.host);
+        let unchanged = stamp.is_some()
+            && held_before.as_ref().is_some_and(|loaded| loaded.facts.not_after > now)
+            && self.last.lock().ok().and_then(|last| last.as_ref().map(|(seen, written)| (*seen, written.state))).is_some_and(|(seen, state)| seen == stamp && state != State::Kept);
+        match if unchanged { Err(Failure::new(exit::OK, "file-missing", "not read again")) } else { perm::read_capped(&store.bundle_file(), bundle_cap(limits) as u64 + 1) } {
             Ok(bytes) => match check(&bytes, limits, self.policy, now, Some(&self.host)) {
                 Ok(loaded) => {
                     let in_use = self.certificates.get(&self.host);
@@ -341,7 +360,13 @@ impl Keeper {
             classical,
             note,
         };
-        let _ = status.save(store);
+        let same_as_written = self.last.lock().ok().and_then(|last| last.as_ref().map(|(_, written)| CertStatus { checked: status.checked, ..written.clone() })).is_some_and(|written| written == status);
+        if !same_as_written {
+            let _ = status.save(store);
+        }
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some((stamp, status.clone()));
+        }
         (status, log)
     }
 }

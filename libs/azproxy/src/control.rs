@@ -221,16 +221,15 @@ pub fn read_bundle(path: &std::path::Path) -> Result<String, Failure> {
 }
 
 /// Checks and applies the records of a bundle, with the days of validity that the settings of the proxy name (the file
-/// `limits.txt` of the last `proxy` record, or 30 days).
+/// `limits.txt` of the last `proxy` record, or 30 days when the proxy has none).
 ///
 /// # Errors
 ///
-/// As [`apply_with`].
+/// A config failure (78) for a `limits.txt` that is damaged: the days of validity are the owner's setting, and a file that cannot be read
+/// is not a reason to take records of the last 30 days; otherwise as [`apply_with`].
 pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
     let mut limits = Limits::default();
-    if load_limits(store, &mut limits).is_err() {
-        limits = Limits::default();
-    }
+    load_limits(store, &mut limits)?;
     apply_with(store, bundle, now, limits.record_days)
 }
 
@@ -242,10 +241,16 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
 /// A refusal (2) for a proxy that trusts no owner key yet, or a bundle that is none; a config failure (78) for a
 /// damaged `seen.txt` or key file; an IO failure (74). A record that is refused is not an error: it is a line of the
 /// report.
+///
+/// The counters are read, changed and written under a lock on `control/seen.lock`: the proxy that serves applies the records of its link
+/// while `azproxy apply` runs by hand, and without the lock one of them could write back the counters it read before the other
+/// wrote, so that a record that was applied is accepted again.
 pub fn apply_with(store: &Store, bundle: &str, now: u64, record_days: u64) -> Result<Report, Failure> {
     let owner = read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
     let proxy = proxy_fingerprint(store)?;
     let entries = records::parse_bundle(bundle).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
+    perm::make_private_dir(&dir(store))?;
+    let _counters = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&seen_file(store))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     let mut seen = Seen::load(store)?;
     let mut report = Report::default();
     for entry in &entries {

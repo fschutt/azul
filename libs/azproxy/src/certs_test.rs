@@ -122,7 +122,7 @@ fn a_note_cannot_carry_a_new_line() {
 }
 
 fn keeper() -> Keeper {
-    Keeper { certificates: Arc::new(Certificates::new()), policy: Policy::Hybrid, host: "a.test".to_string() }
+    Keeper::new(Arc::new(Certificates::new()), Policy::Hybrid, "a.test".to_string())
 }
 
 #[test]
@@ -323,9 +323,9 @@ fn every_site_has_its_own_keeper_and_its_own_entry_of_the_table() {
     for host in hosts {
         let store = proxy.ensure_site(host).unwrap();
         put(&store, &bundle_of(&pki_of(&[host])));
-        sites.push((store, Keeper { certificates: Arc::clone(&certificates), policy: Policy::Hybrid, host: host.to_string() }));
+        sites.push((store, Keeper::new(Arc::clone(&certificates), Policy::Hybrid, host.to_string())));
     }
-    sites.push((proxy.ensure_site("c.test").unwrap(), Keeper { certificates: Arc::clone(&certificates), policy: Policy::Hybrid, host: "c.test".to_string() }));
+    sites.push((proxy.ensure_site("c.test").unwrap(), Keeper::new(Arc::clone(&certificates), Policy::Hybrid, "c.test".to_string())));
     let states: Vec<State> = sites.iter().map(|(store, keeper)| keeper.look(store, &limits(), NOW).0.state).collect();
     assert_eq!(states, [State::Serving, State::Serving, State::None], "a site with no file has none, and the others are not held up");
     assert_eq!(certificates.hosts(), ["a.test", "b.test"]);
@@ -494,4 +494,48 @@ mod instance {
             assert!(!script.contains(never), "{never:?}\n{script}");
         }
     }
+}
+
+#[test]
+fn a_look_at_a_bundle_that_has_not_changed_does_not_read_it_again_and_does_not_write_the_status_again() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = site(&dir);
+    let keeper = keeper();
+    let one = pki_of(&["a.test"]);
+    let bytes = bundle_of(&one);
+    put(&store, &bytes);
+    let (first, _) = keeper.look(&store, &limits(), NOW);
+    assert_eq!(first.state, State::Serving);
+    let written = std::fs::metadata(store.certificate_file()).unwrap().modified().unwrap();
+    let stamp = std::fs::metadata(store.bundle_file()).unwrap().modified().unwrap();
+    // The same length and the same date, other content: a look that read the file again would find garbage and say Kept.
+    std::fs::write(store.bundle_file(), vec![b'x'; bytes.len()]).unwrap();
+    std::fs::OpenOptions::new().write(true).open(store.bundle_file()).unwrap().set_modified(stamp).unwrap();
+    let (again, log) = keeper.look(&store, &limits(), NOW + 30);
+    assert_eq!((again.state, log), (State::Serving, None), "the file is not read again");
+    assert_eq!(again.checked, NOW + 30, "the answer says when the look was made");
+    assert_eq!(CertStatus::load(&store).unwrap().unwrap().checked, NOW, "the file of the status is not written again for a look that found the same");
+    assert_eq!(std::fs::metadata(store.certificate_file()).unwrap().modified().unwrap(), written);
+    // A file with another date is read: here it is garbage, and the certificate in use keeps serving.
+    std::fs::write(store.bundle_file(), vec![b'y'; bytes.len() + 1]).unwrap();
+    let (kept, log) = keeper.look(&store, &limits(), NOW + 60);
+    assert_eq!(kept.state, State::Kept);
+    assert!(log.unwrap().contains("not taken"));
+    assert_eq!(CertStatus::load(&store).unwrap().unwrap().state, State::Kept, "a changed finding is written");
+}
+
+#[test]
+fn a_certificate_that_has_run_out_is_looked_at_again_whatever_the_date_of_the_file() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = site(&dir);
+    let keeper = keeper();
+    let short = pki::make_with(&["a.test"], (1_790_000_000, 1_800_100_000), 1, 2);
+    put(&store, &bundle_of(&short));
+    assert_eq!(keeper.look(&store, &limits(), NOW).0.state, State::Serving);
+    let (later, log) = keeper.look(&store, &limits(), 1_800_100_000 + 10);
+    assert_eq!(later.state, State::Kept, "the file is read again after the end of the certificate, and it is not good any more: {}", later.note);
+    assert!(log.is_some());
+    let fresh = pki::make_with(&["a.test"], (1_790_000_000, 1_900_000_000), 1, 3);
+    put(&store, &bundle_of(&fresh));
+    assert_eq!(keeper.look(&store, &limits(), 1_800_100_000 + 20).0.state, State::Serving);
 }
