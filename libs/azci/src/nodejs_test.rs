@@ -187,6 +187,26 @@ fn an_archive_of_the_pinned_digest_is_unpacked_into_an_empty_folder_and_each_mod
     assert_eq!(verified_program(&store, &pin).unwrap(), program);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tar_that_is_open_for_writing_is_probed_when_the_writer_is_done() {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let root = folder("busy-tar");
+    fs::create_dir_all(&root).unwrap();
+    let script = root.join("fake-tar");
+    let mut writer = fs::File::create(&script).unwrap();
+    writer.write_all(b"#!/bin/sh\necho 'bsdtar 3.7.0 - libarchive 3.7.0 zlib/1.3 liblzma/5.4.5'\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(writer);
+    });
+    let host = Host { tar: script.display().to_string(), path: Vec::new() };
+    let blocker = archive_blocker(&host);
+    release.join().unwrap();
+    assert_eq!(blocker, None);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_archive_of_another_digest_stays_packed() {

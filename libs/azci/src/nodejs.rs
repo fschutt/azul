@@ -193,7 +193,9 @@ pub static TAR_BLOCKER: &str = "tar is missing for the Node 22 archive";
 /// Whether the node can unpack the archive: `Some(blocker)` names what is missing. `tar --version` says which tar it is. A bsdtar holds liblzma
 /// and unpacks xz itself; another tar starts the program `xz` of the path of the node.
 pub fn archive_blocker(host: &Host) -> Option<String> {
-    let probe = host.tar_command().ok()?.arg("--version").output();
+    let mut tar = host.tar_command().ok()?;
+    tar.arg("--version");
+    let probe = crate::system::when_free(|| tar.output());
     let said = match probe {
         Ok(said) if said.status.success() => said,
         _ => return Some(TAR_BLOCKER.to_string()),
@@ -275,15 +277,9 @@ pub fn install(store: &Path, pin: &Pin, host: &Host, fetch: &dyn Fn(&Pin, &Path)
 /// Unpacks `archive` into the empty folder `into`: `tar -xJf ARCHIVE -C INTO --no-same-owner`, in an environment of its own that holds
 /// the path of the node.
 fn unpack(host: &Host, archive: &Path, into: &Path) -> Result<(), String> {
-    let output = host
-        .tar_command()?
-        .arg("-xJf")
-        .arg(archive)
-        .arg("-C")
-        .arg(into)
-        .arg("--no-same-owner")
-        .output()
-        .map_err(|e| format!("{}: {e}", host.tar))?;
+    let mut tar = host.tar_command()?;
+    tar.arg("-xJf").arg(archive).arg("-C").arg(into).arg("--no-same-owner");
+    let output = crate::system::when_free(|| tar.output()).map_err(|e| format!("{}: {e}", host.tar))?;
     if output.status.success() {
         return Ok(());
     }
