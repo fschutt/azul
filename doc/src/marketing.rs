@@ -35,16 +35,23 @@ pub struct Options {
     /// The checkout whose files are read. Default: the checkout the tool finds from where it is
     /// started (or the folder of `AZUL_ROOT`).
     pub checkout: Option<PathBuf>,
+    /// Also write the pages of the documentation under /ui that need no build of the library (the landing, the guide, the
+    /// reference of the API, the releases index, the donation page), to check their words with `azul-doc l10n audit`.
+    pub with_docs: bool,
 }
 
 const USAGE: &str =
-    "usage: azul-doc marketing [--site <folder of a finished site>] [--checkout <azul checkout>]";
+    "usage: azul-doc marketing [--site <folder of a finished site>] [--checkout <azul checkout>] [--with-docs]";
 
 /// Reads the arguments after `marketing`.
 pub fn parse_args(args: &[&str]) -> Result<Options, String> {
     let mut options = Options::default();
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
+        if *flag == "--with-docs" {
+            options.with_docs = true;
+            continue;
+        }
         let slot = match *flag {
             "--site" => &mut options.site,
             "--checkout" => &mut options.checkout,
@@ -110,6 +117,10 @@ pub fn run(
     let site = site.canonicalize()?;
     let api_data = crate::load_api_json(&project_root.join("api.json"))?;
     let pages = write_site(&project_root, &site, &api_data, settings)?;
+    if options.with_docs {
+        let written = write_docs_pages(&site, &api_data)?;
+        println!("[marketing] {written} page(s) of the documentation written under /ui (--with-docs)");
+    }
     // The keys of the generators become English text and the elements get their markers.
     for line in l10n::pass::run(&site, &project_root, false)?.lines {
         println!("[marketing] {line}");
@@ -139,6 +150,40 @@ pub fn run(
         println!("  - {line}");
     }
     Ok(())
+}
+
+/// The pages of the documentation under `/ui` that the build writes without the library: the landing, the guide, the reference of the
+/// API, the releases index and the donation page. The widgets page and the pages of the releases need the build of the library
+/// and are left to the full run. Gives how many pages were written.
+fn write_docs_pages(site: &Path, api_data: &api::ApiData) -> anyhow::Result<usize> {
+    let output_dir = site.join("ui");
+    let image_path = output_dir.join("images");
+    fs::create_dir_all(&image_path)?;
+    let image_url = format!("{}/images", docgen::UI_PATH);
+    let generated = docgen::generate_docs(api_data, &image_path, &image_url, true, "https://azul.rs")?;
+    let mut count = 0;
+    for (path, html) in generated {
+        if path.ends_with(".html") {
+            crate::write_page_with_clean_twin(&output_dir, &path, &crate::strip_html_links(&html))?;
+            count += 1;
+        } else {
+            let target = output_dir.join(&path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, html)?;
+        }
+    }
+    let versions = api_data.get_sorted_versions();
+    let index = crate::strip_html_links(&dllgen::deploy::generate_releases_index(&versions));
+    crate::write_page_with_clean_twin(&output_dir, "releases.html", &index)?;
+    count += 1;
+    let funding = include_str!("../../.github/FUNDING.yml");
+    if let Ok(donation) = docgen::donate::generate_donation_page(funding) {
+        crate::write_page_with_clean_twin(&output_dir, "donate.html", &crate::strip_html_links(&donation))?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Writes the pages of the root marketing site into `root_dir` and gives the files it wrote.
