@@ -12,7 +12,8 @@
     "cargo_wasix": "0.1.34",
     "toolchain": "v2026-09-18.1+rust-1.97",
     "toolchain_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
-    "toolchain_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9"
+    "toolchain_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9",
+    "toolchain_license": "MIT OR Apache-2.0"
   },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",

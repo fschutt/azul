@@ -88,6 +88,7 @@ if needs wasix_program "$@"; then
   curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasix-toolchain.tar.gz" "$(pin wasix_build.toolchain_url)"
   azci_check_sha "$(pin wasix_build.toolchain_sha256)" "$OUT/wasix-toolchain.tar.gz"
   tar -xzf "$OUT/wasix-toolchain.tar.gz" -C "$OUT/wasix-toolchain"
+  find "$OUT/wasix-toolchain" -type f -path '*/bin/*' -exec chmod u+rx {} + # the archive keeps no execute bit: rustc, rustdoc and rust-lld need it
   AZCI_WASIX_RUSTC="$(find "$OUT/wasix-toolchain" -type f -path '*/bin/rustc' | head -n 1)"
   [ -n "$AZCI_WASIX_RUSTC" ] || { echo "the WASIX toolchain archive holds no bin/rustc" >&2; exit 2; }
   export AZCI_WASIX_RUSTC
@@ -367,7 +368,8 @@ def build_wasix_program(t):
         subprocess.run(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
     env = dict(os.environ, RUSTC=os.environ["AZCI_WASIX_RUSTC"], RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
                CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar", CARGO_TARGET_DIR=str(target),
-               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}')
+               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs} -C link-arg=-lc')
+    # -lc: a dependency with crate-type cdylib (rpm-version, rpmrepo_metadata) is built by cargo as a cdylib, and a cdylib names the libc of the sysroot only through this flag
     env.pop("GH_TOKEN", None)  # the build scripts of the crates do not get the token
     env.pop("GITHUB_TOKEN", None)
     p = subprocess.run(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env,
