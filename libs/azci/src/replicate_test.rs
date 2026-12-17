@@ -1178,6 +1178,41 @@ fn the_chunks_of_an_artifact_that_was_replaced_go_and_those_of_the_one_that_stay
     assert_eq!(chunks_of(&db, &format!("zstd:{new}")), "2");
 }
 
+#[test]
+fn the_create_statement_of_a_source_is_never_run_on_the_destination() {
+    for (name, hostile) in [
+        ("as-select", "CREATE TABLE artifacts AS SELECT 'owned' AS taken, 1 AS module"),
+        ("second", "CREATE TABLE artifacts (module TEXT); CREATE TABLE planted (x TEXT)"),
+        ("other-name", "CREATE TABLE planted (module TEXT)"),
+        ("default", "CREATE TABLE artifacts (module TEXT DEFAULT (randomblob(8)))"),
+    ] {
+        let folder = folder(&format!("hostile-schema-{name}"));
+        let (first, _) = store_of(&folder.join("first"), &three());
+        add_artifact(&first, 11);
+        change_index(&first, |index| index["tables"]["artifacts"]["schema"] = json!(hostile));
+        let db = folder.join("mine.db");
+        let mine = database(db.clone());
+        copy(&first, &mine, &[]).unwrap();
+        // the table has the columns of the row and its row, and the destination holds that one table of the text
+        assert_eq!(sql(&db, &["SELECT count(*) FROM artifacts"]), ["1"], "{name}");
+        assert_eq!(sql(&db, &["SELECT count(*) FROM pragma_table_info('artifacts') WHERE name IN ('taken', 'x')"]), ["0"], "{name}");
+        assert_eq!(sql(&db, &["SELECT count(*) FROM sqlite_master WHERE name = 'planted'"]), ["0"], "{name}");
+    }
+}
+
+#[test]
+fn the_keys_of_a_source_table_make_the_destination_replace_a_row() {
+    let folder = folder("schema-keys");
+    let (first, _) = store_of(&folder.join("first"), &three());
+    add_artifact(&first, 11);
+    change_index(&first, |index| index["tables"]["artifacts"]["schema"] = json!(ARTIFACTS_SCHEMA));
+    let db = folder.join("mine.db");
+    let mine = database(db.clone());
+    copy(&first, &mine, &[]).unwrap();
+    assert_eq!(sql(&db, &["SELECT count(*) FROM pragma_table_info('artifacts') WHERE pk > 0"]), ["7"]);
+    assert_eq!(sql(&db, &["SELECT dflt_value FROM pragma_table_info('artifacts') WHERE name = 'encoding'"]), ["'identity'"]);
+}
+
 /// The signed list of serial 5, issued at 100, with these tool lines, kept beside the cache of `setup` and read at 200.
 fn judged(setup: &Setup, release: &crate::cache_trust::Signing, tools: Vec<crate::tools_list::ToolLine>) -> Guard {
     let list = crate::tools_list::List { serial: 5, issued_s: 100, tools, modules: Vec::new() };

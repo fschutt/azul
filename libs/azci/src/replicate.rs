@@ -391,15 +391,10 @@ impl Sql<'_> {
             return Ok(());
         };
         if self.columns(name)?.is_empty() {
-            // the source's statement, if it is one statement on one line: nothing else
-            // can hide in that
-            let made = table
-                .schema
-                .as_deref()
-                .filter(|s| !s.contains(['\n', '\r', ';']))
-                .and_then(|s| s.strip_prefix("CREATE TABLE "));
-            let made = match made {
-                Some(rest) => rest.to_string(),
+            // the table of the source, written again from its words (the text of the source is only read); a text
+            // of another shape gives a table with the columns of the first row
+            let made = match table.schema.as_deref().and_then(|schema| crate::replicate_schema::rebuilt(name, schema)) {
+                Some(made) => made,
                 None => format!("{name} ({})", spelled(first)?.0.join(", ")),
             };
             self.query(&format!("CREATE TABLE IF NOT EXISTS {made}"))?;

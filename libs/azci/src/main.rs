@@ -95,6 +95,7 @@ mod ready;
 mod regress;
 mod remote;
 mod replicate;
+mod replicate_schema;
 mod runner;
 mod runtime;
 mod safe_tar;
