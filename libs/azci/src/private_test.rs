@@ -366,3 +366,57 @@ fn the_files_of_the_native_lane_are_told_together_each_with_its_own_command() {
     assert!(lines[0].ends_with(&format!("chmod 600 {}", list.display())), "{told}");
     assert!(lines[1].ends_with(&format!("chmod 600 {}", audit.display())), "{told}");
 }
+
+/// The variable that tells the child of the umask test the folder it works in.
+const UMASK_CHILD_FOLDER: &str = "AZCI_TEST_UMASK_002_FOLDER";
+/// The name of the test that the child runs.
+const UMASK_TEST: &str = "private::tests::the_store_the_node_folder_the_list_and_the_audit_file_are_private_when_the_umask_is_002";
+
+/// What the child does with the umask 002 that a user of Ubuntu or Linux Mint has: azci makes its folders and files itself, and the checks of
+/// the start accept every one of them.
+fn made_under_umask_002(base: &Path) {
+    // a plain folder shows the umask of this process: the group can write in it
+    let plain = base.join("plain");
+    fs::create_dir(&plain).unwrap();
+    assert_ne!(mode_of(&plain) & 0o020, 0, "the umask of the child is 002, so a plain folder is open to the group");
+    // the store, with the folder above it that is missing
+    let store = Store::open_at(base.join("up/store")).unwrap();
+    assert_eq!(mode_of(&store.root), 0o700);
+    assert_eq!(mode_of(&base.join("up")), 0o700);
+    check_above(&base.join("up")).unwrap();
+    // the node folder
+    open_root(&base.join("node")).unwrap();
+    assert_eq!(mode_of(&base.join("node")), 0o700);
+    // the list of native programs and the audit file
+    crate::native_linux::write(&store.root, &crate::native_linux::List::default()).unwrap();
+    let files = crate::native_linux::files_of(&store.root);
+    drop(append(&files[1]).unwrap());
+    assert_eq!(mode_of(&files[0]), 0o600);
+    assert_eq!(mode_of(&files[1]), 0o600);
+    // the checks of the start: the third file (the rotated audit file) is missing and passes
+    check_files(&files).unwrap();
+    check_all(&[store.root.as_path(), base.join("node").as_path()], &[base.join("up").as_path()]).unwrap();
+}
+
+#[test]
+fn the_store_the_node_folder_the_list_and_the_audit_file_are_private_when_the_umask_is_002() {
+    use std::os::unix::process::CommandExt;
+    if let Some(base) = std::env::var_os(UMASK_CHILD_FOLDER) {
+        made_under_umask_002(Path::new(&base));
+        return;
+    }
+    let base = folder("umask-002");
+    fs::create_dir_all(&base).unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", UMASK_TEST, "--test-threads=1", "--nocapture"]).env(UMASK_CHILD_FOLDER, &base);
+    // SAFETY: the closure runs in the child ahead of the test binary and calls umask only.
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o002);
+            Ok(())
+        });
+    }
+    let out = command.output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
