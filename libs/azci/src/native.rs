@@ -201,7 +201,8 @@ pub fn run(
     fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let began = Instant::now();
     // nothing of this user's environment goes along
-    let status = Command::new(&program)
+    let mut command = Command::new(&program);
+    command
         .args(words)
         .current_dir(folder)
         .env_clear()
@@ -210,9 +211,9 @@ pub fn run(
         .env("TMPDIR", &scratch)
         .stdin(Stdio::null())
         .stdout(output)
-        .stderr(errors)
-        .status()
-        .map_err(|e| format!("{name}: {e}"))?;
+        .stderr(errors);
+    crate::private::like_the_user(&mut command);
+    let status = command.status().map_err(|e| format!("{name}: {e}"))?;
     Ok(Outcome {
         job: None,
         passed: status.success(),

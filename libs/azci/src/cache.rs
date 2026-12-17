@@ -347,6 +347,11 @@ pub trait CacheStore {
     fn trusted(&self) -> bool {
         true
     }
+    /// Whether the pool rules judge the entries of this store as soon as a pool list is set; until then the store is believed as it is
+    /// (a node of the owner that answers over ssh).
+    fn judged_by_pool(&self) -> bool {
+        false
+    }
     fn entry(&self, key: &str) -> Result<Option<Entry>, String>;
     /// Every entry kept for the key: one per signer in the pool, a single one elsewhere.
     fn entries(&self, key: &str) -> Result<Vec<Entry>, String> {
@@ -826,6 +831,10 @@ impl CacheStore for RemoteStore {
         self.transport.name()
     }
 
+    fn judged_by_pool(&self) -> bool {
+        true
+    }
+
     fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
         match self.get("get-entry", key)? {
             Some(data) => {
@@ -1058,7 +1067,7 @@ impl ChainStore {
         }
         let there = Timing { laps: &self.laps, entries: "peer_entries", judge: "peer_judge", blobs: "peer_blobs", digest: "peer_digest" };
         for peer in &self.peers {
-            let judge = (!peer.trusted()).then_some(&self.trust);
+            let judge = (!peer.trusted() || (peer.judged_by_pool() && self.trust.pool_is_set())).then_some(&self.trust);
             match Self::fetch_from(peer.as_ref(), key, scope, judge, Some(&there)) {
                 Ok(Some(mut found)) => {
                     let wrote = Instant::now();

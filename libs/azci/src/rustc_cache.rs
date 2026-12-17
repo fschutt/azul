@@ -783,6 +783,7 @@ pub(crate) fn run_real_added(
             command
         }
     };
+    crate::private::like_the_user(&mut command);
     if added.bootstrap {
         command.env("RUSTC_BOOTSTRAP", "1");
     }
@@ -1012,6 +1013,15 @@ fn write_row(config: &Config, p: &Prepared, event: cache_meta::Event, key: &str,
 
 /// Writes the files of an entry into the out folder and prints its messages.
 fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
+    // the files of an entry are the files that this compile writes: another set is a miss
+    let mut held: Vec<&str> = found.entry.outputs.iter().map(|o| o.name.as_str()).collect();
+    let expected = p.call.outputs();
+    let mut wanted: Vec<&str> = expected.iter().map(String::as_str).collect();
+    held.sort_unstable();
+    wanted.sort_unstable();
+    if held != wanted || found.blobs.len() != found.entry.outputs.len() {
+        return Err(format!("the entry holds {} where this compile writes {}: it is compiled instead", held.join(", "), wanted.join(", ")));
+    }
     let out_dir = absolute(&p.root, &p.call.out_dir);
     fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
