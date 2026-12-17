@@ -348,11 +348,11 @@ pub fn load(path: &Path, root: &Path, limits: &Limits) -> Result<Loaded, CacheDr
 /// half-written cache. `tag` makes the temporary name unique for this writer.
 pub fn write_atomic(path: &Path, bytes: &[u8], tag: u64) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        make_private_dirs(dir)?;
     }
     let tmp = path.with_extension(format!("tmp{:x}", tag));
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = private_options().open(&tmp)?;
         f.write_all(bytes)?;
         f.flush()?;
     }
@@ -363,6 +363,32 @@ pub fn write_atomic(path: &Path, bytes: &[u8], tag: u64) -> std::io::Result<()> 
             Err(e)
         }
     }
+}
+
+/// Makes `dir` and the folders above it that are missing, for this user alone (`rwx------` on Unix,
+/// whatever the umask is).
+fn make_private_dirs(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Opens (and makes when new) a file for writing, for this user alone (`rw-------` on Unix, whatever
+/// the umask is).
+fn private_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
 }
 
 #[cfg(test)]
