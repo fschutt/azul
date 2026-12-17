@@ -130,3 +130,14 @@ fn the_arguments_of_luajit_are_taken_and_others_get_the_usage() {
     assert!(run(&["-bl".to_string(), bytes.display().to_string()]).unwrap().unwrap().ends_with(" parses"));
     let _ = fs::remove_dir_all(&place);
 }
+
+#[test]
+fn a_relative_path_is_joined_to_the_working_folder_that_bash_sets() {
+    use std::ffi::OsStr;
+    assert_eq!(join_pwd("a.lua", Some(OsStr::new("/w"))), PathBuf::from("/w/a.lua"));
+    assert_eq!(join_pwd("/abs/a.lua", Some(OsStr::new("/w"))), PathBuf::from("/abs/a.lua"));
+    assert_eq!(join_pwd("a.lua", None), PathBuf::from("a.lua"));
+    assert_eq!(join_pwd("a.lua", Some(OsStr::new("relative"))), PathBuf::from("a.lua"));
+    // this build is not WASI: the path stays as it is
+    assert_eq!(open_path("a.lua"), PathBuf::from("a.lua"));
+}

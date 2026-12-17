@@ -10,7 +10,11 @@
 //! (full_moon drops them silently). The scope checks that LuaJIT makes while it generates code (`break` outside a
 //! loop, a `goto` to a missing label) belong to the code generator, and the real LuaJIT reports them.
 
-use std::{fs, process::ExitCode};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use full_moon::{parse_fallible, LuaVersion};
 
@@ -167,6 +171,24 @@ fn check(file: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `path` joined to `pwd` when `path` is relative and `pwd` is an absolute folder; any other path as it is. "-" stays "-".
+fn join_pwd(path: &str, pwd: Option<&std::ffi::OsStr>) -> PathBuf {
+    match pwd.map(Path::new) {
+        Some(folder) if path != "-" && !Path::new(path).is_absolute() && folder.is_absolute() => folder.join(path),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The path as the program opens it. A WASI program has no working folder of its own, so a relative path is joined to $PWD, which
+/// bash sets for every program it starts. Other targets open the path as it is.
+fn open_path(path: &str) -> PathBuf {
+    if cfg!(target_os = "wasi") {
+        join_pwd(path, env::var_os("PWD").as_deref())
+    } else {
+        PathBuf::from(path)
+    }
+}
+
 fn usage() -> String {
     format!("usage: {NAME} -bl FILE [OUTPUT]   parse FILE as LuaJIT source, exit 0 when it parses\n       {NAME} -v            print the version")
 }
@@ -176,7 +198,7 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
     match args {
         [flag] if flag == "-v" => Ok(Some(version_line())),
         [flag, file] | [flag, file, _] if flag == "-bl" => {
-            let bytes = fs::read(file).map_err(|e| format!("luajit: cannot open {file}: {e}"))?;
+            let bytes = fs::read(open_path(file)).map_err(|e| format!("luajit: cannot open {file}: {e}"))?;
             check(file, &String::from_utf8_lossy(&bytes)).map(|()| Some(format!("{NAME}: {file} parses")))
         }
         _ => Err(usage()),
