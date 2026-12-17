@@ -403,7 +403,7 @@ def fetch(t):
 
 def build_webc(t):
     """A package made of a published archive ("archive") and our wasmer.toml ("manifest").
-    Nothing of the archive is run on this machine."""
+    This machine unpacks the archive and packs its files again; the programs of the archive stay closed."""
     work = OUT / "work" / t["name"]
     work.mkdir(parents=True, exist_ok=True)
     a = t["archive"]

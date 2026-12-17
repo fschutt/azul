@@ -330,8 +330,8 @@ stage_binding_syntax() {
     "c|gcc -fsyntax-only -x c $tmp/p.c|gcc -fsyntax-only -x c $gen/azul.h"
     "fortran|gfortran -fsyntax-only -ffree-line-length-none -J$tmp $tmp/p.f90|gfortran -fsyntax-only -ffree-line-length-none -J$tmp \$(sed \"s|^|$gen/fortran/|\" $gen/fortran/sources.txt)"
     "perl|perl -c $tmp/p.pm|perl -c $gen/Azul.pm"
-    # the absolute path: a Ruby for wasm32-unknown-wasip1 resolves a relative script name in the folder / and not in this one
-    "ruby|ruby -c $tmp/p.rb|ruby -c $PWD/$gen/azul.rb"
+    # the absolute path: a Ruby for wasm32-unknown-wasip1 resolves a relative script name in the folder /, which is another folder than this one
+    "ruby|ruby -c $tmp/p.rb|ruby -c \"$PWD/$gen/azul.rb\""
     "lua|luajit -bl $tmp/p.lua /dev/null|luajit -bl $gen/azul.lua /dev/null"
     # Where luajit is not installed, the same file is parsed as plain Lua (the binding uses no LuaJIT-only literals).
     "lua5.4|! command -v luajit >/dev/null 2>&1 && luac5.4 -p $tmp/p.lua|luac5.4 -p $gen/azul.lua"
