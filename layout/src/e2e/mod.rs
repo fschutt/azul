@@ -322,6 +322,12 @@ mod damage_which_tests;
 #[cfg(test)]
 mod wait_settled_tests;
 
+// A step that names its node by a selector, a text or an accessible name waits for the node
+// (up to its `timeout_ms`, five seconds by default) and says what it waited for when it fails; the
+// window's background work is waited for by `wait_settled`.
+#[cfg(test)]
+mod target_wait_tests;
+
 // The user's text size and the boxes that hold text: a ribbon group's caption under the labels of its buttons, a tab
 // pill and its row growing with their text.
 #[cfg(test)]

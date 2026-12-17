@@ -5350,6 +5350,476 @@ impl Targeting {
     }
 }
 
+// ==================== Waiting for a step's target ====================
+//
+// A step that names a node by a selector, a text or an accessible name acts on what the window shows when the step runs. An
+// app builds part of its window after the step before has ended: a list that a worker thread fills, a view a timer opens, a
+// mounted document that lands with the next frame. A step of [`OPS_WAITING_FOR_TARGET`] turns the loop, frame after frame,
+// until its target is there, and runs then; a target that does not come within the step's `timeout_ms`
+// ([`TARGET_WAIT_DEFAULT_MS`] when it names none) fails the step with the selector, the time waited and the ids nearest to it.
+
+/// How the op of a row of [`OPS_WAITING_FOR_TARGET`] finds its target, which is what the wait asks for.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetFinder {
+    /// The place of the node's box (`click`, `double_click`): a target is found when it has a box in the layout.
+    ClickPosition,
+    /// The first node a selector, an accessible name or a text names (`resolve_node_target`).
+    FirstMatch,
+    /// The one node a selector matches (`strict_matches`): the DOM-mutation ops and `mouse_move`.
+    OneNode,
+}
+
+/// The ops that find their target node by a CSS selector, a text or an accessible name and wait for it: the op, the param that
+/// takes its selector, and how it finds the node. The ops that name a node by its id alone, a place or a position do not wait.
+#[cfg(feature = "std")]
+pub static OPS_WAITING_FOR_TARGET: &[(&str, &str, TargetFinder)] = &[
+    ("click", "selector", TargetFinder::ClickPosition),
+    ("double_click", "selector", TargetFinder::ClickPosition),
+    ("mouse_move", "selector", TargetFinder::OneNode),
+    ("focus_node", "selector", TargetFinder::OneNode),
+    ("accessibility_action", "selector", TargetFinder::FirstMatch),
+    ("get_node_css_properties", "selector", TargetFinder::FirstMatch),
+    ("get_node_layout", "selector", TargetFinder::FirstMatch),
+    ("get_node_accessibility", "selector", TargetFinder::FirstMatch),
+    ("get_scrollbar_info", "selector", TargetFinder::FirstMatch),
+    ("scroll_node_by", "selector", TargetFinder::FirstMatch),
+    ("scroll_node_to", "selector", TargetFinder::FirstMatch),
+    ("scroll_into_view", "selector", TargetFinder::FirstMatch),
+    ("insert_node", "parent_selector", TargetFinder::OneNode),
+    ("delete_node", "selector", TargetFinder::OneNode),
+    ("set_node_text", "selector", TargetFinder::OneNode),
+    ("set_node_classes", "selector", TargetFinder::OneNode),
+    ("set_node_css_override", "selector", TargetFinder::OneNode),
+    ("set_node_image", "selector", TargetFinder::OneNode),
+];
+
+/// Whether `op` waits for its target node ([`OPS_WAITING_FOR_TARGET`]).
+#[cfg(feature = "std")]
+#[must_use]
+pub fn waits_for_target(op: &str) -> bool {
+    OPS_WAITING_FOR_TARGET.iter().any(|(name, _, _)| *name == op)
+}
+
+/// How long a step waits for its target when it names no `timeout_ms`: five seconds, of engine time in a scripted run and of real
+/// time in a run on the wall clock.
+#[cfg(feature = "std")]
+pub const TARGET_WAIT_DEFAULT_MS: u64 = 5000;
+
+/// How much engine time one turn of a wait for a target advances the clock by in a scripted run: a tenth of a second, as
+/// `wait_settled` does.
+#[cfg(feature = "std")]
+const TARGET_WAIT_STEP_MS: u64 = 100;
+
+/// The nearest ids a failed wait for a target names.
+#[cfg(feature = "std")]
+const TARGET_WAIT_NEAREST_IDS: usize = 5;
+
+/// How long a turn of a wait for background workers rests, in milliseconds. A scripted run keeps its clock still, so the
+/// loop of the shell turns as fast as it can; the workers it waits for need the processor more than the loop does.
+#[cfg(feature = "std")]
+pub const WORKER_WAIT_NAP_MS: u64 = 5;
+
+/// One rest of a turn that waits for background workers ([`WORKER_WAIT_NAP_MS`]).
+#[cfg(feature = "std")]
+fn nap_for_workers() {
+    std::thread::sleep(std::time::Duration::from_millis(WORKER_WAIT_NAP_MS));
+}
+
+/// A step that waits for its target, in progress: since when, how much engine time it spent and how many turns of the loop.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy)]
+struct TargetWait {
+    /// When the wait began, on the wall clock.
+    since: std::time::Instant,
+    /// The engine time the wait advanced the clock by (a scripted run; a run on the wall clock needs none).
+    engine_ms: u64,
+    /// The turns of the loop the wait took.
+    turns: u32,
+}
+
+/// What a step's wait for its target says at one turn.
+#[cfg(feature = "std")]
+#[derive(Debug, PartialEq, Eq)]
+enum TargetWaitTurn {
+    /// The target is there, or the step has none to wait for, or no time to wait: the op runs.
+    Proceed {
+        /// How long the step waited, in the words of its clocks, when it did.
+        waited: Option<String>,
+    },
+    /// The target is not there yet: the loop turns once more (after the frame `barrier`, in a scripted run).
+    Wait { barrier: Option<u64> },
+    /// The wait ended with no target: the op runs and refuses in its own words, and this note about the wait joins its answer.
+    /// `busy` says that background workers were still running: the wait was out-lasted by them, and they are the window's own.
+    GiveUp { note: String, busy: bool },
+}
+
+/// What one turn of a wait for a target does next, by the clocks of the wait.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitPlan {
+    /// The time is spent: the wait ends.
+    GiveUp,
+    /// A scripted run moves its clock by this many milliseconds of engine time and turns the loop after the next frame.
+    AdvanceEngine(u64),
+    /// A scripted run has spent its engine time and background workers are still running: the wait goes on by the wall clock,
+    /// one rest of the loop per turn.
+    AwaitWorkers,
+    /// A run on the wall clock lets time pass; the debug timer paces its loop.
+    LetTimePass,
+}
+
+/// The next move of a wait for a target. `real` says the engine clock runs; `spent_ms` is the time of the wait on the clock
+/// the run counts by (the wall clock when `real`, else the engine time the wait advanced), `wall_ms` the wall clock time of the
+/// wait, `limit_ms` its limit and `busy` the number of background workers still running.
+#[cfg(feature = "std")]
+#[must_use]
+pub fn target_wait_plan(real: bool, spent_ms: u64, wall_ms: u64, limit_ms: u64, busy: usize) -> WaitPlan {
+    if spent_ms >= limit_ms {
+        if real || busy == 0 || wall_ms >= limit_ms {
+            WaitPlan::GiveUp
+        } else {
+            WaitPlan::AwaitWorkers
+        }
+    } else if real {
+        WaitPlan::LetTimePass
+    } else {
+        WaitPlan::AdvanceEngine(TARGET_WAIT_STEP_MS.min(limit_ms - spent_ms).max(1))
+    }
+}
+
+/// The clocks of a wait in words: the wall clock alone for a run on it, else the engine time and the wall clock.
+#[cfg(feature = "std")]
+#[must_use]
+pub fn wait_clocks(real: bool, wall_ms: u64, engine_ms: u64) -> String {
+    if real {
+        format!("{wall_ms} ms of real time")
+    } else {
+        format!("{engine_ms} ms of engine time, {wall_ms} ms of real time")
+    }
+}
+
+/// The ids in `dom_id`, in document order.
+#[cfg(feature = "std")]
+fn document_ids(
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    dom_id: azul_core::dom::DomId,
+) -> Vec<String> {
+    let Some(layout_result) = callback_info.get_layout_window().layout_results.get(&dom_id) else {
+        return Vec::new();
+    };
+    let node_data = layout_result.styled_dom.node_data.as_container();
+    let mut ids: Vec<String> = Vec::new();
+    for i in 0..node_data.len() {
+        let node = &node_data[azul_core::id::NodeId::new(i)];
+        for attr in node.attributes().as_ref() {
+            if let Some(id) = attr.as_id() {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(id.to_string());
+                }
+                break;
+            }
+        }
+    }
+    ids
+}
+
+/// The edit distance of two words, on their first [`EDIT_DISTANCE_CHARS`] characters.
+#[cfg(feature = "std")]
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().take(EDIT_DISTANCE_CHARS).collect();
+    let b: Vec<char> = b.chars().take(EDIT_DISTANCE_CHARS).collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(ca != cb)).min(above + 1).min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// How many characters of an id [`edit_distance`] looks at.
+#[cfg(feature = "std")]
+const EDIT_DISTANCE_CHARS: usize = 64;
+
+/// The id a selector names (`#__azcode_tree-src-` names `__azcode_tree-src-`), the last one when it names several.
+#[cfg(feature = "std")]
+fn id_of_selector(selector: &str) -> Option<&str> {
+    let start = selector.rfind('#')? + 1;
+    let rest = &selector[start..];
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+
+/// The ids of `dom_id` nearest to `wanted`, the nearest first.
+#[cfg(feature = "std")]
+fn nearest_ids(
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    dom_id: azul_core::dom::DomId,
+    wanted: &str,
+) -> Vec<String> {
+    let mut ranked: Vec<(usize, String)> = document_ids(callback_info, dom_id)
+        .into_iter()
+        .map(|id| (edit_distance(&id.to_lowercase(), &wanted.to_lowercase()), id))
+        .collect();
+    ranked.sort();
+    ranked.truncate(TARGET_WAIT_NEAREST_IDS);
+    ranked.into_iter().map(|(_, id)| id).collect()
+}
+
+/// How the step names the target that is not there yet - `selector '#a'`, `accessible name 'Save'`, `text 'Open'` - and the word the
+/// nearest ids are looked for by, or `None` when the op finds its target now, names none by a selector, a text or an accessible
+/// name, or names a selector that is not valid CSS (the op refuses that by itself).
+#[cfg(feature = "std")]
+fn step_target_missing(
+    op: &str,
+    params: &serde_json::Value,
+    hints: &TargetHints,
+    dom_id: azul_core::dom::DomId,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+) -> Option<(String, String)> {
+    let (_, selector_param, finder) = OPS_WAITING_FOR_TARGET
+        .iter()
+        .find(|(name, _, _)| *name == op)
+        .copied()?;
+    let named = |key: &str| {
+        params
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|word| !word.trim().is_empty())
+    };
+    let given = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
+    // A step that names its target in more ways than the op takes, or in none, is the op's to refuse at once.
+    if targeting(op).check(op, &given).is_err() {
+        return None;
+    }
+    let selector = named(selector_param);
+    let (text, accessible) = match finder {
+        TargetFinder::OneNode => (None, None),
+        TargetFinder::ClickPosition => (named("text"), None),
+        TargetFinder::FirstMatch => (named("text"), hints.accessible_name.as_deref()),
+    };
+    // A node id names the node itself, and a position names the place: no target is looked for.
+    if finder != TargetFinder::OneNode && given("node_id") {
+        return None;
+    }
+    if finder == TargetFinder::ClickPosition && given("x") && given("y") {
+        return None;
+    }
+    if let Some(sel) = selector {
+        if azul_css::parser2::parse_css_path(sel).is_err() {
+            return None;
+        }
+    }
+    // The document can come later (a popup or an iframe a step before opened), so a window with no such document is waited
+    // on like a node that is not there, and the failure says which of the two it is.
+    let has_document = callback_info
+        .get_layout_window()
+        .layout_results
+        .contains_key(&dom_id);
+    let found = has_document
+        && match finder {
+            TargetFinder::ClickPosition => resolve_click_position(
+                callback_info,
+                dom_id,
+                None,
+                None,
+                None,
+                selector.map(String::from).as_ref(),
+                text.map(String::from).as_ref(),
+            )
+            .is_some(),
+            TargetFinder::FirstMatch => {
+                resolve_node_target(callback_info, dom_id, selector, None, text, hints).is_some()
+            }
+            TargetFinder::OneNode => selector.map_or(true, |sel| {
+                strict_matches(callback_info, dom_id, op, selector_param, sel)
+                    .map_or(true, |nodes| !nodes.is_empty())
+            }),
+        };
+    if found {
+        return None;
+    }
+    let place = if has_document {
+        String::new()
+    } else {
+        format!(" (the window has no document {})", dom_id.inner)
+    };
+    if let Some(sel) = selector {
+        return Some((
+            format!("selector '{sel}'{place}"),
+            id_of_selector(sel).unwrap_or(sel).to_string(),
+        ));
+    }
+    if let Some(name) = accessible {
+        return Some((format!("accessible name '{name}'{place}"), name.to_string()));
+    }
+    text.map(|word| (format!("text '{word}'{place}"), word.to_string()))
+}
+
+/// How long the step waits for its target: its `timeout_ms`, else [`TARGET_WAIT_DEFAULT_MS`]. A step that may be refused
+/// (`may_refuse`) is answered at once unless it names a `timeout_ms`; `0` is no wait.
+#[cfg(feature = "std")]
+fn target_wait_limit_ms(params: &serde_json::Value, may_refuse: bool) -> u64 {
+    match params.get("timeout_ms").and_then(serde_json::Value::as_u64) {
+        Some(ms) => ms,
+        None if may_refuse => 0,
+        None => TARGET_WAIT_DEFAULT_MS,
+    }
+}
+
+/// One turn of a step's wait for its target. `busy` is the number of background workers of the window that are still running: a
+/// scripted run keeps its clock still between turns, so a worker thread needs real time, and the wait lasts until the same
+/// number of real milliseconds are gone too.
+#[cfg(feature = "std")]
+#[allow(clippy::too_many_arguments)]
+fn target_wait_turn(
+    wait: &mut Option<TargetWait>,
+    op: &str,
+    params: &serde_json::Value,
+    may_refuse: bool,
+    hints: &TargetHints,
+    dom_id: azul_core::dom::DomId,
+    busy: usize,
+    callback_info: &mut azul_layout::callbacks::CallbackInfo,
+) -> TargetWaitTurn {
+    let real = !engine_clock::is_frozen();
+    let Some((what, wanted)) = step_target_missing(op, params, hints, dom_id, callback_info) else {
+        let waited = wait.take().map(|w| {
+            wait_clocks(real, w.since.elapsed().as_millis() as u64, w.engine_ms)
+        });
+        return TargetWaitTurn::Proceed { waited };
+    };
+    let limit = target_wait_limit_ms(params, may_refuse);
+    if limit == 0 {
+        *wait = None;
+        return TargetWaitTurn::Proceed { waited: None };
+    }
+    let w = wait.get_or_insert_with(|| TargetWait {
+        since: wall_clock_now(),
+        engine_ms: 0,
+        turns: 0,
+    });
+    let wall_ms = w.since.elapsed().as_millis() as u64;
+    let spent = if real { wall_ms } else { w.engine_ms };
+    match target_wait_plan(real, spent, wall_ms, limit, busy) {
+        WaitPlan::GiveUp => {
+            let (turns, engine_ms) = (w.turns, w.engine_ms);
+            *wait = None;
+            let clocks = wait_clocks(real, wall_ms, engine_ms);
+            let working = if busy > 0 {
+                format!(", {busy} background thread(s) still running")
+            } else {
+                String::new()
+            };
+            let nearest = nearest_ids(callback_info, dom_id, &wanted);
+            let nearest = if nearest.is_empty() {
+                String::from("the document has no ids")
+            } else {
+                format!(
+                    "the ids nearest to it in the document: {}",
+                    nearest
+                        .iter()
+                        .map(|id| format!("#{id}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            TargetWaitTurn::GiveUp {
+                note: format!(
+                    "no node matches {what} after waiting {limit} ms ({clocks}, {turns} turn(s) of the loop{working}); {nearest}. \
+                     `timeout_ms` of the step sets how long it waits"
+                ),
+                busy: busy > 0,
+            }
+        }
+        WaitPlan::AdvanceEngine(step_ms) => {
+            w.turns = w.turns.saturating_add(1);
+            advance_engine_time(callback_info, step_ms);
+            w.engine_ms = w.engine_ms.saturating_add(step_ms);
+            let frame_seq = callback_info.get_layout_window().content_journal.frame_seq();
+            TargetWaitTurn::Wait {
+                barrier: Some(frame_seq + 1),
+            }
+        }
+        WaitPlan::AwaitWorkers => {
+            w.turns = w.turns.saturating_add(1);
+            nap_for_workers();
+            TargetWaitTurn::Wait { barrier: None }
+        }
+        WaitPlan::LetTimePass => {
+            w.turns = w.turns.saturating_add(1);
+            TargetWaitTurn::Wait { barrier: None }
+        }
+    }
+}
+
+/// The answer of an op that refused after its wait for the target ended with none: the refusal of the op, then the note about the wait.
+#[cfg(feature = "std")]
+fn with_wait_note(message: String, note: Option<String>) -> String {
+    match note {
+        Some(note) => format!("{message}; {note}"),
+        None => message,
+    }
+}
+
+/// What the log of a step says when its op ran after the wait for the target ended with none: the op answered all the same, and
+/// the log keeps what the wait found.
+#[cfg(feature = "std")]
+#[must_use]
+pub fn gave_up_log(op: &str, note: &str) -> String {
+    format!("{op} ran after its wait for the target ended: {note}")
+}
+
+/// The answer of an op that refused, with the note of the wait that ended before it: the note is in the answer, so the log of the
+/// step does not say it again.
+#[cfg(feature = "std")]
+fn refusal_with_wait_note(
+    waited_note: &mut Option<String>,
+    gave_up: &mut Option<String>,
+    message: String,
+) -> String {
+    *waited_note = None;
+    with_wait_note(message, gave_up.take())
+}
+
+/// The log of a step's result: what the step did, and how long it waited for its target when it did.
+#[cfg(feature = "std")]
+fn step_logs(done: String, waited: Option<String>) -> Vec<String> {
+    let mut logs = vec![done];
+    logs.extend(waited);
+    logs
+}
+
+/// The worker threads of the window that the app started and that are still to say something: a job that runs to its end
+/// (a worker that never reads its receiver), and a worker that ended with its answer not yet taken. A worker that listens
+/// (reads its receiver: a sampler, a decoder, a watcher that idles between its jobs, `Thread::listens`), one that asked for a
+/// tick each frame, and one that `resident` names (a worker that outlasted a wait for the window's background work) are
+/// the window's own and not waited for.
+#[cfg(feature = "std")]
+#[must_use]
+pub fn background_threads(
+    layout_window: &azul_layout::window::LayoutWindow,
+    resident: &alloc::collections::BTreeSet<azul_core::task::ThreadId>,
+) -> Vec<azul_core::task::ThreadId> {
+    layout_window
+        .threads
+        .iter()
+        .filter(|(id, thread)| {
+            !resident.contains(id)
+                && !thread.wants_frame_ticks()
+                && (thread.has_ended() || !thread.listens())
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 /// The target of an op whose row of [`OP_TARGETING`] is [`Targeting::SelectorOrId`]:
 /// the node a `selector` names, or the node the id param counts, and EXACTLY ONE of
 /// the two was given ([`Targeting::check`]). A `node_id` is returned as is (each op
@@ -5681,6 +6151,9 @@ pub struct E2eSession {
     /// The data the last op that answered with any answered with, as JSON: what `print_response`
     /// shows. The window's own, like the rest of its session.
     last_response: Option<String>,
+    /// The worker threads of the window that outlasted a `wait_settled`: the window's own long-lived workers, which later waits
+    /// leave alone ([`background_threads`]).
+    resident_threads: alloc::collections::BTreeSet<azul_core::task::ThreadId>,
 }
 
 #[cfg(feature = "std")]
@@ -5705,6 +6178,7 @@ impl E2eSession {
             running: false,
             settle_waiters: Vec::new(),
             last_response: None,
+            resident_threads: alloc::collections::BTreeSet::new(),
         }
     }
 
@@ -6570,6 +7044,15 @@ struct E2eContinuation {
     /// Engine time (ms) the current `wait_settled` step has advanced the clock
     /// by so far, against its `timeout_ms`. Reset when the step ends.
     settle_waited_ms: u64,
+    /// When the current `wait_settled` step began, on the wall clock: the window's background work is waited for in real time,
+    /// up to the step's `timeout_ms`. Reset when the step ends.
+    settle_since: Option<std::time::Instant>,
+    /// The current step's wait for its target node ([`OPS_WAITING_FOR_TARGET`]), while it lasts.
+    target_wait: Option<TargetWait>,
+    /// What the last step that waited for its target says about it, for the log of its result.
+    target_waited_note: Option<String>,
+    /// The note about a wait for a target that ended with none, which joins the refusal of the op that ran then.
+    target_gave_up: Option<String>,
     /// The `assert_idle_frames` step in progress: the frames it has judged so far
     /// and the picture each frame is held to. `None` between steps.
     idle_frames: Option<IdleFramesRun>,
@@ -16718,7 +17201,12 @@ fn resume_e2e_continuation_inner(
         while cont.step_idx < test.steps.len() {
             let step = &test.steps[cont.step_idx];
             let step_index = cont.step_idx;
-            let step_start = wall_clock_now();
+            // A step that waits across turns of the loop began at its first turn.
+            let step_start = cont
+                .target_wait
+                .map(|waiting| waiting.since)
+                .or(cont.settle_since)
+                .unwrap_or_else(wall_clock_now);
             let op = step.op.as_str();
 
             // A step past one of the harness caps ([`super::limits`]: too much
@@ -16848,6 +17336,12 @@ fn resume_e2e_continuation_inner(
             // nor trust the answer. (The debug server's own `wait_settled` REQUEST
             // is not a step: it waits on the window's clock,
             // `serve_settle_waiters`.)
+            //
+            // The window's background work is waited for too ([`background_threads`]): a worker thread the app
+            // started builds part of the window when it answers (AzCode's file tree comes from a listing a worker
+            // makes), and a window that waits for it is not at rest. A worker needs real time, so that wait is
+            // on the wall clock, `timeout_ms` of it, and the engine's clock stands still for it. A worker that is
+            // still running when the time is up is the window's own long-lived one, and later waits leave it alone.
             if op == "wait_settled" {
                 let timeout = match step.params.get("timeout_ms") {
                     None => Ok(WAIT_SETTLED_DEFAULT_MS),
@@ -16864,11 +17358,32 @@ fn resume_e2e_continuation_inner(
                 let timeout_ms = timeout.unwrap_or(WAIT_SETTLED_DEFAULT_MS);
                 let waited_ms = cont.settle_waited_ms;
                 let moving = window_still_moving(callback_info.get_layout_window());
+                let moving_now = moving.is_some();
+                session
+                    .resident_threads
+                    .retain(|id| callback_info.get_layout_window().threads.contains_key(id));
+                let busy = background_threads(callback_info.get_layout_window(), &session.resident_threads);
+                let wall_ms = cont
+                    .settle_since
+                    .get_or_insert_with(wall_clock_now)
+                    .elapsed()
+                    .as_millis() as u64;
+                let busy_over = !busy.is_empty() && wall_ms >= timeout_ms;
                 let verdict: Option<Result<String, String>> = match (refusal, moving) {
                     (Some(why), _) => Some(Err(why)),
-                    (None, None) => Some(Ok(format!(
+                    (None, None) if busy.is_empty() => Some(Ok(format!(
                         "settled after {waited_ms} ms of engine time (virtual clock)"
                     ))),
+                    (None, None) if busy_over => {
+                        let note = format!(
+                            "settled after {waited_ms} ms of engine time; {} background thread(s) were still running after \
+                             {wall_ms} ms and are the window's own from now on",
+                            busy.len()
+                        );
+                        session.resident_threads.extend(busy.iter().copied());
+                        Some(Ok(note))
+                    }
+                    (None, None) => None,
                     (None, Some(what)) if waited_ms >= timeout_ms => Some(Err(format!(
                         "wait_settled: the window was still moving after {timeout_ms} ms of \
                          engine time: {what}"
@@ -16894,11 +17409,22 @@ fn resume_e2e_continuation_inner(
                         response: None,
                     });
                     cont.settle_waited_ms = 0;
+                    cont.settle_since = None;
                     cont.step_idx = step_index + 1;
                     if cont.current_test_failed && !continue_on_failure {
                         break;
                     }
                     continue;
+                }
+                if !moving_now {
+                    // Only background work is left: the clock stands still and the loop turns again, after a rest that
+                    // leaves the processor to the workers.
+                    nap_for_workers();
+                    cont.resume_after_frame = None;
+                    cont.frame_wait_ticks = 0;
+                    cont.app_data = app_data;
+                    session.pending = Some(cont);
+                    return needs_update;
                 }
                 // Not at rest yet: one more step of engine time, and a turn of the
                 // shell's loop that renders the frame this step looks at next.
@@ -17176,9 +17702,57 @@ fn resume_e2e_continuation_inner(
                 cmd.remove("dom_id");
                 // `text_exact`, `accessible_name` and `index` are envelope keys too (how the step's target is found).
                 let step_hints = TargetHints::take_from(&mut cmd);
+                // `timeout_ms` of a step that waits for its target belongs to the wait, not to the op.
+                if waits_for_target(op) {
+                    cmd.remove("timeout_ms");
+                }
                 let cmd_json = serde_json::Value::Object(cmd);
                 match parse_debug_event(cmd_json) {
                     Ok(mut debug_event) => {
+                        // A step that names its target by a selector, a text or an accessible name waits for it to be
+                        // there ([`OPS_WAITING_FOR_TARGET`]): the loop turns until the op finds its target or the
+                        // step's time is up. A target that is there at once costs no turn.
+                        session
+                            .resident_threads
+                            .retain(|id| callback_info.get_layout_window().threads.contains_key(id));
+                        let busy_ids = if waits_for_target(op) {
+                            background_threads(callback_info.get_layout_window(), &session.resident_threads)
+                        } else {
+                            Vec::new()
+                        };
+                        match target_wait_turn(
+                            &mut cont.target_wait,
+                            op,
+                            &step.params,
+                            step.may_refuse,
+                            &step_hints,
+                            step_dom_id.map_or(ROOT_DOM_ID, |inner| azul_core::dom::DomId { inner: inner as usize }),
+                            busy_ids.len(),
+                            callback_info,
+                        ) {
+                            TargetWaitTurn::Proceed { waited } => {
+                                cont.target_gave_up = None;
+                                cont.target_waited_note =
+                                    waited.map(|clocks| format!("{op} found its target after waiting {clocks}"));
+                            }
+                            TargetWaitTurn::Wait { barrier } => {
+                                cont.resume_after_frame = barrier;
+                                cont.frame_wait_ticks = 0;
+                                cont.app_data = app_data;
+                                session.pending = Some(cont);
+                                return needs_update;
+                            }
+                            TargetWaitTurn::GiveUp { note, busy } => {
+                                // The op runs and refuses in its own words; the note joins its answer, and joins the log of
+                                // the step when the op answers all the same. A worker that out-lasted the whole wait is the
+                                // window's own from now on, as for `wait_settled`.
+                                if busy {
+                                    session.resident_threads.extend(busy_ids.iter().copied());
+                                }
+                                cont.target_waited_note = Some(gave_up_log(op, &note));
+                                cont.target_gave_up = Some(note);
+                            }
+                        }
                         // An app op learns how often it said "pending" so far, and which test
                         // of the file it runs in: the tests of a file share the process, so an
                         // app that keeps state for its commands starts a new test afresh
@@ -17347,11 +17921,12 @@ fn resume_e2e_continuation_inner(
                                     data.as_ref().and_then(|d| super::float_words::to_json_value(d).ok()),
                                 ),
                                 Ok(DebugResponseData::Err(msg)) if step.may_refuse => {
+                                    let msg = refusal_with_wait_note(&mut cont.target_waited_note, &mut cont.target_gave_up, msg);
                                     ("pass", None, Some(serde_json::json!({ "refused": msg })))
                                 }
                                 Ok(DebugResponseData::Err(msg)) => {
                                     cont.current_test_failed = true;
-                                    ("fail", Some(msg), None)
+                                    ("fail", Some(refusal_with_wait_note(&mut cont.target_waited_note, &mut cont.target_gave_up, msg)), None)
                                 }
                                 _ => ("pass", None, None),
                             };
@@ -17360,7 +17935,7 @@ fn resume_e2e_continuation_inner(
                                 op: op.to_string(),
                                 status: status.into(),
                                 duration_ms: step_start.elapsed().as_millis() as u64,
-                                logs: vec![format!("Executed: {} (yield for relayout)", op)],
+                                logs: step_logs(format!("Executed: {} (yield for relayout)", op), cont.target_waited_note.take()),
                                 screenshot: None,
                                 error,
                                 response,
@@ -17444,7 +18019,7 @@ fn resume_e2e_continuation_inner(
                                     op: op.to_string(),
                                     status: "pass".into(),
                                     duration_ms: step_start.elapsed().as_millis() as u64,
-                                    logs: vec![format!("Executed: {}", op)],
+                                    logs: step_logs(format!("Executed: {}", op), cont.target_waited_note.take()),
                                     screenshot: None,
                                     error: None,
                                     // A NaN or infinity reads back as "NaN", "inf" or
@@ -17455,6 +18030,7 @@ fn resume_e2e_continuation_inner(
                                 });
                             }
                             Ok(DebugResponseData::Err(msg)) if step.may_refuse => {
+                                let msg = refusal_with_wait_note(&mut cont.target_waited_note, &mut cont.target_gave_up, msg);
                                 cont.current_step_results.push(E2eStepResult {
                                     step_index,
                                     op: op.to_string(),
@@ -17475,7 +18051,7 @@ fn resume_e2e_continuation_inner(
                                     duration_ms: step_start.elapsed().as_millis() as u64,
                                     logs: vec![],
                                     screenshot: None,
-                                    error: Some(msg),
+                                    error: Some(refusal_with_wait_note(&mut cont.target_waited_note, &mut cont.target_gave_up, msg)),
                                     response: None,
                                 });
                             }
@@ -24934,6 +25510,10 @@ fn serve_debug_event(
                 step_attempt: 0,
                 step_pending_since: None,
                 settle_waited_ms: 0,
+                settle_since: None,
+                target_wait: None,
+                target_waited_note: None,
+                target_gave_up: None,
                 idle_frames: None,
                 artifact_bytes: 0,
                 response_tx: request.response_tx.clone(),
@@ -27284,17 +27864,22 @@ pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) ->
 
 /// One `wait_settled` waiter's verdict at `now`: `None` keeps waiting,
 /// `Some(Ok(()))` answers "settled", `Some(Err(..))` gives up at the
-/// deadline, naming what still moves.
+/// deadline, naming what still moves. `background` is the number of worker
+/// threads of the window that are still to answer: the waiter waits for them
+/// too, and at its deadline they are the window's own long-lived workers, not
+/// a reason to fail.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn settle_verdict(
     moving: Option<&str>,
+    background: usize,
     now: std::time::Instant,
     deadline: std::time::Instant,
 ) -> Option<Result<(), String>> {
     match moving {
+        None if background == 0 => Some(Ok(())),
+        _ if now < deadline => None,
         None => Some(Ok(())),
-        Some(_) if now < deadline => None,
         Some(what) => Some(Err(format!(
             "wait_settled: the window was still moving at the deadline: {what}"
         ))),
@@ -27303,19 +27888,28 @@ pub fn settle_verdict(
 
 /// Answer the `wait_settled` requests of this window that are due: settled,
 /// or at their deadline (see [`settle_verdict`]). Called by the debug timer
-/// on every tick while any waits.
+/// on every tick while any waits. A worker thread that still runs when a
+/// waiter reaches its deadline is the window's own from then on: the waits
+/// after it leave it alone (`E2eSession::resident_threads`).
 #[cfg(feature = "std")]
 #[cfg(feature = "e2e-server")]
 fn serve_settle_waiters(session: &mut E2eSession, callback_info: &azul_layout::callbacks::CallbackInfo) {
     if session.settle_waiters.is_empty() {
         return;
     }
-    let moving = window_still_moving(callback_info.get_layout_window());
+    let layout_window = callback_info.get_layout_window();
+    session
+        .resident_threads
+        .retain(|id| layout_window.threads.contains_key(id));
+    let moving = window_still_moving(layout_window);
+    let busy = background_threads(layout_window, &session.resident_threads);
     let now = wall_clock_now();
+    let mut let_go = false;
     session.settle_waiters.retain(|(request, deadline)| {
-        match settle_verdict(moving.as_deref(), now, *deadline) {
+        match settle_verdict(moving.as_deref(), busy.len(), now, *deadline) {
             None => true,
             Some(Ok(())) => {
+                let_go |= moving.is_none() && !busy.is_empty();
                 send_ok(request, None, None);
                 false
             }
@@ -27325,6 +27919,12 @@ fn serve_settle_waiters(session: &mut E2eSession, callback_info: &azul_layout::c
             }
         }
     });
+    if let_go {
+        session.resident_threads.extend(busy);
+    } else if moving.is_none() && !busy.is_empty() && !session.settle_waiters.is_empty() && engine_clock::is_frozen() {
+        // Only workers are waited for and the clock is still: the debug timer runs on every turn of the loop, which rests.
+        nap_for_workers();
+    }
 }
 
 /// Whether a scripted `click` stands for a finger's tap: in an app on a touch platform (Android, iOS), or in a window that sits
@@ -27760,13 +28360,13 @@ mod debug_request_wake_tests {
     fn a_settle_waiter_answers_when_settled_and_gives_up_at_its_deadline() {
         let start = wall_clock_now();
         let deadline = start + std::time::Duration::from_millis(100);
-        assert_eq!(settle_verdict(None, start, deadline), Some(Ok(())));
+        assert_eq!(settle_verdict(None, 0, start, deadline), Some(Ok(())));
         assert_eq!(
-            settle_verdict(Some("1 layout animation"), start, deadline),
+            settle_verdict(Some("1 layout animation"), 0, start, deadline),
             None,
             "still moving before the deadline: keep waiting"
         );
-        let late = settle_verdict(Some("1 layout animation"), deadline, deadline);
+        let late = settle_verdict(Some("1 layout animation"), 0, deadline, deadline);
         let Some(Err(why)) = late else {
             panic!("at the deadline the waiter gives up, got {late:?}");
         };

@@ -82,6 +82,10 @@ pub const MAX_REAL_WAIT_MS: u64 = 60_000;
 /// frames for a window that never settles.
 pub const MAX_WAIT_SETTLED_MS: u64 = 60_000;
 
+/// The longest `timeout_ms` of a step that waits for its target node (`click`, `focus_node`, `scroll_into_view` and the other
+/// ops of [`super::OPS_WAITING_FOR_TARGET`]): a minute. A node that never comes makes the step run for all of it, one frame a turn.
+pub const MAX_TARGET_WAIT_MS: u64 = 60_000;
+
 /// The longest `config.delay_between_steps_ms`: five seconds. It is a real
 /// sleep after every step, there for watching a run by eye.
 pub const MAX_STEP_DELAY_MS: u64 = 5_000;
@@ -235,7 +239,8 @@ pub fn check_array_len(op: &str, field: &str, len: usize) -> Result<(), String> 
 /// What a step's JSON holds before any op reads it: all its text together
 /// within [`MAX_STEP_STRING_BYTES`], all its values within
 /// [`MAX_STEP_JSON_VALUES`], and the waits the step loop runs itself within
-/// their caps. `params` is the step's object without its `op`.
+/// their caps (a `wait`, a `wait_settled`, and the `timeout_ms` of a step that waits for its target node). `params` is the
+/// step's object without its `op`.
 pub fn check_step(op: &str, params: &Value) -> Result<(), String> {
     let mut size = JsonSize::default();
     match params {
@@ -268,7 +273,19 @@ pub fn check_step(op: &str, params: &Value) -> Result<(), String> {
             MAX_WAIT_SETTLED_MS,
             "ms",
         ),
+        _ if super::waits_for_target(op) => check_target_wait(op, params.get("timeout_ms")),
         _ => Ok(()),
+    }
+}
+
+/// The `timeout_ms` of a step that waits for its target node: a whole number of milliseconds, within [`MAX_TARGET_WAIT_MS`].
+fn check_target_wait(op: &str, value: Option<&Value>) -> Result<(), String> {
+    match value {
+        None | Some(Value::Null) => Ok(()),
+        Some(v) if v.as_u64().is_none() => Err(format!(
+            "{op}: timeout_ms is {v}, which is not a whole number of milliseconds"
+        )),
+        Some(v) => check_number(op, "timeout_ms", Some(v), MAX_TARGET_WAIT_MS, "ms"),
     }
 }
 

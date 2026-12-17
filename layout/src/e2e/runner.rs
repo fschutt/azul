@@ -5375,7 +5375,7 @@ pub fn run_e2e_test_with_settings(
     test: &E2eTest,
     settings: &crate::settings::LayoutSettings,
 ) -> E2eTestResult {
-    run_e2e_test_inner(test, None, None, None, settings).0
+    run_e2e_test_inner(test, None, None, None, settings, Vec::new()).0
 }
 
 /// [`run_e2e_test`] on a document built in Rust: `initial_dom` is laid out
@@ -5401,6 +5401,7 @@ fn run_e2e_test_keeping_runner(
         None,
         None,
         &crate::settings::LayoutSettings::default(),
+        Vec::new(),
     )
 }
 
@@ -5419,6 +5420,7 @@ fn run_e2e_test_in_app(
         None,
         Some(services),
         &crate::settings::LayoutSettings::default(),
+        Vec::new(),
     )
 }
 
@@ -5437,6 +5439,29 @@ pub(crate) fn run_e2e_test_with_app(
         Some((app_data, config)),
         None,
         &crate::settings::LayoutSettings::default(),
+        Vec::new(),
+    )
+    .0
+}
+
+/// [`run_e2e_test_with_app`] in a window that has `workers` from its start: threads an app would
+/// have started (`CallbackInfo::add_thread`), which this runner cannot take from a command
+/// (`CallbackChange::AddThread` is unsupported here: it has no thread pump). The tests of the wait
+/// for the window's background work use it.
+#[cfg(test)]
+pub(crate) fn run_e2e_test_with_workers(
+    test: &E2eTest,
+    app_data: RefAny,
+    config: &azul_core::resources::AppConfig,
+    workers: Vec<(azul_core::task::ThreadId, crate::thread::Thread)>,
+) -> E2eTestResult {
+    run_e2e_test_inner(
+        test,
+        None,
+        Some((app_data, config)),
+        None,
+        &crate::settings::LayoutSettings::default(),
+        workers,
     )
     .0
 }
@@ -5474,13 +5499,15 @@ fn run_e2e_test_inner(
     app: Option<(RefAny, &azul_core::resources::AppConfig)>,
     services: Option<&crate::managers::app_services::AppServices>,
     settings: &crate::settings::LayoutSettings,
+    workers: Vec<(azul_core::task::ThreadId, crate::thread::Thread)>,
 ) -> (E2eTestResult, Runner) {
-    let (results, runner) = run_e2e_tests_in_one_window(
+    let (results, runner) = run_e2e_tests_in_one_window_with_workers(
         core::slice::from_ref(test),
         initial_dom,
         app,
         services,
         settings,
+        workers,
     );
     let result = match results {
         Ok(results) => results
@@ -5503,12 +5530,25 @@ fn run_e2e_test_inner(
 /// one test to the next, and the real runner (`resume_e2e_continuation`) is
 /// what starts each test. The window is the first test's (`setup`).
 /// `Err`: why the run gave no results.
+#[cfg(test)]
 fn run_e2e_tests_in_one_window(
     tests: &[E2eTest],
     initial_dom: Option<StyledDom>,
     app: Option<(RefAny, &azul_core::resources::AppConfig)>,
     services: Option<&crate::managers::app_services::AppServices>,
     settings: &crate::settings::LayoutSettings,
+) -> (Result<Vec<E2eTestResult>, String>, Runner) {
+    run_e2e_tests_in_one_window_with_workers(tests, initial_dom, app, services, settings, Vec::new())
+}
+
+/// [`run_e2e_tests_in_one_window`] in a window that has `workers` from its start.
+fn run_e2e_tests_in_one_window_with_workers(
+    tests: &[E2eTest],
+    initial_dom: Option<StyledDom>,
+    app: Option<(RefAny, &azul_core::resources::AppConfig)>,
+    services: Option<&crate::managers::app_services::AppServices>,
+    settings: &crate::settings::LayoutSettings,
+    workers: Vec<(azul_core::task::ThreadId, crate::thread::Thread)>,
 ) -> (Result<Vec<E2eTestResult>, String>, Runner) {
     let Some(test) = tests.first() else {
         return (
@@ -5574,6 +5614,9 @@ fn run_e2e_tests_in_one_window(
     }
     // a scripted run shows no system sheet: a `share` is recorded for `assert_shared`
     runner.layout_window.app_services.share.record_instead();
+    for (id, thread) in workers {
+        runner.layout_window.add_thread(id, thread);
+    }
     if let Some(dom) = initial_dom {
         // The mount-less `regenerate_layout` arm takes the CURRENT tree back
         // out of `layout_results`, so laying the document out once here is

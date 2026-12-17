@@ -281,3 +281,25 @@ fn an_app_state_at_the_cap_passes_and_one_past_it_is_refused() {
     assert!(past.contains(&(MAX_APP_STATE_BYTES + 1).to_string()), "names the size: {past}");
     assert!(past.contains(&MAX_APP_STATE_BYTES.to_string()), "names the cap: {past}");
 }
+
+#[test]
+fn the_timeout_of_a_step_that_waits_for_its_node_is_held_to_its_cap() {
+    let step = |timeout: Value| json!({ "selector": "#a", "timeout_ms": timeout });
+    assert!(check_step("click", &step(json!(MAX_TARGET_WAIT_MS))).is_ok());
+    assert!(check_step("click", &step(json!(0))).is_ok());
+    assert!(check_step("click", &json!({ "selector": "#a" })).is_ok());
+    assert!(check_step("click", &step(Value::Null)).is_ok());
+
+    let past = check_step("focus_node", &step(json!(MAX_TARGET_WAIT_MS + 1))).unwrap_err();
+    assert!(past.contains("focus_node") && past.contains("timeout_ms"), "{past}");
+    assert!(past.contains(&MAX_TARGET_WAIT_MS.to_string()), "names the cap: {past}");
+    assert!(check_step("click", &step(json!(u64::MAX))).is_err());
+
+    for bad in [json!("soon"), json!(-5), json!(1.5), json!(true)] {
+        let refused = check_step("click", &step(bad.clone())).unwrap_err();
+        assert!(refused.contains("not a whole number of milliseconds"), "{bad}: {refused}");
+    }
+
+    // an op outside the wait table takes its own fields as they are
+    assert!(check_step("mount", &json!({ "timeout_ms": u64::MAX })).is_ok());
+}
