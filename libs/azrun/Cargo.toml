@@ -1,0 +1,21 @@
+[package]
+name = "azlin-azrun"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    azrun, the app runner of azproxy: a separate program that starts the app of a `wasix` site under Wasmer
+    (WASIX) on a loopback port, keeps it healthy, and passes the requests of the proxy to it over a unix
+    socket. The proxy itself runs no code; this program does, under the limits of the site's sdt.toml.
+"""
+publish = false
+
+[dependencies]
+# kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and
+# version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
+libc = "0.2"
+
+[lib]
+name = "azrun"
+path = "src/lib.rs"

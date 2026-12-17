@@ -939,6 +939,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-azrun"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "azlin-bridge"
 version = "0.1.0"
 dependencies = [

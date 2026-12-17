@@ -1,0 +1,120 @@
+//! The caps of the runner itself, in one place. A value over its cap is refused or capped with a sentence that says so;
+//! no cap here crashes the program. The caps of one site's app (memory, time of a request, size of a body) are the site's own, from the
+//! `[run]` table of its sdt.toml, and are checked by the packager; these are the caps of the program that runs them.
+
+/// The caps of one runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The apps that run at the same moment, all sites together (live, candidate and preview versions).
+    pub instances: usize,
+    /// The versions of one site that run at the same moment: the live one and one more.
+    pub instances_per_site: usize,
+    /// The first and the last loopback port that apps may take.
+    pub port_first: u16,
+    pub port_last: u16,
+    /// The minutes after which a version that is not live and has had no request is stopped.
+    pub idle_minutes: u64,
+    /// The connections of the proxy that are open at the same moment.
+    pub connections: usize,
+    /// The bytes of a request head from the proxy.
+    pub head_bytes: usize,
+    /// The seconds the proxy has to send its request head.
+    pub read_seconds: u64,
+    /// The bytes of a request body that are kept in memory; a larger body goes to a file in the spool folder.
+    pub memory_body_bytes: usize,
+    /// The bytes of a call to `/v1/` (an announcement with its secrets).
+    pub call_bytes: usize,
+    /// The seconds between two restarts of an app that keeps failing, one for each failure, the last one repeated.
+    pub restart_waits: [u64; 6],
+    /// The failed starts within `failed_window_seconds` after which an app is set to failed.
+    pub failed_starts: usize,
+    pub failed_window_seconds: u64,
+    /// The seconds an app may be over its memory limit before it is restarted.
+    pub memory_grace_seconds: u64,
+    /// The seconds between the TERM and the KILL that end an app.
+    pub kill_after_seconds: u64,
+    /// The bytes of the log of a site in one file, and the files kept.
+    pub log_file_bytes: u64,
+    pub log_files: usize,
+    /// The lines of the log of a site that stay in memory.
+    pub log_ring_lines: usize,
+    /// The bytes of one log line.
+    pub log_line_bytes: usize,
+    /// The files a quota check counts in one folder; past this the check stops and says so.
+    pub quota_walk_entries: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            instances: 4,
+            instances_per_site: 2,
+            port_first: 20_000,
+            port_last: 29_999,
+            idle_minutes: 15,
+            connections: 64,
+            head_bytes: 16 * 1024,
+            read_seconds: 30,
+            memory_body_bytes: 1024 * 1024,
+            call_bytes: 256 * 1024,
+            restart_waits: [1, 2, 4, 8, 16, 60],
+            failed_starts: 5,
+            failed_window_seconds: 600,
+            memory_grace_seconds: 10,
+            kill_after_seconds: 10,
+            log_file_bytes: 10 * 1024 * 1024,
+            log_files: 3,
+            log_ring_lines: 1000,
+            log_line_bytes: 8 * 1024,
+            quota_walk_entries: 2_000_000,
+        }
+    }
+}
+
+impl Limits {
+    /// Sets a cap by its name, as the command line writes it. The value is capped to its range with a sentence that names it.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for an unknown name, a value that is no number, or a value outside the range of its cap.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let number: u64 = value.parse().map_err(|_| format!("{name}: {value:?} is a whole number"))?;
+        let check = |least: u64, most: u64| -> Result<u64, String> {
+            if (least..=most).contains(&number) {
+                Ok(number)
+            } else {
+                Err(format!("{name}: {number} is outside {least} to {most}"))
+            }
+        };
+        match name {
+            "instances" => self.instances = check(1, 256)? as usize,
+            "instances-per-site" => self.instances_per_site = check(1, 8)? as usize,
+            "port-first" => self.port_first = check(1024, 65_535)? as u16,
+            "port-last" => self.port_last = check(1024, 65_535)? as u16,
+            "idle-minutes" => self.idle_minutes = check(1, 10_080)?,
+            "connections" => self.connections = check(1, 4096)? as usize,
+            "head-bytes" => self.head_bytes = check(1024, 1024 * 1024)? as usize,
+            "read-seconds" => self.read_seconds = check(1, 600)?,
+            "memory-body-bytes" => self.memory_body_bytes = check(1024, 64 * 1024 * 1024)? as usize,
+            "failed-starts" => self.failed_starts = check(1, 100)? as usize,
+            "memory-grace-seconds" => self.memory_grace_seconds = check(1, 600)?,
+            "kill-after-seconds" => self.kill_after_seconds = check(1, 600)?,
+            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds)")),
+        }
+        if self.port_first > self.port_last {
+            return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));
+        }
+        Ok(())
+    }
+
+    /// The seconds to wait before the restart that follows the `failures`-th failure in a row (1 for the first).
+    #[must_use]
+    pub fn restart_wait(&self, failures: usize) -> u64 {
+        let at = failures.saturating_sub(1).min(self.restart_waits.len() - 1);
+        self.restart_waits[at]
+    }
+}
+
+#[cfg(test)]
+#[path = "limits_test.rs"]
+mod tests;

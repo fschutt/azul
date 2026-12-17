@@ -121,6 +121,7 @@ members = [
     "libs/erp-sync", # azlin-erp-sync: AzERP's sync through a folder without azul types (hybrid logical clock, change files, replay, migration), no libazul
     "libs/sdt", # azlin-sdt: the .sdt container of Azlin Pages (writer and reader of version 1 in the cut of libs/sdt/CUT.md); every primitive through azlin-crypto
     "libs/azproxy", # azlin-azproxy: the mini PageProxy (install over ssh, connect to a drive, serve the newest verified .sdt as static HTTP); the server side builds without the ssh layer
+    "libs/azrun", # azlin-azrun: the app runner of azproxy (starts the app of a wasix site under Wasmer on a loopback port, keeps it healthy, passes the requests of the proxy to it over a unix socket)
     "dll", # dll module with auto-gen C functions (optional pyO3 support), depends on layout, core and css
     "doc", # doc / test generator, depends on layout, core and css
     "layout", # layout depends on core + css
