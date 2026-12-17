@@ -85,6 +85,7 @@ pub mod conformance;
 pub mod field_access_classic;
 pub mod generator;
 pub mod ir;
+pub mod inputs;
 pub mod ir_builder;
 pub mod lang_ada;
 pub mod lang_algol68;
@@ -130,8 +131,11 @@ pub mod lang_v;
 pub mod managed_host_invoker;
 pub mod managed_lang_helpers;
 pub mod module_plan;
+pub mod outputs;
 pub mod raw_field_access;
+pub mod run;
 pub mod rust;
+pub mod steps;
 pub mod subset;
 pub mod subset_cmd;
 pub mod subset_codegen;
@@ -573,111 +577,23 @@ pub fn generate_all_v2(api_data: &ApiData, project_root: &Path) -> Result<()> {
 
 /// [`generate_all_v2`] with the options of the command line (`codegen [all] [--only rust] [--out <dir>]`): the folder the files go
 /// into, and whether it is the Rust group alone. A folder a full run must not replace is refused before the IR is built.
+///
+/// A full run reads `api.json` from the project root through the [`inputs::InputLog`] of the run and hashes it, with the azul-doc
+/// binary, into the key it leaves in the folder. `api_data` is the parsed form of the same file.
 pub fn generate_all_v2_with(api_data: &ApiData, project_root: &Path, options: &CodegenOptions) -> Result<()> {
-    let codegen_dir = options.dir(project_root);
-    options.check_folder(&codegen_dir).map_err(anyhow::Error::msg)?;
-
-    println!("Building IR from api.json...");
-    let ir = build_ir_from_api(api_data)?;
-
-    println!(
-        "IR built: {} structs, {} enums, {} functions",
-        ir.structs.len(),
-        ir.enums.len(),
-        ir.functions.len()
-    );
-
-    // Generate all targets
-    GenerationTargets::generate_all_with(&ir, project_root, options)?;
-
-    if options.rust_only {
-        println!("\n[OK] The Rust files are in {}", codegen_dir.display());
-        return Ok(());
-    }
-
-    // Generate minified + brotli-compressed api.json for web backend embedding
-    generate_compressed_api_json(project_root, &codegen_dir)?;
-
-    // Brotli-compress the Material Icons font for embedding
-    compress_material_icons_font(&codegen_dir)?;
-
-    println!("\n[OK] All outputs generated successfully!");
-
-    Ok(())
-}
-
-/// Generate a minified, gzip-compressed api.json for embedding in the web backend.
-///
-/// The web backend needs the full API description at runtime for function
-/// classification (framework vs callback vs server-entry-point). Storing it
-/// compressed reduces binary size from ~3.7 MB to ~150 KB.
-///
-/// Output: `api.json.br` in `codegen_dir` (target/codegen unless `--out` says otherwise)
-fn generate_compressed_api_json(project_root: &Path, codegen_dir: &Path) -> Result<()> {
+    options.check_folder(&options.dir(project_root)).map_err(anyhow::Error::msg)?;
+    let mut inputs = inputs::InputLog::new(project_root);
     let api_path = project_root.join("api.json");
-    if !api_path.exists() {
-        anyhow::bail!("api.json not found at {}", api_path.display());
-    }
-
-    let raw = std::fs::read_to_string(&api_path)?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw)?;
-    let minified = serde_json::to_string(&parsed)?;
-
-    let mut compressed = Vec::new();
-    let params = brotli::enc::BrotliEncoderParams {
-        quality: 11,
-        ..Default::default()
+    let raw = if options.rust_only {
+        None
+    } else {
+        if !api_path.exists() {
+            anyhow::bail!("api.json not found at {}", api_path.display());
+        }
+        inputs.fingerprint_binary()?;
+        Some(inputs.read(&api_path)?)
     };
-    brotli::BrotliCompress(&mut minified.as_bytes(), &mut compressed, &params)?;
-
-    let output_path = codegen_dir.join("api.json.br");
-    std::fs::write(&output_path, &compressed)?;
-
-    println!(
-        "[OK] Generated {} ({} bytes, {:.0}x compression from {} bytes raw)",
-        output_path.display(),
-        compressed.len(),
-        raw.len() as f64 / compressed.len() as f64,
-        raw.len(),
-    );
-
-    Ok(())
-}
-
-/// Brotli-compress the Material Icons font for embedding.
-///
-/// The compressed font is written to `material_icons.ttf.br` in `output_dir`
-/// (target/codegen unless `--out` says otherwise)
-/// and included via include_bytes! in azul-layout's icon module.
-/// This lets the linker DCE the raw 348KB `material_icons::FONT` constant
-/// since nothing references it directly.
-fn compress_material_icons_font(output_dir: &Path) -> Result<()> {
-    // Pull the font bytes straight from the `material-icons` crate's `FONT`
-    // const (a build-time `include_bytes!` of `MaterialIcons-Regular.ttf`).
-    // The previous filesystem search for `material-icons-0.3.0/assets/...` in
-    // the cargo registry silently `[SKIP]`ped on CI: azul-doc does not pull
-    // `material-icons` transitively, so that crate's source was never unpacked
-    // and no `.br` was written — which then broke azul-dll's `include_bytes!`.
-    let raw: &[u8] = material_icons::FONT;
-    let mut compressed = Vec::new();
-    let params = brotli::enc::BrotliEncoderParams {
-        quality: 11,
-        ..Default::default()
-    };
-    brotli::BrotliCompress(&mut &raw[..], &mut compressed, &params)?;
-
-    std::fs::create_dir_all(output_dir)?;
-    let output_path = output_dir.join("material_icons.ttf.br");
-    std::fs::write(&output_path, &compressed)?;
-
-    println!(
-        "[OK] Generated {} ({} bytes, {:.0}x compression from {} bytes raw)",
-        output_path.display(),
-        compressed.len(),
-        raw.len() as f64 / compressed.len() as f64,
-        raw.len(),
-    );
-
+    run::generate(api_data, raw.as_deref(), project_root, options, &inputs, std::time::Instant::now())?;
     Ok(())
 }
 

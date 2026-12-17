@@ -68,16 +68,22 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     // 1. Generate the embedded C# source by reusing the production C# generator. Any change to the
     //    C# layout (e.g. namespace rename) flows through to PowerShell automatically.
     let csharp_source = super::lang_csharp::generate(ir, config)?;
+    generate_with_csharp(ir, config, &csharp_source)
+}
 
+/// [`generate`] with the C# source given: the `codegen` run has made `Azul.cs` for its own file and
+/// embeds that text instead of generating it a second time. `csharp_source` is what
+/// [`super::lang_csharp::generate`] returns for the same IR and config.
+pub fn generate_with_csharp(ir: &CodegenIR, config: &CodegenConfig, csharp_source: &str) -> Result<String> {
     // 2. Validate the embedded C# does not contain the literal here-string terminator `'@` at the
     //    start of a line, which would truncate the embed inside the .psm1. We reject rather than
     //    silently emit broken PowerShell.
-    validate_no_literal_terminator(&csharp_source)?;
+    validate_no_literal_terminator(csharp_source)?;
 
     // 3. Build the .psm1 source.
     let mut builder = CodeBuilder::new("    ");
     generate_header(&mut builder);
-    generate_csharp_embed(&mut builder, &csharp_source);
+    generate_csharp_embed(&mut builder, csharp_source);
     generate_addtype_block(&mut builder);
     generate_helper_functions(&mut builder);
     cmdlets::generate_cmdlets(&mut builder, ir, config)?;

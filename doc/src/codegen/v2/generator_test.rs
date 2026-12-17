@@ -48,7 +48,7 @@ fn only_rust_and_out_are_read_in_either_order() {
 #[test]
 fn only_rust_alone_is_the_rust_group_into_the_default_folder_and_all_may_stand_before_it() {
     let alone = CodegenOptions::parse(&["--only", "rust"]).expect("parses");
-    assert_eq!(alone, CodegenOptions { out: None, rust_only: true });
+    assert_eq!(alone, CodegenOptions { out: None, rust_only: true, ..CodegenOptions::default() });
     assert_eq!(alone.dir(Path::new("/repo")), PathBuf::from("/repo/target/codegen"));
 
     // `all` is the command line's word for the default group: spelled out in front of a flag it changes nothing
@@ -59,7 +59,7 @@ fn only_rust_alone_is_the_rust_group_into_the_default_folder_and_all_may_stand_b
 
 #[test]
 fn a_wrong_argument_is_refused_with_the_sentence_that_says_what_is_wrong() {
-    let cases: [(&[&str], &str); 7] = [
+    let cases: [(&[&str], &str); 11] = [
         (&["c"], "does not know `c`"),
         (&["rust"], "does not know `rust`"),
         (&["--only"], "needs a group"),
@@ -67,6 +67,10 @@ fn a_wrong_argument_is_refused_with_the_sentence_that_says_what_is_wrong() {
         (&["--out"], "needs a folder"),
         (&["--out", "--only", "rust"], "needs a folder"),
         (&["--out", ""], "needs a folder"),
+        (&["--jobs"], "needs a number of threads"),
+        (&["--jobs", "0"], "needs a number of threads"),
+        (&["--jobs", "many"], "needs a number of threads"),
+        (&["--force", "--now"], "does not know `--now`"),
     ];
     for (args, needle) in cases {
         let message = CodegenOptions::parse(args).expect_err("the arguments are wrong");
@@ -77,7 +81,7 @@ fn a_wrong_argument_is_refused_with_the_sentence_that_says_what_is_wrong() {
 #[test]
 fn a_full_run_takes_the_default_folder_or_a_missing_or_empty_one_and_refuses_any_other() {
     let root = tempfile::tempdir().expect("a temporary folder");
-    let full_into = |dir: &Path| CodegenOptions { out: Some(dir.to_path_buf()), rust_only: false };
+    let full_into = |dir: &Path| CodegenOptions { out: Some(dir.to_path_buf()), rust_only: false, ..CodegenOptions::default() };
 
     // the default folder is replaced, as it always was, whatever is in it
     let default = CodegenOptions::default();
@@ -97,7 +101,7 @@ fn a_full_run_takes_the_default_folder_or_a_missing_or_empty_one_and_refuses_any
     assert!(refusal.contains("--only rust"), "the way out is named: {refusal}");
 
     // the Rust group only adds its own files, so it takes that folder too
-    let rust = CodegenOptions { out: Some(named.clone()), rust_only: true };
+    let rust = CodegenOptions { out: Some(named.clone()), rust_only: true, ..CodegenOptions::default() };
     assert!(rust.check_folder(&named).is_ok());
 }
 
@@ -108,7 +112,7 @@ fn a_full_run_into_a_folder_with_something_in_it_is_refused_before_anything_is_w
     fs::create_dir_all(&named).expect("the folder");
     fs::write(named.join("notes.txt"), "mine").expect("a file of the user's");
 
-    let options = CodegenOptions { out: Some(named.clone()), rust_only: false };
+    let options = CodegenOptions { out: Some(named.clone()), rust_only: false, ..CodegenOptions::default() };
     let error = generate_all_v2_with(&api(), root.path(), &options).expect_err("the folder is not empty");
     assert!(error.to_string().contains(&named.display().to_string()), "{error}");
     assert_eq!(names_in(&named), ["notes.txt"], "nothing was written into it, nothing was removed");
@@ -123,7 +127,7 @@ fn only_rust_writes_the_three_files_into_the_named_folder_and_replaces_nothing()
     fs::create_dir_all(&out).expect("the folder");
     fs::write(out.join("keep.txt"), "kept").expect("a file that was there");
 
-    let options = CodegenOptions { out: Some(out.clone()), rust_only: true };
+    let options = CodegenOptions { out: Some(out.clone()), rust_only: true, ..CodegenOptions::default() };
     let api = api();
     generate_all_v2_with(&api, root.path(), &options).expect("the Rust group generates");
 
@@ -148,10 +152,36 @@ fn only_rust_into_the_default_folder_adds_its_files_and_leaves_the_other_binding
     fs::create_dir_all(&target).expect("the default folder");
     fs::write(target.join("azul.h"), "a header that a full run wrote").expect("another binding");
 
-    let options = CodegenOptions { out: None, rust_only: true };
+    let options = CodegenOptions { out: None, rust_only: true, ..CodegenOptions::default() };
     let ir = build_ir_from_api(&api()).expect("the IR builds");
     GenerationTargets::generate_all_with(&ir, root.path(), &options).expect("the Rust group generates");
 
     assert_eq!(names_in(&target), ["azul.h", "dll_api_external.rs", "dll_api_internal.rs", "reexports.rs"]);
     assert_eq!(fs::read_to_string(target.join("azul.h")).expect("the header"), "a header that a full run wrote");
+}
+
+#[test]
+fn force_and_jobs_are_read_in_any_order_and_change_nothing_else() {
+    let options = CodegenOptions::parse(&["--jobs", "4", "all", "--force", "--out", "bindings"]).expect("parses");
+    assert!(options.force);
+    assert_eq!(options.jobs, Some(4));
+    assert_eq!(options.out, Some(PathBuf::from("bindings")));
+    assert!(!options.rust_only);
+
+    let plain = CodegenOptions::parse(&[]).expect("parses");
+    assert!(!plain.force);
+    assert_eq!(plain.jobs, None);
+}
+
+#[test]
+fn a_full_run_takes_a_named_folder_that_holds_the_list_of_an_earlier_full_run() {
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let named = root.path().join("shared");
+    fs::create_dir_all(&named).expect("the folder");
+    fs::write(named.join("azul.h"), "an earlier run wrote this").expect("an output");
+    let options = CodegenOptions { out: Some(named.clone()), ..CodegenOptions::default() };
+    assert!(options.check_folder(&named).is_err(), "a folder with a file and no list is not ours");
+
+    fs::write(named.join(crate::codegen::v2::outputs::OUTPUTS_FILE), "{}").expect("the list");
+    assert!(options.check_folder(&named).is_ok(), "the list of an earlier full run makes it ours");
 }
