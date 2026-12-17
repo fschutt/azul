@@ -14,8 +14,8 @@ use std::{
 };
 
 use crate::{
-    clock::now_ms,
-    job::{seconds, Job, Spec, State, Status, Store},
+    clock::{now_ms, seconds},
+    job::{Job, Spec, State, Status, Store},
     runner,
 };
 

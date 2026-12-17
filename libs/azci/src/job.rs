@@ -15,7 +15,7 @@
 //!                      work/    the checkout, mounted at /work
 //! ```
 
-use crate::clock::now_ms;
+use crate::clock::{now_ms, seconds};
 use std::{
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -110,10 +110,6 @@ impl FromStr for Code {
 
 /// A job whose supervisor was silent for this long is lost (killed, or the machine restarted).
 pub const LOST_AFTER_MS: u64 = 15_000;
-
-pub fn seconds(ms: u64) -> String {
-    format!("{:.1} s", ms as f64 / 1000.0)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {

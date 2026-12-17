@@ -1,6 +1,7 @@
 //! The splitter: each line of a file is a step, the steps run as parallel jobs.
 
-use crate::job::{seconds, Code};
+use crate::clock::seconds;
+use crate::job::Code;
 
 /// One command per line; blank lines and `#` comments are not steps.
 pub fn parse_steps(text: &str) -> Vec<String> {

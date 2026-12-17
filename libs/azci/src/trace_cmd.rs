@@ -24,7 +24,8 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    job::{seconds, Spec, Store},
+    clock::seconds,
+    job::{Spec, Store},
     runner, secrets,
     shell::Shell,
     speculate::{conflict, most_trace_bytes, size_text, Change, Reads},

@@ -149,7 +149,8 @@ use std::{
 use azlin_secrets::Zeroizing;
 #[cfg(feature = "gui")]
 use azlin_start_mode::Start;
-use job::{seconds, Code, Engine, Job, Spec, State, Status, Store};
+use clock::seconds;
+use job::{Code, Engine, Job, Spec, State, Status, Store};
 use tool_use::Used;
 
 /// More parallel jobs than this are capped.

@@ -1,5 +1,5 @@
-//! The clock of this machine and the calendar that reads it: the time since 1970 in seconds, milliseconds and nanoseconds, and the
-//! date of a day or of a time.
+//! The clock of this machine and the calendar that reads it: the time since 1970 in seconds, milliseconds and nanoseconds, the
+//! date of a day or of a time, and the text of a span of milliseconds.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +16,11 @@ pub fn now_ms() -> u64 {
 /// The nanoseconds since 1970 by the clock of this machine; 0 when the clock reads a date up to 1969.
 pub fn now_ns() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// Milliseconds as seconds with one decimal: `4.2 s`.
+pub fn seconds(ms: u64) -> String {
+    format!("{:.1} s", ms as f64 / 1000.0)
 }
 
 /// Days since 1970 as `(year, month, day)`, after Howard Hinnant's `civil_from_days`.

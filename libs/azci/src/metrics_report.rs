@@ -5,7 +5,10 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use serde_json::{json, Value};
 
-use crate::metrics::{Event, Kind, Sample};
+use crate::{
+    clock::seconds,
+    metrics::{Event, Kind, Sample},
+};
 
 /// A node that used less than this much of one core is idle ...
 pub const IDLE_CPU_PCT: f64 = 5.0;
@@ -388,10 +391,6 @@ pub fn build(data: &RunData) -> Report {
     report.first_ms = report.steps.iter().map(|s| s.queued_ms.unwrap_or(s.start_ms)).filter(|t| *t > 0).min().unwrap_or(0);
     report.last_ms = report.steps.iter().map(|s| s.end_ms).max().unwrap_or(0);
     report
-}
-
-fn seconds(ms: u64) -> String {
-    format!("{:.1} s", ms as f64 / 1000.0)
 }
 
 fn memory(kb: u64) -> String {

@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use crate::mesh::{join_notice, settings};
 
-use crate::job::{seconds, Code, Job, Status, Store};
+use crate::clock::seconds;
+use crate::job::{Code, Job, Status, Store};
 
 const TICK_MS: u64 = 700;
 /// The work folder is walked only every so many ticks: a checkout has many files.

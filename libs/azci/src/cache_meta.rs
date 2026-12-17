@@ -19,6 +19,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::cache::{Entry, Meta};
+use crate::clock::seconds;
 
 /// The longest row, in bytes. A longer one is cut short of its text fields.
 pub const MOST_ROW_BYTES: usize = 3500;
@@ -529,10 +530,6 @@ impl Expected {
             "crates_without_sample": self.unknown, "total_ms": self.total_ms, "slowest": slowest,
         })
     }
-}
-
-fn seconds(ms: u64) -> String {
-    format!("{:.1} s", ms as f64 / 1000.0)
 }
 
 /// The words of a plan: the expected compile time of the packages of a Cargo.lock, from measured compiles.

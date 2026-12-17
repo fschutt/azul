@@ -28,3 +28,11 @@ fn the_three_readings_of_the_clock_are_one_moment() {
     assert!(u128::from(s) >= before / 1_000_000_000 && u128::from(s) <= after / 1_000_000_000);
     assert!(s > 1_700_000_000, "the clock of this machine reads after the year 2023");
 }
+
+#[test]
+fn milliseconds_read_as_seconds_with_one_decimal() {
+    assert_eq!(seconds(0), "0.0 s");
+    assert_eq!(seconds(1_500), "1.5 s");
+    assert_eq!(seconds(59_960), "60.0 s");
+    assert_eq!(seconds(3_600_000), "3600.0 s");
+}
