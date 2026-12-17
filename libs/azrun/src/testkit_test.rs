@@ -39,16 +39,18 @@ pub struct Scratch(PathBuf);
 impl Scratch {
     #[must_use]
     pub fn new(name: &str) -> Scratch {
-        let unique = format!("azrun-{name}-{}-{}", std::process::id(), crate::logs::now());
-        let dir = std::env::temp_dir().join(unique);
-        let mut dir = dir;
-        let mut n = 0;
-        while dir.exists() {
-            n += 1;
-            dir = std::env::temp_dir().join(format!("azrun-{name}-{}-{}-{n}", std::process::id(), crate::logs::now()));
+        // `create_dir` fails when the folder exists, so two tests of one program never share a folder; the name is short because a unix
+        // socket path may hold 104 bytes on macOS.
+        let base = std::env::temp_dir();
+        let mut number = 0u32;
+        loop {
+            let dir = base.join(format!("azrun-{name}-{}-{number}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Scratch(dir),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => panic!("{}: {error}", dir.display()),
+            }
         }
-        std::fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
     }
 
     #[must_use]

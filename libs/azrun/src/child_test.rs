@@ -24,12 +24,12 @@ fn the_output_goes_to_the_log_with_the_secret_replaced_and_the_exit_code_is_read
 #[test]
 fn the_environment_is_exactly_what_the_line_says() {
     let logs = logs();
-    let mut line = sh("echo \"home=$HOME shell=$SHELL x=$MY_SECRET\"");
+    let mut line = sh("echo \"home=$HOME leak=$CARGO_MANIFEST_DIR$USER$LOGNAME x=$MY_SECRET\"");
     line.env.push(("HOME".to_string(), "/run-dir".to_string()));
     let mut child = spawn(&line, &logs, &[], 4096).unwrap();
     child.wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
     let text = logs.tail(3).join("\n");
-    assert!(text.contains("home=/run-dir shell= x=hunter2-hunter2"), "nothing of the parent's environment comes along: {text}");
+    assert!(text.contains("home=/run-dir leak= x=hunter2-hunter2"), "no variable of the parent's environment comes along: {text}");
 }
 
 #[test]
