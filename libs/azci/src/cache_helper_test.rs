@@ -7,20 +7,21 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 
 /// A helper keeps the pool list for ten minutes.
 const LONG: Duration = Duration::from_secs(600);
 
 /// A folder of this test run, as a path from the package folder (where cargo runs the tests). The path of a Unix socket is limited
 /// to about 100 bytes, and a path from the package folder keeps the socket short in a checkout of any depth.
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut hasher);
     let folder = PathBuf::from(format!("../../target/h{:08x}-{}", hasher.finish() as u32, std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).expect("the test runs in the folder of the package: cargo test starts it there");
-    folder
+    Scratch::new(folder)
 }
 
 /// A host that keeps connections open, counts them and the requests, and answers the pool list with an ETag.
@@ -591,12 +592,14 @@ fn a_wrapper_whose_helper_is_gone_makes_the_request_itself() {
 
 #[test]
 fn a_node_folder_with_a_long_path_uses_the_loopback_socket_in_the_wrapper_and_in_the_helper() {
-    let node = folder("deep-node").join("n".repeat(120));
+    let deep = folder("deep-node");
+    let node = deep.join("n".repeat(120));
     let cache = folder("deep-cache");
     let paths = Paths::new(&node, &cache);
     assert!(paths.socket.as_os_str().len() > 100);
     assert_eq!(Kind::chosen(&|_| None, &paths), Kind::Loopback);
-    let short = Paths::new(&folder("short-node"), &cache);
+    let keep1 = folder("short-node");
+    let short = Paths::new(&keep1, &cache);
     assert_eq!(Kind::chosen(&|_| None, &short), Kind::here(&|_| None));
     assert_eq!(Kind::chosen(&|name| (name == "AZCI_CACHE_HELPER_SOCKET").then(|| "loopback".to_string()), &short), Kind::Loopback);
 }

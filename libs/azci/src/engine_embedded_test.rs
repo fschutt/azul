@@ -1,13 +1,14 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::engine::{select, Choice, WasmerChild, DEFAULT};
 use crate::job::Engine as Backend;
 use std::ffi::OsString;
 
 /// A store folder that nothing else uses.
-fn store(name: &str) -> Store {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-embedded-{name}-{}", std::process::id()));
+fn store(name: &str) -> Held<Store> {
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-embedded-{name}-{}", std::process::id())));
     std::fs::create_dir_all(&folder).unwrap();
-    Store { root: folder }
+    Held::new(Store { root: folder.to_path_buf() }, folder)
 }
 
 #[test]

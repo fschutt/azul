@@ -4,13 +4,14 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::cgroup::Source;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-native-setup-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn put(home: &Path, file: &str, content: &str) {
@@ -166,7 +167,8 @@ fn the_look_at_the_cgroup_only_reads_and_names_what_is_missing() {
 
 #[test]
 fn the_command_prints_with_print_and_takes_a_name_of_a_user() {
-    let store = Store { root: folder("store") };
+    let kept = folder("store");
+    let store = Store { root: kept.to_path_buf() };
     let why = command(&store, &[]).unwrap_err();
     assert!(why.contains("azci native setup --print"), "{why}");
     assert!(command(&store, &["--user", "Bad Name", "--print"]).unwrap_err().contains("--user takes a name"));

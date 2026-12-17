@@ -3,13 +3,14 @@
 use std::io::Cursor;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::cache::LocalStore;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-go-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    fs::canonicalize(&folder).unwrap()
+    Scratch::new(fs::canonicalize(&folder).unwrap())
 }
 
 fn config_in(dir: &Path, verify_every: u64) -> Config {

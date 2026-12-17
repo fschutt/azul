@@ -1,11 +1,12 @@
 use super::*;
+use crate::scratch::Scratch;
 use std::{cell::RefCell, collections::VecDeque};
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let nanos = crate::clock::now_ns();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-forge-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn node() -> ForgeNode {
@@ -154,7 +155,7 @@ fn a_forge_node_is_found_by_its_name_and_a_name_cannot_leave_the_folder() {
 #[test]
 fn calls_are_counted_for_an_hour_and_the_limit_refuses_the_next() {
     let dir = scratch("budget");
-    let store = Store { root: dir };
+    let store = Store { root: dir.to_path_buf() };
     let mut node = node();
     node.calls_per_hour = 3;
     let budget = Budget::of(&store, &node);
@@ -174,7 +175,7 @@ fn calls_are_counted_for_an_hour_and_the_limit_refuses_the_next() {
 #[test]
 fn two_threads_that_spend_calls_and_add_runs_at_once_lose_none_of_them() {
     let dir = scratch("budget-threads");
-    let store = Store { root: dir };
+    let store = Store { root: dir.to_path_buf() };
     let mut node = node();
     node.calls_per_hour = 100_000;
     node.parallel = 1000;
@@ -201,7 +202,7 @@ fn two_threads_that_spend_calls_and_add_runs_at_once_lose_none_of_them() {
 #[test]
 fn two_threads_that_look_at_the_last_calls_at_once_take_each_call_once() {
     let dir = scratch("budget-last");
-    let store = Store { root: dir };
+    let store = Store { root: dir.to_path_buf() };
     let mut node = node();
     node.calls_per_hour = 5;
     node.parallel = 3;
@@ -245,7 +246,7 @@ fn a_held_place_becomes_the_run_and_a_dispatch_that_fails_gives_it_back() {
 #[test]
 fn runs_in_flight_are_counted_and_an_old_one_is_forgotten() {
     let dir = scratch("running");
-    let store = Store { root: dir };
+    let store = Store { root: dir.to_path_buf() };
     let mut node = node();
     node.parallel = 2;
     let running = Running::of(&store, &node);

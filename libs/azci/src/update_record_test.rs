@@ -1,13 +1,14 @@
 //! The signed record of a program: its text, the files beside the program, and each refusal of the check.
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::cache_trust::Signing;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-update-record-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn program(file: &Path) -> Program {

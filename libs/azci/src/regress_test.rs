@@ -1,10 +1,11 @@
 use super::*;
+use crate::scratch::Scratch;
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-regress-test-{name}"));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn case_toml(id: &str, head: &str, command: &str, pass: &str) -> String {

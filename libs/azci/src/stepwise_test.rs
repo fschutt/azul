@@ -1,13 +1,14 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 
-fn workspace(name: &str) -> Workspace {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn workspace(name: &str) -> Held<Workspace> {
+    let root = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-tests")
-        .join(format!("stepwise-{name}-{}-{}", std::process::id(), now_ms()));
-    let store = Store { root };
+        .join(format!("stepwise-{name}-{}-{}", std::process::id(), now_ms())));
+    let store = Store { root: root.to_path_buf() };
     let job = store.create(&Spec::default()).expect("a job");
     fs::write(job.work().join("generated.txt"), "made by the run").expect("a file of the run");
-    Workspace { job }
+    Held::new(Workspace { job }, root)
 }
 
 #[test]

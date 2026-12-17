@@ -1,13 +1,14 @@
-use std::{fs, path::PathBuf};
+use std::fs;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::step_plan::Scope;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-step-adapter-{name}"));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn spec() -> StepSpec {

@@ -3,7 +3,8 @@ use crate::mesh::net::scratch;
 
 #[test]
 fn a_key_file_round_trips_and_is_closed_to_others() {
-    let home = Home::at(scratch("keys-file"));
+    let keep1 = scratch("keys-file");
+    let home = Home::at(keep1.to_path_buf());
     let first = load_or_create(&home).unwrap();
     let again = load_or_create(&home).unwrap();
     assert_eq!(first.id_hex(), again.id_hex());
@@ -30,7 +31,8 @@ fn a_signature_belongs_to_its_domain_and_its_message() {
 
 #[test]
 fn the_owner_key_is_a_file_of_its_own() {
-    let home = Home::at(scratch("keys-owner"));
+    let keep2 = scratch("keys-owner");
+    let home = Home::at(keep2.to_path_buf());
     assert!(load_owner(&home).unwrap().is_none());
     let owner = create_owner(&home).unwrap();
     let loaded = load_owner(&home).unwrap().unwrap();
@@ -51,7 +53,8 @@ fn a_damaged_key_file_is_an_error_not_a_crash() {
 #[test]
 fn a_key_file_with_a_bit_of_the_group_or_the_others_is_refused_by_name_and_mode() {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
-    let home = Home::at(scratch("keys-mode"));
+    let keep3 = scratch("keys-mode");
+    let home = Home::at(keep3.to_path_buf());
     let first = load_or_create(&home).unwrap();
     create_owner(&home).unwrap();
     for mode in [0o644, 0o640, 0o604, 0o660] {
@@ -72,7 +75,8 @@ fn a_key_file_with_a_bit_of_the_group_or_the_others_is_refused_by_name_and_mode(
 #[test]
 fn the_folder_of_the_keys_is_closed_to_other_users_at_every_open() {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
-    let home = Home::at(scratch("keys-dir-mode"));
+    let keep4 = scratch("keys-dir-mode");
+    let home = Home::at(keep4.to_path_buf());
     load_or_create(&home).unwrap();
     std::fs::set_permissions(&home.dir, Permissions::from_mode(0o755)).unwrap();
     load_or_create(&home).unwrap();

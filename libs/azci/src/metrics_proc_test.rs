@@ -3,11 +3,12 @@
 use std::time::Instant;
 
 use super::*;
+use crate::scratch::Scratch;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-proc-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn stat_text(pid: u32, name: &str, state: char, ppid: u32, flt: (u64, u64), cpu: (u64, u64, u64, u64), threads: u32) -> String {
@@ -73,7 +74,7 @@ fn write(path: &Path, text: &str) {
 
 /// A /proc with the step (100, with a child 101), a process that is none of its business (200) and the
 /// machine's files.
-fn fake_proc(name: &str) -> PathBuf {
+fn fake_proc(name: &str) -> Scratch {
     let root = folder(name);
     write(&root.join("100/stat"), &stat_text(100, "wasmer run", 'S', 1, (500, 20), (300, 100, 50, 25), 12));
     write(&root.join("100/status"), "VmHWM:\t300000 kB\nVmRSS:\t200000 kB\nThreads:\t12\n");
@@ -133,14 +134,16 @@ fn a_step_is_the_process_and_what_it_started_and_nothing_else() {
 #[test]
 fn a_process_that_is_gone_gives_no_sample() {
     let root = fake_proc("gone");
-    let mut reader = Reader::with_root(&root, 4242, &folder("gone-work"), 100, 0);
+    let keep1 = folder("gone-work");
+    let mut reader = Reader::with_root(&root, 4242, &keep1, 100, 0);
     assert_eq!(reader.read(1), None);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn the_real_process_has_memory_threads_and_open_files() {
-    let mut reader = Reader::new(std::process::id(), &folder("real-work"), 0);
+    let keep2 = folder("real-work");
+    let mut reader = Reader::new(std::process::id(), &keep2, 0);
     let sample = reader.read(1000).unwrap();
     assert!(sample.rss_kb > 0 && sample.threads >= 1 && sample.procs >= 1 && sample.open_fds >= 3, "{sample:?}");
     assert!(sample.rss_peak_kb >= sample.rss_kb);
@@ -150,7 +153,8 @@ fn the_real_process_has_memory_threads_and_open_files() {
 #[test]
 fn a_real_process_is_read_with_ps() {
     let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
-    let mut reader = Reader::new(child.id(), &folder("ps-work"), 0);
+    let keep3 = folder("ps-work");
+    let mut reader = Reader::new(child.id(), &keep3, 0);
     let sample = reader.read(1000);
     let _ = child.kill();
     let _ = child.wait();
@@ -173,7 +177,8 @@ fn thread_cpu_ns() -> u64 {
 #[cfg(unix)]
 #[test]
 fn a_sample_costs_under_one_percent_of_a_core_at_one_sample_a_second() {
-    let mut reader = Reader::new(std::process::id(), &folder("cost-work"), 0);
+    let keep4 = folder("cost-work");
+    let mut reader = Reader::new(std::process::id(), &keep4, 0);
     // every sample reads the parent number of every process to find the children: that part grows with the number of processes of the
     // machine and with a debug build, so it is measured here, in the same run, and the rest is held to the budget
     let scan_ns = (0..5)

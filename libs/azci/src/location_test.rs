@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 use std::{
     io::{Read, Write},
@@ -106,10 +107,10 @@ fn serve(files: Vec<(Option<&'static str>, &'static str)>) -> (String, thread::J
     (base, handle)
 }
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-location-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 #[test]

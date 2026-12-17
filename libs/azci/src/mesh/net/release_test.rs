@@ -128,20 +128,21 @@ fn a_file_of_a_package_manager_is_not_replaced() {
 }
 
 /// A mesh of one with a founder, and a file that looks like a program of 2 MB.
-fn founded(name: &str) -> (Home, Owner, PathBuf) {
-    let home = Home::at(scratch(name));
+fn founded(name: &str) -> (Home, Owner, PathBuf, crate::scratch::Scratch) {
+    let keep1 = scratch(name);
+    let home = Home::at(keep1.to_path_buf());
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
     devices::found(&home, &owner, &founder, "pc").unwrap();
     let file = home.dir.join("azci-x86_64-unknown-linux-musl");
     let mut bytes = b"\x7fELF".to_vec();
     bytes.resize(2 << 20, 7);
     fs::write(&file, bytes).unwrap();
-    (home, owner, file)
+    (home, owner, file, keep1)
 }
 
 #[test]
 fn the_founder_publishes_and_every_record_is_found_again() {
-    let (home, owner, file) = founded("release-publish");
+    let (home, owner, file, _kept) = founded("release-publish");
     let keys = owner_keys(&owner);
     let (envelope, published) = publish(&home, &owner, &file, "0.1.1", "x86_64-unknown-linux-musl").unwrap();
     assert_eq!(published.size, 2 << 20);
@@ -158,7 +159,7 @@ fn the_founder_publishes_and_every_record_is_found_again() {
 
 #[test]
 fn the_file_of_each_processor_level_is_its_own_record() {
-    let (home, owner, file) = founded("release-levels");
+    let (home, owner, file, _kept) = founded("release-levels");
     let keys = owner_keys(&owner);
     let (v2, v3) = ("x86_64-unknown-linux-musl-x86-64-v2", "x86_64-unknown-linux-musl-x86-64-v3");
     publish(&home, &owner, &file, "0.1.1", v2).unwrap();
@@ -176,7 +177,7 @@ fn the_file_of_each_processor_level_is_its_own_record() {
 
 #[test]
 fn an_older_version_is_not_published_over_a_newer_one() {
-    let (home, owner, file) = founded("release-older");
+    let (home, owner, file, _kept) = founded("release-older");
     publish(&home, &owner, &file, "0.2.0", "x86_64-unknown-linux-musl").unwrap();
     assert!(publish(&home, &owner, &file, "0.1.9", "x86_64-unknown-linux-musl").unwrap_err().contains("older"));
     assert!(publish(&home, &owner, &file, "0.2.0", "x86_64-unknown-linux-musl").is_ok(), "the same version again replaces the file");
@@ -184,7 +185,7 @@ fn an_older_version_is_not_published_over_a_newer_one() {
 
 #[test]
 fn a_file_that_is_no_program_or_not_the_size_of_one_is_not_published() {
-    let (home, owner, file) = founded("release-refuse");
+    let (home, owner, file, _kept) = founded("release-refuse");
     let script = home.dir.join("script");
     let mut bytes = b"#!/b".to_vec();
     bytes.resize(2 << 20, b'x');
@@ -201,7 +202,7 @@ fn a_file_that_is_no_program_or_not_the_size_of_one_is_not_published() {
 
 #[test]
 fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
-    let (home, owner, file) = founded("release-keep");
+    let (home, owner, file, _kept) = founded("release-keep");
     let (_, newest) = publish(&home, &owner, &file, "0.3.0", "x86_64-unknown-linux-musl").unwrap();
     let old = release("0.2.0");
     let envelope = old.sign(&owner).unwrap();

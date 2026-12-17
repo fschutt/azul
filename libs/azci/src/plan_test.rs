@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::{expr::Context, workflow::Options};
 use std::path::PathBuf;
 
@@ -135,11 +136,11 @@ fn a_network_file_that_is_too_large_is_refused() {
     assert!(FakeNetwork::parse(&big, "n.toml").unwrap_err().contains("larger than"));
 }
 
-fn scratch_folder(name: &str) -> PathBuf {
+fn scratch_folder(name: &str) -> Scratch {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-plan-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch::new(dir)
 }
 
 #[test]
@@ -1364,7 +1365,7 @@ jobs:
 /// The plan of `DISPATCH_FLOW` with the arguments of `azci plan` after the file name.
 fn plan_of_file(extra: &[&str]) -> Result<Plan, String> {
     let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
-    let folder = checkout().join(format!("target/azci-plan-event-{}-{thread}", std::process::id()));
+    let folder = Scratch::new(checkout().join(format!("target/azci-plan-event-{}-{thread}", std::process::id())));
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("f.yml");
     fs::write(&file, DISPATCH_FLOW).unwrap();

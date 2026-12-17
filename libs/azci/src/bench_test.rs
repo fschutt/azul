@@ -1,8 +1,9 @@
 use super::*;
+use crate::scratch::Scratch;
 
 /// A folder name under the target folder of the crate, which no test creates for the machine test.
-fn scratch(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-bench-{name}"))
+fn scratch(name: &str) -> Scratch {
+    Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-bench-{name}")))
 }
 
 fn prices() -> Prices {
@@ -92,7 +93,8 @@ fn a_result_file_says_where_it_ran() {
 
 #[test]
 fn the_machine_is_described() {
-    let store = crate::job::Store { root: scratch("no-store-here") };
+    let kept = scratch("no-store-here");
+    let store = crate::job::Store { root: kept.to_path_buf() };
     let value = machine(&store, "wasmer:cranelift");
     for key in ["cpu_model", "cores_logical", "cores_physical", "ram_mb", "kernel", "os", "arch", "wasmer", "engine"] {
         assert!(!value[key].is_null(), "{key}");

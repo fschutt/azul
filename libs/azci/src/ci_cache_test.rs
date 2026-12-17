@@ -1,15 +1,16 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::{ci_run::{CacheUse, Fate}, dircache::DirCache};
 
 fn c(n: u64) -> Code {
     Code::from_value(n).unwrap()
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-ci-cache-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn put(root: &Path, name: &str, text: &str) {
@@ -163,7 +164,7 @@ fn a_folder_that_is_not_a_checkout_says_so() {
 // ---------------------------------------------------------------------------------------------------------------
 // the memory on disk
 
-fn files_in(name: &str) -> (Files, PathBuf) {
+fn files_in(name: &str) -> (Files, Scratch) {
     let root = scratch(name);
     let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string() };
     (files, root)
@@ -179,7 +180,7 @@ fn printed(id: &str) -> Entry {
 
 #[test]
 fn a_job_that_passed_is_recalled_on_the_node_that_ran_it() {
-    let (memory, _) = files_in("recall");
+    let (memory, _root) = files_in("recall");
     let build = printed("build");
     assert_eq!(memory.recall("here", &build), None);
     memory.remember("here", &build, &passed(11, None));
@@ -192,13 +193,13 @@ fn a_job_that_passed_is_recalled_on_the_node_that_ran_it() {
 
 #[test]
 fn a_job_that_failed_or_has_no_print_is_not_remembered() {
-    let (memory, _) = files_in("forget");
+    let (memory, _root) = files_in("forget");
     let build = printed("build");
     memory.remember("here", &build, &Done { end: Final::Failed("step 1".to_string()), ..passed(11, None) });
     assert_eq!(memory.recall("here", &build), None);
     memory.remember("here", &entry("lint", &[]), &passed(12, None));
     assert_eq!(memory.last_node(&entry("lint", &[])), None);
-    let (none, _) = files_in("forget-plan");
+    let (none, _root) = files_in("forget-plan");
     let plan_only = Files { run: None, ..none };
     plan_only.remember("here", &build, &passed(11, None));
     assert_eq!(plan_only.recall("here", &build), None, "a plan that is only shown remembers no job");
@@ -229,7 +230,7 @@ fn what_a_job_uploaded_must_still_be_there_to_be_recalled_and_is_linked_into_the
 
 #[test]
 fn the_node_that_ran_a_job_last_is_known_by_its_file_and_id() {
-    let (memory, _) = files_in("last");
+    let (memory, _root) = files_in("last");
     let build = printed("build");
     assert_eq!(memory.last_node(&build), None);
     memory.remember("box", &build, &passed(11, None));
@@ -245,7 +246,7 @@ fn the_node_that_ran_a_job_last_is_known_by_its_file_and_id() {
 
 #[test]
 fn the_oldest_records_of_a_node_go_when_there_are_too_many() {
-    let (memory, _) = files_in("trim");
+    let (memory, _root) = files_in("trim");
     let dir = memory.of_node("here");
     fs::create_dir_all(&dir).unwrap();
     for n in 0..MOST_RECORDS + 3 {

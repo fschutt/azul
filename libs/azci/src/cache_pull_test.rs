@@ -2,21 +2,22 @@
 //! requests of the store in the mode of the pull. The shared cache is a store in this process that is not trusted, so every entry it answers
 //! is judged as a build judges it; no request leaves the process.
 
-use std::{fs, path::PathBuf};
+use std::fs;
 
 use azul_crypto::hash::HashRole;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     cache::{blob_id, id_of, Meta, Output, Producer, Signer},
     cache_trust::{sign_entry, Pool, Signing},
 };
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pull-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn key_of(text: &str) -> String {
@@ -109,7 +110,7 @@ struct World {
     outsider: Signing,
     net: Arc<Net>,
     rows: Vec<IndexRow>,
-    dir: PathBuf,
+    dir: Scratch,
 }
 
 fn data_of(name: &str) -> Vec<u8> {
@@ -552,10 +553,12 @@ impl Sender for Recorder {
 fn the_entry_requests_of_a_pull_carry_pull_1_and_the_list_is_asked_in_pages() {
     let urls = Arc::new(Mutex::new(Vec::new()));
     let remote = Remote { url: "https://cache.test".to_string(), seconds: 4 };
-    let store = |name: &str| HttpStore::new(remote.clone(), &folder(name), true, None, false).with_sender(Box::new(Recorder { urls: urls.clone(), body: b"[]".to_vec() }));
+    let store = |held: &Scratch| HttpStore::new(remote.clone(), held, true, None, false).with_sender(Box::new(Recorder { urls: urls.clone(), body: b"[]".to_vec() }));
     let key = key_of("k");
-    assert!(store("plain").entries(&key).unwrap().is_empty());
-    let pulling = store("pulling").for_pull();
+    let plain_folder = folder("plain");
+    assert!(store(&plain_folder).entries(&key).unwrap().is_empty());
+    let pulling_folder = folder("pulling");
+    let pulling = store(&pulling_folder).for_pull();
     assert!(pulling.entries(&key).unwrap().is_empty());
     assert!(pulling.index_text(None, 500).unwrap().is_some());
     assert!(pulling.index_text(Some("k:s"), 2).unwrap().is_some());

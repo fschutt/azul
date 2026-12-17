@@ -1,10 +1,11 @@
 use super::*;
+use crate::scratch::Scratch;
 
 /// A folder of one test, in the target folder of the build (never in the temporary folder of the system).
-fn work(name: &str) -> PathBuf {
+fn work(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-kvm-{name}-{}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn wants(script: &str) -> Vec<(String, Want)> {
@@ -236,7 +237,8 @@ fn places(dir: &Path, device: bool, cpu: &str) -> Places {
 
 #[test]
 fn a_device_that_opens_is_usable() {
-    let probe = probe_at(&places(&work("probe-usable"), true, CPU_INTEL));
+    let keep1 = work("probe-usable");
+    let probe = probe_at(&places(&keep1, true, CPU_INTEL));
     assert_eq!((probe.device, probe.opens, probe.usable), (true, Some(true), true));
     assert_eq!((probe.cpu, probe.hypervisor), (Some(true), Some(false)));
     assert!(probe.why.contains("opens for reading and writing"), "{}", probe.why);
@@ -244,17 +246,21 @@ fn a_device_that_opens_is_usable() {
 
 #[test]
 fn no_device_says_why_from_the_cpu_flags() {
-    let intel = probe_at(&places(&work("probe-module"), false, CPU_INTEL));
+    let keep2 = work("probe-module");
+    let intel = probe_at(&places(&keep2, false, CPU_INTEL));
     assert_eq!((intel.device, intel.opens, intel.usable), (false, None, false));
     assert!(intel.why.contains("module kvm_intel or kvm_amd is not loaded"), "{}", intel.why);
-    let guest = probe_at(&places(&work("probe-nested"), false, CPU_GUEST));
+    let keep3 = work("probe-nested");
+    let guest = probe_at(&places(&keep3, false, CPU_GUEST));
     assert_eq!((guest.cpu, guest.hypervisor), (Some(false), Some(true)));
     assert!(guest.why.contains("nested virtualisation is off"), "{}", guest.why);
-    let plain = probe_at(&places(&work("probe-plain"), false, CPU_PLAIN));
+    let keep4 = work("probe-plain");
+    let plain = probe_at(&places(&keep4, false, CPU_PLAIN));
     assert!(plain.why.contains("no vmx or svm flag"), "{}", plain.why);
     // another system: no flags to read
-    let mut other = places(&work("probe-other"), false, CPU_PLAIN);
-    other.cpuinfo = work("probe-other").join("there-is-no-such-file");
+    let keep5 = work("probe-other");
+    let mut other = places(&keep5, false, CPU_PLAIN);
+    other.cpuinfo = keep5.join("there-is-no-such-file");
     let probe = probe_at(&other);
     assert_eq!((probe.cpu, probe.hypervisor), (None, None));
     assert_eq!(probe.why, "there is no /dev/kvm on this machine");
@@ -549,8 +555,10 @@ fn a_qemu_that_refuses_kvm_gives_its_first_line_cleaned_and_cut() {
     assert_eq!(report.code(), 1);
     assert_eq!(stand_in::leftovers(&root), Vec::<String>::new());
 
-    let path = stand_in::program(&work("refuses-long"), "printf 'bad\\033[31mcolour %0300d\\n' 0 >&2\nexit 1\n");
-    let report = stand_in::run(&work("refuses-long"), &path, &stand_in::fake(&work("refuses-long"), true), false, Duration::from_secs(10));
+    let keep6 = work("refuses-long");
+    let path = stand_in::program(&keep6, "printf 'bad\\033[31mcolour %0300d\\n' 0 >&2\nexit 1\n");
+    let keep7 = work("refuses-long");
+    let report = stand_in::run(&keep7, &path, &stand_in::fake(&keep7, true), false, Duration::from_secs(10));
     let Boot::Failed(why) = &report.boot else { panic!("{:?}", report.boot) };
     let line = why.rsplit_once(": ").unwrap().1;
     assert!(!line.contains('\u{1b}') && line.starts_with("bad[31mcolour 000"), "{why:?}");
@@ -573,7 +581,8 @@ fn a_qemu_that_is_not_there_or_a_machine_without_the_device_is_not_run() {
     fs::write(plain.join(QEMU), "x").unwrap();
     assert_eq!(find_on_path(QEMU, plain.as_os_str()), None);
 
-    let no_device = self_test(&root, &path, &stand_in::fake(&work("not-run-nodev"), false), false, Duration::from_secs(1));
+    let keep8 = work("not-run-nodev");
+    let no_device = self_test(&root, &path, &stand_in::fake(&keep8, false), false, Duration::from_secs(1));
     assert_eq!(no_device.boot, Boot::NotRun("no /dev/kvm on this machine".to_string()));
     assert!(no_device.text().contains("boot with KVM: not run: no /dev/kvm on this machine"), "{}", no_device.text());
     assert!(!root.join("kvm-test").exists(), "no guest was started, so there is no folder");
@@ -700,7 +709,8 @@ fn setup_and_teardown_print_fixed_lines_and_azci_runs_none() {
     for bad in ["", "Root", "1a", "a b", "a;b", "$(x)", "-r", long.as_str()] {
         assert!(!valid_user(bad), "{bad}");
     }
-    let store = Store { root: work("verbs") };
+    let kept = work("verbs");
+    let store = Store { root: kept.to_path_buf() };
     let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(command(&store, &args(&["setup", "--print"])).unwrap(), 0);
     assert_eq!(command(&store, &args(&["teardown", "--print", "--user", "bob"])).unwrap(), 0);

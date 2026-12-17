@@ -5,6 +5,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     catalogue::Catalogue,
     check,
@@ -137,7 +138,7 @@ fn a_job_is_picked_by_its_code() {
 #[test]
 fn explain_reads_a_run_from_its_file_and_says_what_each_looks_for() {
     use crate::metrics_db::Db;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-explain-{}", std::process::id()));
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-explain-{}", std::process::id())));
     let file = root.join("r1-1").join("metrics.sqlite");
     let recorder = Recorder::new("r1-1", vec![Box::new(Db::open(&file).unwrap()) as Box<dyn Sink>], Vec::new(), 1);
     recorder.workaround("one", 2, "apt-from-store", 0);

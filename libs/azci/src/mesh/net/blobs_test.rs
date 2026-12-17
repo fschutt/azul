@@ -16,7 +16,8 @@ fn an_id_is_the_sha384_of_the_bytes() {
 
 #[test]
 fn the_store_keeps_by_hash_and_cuts_back_the_oldest_first() {
-    let store = BlobStore::open(scratch("blobs-store").join("b")).unwrap();
+    let keep1 = scratch("blobs-store");
+    let store = BlobStore::open(keep1.join("b")).unwrap();
     let first = store.put(&[1u8; 1000]).unwrap();
     let second = store.put(&[2u8; 1000]).unwrap();
     assert_eq!(store.put(&[1u8; 1000]).unwrap(), first, "the same bytes are one file");
@@ -32,7 +33,7 @@ fn the_store_keeps_by_hash_and_cuts_back_the_oldest_first() {
     make_room(&store, 10, 1 << 30, &keep).unwrap();
 }
 
-fn tree(name: &str) -> (std::path::PathBuf, Vec<String>) {
+fn tree(name: &str) -> (crate::scratch::Scratch, Vec<String>) {
     let top = scratch(name);
     fs::create_dir_all(top.join("sub")).unwrap();
     fs::write(top.join("a.txt"), b"same").unwrap();
@@ -57,7 +58,8 @@ fn a_tree_becomes_a_manifest_and_comes_out_the_same() {
     assert_eq!(Manifest::parse(&manifest.to_bytes()).unwrap(), manifest);
     assert_eq!(manifest.wants().len(), 2, "two files with the same bytes are one want (and the script is the other)");
     assert_eq!(paths.len(), 2);
-    let store = BlobStore::open(scratch("blobs-tree-store")).unwrap();
+    let keep2 = scratch("blobs-tree-store");
+    let store = BlobStore::open(keep2.to_path_buf()).unwrap();
     for (id, path) in &paths {
         assert_eq!(&store.put(&fs::read(path).unwrap()).unwrap(), id);
     }
@@ -94,7 +96,8 @@ fn nothing_is_written_through_a_link() {
     let out = scratch("blobs-link");
     let elsewhere = scratch("blobs-link-elsewhere");
     std::os::unix::fs::symlink(&elsewhere, out.join("door")).unwrap();
-    let store = BlobStore::open(scratch("blobs-link-store")).unwrap();
+    let keep3 = scratch("blobs-link-store");
+    let store = BlobStore::open(keep3.to_path_buf()).unwrap();
     let id = store.put(b"x").unwrap();
     let manifest = Manifest { entries: vec![Entry { path: "door/file".to_string(), id, size: 1, exec: false, link: None }] };
     let error = materialize(&manifest, &store, &out).unwrap_err();
@@ -104,7 +107,8 @@ fn nothing_is_written_through_a_link() {
 
 #[test]
 fn a_part_that_goes_out_of_scope_before_its_release_is_taken_away() {
-    let store = BlobStore::open(scratch("blobs-part-guard")).unwrap();
+    let keep4 = scratch("blobs-part-guard");
+    let store = BlobStore::open(keep4.to_path_buf()).unwrap();
     let start = store.usage();
     for _ in 0..20 {
         let part = Part::new(store.part_path("sha384:aa"));
@@ -123,7 +127,8 @@ fn a_part_that_goes_out_of_scope_before_its_release_is_taken_away() {
 
 #[test]
 fn two_parts_of_one_id_have_names_of_their_own() {
-    let store = BlobStore::open(scratch("blobs-part-names")).unwrap();
+    let keep5 = scratch("blobs-part-names");
+    let store = BlobStore::open(keep5.to_path_buf()).unwrap();
     let first = store.part_path("sha384:aa");
     let second = store.part_path("sha384:aa");
     assert_ne!(first, second);

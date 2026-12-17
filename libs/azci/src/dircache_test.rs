@@ -1,10 +1,11 @@
 use super::*;
+use crate::scratch::Scratch;
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-dircache-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn put(root: &Path, name: &str, text: &str) {
@@ -62,7 +63,8 @@ fn hash_files_in_a_key_is_put_in_and_the_rest_of_the_text_stays() {
 #[test]
 fn a_key_that_was_saved_is_found_exactly_and_by_a_restore_key() {
     let work = scratch("lookup-work");
-    let cache = DirCache { root: scratch("lookup-cache") };
+    let kept = scratch("lookup-cache");
+    let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "deps/a.txt", "hello");
     let paths = words(&["deps"]);
     assert_eq!(cache.lookup("deps-1", &words(&["deps-"]), &paths), Hit::Miss);
@@ -78,7 +80,8 @@ fn a_key_that_was_saved_is_found_exactly_and_by_a_restore_key() {
 #[test]
 fn the_newest_entry_of_a_restore_key_wins() {
     let work = scratch("newest-work");
-    let cache = DirCache { root: scratch("newest-cache") };
+    let kept = scratch("newest-cache");
+    let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "d/f", "1");
     let paths = words(&["d"]);
     cache.save("k-a", &paths, &work, 1 << 20).unwrap();
@@ -95,7 +98,8 @@ fn the_newest_entry_of_a_restore_key_wins() {
 #[test]
 fn an_entry_is_put_back_as_it_was_saved() {
     let work = scratch("back-work");
-    let cache = DirCache { root: scratch("back-cache") };
+    let kept = scratch("back-cache");
+    let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "deps/a.txt", "hello");
     put(&work, "deps/inner/b.txt", "world!");
     put(&work, "single.bin", "xyz");
@@ -112,7 +116,8 @@ fn an_entry_is_put_back_as_it_was_saved() {
 #[test]
 fn a_link_is_kept_as_a_link() {
     let work = scratch("link-work");
-    let cache = DirCache { root: scratch("link-cache") };
+    let kept = scratch("link-cache");
+    let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "d/real", "data");
     std::os::unix::fs::symlink("real", work.join("d/link")).unwrap();
     cache.save("k", &words(&["d"]), &work, 1 << 20).unwrap();
@@ -124,7 +129,8 @@ fn a_link_is_kept_as_a_link() {
 #[test]
 fn a_key_is_saved_once_and_only_what_is_there_and_not_too_big() {
     let work = scratch("save-work");
-    let cache = DirCache { root: scratch("save-cache") };
+    let kept = scratch("save-cache");
+    let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "a/f", "12345");
     let paths = words(&["a"]);
     assert_eq!(cache.save("k", &words(&["missing"]), &work, 100), Ok(Saved::Absent));
@@ -145,7 +151,8 @@ fn a_key_is_saved_once_and_only_what_is_there_and_not_too_big() {
 #[test]
 fn the_entries_used_longest_ago_go_first_when_the_folder_is_too_large() {
     let work = scratch("trim-work");
-    let cache = DirCache { root: scratch("trim-cache") };
+    let kept = scratch("trim-cache");
+    let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "a/f", "1234567890");
     let paths = words(&["a"]);
     for key in ["k-old", "k-mid", "k-new"] {
@@ -169,7 +176,7 @@ fn a_listing_works_out_a_digest_once() {
     put(&root, "Cargo.lock", "two");
     assert_eq!(listing.hash_files(&words(&["Cargo.lock"])), first, "the same patterns are not read again");
     assert_ne!(Listing::new(&root).hash_files(&words(&["Cargo.lock"])), first);
-    assert_eq!(listing.root(), root);
+    assert_eq!(listing.root(), root.as_path());
 }
 
 #[test]

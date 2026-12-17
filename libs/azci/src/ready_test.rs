@@ -2,10 +2,11 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     catalogue::Catalogue,
     check::check,
@@ -27,8 +28,8 @@ fn report_of(text: &str, root: Option<&Path>) -> crate::check::Report {
     check(&workflow, &Catalogue::default(), root)
 }
 
-fn checkout(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ready-{name}-{}", std::process::id()));
+fn checkout(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ready-{name}-{}", std::process::id())));
     for (file, text) in files {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

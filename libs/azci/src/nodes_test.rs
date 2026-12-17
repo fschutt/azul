@@ -1,12 +1,13 @@
 use std::{fs, path::PathBuf};
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::job::{Job, Spec};
 
-fn store(name: &str) -> Store {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-nodes-{name}-{}", std::process::id()));
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-nodes-{name}-{}", std::process::id())));
     fs::create_dir_all(root.join("nodes")).unwrap();
-    Store { root }
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 fn ssh_node(store: &Store, name: &str) {

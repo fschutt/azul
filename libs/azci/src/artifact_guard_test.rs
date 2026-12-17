@@ -1,12 +1,13 @@
 use super::*;
+use crate::scratch::Scratch;
 
 /// A folder of its own for one test.
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-guard-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(folder.join("blobs")).unwrap();
     fs::create_dir_all(folder.join("cache")).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 /// A stored file `blobs/sha384-<hex>` with these bytes, named by the digest of the bytes as the store names it.

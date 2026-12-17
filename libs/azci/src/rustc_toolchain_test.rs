@@ -3,15 +3,16 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::scratch::Scratch;
 
 const HOST: &str = "x86_64-unknown-linux-gnu";
 const OTHER: &str = "aarch64-unknown-linux-gnu";
 
 /// A folder for one test, below the target folder of the build.
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tc-{name}-{}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
-    fs::canonicalize(&path).unwrap()
+    Scratch::new(fs::canonicalize(&path).unwrap())
 }
 
 fn write(path: &Path, text: &str) {

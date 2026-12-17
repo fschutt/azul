@@ -4,14 +4,15 @@
 use std::{fs, path::Path, sync::Arc};
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::metrics::{Ring, Sample, DEFAULT_RING_BYTES};
 
 const BASE: u64 = 1_700_000_000_000;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-flow-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn sample(t: u64) -> Sample {

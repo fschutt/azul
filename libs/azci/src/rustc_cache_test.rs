@@ -3,6 +3,7 @@
 //! a compile that fails, a secret in the messages) with a rustc that is a shell script.
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     cache::{serve, Transport},
     cache_trust,
@@ -242,6 +243,7 @@ exit 0
 
 struct Bench {
     folder: PathBuf,
+    _held: Scratch,
     script: String,
     out_dir: PathBuf,
     source: PathBuf,
@@ -251,9 +253,9 @@ struct Bench {
 
 impl Bench {
     fn new(name: &str) -> Bench {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-rc-{name}-{}", std::process::id()));
-        fs::create_dir_all(folder.join("src")).unwrap();
-        let folder = fs::canonicalize(&folder).unwrap();
+        let held = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-rc-{name}-{}", std::process::id())));
+        fs::create_dir_all(held.join("src")).unwrap();
+        let folder = fs::canonicalize(&held).unwrap();
         let out_dir = folder.join("target/debug/deps");
         fs::create_dir_all(&out_dir).unwrap();
         let count = folder.join("count");
@@ -299,7 +301,7 @@ impl Bench {
             ],
         };
         let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), Vec::new(), false);
-        Bench { script: script_path.display().to_string(), folder, out_dir, source, config, chain }
+        Bench { script: script_path.display().to_string(), folder, _held: held, out_dir, source, config, chain }
     }
 
     fn args(&self) -> Vec<String> {

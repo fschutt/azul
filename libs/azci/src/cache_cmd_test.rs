@@ -1,6 +1,7 @@
 //! `cache suggest`: which folders of a workflow are worth a cache, and which are already kept.
 
 use super::*;
+use crate::scratch::Scratch;
 
 fn flow(text: &str) -> Workflow {
     workflow::read(text, "test.yml", &workflow::Options::default()).unwrap()
@@ -105,7 +106,7 @@ fn a_job_that_already_keeps_the_folder_is_marked() {
 
 #[test]
 fn the_key_files_are_looked_for_at_the_top_of_the_checkout() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-suggest-{}", std::process::id()));
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-suggest-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("package-lock.json"), "{}").unwrap();
     fs::write(dir.join("requirements-dev.txt"), "").unwrap();

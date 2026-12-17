@@ -84,7 +84,8 @@ fn the_other_firewalls_are_read_too() {
 
 #[test]
 fn the_record_says_what_was_applied() {
-    let home = Home::at(scratch("fw-record"));
+    let keep1 = scratch("fw-record");
+    let home = Home::at(keep1.to_path_buf());
     assert_eq!(Record::read(&home), None);
     let record = Record { backend: Backend::Ufw, level: Level::Blocked, applied: Some(rule(7477, &["192.168.1.0/24", "10.0.0.0/8"])), wanted: Some(rule(7480, &["192.168.1.0/24"])) };
     record.write(&home);
@@ -116,7 +117,8 @@ fn the_flag_names_ask_yes_or_no() {
 
 #[test]
 fn the_line_is_what_a_person_types() {
-    let home = Home::at(scratch("fw-line"));
+    let keep2 = scratch("fw-line");
+    let home = Home::at(keep2.to_path_buf());
     let exe = Path::new("/opt/my tools/azci");
     let mac = Path::new("/usr/libexec/ApplicationFirewall/socketfilterfw");
     let sys = |os, root| Sys { os, path: None, vars: Vec::new(), root, terminal: false, exe, ufw_conf: Path::new("/none"), socketfilterfw: mac, home: &home };
@@ -367,7 +369,7 @@ if [ -e "$FAKE_DIR/ifconfig.out" ]; then while IFS= read -r l; do printf '%s\n' 
     }
 
     pub struct Bed {
-        pub dir: PathBuf,
+        pub dir: crate::scratch::Scratch,
         pub home: Home,
         pub exe: PathBuf,
         pub conf: PathBuf,

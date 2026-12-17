@@ -3,6 +3,7 @@ use std::{io::Cursor, path::PathBuf};
 use azul_crypto::compat::sha256;
 
 use super::*;
+use crate::scratch::Scratch;
 
 /// The package that `wasmer package build` (7.6.0) made of two small modules, `first` and `second`: `testdata/two-atoms.webc`.
 /// The numbers are what python3's hashlib says of the two modules.
@@ -214,8 +215,8 @@ fn read_bytes(bytes: Vec<u8>) -> Result<Package, String> {
     read(&mut Cursor::new(bytes), length)
 }
 
-fn folder(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-atoms-{name}-{}", std::process::id()))
+fn folder(name: &str) -> Scratch {
+    Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-atoms-{name}-{}", std::process::id())))
 }
 
 #[test]

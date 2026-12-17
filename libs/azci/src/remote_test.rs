@@ -1,16 +1,19 @@
 use std::process::Command;
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::clock::now_ms;
 
-fn scratch(name: &str) -> std::path::PathBuf {
+fn scratch(name: &str) -> Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("remote-{name}-{}-{}", std::process::id(), now_ms()));
     fs::create_dir_all(&root).unwrap();
-    root
+    Scratch::new(root)
 }
 
-fn job_in(name: &str) -> Job {
-    Store { root: scratch(name) }.create(&Spec { command: "echo hi".to_string(), ..Spec::default() }).unwrap()
+fn job_in(name: &str) -> Held<Job> {
+    let root = scratch(name);
+    let job = Store { root: root.to_path_buf() }.create(&Spec { command: "echo hi".to_string(), ..Spec::default() }).unwrap();
+    Held::new(job, root)
 }
 
 #[test]
@@ -58,7 +61,8 @@ fn a_job_for_a_member_is_a_copy_of_the_checkout_with_its_list_and_its_record() {
     fs::write(checkout.join("src/b.txt"), "two").unwrap();
     fs::write(checkout.join("untracked.txt"), "three").unwrap();
     git(&["add", "a.txt", "src/b.txt"]);
-    let store = Store { root: scratch("prepare") };
+    let kept = scratch("prepare");
+    let store = Store { root: kept.to_path_buf() };
     let out = scratch("prepare-out");
     let job = prepare(&store, "box", &Spec { command: "make".to_string(), ..Spec::default() }, Some(&out), &checkout).unwrap();
     assert_eq!(fs::read_to_string(job.work().join("src/b.txt")).unwrap(), "two");

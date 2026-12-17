@@ -1,16 +1,18 @@
 use super::*;
+use crate::scratch::Held;
 use crate::mesh::net::{
     keys::{Identity, Owner},
     scratch,
 };
 
 /// A home with a network of this name: this machine holds the owner key.
-fn home_in(folder: &str, network: &str) -> Home {
-    let home = Home::at(scratch(folder));
+fn home_in(folder: &str, network: &str) -> Held<Home> {
+    let keep1 = scratch(folder);
+    let home = Home::at(keep1.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
     let owner = keys::create_owner(&home).unwrap();
     devices::found_named(&home, &owner, &identity, "pc", network).unwrap();
-    home
+    Held::new(home, keep1)
 }
 
 #[test]
@@ -28,7 +30,8 @@ fn the_summary_names_the_network_its_short_id_and_its_machines() {
 
 #[test]
 fn a_machine_in_no_network_has_no_summary() {
-    let home = Home::at(scratch("network-none"));
+    let keep2 = scratch("network-none");
+    let home = Home::at(keep2.to_path_buf());
     assert!(summary(&home).unwrap().is_none());
 }
 

@@ -3,12 +3,13 @@ use std::{fs, path::PathBuf};
 use tar::{Builder, EntryType, Header};
 
 use super::*;
+use crate::scratch::Scratch;
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-safe-tar-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 /// One entry written by hand: the name, the kind and the link text go into the header as they are, so that a name that the
@@ -112,7 +113,8 @@ fn a_name_with_dots_or_a_root_is_refused_by_name_and_the_folder_above_is_untouch
     header.set_mode(0o644);
     header.set_cksum();
     let bytes = stream(|b| b.append_data(&mut header, &long, &b""[..]).unwrap());
-    let error = unpack(&bytes[..], &scratch("name-long"), 0o022, Limits::default()).unwrap_err();
+    let keep1 = scratch("name-long");
+    let error = unpack(&bytes[..], &keep1, 0o022, Limits::default()).unwrap_err();
     assert!(error.contains(&format!("the name is over {MAX_NAME_BYTES} bytes")), "{error}");
 }
 
@@ -165,11 +167,14 @@ fn the_counts_of_entries_and_bytes_are_capped_with_a_named_error() {
             entry(b, &format!("f{at}"), EntryType::Regular, None, 0o644, b"0123456789");
         }
     });
-    let error = unpack(&bytes[..], &scratch("cap-entries"), 0o022, Limits { entries: 4, bytes: 1 << 20 }).unwrap_err();
+    let keep2 = scratch("cap-entries");
+    let error = unpack(&bytes[..], &keep2, 0o022, Limits { entries: 4, bytes: 1 << 20 }).unwrap_err();
     assert_eq!(error, "the stream carries more entries than its cap of 4");
-    let error = unpack(&bytes[..], &scratch("cap-bytes"), 0o022, Limits { entries: 100, bytes: 35 }).unwrap_err();
+    let keep3 = scratch("cap-bytes");
+    let error = unpack(&bytes[..], &keep3, 0o022, Limits { entries: 100, bytes: 35 }).unwrap_err();
     assert_eq!(error, "the stream carries more bytes of files than its cap of 35");
-    let done = unpack(&bytes[..], &scratch("cap-ok"), 0o022, Limits { entries: 5, bytes: 50 }).unwrap();
+    let keep4 = scratch("cap-ok");
+    let done = unpack(&bytes[..], &keep4, 0o022, Limits { entries: 5, bytes: 50 }).unwrap();
     assert_eq!(done, Unpacked { entries: 5, bytes: 50 });
 }
 

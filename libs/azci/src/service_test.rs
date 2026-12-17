@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 fn unit() -> Unit {
     Unit {
@@ -11,10 +12,10 @@ fn unit() -> Unit {
     }
 }
 
-fn home(name: &str) -> PathBuf {
+fn home(name: &str) -> Scratch {
     let home = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-service-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
-    home
+    Scratch::new(home)
 }
 
 #[test]

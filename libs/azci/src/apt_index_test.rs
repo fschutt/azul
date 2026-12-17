@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::apt::PackageUse;
 
 const PACKAGES: &str = "Package: curl
@@ -399,7 +400,7 @@ fn parts_in(folder: &Path) -> usize {
 #[test]
 fn a_transfer_that_fails_halfway_starts_again_into_a_new_file_and_the_part_is_named_by_the_process() {
     use std::os::unix::fs::PermissionsExt;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-retry-{}", std::process::id()));
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-retry-{}", std::process::id())));
     fs::create_dir_all(&folder).unwrap();
     // the first run writes a prefix and ends with curl's code for a transfer cut short; the second writes the whole body
     let flaky = folder.join("flaky.sh");
@@ -428,7 +429,7 @@ fn a_transfer_that_fails_halfway_starts_again_into_a_new_file_and_the_part_is_na
 
 #[test]
 fn a_download_takes_https_only_and_stops_at_the_size_limit() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-download-{}", std::process::id()));
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-download-{}", std::process::id())));
     fs::create_dir_all(&folder).unwrap();
     let args = download_arguments("https://archive.example/ubuntu/dists/x/Release", MOST_DOWNLOAD_SECONDS);
     assert_eq!(args[0], "-q", "{args:?}");

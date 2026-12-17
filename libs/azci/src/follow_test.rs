@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::clock::now_ms;
 use crate::job::{Code, Spec};
 
@@ -10,9 +11,9 @@ fn c(n: u64) -> Code {
 }
 
 /// A store of its own under the target folder.
-fn store(name: &str) -> Store {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("{name}-{}-{}", std::process::id(), now_ms()));
-    Store { root }
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("{name}-{}-{}", std::process::id(), now_ms())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 /// `watch_jobs_with`, with nobody who decides.
@@ -492,7 +493,8 @@ fn the_help_and_the_skill_tell_an_agent_to_start_a_background_command_and_wait_w
 
 #[test]
 fn the_skill_is_written_to_a_file_that_is_not_there_and_never_over_one_that_is() {
-    let folder = store("skill").root;
+    let held = store("skill");
+    let folder = held.root.clone();
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("SKILL.md").display().to_string();
     install(&words(&["claude", "--to", &file])).unwrap();
@@ -506,7 +508,8 @@ fn the_skill_is_written_to_a_file_that_is_not_there_and_never_over_one_that_is()
 
 #[test]
 fn skill_is_the_word_and_install_claude_is_the_old_one_with_the_same_answers() {
-    let folder = store("skill-word").root;
+    let held = store("skill-word");
+    let folder = held.root.clone();
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("SKILL.md").display().to_string();
     skill("skill", &words(&["claude", "--to", &file])).unwrap();

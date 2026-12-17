@@ -1,14 +1,15 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 
 /// The SHA-384 of "hello world".
 const DIGEST: &str = "sha384:fdbd8e75a67f29f701a4e040385e2e23986303ea10239211af907fcbb83578b3\
                       e417cb71ce646efd0819dd8c088de1bd";
 
-fn store(name: &str) -> Store {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-tool-use-{name}-{}", std::process::id()));
-    Store { root }
+        .join(format!("azci-tool-use-{name}-{}", std::process::id())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 #[test]

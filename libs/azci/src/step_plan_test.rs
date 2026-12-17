@@ -1,10 +1,10 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     expr::Value,
     job_run::StepReport,
     workflow::{self, Options as ReadOptions},
 };
-use std::path::PathBuf;
 
 const FLOW: &str = "name: T\non: push\njobs:\n  build:\n    runs-on: ubuntu-22.04\n    steps:\n      \
     - id: cg\n        run: azci cache step restore codegen --deps 'doc/**' --deps api.json --outputs target/codegen\n      \
@@ -12,11 +12,11 @@ const FLOW: &str = "name: T\non: push\njobs:\n  build:\n    runs-on: ubuntu-22.0
     - run: azci cache step save codegen\n        if: success() && steps.cg.outputs.hit != 'true'\n      \
     - run: echo done\n";
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-step-plan-{name}"));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 fn read_with(text: &str, facts: &[(String, String)]) -> Workflow {

@@ -1,11 +1,12 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 
 /// A store of its own under the target folder.
-fn store(name: &str) -> Store {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-tests")
-        .join(format!("{name}-{}-{}", std::process::id(), crate::clock::now_ms()));
-    Store { root }
+        .join(format!("{name}-{}-{}", std::process::id(), crate::clock::now_ms())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 fn put_node(store: &Store, name: &str, text: &str) {

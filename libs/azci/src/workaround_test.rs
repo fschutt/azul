@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 fn set() -> Set {
     Set::built_in().expect("the built-in workarounds")
@@ -191,12 +192,12 @@ fn the_codegen_units_entry_is_for_the_two_packages_of_the_native_lane_in_a_profi
 
 #[test]
 fn the_codegen_units_of_a_profile_follow_inherits_in_the_manifest_of_the_checkout() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-cgu-{}", std::process::id()));
+    let dir = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-cgu-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     let manifest = "[profile.release]\ncodegen-units = 16\n[profile.prod]\ninherits = \"release\"\ncodegen-units = 1\n[profile.child]\ninherits = \"prod\"\n\
                     [profile.text]\ncodegen-units = \"many\"\n";
     fs::write(dir.join("Cargo.toml"), manifest).unwrap();
-    let facts = Facts::new(Some(dir.clone()));
+    let facts = Facts::new(Some(dir.to_path_buf()));
     assert_eq!(facts.profile_codegen_units("release"), Some(16));
     assert_eq!(facts.profile_codegen_units("prod"), Some(1));
     assert_eq!(facts.profile_codegen_units("child"), Some(1));
@@ -253,12 +254,12 @@ fn the_profile_a_cargo_command_builds_with() {
 
 #[test]
 fn the_lto_of_a_profile_follows_inherits_in_the_manifest_of_the_checkout() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-profile-{}", std::process::id()));
+    let dir = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-profile-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     let manifest = "[profile.release]\nlto = \"fat\"\n[profile.dist]\ninherits = \"release\"\n[profile.size]\ninherits = \"dist\"\nlto = false\n\
                     [profile.loop-a]\ninherits = \"loop-b\"\n[profile.loop-b]\ninherits = \"loop-a\"\n";
     fs::write(dir.join("Cargo.toml"), manifest).unwrap();
-    let facts = Facts::new(Some(dir.clone()));
+    let facts = Facts::new(Some(dir.to_path_buf()));
     assert_eq!(facts.profile_lto("release").as_deref(), Some("fat"));
     assert_eq!(facts.profile_lto("dist").as_deref(), Some("fat"));
     assert_eq!(facts.profile_lto("size").as_deref(), Some("false"));
@@ -275,10 +276,10 @@ fn the_lto_of_a_profile_follows_inherits_in_the_manifest_of_the_checkout() {
     assert!(matches(entry, &subject("cargo test"), &facts).is_none());
     // a manifest that is not TOML says nothing, and nothing breaks
     fs::write(dir.join("Cargo.toml"), "this is [not toml").unwrap();
-    assert_eq!(Facts::new(Some(dir.clone())).profile_lto("release"), None);
+    assert_eq!(Facts::new(Some(dir.to_path_buf())).profile_lto("release"), None);
     let _ = fs::remove_file(dir.join("Cargo.toml"));
     let _ = fs::remove_dir(&dir);
-    assert_eq!(Facts::new(Some(dir)).profile_lto("release"), None, "no manifest");
+    assert_eq!(Facts::new(Some(dir.to_path_buf())).profile_lto("release"), None, "no manifest");
 }
 
 #[test]
@@ -338,7 +339,7 @@ fn a_good_entry_is_read() {
 
 #[test]
 fn a_file_of_entries_replaces_a_built_in_one_with_its_id() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-{}", std::process::id()));
+    let dir = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     let text = replacement_file();
     fs::write(dir.join("a.toml"), &text).unwrap();
@@ -415,10 +416,10 @@ fn a_crate_of_the_lock_file_and_a_file_of_the_checkout_are_looked_up() {
     with.lock_given = Some(["serde_derive".to_string()].into());
     assert!(matches(macros, &subject("cargo build"), &with).unwrap().iter().any(|w| w.contains("serde_derive")));
 
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-lock-{}", std::process::id()));
+    let dir = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-workaround-lock-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("Cargo.lock"), "[[package]]\nname = \"thiserror-impl\"\nversion = \"1.0.0\"\n").unwrap();
-    let on_disk = Facts::new(Some(dir.clone()));
+    let on_disk = Facts::new(Some(dir.to_path_buf()));
     assert!(matches(macros, &subject("cargo test"), &on_disk).is_some());
     assert!(on_disk.has_file("Cargo.lock") && !on_disk.has_file("nothing.here"));
     assert!(!on_disk.has_file("../Cargo.lock") && !on_disk.has_file("/etc/passwd"), "a path out of the checkout is no file of it");

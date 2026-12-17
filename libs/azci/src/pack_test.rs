@@ -1,12 +1,13 @@
 use std::io::Write;
 
 use super::*;
+use crate::scratch::Scratch;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/azci-pack-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 /// A file of text that packs well, in `folder`.

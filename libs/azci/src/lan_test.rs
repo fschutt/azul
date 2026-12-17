@@ -5,12 +5,13 @@
 use std::path::Path;
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::job::{Spec, State, Status};
 
-fn store(name: &str) -> Store {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-lan-tests").join(format!("{name}-{}-{}", std::process::id(), now_ms()));
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-lan-tests").join(format!("{name}-{}-{}", std::process::id(), now_ms())));
     fs::create_dir_all(&root).unwrap();
-    Store { root }
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 fn pairs(os: &str, arch: &str, cores: &str, mem: &str, ssh: &str) -> Vec<(String, String)> {
@@ -500,7 +501,8 @@ fn the_key_that_is_written_to_known_hosts_is_the_one_with_the_fingerprint() {
     assert_eq!(matching_line(scan, &fingerprint_of, &other), None);
     assert_eq!(matching_line("", &fingerprint_of, SHA_A), None);
 
-    let folder = store("known-hosts").root;
+    let held = store("known-hosts");
+    let folder = held.root.clone();
     let file = folder.join(".ssh").join("known_hosts");
     let scanned = || -> Result<String, String> { Ok(scan.to_string()) };
     seed_known_hosts(&file, &scanned, &fingerprint_of, SHA_A).unwrap();

@@ -66,7 +66,8 @@ fn a_bad_tree_or_nonce_is_refused() {
 
 #[test]
 fn a_nonce_is_taken_once_and_remembered_across_a_restart() {
-    let file = scratch("signed-nonces").join("nonces.log");
+    let kept = scratch("signed-nonces");
+    let file = kept.join("nonces.log");
     let mut nonces = Nonces::load(&file, NOW);
     nonces.take("aa11", NOW + 300, NOW, "m1").unwrap();
     assert!(nonces.take("aa11", NOW + 300, NOW, "m1").unwrap_err().contains("sent before"));
@@ -129,7 +130,8 @@ fn a_message_names_an_operation_and_a_code_that_a_box_knows() {
 
 #[test]
 fn a_box_remembers_who_sent_a_job_across_a_restart_and_keeps_the_newest() {
-    let file = scratch("signed-senders").join("senders.log");
+    let kept = scratch("signed-senders");
+    let file = kept.join("senders.log");
     let mut senders = Senders::load(&file);
     senders.note("abc-defg-hij", "mac-id").unwrap();
     senders.note("klm-nprs-tvw", "pc-id").unwrap();
@@ -148,7 +150,8 @@ fn a_box_remembers_who_sent_a_job_across_a_restart_and_keeps_the_newest() {
 
 #[test]
 fn a_nonce_line_with_the_largest_number_loads_and_stays_in_the_table() {
-    let file = scratch("signed-nonces-max").join("nonces.log");
+    let kept = scratch("signed-nonces-max");
+    let file = kept.join("nonces.log");
     fs::write(&file, format!("{} aa11 m1\n{} bb22\n", u64::MAX, u64::MAX)).unwrap();
     let mut nonces = Nonces::load(&file, NOW);
     assert!(nonces.take("aa11", NOW + 300, NOW, "m1").unwrap_err().contains("sent before"));
@@ -158,7 +161,8 @@ fn a_nonce_line_with_the_largest_number_loads_and_stays_in_the_table() {
 
 #[test]
 fn one_machine_has_a_quota_of_nonces_and_the_others_keep_their_places() {
-    let file = scratch("signed-nonces-quota").join("nonces.log");
+    let kept = scratch("signed-nonces-quota");
+    let file = kept.join("nonces.log");
     let mut nonces = Nonces::load_with(&file, NOW, 3);
     for at in 0..3 {
         nonces.take(&format!("n{at}"), NOW + 300, NOW, "m1").unwrap();
@@ -176,7 +180,8 @@ fn one_machine_has_a_quota_of_nonces_and_the_others_keep_their_places() {
 
 #[test]
 fn the_count_of_a_machine_follows_its_nonces_through_a_restart_with_a_repeated_line() {
-    let file = scratch("signed-nonces-count").join("nonces.log");
+    let kept = scratch("signed-nonces-count");
+    let file = kept.join("nonces.log");
     fs::write(&file, format!("{} aa11 m1\n{} aa11 m1\n{} bb22 m1\n{} cc33 m2\n", NOW + 300, NOW + 300, NOW + 300, NOW + 300)).unwrap();
     let mut nonces = Nonces::load_with(&file, NOW, 3);
     nonces.take("dd44", NOW + 300, NOW, "m1").unwrap();
@@ -187,7 +192,8 @@ fn the_count_of_a_machine_follows_its_nonces_through_a_restart_with_a_repeated_l
 
 #[test]
 fn a_denied_nonce_leaves_the_file_as_it_is_and_a_prune_writes_it_when_nonces_ran_out() {
-    let file = scratch("signed-nonces-prune").join("nonces.log");
+    let kept = scratch("signed-nonces-prune");
+    let file = kept.join("nonces.log");
     let mut nonces = Nonces::load_with(&file, NOW, 2);
     nonces.take("n0", NOW + 300, NOW, "m1").unwrap();
     nonces.take("n1", NOW + 300, NOW, "m1").unwrap();

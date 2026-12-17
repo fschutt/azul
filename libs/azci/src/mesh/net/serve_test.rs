@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Held;
 use crate::mesh::net::{
     keys::{self, DOMAIN_JOIN},
     pair::{About, Transcript},
@@ -22,12 +23,13 @@ fn config(home: Home, owner: Option<Owner>, lifetime: Duration) -> Config {
     Config { home, identity, owner, name: "box".to_string(), exec: Arc::new(NoJobs), store: None, limit_bytes: 1 << 30, request_lifetime: lifetime, quiet: true }
 }
 
-fn founder_server(name: &str, lifetime: Duration) -> Arc<Server> {
-    let home = Home::at(scratch(name));
+fn founder_server(name: &str, lifetime: Duration) -> Held<Arc<Server>> {
+    let keep1 = scratch(name);
+    let home = Home::at(keep1.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
     let owner = keys::create_owner(&home).unwrap();
     devices::found(&home, &owner, &identity, "box").unwrap();
-    Server::new(config(home, Some(owner), lifetime)).unwrap()
+    Held::new(Server::new(config(home, Some(owner), lifetime)).unwrap(), keep1)
 }
 
 /// A request to this server from a new machine called `name`.
@@ -116,7 +118,8 @@ async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_can
     assert!(server.decide("yes", "ask").await.is_err(), "the founder has nobody to ask");
 
     // a member that is not the founder: same list, no owner key
-    let home = Home::at(scratch("serve-decide-member"));
+    let keep2 = scratch("serve-decide-member");
+    let home = Home::at(keep2.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
     let mut grown = server.list().unwrap().list;
     grown.add(devices::Device::of(&identity, "member", devices::ROLE_MEMBER)).unwrap();
@@ -134,11 +137,13 @@ async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_can
 
 #[test]
 fn a_server_needs_a_list_with_its_machine_in_it() {
-    let home = Home::at(scratch("serve-nolist"));
+    let keep3 = scratch("serve-nolist");
+    let home = Home::at(keep3.to_path_buf());
     let error = Server::new(config(home, None, Duration::from_secs(1))).err().unwrap();
     assert!(error.contains("in no network"), "{error}");
     let (owner, other) = (keys::Owner::generate().unwrap(), keys::Identity::generate().unwrap());
-    let home = Home::at(scratch("serve-notinlist"));
+    let keep4 = scratch("serve-notinlist");
+    let home = Home::at(keep4.to_path_buf());
     devices::found(&home, &owner, &other, "elsewhere").unwrap();
     let error = Server::new(config(home, None, Duration::from_secs(1))).err().unwrap();
     assert!(error.contains("not in the list"), "{error}");

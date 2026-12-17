@@ -194,7 +194,7 @@ fn a_start_is_tried_again_while_the_system_answers_busy_and_ends_at_once_on_anot
 #[test]
 fn a_script_that_is_open_for_writing_is_run_when_the_writer_is_done() {
     use std::{io::Write, os::unix::fs::PermissionsExt};
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-busy-{}", std::process::id()));
+    let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-busy-{}", std::process::id())));
     std::fs::create_dir_all(&folder).unwrap();
     let script = folder.join("busy.sh");
     let mut writer = std::fs::File::create(&script).unwrap();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn a_target_is_user_at_host_and_maybe_a_port() {
@@ -18,7 +19,7 @@ fn a_quoted_word_stays_one_word_for_the_shell() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_file_with_bsd_flags_is_packed_for_another_machine_with_the_flags_left_out() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-node-tar-{}", std::process::id()));
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-node-tar-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("f"), "x").unwrap();
     assert!(Command::new("chflags").arg("hidden").arg(dir.join("f")).status().unwrap().success());

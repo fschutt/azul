@@ -2,6 +2,7 @@
 //! gets them.
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::rustc_cache::run_real_added;
 use std::fs;
 use std::path::Path;
@@ -131,10 +132,10 @@ echo "time: 1.0; rss: 10MB -> 20MB (+10MB)	parse_crate" >&2
 exit 0
 "#;
 
-fn folder(name: &str) -> std::path::PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-flags-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn script(path: &Path, text: &str) {

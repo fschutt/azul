@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::{
     catalogue::Catalogue,
     check::check,
@@ -669,11 +670,11 @@ const CALLS: &str = "jobs:
       - run: ls
 ";
 
-fn called_folder(name: &str) -> PathBuf {
+fn called_folder(name: &str) -> Scratch {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-run-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join(".github/workflows")).unwrap();
-    root
+    Scratch::new(root)
 }
 
 /// The entries of a workflow whose calls are read from the checkout `root`.
@@ -883,13 +884,13 @@ fn fake_azci(dir: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn run_fake(name: &str, no_cache: bool) -> (Done, String, PathBuf) {
+fn run_fake(name: &str, no_cache: bool) -> (Done, String, Held<PathBuf>) {
     run_fake_for(name, no_cache, None, None)
 }
 
 #[cfg(unix)]
-fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Option<&str>) -> (Done, String, PathBuf) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-{name}-{}", std::process::id()));
+fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Option<&str>) -> (Done, String, Held<PathBuf>) {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-{name}-{}", std::process::id())));
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
@@ -908,7 +909,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
         std::thread::sleep(Duration::from_millis(20));
     };
     let args = fs::read_to_string(run.join(format!("{}.code.args", slug("test[linux]")))).unwrap();
-    (done, args.trim().to_string(), run)
+    (done, args.trim().to_string(), Held::new(run, dir))
 }
 
 #[cfg(unix)]
@@ -929,7 +930,7 @@ fn a_job_is_started_as_azci_job_with_its_cell_its_tools_and_what_it_needs() {
 #[cfg(unix)]
 #[test]
 fn the_caches_of_a_job_are_on_its_line() {
-    let (done, _, _) = run_fake("spawncache", false);
+    let (done, _, _held) = run_fake("spawncache", false);
     assert_eq!(done.cache, "tools 1, 0 fetched; dir cache k1: hit: 5 bytes restored");
 }
 
@@ -954,7 +955,7 @@ fn the_event_and_the_ref_of_the_run_reach_the_job_as_github_variables() {
 
 #[test]
 fn the_ref_of_a_run_is_a_full_ref_of_a_branch_or_a_tag() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-fullref-{}", std::process::id()));
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-fullref-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     let git = |args: &[&str]| {
         let out = Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@example.org"]).args(args).output().unwrap();
@@ -973,7 +974,7 @@ fn the_ref_of_a_run_is_a_full_ref_of_a_branch_or_a_tag() {
 #[cfg(unix)]
 #[test]
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id()));
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new() };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
@@ -983,10 +984,10 @@ fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
 // ---------------------------------------------------------------------------------------------------------------
 // runs that go on, stop and are listed
 
-fn store_in(name: &str) -> Store {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-store-{name}-{}", std::process::id()));
+fn store_in(name: &str) -> Held<Store> {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-store-{name}-{}", std::process::id())));
     fs::create_dir_all(&root).unwrap();
-    Store { root }
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 #[test]
@@ -1068,7 +1069,7 @@ fn a_report_is_read_up_to_its_limit_and_a_link_is_skipped() {
 #[cfg(unix)]
 #[test]
 fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-twoslugs-{}", std::process::id()));
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-twoslugs-{}", std::process::id())));
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();

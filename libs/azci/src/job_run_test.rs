@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::workflow::{self, Options as ReadOptions};
 
 const FLOW: &str = "
@@ -54,10 +55,10 @@ fn of(text: &str) -> Workflow {
     workflow::read(text, "test.yml", &ReadOptions::default()).unwrap()
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-job-run-{name}-{}", std::process::id()));
     let _ = fs::create_dir_all(&path);
-    path
+    Scratch::new(path)
 }
 
 fn job_of<'a>(workflow: &'a Workflow, key: &str) -> &'a Job {
@@ -73,6 +74,8 @@ fn planned(unknown: Unknown) -> (Workflow, Plan) {
 /// Runs what it is given and says what it was told to say.
 struct Fake {
     work: PathBuf,
+    /// The scratch folder of `work` when the fake made it.
+    _held: Option<Scratch>,
     place: Place,
     commands: Vec<String>,
     /// The exit code and tail of the runs, in order; after them every run passes.
@@ -85,7 +88,8 @@ struct Fake {
 
 impl Fake {
     fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
-        Fake { work: scratch(name), place, commands: Vec::new(), answers, told: Vec::new(), stop: None }
+        let held = scratch(name);
+        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None }
     }
 }
 
@@ -183,8 +187,9 @@ fn whoever_follows_the_job_is_told_of_each_step_as_it_ends_and_of_the_failure() 
     assert_eq!(told, said);
     // a failed step is told as failed, and the ones after it that had to run as not run
     let mut exec = Fake::new("told-failed-work", Place::Native, vec![(0, Vec::new()), (3, vec!["boom".to_string()])]);
-    let options = Options { assume: vec![("lint".to_string(), scratch("told-failed-assume"))], ..Options::default() };
-    fs::create_dir_all(scratch("told-failed-assume").join("tool-bin")).unwrap();
+    let assumed = scratch("told-failed-assume");
+    let options = Options { assume: vec![("lint".to_string(), assumed.to_path_buf())], ..Options::default() };
+    fs::create_dir_all(assumed.join("tool-bin")).unwrap();
     run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert!(exec.told.contains(&(4, "failed")), "{:?}", exec.told);
 }
@@ -213,7 +218,7 @@ fn a_native_program_in_a_guest_is_said_to_be_one_and_the_toolchain_is_not_instal
     let make = scratch("guest-dirs");
     fs::create_dir_all(make.join("tool-bin")).unwrap();
     fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
-    let options = Options { assume: vec![("lint".to_string(), make)], ..Options::default() };
+    let options = Options { assume: vec![("lint".to_string(), make.to_path_buf())], ..Options::default() };
     let mut guest = Fake::new("guest-work", Place::Guest, Vec::new());
     let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut guest, &options, &[]);
     // no toolchain in a guest: the step is left out and called approximated, and the step that runs the binary runs
@@ -620,7 +625,7 @@ fn the_workarounds_of_the_record_are_those_of_the_steps_that_ran_in_this_job() {
     let make = scratch("used-dirs");
     fs::create_dir_all(make.join("tool-bin")).unwrap();
     fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
-    let options = Options { assume: vec![("lint".to_string(), make)], ..Options::default() };
+    let options = Options { assume: vec![("lint".to_string(), make.to_path_buf())], ..Options::default() };
     let mut other_cell = came_across(3, "another-cell", workaround::Keeps::Same, true);
     other_cell.cell = "lint".to_string();
     let found = vec![
@@ -696,7 +701,7 @@ jobs:
       - run: echo build
 ";
 
-fn cache_scratch(name: &str) -> PathBuf {
+fn cache_scratch(name: &str) -> Scratch {
     let path = scratch(name);
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
@@ -745,7 +750,7 @@ fn plan_for_cache(root: &Path) -> (Workflow, Plan) {
 }
 
 fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, options: &Options) -> Report {
-    let mut exec = Fake { work: work.to_path_buf(), place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None };
     run(plan, job_of(workflow, job), &ready::uploads(workflow), &mut exec, options, &[])
 }
 
@@ -799,7 +804,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
-    let mut exec = Fake { work: work.clone(), place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None };
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].state, StepState::Failed);
@@ -881,7 +886,7 @@ fn a_step_that_a_signal_or_the_limit_ended_names_it_in_its_reason() {
     let make = scratch("stopped-assume");
     fs::create_dir_all(make.join("tool-bin")).unwrap();
     fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
-    let options = Options { assume: vec![("lint".to_string(), make)], ..Options::default() };
+    let options = Options { assume: vec![("lint".to_string(), make.to_path_buf())], ..Options::default() };
     let tail = vec!["working".to_string()];
     for stopped in ["signal 9 SIGKILL ended it", "the step limit of 600 s ended it", "the heartbeat of the job stopped for 15 s"] {
         let mut exec = Fake::new("stopped-work", Place::Native, vec![(0, Vec::new()), (1, tail.clone())]);
@@ -964,7 +969,7 @@ fn a_native_step_reads_only_the_list_in_its_environment() {
 fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
     let work = scratch("native-stops");
     fs::create_dir_all(work.join(WORK)).unwrap();
-    let mut exec = NativeExec::new(work);
+    let mut exec = NativeExec::new(work.to_path_buf());
     let ran = exec.run("kill -9 $$", 60).unwrap();
     assert_eq!((ran.exit, ran.stopped.as_deref()), (None, Some("signal 9 SIGKILL ended it")));
     let ran = exec.run("exit 3", 60).unwrap();

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use azlin_secrets::Transport;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::workflow::{self, Options};
 
 fn sample() -> Catalogue {
@@ -33,8 +34,8 @@ fn finding<'a>(report: &'a Report, what: &str) -> &'a Finding {
 }
 
 /// A checkout made for one test, in the target folder of the build.
-fn scripts(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = checkout().join(format!("target/azci-check-{name}-{}", std::process::id()));
+fn scripts(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch::new(checkout().join(format!("target/azci-check-{name}-{}", std::process::id())));
     for (file, text) in files {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -920,13 +921,13 @@ fn a_program_of_the_kernel_of_the_host_is_missing_for_the_reason_kernel() {
     assert_eq!((found.verdict, found.kvm, found.reason), (Verdict::Missing, false, Some(Reason::Kernel)));
 }
 
-fn made(name: &str) -> PathBuf {
+fn made(name: &str) -> Scratch {
     let folder = scripts(name, &[]);
     fs::create_dir_all(&folder).unwrap();
     folder
 }
 
-fn store_of(name: &str, tools: &[&str]) -> PathBuf {
+fn store_of(name: &str, tools: &[&str]) -> Scratch {
     let folder = scripts(name, &[]);
     fs::create_dir_all(&folder).unwrap();
     let rows: Vec<Value> = tools.iter().map(|t| json!({"name": t, "version": "1.0", "target": "wasm32-wasix", "size": 1})).collect();
@@ -946,7 +947,8 @@ fn setup_of(master: Option<PathBuf>, cache: PathBuf, name: &str) -> crate::repli
 #[test]
 fn the_tool_list_is_the_live_store_and_the_header_says_so() {
     let live = store_of("live", &["curl", "git", "python"]);
-    let setup = setup_of(Some(live), made("live-cache").join("cache.db"), "live-setup");
+    let held = made("live-cache");
+    let setup = setup_of(Some(live.to_path_buf()), held.join("cache.db"), "live-setup");
     let catalogue = catalogue_from(&[], &setup, &crate::bundled::Bundled).unwrap();
     assert_eq!(catalogue.len(), 3);
     assert!(catalogue.source.starts_with("the live tool store"), "{}", catalogue.source);
@@ -961,7 +963,8 @@ fn the_tool_list_is_the_live_store_and_the_header_says_so() {
 
 #[test]
 fn a_live_store_that_is_not_reached_falls_back_to_the_cache_and_says_why() {
-    let cache = made("fallback-cache").join("cache.db");
+    let held = made("fallback-cache");
+    let cache = held.join("cache.db");
     crate::bundled::Bundled
         .sqlite(
             &cache,
@@ -971,7 +974,8 @@ fn a_live_store_that_is_not_reached_falls_back_to_the_cache_and_says_why() {
             ],
         )
         .unwrap();
-    let nowhere = made("fallback-live").join("not-there");
+    let held = made("fallback-live");
+    let nowhere = held.join("not-there");
     let setup = setup_of(Some(nowhere), cache, "fallback-setup");
     let catalogue = catalogue_from(&[], &setup, &crate::bundled::Bundled).unwrap();
     assert_eq!(catalogue.len(), 1);
@@ -980,8 +984,10 @@ fn a_live_store_that_is_not_reached_falls_back_to_the_cache_and_says_why() {
 
 #[test]
 fn with_no_tool_list_no_verdict_is_given_and_the_source_says_why() {
-    let nowhere = made("empty-live").join("not-there");
-    let setup = setup_of(Some(nowhere), made("empty-cache").join("no-cache.db"), "empty-setup");
+    let held = made("empty-live");
+    let nowhere = held.join("not-there");
+    let kept = made("empty-cache");
+    let setup = setup_of(Some(nowhere), kept.join("no-cache.db"), "empty-setup");
     let catalogue = catalogue_from(&[], &setup, &crate::bundled::Bundled).unwrap();
     assert!(catalogue.is_empty());
     assert!(catalogue.source.starts_with("no tool list: the live store was not used ("), "{}", catalogue.source);

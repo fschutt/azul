@@ -3,15 +3,16 @@
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::job::{Spec, Store};
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-private-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
-    folder
+    Scratch::new(folder)
 }
 
 fn mode_of(path: &Path) -> u32 {
@@ -24,7 +25,8 @@ fn set_mode(path: &Path, mode: u32) {
 
 #[test]
 fn a_new_store_folder_has_mode_0700_and_so_have_the_folders_made_above_it() {
-    let root = folder("new").join("above/store");
+    let held = folder("new");
+    let root = held.join("above/store");
     open_root(&root).unwrap();
     assert_eq!(mode_of(&root), 0o700);
     assert_eq!(mode_of(root.parent().unwrap()), 0o700);
@@ -192,7 +194,7 @@ fn a_program_that_does_the_work_of_the_user_gets_the_umask_of_the_user_back() {
     }
 }
 
-fn above_with(name: &str, mode: u32) -> PathBuf {
+fn above_with(name: &str, mode: u32) -> Scratch {
     let above = folder(name);
     fs::create_dir_all(&above).unwrap();
     set_mode(&above, mode);

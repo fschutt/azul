@@ -2,6 +2,7 @@
 //! stand-in for `time` and a stand-in for rustc.
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::rustc_cache::run_real_with;
 
 fn words(text: &str) -> Vec<String> {
@@ -91,10 +92,10 @@ echo "warning: from the fake compiler" >&2
 exit 3
 "#;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-measure-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn script(path: &Path, text: &str) {

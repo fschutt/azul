@@ -10,6 +10,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 
 /// SHA-384 of "hello world".
 const DIGEST: &str = "sha384:fdbd8e75a67f29f701a4e040385e2e23986303ea10239211\
@@ -18,11 +19,11 @@ const DIGEST: &str = "sha384:fdbd8e75a67f29f701a4e040385e2e23986303ea10239211\
 const CHUNKS: [&str; 2] = ["68656C6C6F20", "776F726C64"];
 const GREET: &str = "greet 1 (wasm32-wasix)";
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/azci-replicate-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn sql(file: &Path, statements: &[&str]) -> Vec<String> {
@@ -65,7 +66,8 @@ fn database(file: PathBuf) -> Location {
 fn copy(from: &Location, to: &Location, names: &[&str]) -> Result<Vec<String>, String> {
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     let mut said = Vec::new();
-    let scratch = folder("scratch").join(format!("{:?}", std::thread::current().id()));
+    let held = folder(&format!("scratch-{:?}", std::thread::current().id()));
+    let scratch = held.to_path_buf();
     let from = open(from, &Bundled, scratch.join("from"));
     let to = open(to, &Bundled, scratch.join("to"));
     replicate(from.as_ref(), to.as_ref(), &names, &mut |line| said.push(line))?;
@@ -73,7 +75,8 @@ fn copy(from: &Location, to: &Location, names: &[&str]) -> Result<Vec<String>, S
 }
 
 fn tools_in(store: &Location) -> Vec<Tool> {
-    tools_of(store, &Bundled, folder("scratch").join("list")).unwrap()
+    let held = folder(&format!("scratch-{:?}", std::thread::current().id()));
+    tools_of(store, &Bundled, held.join("list")).unwrap()
 }
 
 #[test]

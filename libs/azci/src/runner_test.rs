@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::tool_use::Used;
 
 fn tool(name: &str) -> Used {
@@ -138,9 +139,9 @@ fn what_names_a_package_of_the_registry() {
     }
 }
 
-fn store(name: &str) -> Store {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runner-{name}-{}", std::process::id()));
-    Store { root }
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runner-{name}-{}", std::process::id())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 #[cfg(unix)]
@@ -222,7 +223,8 @@ fn beat_after(job: &Job, than: u64) -> bool {
 
 #[test]
 fn the_heartbeat_keeps_a_job_alive_while_the_supervisor_is_busy_and_ends_with_its_value() {
-    let job = store("heartbeat").create(&Spec::default()).unwrap();
+    let held = store("heartbeat");
+    let job = held.create(&Spec::default()).unwrap();
     job.write_state(&State::new(Status::Running)).unwrap();
     // the last beat is older than a job may be silent
     fs::write(job.dir.join("alive"), (now_ms() - crate::job::LOST_AFTER_MS - 1000).to_string()).unwrap();

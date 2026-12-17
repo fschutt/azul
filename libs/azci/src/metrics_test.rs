@@ -1,11 +1,12 @@
 //! The records of a step: the lines, the ring, the answers to a request, the sampler.
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-metrics-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn sample(t: u64) -> Sample {
@@ -110,8 +111,9 @@ fn a_record_that_holds_a_secret_is_dropped_and_counted() {
     assert!(!text.contains("250000") && text.lines().count() == 1, "{text}");
 }
 
-fn filled(name: &str, samples: u64) -> PathBuf {
-    let path = folder(name).join("ring");
+fn filled(name: &str, samples: u64) -> Held<PathBuf> {
+    let held = folder(name);
+    let path = held.join("ring");
     let mut ring = Ring::open(&path, DEFAULT_RING_BYTES, Vec::new());
     ring.push(&Record::Event(event(Kind::Queued, 1, 0))).unwrap();
     for t in 1..=samples {
@@ -120,7 +122,7 @@ fn filled(name: &str, samples: u64) -> PathBuf {
             ring.push(&Record::Event(event(Kind::CacheHit, 3500, 12))).unwrap();
         }
     }
-    path
+    Held::new(path, held)
 }
 
 #[test]

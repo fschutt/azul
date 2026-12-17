@@ -1,9 +1,10 @@
 use super::*;
+use crate::scratch::Scratch;
 
-fn folder(name: &str) -> std::path::PathBuf {
+fn folder(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-fsio-{name}-{}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 #[test]

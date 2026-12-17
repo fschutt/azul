@@ -70,7 +70,8 @@ fn the_file_of_the_listener_says_the_port_and_goes_stale() {
 
 #[test]
 fn running_is_read_from_the_file_of_the_mesh_folder() {
-    let home = Home::at(scratch("listener-beat"));
+    let keep1 = scratch("listener-beat");
+    let home = Home::at(keep1.to_path_buf());
     assert_eq!(running_port(&home, now_s()), None);
     write_beat(&home, 7480).unwrap();
     assert_eq!(running_port(&home, now_s()), Some(7480));

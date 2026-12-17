@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 const HOUR_MS: u64 = 3_600_000;
 
@@ -84,7 +85,7 @@ fn a_file_that_is_no_toml_is_said_and_changes_nothing_and_a_file_without_the_tab
 
 #[test]
 fn only_the_file_of_the_azci_folder_is_read() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("agentcfg-{}-{}", std::process::id(), crate::clock::now_ms()));
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("agentcfg-{}-{}", std::process::id(), crate::clock::now_ms())));
     std::fs::create_dir_all(root.join("work/.azlin")).unwrap();
     std::fs::write(root.join("ci.toml"), "[agent]\nmax_resumes = 7\n").unwrap();
     // what a repository says is not read: it must not start sessions or spend tokens here

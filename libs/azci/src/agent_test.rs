@@ -6,6 +6,7 @@ use azlin_agent_kit::{
 };
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::clock::now_ms;
 use crate::job::{Spec, State};
 
@@ -21,9 +22,9 @@ fn session_dir(store: &Store, session: Option<&str>) -> Option<std::path::PathBu
 }
 
 /// A store of its own under the target folder.
-fn store(name: &str) -> Store {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("agent-{name}-{}-{}", std::process::id(), now_ms()));
-    Store { root }
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("agent-{name}-{}-{}", std::process::id(), now_ms())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {

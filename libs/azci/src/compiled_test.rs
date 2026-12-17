@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     artifact::SETTINGS,
     atoms::tests::{package_of, two_atoms, FIRST_KEY, FIRST_SHA384, SECOND_KEY, SECOND_SHA384},
@@ -33,7 +34,7 @@ fn flags(words: &str) -> Vec<String> {
 /// Everything a start of Wasmer needs, in a folder of its own: the data folder of AzCI with the file of the tool, a cache
 /// folder of Wasmer, and a store that is a folder with the artifacts of `rows` (each `(target, cpu, compiler)`).
 struct Fixture {
-    folder: PathBuf,
+    folder: Scratch,
     store: Store,
     cache: PathBuf,
     used: Used,
@@ -57,9 +58,9 @@ impl Fixture {
     }
 
     fn make(name: &str, used: Used, tool: &[u8], modules: &[(&str, &[u8])], rows: &[(&str, &str, &str)]) -> Fixture {
-        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let folder = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
-            .join(format!("azci-compiled-{name}-{}", std::process::id()));
+            .join(format!("azci-compiled-{name}-{}", std::process::id())));
         let store = Store { root: folder.join("home") };
         let blob = tool_use::blob(&store, &used);
         fs::create_dir_all(blob.parent().unwrap()).unwrap();

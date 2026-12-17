@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     forge::{Limits, Outcome, State},
     workflow::{self, Options as ReadOptions},
@@ -45,11 +46,11 @@ fn job_of<'a>(workflow: &'a Workflow, id: &str) -> &'a Job {
     workflow.jobs.iter().find(|j| j.id == id).unwrap()
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-offload-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
-    path
+    Scratch::new(path)
 }
 
 #[test]
@@ -159,7 +160,7 @@ fn a_link_in_the_assumed_files_is_refused_not_followed() {
     let dir = scratch("gather-link");
     fs::write(dir.join("a.txt"), "aaa").unwrap();
     std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("link")).unwrap();
-    assert!(gather(&[("build".to_string(), dir)], MOST_EXTRA_BYTES).unwrap_err().contains("a link is not copied"));
+    assert!(gather(&[("build".to_string(), dir.to_path_buf())], MOST_EXTRA_BYTES).unwrap_err().contains("a link is not copied"));
 }
 
 #[test]
@@ -412,8 +413,8 @@ fn the_files_of_the_assumed_jobs_are_what_the_commit_is_given() {
     let repo = FakeRepo::default();
     let assumed = scratch("extras-files");
     fs::write(assumed.join("one.txt"), "1").unwrap();
-    let assume = vec![("build".to_string(), assumed)];
-    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &assume, collect: None, json_to: None, allow_public: false };
+    let assume = vec![("build".to_string(), assumed.to_path_buf())];
+    let offer = Offer { root: dir.to_path_buf(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &assume, collect: None, json_to: None, allow_public: false };
     let extras = gather(&assume, MOST_EXTRA_BYTES).unwrap();
     assert_eq!(run(&forge, &repo, &offer, &extras, &dir.join("runs"), NOW), Ok(0));
     let commits = repo.commits.borrow();

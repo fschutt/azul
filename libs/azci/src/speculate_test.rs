@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 /// Lines as Wasmer 7.6.0 writes them.
 fn reads(calls: &[&str]) -> Reads {
@@ -63,9 +64,9 @@ fn a_step_stands_unless_an_earlier_one_wrote_what_it_looked_at() {
 
 #[test]
 fn applying_the_changes_gives_the_same_folder() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let base = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-tests")
-        .join(format!("apply-{}-{}", std::process::id(), now_ms()));
+        .join(format!("apply-{}-{}", std::process::id(), now_ms())));
     let (copy, merged) = (base.join("copy"), base.join("merged"));
     for root in [&copy, &merged] {
         fs::create_dir_all(root.join("old")).unwrap();

@@ -1,17 +1,18 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 use std::{
     cell::RefCell,
     collections::VecDeque,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn scratch(name: &str) -> Store {
+fn scratch(name: &str) -> Held<Store> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-update-{name}-{}-{nanos}", std::process::id()));
+        .join(format!("azci-update-{name}-{}-{nanos}", std::process::id())));
     fs::create_dir_all(&root).unwrap();
-    Store { root }
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 const HERE: &str = "0.1.0+gdef987654321";

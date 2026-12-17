@@ -2,16 +2,17 @@
 //! the refusals of a save and the command.
 
 use super::*;
+use crate::scratch::Scratch;
 
 /// A folder of this test run, empty.
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut hasher);
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/step-{:08x}-{}", hasher.finish() as u32, std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder.canonicalize().unwrap()
+    Scratch::new(folder.canonicalize().unwrap())
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -29,7 +30,7 @@ fn read(root: &Path, path: &str) -> String {
 }
 
 /// The checkout of the fixture: an API description, the sources of the generator and a file nobody reads.
-fn checkout(name: &str) -> PathBuf {
+fn checkout(name: &str) -> Scratch {
     let root = folder(name);
     put(&root, "api.json", "{\"version\":1}");
     put(&root, "doc/src/gen.rs", "fn generate() {}");
@@ -719,17 +720,21 @@ fn an_archive_holds_files_in_frames_of_one_megabyte_and_a_cut_archive_is_refused
     // a file that is not what the entry lists
     let mut wrong = entry.clone();
     wrong.files[1].hash = "1-0000000000000000".to_string();
-    assert!(unpack(&archive, &folder("archive-out2"), &wrong).unwrap_err().contains("does not match its hash"));
+    let keep1 = folder("archive-out2");
+    assert!(unpack(&archive, &keep1, &wrong).unwrap_err().contains("does not match its hash"));
     let mut other_name = entry.clone();
     other_name.files.swap(0, 1);
-    assert!(unpack(&archive, &folder("archive-out3"), &other_name).unwrap_err().contains("where the entry lists"));
+    let keep2 = folder("archive-out3");
+    assert!(unpack(&archive, &keep2, &other_name).unwrap_err().contains("where the entry lists"));
     // cut
     let length = fs::metadata(&archive).unwrap().len();
     fs::OpenOptions::new().write(true).open(&archive).unwrap().set_len(length - 10).unwrap();
-    assert!(unpack(&archive, &folder("archive-out4"), &entry).is_err());
+    let keep3 = folder("archive-out4");
+    assert!(unpack(&archive, &keep3, &entry).is_err());
     // not an archive
     fs::write(&archive, b"ZIP!").unwrap();
-    assert!(unpack(&archive, &folder("archive-out5"), &entry).unwrap_err().contains("another format"));
+    let keep4 = folder("archive-out5");
+    assert!(unpack(&archive, &keep4, &entry).unwrap_err().contains("another format"));
 }
 
 #[test]

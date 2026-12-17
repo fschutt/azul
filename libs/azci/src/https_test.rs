@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 use std::{
     io::{Read, Write},
@@ -132,7 +133,7 @@ fn keep_alive_server() -> (String, Arc<AtomicUsize>) {
 #[test]
 fn a_client_keeps_its_connection_for_the_next_request_and_every_request_leaves_a_line() {
     let (url, accepted) = keep_alive_server();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-https-client-{}", std::process::id()));
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-https-client-{}", std::process::id())));
     let _ = fs::remove_dir_all(&folder);
     let log = folder.join("http.log");
     let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: 5, most: 1 << 20, redirects: 0 };
@@ -162,7 +163,7 @@ fn a_request_that_got_no_answer_is_a_line_with_status_zero_and_the_tally_leaves_
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v2/x", listener.local_addr().unwrap());
     drop(listener);
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-https-failed-{}", std::process::id()));
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-https-failed-{}", std::process::id())));
     let _ = fs::remove_dir_all(&folder);
     let client = Client::new(0).logged(folder.join("http.log"));
     let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: 2, most: 1 << 20, redirects: 0 };

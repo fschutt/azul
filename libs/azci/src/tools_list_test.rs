@@ -6,13 +6,14 @@ use std::cell::{Cell, RefCell};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::cache_trust::Signing;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tools-list-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn row(value: Value) -> Row {
@@ -148,7 +149,8 @@ fn another_kind_of_text_is_refused_by_its_label_even_when_the_release_key_signed
 }
 
 fn kept_guard(name: &str, release: &Signing, made: &List, now_s: u64, days: u64) -> (PathBuf, Guard) {
-    let cache = folder(name).join("tools.sqlite.db");
+    let held = folder(name);
+    let cache = held.join("tools.sqlite.db");
     keep_signed(&cache, release, made).unwrap();
     let guard = Guard::kept(&cache, Ok(release.verify_keys()), now_s, days);
     (cache, guard)
@@ -179,7 +181,8 @@ fn required(days: Option<u64>) -> Rules {
 fn a_machine_that_requires_a_list_takes_no_tool_without_one() {
     let release = Signing::generate().unwrap();
     // the cache folder has not kept a list yet
-    let cache = folder("require-absent").join("tools.sqlite.db");
+    let held = folder("require-absent");
+    let cache = held.join("tools.sqlite.db");
     let row = tool_row("bash", D1, Value::Null);
     let loose = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules::with_days(30));
     assert!(loose.tool(&row).is_ok(), "a machine without the setting takes the rows on their digests");
@@ -190,7 +193,8 @@ fn a_machine_that_requires_a_list_takes_no_tool_without_one() {
         "bash 1.2 (wasm32-wasix): [tools] require_list is set and the signed list of the tool store is absent from this machine: refused before the download"
     );
     // a list that another key signed fails to verify
-    let cache = folder("require-key").join("tools.sqlite.db");
+    let held = folder("require-key");
+    let cache = held.join("tools.sqlite.db");
     keep_signed(&cache, &release, &list(7, 100)).unwrap();
     let other = Signing::generate().unwrap();
     let why = Guard::kept_by(&cache, Ok(other.verify_keys()), 200, required(None)).tool(&row).unwrap_err();
@@ -205,7 +209,8 @@ fn a_machine_that_requires_a_list_takes_no_tool_without_one() {
 #[test]
 fn a_list_that_is_older_than_the_days_for_tools_is_no_reason_to_take_a_tool_on_a_machine_that_requires_one() {
     let release = Signing::generate().unwrap();
-    let cache = folder("require-old").join("tools.sqlite.db");
+    let held = folder("require-old");
+    let cache = held.join("tools.sqlite.db");
     keep_signed(&cache, &release, &list(7, 100)).unwrap();
     let keys = release.verify_keys();
     let listed = tool_row("bash", D1, Value::Null);
@@ -280,7 +285,8 @@ fn a_list_past_the_days_of_the_setting_keeps_its_tools_and_leaves_its_modules_to
 fn an_unverified_list_leaves_the_tools_on_their_pins_and_gives_every_module_a_local_compile() {
     let release = Signing::generate().unwrap();
     // an empty folder
-    let cache = folder("none").join("tools.sqlite.db");
+    let held = folder("none");
+    let cache = held.join("tools.sqlite.db");
     let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
     assert!(guard.list().is_none());
     assert_eq!(guard.modules_off().unwrap(), "the signed list of the tool store is absent from this machine");
@@ -328,7 +334,8 @@ impl Master {
 #[test]
 fn the_refresh_keeps_a_list_that_verifies_and_looks_again_after_the_poll_time() {
     let release = Signing::generate().unwrap();
-    let cache = folder("refresh").join("tools.sqlite.db");
+    let held = folder("refresh");
+    let cache = held.join("tools.sqlite.db");
     let text = list(7, 100).text().unwrap();
     let master = Master::with(&text, signed(&release, &text));
     let keys = release.verify_keys();
@@ -353,7 +360,8 @@ fn the_refresh_keeps_a_list_that_verifies_and_looks_again_after_the_poll_time() 
 #[test]
 fn the_refresh_refuses_a_list_of_another_key_and_a_lower_serial_and_leaves_the_kept_files() {
     let release = Signing::generate().unwrap();
-    let cache = folder("refuse").join("tools.sqlite.db");
+    let held = folder("refuse");
+    let cache = held.join("tools.sqlite.db");
     let keys = release.verify_keys();
     let text = list(7, 100).text().unwrap();
     let good = Master::with(&text, signed(&release, &text));

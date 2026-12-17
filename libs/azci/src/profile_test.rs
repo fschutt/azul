@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn a_program_gets_the_checkout_and_signing_tools_get_what_they_name() {
@@ -109,7 +110,7 @@ fn ruby_loads_the_file_that_moves_it_to_the_folder_of_the_shell_and_gets_a_funct
 #[test]
 fn the_function_for_ruby_starts_the_program_in_the_folder_of_the_shell() {
     use std::os::unix::fs::PermissionsExt;
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-profile-ruby-{}", std::process::id()));
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-profile-ruby-{}", std::process::id())));
     let (bin, work) = (top.join("bin"), top.join("work dir"));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&work).unwrap();
@@ -125,8 +126,8 @@ fn the_function_for_ruby_starts_the_program_in_the_folder_of_the_shell() {
 
 #[test]
 fn only_the_named_files_and_the_bundle_are_sent() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../target/azci-profile-test-{}", std::process::id()));
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/azci-profile-test-{}", std::process::id())));
     for file in ["App.app/Contents/Info.plist", "App.app/Contents/MacOS/app", "e.plist", "other"] {
         let path = top.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

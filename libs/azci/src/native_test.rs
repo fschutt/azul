@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn only_a_step_that_names_a_runner_type_is_native() {
@@ -27,9 +28,9 @@ fn the_free_memory_is_read_from_what_the_mac_says() {
 #[cfg(unix)]
 #[test]
 fn a_native_step_runs_only_files_of_its_folder() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let base = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-native-test")
-        .join(std::process::id().to_string());
+        .join(std::process::id().to_string()));
     let folder = base.join("work");
     fs::create_dir_all(folder.join("sub")).expect("folder");
     fs::write(folder.join("sub/test"), "x").expect("file");

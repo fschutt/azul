@@ -4,7 +4,6 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::TcpListener,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -14,6 +13,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::{
     cache::{blob_id, id_of, ChainStore, LocalStore, Meta, Output, Producer, POOL_SCOPE},
     cache_trust::{make_pool_list, sign_entry, Pool, Signing, Trust},
@@ -22,11 +22,11 @@ use azul_crypto::hash::HashRole;
 
 const PART: usize = 1 << 20;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-http-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 /// One part of a file as the Worker serves it: the bytes as stored, the encoding and the plain size it names.
@@ -269,9 +269,10 @@ impl World {
         Pool::new(1, 100, &[self.writer.verify_keys()])
     }
 
-    fn chain(&self, name: &str, store: HttpStore) -> ChainStore {
-        let local = LocalStore::open(&folder(&format!("{name}-here")), 1 << 30).unwrap();
-        ChainStore::new(local, vec![Box::new(store)], false).with_trust(Trust::new(1, None, Ok(self.pool())))
+    fn chain(&self, name: &str, store: HttpStore) -> Held<ChainStore> {
+        let keep1 = folder(&format!("{name}-here"));
+        let local = LocalStore::open(&keep1, 1 << 30).unwrap();
+        Held::new(ChainStore::new(local, vec![Box::new(store)], false).with_trust(Trust::new(1, None, Ok(self.pool()))), keep1)
     }
 }
 
@@ -432,7 +433,8 @@ fn a_file_with_a_wrong_digest_from_the_host_is_refused_before_it_is_kept() {
     content.blobs.get_mut(&id).unwrap()[0] ^= 1;
     let server = serve(content);
     let dir = folder("flipped");
-    let local = LocalStore::open(&folder("flipped-here"), 1 << 30).unwrap();
+    let keep2 = folder("flipped-here");
+    let local = LocalStore::open(&keep2, 1 << 30).unwrap();
     let chain = ChainStore::new(local, vec![Box::new(store(&server.url, &dir, 4))], true).with_trust(Trust::new(1, None, Ok(w.pool())));
     let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
     assert!(why.contains("check blob digest"), "{why}");
@@ -466,7 +468,8 @@ fn the_pool_list_of_the_host_is_kept_when_the_release_key_signed_it_and_not_when
     assert_eq!(bad.lines_said(), 1);
     assert!(!cache_trust::default_pool_path(&dir).exists());
     // a file of the owner is never replaced
-    let own = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder("pool-list-own"), false, Some(w.release.verify_keys()), false);
+    let keep3 = folder("pool-list-own");
+    let own = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &keep3, false, Some(w.release.verify_keys()), false);
     let before = server.requests.load(Ordering::SeqCst);
     let _ = own.entries(&w.key).unwrap();
     assert_eq!(server.requests.load(Ordering::SeqCst), before + 1);
@@ -497,7 +500,8 @@ fn a_host_over_eighty_percent_full_is_said_once_for_ten_minutes() {
     let mut quiet = w.content();
     quiet.fill = Some(79);
     let server = serve(quiet);
-    let third = store(&server.url, &folder("pressure-low"), 4);
+    let keep4 = folder("pressure-low");
+    let third = store(&server.url, &keep4, 4);
     let _ = third.entries(&w.key).unwrap();
     assert_eq!(third.lines_said(), 0);
 }
@@ -546,7 +550,8 @@ fn parts_stored_as_zstd_are_decoded_one_by_one_and_the_file_is_judged_on_its_pla
     let stored: usize = parts.iter().map(|p| p.bytes.len()).sum();
     assert!(parts.iter().all(|p| p.encoding == "zstd") && stored < w.data.len() / 50, "{stored} stored for {} plain", w.data.len());
     let server = serve(served_content(&w, parts));
-    let chain = w.chain("zstd-parts", store(&server.url, &folder("zstd-parts"), 4));
+    let keep5 = folder("zstd-parts");
+    let chain = w.chain("zstd-parts", store(&server.url, &keep5, 4));
     let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
     assert_eq!(found.blobs[0], w.data);
     assert_eq!(server.requests.load(Ordering::SeqCst), 4);
@@ -565,19 +570,23 @@ fn a_part_of_a_few_kilobytes_that_decodes_to_far_more_is_refused_with_one_line_a
     let _ = soft.entries(&w.key).unwrap();
     assert_eq!(soft.blob(&blob_id(&w.data)).unwrap(), None, "the crate is compiled");
     assert_eq!(soft.lines_said(), 1);
-    let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder("bomb-strict"), true, None, false);
+    let keep6 = folder("bomb-strict");
+    let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &keep6, true, None, false);
     let _ = strict.entries(&w.key).unwrap();
     let why = strict.blob(&blob_id(&w.data)).unwrap_err();
     eprintln!("{why}");
     assert!(why.contains("is refused") && why.contains("holds more"), "{why}");
     // the whole lookup: no file is kept
-    let local = LocalStore::open(&folder("bomb-here"), 1 << 30).unwrap();
-    let chain = ChainStore::new(local, vec![Box::new(store(&server.url, &folder("bomb-chain"), 4))], false).with_trust(Trust::new(1, None, Ok(w.pool())));
+    let keep7 = folder("bomb-here");
+    let local = LocalStore::open(&keep7, 1 << 30).unwrap();
+    let keep8 = folder("bomb-chain");
+    let chain = ChainStore::new(local, vec![Box::new(store(&server.url, &keep8, 4))], false).with_trust(Trust::new(1, None, Ok(w.pool())));
     assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
     assert_eq!(chain.local.keys(), Vec::<String>::new());
     // a part that names a size over a part is refused before it is decoded
     let lying = serve(served_content(&w, vec![Served { encoding: "zstd".to_string(), plain: 2 << 30, bytes: bomb }]));
-    let strict = HttpStore::new(Remote { url: lying.url.clone(), seconds: 4 }, &folder("bomb-lie"), true, None, false);
+    let keep9 = folder("bomb-lie");
+    let strict = HttpStore::new(Remote { url: lying.url.clone(), seconds: 4 }, &keep9, true, None, false);
     let _ = strict.entries(&w.key).unwrap();
     let why = strict.blob(&blob_id(&w.data)).unwrap_err();
     assert!(why.contains("is refused") && why.contains("needs 5000"), "{why}");
@@ -587,7 +596,8 @@ fn a_part_of_a_few_kilobytes_that_decodes_to_far_more_is_refused_with_one_line_a
 fn a_part_with_a_size_the_file_does_not_have_or_an_encoding_nobody_knows_is_refused() {
     let w = world("sizes", 5000);
     let strict = |server: &Server, name: &str| {
-        let store = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder(name), true, None, false);
+        let keep10 = folder(name);
+        let store = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &keep10, true, None, false);
         let _ = store.entries(&w.key).unwrap();
         store.blob(&blob_id(&w.data)).unwrap_err()
     };
@@ -605,7 +615,8 @@ fn parts_are_fetched_side_by_side_but_never_more_than_eight_at_a_time() {
     let mut content = served_content(&w, encoded(&w.data));
     content.part_delay = Duration::from_millis(250);
     let server = serve(content);
-    let chain = w.chain("parallel", store(&server.url, &folder("parallel"), 10));
+    let keep11 = folder("parallel");
+    let chain = w.chain("parallel", store(&server.url, &keep11, 10));
     let started = Instant::now();
     let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
     let ms = started.elapsed().as_millis();
@@ -628,7 +639,8 @@ fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a
     let mut content = w.content();
     content.send_stored = true;
     let server = serve(content);
-    let chain = w.chain("slow-entry", store(&server.url, &folder("slow-entry"), 4));
+    let keep12 = folder("slow-entry");
+    let chain = w.chain("slow-entry", store(&server.url, &keep12, 4));
     assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none(), "the crate is compiled");
     let notes = chain.take_notes();
     eprintln!("{}", notes.join("\n"));
@@ -641,7 +653,8 @@ fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a
     let mut content = long.content();
     content.send_stored = true;
     let server = serve(content);
-    let chain = long.chain("slow-entry-long", store(&server.url, &folder("slow-entry-long"), 4));
+    let keep13 = folder("slow-entry-long");
+    let chain = long.chain("slow-entry-long", store(&server.url, &keep13, 4));
     assert!(chain.find(&long.key, POOL_SCOPE).unwrap().is_some());
     assert!(chain.take_notes().is_empty());
 }
@@ -682,7 +695,8 @@ fn a_429_on_a_part_ends_the_fetch_of_the_file_with_one_line_and_no_error_and_no_
     let server = serve(content);
     let dir = folder("limited");
     let first = store(&server.url, &dir, 4);
-    let local = LocalStore::open(&folder("limited-here"), 1 << 30).unwrap();
+    let keep14 = folder("limited-here");
+    let local = LocalStore::open(&keep14, 1 << 30).unwrap();
     let chain = ChainStore::new(local, vec![Box::new(first)], true).with_trust(Trust::new(1, None, Ok(w.pool())));
     // a strict build too: the answer is a miss, not an error
     assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none());
@@ -710,10 +724,12 @@ fn a_429_on_the_entries_is_one_line_and_a_miss_in_every_build() {
     let mut content = w.content();
     content.status = Some(429);
     let server = serve(content);
-    let soft = store(&server.url, &folder("limited-entries"), 4);
+    let keep15 = folder("limited-entries");
+    let soft = store(&server.url, &keep15, 4);
     assert!(soft.entries(&w.key).unwrap().is_empty());
     assert_eq!(soft.lines_said(), 1);
-    let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder("limited-entries-strict"), true, None, false);
+    let keep16 = folder("limited-entries-strict");
+    let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &keep16, true, None, false);
     assert!(strict.entries(&w.key).unwrap().is_empty());
 }
 

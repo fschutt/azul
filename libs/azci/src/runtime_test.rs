@@ -2,6 +2,7 @@
 // smoke.sh and node-smoke.sh.
 
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn the_store_names_each_system_by_its_target() {
@@ -28,10 +29,10 @@ fn a_system_without_an_engine_in_the_store_says_so_and_names_no_other_source() {
 
 #[test]
 fn a_wasmer_without_its_digest_is_not_kept() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-runtime-{}", std::process::id()));
-    let store = Store { root };
+        .join(format!("azci-runtime-{}", std::process::id())));
+    let store = Store { root: root.to_path_buf() };
     let digest = format!("sha384:{}", "0".repeat(96));
     let why = take(&store, &digest, &[], &b"not Wasmer"[..]).unwrap_err();
     assert!(why.contains("does not have its digest"), "{why}");
@@ -42,9 +43,9 @@ fn a_wasmer_without_its_digest_is_not_kept() {
 #[cfg(unix)]
 #[test]
 fn the_patch_set_of_a_wasmer_from_the_store_is_kept_apart_from_its_patch_lines_and_only_for_that_wasmer() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-runtime-set-{}", std::process::id()));
+        .join(format!("azci-runtime-set-{}", std::process::id())));
     fs::create_dir_all(&root).unwrap();
     let store = Store { root: root.clone() };
     let script = b"#!/bin/sh\necho wasmer 7.6.0\n";
@@ -112,9 +113,9 @@ fn an_engine_that_is_not_the_pinned_one_is_refused_with_both_digests() {
 #[test]
 fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched() {
     use crate::location::{Folder, Location};
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let base = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-runtime-pin-{}", std::process::id()));
+        .join(format!("azci-runtime-pin-{}", std::process::id())));
     let shelf = base.join("shelf");
     fs::create_dir_all(&shelf).unwrap();
     // the index of a store with a Wasmer for Apple silicon that the manifest does not pin
@@ -146,10 +147,10 @@ fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched(
 #[test]
 fn a_wasmer_that_is_not_the_pinned_build_of_the_store_is_not_used() {
     let Some(pin) = pin_for_here() else { return };
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-runtime-stale-{}", std::process::id()));
-    let store = Store { root };
+        .join(format!("azci-runtime-stale-{}", std::process::id())));
+    let store = Store { root: root.to_path_buf() };
     fs::create_dir_all(folder(&store).join("bin")).unwrap();
     // a Wasmer that something else put there: no digest of the store beside it
     fs::write(binary(&store), b"#!/bin/sh\necho wasmer 7.6.0\n").unwrap();
@@ -168,9 +169,9 @@ fn a_wasmer_that_is_not_the_pinned_build_of_the_store_is_not_used() {
 
 #[test]
 fn a_wasmer_is_the_pinned_build_when_its_bytes_have_the_pinned_digest() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runtime-bytes-{}", std::process::id()));
+    let root = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runtime-bytes-{}", std::process::id())));
     let _ = fs::remove_dir_all(&root);
-    let store = Store { root };
+    let store = Store { root: root.to_path_buf() };
     fs::create_dir_all(folder(&store).join("bin")).unwrap();
     let genuine = b"#!/bin/sh\necho wasmer 7.6.0 genuine\n";
     fs::write(binary(&store), genuine).unwrap();
@@ -222,9 +223,9 @@ fn a_wasmer_is_the_pinned_build_when_its_bytes_have_the_pinned_digest() {
 
 #[test]
 fn the_sha256_of_a_file_is_made_without_a_program() {
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let file = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("azci-sha256-{}", std::process::id()));
+        .join(format!("azci-sha256-{}", std::process::id())));
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, b"abc").unwrap();
     assert_eq!(sha256(&file).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

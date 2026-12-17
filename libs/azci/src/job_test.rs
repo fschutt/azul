@@ -1,11 +1,12 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 
 /// A store of its own under the target folder.
-fn store(name: &str) -> Store {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-tests")
-        .join(format!("{name}-{}-{}", std::process::id(), now_ms()));
-    Store { root }
+        .join(format!("{name}-{}-{}", std::process::id(), now_ms())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 #[test]
@@ -133,7 +134,8 @@ fn drawing_a_code_skips_the_taken_ones() {
 
 #[test]
 fn the_log_has_the_time_it_was_seen() {
-    let job = store("marks").create(&Spec::default()).unwrap();
+    let held = store("marks");
+    let job = held.create(&Spec::default()).unwrap();
     assert!(job.log_marks().is_empty());
     job.mark_log();
     assert!(job.log_marks().is_empty(), "an empty log has no note");
@@ -149,7 +151,8 @@ fn the_log_has_the_time_it_was_seen() {
 
 #[test]
 fn a_silent_running_job_is_lost() {
-    let job = store("lost").create(&Spec::default()).unwrap();
+    let held = store("lost");
+    let job = held.create(&Spec::default()).unwrap();
     let running = State { status: Status::Running, exit: None, signal: None, started_ms: 1, ended_ms: 0 };
     job.write_state(&running).unwrap();
     job.beat();
@@ -163,7 +166,8 @@ fn a_silent_running_job_is_lost() {
 
 #[test]
 fn only_files_of_the_work_folder_can_be_taken_out() {
-    let job = store("files").create(&Spec::default()).unwrap();
+    let held = store("files");
+    let job = held.create(&Spec::default()).unwrap();
     fs::create_dir(job.work().join("out")).unwrap();
     fs::write(job.work().join("out/a.txt"), "a").unwrap();
     assert_eq!(job.files()[0].path, "out/a.txt");

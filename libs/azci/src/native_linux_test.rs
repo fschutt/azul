@@ -4,13 +4,14 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::scratch::Scratch;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-native-linux-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     set_mode(&folder, 0o700);
-    folder
+    Scratch::new(folder)
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -456,6 +457,7 @@ struct Scene {
     work: PathBuf,
     home: PathBuf,
     log: PathBuf,
+    _base: Scratch,
 }
 
 #[cfg(target_os = "linux")]
@@ -464,7 +466,7 @@ fn scene(name: &str) -> Scene {
     let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid(), cgroup: None };
     let (work, home, log) = (sub(&base, "work"), sub(&base, "home"), base.join("log"));
     fs::write(&log, "").unwrap();
-    Scene { place, work, home, log }
+    Scene { place, work, home, log, _base: base }
 }
 
 #[cfg(target_os = "linux")]
@@ -804,7 +806,8 @@ fn the_audit_moves_to_the_old_name_at_the_cap_and_the_log_of_the_job_says_so() {
 
 #[test]
 fn starts_that_audit_together_leave_one_whole_line_each() {
-    let root = sub(&folder("audit-together"), "store");
+    let keep1 = folder("audit-together");
+    let root = sub(&keep1, "store");
     let threads: Vec<_> = (0..8)
         .map(|t| {
             let root = root.clone();
@@ -828,7 +831,8 @@ fn starts_that_audit_together_leave_one_whole_line_each() {
 
 #[test]
 fn a_rotation_that_another_start_did_first_counts_as_done() {
-    let place = Place { root: sub(&folder("audit-moved"), "store"), folders: Vec::new(), me: current_uid(), cgroup: None };
+    let keep2 = folder("audit-moved");
+    let place = Place { root: sub(&keep2, "store"), folders: Vec::new(), me: current_uid(), cgroup: None };
     let mut said = Vec::new();
     assert_eq!(place.rotate_audit(&mut said), Ok(()));
     assert!(said.is_empty(), "{said:?}");

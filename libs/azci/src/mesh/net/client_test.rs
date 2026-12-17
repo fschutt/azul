@@ -6,7 +6,8 @@ use crate::mesh::net::{
 
 #[test]
 fn addresses_are_kept_by_id_and_capped() {
-    let home = Home::at(scratch("client-hints"));
+    let keep1 = scratch("client-hints");
+    let home = Home::at(keep1.to_path_buf());
     assert!(hints_of(&home, "aa").is_empty());
     let addrs: Vec<SocketAddr> = (1..=20).map(|n| format!("192.168.1.{n}:4000").parse().unwrap()).collect();
     remember(&home, "aa", &addrs).unwrap();
@@ -18,7 +19,8 @@ fn addresses_are_kept_by_id_and_capped() {
 
 #[test]
 fn the_other_members_are_found_by_name_or_alone() {
-    let home = Home::at(scratch("client-targets"));
+    let keep2 = scratch("client-targets");
+    let home = Home::at(keep2.to_path_buf());
     assert!(targets(&home, "x").unwrap_err().contains("in no network"));
     let (owner, me, other) = (Owner::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
     let mut list = devices::found(&home, &owner, &me, "pc").unwrap().list;

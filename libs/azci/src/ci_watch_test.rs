@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn the_run_of_a_commit_starts_with_the_form_of_azci_run_that_main_takes() {
@@ -338,7 +339,8 @@ fn what_the_watcher_saw_survives_its_file() {
     assert_eq!(State::parse("author\trefs/pull/1/head\taa\talice").authors.len(), 0, "an answer that was written with a login only is asked again");
     assert_eq!(State::parse("").seen, None, "no file: no first look yet");
     assert_eq!(State::parse("azci-watch 1\nlooked\n").seen, Some(BTreeMap::new()));
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-state-{}/x.state", std::process::id()));
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-state-{}", std::process::id())));
+    let file = folder.join("x.state");
     state.save(&file).unwrap();
     assert_eq!(State::load(&file), state);
 }
@@ -403,7 +405,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-git-{}", std::process::id()));
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-git-{}", std::process::id())));
     let (bare, work) = (root.join("origin.git"), root.join("work"));
     fs::create_dir_all(&bare).unwrap();
     fs::create_dir_all(&work).unwrap();
@@ -441,7 +443,7 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
 
 #[test]
 fn the_branches_topic_and_topic_part_each_keep_a_ref_of_the_watcher_until_they_are_gone() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-refs-{}", std::process::id()));
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-refs-{}", std::process::id())));
     let (bare, work) = (root.join("origin.git"), root.join("work"));
     fs::create_dir_all(&bare).unwrap();
     fs::create_dir_all(&work).unwrap();
@@ -816,8 +818,8 @@ fn the_github_repository_of_a_remote_address_is_read_for_the_question_of_the_aut
 // ---------------------------------------------------------------------------------------------------------------
 // real runs, real calls, ids
 
-fn scratch(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-{name}-{}", std::process::id()))
+fn scratch(name: &str) -> Scratch {
+    Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-{name}-{}", std::process::id())))
 }
 
 /// A program that lives for three seconds and then ends with a failure and leaves its summary missing, as a run does that dies on the way. It is

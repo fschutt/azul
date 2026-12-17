@@ -88,6 +88,8 @@ mod native_setup;
 mod node;
 mod environment;
 mod fsio;
+#[cfg(test)]
+mod scratch;
 mod nodehome;
 mod nodejs;
 mod nodes;

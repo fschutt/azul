@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{cache_db::Stmt, cache_store::schema_statements};
 
 const KEY_A: &str = "33-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -17,6 +18,7 @@ const NOW: u64 = 1_797_400_000;
 struct Fake {
     child: Child,
     url: String,
+    _folder: Scratch,
 }
 
 impl Drop for Fake {
@@ -28,7 +30,7 @@ impl Drop for Fake {
 
 fn fake(name: &str) -> Fake {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-cache/fake-cache.py");
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-hits-{name}-{}", std::process::id()));
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-hits-{name}-{}", std::process::id())));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let mut child = Command::new("python3")
@@ -40,7 +42,7 @@ fn fake(name: &str) -> Fake {
         .expect("python3 is needed for the fake");
     let mut url = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
-    Fake { child, url: url.trim().to_string() }
+    Fake { child, url: url.trim().to_string(), _folder: folder }
 }
 
 fn with_table(fake: &Fake) -> (Db, Db) {

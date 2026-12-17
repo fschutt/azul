@@ -1,7 +1,8 @@
 use super::*;
+use crate::scratch::Scratch;
 
-fn checkout(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-files-{name}-{}", std::process::id()));
+fn checkout(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-files-{name}-{}", std::process::id())));
     for (file, text) in files {
         let path = root.join(".github/workflows").join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

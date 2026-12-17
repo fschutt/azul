@@ -4,13 +4,14 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 
 const SHA: &str = "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2";
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-nodejs-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
-    folder
+    Scratch::new(folder)
 }
 
 /// A manifest with the row `node22` made from the given fields.

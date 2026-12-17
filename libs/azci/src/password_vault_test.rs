@@ -1,12 +1,13 @@
 use azpasswordcore::file::Unlock;
 
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn the_vault_opens_with_the_password_and_holds_the_secrets() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-vault-test")
-        .join(std::process::id().to_string());
+        .join(std::process::id().to_string()));
     let secrets = [
         ("TOKEN".to_string(), Zeroizing::new("the token".to_string())),
         ("KEY (env prod)".to_string(), Zeroizing::new("two\nlines".to_string())),

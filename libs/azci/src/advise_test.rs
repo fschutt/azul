@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{clock::now_ms, workflow::Options};
 
 fn found(text: &str) -> Vec<Finding> {
@@ -12,10 +13,10 @@ fn rule<'a>(findings: &'a [Finding], name: &str) -> Option<&'a Finding> {
     findings.iter().find(|f| f.rule == name)
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("advise-{name}-{}-{}", std::process::id(), now_ms()));
     fs::create_dir_all(&root).unwrap();
-    root
+    Scratch::new(root)
 }
 
 const SLOPPY: &str = "name: ci

@@ -11,7 +11,8 @@ fn member(name: &str) -> Device {
 
 #[test]
 fn a_new_mesh_is_the_founder_alone_and_loads_again() {
-    let home = Home::at(scratch("devices-found"));
+    let keep1 = scratch("devices-found");
+    let home = Home::at(keep1.to_path_buf());
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
     let signed = found(&home, &owner, &founder, "pc").unwrap();
     assert_eq!(signed.list.epoch, 1);
@@ -22,7 +23,8 @@ fn a_new_mesh_is_the_founder_alone_and_loads_again() {
 
 #[test]
 fn adding_raises_the_epoch_and_keeps_names_distinct() {
-    let home = Home::at(scratch("devices-add"));
+    let keep2 = scratch("devices-add");
+    let home = Home::at(keep2.to_path_buf());
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
     let mut list = found(&home, &owner, &founder, "pc").unwrap().list;
     list.add(member("mac")).unwrap();
@@ -56,7 +58,9 @@ fn the_list_has_a_cap() {
 
 #[test]
 fn a_member_takes_a_list_only_from_the_owner_and_only_with_a_higher_epoch() {
-    let (founder_home, member_home) = (Home::at(scratch("devices-founder")), Home::at(scratch("devices-member")));
+    let keep3 = scratch("devices-founder");
+    let keep4 = scratch("devices-member");
+    let (founder_home, member_home) = (Home::at(keep3.to_path_buf()), Home::at(keep4.to_path_buf()));
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
     let first = found(&founder_home, &owner, &founder, "pc").unwrap();
     let mut list = first.list.clone();
@@ -98,7 +102,8 @@ fn names_are_made_safe() {
 
 #[test]
 fn a_network_has_a_name_in_the_signed_list_and_an_id_of_its_owner() {
-    let home = Home::at(scratch("devices-name"));
+    let keep5 = scratch("devices-name");
+    let home = Home::at(keep5.to_path_buf());
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
     let signed = found_named(&home, &owner, &founder, "pc", "home").unwrap();
     assert_eq!(signed.list.name, "home");
@@ -141,7 +146,8 @@ fn a_list_without_a_name_is_the_network_mesh_and_a_name_that_is_no_name_is_refus
 
 #[test]
 fn the_verify_keys_of_the_network_are_those_of_the_members_of_the_current_list() {
-    let home = Home::at(scratch("devices-verify-keys"));
+    let keep6 = scratch("devices-verify-keys");
+    let home = Home::at(keep6.to_path_buf());
     assert_eq!(member_verify_keys(&home).unwrap(), Vec::new(), "a machine outside every mesh has an empty list of keys");
     let (owner, pc_identity, other) = (Owner::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
     let mut list = found(&home, &owner, &pc_identity, "pc").unwrap().list;
@@ -157,7 +163,8 @@ fn the_verify_keys_of_the_network_are_those_of_the_members_of_the_current_list()
 #[test]
 fn the_short_id_is_twelve_digits_of_the_network_id_and_is_the_same_in_the_file_of_the_folder() {
     assert_eq!(SHORT_ID, 12, "48 bits of the id: a look-alike owner key takes long to grind");
-    let home = Home::at(scratch("devices-short-id"));
+    let keep7 = scratch("devices-short-id");
+    let home = Home::at(keep7.to_path_buf());
     let (owner, first) = (Owner::generate().unwrap(), Identity::generate().unwrap());
     let signed = found_named(&home, &owner, &first, "pc", "home").unwrap();
     let (short, long) = (signed.list.short_id(), signed.list.id());

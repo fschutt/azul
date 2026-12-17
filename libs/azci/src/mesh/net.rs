@@ -49,11 +49,11 @@ pub mod wire;
 
 /// A fresh folder for a test, below the workspace's target folder.
 #[cfg(test)]
-pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+pub(crate) fn scratch(name: &str) -> crate::scratch::Scratch {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-mesh-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
-    path
+    crate::scratch::Scratch::new(path)
 }
 
 #[cfg(test)]

@@ -8,13 +8,14 @@ use azlin_secrets::{Scope, Secrets};
 use azul_storage::keyring::{CountingKeyring, GatedKeyring, KeyringGate, KeyringStore};
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::secrets::{for_job_in, Wanted};
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/azci-keychain-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 /// The two keyrings over one gate and one counting keyring.

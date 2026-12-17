@@ -2,12 +2,13 @@
 //! compile time of a Cargo.lock, the summary line, and what may leave a machine.
 
 use super::*;
+use crate::scratch::Scratch;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-meta-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 const DAY_2026_12_16: u64 = 1_797_422_400;

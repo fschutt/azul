@@ -4,11 +4,12 @@
 use std::{fs, path::PathBuf};
 
 use super::*;
+use crate::scratch::Scratch;
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-cache-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn producer() -> Producer {
@@ -392,7 +393,8 @@ fn a_blob_a_peer_changed_is_never_used() {
     let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], false);
     assert!(chain.find(&key, "team").unwrap().is_none());
     assert_eq!(chain.local.keys(), Vec::<String>::new());
-    let strict = ChainStore::new(LocalStore::open(&folder("lies-strict"), 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], true);
+    let keep1 = folder("lies-strict");
+    let strict = ChainStore::new(LocalStore::open(&keep1, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], true);
     assert!(strict.find(&key, "team").unwrap_err().contains("not what its id says"));
 }
 

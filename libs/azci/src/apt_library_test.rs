@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use super::*;
+use crate::scratch::Scratch;
 
 const PACKAGES_RELEASE: &str = "Package: curl
 Version: 7.81
@@ -45,10 +46,10 @@ usr/include/curl/curl.h                 libdevel/libcurl4-dev,libdevel/newpkg
 ";
 
 /// A folder of the test, in the target folder of the build, empty.
-pub(crate) fn root_of(name: &str) -> PathBuf {
+pub(crate) fn root_of(name: &str) -> Scratch {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-lib-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    root
+    Scratch::new(root)
 }
 
 fn gz(text: &str) -> Vec<u8> {

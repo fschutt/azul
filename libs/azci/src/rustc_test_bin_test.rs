@@ -2,6 +2,7 @@
 //! tests that guards the entry, and the scope of the local store, with a rustc and a linker that are shell scripts.
 
 use super::*;
+use crate::scratch::Scratch;
 
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
@@ -69,6 +70,7 @@ const FAKE_CC: &str = "#!/bin/sh\necho \"fake-cc $(cat '@VERSION@')\"\n";
 
 struct Bench {
     folder: PathBuf,
+    _held: Scratch,
     script: String,
     cc: String,
     out_dir: PathBuf,
@@ -90,9 +92,9 @@ const RUN: &str = "run1";
 
 impl Bench {
     fn new(name: &str) -> Bench {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tb-{name}-{}", std::process::id()));
-        fs::create_dir_all(folder.join("src")).unwrap();
-        let folder = fs::canonicalize(&folder).unwrap();
+        let held = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-tb-{name}-{}", std::process::id())));
+        fs::create_dir_all(held.join("src")).unwrap();
+        let folder = fs::canonicalize(&held).unwrap();
         let out_dir = folder.join("target/debug/deps");
         fs::create_dir_all(&out_dir).unwrap();
         let count = folder.join("count");
@@ -136,7 +138,7 @@ impl Bench {
             ],
         };
         let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), Vec::new(), false);
-        Bench { script: script_path.display().to_string(), cc: cc_path.display().to_string(), folder, out_dir, source, config, chain }
+        Bench { script: script_path.display().to_string(), cc: cc_path.display().to_string(), folder, _held: held, out_dir, source, config, chain }
     }
 
     fn args(&self) -> Vec<String> {

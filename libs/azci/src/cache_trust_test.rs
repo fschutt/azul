@@ -1,18 +1,17 @@
 //! Signed entries, the pool list, the quorum and the refusals, with a store that stands for the internet: it is not trusted,
 //! so everything it answers is judged before a file is written here.
 
-use std::path::PathBuf;
-
 use serde_json::{json, Value};
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Meta, Output, Producer};
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-trust-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn key_of(text: &str) -> String {
@@ -53,6 +52,7 @@ struct Internet {
     files: LocalStore,
     entries: Vec<Entry>,
     flip: bool,
+    _folder: Scratch,
 }
 
 impl CacheStore for Internet {
@@ -149,15 +149,17 @@ impl World {
     }
 
     fn internet(&self, name: &str, entries: Vec<Entry>, flip: bool) -> Internet {
-        let files = LocalStore::open(&folder(&format!("{name}-files")), 1 << 30).unwrap();
+        let keep1 = folder(&format!("{name}-files"));
+        let files = LocalStore::open(&keep1, 1 << 30).unwrap();
         files.put_blob(&blob_id(&self.data), &self.data).unwrap();
-        Internet { files, entries, flip }
+        Internet { files, entries, flip, _folder: keep1 }
     }
 
     /// A chain that stops at a refusal (strict), over the internet.
-    fn chain(&self, name: &str, internet: Internet, pool: Pool, quorum: usize) -> ChainStore {
-        let local = LocalStore::open(&folder(&format!("{name}-here")), 1 << 30).unwrap();
-        ChainStore::new(local, vec![Box::new(internet)], true).with_trust(Trust::new(quorum, None, Ok(pool)))
+    fn chain(&self, name: &str, internet: Internet, pool: Pool, quorum: usize) -> Held<ChainStore> {
+        let keep2 = folder(&format!("{name}-here"));
+        let local = LocalStore::open(&keep2, 1 << 30).unwrap();
+        Held::new(ChainStore::new(local, vec![Box::new(internet)], true).with_trust(Trust::new(quorum, None, Ok(pool))), keep2)
     }
 }
 
@@ -232,7 +234,8 @@ fn an_entry_without_a_signature_is_refused() {
 fn with_no_pool_list_no_entry_from_the_internet_is_used() {
     let w = world("no-list", 1);
     let entry = w.signed_by(&w.writers[0]);
-    let local = LocalStore::open(&folder("no-list-here"), 1 << 30).unwrap();
+    let keep3 = folder("no-list-here");
+    let local = LocalStore::open(&keep3, 1 << 30).unwrap();
     let chain = ChainStore::new(local, vec![Box::new(w.internet("no-list", vec![entry], false))], true);
     let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
     println!("{why}");
@@ -624,7 +627,8 @@ fn save_signs_the_entry_with_the_key_of_the_machine_and_a_reader_in_the_pool_acc
     let dir = folder("save");
     let path = dir.join("node.key");
     let writer = create_node_key(&path).unwrap();
-    let local = LocalStore::open(&folder("save-here"), 1 << 30).unwrap();
+    let keep4 = folder("save-here");
+    let local = LocalStore::open(&keep4, 1 << 30).unwrap();
     let chain = ChainStore::new(local, Vec::new(), false).with_trust(Trust::new(1, Some(path), Err("none".to_string())));
     let entry = unsigned("dep", "0-not-the-key-00000000", &w.data);
     chain.save(&w.key, &entry, &[w.data.clone()]).unwrap();
@@ -637,7 +641,8 @@ fn save_signs_the_entry_with_the_key_of_the_machine_and_a_reader_in_the_pool_acc
     let reader = Trust::new(1, None, Ok(w.pool(&[&writer])));
     assert!(matches!(reader.judge(&w.key, vec![again]), Judgement::Use(_)));
     // a machine without a key file keeps the entry unsigned
-    let bare = ChainStore::new(LocalStore::open(&folder("save-bare"), 1 << 30).unwrap(), Vec::new(), false);
+    let keep5 = folder("save-bare");
+    let bare = ChainStore::new(LocalStore::open(&keep5, 1 << 30).unwrap(), Vec::new(), false);
     bare.save(&w.key, &entry, &[w.data.clone()]).unwrap();
     assert_eq!(bare.local.entry(&w.key).unwrap().unwrap().signer, None);
 }
@@ -674,7 +679,8 @@ fn an_entry_that_holds_a_signer_that_is_not_hex_or_too_long_is_not_read() {
 fn an_entry_of_an_ssh_peer_that_the_pool_left_unsigned_is_refused_when_the_pool_list_is_set() {
     let w = world("node-unsigned", 1);
     let node = OwnerNode(w.internet("node-unsigned", vec![unsigned("dep", &w.key, &w.data)], false));
-    let local = LocalStore::open(&folder("node-unsigned-here"), 1 << 30).unwrap();
+    let keep6 = folder("node-unsigned-here");
+    let local = LocalStore::open(&keep6, 1 << 30).unwrap();
     let chain = ChainStore::new(local, vec![Box::new(node)], true).with_trust(Trust::new(1, None, Ok(w.pool(&[&w.writers[0]]))));
     let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
     println!("{why}");
@@ -687,7 +693,8 @@ fn an_entry_of_an_ssh_peer_that_a_signer_of_the_pool_made_is_used_and_kept_here(
     let w = world("node-signed", 1);
     let entry = w.signed_by(&w.writers[0]);
     let node = OwnerNode(w.internet("node-signed", vec![entry.clone()], false));
-    let local = LocalStore::open(&folder("node-signed-here"), 1 << 30).unwrap();
+    let keep7 = folder("node-signed-here");
+    let local = LocalStore::open(&keep7, 1 << 30).unwrap();
     let chain = ChainStore::new(local, vec![Box::new(node)], true).with_trust(Trust::new(1, None, Ok(w.pool(&[&w.writers[0]]))));
     let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
     assert_eq!(found.entry, entry);
@@ -698,7 +705,8 @@ fn an_entry_of_an_ssh_peer_that_a_signer_of_the_pool_made_is_used_and_kept_here(
 fn an_ssh_peer_is_believed_as_it_is_until_a_pool_list_is_set() {
     let w = world("node-believed", 1);
     let node = OwnerNode(w.internet("node-believed", vec![unsigned("dep", &w.key, &w.data)], false));
-    let local = LocalStore::open(&folder("node-believed-here"), 1 << 30).unwrap();
+    let keep8 = folder("node-believed-here");
+    let local = LocalStore::open(&keep8, 1 << 30).unwrap();
     let chain = ChainStore::new(local, vec![Box::new(node)], true);
     assert!(!chain.trust.pool_is_set());
     let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();

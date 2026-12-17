@@ -1,8 +1,9 @@
 use super::*;
+use crate::scratch::Scratch;
 use crate::clock::now_ms;
 
-fn folder(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("pack-{name}-{}-{}", std::process::id(), now_ms()));
+fn folder(name: &str, files: &[(&str, &[u8])]) -> Scratch {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("pack-{name}-{}-{}", std::process::id(), now_ms())));
     for (file, bytes) in files {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

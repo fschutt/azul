@@ -3,25 +3,26 @@
 #![cfg(unix)]
 
 use super::*;
+use crate::scratch::{Held, Scratch};
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-cgroup-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 const OWN: &str = "/system.slice/azci-node.service";
 
 /// A node with these controllers handed down by the cgroup of azci, 16 GiB of memory and 8 cores.
-fn node(name: &str, controllers: &str) -> Source {
+fn node(name: &str, controllers: &str) -> Held<Source> {
     let mount = folder(name);
     let base = mount.join(OWN.trim_start_matches('/'));
     fs::create_dir_all(&base).unwrap();
     fs::write(base.join("cgroup.subtree_control"), controllers).unwrap();
     let own = mount.join("proc-self-cgroup");
     fs::write(&own, format!("1:name=systemd:/x\n0::{OWN}\n")).unwrap();
-    Source { mount, own, memory_mb: 16384, cores: 8 }
+    Held::new(Source { mount: mount.to_path_buf(), own, memory_mb: 16384, cores: 8 }, mount)
 }
 
 fn base_of(source: &Source) -> PathBuf {

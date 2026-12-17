@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::{
     cache::{blob_id, id_of, Meta, Output, Producer},
     cache_meta::{Event, MetaLog, Row},
@@ -19,17 +20,18 @@ use azul_crypto::hash::HashRole;
 const WRITE: &str = "write-token";
 const READ: &str = "read-token";
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-store-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 /// The fake database: a child process that prints its address, killed when this is dropped.
 struct Fake {
     child: Child,
     url: String,
+    _folder: Scratch,
 }
 
 impl Drop for Fake {
@@ -41,7 +43,8 @@ impl Drop for Fake {
 
 fn fake(name: &str) -> Fake {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-cache/fake-cache.py");
-    let db = folder(name).join("cache.sqlite");
+    let held = folder(name);
+    let db = held.join("cache.sqlite");
     let mut child = Command::new("python3")
         .args(["-B", "-I"])
         .arg(script)
@@ -51,7 +54,7 @@ fn fake(name: &str) -> Fake {
         .expect("python3 is needed for the fake database");
     let mut url = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
-    Fake { child, url: url.trim().to_string() }
+    Fake { child, url: url.trim().to_string(), _folder: held }
 }
 
 impl Fake {
@@ -86,8 +89,8 @@ impl Fake {
 }
 
 struct Machine {
-    dir: PathBuf,
-    home: PathBuf,
+    dir: Scratch,
+    home: Scratch,
     signing: Signing,
     local: LocalStore,
 }
@@ -1239,7 +1242,8 @@ fn the_real_worker_code_serves_what_cache_store_wrote_to_a_reader_that_judges_it
     let worker = worker_of(&fake, 0);
     let reader = |name: &str, url: &str, seconds: u64, strict: bool| {
         let dir = folder(&format!("worker-{name}-cache"));
-        let local = LocalStore::open(&folder(&format!("worker-{name}-here")), 1 << 40).unwrap();
+        let keep1 = folder(&format!("worker-{name}-here"));
+        let local = LocalStore::open(&keep1, 1 << 40).unwrap();
         let pool = Pool::new(1, 1, &[m.signing.verify_keys()]);
         let store = HttpStore::new(Remote { url: url.to_string(), seconds }, &dir, strict, None, false);
         (ChainStore::new(local, vec![Box::new(store)], strict).with_trust(cache_trust::Trust::new(1, None, Ok(pool))), dir)

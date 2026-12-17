@@ -1,15 +1,16 @@
 //! The database of a run: what goes in comes out the same.
 
 use super::*;
+use crate::scratch::Scratch;
 use crate::metrics::{Ask, Record, Ring, DEFAULT_RING_BYTES};
 use crate::metrics_flow::Recorder;
 use crate::metrics_report::Spread;
 use crate::{metrics, metrics_report};
 
-fn folder(name: &str) -> PathBuf {
+fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-db-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    folder
+    Scratch::new(folder)
 }
 
 fn sample(t: u64) -> Sample {
@@ -48,7 +49,8 @@ fn rows() -> (Vec<SampleRow>, Vec<EventRow>) {
 
 #[test]
 fn what_goes_into_the_tables_comes_out_the_same() {
-    let path = folder("rows").join("metrics.sqlite");
+    let held = folder("rows");
+    let path = held.join("metrics.sqlite");
     let mut db = Db::open(&path).unwrap();
     let (samples, events) = rows();
     db.add(&samples, &events).unwrap();
@@ -66,7 +68,8 @@ fn what_goes_into_the_tables_comes_out_the_same() {
 
 #[test]
 fn the_steps_table_is_written_whole_and_read_back() {
-    let path = folder("steps").join("metrics.sqlite");
+    let held = folder("steps");
+    let path = held.join("metrics.sqlite");
     let mut db = Db::open(&path).unwrap();
     let step = StepSummary {
         node: "n1".to_string(),

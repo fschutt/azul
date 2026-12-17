@@ -1,13 +1,14 @@
 use super::*;
+use crate::scratch::{Held, Scratch};
 use crate::job::{Spec, State};
 
 const MB: u64 = 1 << 20;
 
-fn store(name: &str) -> Store {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/azci-tests")
-        .join(format!("retention-{name}-{}-{}", std::process::id(), now_ms()));
-    Store { root }
+        .join(format!("retention-{name}-{}-{}", std::process::id(), now_ms())));
+    Held::new(Store { root: root.to_path_buf() }, root)
 }
 
 /// A job that ended with `status` and has a work folder of `bytes` bytes.

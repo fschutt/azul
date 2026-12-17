@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::scratch::Scratch;
 
 fn read_text(text: &str) -> Workflow {
     read(text, "test.yml", &Options::default()).unwrap()
@@ -361,7 +362,7 @@ fn a_local_action_outside_the_checkout_is_refused() {
 #[test]
 fn an_action_that_uses_itself_ends() {
     // the folder is made in the target folder of the build
-    let root = checkout().join(format!("target/azci-workflow-{}", std::process::id()));
+    let root = Scratch::new(checkout().join(format!("target/azci-workflow-{}", std::process::id())));
     let folder = root.join(".github/actions/loop");
     fs::create_dir_all(&folder).unwrap();
     fs::write(
@@ -369,7 +370,7 @@ fn an_action_that_uses_itself_ends() {
         "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/loop\n    - run: echo x\n      shell: bash\n",
     )
     .unwrap();
-    let options = Options { root: Some(root), facts: Context::new() };
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
     let workflow = read(
         "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.github/actions/loop\n",
         "t.yml",
@@ -381,7 +382,7 @@ fn an_action_that_uses_itself_ends() {
 
 #[test]
 fn a_javascript_and_a_docker_action_are_told_apart() {
-    let root = checkout().join(format!("target/azci-workflow-kinds-{}", std::process::id()));
+    let root = Scratch::new(checkout().join(format!("target/azci-workflow-kinds-{}", std::process::id())));
     for (name, text) in [
         ("js", "runs:\n  using: node20\n  main: index.js\n"),
         ("docker", "runs:\n  using: docker\n  image: Dockerfile\n"),
@@ -391,7 +392,7 @@ fn a_javascript_and_a_docker_action_are_told_apart() {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("action.yml"), text).unwrap();
     }
-    let options = Options { root: Some(root), facts: Context::new() };
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
     let workflow = read(
         "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.github/actions/js\n      - uses: ./.github/actions/docker\n      - uses: ./.github/actions/broken\n",
         "t.yml",
@@ -445,7 +446,7 @@ fn a_file_larger_than_the_limit_is_refused_before_it_is_read() {
     let error = read(&big, "big.yml", &Options::default()).unwrap_err();
     assert!(error.contains("big.yml") && error.contains("MiB"));
     // the same for a file on disk: it is not read
-    let folder = checkout().join(format!("target/azci-workflow-big-{}", std::process::id()));
+    let folder = Scratch::new(checkout().join(format!("target/azci-workflow-big-{}", std::process::id())));
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("big.yml");
     fs::write(&file, &big).unwrap();
@@ -572,7 +573,7 @@ fn the_local_actions_of_master_are_read() {
 
 #[test]
 fn a_called_workflow_puts_its_jobs_in_the_place_of_the_caller() {
-    let root = checkout().join(format!("target/azci-workflow-called-{}", std::process::id()));
+    let root = Scratch::new(checkout().join(format!("target/azci-workflow-called-{}", std::process::id())));
     let folder = root.join(".github/workflows");
     fs::create_dir_all(&folder).unwrap();
     fs::write(
@@ -581,7 +582,7 @@ fn a_called_workflow_puts_its_jobs_in_the_place_of_the_caller() {
          build:\n    name: Build it\n    needs: plan\n    runs-on: macos-15\n    steps:\n      - run: echo build\n",
     )
     .unwrap();
-    let options = Options { root: Some(root), facts: Context::new() };
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
     let text = "jobs:\n  first:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  demos:\n    name: Demo apps\n    \
                 needs: first\n    uses: ./.github/workflows/inner.yml\n  after:\n    needs: demos\n    runs-on: ubuntu-22.04\n    \
                 steps:\n      - run: echo\n";
@@ -794,8 +795,8 @@ fn a_job_that_needs_a_skipped_job_is_skipped_down_the_chain() {
     assert_eq!(by_key("f"), Tri::True);
 }
 
-fn written(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = checkout().join(format!("target/azci-workflow-{name}-{}", std::process::id()));
+fn written(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch::new(checkout().join(format!("target/azci-workflow-{name}-{}", std::process::id())));
     for (file, text) in files {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
