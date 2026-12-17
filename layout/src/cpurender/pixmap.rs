@@ -7,16 +7,16 @@ use agg_rust::{
     pixfmt_rgba::PixfmtRgba32,
     rasterizer_scanline_aa::RasterizerScanlineAa,
     renderer_base::RendererBase,
-    renderer_scanline::{render_scanlines_aa, render_scanlines_aa_solid},
+    renderer_scanline::{render_scanlines_aa_solid, SpanGenerator},
     rendering_buffer::RowAccessor,
     scanline_u::ScanlineU8,
     span_allocator::SpanAllocator,
-    span_gradient::{GradientFunction, SpanGradient},
-    span_interpolator_linear::SpanInterpolatorLinear,
+    span_gradient::GradientFunction,
     trans_affine::TransAffine,
 };
 use azul_core::geom::{LogicalPosition, LogicalRect, LogicalSize};
 
+use super::clipped_spans::{render_scanlines_in_clip, GradientSpans, PixelFunctionSpans};
 use crate::geometry_guard::{
     add_svg_rings, target_bounds, BoundedPath, ClampBox, ClampedVertexSource, RingEnd,
     COORD_LIMIT,
@@ -1583,7 +1583,10 @@ pub(crate) const MAX_ARC_SEGMENT_PX: f64 = GEOMETRY_MARGIN - 4.0;
 /// pixels along the label's sides (`a_turned_label_of_a_view_is_drawn_without_a_
 /// surface`, damaged != full). The pixel clip (`clip_box_i`) alone decides
 /// which pixels a pass writes; the rasterizer sweeps the shape's cells inside
-/// the pixmap, which costs the cells outside the clip and nothing per pixel.
+/// the pixmap, which costs the cells outside the clip. A span fill colors only
+/// the rows and the part of each span inside the clip
+/// ([`render_scanlines_in_clip`]), so what a pass costs per pixel is the
+/// pixels it writes.
 ///
 /// The pixels beyond the pixmap are never written, so the cut may lie there;
 /// it still bounds the sweep (the huge-coordinate guard).
@@ -1715,7 +1718,6 @@ pub fn agg_fill_gradient_clipped<G: GradientFunction>(
     add_path_for_target(&mut ras, path, w, h, clip);
     let mut sl = ScanlineU8::new();
 
-    let interp = SpanInterpolatorLinear::new(transform);
     // Clamp gradient distances to a range ALL of SpanGradient's internal i32 math can
     // hold. It rounds d1/d2 to 24.8 fixed-point AND later computes `(d - d1) * color_size`
     // (span_gradient.rs) — with color_size 256 and the extra ×256 of fixed-point, even a
@@ -1729,14 +1731,15 @@ pub fn agg_fill_gradient_clipped<G: GradientFunction>(
             d.clamp(-8192.0, 8192.0)
         }
     };
-    let mut sg = SpanGradient::new(interp, gradient_fn, lut, clamp_d(d1), clamp_d(d2));
+    let mut sg = GradientSpans::new(transform, gradient_fn, lut, clamp_d(d1), clamp_d(d2));
     let mut alloc = SpanAllocator::<Rgba8>::new();
-    render_scanlines_aa(&mut ras, &mut sl, &mut rb, &mut alloc, &mut sg);
+    render_scanlines_in_clip(&mut ras, &mut sl, &mut rb, &mut alloc, &mut sg);
 }
 
 /// Fill `path` (by `rule`) with the colour a span generator gives each pixel, under the
-/// optional pixel clip: [`agg_fill_gradient_clipped`] for any generator (a border whose sides
-/// differ, `raster::BorderSideSpans`).
+/// optional pixel clip: [`agg_fill_gradient_clipped`] for a generator whose color of a pixel is a
+/// function of the pixel alone (a border whose sides differ, `raster::BorderSideSpans`). It is
+/// asked for the part of each span that lies in the clip, as the first pixel of that part.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // bounded pixel casts
 pub(crate) fn agg_fill_spans_clipped<SG>(
     pixmap: &mut AzulPixmap,
@@ -1745,7 +1748,7 @@ pub(crate) fn agg_fill_spans_clipped<SG>(
     spans: &mut SG,
     clip: Option<AzRect>,
 ) where
-    SG: agg_rust::renderer_scanline::SpanGenerator<Color = Rgba8>,
+    SG: SpanGenerator<Color = Rgba8>,
 {
     let w = pixmap.width;
     let h = pixmap.height;
@@ -1770,7 +1773,7 @@ pub(crate) fn agg_fill_spans_clipped<SG>(
     add_path_for_target(&mut ras, path, w, h, clip);
     let mut sl = ScanlineU8::new();
     let mut alloc = SpanAllocator::<Rgba8>::new();
-    render_scanlines_aa(&mut ras, &mut sl, &mut rb, &mut alloc, spans);
+    render_scanlines_in_clip(&mut ras, &mut sl, &mut rb, &mut alloc, &mut PixelFunctionSpans(spans));
 }
 
 // ============================================================================

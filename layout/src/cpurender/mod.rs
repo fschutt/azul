@@ -7,6 +7,7 @@
 pub mod bands;
 mod blend;
 mod blit_scale;
+mod clipped_spans;
 mod compositor;
 pub use crate::cpu_counters as counters;
 pub mod embolden;
