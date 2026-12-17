@@ -156,6 +156,7 @@ export const TABLE = {
     ["gzip",["gzip","gunzip","zcat"]],
     ["python",["python","python3","pip","pip3"]],
     ["ruby",["ruby","gem"]],
+    ["perl",["perl","cpanm"]],
     ["node",["node","npm","npx","corepack"]],
     ["git",["git"]],
     ["curl",["curl"]],
