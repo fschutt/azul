@@ -62,6 +62,18 @@ fn a_tuple_struct_names_its_create_parameters_as_identifiers() {
 }
 
 #[test]
+fn an_option_field_takes_its_payload_in_a_with_object() {
+    let out = output();
+    assert!(
+        out.contains("AzOptionCallback: [() => OptionCallback, _moveArg],"),
+        "the _OPTIONS table has no AzOptionCallback entry"
+    );
+    let start = out.find("function _setField(").expect("_setField");
+    let set = &out[start..start + 900];
+    assert!(set.contains("_optIn(opt[0](), type, value, opt[1])"), "{}", set);
+}
+
+#[test]
 fn a_struct_with_a_callback_field_gets_no_memberwise_create() {
     let state = item("class FullWindowState {");
     assert!(!state.contains("return new FullWindowState({"), "{}", state);

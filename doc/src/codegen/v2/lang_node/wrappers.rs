@@ -338,7 +338,8 @@ function _fieldView(cls, parent, field) {
         r#"// Store `value` into the koffi struct field `struct[field]`, whose C type is
 // `type` (undefined for a scalar). The field's OLD value is released first
 // (`<type>_delete`, when the type has one), then the new value is MOVED in:
-// a JS string becomes a fresh AzString, a wrapper is consumed (its finalizer
+// a JS string becomes a fresh AzString, the payload of an Option field becomes
+// its Some (`_OPTIONS`), a wrapper is consumed (its finalizer
 // disarmed), a field view is deep-copied. A plain object literal is applied
 // field by field into the existing value instead (`_applyOpts`).
 function _setField(struct, field, type, value, path) {{
@@ -348,7 +349,10 @@ function _setField(struct, field, type, value, path) {{
         return;
     }}
     let nv;
-    if (typeof value === 'string') {{
+    const opt = type !== undefined ? _OPTIONS[type] : undefined;
+    if (opt !== undefined && opt[0] !== null && !(value instanceof opt[0]())) {{
+        nv = _optIn(opt[0](), type, value, opt[1]);
+    }} else if (typeof value === 'string') {{
         if (type !== undefined && type !== '{string}') {{
             throw new TypeError(`azul: ${{path}}: field ${{field}} is a ${{type}}, not a string`);
         }}
@@ -922,6 +926,51 @@ fn emit_field_type_table(b: &mut CodeBuilder, ir: &CodegenIR) {
                 b.line(&format!("{}: {{ {} }},", ffi_type_name(&ta.name), entries.join(", ")));
             }
         }
+    }
+    b.dedent();
+    b.line("};");
+    b.blank();
+    emit_option_field_table(b, ir);
+}
+
+/// `const _OPTIONS = { AzOptionCallback: [() => OptionCallback, _moveArg], ... }`: for every
+/// Option type a field of `_FIELDS` has, the wrapper class (looked up when used, the classes are
+/// defined further down) and the function that makes the payload native, so `_setField` can
+/// build the Some from a payload.
+fn emit_option_field_table(b: &mut CodeBuilder, ir: &CodegenIR) {
+    let mut options = std::collections::BTreeMap::new();
+    let mut collect = |fields: &[FieldDef]| {
+        for f in fields {
+            if !matches!(node_field(f, ir), Some(NodeField::Aggregate { .. })) {
+                continue;
+            }
+            if let Some(o) = node_option_any(&f.type_name, ir) {
+                let class = match &o.class {
+                    Some(c) => format!("() => {}", c),
+                    None => "null".to_string(),
+                };
+                options.insert(o.ffi.clone(), format!("[{}, {}]", class, o.map_in));
+            }
+        }
+    };
+    for s in &ir.structs {
+        collect(accessor_fields(s));
+    }
+    for ta in &ir.type_aliases {
+        if !should_emit_alias(ta, ir) {
+            continue;
+        }
+        if let Some(MonomorphizedKind::Struct { fields }) =
+            ta.monomorphized_def.as_ref().map(|m| &m.kind)
+        {
+            collect(fields);
+        }
+    }
+    b.line("// Option types of the fields above: [wrapper class, payload mapper] (see `_setField`).");
+    b.line("const _OPTIONS = {");
+    b.indent();
+    for (ffi, entry) in &options {
+        b.line(&format!("{}: {},", ffi, entry));
     }
     b.dedent();
     b.line("};");
@@ -2454,11 +2503,18 @@ struct NodeOpt {
 }
 
 fn node_option(t: &str, ir: &CodegenIR) -> Option<NodeOpt> {
-    let t = t.trim();
-    let payload = ir.option_payload(t)?;
+    let payload = ir.option_payload(t.trim())?;
     if is_refany_type(payload, ir) || is_callback_wrapper(ir, payload) {
         return None;
     }
+    node_option_any(t, ir)
+}
+
+/// [`node_option`] for every Option, a callback wrapper as its payload too: the shape a field
+/// takes a payload in (`with({ createCallback: callback })`).
+fn node_option_any(t: &str, ir: &CodegenIR) -> Option<NodeOpt> {
+    let t = t.trim();
+    let payload = ir.option_payload(t)?;
     let (map_in, wrap_out) = if ir
         .find_struct(payload)
         .is_some_and(|s| matches!(s.category, TypeCategory::String))
