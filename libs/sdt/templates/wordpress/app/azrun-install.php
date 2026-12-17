@@ -28,7 +28,24 @@ define('WP_INSTALLING', true);
 require __DIR__ . '/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
+// WordPress makes addresses with the post name only when the server rewrites them (Apache or nginx); azrun-router.php runs index.php for
+// every path, so the site gets them once, and the owner can change them afterwards (the option azrun_permalinks says it was done).
+function azrun_pretty_permalinks()
+{
+    global $wp_rewrite;
+    if (get_option('azrun_permalinks') !== false) {
+        return;
+    }
+    add_option('azrun_permalinks', '1', '', false);
+    if (get_option('permalink_structure') === '') {
+        $wp_rewrite->set_permalink_structure('/%postname%/');
+        flush_rewrite_rules();
+        echo "the addresses of the posts have the post name\n";
+    }
+}
+
 if (is_blog_installed()) {
+    azrun_pretty_permalinks();
     echo "WordPress is installed\n";
     $finished = true;
     exit(0);
@@ -87,6 +104,7 @@ $user->user_url = $url;
 wp_update_user($user);
 wp_install_defaults($user_id);
 wp_install_maybe_enable_pretty_permalinks();
+azrun_pretty_permalinks();
 flush_rewrite_rules();
 wp_cache_flush();
 do_action('wp_install', $user);
