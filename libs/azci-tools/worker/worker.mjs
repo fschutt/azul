@@ -2,6 +2,8 @@
 //
 //   GET /v1/index.json           every tool and every artifact in the store (ETag)
 //   GET /v1/blobs/sha384-<hex>   the stored bytes of one object, up to 1 MiB for each Range request
+//   GET /v1/tools-list           the signed list of the tools and compiled modules of the store (text), of the highest serial that has a text
+//   GET /v1/tools-list.sig         and a signature: rows (azlin-tools-list, <serial>, list) and (azlin-tools-list, <serial>, list.sig)
 //
 // These are the paths of a tool store in a folder. The database behind them can be
 // swapped for something else without a new AzCI.
@@ -55,6 +57,8 @@
 //   /v1/blobs/sha384-<hex>: a part of a stored object. The copy is kept by URL, range and ENCODING (the encoding of a digest comes
 //     from the list of the minute, so a row that was repacked is never answered from the copy of its old form), for a year.
 //     etag = the key of the chunks, 304 also for a Range request, accept-ranges: bytes.
+//   /v1/tools-list and /v1/tools-list.sig: ONE pair entry for a minute (INSTALL_SECONDS), read in 2 statements (the rows, then the chunks of both),
+//     etag = the digest, 304 from the pair that is kept, x-azci-serial = the serial of the pair.
 //   /install/<program>/manifest, manifest.sig and the program files: ONE pair entry for each program for a minute (INSTALL_SECONDS): the
 //     row of the highest serial that has a manifest and a signature, both in bytes, and the rows of the files of that serial. The three
 //     routes answer from that entry, so a reader gets a manifest, a signature and a program of one serial within a minute. The bytes of a
@@ -92,6 +96,8 @@ const YEAR_SECONDS = 31536000;
 // The most bytes of one file that the Worker puts in the cache of the edge by digest. A larger file streams from the store every time.
 const MOST_KEPT_BYTES = 64 * 1024 * 1024;
 const FOR_A_YEAR = `public, max-age=${YEAR_SECONDS}, immutable`;
+// The rows of the signed list of tools and modules: name, and the targets of the text and of its signature.
+const TOOLS_LIST = "azlin-tools-list";
 // The programs that have a signed install (install/hosts.json). The path of a request names one of them or is 404 with no read of the store.
 const PROGRAMS = new Set(Object.values(hosts.hosts));
 const NOT_FOUND = "No page of this name.";
@@ -141,6 +147,7 @@ async function handle(request, env, ctx) {
   if (pathname === "/check.js") return await checkSource(request);
   try {
     if (pathname === "/v1/index.json") return await index(request, env, ctx);
+    if (pathname === "/v1/tools-list" || pathname === "/v1/tools-list.sig") return await toolsList(request, env, ctx, pathname.endsWith(".sig"));
     const blob = BLOB.exec(pathname);
     if (blob) return await part(request, env, ctx, `sha384:${blob[1]}`);
     if (pathname.startsWith("/install/")) return await installFile(request, env, ctx, pathname);
@@ -307,6 +314,7 @@ ${rows.join("\n")}
 <p>azci downloads a tool the first time a job or a command needs it, and keeps the file in its local cache for every later job. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
 <p>Each answer carries an <code>ETag</code>, and a request that sends it back in <code>If-None-Match</code> gets a short 304 answer. A file that is named by its digest is kept for a year. The headers <code>x-azci-queries</code> and <code>server-timing</code> tell how many statements an answer cost the database and how long they took, 0 for an answer from the edge cache.</p>
 <p>The install scripts of azci and azproxy (ci.azlin.io/install.sh and proxy.azlin.io/install.sh) ask this host for a check tool, a signed manifest and the program: <code>GET /install/...</code>. They do that only when you run them.</p>
+<p>The signed list of the store is <code>GET /v1/tools-list</code> with its signature <code>GET /v1/tools-list.sig</code>. It names every tool and every compiled module by digest. azci checks the signature with the release key and takes a tool or a module that a line of the list names.</p>
 <h2>What this host does</h2>
 <ul>
 <li>It is read-only: it answers GET requests (and HEAD for the two pages).</li>
@@ -358,13 +366,7 @@ async function installFile(request, env, ctx, pathname) {
   const pair = await installPair(env, ctx, program);
   if (!pair) return plain(404, NOT_FOUND);
   const more = { "x-azci-serial": pair.serial };
-  if (listed) {
-    const one = name === "manifest" ? pair.manifest : pair.sig;
-    const tag = `"${one.digest}"`;
-    const cacheControl = `public, max-age=${INSTALL_SECONDS}`;
-    if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl, more);
-    return new Response(Buffer.from(one.base64, "base64"), { headers: { ...more, ...FILE_HEADERS, etag: tag, "cache-control": cacheControl } });
-  }
+  if (listed) return pairAnswer(request, name === "manifest" ? pair.manifest : pair.sig, more);
   const row = Object.hasOwn(pair.files, target) ? pair.files[target] : undefined;
   return await sendFile(request, env, ctx, { digest: row?.digest, row: async () => row, seconds: INSTALL_SECONDS, more });
 }
@@ -377,17 +379,30 @@ const FILE_HEADERS = { "content-type": "application/octet-stream", "x-content-ty
 // manifest rows; then the file rows and the chunks of both) and put in the cache in one step. Null when the program has no such serial
 // (that is kept too, and answers 404).
 async function installPair(env, ctx, program) {
-  const key = new Request(`https://tools.azlin.io/__install/${program}`);
+  return await keptPair(env, ctx, `__install/${program}`, () => readPair(env, `${program}-install`, ["manifest", "manifest.sig"], program));
+}
+
+// The pair of the signed list of tools and modules, kept like the pair of a program. It holds the two files only.
+async function listPair(env, ctx) {
+  return await keptPair(env, ctx, "__tools-list", () => readPair(env, TOOLS_LIST, ["list", "list.sig"], null));
+}
+
+async function keptPair(env, ctx, name, read) {
+  const key = new Request(`https://tools.azlin.io/${name}`);
   const kept = await caches.default.match(key);
   if (kept) return await kept.json();
-  const pair = await readPair(env, program);
+  const pair = await read();
   ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(pair), { headers: { "cache-control": `max-age=${INSTALL_SECONDS}` } })));
   return pair;
 }
 
-async function readPair(env, program) {
-  const rows = await query(env, "SELECT version, target, digest, size, chunks, encoding FROM tools WHERE name = ?1 AND target IN ('manifest', 'manifest.sig')", [
-    `${program}-install`,
+// The text and the signature of the highest serial that has both, from the rows (name, serial, target). The text goes by the name `manifest`
+// in the entry. `program` is the program whose files of that serial go along, or null.
+async function readPair(env, name, [textTarget, sigTarget], program) {
+  const rows = await query(env, "SELECT version, target, digest, size, chunks, encoding FROM tools WHERE name = ?1 AND target IN (?2, ?3)", [
+    name,
+    textTarget,
+    sigTarget,
   ]);
   const serials = new Map();
   for (const row of rows) {
@@ -395,16 +410,17 @@ async function readPair(env, program) {
   }
   let best = null;
   for (const [serial, has] of serials) {
-    if (has.manifest && has["manifest.sig"] && (best === null || BigInt(serial) > BigInt(best))) best = serial;
+    if (has[textTarget] && has[sigTarget] && (best === null || BigInt(serial) > BigInt(best))) best = serial;
   }
   if (best === null) return null;
-  const { manifest, "manifest.sig": sig } = serials.get(best);
+  const { [textTarget]: manifest, [sigTarget]: sig } = serials.get(best);
   // Only rows that are stored as they are are sent, and a manifest and a signature are small.
   if ([manifest, sig].some((row) => row.encoding !== "identity" || row.size > MOST_BYTES)) return null;
-  const [files, chunks] = await queryAll(env, [
-    ["SELECT target, digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2", [program, best]],
-    ["SELECT digest, seq, data FROM chunks WHERE digest IN (?1, ?2) ORDER BY digest, seq", [manifest.digest, sig.digest]],
-  ]);
+  const statements = [["SELECT digest, seq, data FROM chunks WHERE digest IN (?1, ?2) ORDER BY digest, seq", [manifest.digest, sig.digest]]];
+  if (program !== null) statements.unshift(["SELECT target, digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2", [program, best]]);
+  const answers = await queryAll(env, statements);
+  const chunks = answers[answers.length - 1];
+  const files = program !== null ? answers[0] : [];
   const bytesOf = (row) => {
     const mine = chunks.filter((chunk) => chunk.digest === row.digest);
     const bytes = Buffer.concat(mine.map((chunk) => chunk.data));
@@ -417,6 +433,21 @@ async function readPair(env, program) {
     sig: bytesOf(sig),
     files: Object.fromEntries(files.map((row) => [row.target, { digest: row.digest, size: row.size, chunks: row.chunks, encoding: row.encoding }])),
   };
+}
+
+// One of the two answers of a pair (the text or its signature): the etag is its digest, and a request that holds it gets 304.
+function pairAnswer(request, one, more) {
+  const tag = `"${one.digest}"`;
+  const cacheControl = `public, max-age=${INSTALL_SECONDS}`;
+  if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl, more);
+  return new Response(Buffer.from(one.base64, "base64"), { headers: { ...more, ...FILE_HEADERS, etag: tag, "cache-control": cacheControl } });
+}
+
+// GET /v1/tools-list and /v1/tools-list.sig. A store that holds a text with a signature answers with them, else 404.
+async function toolsList(request, env, ctx, signature) {
+  const pair = await listPair(env, ctx);
+  if (!pair) return plain(404, NOT_FOUND);
+  return pairAnswer(request, signature ? pair.sig : pair.manifest, { "x-azci-serial": pair.serial });
 }
 
 // One whole object as it is stored (identity only), from the cache of the edge by digest (the digest names the bytes, so they are kept for a
