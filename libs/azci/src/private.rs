@@ -43,8 +43,42 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        fs::create_dir_all(folder)
+        let top = topmost_missing(folder);
+        fs::create_dir_all(folder)?;
+        if let Some(top) = top {
+            restrict_to_user(&top);
+        }
+        Ok(())
     }
+}
+
+/// The folder at the top of the part of `folder` that is missing, `None` when `folder` is there.
+#[cfg(any(not(unix), test))]
+fn topmost_missing(folder: &Path) -> Option<PathBuf> {
+    folder.ancestors().take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists()).last().map(Path::to_path_buf)
+}
+
+/// The arguments of `icacls` that leave a folder and everything made below it to one user: the rights of the folder above stop at this
+/// folder (inheritance is removed), and `user` has all rights.
+#[cfg(any(not(unix), test))]
+fn icacls_arguments(folder: &Path, user: &str) -> Vec<String> {
+    vec![folder.display().to_string(), "/inheritance:r".to_string(), "/grant:r".to_string(), format!("{user}:(OI)(CI)F")]
+}
+
+/// A folder that was just made is left to the user that runs azci: files and folders below it belong to that user alone.
+#[cfg(not(unix))]
+fn restrict_to_user(folder: &Path) {
+    let Some(name) = std::env::var("USERNAME").ok().filter(|name| !name.is_empty()) else { return };
+    let user = match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.is_empty() => format!("{domain}\\{name}"),
+        _ => name,
+    };
+    let _ = std::process::Command::new("icacls")
+        .args(icacls_arguments(folder, &user))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// The variable that keeps the umask of the user for the programs that azci starts for the user.

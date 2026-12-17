@@ -82,9 +82,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether two files hold the same bytes: the answer on a disk that lacks an identity per file.
+#[cfg(any(not(unix), test))]
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let sizes = (fs::metadata(a).map(|m| m.len()), fs::metadata(b).map(|m| m.len()));
+    match sizes {
+        (Ok(one), Ok(other)) if one == other => match (replicate::sha384_of(a), replicate::sha384_of(b)) {
+            (Ok(one), Ok(other)) => one == other,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 #[cfg(not(unix))]
-fn same_file(_: &Path, _: &Path) -> bool {
-    true
+fn same_file(a: &Path, b: &Path) -> bool {
+    same_bytes(a, b)
 }
 
 impl Kept {
