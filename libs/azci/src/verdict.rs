@@ -147,6 +147,7 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         (_, _) if f.reason.is_some() => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Native, _) => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Missing, Need::Runner) => (Lane::Native, "a node of that system runs it (azci node add): the WASM lane has Linux only".to_string()),
+        (Verdict::Missing, Need::Script) => (Lane::Tool, crate::check::line_break_fix(&f.what)),
         (Verdict::Missing, Need::Action) => (Lane::Tool, format!("the store has no WASM build for `{}`: add one, or replace the action with run lines that use store tools", f.what)),
         (Verdict::Missing, _) => (Lane::Tool, format!("add a WASM build of `{}` to the store, or replace the step", f.what)),
         _ => (Lane::Tool, "write the program's name in the script: a name made up when the script runs cannot be checked".to_string()),

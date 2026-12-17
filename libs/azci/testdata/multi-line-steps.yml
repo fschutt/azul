@@ -1,0 +1,42 @@
+# Two steps of .github/workflows/rust.yml (master f4cb8b8155) as they stand there: each passes a multi-line argument to a program
+# (python3 -c, ruby -e). The tests of check, plan and the run of a job read them.
+jobs:
+  test_lib_e2e_build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Build the e2e_json test binary (dev profile)
+        run: |
+          set -o pipefail
+          cargo test -p azul-layout --test e2e_json --features e2e-json --no-run --message-format=json-render-diagnostics \
+            | python3 -c 'import json,sys
+          for line in sys.stdin:
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "e2e_json" and m.get("executable"):
+                  print(m["executable"])' > e2e-json-binary.path
+          test "$(wc -l < e2e-json-binary.path | tr -d ' ')" = 1
+          cp "$(cat e2e-json-binary.path)" e2e-json-binary
+          ls -l e2e-json-binary
+  rubygems:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Assemble gem
+        run: |
+          set -euo pipefail
+          pkg=target/package/ruby
+          rm -rf "$pkg" && mkdir -p "$pkg/lib"
+          cp target/codegen/azul.gemspec "$pkg/azul.gemspec"
+          cp target/codegen/azul.rb "$pkg/lib/azul.rb"
+          cp target/release/libazul.so "$pkg/lib/libazul.so"
+          ruby -e '
+            v = ENV["AZUL_VERSION"]
+            path = "'"$pkg"'/azul.gemspec"
+            s = File.read(path)
+            s = s.sub(/s\.version\s*=\s*.*/, "s.version     = \x27#{v}\x27")
+            s = s.sub(/s\.files\s*=\s*\[.*?\]/m,
+                      "s.files = Dir[\x27lib/**/*\x27]")
+            File.write(path, s)
+            puts "gemspec version => #{v}"
+          '
