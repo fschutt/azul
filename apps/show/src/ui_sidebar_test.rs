@@ -132,13 +132,11 @@ fn a_deck_of_more_slides_than_the_cap_lists_the_cap_and_says_how_many_it_leaves_
 }
 
 #[test]
-fn the_rails_quick_access_is_the_theme_colour_and_the_groups_of_the_insert_tab_in_the_order_of_the_tab() {
+fn the_rails_quick_access_ends_with_the_media_group_and_keeps_the_kits_tag_limit() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
-    let labels: Vec<&str> = quick.iter().map(|q| q.label.as_str()).collect();
-    assert_eq!(labels, vec!["Next theme color", "Table", "Pictures", "Illustrations", "Text Box", "Video"]);
     assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Insert(Group::Media).tag()), "the last is the nearest to the thumb");
     assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
     assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");

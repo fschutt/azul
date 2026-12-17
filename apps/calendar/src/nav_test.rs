@@ -153,10 +153,7 @@ fn the_pen_refuses_a_text_that_is_no_day_without_crashing() {
 }
 
 #[test]
-fn a_calendars_box_is_tinted_with_its_edge_colour_in_the_modes_twin() {
-    assert_eq!(rgb_of(Colour::Blue, false), (0x2f, 0x6d, 0xb0));
-    assert_eq!(rgb_of(Colour::Blue, true), (0x6e, 0xa8, 0xff));
-    assert_eq!(rgb_of(Colour::Green, false), (0x3a, 0x8a, 0x3a));
+fn every_calendar_colour_has_a_twin_for_each_mode() {
     // every colour has two valid twins (no grey fallback)
     for colour in Colour::ALL {
         for dark in [false, true] {

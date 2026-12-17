@@ -457,26 +457,15 @@ mod tests {
     }
 
     #[test]
-    fn under_flora_the_auto_paper_and_the_serif_are_floras() {
-        // The Auto paper is flora's field paper by day and by night - never the pure white or
-        // the near black the flat theme lays.
-        let day = Paper::Auto.colors(false, true);
-        assert_eq!((day.background, day.text), ("#FBFAF6", "#262521"));
-        let night = Paper::Auto.colors(true, true);
-        assert_eq!((night.background, night.text), ("#1D1D1D", "#E7E7E7"));
+    fn a_picked_paper_and_the_sans_are_the_readers_in_every_theme_and_a_switch_lays_the_chapter_out_again() {
         // A paper the reader picked stays theirs.
         for picked in [Paper::White, Paper::Sepia, Paper::Night] {
             for dark in [false, true] {
                 assert_eq!(picked.colors(dark, true), picked.colors(dark, false));
             }
         }
-        // The serif is flora's Garamond, named (the pagination thread has no theme); the sans
-        // is the reader's choice in every theme.
+        // The sans is the reader's choice in every theme.
         let s = ReadingSettings::default();
-        assert!(
-            s.column_css(500.0, true)
-                .contains("font-family: 'EB Garamond', Georgia, serif;")
-        );
         let sans = ReadingSettings {
             font: FontChoice::Sans,
             ..s

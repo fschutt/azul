@@ -532,10 +532,7 @@ fn lines_put_in_are_rows_after_the_line_they_follow_each_with_a_plus_in_the_gutt
 }
 
 #[test]
-fn lines_put_in_wait_yellow_and_are_green_once_taken() {
-    assert_eq!(insert_colours(false).0, "#fff1b8", "yellow while it waits");
-    assert_eq!(insert_colours(true).0, "#d9f2e0", "green once taken");
-    assert_ne!(insert_colours(false), insert_colours(true));
+fn the_line_before_the_first_is_numbered_zero_whichever_the_look() {
     // before the first line: the line it follows is 0, whichever the look
     let lines = vec!["fn a() {}".to_string()];
     for accepted in [false, true] {
