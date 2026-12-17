@@ -831,12 +831,12 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
             Ok(()) => "notify: sent".to_string(),
             Err(why) => format!("notify: not sent, {why}"),
         }),
-        Some(Action::Exec(script)) => notes.push(run_script(cx, job, script, event, &digest, &tail_text(cx.store, job, &state))),
+        Some(Action::Exec(script)) => notes.push(run_script(cx, job, script, Source::Owner, event, &digest, &tail_text(cx.store, job, &state))),
         _ => {}
     }
     let tail = tail_text(cx.store, job, &state);
-    for script in default_scripts(cx.store, &intent, event, &mut notes) {
-        notes.push(run_script(cx, job, &script, event, &digest, &tail));
+    for (script, source) in default_scripts(cx.store, &intent, event, &mut notes) {
+        notes.push(run_script(cx, job, &script, source, event, &digest, &tail));
     }
     for note in &notes {
         note_to_log(job, note);
@@ -872,19 +872,27 @@ fn keep_for_later(job: &Job, intent: &Intent, why: &str) -> Delivery {
     Delivery::Later
 }
 
+/// Where a script comes from: this machine (the folder of azci, the config of the owner) or a repository, whose script runs as a copy
+/// of the bytes that were checked against the trust file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    Owner,
+    Repository,
+}
+
 /// The scripts of the folder of azci and of the repository that are there for this event. A script of the repository that was not
 /// trusted is said, and not run.
-fn default_scripts(store: &Store, intent: &Intent, event: Event, notes: &mut Vec<String>) -> Vec<PathBuf> {
+fn default_scripts(store: &Store, intent: &Intent, event: Event, notes: &mut Vec<String>) -> Vec<(PathBuf, Source)> {
     let name = format!("on-{}", event.name());
     let mut found = Vec::new();
     let own = store.root.join("hooks").join(&name);
     if own.is_file() {
-        found.push(own);
+        found.push((own, Source::Owner));
     }
     let repo = intent.cwd.join(".azci").join("hooks").join(&name);
     if repo.is_file() {
         if is_trusted(store, &repo) {
-            found.push(repo);
+            found.push((repo, Source::Repository));
         } else {
             notes.push(format!("{}: a script of the repository, not run, it was not trusted: azci hooks trust {}", repo.display(), repo.display()));
         }
@@ -892,9 +900,26 @@ fn default_scripts(store: &Store, intent: &Intent, event: Event, notes: &mut Vec
     found
 }
 
-/// Runs a script with the event, the job number and the answer; at most `cx.hook_timeout`. One line says how it ended.
-fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tail: &str) -> String {
-    if !script.is_file() {
+/// Runs a script with the event, the job number and the answer; at most `cx.hook_timeout`. One line says how it ended. A script of a
+/// repository is read once: the bytes that were checked against the trust file are copied into the folder of the job, and the copy runs,
+/// so a change of the file after the check stays out of the run.
+fn run_script(cx: &Cx, job: &Job, script: &Path, source: Source, event: Event, digest: &str, tail: &str) -> String {
+    if source == Source::Owner {
+        return run_file(cx, job, script, script, event, digest, tail);
+    }
+    match trusted_copy(cx.store, script, &hooks_dir(job)) {
+        Ok(copy) => {
+            let line = run_file(cx, job, &copy, script, event, digest, tail);
+            let _ = fs::remove_file(&copy);
+            line
+        }
+        Err(why) => format!("exec {}: not run, {why}", script.display()),
+    }
+}
+
+/// Runs the file `run` as the script `script` (the same file, or its copy) and says how it ended.
+fn run_file(cx: &Cx, job: &Job, run: &Path, script: &Path, event: Event, digest: &str, tail: &str) -> String {
+    if !run.is_file() {
         return format!("exec {}: there is no such script, nothing ran", script.display());
     }
     let out = match crate::private::append(&hooks_dir(job).join("script.out")) {
@@ -902,11 +927,12 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
         Err(e) => return format!("exec {}: {e}", script.display()),
     };
     let Ok(err) = out.try_clone() else { return format!("exec {}: the output file could not be shared", script.display()) };
-    let mut command = Command::new(script);
+    let mut command = Command::new(run);
     command
         .arg(event.name())
         .arg(job.code.to_string())
         .arg(digest)
+        .env("AZCI_SCRIPT", script)
         .env("AZCI_EVENT", event.name())
         .env("AZCI_JOB", job.code.to_string())
         .env("AZCI_DIGEST", digest)
@@ -947,12 +973,47 @@ fn trust_file(store: &Store) -> PathBuf {
     store.root.join("hooks").join("trusted")
 }
 
+/// A script is at most this long to be trusted.
+pub const MOST_SCRIPT_BYTES: u64 = 16 << 20;
+
 /// Is this script one that the owner of this machine has said may run? Its sha384 and its path are in the file.
 pub fn is_trusted(store: &Store, script: &Path) -> bool {
-    let Ok(digest) = replicate::sha384_of(script) else { return false };
-    let Ok(path) = std::path::absolute(script) else { return false };
+    trusted_bytes(store, script).is_ok()
+}
+
+/// The bytes of a script that the owner trusts. The file is opened once, and the digest is made of the bytes that are returned.
+fn trusted_bytes(store: &Store, script: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| format!("{}: {e}", script.display());
+    let mut bytes = Vec::new();
+    fs::File::open(script).map_err(failed)?.take(MOST_SCRIPT_BYTES + 1).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.len() as u64 > MOST_SCRIPT_BYTES {
+        return Err(format!("the script is longer than {MOST_SCRIPT_BYTES} bytes"));
+    }
+    let digest = replicate::sha384(|input| input.write_all(&bytes).map_err(|e| e.to_string()))?;
+    let path = std::path::absolute(script).map_err(|e| format!("{}: {e}", script.display()))?;
     let line = format!("{digest}\t{}", path.display());
-    fs::read_to_string(trust_file(store)).is_ok_and(|text| text.lines().any(|l| l == line))
+    if fs::read_to_string(trust_file(store)).is_ok_and(|text| text.lines().any(|l| l == line)) {
+        Ok(bytes)
+    } else {
+        Err("the file is not the one that was trusted".to_string())
+    }
+}
+
+/// A copy of a trusted script in `dest` (mode 0700), made of the bytes that [`trusted_bytes`] checked.
+fn trusted_copy(store: &Store, script: &Path, dest: &Path) -> Result<PathBuf, String> {
+    let bytes = trusted_bytes(store, script)?;
+    let name = script.file_name().map_or_else(|| "script".to_string(), |n| n.to_string_lossy().into_owned());
+    let copy = dest.join(format!("run-{name}"));
+    let failed = |e: std::io::Error| format!("{}: {e}", copy.display());
+    let _ = fs::remove_file(&copy);
+    crate::private::write(&copy, &bytes).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    Ok(copy)
 }
 
 /// `azci hooks trust <script>`: the script as it is now may run for the jobs of this machine.
@@ -1149,11 +1210,11 @@ fn pulse_fire(cx: &Cx, job: &Job, intent: &Intent, event: Event, now: u64, pulse
             Ok(()) => format!("{}: notify sent", event.name()),
             Err(why) => format!("{}: notify not sent, {why}", event.name()),
         }),
-        Some(Action::Exec(script)) => notes.push(run_script(cx, job, script, event, &digest, "")),
+        Some(Action::Exec(script)) => notes.push(run_script(cx, job, script, Source::Owner, event, &digest, "")),
         None => {}
     }
-    for script in default_scripts(cx.store, intent, event, &mut notes) {
-        let line = run_script(cx, job, &script, event, &digest, "");
+    for (script, source) in default_scripts(cx.store, intent, event, &mut notes) {
+        let line = run_script(cx, job, &script, source, event, &digest, "");
         notes.push(line);
     }
     for note in &notes {
