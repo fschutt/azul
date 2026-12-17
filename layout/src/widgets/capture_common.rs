@@ -2500,6 +2500,7 @@ mod autotest_generated {
             destructor: ThreadReceiverDestructorCallback {
                 cb: receiver_noop_drop,
             },
+            listening: azul_core::task::ListenMark::default(),
         });
         let session = CaptureSession {
             backend: Some(FAKE_VTABLE),

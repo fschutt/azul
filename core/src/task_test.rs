@@ -1087,6 +1087,7 @@ mod autotest_generated {
             destructor: ThreadReceiverDestructorCallback {
                 cb: test_thread_recv_destructor,
             },
+            listening: crate::task::ListenMark::default(),
         };
         (tx, ThreadReceiver::new(inner))
     }

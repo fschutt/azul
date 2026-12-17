@@ -690,6 +690,38 @@ impl Thread {
         }
     }
 
+    /// Whether the worker has ended: its body returned. The window retires an ended worker once it has taken
+    /// the answers still in its queue.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        #[cfg(feature = "std")]
+        {
+            self.ptr.lock().is_ok_and(|inner| inner.is_finished())
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            true
+        }
+    }
+
+    /// Whether the worker has read its receiver, that is, listens for messages (it can be told to stop). A
+    /// long-lived worker does that between its jobs; a worker that never reads its receiver is one job that
+    /// runs to its end. The scripted `wait_settled` of the end-to-end runner waits for the second kind. Once
+    /// raised the answer stays `true`: a worker that reads its receiver, even only to look for a stop message
+    /// while it works, is a listener from its first read, because a worker that idles between its jobs reads it
+    /// in just the same way and the two cannot be told apart by how often they read.
+    #[must_use]
+    pub fn listens(&self) -> bool {
+        #[cfg(feature = "std")]
+        {
+            self.ptr.lock().is_ok_and(|inner| inner.worker_listening.is_raised())
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            false
+        }
+    }
+
     /// Send a control message to the running worker. Interior-mutable (the worker
     /// state is behind a `Mutex`), so this takes `&self` and is callable from a
     /// callback that only holds `&Thread` via `CallbackInfo::get_thread`. Used to push
@@ -760,6 +792,11 @@ pub struct ThreadInner {
     /// by sending (which wakes the UI thread), and a window polls each frame only
     /// for the workers that asked for the pulse (`LayoutWindow::thread_poll_needed`).
     pub wants_frame_ticks: bool,
+    /// Raised when the worker reads its receiver for the first time. A worker that reads it listens for
+    /// messages, which is what a long-lived worker does between its jobs; a worker that never reads it is
+    /// one job that runs to its end (see [`Thread::listens`]).
+    #[cfg(feature = "std")]
+    pub worker_listening: azul_core::task::ListenMark,
 }
 
 #[cfg(feature = "std")]
@@ -1120,6 +1157,7 @@ fn build_thread(
     sender_receiver.ctx = callback.ctx.clone();
 
     let (sender_sender, receiver_sender) = channel::<ThreadSendMsg>();
+    let worker_listening = azul_core::task::ListenMark::default();
     let mut receiver_sender = ThreadReceiver::new(ThreadReceiverInner {
         ptr: Box::new(receiver_sender),
         recv_fn: ThreadRecvCallback {
@@ -1128,6 +1166,7 @@ fn build_thread(
         destructor: ThreadReceiverDestructorCallback {
             cb: thread_receiver_drop,
         },
+        listening: worker_listening.clone(),
     });
     // Set the ctx from the callback for FFI
     receiver_sender.ctx = callback.ctx.clone();
@@ -1169,6 +1208,7 @@ fn build_thread(
             cb: library_receive_thread_msg_fn,
         },
         wants_frame_ticks: false,
+        worker_listening,
     })
 }
 

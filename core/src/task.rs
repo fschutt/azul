@@ -1285,8 +1285,30 @@ impl ThreadReceiver {
         let Some(ts) = self.ptr.lock().ok() else {
             return None.into();
         };
+        ts.listening.raise();
         // direct-cb-call: the thread channel's receive function, not a callback wrapper.
         (ts.recv_fn.cb)(std::ptr::from_ref(ts.ptr.as_ref()) as *const c_void)
+    }
+}
+
+/// A flag that the receiver of a worker raises when the worker reads it for the first time, and that the window
+/// of the worker reads. A worker that reads its receiver listens for messages (it can be told to stop), which is
+/// what a worker does between its jobs; a worker that never reads it is one job that runs to its end.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Default)]
+pub struct ListenMark(Arc<core::sync::atomic::AtomicBool>);
+
+#[cfg(feature = "std")]
+impl ListenMark {
+    /// Raises the flag: the worker has read its receiver.
+    pub fn raise(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the worker has read its receiver at least once.
+    #[must_use]
+    pub fn is_raised(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -1301,6 +1323,9 @@ pub struct ThreadReceiverInner {
     pub ptr: *const c_void,
     pub recv_fn: ThreadRecvCallback,
     pub destructor: ThreadReceiverDestructorCallback,
+    /// Raised by the first `recv` of the worker; the window of the worker holds the other end.
+    #[cfg(feature = "std")]
+    pub listening: ListenMark,
 }
 
 #[cfg(not(feature = "std"))]

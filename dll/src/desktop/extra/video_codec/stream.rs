@@ -675,6 +675,7 @@ mod stream_tests {
             destructor: ThreadReceiverDestructorCallback {
                 cb: receiver_drop_noop,
             },
+            listening: azul_core::task::ListenMark::default(),
         });
         let init = RefAny::new(VideoDecodeInit {
             config: VideoConfig::new(VideoSource::Bytes(vec![0xde_u8, 0xad, 0xbe, 0xef].into())),
@@ -837,6 +838,7 @@ mod stream_tests {
             destructor: ThreadReceiverDestructorCallback {
                 cb: receiver_drop_noop,
             },
+            listening: azul_core::task::ListenMark::default(),
         });
         let init = RefAny::new(VideoDecodeInit {
             config,

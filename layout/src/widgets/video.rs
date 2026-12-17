@@ -2050,6 +2050,7 @@ mod autotest_generated {
             destructor: ThreadReceiverDestructorCallback {
                 cb: receiver_drop_noop,
             },
+            listening: azul_core::task::ListenMark::default(),
         });
         (tx, receiver)
     }
