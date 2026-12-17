@@ -78,19 +78,62 @@ fn digest_file(store: &Store) -> PathBuf {
     folder(store).join("digest")
 }
 
+/// What the check of the bytes of the Wasmer saw last: the pin and the stamp of the file (see [`stamp_of`]). The file is read again
+/// when the stamp changes.
+fn seen_file(store: &Store) -> PathBuf {
+    folder(store).join("digest-seen")
+}
+
 /// The digest (`sha384:<hex>`) the manifest of this build pins for the Wasmer of this system.
 fn pin_for_here() -> Option<String> {
     pinned_in(MANIFEST, target(std::env::consts::OS, std::env::consts::ARCH)?)
 }
 
-/// Whether the Wasmer under the data folder is the build the manifest pins: it is there, and the digest kept when it came from
-/// the store is the pinned one. Anything else (a Wasmer put there by an older AzCI, by hand, or from another source) fails
-/// closed: it is not used.
+/// The stamp of a file: its size and the times of its last change, and on Unix its inode and the change time of its inode (the
+/// system sets that time at every write, so a file that was written or replaced has another one).
+fn stamp_of(file: &Path) -> Option<String> {
+    let meta = fs::metadata(file).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{} {modified} {} {}.{}", meta.len(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(format!("{} {modified}", meta.len()))
+    }
+}
+
+/// Whether the Wasmer under the data folder is the build the manifest pins: it is there, the digest kept when it came from the
+/// store is the pinned one, and the bytes of the file have that digest. Anything else (a Wasmer put there by an older AzCI, by
+/// hand, or from another source, or a file that was changed after it came) fails closed: it is refused.
 fn is_pinned_build(store: &Store) -> bool {
     let Some(pin) = pin_for_here() else {
         return false;
     };
-    binary(store).is_file() && fs::read_to_string(digest_file(store)).is_ok_and(|text| text.trim() == pin)
+    is_pinned_build_as(store, &pin)
+}
+
+/// [`is_pinned_build`] for the digest `pin`. The bytes are hashed when the stamp of the file differs from the one kept after the
+/// last hashing; a file with an unchanged stamp is read once.
+fn is_pinned_build_as(store: &Store, pin: &str) -> bool {
+    let own = binary(store);
+    if !own.is_file() || !fs::read_to_string(digest_file(store)).is_ok_and(|text| text.trim() == pin) {
+        return false;
+    }
+    let Some(stamp) = stamp_of(&own) else {
+        return false;
+    };
+    let seen = format!("{pin} {stamp}");
+    if fs::read_to_string(seen_file(store)).is_ok_and(|text| text.trim() == seen) {
+        return true;
+    }
+    if replicate::sha384_of(&own).is_ok_and(|found| found == pin) {
+        let _ = fs::write(seen_file(store), format!("{seen}\n"));
+        return true;
+    }
+    false
 }
 
 /// The patch set of the Wasmer at `wasmer`, when it is the one AzCI took from the tool store and the record of the store
@@ -242,6 +285,7 @@ fn install(store: &Store, file: &Path, digest: &str, patches: &[String]) -> Resu
     }
     // the digest goes last: a stop in between leaves a Wasmer that is replaced at the next start
     let _ = fs::remove_file(digest_file(store));
+    let _ = fs::remove_file(seen_file(store));
     fs::rename(&part, &own).map_err(failed)?;
     fs::write(digest_file(store), format!("{digest}\n")).map_err(failed)
 }
