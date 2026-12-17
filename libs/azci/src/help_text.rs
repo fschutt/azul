@@ -141,7 +141,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--on-push", "", "with ci:EVENT: run every new commit of the remote as it arrives, from a service of your user"),
             ("--remote", "NAME", "with --on-push: the remote to look at (origin)"),
             ("--every", "SECONDS", "with --on-push: how often to look (60)"),
-            ("--accept", "ACCOUNT[,ACCOUNT]", "with --on-push and ci:pr: run the pull requests of these GitHub accounts (a comma list; every account runs when it is left out)"),
+            ("--accept", "ACCOUNTS", "with --on-push and ci:pr: run the pull requests of ACCOUNTS, a comma list of GitHub accounts (every account runs when it is left out)"),
             ("--once", "", "with --on-push: look once and run what is new"),
             USE,
             TOOL,
