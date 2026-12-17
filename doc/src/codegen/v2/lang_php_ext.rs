@@ -704,7 +704,7 @@ fn emit_class(builder: &mut CodeBuilder, struct_def: &StructDef, ir: &CodegenIR)
 
     // Hand-written host-invoker methods the IR marshaller can't derive
     // (callback wrapper structs / layout-callback splice).
-    emit_class_extras(builder, bare);
+    emit_class_extras(builder, ir, bare);
 
     builder.dedent();
     builder.line("}");
@@ -717,12 +717,26 @@ fn emit_class(builder: &mut CodeBuilder, struct_def: &StructDef, ir: &CodegenIR)
 /// * `Azul\WindowCreateOptions::create(cb_handle)` — build window options whose
 ///   `window_state.layout_callback` is the LayoutCallback wrapper for `cb_handle`.
 ///   Emitted INSIDE the class's `#[php_impl]` block (caller is at method indent).
-fn emit_class_extras(builder: &mut CodeBuilder, bare: &str) {
+fn emit_class_extras(builder: &mut CodeBuilder, ir: &CodegenIR, bare: &str) {
     match bare {
         "Dom" => builder.raw(DOM_ON_CLICK_METHOD),
-        "WindowCreateOptions" => builder.raw(WCO_CREATE_METHOD),
+        "WindowCreateOptions" => builder.raw(&wco_create_method(ir)),
         _ => {}
     }
+}
+
+/// `WCO_CREATE_METHOD` calling the default constructor the IR names for
+/// `WindowCreateOptions` (`AzWindowCreateOptions_createDefault` today).
+fn wco_create_method(ir: &CodegenIR) -> String {
+    let default_ctor = ir
+        .functions
+        .iter()
+        .find(|f| f.class_name == "WindowCreateOptions" && f.kind == FunctionKind::Default)
+        .map(|f| f.c_name.as_str())
+        .unwrap_or_else(|| {
+            panic!("api.json has no default constructor for WindowCreateOptions; the PHP create() starts from it")
+        });
+    WCO_CREATE_METHOD.replace("{default_ctor}", default_ctor)
 }
 
 /// The method names `emit_class_extras` adds to `bare`.
@@ -883,7 +897,7 @@ const WCO_CREATE_METHOD: &str = r####"
     /// same slot the Lua binding writes.
     pub fn create(cb_handle: i64) -> Self {
         unsafe {
-            let mut inner = crate::dll::AzWindowCreateOptions_default();
+            let mut inner = crate::dll::{default_ctor}();
             inner.window_state.layout_callback =
                 AzLayoutCallback_createFromHostHandle(cb_handle as u64);
             AzulWindowCreateOptions { inner }
@@ -1328,3 +1342,7 @@ mod field_accessor_tests {
         assert!(!php_api().contains("AzWindowSize_clone"));
     }
 }
+
+#[cfg(test)]
+#[path = "lang_php_ext_test.rs"]
+mod lang_php_ext_tests;
