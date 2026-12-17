@@ -252,6 +252,8 @@ impl World {
             compile_ms: self.compile_ms,
             verified: 1,
             bad: false,
+            ecosystem: crate::cache::RUST.to_string(),
+            action: String::new(),
         };
         sign_entry(&self.writer, &self.key, &unsigned).unwrap()
     }

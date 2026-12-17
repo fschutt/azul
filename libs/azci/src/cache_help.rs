@@ -52,7 +52,7 @@ pub static RETIRED: [(&str, &str); 11] = [
 ];
 
 /// In the order of use; `azci cache --help` prints them in this order.
-pub static COMMANDS: [Command; 19] = [
+pub static COMMANDS: [Command; 20] = [
     Command {
         name: "stats",
         sentence: "Shows what the cache folder of this machine holds, its hits and misses and the slowest crates.",
@@ -86,7 +86,7 @@ pub static COMMANDS: [Command; 19] = [
     },
     Command {
         name: "init-schema",
-        sentence: "Makes or migrates the tables of the cache database.",
+        sentence: "Makes or migrates the tables of the cache database; a database of before the ecosystems gets its column ecosystem, and every row reads rust.",
         usages: &["--url URL --token TOKEN", "--url URL --token TOKEN --dry"],
         positional: (0, 0),
         remote: true,
@@ -104,12 +104,16 @@ pub static COMMANDS: [Command; 19] = [
     },
     Command {
         name: "set-capacity",
-        sentence: "Sets how many stored bytes the cache database may hold; a higher number sends evicted entries again.",
-        usages: &["BYTES --url URL --token TOKEN", "BYTES --url URL --token TOKEN --dry"],
+        sentence: "Sets how many stored bytes the cache database may hold, or with --ecosystem the ceiling of one ecosystem; a higher number sends evicted entries again.",
+        usages: &["BYTES --url URL --token TOKEN", "BYTES --url URL --token TOKEN --dry", "BYTES --ecosystem NAME --url URL --token TOKEN"],
         positional: (1, 1),
         remote: true,
-        flags: &[DRY],
-        examples: &[("2.5 GB of stored bytes.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token -"), ("Show the old and the new capacity as a plan.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token TOKEN --dry")],
+        flags: &[flag("--ecosystem", "NAME", "the ceiling of this ecosystem, such as go; the capacity of the database holds the other ecosystems"), DRY],
+        examples: &[
+            ("2.5 GB of stored bytes.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token -"),
+            ("Show the old and the new capacity as a plan.", "azci cache set-capacity 2500000000 --url libsql://NAME.turso.io --token TOKEN --dry"),
+            ("The entries of go may take 500 MB of it.", "azci cache set-capacity 500000000 --ecosystem go --url libsql://NAME.turso.io --token -"),
+        ],
     },
     Command {
         name: "set-pool-list",
@@ -249,6 +253,18 @@ pub static COMMANDS: [Command; 19] = [
         examples: &[("Run the helper of this cache folder in this terminal.", "azci cache helper"), ("End it one minute after the last request.", "azci cache helper --idle-s 60")],
     },
     Command {
+        name: "go-prog",
+        sentence: "Is the cache program of the go command: it keeps every output of go build on this machine and shares the compiled packages of public modules.",
+        usages: &["", "--dir DIR", "--min-ms N"],
+        positional: (0, 0),
+        remote: false,
+        flags: &[
+            flag("--dir", "DIR", "the cache folder"),
+            flag("--min-ms", "N", "a package that compiled faster than N milliseconds stays on this machine (default 100)"),
+        ],
+        examples: &[("Set GOCACHEPROG to these words once (go 1.24 or later), then run go build as usual.", "azci cache go-prog"), ("Keep packages from 200 milliseconds up.", "azci cache go-prog --min-ms 200")],
+    },
+    Command {
         name: "step",
         sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again. The save line gives the MiB stored (packed); the hit line gives the MiB restored (unpacked).",
         usages: &[
@@ -294,7 +310,7 @@ pub static GROUPS: [(&str, &[&str], &str, &str); 5] = [
         "azci cache store --url libsql://NAME.turso.io --token - --from DIR --dry",
         "Example: list what would be sent.",
     ),
-    ("The cache folder of this machine:", &["suggest", "sync", "pull", "gc", "purge", "helper"], "azci cache gc", "Example: delete the oldest entries."),
+    ("The cache folder of this machine:", &["suggest", "sync", "pull", "gc", "purge", "helper", "go-prog"], "azci cache gc", "Example: delete the oldest entries."),
     ("Steps of a workflow that keep their files:", &["step"], "azci cache step list", "Example: the entries of this machine."),
 ];
 
@@ -319,7 +335,7 @@ impl Command {
     }
 }
 
-/// `azci cache --help`: at most 30 lines, each command on a line of its own that begins with `azci cache` and the name of the command.
+/// `azci cache --help`: at most 31 lines, each command on a line of its own that begins with `azci cache` and the name of the command.
 pub fn overview() -> Vec<String> {
     let mut lines = Vec::new();
     for (title, names, example, about) in GROUPS.iter() {

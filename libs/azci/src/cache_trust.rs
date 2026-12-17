@@ -54,6 +54,9 @@ const LABEL_ENTRY: &str = "azci-cache-entry";
 const LABEL_POOL: &str = "azci-cache-pool-list";
 /// The version of the signed texts.
 const TEXT_VERSION: u32 = 1;
+/// The version of the signed text of an entry of another ecosystem than rustc: the text of version 1 and two fields more, the ecosystem and
+/// the action, so no signature of an entry moves it to another ecosystem.
+const TEXT_VERSION_ECOSYSTEMS: u32 = 2;
 /// The largest pool list read, in bytes.
 pub const MOST_POOL_LIST_BYTES: usize = 1 << 20;
 /// Signers in one pool list.
@@ -73,6 +76,10 @@ fn label(what: &str, suite: u16) -> String {
     format!("{what} {TEXT_VERSION} suite {suite}\n")
 }
 
+fn label_of_version(what: &str, version: u32, suite: u16) -> String {
+    format!("{what} {version} suite {suite}\n")
+}
+
 fn policy() -> Policy {
     Policy::strongest().at(cache::now_s())
 }
@@ -86,10 +93,15 @@ fn field(out: &mut Vec<u8>, name: &str, value: &str) {
 /// The text a signature covers: the label, then every field that says what the entry is, each with its length (so no
 /// value can run into the next). Not covered: the counts of runs (`verified`) and `bad`, which change after the signing.
 pub fn entry_text(entry: &Entry, key: &str, suite: u16, key_id: &str) -> Vec<u8> {
-    let mut out = label(LABEL_ENTRY, suite).into_bytes();
+    let other = entry.ecosystem != cache::RUST;
+    let mut out = if other { label_of_version(LABEL_ENTRY, TEXT_VERSION_ECOSYSTEMS, suite) } else { label(LABEL_ENTRY, suite) }.into_bytes();
     field(&mut out, "format", &FORMAT.to_string());
     field(&mut out, "key", key);
     field(&mut out, "crate", &entry.crate_name);
+    if other {
+        field(&mut out, "ecosystem", &entry.ecosystem);
+        field(&mut out, "action", &entry.action);
+    }
     field(&mut out, "version", &entry.version);
     field(&mut out, "scope", &entry.scope);
     field(&mut out, "producer.azci", &entry.producer.azci);

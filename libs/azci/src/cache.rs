@@ -32,6 +32,10 @@ use crate::{
 pub const FORMAT: u32 = 2;
 /// The namespace of the pool every machine may read: the scope of its entries.
 pub const POOL_SCOPE: &str = "pool";
+/// The ecosystem of the entries that rustc made: the one an entry belongs to when its document names none.
+pub const RUST: &str = "rust";
+/// Longest name of an ecosystem.
+const MOST_ECOSYSTEM_BYTES: usize = 16;
 /// Longest crate version, target and toolchain digest an entry holds.
 const MOST_FIELD_BYTES: usize = 200;
 /// Longest signature of an entry, in hex digits (a suite 3 signature set is 9,530).
@@ -225,6 +229,10 @@ pub struct Entry {
     pub verified: u32,
     /// A run again gave other files: the key is not deterministic and is never used again.
     pub bad: bool,
+    /// The tool that made the files: `rust` (the entries of before this word), `go`, and so on. The column `crate` holds the name of the unit.
+    pub ecosystem: String,
+    /// What the tool did to make them, `compile` where the document names none.
+    pub action: String,
 }
 
 impl Entry {
@@ -238,7 +246,7 @@ impl Entry {
             .signer
             .as_ref()
             .map_or(Value::Null, |s| json!({ "suite": s.suite, "key_id": s.key_id, "sig": s.sig }));
-        json!({
+        let mut value = json!({
             "format": FORMAT,
             "key": self.key,
             "crate": self.crate_name,
@@ -261,8 +269,15 @@ impl Entry {
             "compile_ms": self.compile_ms,
             "verified": self.verified,
             "bad": self.bad,
-        })
-        .to_string()
+        });
+        // the document of an entry of rustc stays as it was: the two words are written for the other ecosystems only
+        if self.ecosystem != RUST {
+            value["ecosystem"] = json!(self.ecosystem);
+        }
+        if !self.action.is_empty() {
+            value["action"] = json!(self.action);
+        }
+        value.to_string()
     }
 
     /// An entry from a peer is data: every field is checked.
@@ -300,6 +315,11 @@ impl Entry {
         if !valid_id(&key) {
             return Err("an entry whose key is not a key".to_string());
         }
+        let ecosystem = match text_of(&value["ecosystem"]) {
+            None => RUST.to_string(),
+            Some(name) if valid_ecosystem(&name) => name,
+            Some(name) => return Err(format!("the ecosystem {name:?} of an entry is no name")),
+        };
         let signer = match &value["signer"] {
             Value::Null => None,
             s => {
@@ -335,8 +355,16 @@ impl Entry {
             compile_ms: value["compile_ms"].as_u64().unwrap_or(0),
             verified: value["verified"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             bad: value["bad"].as_bool().unwrap_or(false),
+            ecosystem,
+            action: short("action")?,
         })
     }
+}
+
+/// Whether a text names an ecosystem: a lower case letter and at most 15 lower case letters and digits.
+pub fn valid_ecosystem(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase()) && text.len() <= MOST_ECOSYSTEM_BYTES && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 /// A place that keeps entries and blobs.

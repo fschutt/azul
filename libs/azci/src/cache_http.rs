@@ -237,6 +237,8 @@ pub struct HttpStore {
     /// The reader copies the entries of the host (`azci cache pull`): its requests for entries carry `pull=1`, which leaves the counts of the
     /// entries as they are, and an entry is taken however long its files take to fetch.
     pull: bool,
+    /// The ecosystem whose entries this store reads: `rust` goes by the old path of the pool, the others by their own.
+    ecosystem: String,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -271,6 +273,7 @@ impl HttpStore {
             laps: Laps::default(),
             decode_us: AtomicU64::new(0),
             pull: false,
+            ecosystem: cache::RUST.to_string(),
         }
     }
 
@@ -297,6 +300,12 @@ impl HttpStore {
     /// The same store, its requests sent by `sender` (the helper of the cache folder).
     pub fn with_sender(mut self, sender: Box<dyn Sender>) -> HttpStore {
         self.sender = sender;
+        self
+    }
+
+    /// The store as it reads the entries of one ecosystem: `/v2/entries/<ecosystem>/<key>`.
+    pub fn for_ecosystem(mut self, ecosystem: &str) -> HttpStore {
+        self.ecosystem = ecosystem.to_string();
         self
     }
 
@@ -500,9 +509,11 @@ impl HttpStore {
             return Ok(Vec::new());
         }
         self.ensure_pool_list();
+        // rustc entries keep the path of the pool (the alias of the ecosystem rust), so a host that was not changed yet answers them
+        let route = if self.ecosystem == cache::RUST { "pool" } else { self.ecosystem.as_str() };
         let asked = Instant::now();
         let flag = if self.pull { "?pull=1" } else { "" };
-        let got = self.get(&format!("/v2/entries/pool/{key}{flag}"), MOST_ENTRIES_BYTES);
+        let got = self.get(&format!("/v2/entries/{route}/{key}{flag}"), MOST_ENTRIES_BYTES);
         self.laps.add("entries_request", asked);
         let Some(reply) = got? else { return Ok(Vec::new()) };
         let docs: Vec<Value> = serde_json::from_slice(&reply.body).map_err(|e| format!("the entries of {key} are not a JSON list: {e}"))?;
