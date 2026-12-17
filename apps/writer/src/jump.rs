@@ -37,8 +37,7 @@ fn number(text: &str) -> Option<usize> {
 #[must_use]
 pub fn parse(text: &str) -> Option<Jump> {
     let lower = text.trim().to_lowercase();
-    let before_slash = lower.split('/').next().unwrap_or("").trim();
-    if let Some(rest) = before_slash.strip_prefix('#') {
+    if let Some(rest) = lower.strip_prefix('#') {
         let rest = rest.trim();
         return match number(rest) {
             Some(n) if rest.chars().all(|c| c.is_ascii_digit()) => Some(Jump::Heading(n)),
@@ -46,16 +45,18 @@ pub fn parse(text: &str) -> Option<Jump> {
             _ => Some(Jump::Words(rest.to_string())),
         };
     }
-    if let Some(rest) = before_slash.strip_prefix(':') {
+    if let Some(rest) = lower.strip_prefix(':') {
         return number(rest).map(Jump::Line);
     }
     for prefix in ["line", "l"] {
-        if let Some(rest) = before_slash.strip_prefix(prefix) {
+        if let Some(rest) = lower.strip_prefix(prefix) {
             if let Some(n) = number(rest) {
                 return Some(Jump::Line(n));
             }
         }
     }
+    // only the page form carries a `/ 5` after it, the way the line shows the place: it is cut there
+    let before_slash = lower.split('/').next().unwrap_or("").trim();
     let rest = ["page", "p.", "p"].iter().find_map(|prefix| before_slash.strip_prefix(prefix)).unwrap_or(before_slash);
     number(rest).filter(|_| rest.trim().chars().all(|c| c.is_ascii_digit())).map(Jump::Page)
 }

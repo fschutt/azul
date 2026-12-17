@@ -19,6 +19,7 @@ fn a_heading_is_a_hash_with_its_number_or_its_words() {
     assert_eq!(parse("# 2"), Some(Jump::Heading(2)));
     assert_eq!(parse("#Budget"), Some(Jump::Words("budget".to_string())));
     assert_eq!(parse("#risks and more"), Some(Jump::Words("risks and more".to_string())));
+    assert_eq!(parse("#q3/q4"), Some(Jump::Words("q3/q4".to_string())), "a slash in the words of a heading stays");
 }
 
 #[test]
