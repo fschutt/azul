@@ -12,13 +12,16 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// One entry written by hand: the name, the kind and the link text go into the header as they are, so that a name that the
-/// builder refuses can be in the stream.
+/// builder refuses can be in the stream. A link text over the 100 bytes of the header goes into the stream as the GNU long link
+/// record of the builder; the name of such an entry is a plain name.
 fn entry(builder: &mut Builder<Vec<u8>>, name: &str, kind: EntryType, link: Option<&str>, mode: u32, data: &[u8]) {
+    assert!(name.len() <= 100, "the name of an entry of this helper fits the header: {name}");
     let mut header = Header::new_gnu();
+    let long_link = link.filter(|text| text.len() > 100);
     {
         let gnu = header.as_gnu_mut().unwrap();
         gnu.name[..name.len()].copy_from_slice(name.as_bytes());
-        if let Some(link) = link {
+        if let Some(link) = link.filter(|text| text.len() <= 100) {
             gnu.linkname[..link.len()].copy_from_slice(link.as_bytes());
         }
         if kind == EntryType::GNUSparse {
@@ -29,6 +32,11 @@ fn entry(builder: &mut Builder<Vec<u8>>, name: &str, kind: EntryType, link: Opti
     header.set_entry_type(kind);
     header.set_size(data.len() as u64);
     header.set_mode(mode);
+    if let Some(text) = long_link {
+        assert!(data.is_empty(), "the entry of a link carries an empty body");
+        builder.append_link(&mut header, name, text).unwrap();
+        return;
+    }
     header.set_cksum();
     builder.append(&header, data).unwrap();
 }
@@ -136,8 +144,12 @@ fn a_device_a_pipe_and_a_sparse_entry_are_refused_by_their_kind() {
 fn a_hard_link_to_a_file_outside_the_folder_is_refused() {
     let elsewhere = scratch("hard-elsewhere");
     fs::write(elsewhere.join("secret"), "the bytes of a file outside").unwrap();
-    let outside = elsewhere.join("secret").to_string_lossy().into_owned();
-    for target in [outside.as_str(), "../hard-elsewhere-missing/secret"] {
+    // the targets are relative texts: one reaches the file made beside the folder, one a file that is missing, one is a text of 186 bytes
+    // (a long link record in the stream)
+    let beside = format!("../{}/secret", elsewhere.file_name().unwrap().to_string_lossy());
+    let deep = format!("{}secret", "../".repeat(60));
+    assert!(deep.len() > 100);
+    for target in [beside.as_str(), "../hard-elsewhere-missing/secret", deep.as_str()] {
         let bytes = stream(|b| entry(b, "h", EntryType::Link, Some(target), 0o644, b""));
         let to = scratch("hard");
         let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
