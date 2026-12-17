@@ -23,5 +23,5 @@ t-c25ab6bafa = Windows x86-64
 t-cd76be51bc = AzCtl für Windows, x86-64
 t-d4c7895313 = Kernel-Konfiguration der ISO
 t-eba72b685e = Eingaben der ISO
-t-507882d64a = Ein Befehl, der Geld ausgibt oder Daten löscht, zeigt zuerst seinen Plan. Mit <code>--dry-run</code> sehen Sie den Plan, und es werden keine Daten geändert.
+t-507882d64a = Ein Befehl, der Geld ausgibt oder Daten löscht, zeigt zuerst, was er tun wird. Mit <code>--dry-run</code> sehen Sie das, und es werden keine Daten geändert.
 t-c254a697d2 = Laden Sie die Datei für Ihr System herunter. { -azlin } Control ist eine einzige Datei und braucht keine weitere Installation. Unter Linux entpacken Sie sie und starten sie so:

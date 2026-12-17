@@ -1,12 +1,12 @@
 # The section of the app of the suite on the front page, from the copy of the app in api.json.
 # `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
-app-workspace-name = { -azlin } Workspace
-app-workspace-intro-1 = { -azlin } Workspace ist Ihre Schaltzentrale für Domains, Mailserver, Teamrechte, CI-Runner und { -azlin }-Desktop-Apps.
+app-workspace-name = { -azlin } Arbeitsbereich
+app-workspace-intro-1 = { -azlin } Arbeitsbereich ist Ihre Schaltzentrale für Domains, Mailserver, Teamrechte, CI-Runner und { -azlin }-Desktop-Apps.
     Ein Einrichtungsassistent installiert ausgewählte Apps lokal ohne Administratorrechte, spätere Starts öffnen die Übersicht.
-app-workspace-s1-title = Der Status des Workspace auf einen Blick
+app-workspace-s1-title = Der Status des Arbeitsbereichs auf einen Blick
 app-workspace-s1-text-1 = Die Übersicht zeigt Kacheln für Server, Domains, Mail und Updates und daneben eine Aufgabenliste mit direkten Links zu offenen Einrichtungsschritten.
-app-workspace-s1-alt-1 = Die Übersicht von { -azlin } Workspace mit Statuskacheln für Server, Domains, Mail und Updates.
+app-workspace-s1-alt-1 = Die Übersicht von { -azlin } Arbeitsbereich mit Statuskacheln für Server, Domains, Mail und Updates.
 app-workspace-s2-title = Server und SSH-Schlüssel
 app-workspace-s2-text-1 = Rollen und Zustand der Server im Blick. Server melden sich per Schlüssel an, ohne private Schlüssel preiszugeben, und unerwartete Schlüsseländerungen werden deutlich gemeldet.
 app-workspace-s2-alt-1 = Die Serveransicht mit den registrierten Rechnern, ihren Rollen und Verbindungszuständen.
@@ -15,8 +15,8 @@ app-workspace-s3-text-1 = Die erforderlichen DNS-Einträge je Domain prüfen und
     Mit „Check now“ lassen sich die aktuellen DNS-Einträge direkt prüfen.
 app-workspace-s3-alt-1 = Die Domainseite mit Registrar-Angaben, dem Status der DNS-Checkliste und ausstehenden Einträgen.
 app-workspace-s4-title = Mail-Einrichtung und Postfächer
-app-workspace-s4-text-1 = Die Bereitschaft des Mailservers Schritt für Schritt verfolgen, neben den Postfächern der Workspace-Nutzer, mit direkten Links zu unvollständigen Schritten.
-app-workspace-s4-alt-1 = Das Maildashboard mit dem Status der Mail-Einrichtung des Workspace und den Postfächern der Nutzer.
+app-workspace-s4-text-1 = Die Bereitschaft des Mailservers Schritt für Schritt verfolgen, neben den Postfächern der Nutzer des Arbeitsbereichs, mit direkten Links zu unvollständigen Schritten.
+app-workspace-s4-alt-1 = Das Maildashboard mit dem Status der Mail-Einrichtung des Arbeitsbereichs und den Postfächern der Nutzer.
 app-workspace-s5-title = Personen, Gruppen und Runner
 app-workspace-s5-text-1 = Mitglieder in rollenbasierte Abteilungen und Projektgruppen gliedern und CI-Build-Runner verwalten.
     Eingeschränkte Bedienelemente erklären deutlich, warum Ihre Rolle sie nicht ändern kann.

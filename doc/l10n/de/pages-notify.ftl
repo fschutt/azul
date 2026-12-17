@@ -8,6 +8,6 @@ t-38887b94b3 = E-Mail-Adresse
 t-82665b2ffa = Website
 t-abbeccbdb2 = Benachrichtigt werden
 t-ad8a564e75 = Benachrichtigt werden - { -azlin }
-t-b10f8762b4 = Benachrichtigen
+t-b10f8762b4 = Mich benachrichtigen
 t-d62256a979 = ShareDot Seiten
 t-de1f024813 = Produkt
