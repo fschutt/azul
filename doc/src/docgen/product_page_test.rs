@@ -1340,9 +1340,10 @@ fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
 
 /// The boxes of /ci in the order of the flows a person goes through, each with the start of the command that its session shows. The
 /// rare commands (export, trace, bench, metrics, workaround, explain, cache gc and purge, tool replicate) are in the documentation only.
-const CI_SECTIONS: [(&str, &str); 10] = [
+const CI_SECTIONS: [(&str, &str); 11] = [
     ("Run a command", "azci run -- "),
     ("Many steps at once", "azci split "),
+    ("Run the CI files", "azci run ci:push"),
     ("Can it run at all?", "azci check "),
     ("Where would it go?", "azci plan "),
     ("Your own machines", "azci node add "),
@@ -1402,7 +1403,7 @@ fn the_four_pages() -> Vec<(String, String)> {
 
 
 #[test]
-fn wasm_ci_has_the_install_block_then_the_ten_flows_in_order_each_with_its_command_and_nothing_else_before_the_drive_block() {
+fn wasm_ci_has_the_install_block_then_the_flows_in_order_each_with_its_command_then_the_drive_block() {
     let data = data_of("ci");
     let names: Vec<&str> = data.features.iter().map(|f| f.name.as_str()).collect();
     let mut want: Vec<&str> = vec!["Install with one command"];
@@ -1476,7 +1477,10 @@ fn the_sessions_of_the_built_commands_are_the_real_outputs_and_no_session_shows_
     // `run` has no --json and `wait` has no --timeout
     assert!(!lines.iter().any(|l| l.contains("--json") || l.contains("--timeout")), "flags the program has not");
     // the real format of a finished job and of a started one
-    assert!(lines.contains(&"job 1: passed, 0.1 s"), "the line of `wait`");
+    assert!(
+        lines.iter().any(|l| l.strip_prefix("job ").is_some_and(|r| r.contains(": passed, ") && r.ends_with(" s"))),
+        "the line of `wait`: job CODE: passed, N s"
+    );
     assert!(lines.contains(&"hello"), "the output of `log`");
     // the page shows only commands that azci has, and no session prints a secret
     for gone in ["azci workflow", "azci mesh", "azci install git-hook", "azci enable", "azci repos", "azci setup", "leaked:"] {
@@ -1510,17 +1514,20 @@ fn the_commands_on_ci_are_commands_of_the_program_and_none_has_an_os_flag() {
 }
 
 #[test]
-fn can_it_run_at_all_shows_the_five_words_the_wanted_list_and_the_exit_code_line() {
+fn can_it_run_at_all_names_the_four_answers_a_blocker_with_its_why_and_fix_and_the_exit_code_line() {
     let f = data_of("ci").features.into_iter().find(|f| f.name == "Can it run at all?").expect("the section");
-    for word in ["ok", "patched", "native", "missing", "unsure"] {
+    for word in ["WASM lane", "tool of the store", "native node", "GitHub-only"] {
         assert!(f.text.contains(word), "the text names `{word}`");
     }
-    for word in ["ok", "patched", "native", "missing"] {
+    for word in ["ready for the WASM lane (", "needs a store tool ("] {
         assert!(f.terminal.iter().any(|l| l.starts_with(word)), "the session has a line for `{word}`");
+    }
+    for word in ["why: ", "fix: "] {
+        assert!(f.terminal.iter().any(|l| l.trim_start().starts_with(word)), "a blocker shows its `{word}` line");
     }
     let at = f.terminal.iter().position(|l| l == "$ echo $?").expect("the exit code is asked for");
     assert_eq!(f.terminal[at + 1], "3", "a workflow with a job that cannot run exits with 3");
-    assert!(f.terminal.iter().any(|l| l.starts_with("$ azci check ") && l.ends_with(" --wanted")), "the missing tools, by what they block");
+    assert!(f.terminal.iter().any(|l| l.starts_with("$ azci check ")), "the session runs check");
     assert!(f.items.iter().any(|i| i.contains("exits 0, or 3")), "the text says what the exit code means: {:?}", f.items);
 }
 
