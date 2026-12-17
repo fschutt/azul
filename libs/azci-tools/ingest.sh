@@ -63,8 +63,17 @@ if [ -n "${WASMER:-}" ]; then
 fi
 
 # needs <key> [name ...]: does the selection hold a tool to build that has this key?
-needs() { python3 -c 'import json,sys; k, n = sys.argv[2], sys.argv[3:]
-sys.exit(not any(t["get"]=="build" and k in t and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+needs() { python3 -c 'import json,os,sys; k, n = sys.argv[2], sys.argv[3:]
+skipped = k == "wasix_program" and os.environ.get("AZCI_SKIP_WASIX_PROGRAM")
+sys.exit(skipped or not any(t["get"]=="build" and k in t and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+
+# The WASIX toolchain archive is pinned for Linux x86_64 only. A run that names no tool skips the rows with a wasix_program on another
+# machine and prints that; a run that names such a tool stops with exit 2, so a named build ends only with its tool.
+if [ "$(uname -sm)" != "Linux x86_64" ] && needs wasix_program "$@"; then
+  [ "$#" -gt 0 ] && { echo "the WASIX toolchain archive is pinned for Linux x86_64, not $(uname -sm)" >&2; exit 2; }
+  echo "ingest: the rows with a wasix_program are skipped on $(uname -sm): their toolchain archive is pinned for Linux x86_64 (name a row to get an error)" >&2
+  export AZCI_SKIP_WASIX_PROGRAM=1
+fi
 
 if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@"; then
   export AZCI_WORK="${AZCI_WORK:-/work}"
@@ -74,7 +83,7 @@ fi
 # A Rust crate needs cargo-wasix and its toolchain. So does a Rust program for WASIX, which
 # also needs a linker for its build scripts.
 if needs crate "$@" || needs cargo "$@"; then
-  needs cargo "$@" && [ "$(uname -s)" = Linux ] && { command -v ld.lld >/dev/null || sudo apt-get install -y -qq lld >/dev/null; }
+  needs cargo "$@" && [ "$(uname -s)" = Linux ] && { command -v ld.lld >/dev/null || { echo "ld.lld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }; }
   command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version "$(pin wasix_build.cargo_wasix)" --locked
   cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
 fi
@@ -82,8 +91,8 @@ fi
 # A program of this checkout for WASIX (a crate with C dependencies) is built with the WASIX rustc of the pinned release
 # archive. The archive is a build input: its sha256 is checked before it is unpacked, and no tool of the store is made of it.
 if needs wasix_program "$@"; then
-  [ "$(uname -sm)" = "Linux x86_64" ] || { echo "the WASIX toolchain archive is pinned for Linux x86_64, not $(uname -sm)" >&2; exit 2; }
-  { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || sudo apt-get install -y -qq lld >/dev/null
+  { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || { echo "ld.lld or wasm-ld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }
+  { ld.lld --version || wasm-ld --version; } 2>/dev/null | head -n 1
   mkdir -p "$OUT/wasix-toolchain"
   curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasix-toolchain.tar.gz" "$(pin wasix_build.toolchain_url)"
   azci_check_sha "$(pin wasix_build.toolchain_sha256)" "$OUT/wasix-toolchain.tar.gz"
@@ -308,7 +317,7 @@ def build_cargo(t):
         if (src / pin).exists():
             (src / pin).rename(src / (pin + ".off"))
     sysroot = subprocess.run(["wasixccenv", "print-sysroot"], capture_output=True, text=True, check=True).stdout.split()[-1]
-    libc = next(pathlib.Path(sysroot).rglob("libc.a"))
+    libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
     stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
     stubs.mkdir(parents=True, exist_ok=True)
     if not (stubs / "libsetjmp.a").exists():
@@ -367,7 +376,7 @@ def build_wasix_program(t):
     crate = REPO / t["wasix_program"]["crate"]
     target = OUT / "work" / ("target-" + t["name"])
     sysroot = subprocess.run(["wasixccenv", "print-sysroot"], capture_output=True, text=True, check=True).stdout.split()[-1]
-    libc = next(pathlib.Path(sysroot).rglob("libc.a"))
+    libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
     stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
     stubs.mkdir(parents=True, exist_ok=True)
     if not (stubs / "libsetjmp.a").exists():
@@ -595,6 +604,9 @@ def smoke_build(t, path):
 results = []
 for t in spec["tools"]:
     if t["get"] == "no" or (wanted and t["name"] not in wanted):
+        continue
+    if "wasix_program" in t and os.environ.get("AZCI_SKIP_WASIX_PROGRAM"):
+        print(f"== {t['name']} skipped: the toolchain archive of wasix_program rows is pinned for Linux x86_64", flush=True)
         continue
     print(f"== {t['name']} {t['version']} ({t['get']})", flush=True)
     r = {"name": t["name"], "version": t["version"], "source": t["get"], "ok": False}
