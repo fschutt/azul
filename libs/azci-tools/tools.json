@@ -29,7 +29,14 @@
     "cross_sha256": "c963bc5c50f098cd302e1b7517374c7c296a9e3b9be0cec529862f3ae53498e6",
     "cross_size": 122688,
     "cross_license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
-    "cross_note": "The content equals the git checkout of the commit: diff -r over 127 files is empty."
+    "cross_note": "The content equals the git checkout of the commit: diff -r over 127 files is empty.",
+    "cpanm_version": "1.7049",
+    "cpanm_url": "https://cpan.metacpan.org/authors/id/M/MI/MIYAGAWA/App-cpanminus-1.7049.tar.gz",
+    "cpanm_sha256": "b9ffb88e62a06aa91bd7d5a28ef6bdbb942608aea90e3969aa29b33640035214",
+    "cpanm_size": 317962,
+    "cpanm_released": "2026-03-17",
+    "cpanm_license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+    "cpanm_checked_against": "the release API of metacpan and the CHECKSUMS file of the author on cpan.metacpan.org"
   },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
