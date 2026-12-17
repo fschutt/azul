@@ -8716,7 +8716,7 @@ jobs:
       - name: Set up Ruby
         uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1 branch, 2026-09-07
         with:
-          ruby-version: "3.3"
+          ruby-version: "4.0"
 
       - name: Download shared libazul + codegen
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
