@@ -212,6 +212,55 @@ fn an_event_in_no_group_or_in_two_fails() {
     assert!(error.contains("`NoSuchEvent`"), "{error}");
 }
 
+/// The words of a sentence.
+fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+#[test]
+fn the_first_group_is_the_event_filters_with_one_short_sentence_on_why_they_are_nested() {
+    let api = api();
+    let version = api
+        .get_version(api.get_latest_version_str().expect("a version"))
+        .expect("version");
+    let groups = load(&path()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(groups[0].title, "Event filters");
+    assert!(groups.iter().all(|g| g.title != "Where it fires"), "the old title is gone");
+    let intro = groups[0].intro.as_deref().expect("the first group has a sentence");
+    // one sentence of about twenty words, in plain words
+    assert!((14..=28).contains(&word_count(intro)), "{} words: {intro}", word_count(intro));
+    assert!(intro.ends_with('.') && intro.matches('.').count() == 1, "one sentence: {intro}");
+    // the other groups say nothing under their title
+    assert!(groups[1..].iter().all(|g| g.intro.is_none()));
+    // the sentence says what api.json says: `EventFilter` has the scopes, each wraps an enum with the
+    // events, and the event it names as its example is one of several scopes
+    let all = super::variants(version);
+    for scope in ["Hover", "Focus", "Window"] {
+        let filter = &all[scope][0];
+        assert_eq!(filter.class, "EventFilter", "{scope} is a variant of EventFilter");
+        let (_, _, class) = version.find_class("EventFilter").expect("EventFilter");
+        let wrapped = class.enum_fields.iter().flatten().find_map(|m| m.get(scope)).expect(scope);
+        assert!(wrapped.r#type.is_some(), "{scope} holds an inner enum");
+    }
+    for name in intro.split('`').skip(1).step_by(2) {
+        let classes: Vec<&str> = all
+            .get(name)
+            .unwrap_or_else(|| panic!("`{name}` of the sentence is no event of api.json"))
+            .iter()
+            .map(|f| f.class.as_str())
+            .collect();
+        assert!(
+            ["HoverEventFilter", "FocusEventFilter", "WindowEventFilter"]
+                .iter()
+                .all(|c| classes.contains(c)),
+            "`{name}` is not a hover, a focus and a window event: {classes:?}"
+        );
+    }
+    let sections = sections(version, &groups, &related_of(version)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sections[0].title, "Event filters");
+    assert_eq!(sections[0].intro.as_deref(), Some(intro));
+}
+
 #[test]
 fn the_methods_of_an_event_are_listed_once_in_its_group_under_its_first_bullet() {
     let api = api();

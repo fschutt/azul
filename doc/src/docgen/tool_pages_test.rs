@@ -408,6 +408,22 @@ fn where_it_fits_links_a_page_of_the_site() {
 
 // ---- the deploy ----------------------------------------------------------------------------------------
 
+#[test]
+fn the_deploy_marks_the_missing_files_of_every_page_that_links_a_release_from_the_list_the_build_writes() {
+    let yml = include_str!("../../../.github/workflows/rust.yml");
+    let step = yml.split("- name: Mark the downloads of the releases that are not published yet").nth(1).expect("the step");
+    // the step ends where the comment of the next step or the next step starts
+    let end = ["\n      #", "\n      - name:"].iter().filter_map(|marker| step.find(marker)).min().unwrap();
+    let step = &step[..end];
+    assert!(step.contains("website/release-downloads.json"), "the list of releases and pages is the one the build writes: {step}");
+    assert!(step.contains("--releases"), "{step}");
+    assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
+    assert!(!step.contains(".html"), "no page is named in the workflow: the pages come from the list: {step}");
+    assert!(!step.contains("website/storage") && !step.contains("website/pages") && !step.contains("website/ci/"), "{step}");
+    let script = include_str!("../../../scripts/prune_dead_release_links.py");
+    assert!(script.contains("--releases"), "the script reads the list");
+}
+
 /// The exact shape of a tile and of the tile of the checksums. scripts/test_prune_dead_release_links.py holds the same
 /// text: the deploy reads it with a regular expression and rewrites it into the grey box.
 #[test]

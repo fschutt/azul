@@ -288,3 +288,60 @@ fn every_post_of_the_site_builds() {
 
 // ---- pages for a visual check ----------------------------------------------------------------
 
+const PREVIEW_POST: &str = "---\nshow-email: true\n---\n# A post with a video\n\n\
+The text of a post comes first. It is long enough to wrap on a phone, so that the frame below it has a column to fit into, and the form at the end of the post has something above it.\n\n\
+https://www.youtube.com/watch?v=aqz-KE-bpKQ\n\n\
+A second paragraph follows the video.\n\n\
+![The same video in the image form](https://youtu.be/aqz-KE-bpKQ?t=30)\n\n\
+<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/aqz-KE-bpKQ?si=abcdEFGH12345678\" title=\"YouTube video player\" frameborder=\"0\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe>\n\n\
+https://vimeo.com/76979871\n\n\
+The last paragraph of the post.\n";
+
+/// The pages the screenshots are taken from, with the script and the styles they load, as
+/// (file name, text). `worker` is the address the forms post to.
+fn preview_pages(worker: &str) -> Vec<(&'static str, String)> {
+    let config = notify::Config::parse(&format!(
+        "worker_url = \"{worker}\"\nconsent_version = \"1\"\nprivacy_href = \"/privacy\"\n"
+    ))
+    .expect("settings");
+    let post = |markdown: &str| generate_blog_post_with(&blog_post_from_md("2026-01-01-preview.md", markdown), &config);
+    vec![
+        ("blog_video_and_form.html", post(PREVIEW_POST)),
+        ("blog_form_only.html", post("---\nshow-email: true\n---\n# A post\n\nText of the post.\n")),
+        ("blog_video_only.html", post(&PREVIEW_POST.replace("show-email: true", "show-email: false"))),
+        ("notify.html", notify::page_html(&config, &SiteMap::embedded())),
+        ("notify.css", include_str!("../../templates/notify.css").to_string()),
+        ("notify.js", include_str!("../../templates/notify.js").to_string()),
+        ("popover.html", notify::popover_html(&config, &SiteMap::embedded())),
+    ]
+}
+
+/// The preview pages hold what the screenshots are meant to show. With `NOTIFY_PREVIEW_DIR` set, the
+/// test also writes them there, for a visual check:
+/// `NOTIFY_PREVIEW_DIR=<dir> NOTIFY_PREVIEW_WORKER=http://127.0.0.1:8802 cargo test -r -p azul-doc --bins -- preview_pages`
+#[test]
+fn the_preview_pages_show_what_the_screenshots_are_for() {
+    let worker = std::env::var("NOTIFY_PREVIEW_WORKER").unwrap_or_default();
+    let pages = preview_pages(&worker);
+    let get = |name: &str| &pages.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no page {name}")).1;
+    let both = get("blog_video_and_form.html");
+    assert_eq!(count(both, "<figure class=\"fl-embed"), 4, "four boxes");
+    assert_eq!(count(both, "<form class=\"fl-notify-form\""), 1, "one form");
+    let form = get("blog_form_only.html");
+    assert_eq!(count(form, "<form class=\"fl-notify-form\""), 1);
+    assert_eq!(count(form, "<figure"), 0, "no box in the post without a video");
+    let video = get("blog_video_only.html");
+    assert_eq!(count(video, "<figure class=\"fl-embed"), 4);
+    assert_eq!(count(video, "<form class=\"fl-notify-form\""), 0, "no form in the post without show-email");
+    assert!(get("notify.html").contains("<form class=\"fl-notify-form\""), "the form page has its form");
+    assert!(get("popover.html").contains("id=\"notify-pop\""), "the popover");
+    assert!(!get("notify.js").is_empty() && !get("notify.css").is_empty());
+
+    if let Ok(dir) = std::env::var("NOTIFY_PREVIEW_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in &pages {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+    }
+}

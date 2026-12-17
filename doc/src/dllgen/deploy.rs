@@ -2979,6 +2979,29 @@ mod release_page_tests;
 mod tests {
     use super::*;
 
+    /// nfpm packs with gzip unless the yaml names another codec.
+    /// The deb and the rpm ask for xz. An rpm group stays inside `rpm:`.
+    #[test]
+    fn nfpm_yaml_asks_for_xz_in_deb_and_rpm() {
+        let package = crate::api::PackageConfig {
+            name: "azul".to_string(),
+            rpm: crate::api::RpmPackageConfig {
+                group: "Development/Libraries".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let yaml = generate_nfpm_yaml_content("0.2.0", &package);
+        assert!(yaml.contains("\ndeb:\n  compression: xz\n"), "{yaml}");
+        assert!(
+            yaml.contains("\nrpm:\n  compression: xz\n  group: Development/Libraries\n"),
+            "{yaml}"
+        );
+        let plain = generate_nfpm_yaml_content("0.2.0", &crate::api::PackageConfig::default());
+        assert!(plain.contains("\nrpm:\n  compression: xz\n"), "{plain}");
+        assert!(!plain.contains("group:"), "{plain}");
+    }
+
     /// The names the LARGE collector in rust.yml moves, and the names it keeps.
     /// It reads the `-name '...'` patterns of the `find` between `LARGE=()` and `UPLOADED_NAMES=()`.
     fn collector_patterns() -> (Vec<String>, Vec<String>) {

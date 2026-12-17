@@ -350,6 +350,26 @@ fn no_program_on_the_sdk_page_has_a_try_block_or_names_the_ui_library() {
 }
 
 #[test]
+fn the_two_pages_replace_or_join_the_pages_and_the_storage_page_has_no_showcase_heading() {
+    let map = SiteMap::embedded();
+    let old = vec![
+        ("sdk".to_string(), "old sdk page".to_string()),
+        ("ci".to_string(), "the ci page".to_string()),
+    ];
+    let out = extend(old, &map, &installation()).unwrap();
+    let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
+    assert!(get("sdk").unwrap().contains("example-code-"));
+    let storage = get("storage").unwrap();
+    assert!(storage.contains("class=\"hero\"") && !storage.contains("sp-showcase-head"));
+    assert_eq!(get("ci"), Some("the ci page"));
+    assert!(get("storage/releases").unwrap().contains("href=\"/storage/docs\""), "Releases carries Documentation");
+    assert!(get("storage/releases").unwrap().contains("AzCtl-android-arm64.apk"), "Releases lists Android AzCtl");
+    assert!(get("storage/docs").unwrap().contains("pd-toc"));
+    assert!(get("sdk/docs").unwrap().contains("pd-toc"));
+    assert_eq!(out.len(), 6);
+}
+
+#[test]
 fn the_examples_import_the_library_the_subset_tool_names_and_not_the_ui_library() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../api.json");
     let text = std::fs::read_to_string(path).expect("api.json");

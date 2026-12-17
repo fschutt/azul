@@ -21,6 +21,31 @@ fn page(product: &str) -> String {
 }
 
 #[test]
+fn the_file_of_the_repository_has_one_short_line_for_ci_the_buttons_only_for_the_ui_framework_and_pages_and_no_band_for_the_rest() {
+    assert_eq!(validate(CONTENT), Vec::<String>::new());
+    for product in CTA_PRODUCTS {
+        match product {
+            "ci" => {
+                let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
+                let words = title.split_whitespace().count();
+                assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
+            }
+            "ui" | "pages" => {
+                assert!(line_of(product).is_some(), "{product} has no entry");
+                assert_eq!(title_of(product), None, "the owner took the line of {product} away");
+            }
+            // the owner took the line away, and the buttons left would only repeat the ones of the top band: no band
+            _ => assert!(line_of(product).is_none(), "{product} has a band that only repeats the buttons of its top band"),
+        }
+    }
+    assert_eq!(parse(CONTENT).unwrap().len(), 3, "ci, ui and pages");
+    assert!(line_of("nothing").is_none() && title_of("nothing").is_none());
+    for gone in ["first window", "Your workspace is waiting", "Your servers are idle", "keep your budget intact"] {
+        assert!(!CONTENT.contains(gone), "`{gone}` is gone from the file");
+    }
+}
+
+#[test]
 fn a_line_of_nine_words_or_none_is_named() {
     let nine = "[[cta]]\nproduct = \"ci\"\ncta_title = \"one two three four five six seven eight nine\"\n";
     let problems = validate(nine).join("\n");
