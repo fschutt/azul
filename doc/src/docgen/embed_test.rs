@@ -377,8 +377,6 @@ fn a_title_cannot_leave_its_attribute() {
 
 // ---- the rules ----------------------------------------------------------------------------------
 
-const STYLES: &str = include_str!("../../templates/embed.css");
-
 #[test]
 fn the_markup_is_one_text_every_time_and_a_page_read_again_names_the_same_videos() {
     let embeds = vec![Embed { video: yt(ID), title: "One".into() }, Embed { video: Video::Vimeo { id: "123".into(), hash: None, start: None }, title: "Two".into() }];

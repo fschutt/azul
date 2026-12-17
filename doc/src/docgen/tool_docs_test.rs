@@ -31,14 +31,6 @@ fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
-/// The words of a text that address the reader.
-fn you_words(text: &str) -> Vec<String> {
-    words(text)
-        .into_iter()
-        .filter(|w| matches!(w.as_str(), "you" | "your" | "yours" | "yourself" | "you're" | "you'll" | "you've"))
-        .collect()
-}
-
 /// The commands of the help text of the program that the documentation of Azlin CI names, each as the start of a line of a list.
 const BUILT_COMMANDS: &[&str] = &[
     "`azci`", "`azci run ", "`azci status", "`azci wait ", "`azci logs ", "`azci cancel ", "`azci files ", "`azci get ",
@@ -47,25 +39,6 @@ const BUILT_COMMANDS: &[&str] = &[
     "`azci native allow macos`", "`azci secret", "`azci bench ", "`azci trace ", "`azci run ci:push --on-push`", "`azci watch ",
     "`azci mcp`", "`azci skill claude", "`azci network create ", "`azci join ", "`azci leave`", "`azci install --ssh ", "`azci uninstall`",
     "`azci artifacts ",
-];
-
-const CI_IDS: [&str; 10] = ["install", "run", "watch", "plan", "workflows", "machines", "cache-and-tools", "secrets", "agents", "analysis"];
-
-const PROXY_IDS: [&str; 14] = [
-    "start-from-a-template",
-    "package-a-page",
-    "install-the-proxy",
-    "follow-a-link",
-    "serve-over-https",
-    "update-and-status",
-    "send-a-page-for-approval",
-    "who-may-visit",
-    "a-database-for-a-page",
-    "limits",
-    "a-log-that-can-be-checked",
-    "what-azworkspace-shows",
-    "two-versions-online",
-    "pages-kept-in-memory",
 ];
 
 // ---- the pages ------------------------------------------------------------------------------------

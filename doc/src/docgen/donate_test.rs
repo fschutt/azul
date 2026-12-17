@@ -1,7 +1,7 @@
 // Tests of donate.rs. This file is the body of the module `donate_test`.
 
 use super::*;
-use crate::docgen::heading_scale_test::{el, rules_of, value, Rule, DOCS, FLORA, PHONE, WIDTHS};
+use crate::docgen::heading_scale_test::{el, rules_of, value, Rule, DOCS, FLORA};
 
 fn page() -> String {
     generate_donation_page(include_str!("../../../.github/FUNDING.yml")).unwrap()

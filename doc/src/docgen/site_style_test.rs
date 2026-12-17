@@ -1,6 +1,5 @@
 //! The type, the bands and the motion of the site (doc/templates/flora.css and azul-docs.css).
 use super::*;
-use crate::docgen::heading_scale_test::{DOCS, FLORA};
 
 
 fn templates() -> std::path::PathBuf {

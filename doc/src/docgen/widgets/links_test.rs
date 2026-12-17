@@ -3,11 +3,9 @@
 
 use regex::Regex;
 
-use indexmap::IndexMap;
-
 use super::{
     events,
-    page::{page, BuilderLink, Card, BUILDER_NOTE},
+    page::{page, Card},
     related,
     snippets::Language,
     BUILDER_GUIDE, BUILDER_PACKAGE,
@@ -145,24 +143,6 @@ fn the_pages_come_from_the_class_map_of_the_api_pages() {
     }
     let method = format!("{prefix}{}#CallbackInfo.get_pen_pressure\"", slug_of("CallbackInfo"));
     assert!(html.contains(&method), "no link {method}");
-}
-
-const PAGE_SOURCES: [(&str, &str); 2] = [
-    ("page.rs", include_str!("page.rs")),
-    ("mod.rs", include_str!("mod.rs")),
-];
-
-/// The note, built the way `widgets::build` builds it: the addresses come from the two helpers.
-fn builder_link() -> BuilderLink {
-    BuilderLink {
-        releases_href: apps::releases_link(BUILDER_PACKAGE).unwrap_or_else(|e| panic!("{e}")),
-        guide_href: guide::guide_link(BUILDER_GUIDE).unwrap_or_else(|e| panic!("{e}")),
-    }
-}
-
-/// The text of some html: what is between the tags.
-fn text_of(html: &str) -> String {
-    html.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect()
 }
 
 #[test]

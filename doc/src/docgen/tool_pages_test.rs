@@ -1,6 +1,5 @@
 use super::*;
-use crate::docgen::{apps, product_page, site_nav};
-use crate::docgen::heading_scale_test::{rule_of, FLORA, LANDING};
+use crate::docgen::{apps, site_nav};
 
 fn map() -> SiteMap {
     apps::site_map()
@@ -368,22 +367,6 @@ fn a_system_the_tool_does_not_list_has_no_box_and_a_listed_one_without_a_file_ha
 }
 
 // ---- unlisted ---------------------------------------------------------------------------------------
-
-/// The flyover of the product `id` in the tabs: from its opening tag to the one of the next.
-fn flyover_of<'a>(tabs: &'a str, id: &str) -> &'a str {
-    let start = tabs.find(&format!("id=\"fly-{id}\"")).unwrap_or_else(|| panic!("no flyover of {id}"));
-    let rest = &tabs[start..];
-    let end = rest[1..].find("id=\"fly-").map_or(rest.len(), |e| e + 1);
-    &rest[..end]
-}
-
-/// The block of the product called `name` in the drawer: from its group to the next one.
-fn drawer_block_of<'a>(drawer: &'a str, name: &str) -> &'a str {
-    let start = drawer.find(&format!("role=\"group\" aria-label=\"{name}\"")).unwrap_or_else(|| panic!("no block of {name}"));
-    let rest = &drawer[start..];
-    let end = rest[1..].find("<div class=\"fl-m\"").map_or(rest.len(), |e| e + 1);
-    &rest[..end]
-}
 
 // ---- the buttons ------------------------------------------------------------------------------------
 

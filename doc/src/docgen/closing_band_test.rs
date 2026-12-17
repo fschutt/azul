@@ -3,7 +3,6 @@ use super::*;
 use std::fs;
 
 use crate::docgen::hero_devices::{self, Hero, CTA_PRODUCTS};
-use crate::docgen::heading_scale_test::{FLORA, LANDING};
 
 /// A finished page: the top band with two buttons and a text link, a block, the closing marker and the footer.
 fn page(product: &str) -> String {
@@ -232,34 +231,5 @@ fn a_site_is_filled_page_by_page_and_the_lint_finds_a_marker_that_is_left() {
     let left = hero_devices::markers_left(site.path());
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].starts_with("x.html still has the marker"), "{left:?}");
-}
-
-/// The block of the rule that opens at the start of `text` (`@media ... { ... }`), from its first brace to the one that closes it.
-fn block_at(text: &str) -> &str {
-    let open = text.find('{').expect("a block opens");
-    let mut depth = 0;
-    for (i, c) in text[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &text[open..open + i + 1];
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("the block is not closed");
-}
-
-/// The page has the marker of the closing band once, at the end of its main part: after the blocks, before `</main>` and the footer.
-pub(crate) fn assert_ends_with_the_marker(html: &str, product: &str) {
-    let at = html.find(&marker(product)).unwrap_or_else(|| panic!("{product}: no marker"));
-    assert_eq!(html.matches(MARKER_START).count(), 1, "{product}");
-    let main_end = html.find("</main>").expect("the main part ends");
-    assert!(html[at + marker(product).len()..main_end].trim().is_empty(), "{product}: nothing but the marker before </main>");
-    assert!(main_end < html.find("<footer").expect("the footer"), "{product}: the marker is above the footer");
-    assert!(html[..at].contains("<section class=\"hero\""), "{product}: the marker is below the top band");
 }
 

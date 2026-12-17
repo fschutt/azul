@@ -74,17 +74,6 @@ fn the_copy_in_api_json_has_no_problems() {
     assert!(found.is_empty(), "api.json, apps:\n  {}", found.join("\n  "));
 }
 
-/// Every line of the words of an app that a visitor reads: the card, the description, the sections and the docs.
-fn words_of(copy: &AppCopy) -> Vec<String> {
-    copy.card
-        .iter()
-        .chain(&copy.description)
-        .chain(copy.sections.iter().flat_map(|s| s.text.iter()))
-        .chain(&copy.docs)
-        .cloned()
-        .collect()
-}
-
 #[test]
 fn an_app_that_is_pending_has_no_copy_yet() {
     let copy = the_real_copy();

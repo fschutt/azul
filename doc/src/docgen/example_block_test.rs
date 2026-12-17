@@ -1,27 +1,4 @@
 use super::*;
-use crate::docgen::heading_scale_test::{rule_of, LANDING, WIDGETS};
-
-/// The right column as `doc/templates/index.section.template.html` had it before the column came
-/// from this module: the /ui page must stay as it was.
-const OLD_COLUMN: &str = r#"        <div class="tab-bar example-toolbar">
-          <div class="lang-grid">
-            $$LANGUAGE_TABS$$
-          </div>
-          <div class="install-controls">
-            <select class="install-select" onchange="selectInstallVariant(this.value)">
-              <!-- One option per documented route of the selected language; populated by JavaScript -->
-            </select>
-          </div>
-        </div>
-        <div class="code-panel">
-          <div class="install-commands" style="$$INSTALL_DISPLAY$$">
-            <!-- Populated by JavaScript -->
-          </div>
-          <div class="example-code" id="example-code-$$EXAMPLE_ID$$">
-            <pre>$$EXAMPLE_CODE$$</pre>
-          </div>
-        </div>
-"#;
 
 #[test]
 fn the_json_holds_the_programs_by_language() {

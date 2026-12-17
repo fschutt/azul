@@ -1,7 +1,6 @@
 use super::*;
 use crate::docgen::product_docs;
 use crate::docgen::site_map::SiteMap;
-use crate::docgen::heading_scale_test::{rule_of, FLORA, PRODUCT};
 
 fn content() -> Content {
     Content::parse(server::CONTENT).unwrap()
@@ -60,20 +59,6 @@ fn headings_of(html: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// The part of a page between the heading of one section and the heading of the next one.
-fn section_html<'a>(html: &'a str, id: &str, next: &str) -> &'a str {
-    let from = html.find(&format!("<h2 id=\"{id}\">")).unwrap_or_else(|| panic!("no section {id}"));
-    let to = html.find(&format!("<h2 id=\"{next}\">")).unwrap_or_else(|| panic!("no section {next}"));
-    &html[from..to]
-}
-
-/// The text of each `<li>` of the first list in some html.
-fn items_of(html: &str) -> Vec<&str> {
-    let list = &html[html.find("<ul>").expect("a list")..];
-    let list = &list[..list.find("</ul>").expect("the end of the list")];
-    list.split("<li>").skip(1).map(|item| item.split("</li>").next().unwrap()).collect()
 }
 
 #[test]
@@ -337,19 +322,6 @@ fn every_command_of_the_docs_is_a_subcommand_of_azctl() {
     assert!(seen >= 10, "the docs show commands to copy: {seen}");
 }
 
-/// The files of the release, as the table of the docs page listed them: the names, in order, the checksums last.
-const FILES: [&str; 9] = [
-    "AzCtl-linux-x86_64.tar.gz",
-    "AzCtl-macos-arm64.tar.gz",
-    "AzCtl-macos-x86_64.tar.gz",
-    "AzCtl-windows-x86_64.zip",
-    "AzCtl-android-arm64.apk",
-    "StorageServer-x86_64.iso",
-    "StorageServer-x86_64.kernel.config",
-    "SOURCES.txt",
-    "SHA256SUMS",
-];
-
 /// The tiles of a page: each `<a class="docs-card"...>` up to its `</a>`.
 fn tiles_of(html: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -360,12 +332,5 @@ fn tiles_of(html: &str) -> Vec<&str> {
         rest = &rest[i + end..];
     }
     out
-}
-
-/// What is between `<open` and `</tag>` of the first element that starts with `open`.
-fn text_of<'a>(html: &'a str, open: &str, tag: &str) -> Option<&'a str> {
-    let at = html.find(open)? + open.len();
-    let text = &html[at..];
-    Some(&text[..text.find(&format!("</{tag}>"))?])
 }
 

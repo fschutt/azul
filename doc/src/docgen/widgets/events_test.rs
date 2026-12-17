@@ -212,11 +212,6 @@ fn an_event_in_no_group_or_in_two_fails() {
     assert!(error.contains("`NoSuchEvent`"), "{error}");
 }
 
-/// The words of a sentence.
-fn word_count(text: &str) -> usize {
-    text.split_whitespace().count()
-}
-
 #[test]
 fn the_methods_of_an_event_are_listed_once_in_its_group_under_its_first_bullet() {
     let api = api();

@@ -1,7 +1,6 @@
 // Tests of notify.rs. This file is the body of the module `notify_test`.
 
 use super::*;
-use crate::docgen::heading_scale_test::css_rule;
 
 const SET: &str = "worker_url = \"https://azul-notify.example.workers.dev\"\nconsent_version = \"1\"\nprivacy_href = \"\"\n";
 

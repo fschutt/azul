@@ -155,11 +155,6 @@ fn two_marks_with_different_prefixes_share_no_id() {
 
 // ---- the orb of the blog -----------------------------------------------------------------------
 
-/// The position of the first `needle` in `svg`.
-fn place(svg: &str, needle: &str) -> usize {
-    svg.find(needle).unwrap_or_else(|| panic!("no `{needle}` in {svg}"))
-}
-
 #[test]
 fn the_logo_of_the_blog_has_no_address_but_its_namespace_and_keeps_what_the_logo_has() {
     let svg = blog_logo(LOGO).unwrap();

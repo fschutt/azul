@@ -1,29 +1,8 @@
 use super::*;
 
-/// The picture as the approved generator drew it.
-static FIXTURE: &str = include_str!("../../sharedot_hero_inline.svg");
-
-/// The words of the picture, one `<text>` element each.
-static WORDS: [&str; 11] =
-    ["Developer", "Wordpress.sdt", "Admin", "Workspace", "Storage Mesh", "encrypted", "Sync", "Sync", "via link", "Proxy", "Users"];
-
-fn texts(svg: &str) -> Vec<String> {
-    svg.split("<text ")
-        .skip(1)
-        .map(|t| {
-            let from = t.find('>').unwrap() + 1;
-            t[from..t.find("</text>").unwrap()].to_string()
-        })
-        .collect()
-}
-
 fn attr_values(svg: &str, attr: &str) -> Vec<String> {
     let key = format!(" {attr}=\"");
     svg.split(&key).skip(1).map(|rest| rest[..rest.find('"').unwrap()].to_string()).collect()
-}
-
-fn sharedot_hero_svg_of_the_page() -> String {
-    super::super::product_page::sharedot_hero_svg()
 }
 
 #[test]

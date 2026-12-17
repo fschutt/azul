@@ -1,7 +1,6 @@
 use super::*;
 use crate::api::{DialectConfig, DialectVariant, LanguageInstallConfig};
 use crate::docgen::sync_sdk;
-use crate::docgen::heading_scale_test::rule_of;
 
 /// The installation data of the language bar, with the shipped languages and the C++ standards.
 fn installation() -> Installation {
@@ -39,13 +38,6 @@ fn installation() -> Installation {
         },
     );
     installation
-}
-
-/// The article of a use case starts with its title as the label. This is where the first one starts.
-fn first_use_case_at(html: &str) -> usize {
-    let title = &sync_sdk::embedded().unwrap().cases[0].title;
-    html.find(&format!("<article class=\"sdk-use-case\" aria-label=\"{}\"", esc(title)))
-        .unwrap()
 }
 
 /// The one section that holds the grid of all use cases.

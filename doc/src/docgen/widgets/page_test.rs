@@ -8,12 +8,8 @@ use super::{
 };
 use regex::Regex;
 
-use crate::docgen::heading_scale_test as sheets;
 use crate::docgen::language_button_html;
-use crate::docgen::heading_scale_test::{rule_of, FLORA, WIDGETS};
 use crate::docgen::test_support::lang;
-
-const WIDGETS_JS: &str = include_str!("../../../templates/docs-widgets.js");
 
 fn languages() -> Vec<Language> {
     vec![
@@ -126,16 +122,6 @@ fn side_of(html: &str) -> &str {
     &html[start..end]
 }
 
-fn two_sections() -> [Section; 2] {
-    [
-        section(
-            "Event filters",
-            vec![filter("EventFilter", "Hover", "Fires while the `mouse` is over the element.")],
-        ),
-        section("Media", vec![filter("ExternalEventFilter", "Play", "Media playback started.")]),
-    ]
-}
-
 #[test]
 fn a_page_without_events_has_no_events_section_in_the_sidebar() {
     let page_html = the_page(&[]);
@@ -229,24 +215,6 @@ fn the_methods_of_an_event_are_a_list_under_its_bullet_with_their_docs_and_links
     assert!(!html.contains("<table"));
 }
 
-/// The size in px of the text of an element of the page, at a width, from the cascade of the three sheets of the page: the
-/// chain is the element and what is above it in the page.
-fn size_of(rules: &[sheets::Rule], chain: &[sheets::El], width: u32) -> f64 {
-    let v = sheets::value(rules, chain, "font-size", width).unwrap_or_else(|| panic!("no size at {width}"));
-    v.strip_suffix("px").unwrap_or_else(|| panic!("{v} is not in px")).parse().unwrap()
-}
-
-/// The elements above the note: the page of the widgets is a docs page.
-fn above_the_note() -> Vec<sheets::El> {
-    vec![
-        sheets::el("html", &[], ""),
-        sheets::el("body", &["docs"], ""),
-        sheets::el("main", &[], "main-content"),
-        sheets::el("section", &["docs-body"], ""),
-        sheets::el("div", &["container", "wg-container"], ""),
-    ]
-}
-
 fn gap_card(class: &str) -> Card {
     Card { gap: Some("no binding builds it".to_string()), blank: None, ..card(class) }
 }
@@ -329,18 +297,5 @@ fn the_id_of_a_card_depends_on_the_class_and_not_on_the_place_in_the_page() {
             assert_eq!(main_of(html).matches(&format!(" id=\"{id}\"")).count(), 1, "{id}");
         }
     }
-}
-
-/// The elements above the control of a card: the card, its header.
-fn above_the_link() -> Vec<sheets::El> {
-    let mut chain = above_the_note();
-    chain.extend([
-        sheets::el("div", &["wg-layout"], ""),
-        sheets::el("div", &["wg-sections"], "wg"),
-        sheets::el("article", &["wg-card"], ""),
-        sheets::el("header", &["wg-head"], ""),
-        sheets::el("button", &["wg-link"], ""),
-    ]);
-    chain
 }
 

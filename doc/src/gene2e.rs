@@ -899,11 +899,6 @@ fn snake(camel: &str) -> String {
 /// The longest an op's doc is in the prompt's schema section, in characters.
 const OP_DOC_MAX_CHARS: usize = 300;
 
-/// The longest an assertion's row is in the prompt. A row is everything the
-/// model is told about the assertion (params, shapes, defaults), so it gets
-/// more room than an op's doc.
-const ASSERTION_DOC_MAX_CHARS: usize = 700;
-
 /// The doc of one `DebugEvent` variant as the prompt shows it: the `///` lines
 /// up to the first blank one, joined into a single line, at most
 /// [`OP_DOC_MAX_CHARS`] characters ([`cap_doc`]).
@@ -1997,17 +1992,6 @@ fn describe(n: &MountedNode) -> String {
             s.push('>');
             format!("`{s}`")
         }
-    }
-}
-
-/// A selector that finds `n` again: its `#id`, else `tag.class`, else the tag.
-fn selector_for(n: &MountedNode) -> String {
-    if let Some(id) = &n.css_id {
-        return format!("#{id}");
-    }
-    match n.classes.first() {
-        Some(class) => format!("{}.{class}", n.tag),
-        None => n.tag.clone(),
     }
 }
 

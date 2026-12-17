@@ -147,11 +147,6 @@ fn the_header_is_not_part_of_the_post() {
 
 // ---- the address -------------------------------------------------------------------------------
 
-/// True when the first ten characters of `text` are a date `YYYY-MM-DD`.
-fn starts_with_a_date(text: &str) -> bool {
-    text.get(..10).is_some_and(is_date)
-}
-
 #[test]
 fn the_blog_is_a_page_of_the_root_with_its_posts_below_it_and_no_pill_is_lit() {
     let pages = pages();
@@ -292,32 +287,4 @@ fn every_post_of_the_site_builds() {
 }
 
 // ---- pages for a visual check ----------------------------------------------------------------
-
-const PREVIEW_POST: &str = "---\nshow-email: true\n---\n# A post with a video\n\n\
-The text of a post comes first. It is long enough to wrap on a phone, so that the frame below it has a column to fit into, and the form at the end of the post has something above it.\n\n\
-https://www.youtube.com/watch?v=aqz-KE-bpKQ\n\n\
-A second paragraph follows the video.\n\n\
-![The same video in the image form](https://youtu.be/aqz-KE-bpKQ?t=30)\n\n\
-<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/aqz-KE-bpKQ?si=abcdEFGH12345678\" title=\"YouTube video player\" frameborder=\"0\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe>\n\n\
-https://vimeo.com/76979871\n\n\
-The last paragraph of the post.\n";
-
-/// The pages the screenshots are taken from, with the script and the styles they load, as
-/// (file name, text). `worker` is the address the forms post to.
-fn preview_pages(worker: &str) -> Vec<(&'static str, String)> {
-    let config = notify::Config::parse(&format!(
-        "worker_url = \"{worker}\"\nconsent_version = \"1\"\nprivacy_href = \"/privacy\"\n"
-    ))
-    .expect("settings");
-    let post = |markdown: &str| generate_blog_post_with(&blog_post_from_md("2026-01-01-preview.md", markdown), &config);
-    vec![
-        ("blog_video_and_form.html", post(PREVIEW_POST)),
-        ("blog_form_only.html", post("---\nshow-email: true\n---\n# A post\n\nText of the post.\n")),
-        ("blog_video_only.html", post(&PREVIEW_POST.replace("show-email: true", "show-email: false"))),
-        ("notify.html", notify::page_html(&config, &SiteMap::embedded())),
-        ("notify.css", include_str!("../../templates/notify.css").to_string()),
-        ("notify.js", include_str!("../../templates/notify.js").to_string()),
-        ("popover.html", notify::popover_html(&config, &SiteMap::embedded())),
-    ]
-}
 

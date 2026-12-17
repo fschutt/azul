@@ -1,4 +1,4 @@
-use super::super::server::{Content, CONTENT};
+use super::super::server::Content;
 use super::super::{server_page, SiteMap, SERVER_PRODUCT};
 use super::*;
 
@@ -28,20 +28,6 @@ fn download(label: &str, files: &[(&str, &str)]) -> Download {
 fn page(content: &Content) -> String {
     let map = SiteMap::embedded();
     server_page(map.product(SERVER_PRODUCT).unwrap(), content, "/storage/releases")
-}
-
-/// Every `href` of the page that points into the repository of the files, in the order of the page.
-fn release_links(html: &str, repo: &str) -> Vec<String> {
-    let start = format!("href=\"https://github.com/{repo}/");
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(i) = rest.find(&start) {
-        let from = i + "href=\"".len();
-        let len = rest[from..].find('"').unwrap();
-        out.push(rest[from..from + len].to_string());
-        rest = &rest[from + len..];
-    }
-    out
 }
 
 #[test]

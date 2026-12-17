@@ -16,7 +16,7 @@ use super::{
     page::{page, THEMES},
     snippets::Language,
 };
-use crate::docgen::node_harness_test::{js_code, node};
+use crate::docgen::node_harness_test::node;
 use crate::docgen::test_support::lang;
 
 const WIDGETS_JS: &str = include_str!("../../../templates/docs-widgets.js");
