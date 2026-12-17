@@ -457,6 +457,11 @@
         "url": "https://github.com/ruby/ruby.wasm/releases/download/2026-12-17-a/ruby-4.0-wasm32-unknown-wasip1-full.tar.gz",
         "sha256": "6c24914c201019e8b39ee132d02dd96ff79e50a515621a6927b44cbcde5d9766"
       },
+      "license": {
+        "spdx": "Ruby OR BSD-2-Clause",
+        "url": "https://www.ruby-lang.org/en/about/license.txt",
+        "sha256": "f5eb1b2956d5f7a67b2e5722a3749bc2fe86f9c580f2e3f5a08519cf073b5864"
+      },
       "added": [
         {
           "file": "libs/azci-tools/ruby/azci-cwd.rb",
