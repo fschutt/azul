@@ -54,7 +54,7 @@ t0=$(date +%s)
 # the compile and link tests of configure run the compiler a thousand times; the link step of wasixcc skips wasm-opt for them
 READELF="$HERE/readelf-wasm" OBJDUMP="$(command -v objdump)" WASIXCC_RUN_WASM_OPT=no ./configure --target=wasm32-unknown-wasi --targetarch=wasm32-unknown-wasi --prefix="$PREFIX" \
   --cc="$CC" --ar=wasixar --ranlib=wasixranlib -Dosname=wasi --no-dynaloader -Duse64bitint \
-  "-Dccflags=-D_GNU_SOURCE -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_ENV_ARRAY_IN_MAIN -DNO_LOCALE -include $HERE/azci-wasi.h" -Doptimize=-O2 "-Dcccdlflags=-Wno-unused-function" > configure.out 2>&1 || { tail -n 40 configure.out >&2; echo "build.sh: configure failed" >&2; exit 3; }
+  "-Dccflags=-D_GNU_SOURCE -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_ENV_ARRAY_IN_MAIN -DNO_LOCALE -include $HERE/azci-wasi.h" "-Doptimize=-O2 -fwrapv -fno-strict-aliasing" "-Dcccdlflags=-Wno-unused-function" > configure.out 2>&1 || { tail -n 40 configure.out >&2; echo "build.sh: configure failed" >&2; exit 3; }
 echo "build.sh: configured in $(( $(date +%s) - t0 )) s"
 [ -z "${AZCI_CONFIGURE_ONLY:-}" ] || { echo "build.sh: AZCI_CONFIGURE_ONLY set, stop after configure"; exit 0; }
 t0=$(date +%s)
@@ -63,6 +63,18 @@ for round in 1 2 3; do
   if make -j"$JOBS" > "make$round.out" 2>&1; then break; fi
   grep -q 'Please rerun the make command' "make$round.out" && [ "$round" -lt 3 ] && { echo "build.sh: make asked for a rerun (round $round)"; continue; }
   tail -n 60 "make$round.out" >&2; echo "build.sh: make failed" >&2; exit 4
+done
+# perl-cross makes a static extension with "make static", which builds its library and leaves the .pm files of the extension in its own
+# folder. pm_to_blib copies them into lib/ (List/Util.pm, POSIX.pm, Cwd.pm, ...), where the install takes them from. The stamp that
+# perl-cross touches is older than the Makefile after the touch below, so the rule runs.
+for ext_dir in $(sed -n "s/^fullpath_static_ext='\(.*\)'\$/\1/p" config.sh); do
+  [ -f "$ext_dir/Makefile" ] || continue
+  touch "$ext_dir/Makefile"
+  make -C "$ext_dir" PERL_CORE=1 LIBPERL=libperl.a LINKTYPE=static pm_to_blib > "pm-to-blib-$(echo "$ext_dir" | tr / -).out" 2>&1 \
+    || { tail -n 30 "pm-to-blib-$(echo "$ext_dir" | tr / -).out" >&2; echo "build.sh: pm_to_blib of $ext_dir failed" >&2; exit 4; }
+done
+for pm in lib/List/Util.pm lib/POSIX.pm lib/Cwd.pm lib/Data/Dumper.pm lib/Digest/SHA.pm lib/File/Spec.pm; do
+  [ -f "$pm" ] || { echo "build.sh: $pm is not in the build tree after pm_to_blib" >&2; exit 4; }
 done
 # Errno_pm.PL writes an Errno.pm with an empty list of names when its preprocessor call fails; make finishes green anyway
 ERRNO_N=$(grep -c -E '^[[:space:]]*E[A-Z0-9_]+ => [0-9]+' ext/Errno/Errno.pm || true)
