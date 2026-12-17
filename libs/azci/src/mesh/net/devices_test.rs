@@ -162,7 +162,7 @@ fn the_short_id_is_twelve_digits_of_the_network_id_and_is_the_same_in_the_file_o
     let signed = found_named(&home, &owner, &first, "pc", "home").unwrap();
     let (short, long) = (signed.list.short_id(), signed.list.id());
     assert_eq!(short.len(), 12);
-    assert_eq!(long.len(), 64);
+    assert_eq!(long.len(), 96, "the id is the 48 bytes of a hash, written in hex");
     assert!(long.starts_with(&short));
     let info: Value = serde_json::from_slice(&std::fs::read(home.network_file()).unwrap()).unwrap();
     assert_eq!(info["id"], short.as_str());
