@@ -109,3 +109,22 @@ fn a_folder_that_was_not_touched_for_two_weeks_goes_and_a_young_one_stays() {
     s.prune(now_ms());
     assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 1);
 }
+
+#[cfg(unix)]
+#[path = "../../storage/src/umask_child.rs"]
+mod umask_child;
+
+#[cfg(unix)]
+#[test]
+fn a_session_folder_is_0700_and_the_hint_mark_0600_under_umask_002() {
+    use umask_child::{mode_bits, under_umask_002};
+
+    under_umask_002(module_path!(), "a_session_folder_is_0700_and_the_hint_mark_0600_under_umask_002", |base| {
+        let sessions = Sessions { dir: base.join("agent"), name_of: digest };
+        let dir = sessions.dir_of(Some("one")).unwrap();
+        assert_eq!(mode_bits(&dir), 0o700, "the session folder");
+        assert_eq!(mode_bits(&sessions.dir), 0o700, "the folder of the sessions");
+        std::io::Write::write_all(&mut private_options().open(dir.join("hinted")).unwrap(), b"1").unwrap();
+        assert_eq!(mode_bits(&dir.join("hinted")), 0o600, "the hint mark");
+    });
+}
