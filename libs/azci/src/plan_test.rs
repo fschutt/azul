@@ -1584,6 +1584,7 @@ tools = [\"git\"]
 arch = \"x64\"
 name = \"lists\"
 cores = 8
+kvm = true
 native_linux = [\"qemu-system-x86_64\", \"qemu-img\"]
 tools = [\"git\"]
 ";
@@ -1598,7 +1599,7 @@ fn a_job_with_a_linux_step_goes_to_a_node_that_listed_its_program() {
     assert_eq!(node_of(&plan, "vm"), "lists");
     let job = &plan.jobs[index(&plan, "vm")];
     assert_eq!(job.linux.iter().map(String::as_str).collect::<Vec<_>>(), ["qemu-system-x86_64"]);
-    assert!(!job.native && !job.kvm, "a step of the list is no Mac step and no guest of the node");
+    assert!(!job.native && job.kvm, "a step of the list is no Mac step, and its guest needs the device of the node");
     assert!(plan.jobs[index(&plan, "plain")].linux.is_empty());
 }
 
@@ -1608,16 +1609,88 @@ fn when_every_node_lacks_the_program_the_job_is_unrunnable_and_the_plan_says_whi
     let plan = plan_of(LINUX_FLOW, KVM_COSTS, nodes, &Model::default());
     assert_eq!(plan.unrunnable.len(), 1);
     assert_eq!(plan.jobs[plan.unrunnable[0].0].name, "vm");
-    assert_eq!(plan.unrunnable[0].1, [crate::native_linux::split_note("qemu-system-x86_64")]);
-    assert!(plan.unrunnable[0].1[0].ends_with("azci native allow linux qemu-system-x86_64"), "{:?}", plan.unrunnable);
+    // the guest needs the device as well, so the node without both is told both
+    assert_eq!(plan.unrunnable[0].1.len(), 2, "{:?}", plan.unrunnable);
+    assert!(plan.unrunnable[0].1[0].starts_with("no node has /dev/kvm"), "{:?}", plan.unrunnable);
+    assert_eq!(plan.unrunnable[0].1[1], crate::native_linux::split_note("qemu-system-x86_64"));
+    assert!(plan.unrunnable[0].1[1].ends_with("azci native allow linux qemu-system-x86_64"), "{:?}", plan.unrunnable);
     // a node that listed another program says why it was passed over
     let scheduler_nodes = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap().nodes;
     let job = plan.jobs[index(&plan, "vm")].clone();
     let model = Model::default();
     let costs = Costs::default();
     let scheduler = Scheduler { nodes: &scheduler_nodes, model: &model, costs: &costs, state: Vec::new(), pools: BTreeMap::new(), groups: BTreeMap::new() };
-    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[0]), Some(crate::native_linux::plan_note("qemu-system-x86_64")));
+    // the node that lacks both says the first thing that stops it: the device
+    assert!(scheduler.why_not(&job, &scheduler_nodes[0]).is_some_and(|why| why.starts_with("a step needs /dev/kvm")));
     assert_eq!(scheduler.why_not(&job, &scheduler_nodes[1]), None);
+}
+
+const LIST_FLOW: &str = "jobs:
+  plain:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: '@linux qemu-img info disk.img'
+";
+
+#[test]
+fn a_command_with_a_linux_step_that_starts_an_iso_needs_the_device_and_the_list() {
+    let costs = Costs::parse(COSTS, "c.toml").unwrap();
+    let options = Arguments { seconds: Some(60), ..Arguments::default() };
+    let command = "@linux --timeout 600 qemu-system-x86_64 -cdrom azci.iso -boot d";
+    let with = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap();
+    assert_eq!(plan_command(&options, command, &catalogue(), &costs, &with).unwrap(), 0);
+    let listed_only = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"listed\"\ncores = 8\nnative_linux = [\"qemu-system-x86_64\"]\n", "n.toml").unwrap();
+    assert_eq!(plan_command(&options, command, &catalogue(), &costs, &listed_only).unwrap(), 3);
+    // the same program without a guest to start needs the list only
+    assert_eq!(plan_command(&options, "@linux qemu-system-x86_64 --version", &catalogue(), &costs, &listed_only).unwrap(), 0);
+}
+
+#[test]
+fn a_linux_step_that_starts_no_guest_needs_the_list_of_the_node_only() {
+    let plan = plan_of(LIST_FLOW, KVM_COSTS, LINUX_NODES, &Model::default());
+    let job = plan.jobs[index(&plan, "plain")].clone();
+    assert!(!job.kvm && !job.native, "{job:?}");
+    assert_eq!(job.linux.iter().map(String::as_str).collect::<Vec<_>>(), ["qemu-img"]);
+    assert_eq!(node_of(&plan, "plain"), "lists");
+    let scheduler_nodes = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap().nodes;
+    let model = Model::default();
+    let costs = Costs::default();
+    let scheduler = Scheduler { nodes: &scheduler_nodes, model: &model, costs: &costs, state: Vec::new(), pools: BTreeMap::new(), groups: BTreeMap::new() };
+    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[0]), Some(crate::native_linux::plan_note("qemu-img")));
+}
+
+const ISO_FLOW: &str = "jobs:
+  vm:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: '@linux --timeout 600 qemu-system-x86_64 -cdrom azci.iso -boot d -m 4G -nographic'
+";
+
+#[test]
+fn a_job_that_starts_an_iso_goes_to_the_node_with_kvm_that_listed_qemu() {
+    // two nodes list qemu, one of them has the device: the iso job goes to that one
+    let nodes = "[[node]]
+arch = \"x64\"
+name = \"vps\"
+cores = 8
+native_linux = [\"qemu-system-x86_64\"]
+[[node]]
+arch = \"x64\"
+name = \"box\"
+cores = 8
+kvm = true
+native_linux = [\"qemu-system-x86_64\"]
+";
+    let plan = plan_of(ISO_FLOW, KVM_COSTS, nodes, &Model::default());
+    assert_eq!(plan.placed_count(), 1);
+    assert_eq!(node_of(&plan, "vm"), "box");
+    let job = &plan.jobs[index(&plan, "vm")];
+    assert!(job.kvm && job.linux.contains("qemu-system-x86_64"), "{job:?}");
+    // a node with the device that lacks the program on its list does not take it
+    let device_only = "[[node]]\narch = \"x64\"\nname = \"box\"\ncores = 8\nkvm = true\n";
+    let plan = plan_of(ISO_FLOW, KVM_COSTS, device_only, &Model::default());
+    assert_eq!(plan.unrunnable.len(), 1);
+    assert_eq!(plan.unrunnable[0].1, [crate::native_linux::split_note("qemu-system-x86_64")]);
 }
 
 #[test]

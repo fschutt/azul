@@ -247,3 +247,13 @@ fn a_linux_step_needs_a_native_node_and_the_fix_is_the_line_that_lists_its_progr
     assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64"), "{}", blocker.fix);
     assert_eq!(Lane::Native.phrase(), "needs a native node");
 }
+
+#[test]
+fn a_linux_step_that_starts_an_iso_names_the_device_next_to_the_list() {
+    let verdicts = judged("jobs:\n  vm:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: '@linux --timeout 600 qemu-system-x86_64 -cdrom azci.iso -boot d'\n");
+    let vm = job(&verdicts, "vm");
+    let blocker = vm.blockers.iter().find(|b| b.lane == Lane::Native).unwrap_or_else(|| panic!("{:?}", vm.blockers));
+    assert!(blocker.why.contains("needs /dev/kvm") && blocker.why.contains("[reason: kernel]"), "{blocker:?}");
+    assert!(blocker.fix.starts_with("a Linux node with /dev/kvm (azci kvm test) runs it"), "{}", blocker.fix);
+    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64"), "{}", blocker.fix);
+}

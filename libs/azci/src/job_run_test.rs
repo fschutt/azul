@@ -673,7 +673,8 @@ fn a_step_that_needs_kvm_has_the_reason_kernel_and_one_without_the_flag_has_none
     assert_eq!(reason, Reason::Kernel);
     assert!(why.contains("/dev/kvm"), "{why}");
     assert_eq!(guest_reason("bash -c 'qemu-kvm disk.img'", Shell::Bash, &lanes).map(|(r, _)| r), Some(Reason::Kernel));
-    assert_eq!(guest_reason("qemu-system-x86_64 -m 1G disk.img", Shell::Bash, &lanes).map(|(r, _)| r), None);
+    assert_eq!(guest_reason("qemu-system-x86_64 --version", Shell::Bash, &lanes).map(|(r, _)| r), None);
+    assert_eq!(guest_reason("qemu-system-x86_64 -cdrom azci.iso", Shell::Bash, &lanes).map(|(r, _)| r), Some(Reason::Kernel));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

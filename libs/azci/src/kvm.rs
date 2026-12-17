@@ -66,6 +66,12 @@ static KERNEL_PROGRAMS: [(&str, &str); 6] = [
     ("nbd-client", "it attaches a network disk to the kernel"),
 ];
 
+/// Words of `qemu-system-*` that name what the guest starts from: an optical disk, a disk, a floppy, a kernel.
+static BOOT_OPTIONS: [&str; 10] = ["-cdrom", "-hda", "-hdb", "-hdc", "-hdd", "-fda", "-fdb", "-drive", "-blockdev", "-kernel"];
+
+/// Endings of the files of a guest's disk or installer: a word that ends in one of them is a guest to start.
+static IMAGE_SUFFIXES: [&str; 9] = [".iso", ".img", ".qcow2", ".qcow", ".raw", ".vmdk", ".vdi", ".vhd", ".vhdx"];
+
 /// Shells whose `-c` takes a script: the script is read too.
 static SHELLS: [&str; 5] = ["bash", "sh", "zsh", "dash", "ksh"];
 
@@ -94,6 +100,13 @@ fn collect(command: &shell::Command, depth: usize, found: &mut Vec<Found>) {
     if command.kind != Kind::Program || found.len() >= MOST_FOUND {
         return;
     }
+    // `@linux [--until-line TEXT] [--timeout SECONDS] PROGRAM WORDS` runs the program on a node that listed it: the program is read
+    if command.program == crate::native_linux::MARK {
+        if let Some(inner) = linux_inner(command) {
+            collect(&inner, depth, found);
+        }
+        return;
+    }
     let name = command.program.rsplit('/').next().unwrap_or(&command.program);
     if let Some(script) = inline_script(name, &command.args) {
         if depth < DEEPEST_INLINE {
@@ -113,12 +126,15 @@ fn collect(command: &shell::Command, depth: usize, found: &mut Vec<Found>) {
             replaces: true,
         });
     } else if name.starts_with("qemu-system-") {
-        if let Some(flag) = kvm_flag(&command.args) {
+        let flag = kvm_flag(&command.args).map(|flag| format!("{name} {flag}"));
+        // a guest that starts from an iso, a disk or a kernel runs on KVM unless the step says tcg
+        let guest = || boot_word(&command.args).filter(|_| !names_tcg(&command.args)).map(|word| format!("{name} starts a guest ({word})"));
+        if let Some(what) = flag.or_else(guest) {
             by_program = true;
             found.push(Found {
                 program: name.to_string(),
                 want: Want::Kvm,
-                note: format!("{name} {flag} {MARK}: only a node with kvm = true runs it"),
+                note: format!("{what} {MARK}: only a node with kvm = true runs it"),
                 replaces: true,
             });
         }
@@ -138,6 +154,16 @@ fn collect(command: &shell::Command, depth: usize, found: &mut Vec<Found>) {
             replaces: false,
         });
     }
+}
+
+/// The command that a `@linux` step runs: its program and the words after it. `None` when the step names no program.
+fn linux_inner(command: &shell::Command) -> Option<shell::Command> {
+    let mut at = 0;
+    while matches!(command.args.get(at).map(String::as_str), Some("--until-line" | "--timeout")) {
+        at += 2;
+    }
+    let program = command.args.get(at)?.clone();
+    Some(shell::Command { program, kind: Kind::Program, args: command.args[at + 1..].to_vec(), env: command.env.clone(), wrappers: command.wrappers.clone() })
 }
 
 /// A word of a command without its quotes.
@@ -204,6 +230,33 @@ fn kvm_flag(args: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// The word of a `qemu-system-*` command that names what the guest starts from: `-cdrom`, `-drive`, `-kernel`, or a file of an image
+/// format (`install.iso`, `disk.qcow2`, `file=boot.img,format=raw`).
+fn boot_word(args: &[String]) -> Option<String> {
+    for arg in args {
+        let word = plain(arg);
+        let option = word.strip_prefix("--").map_or_else(|| word.clone(), |rest| format!("-{rest}"));
+        if BOOT_OPTIONS.contains(&option.as_str()) {
+            return Some(word);
+        }
+        let lower = word.to_ascii_lowercase();
+        if lower.split([',', '=', ':']).any(|piece| IMAGE_SUFFIXES.iter().any(|suffix| piece.ends_with(*suffix))) {
+            return Some(word);
+        }
+    }
+    None
+}
+
+/// Whether the words of a `qemu-system-*` command choose the emulator: `-accel tcg`, `-accel=tcg`, `-machine q35,accel=tcg`.
+fn names_tcg(args: &[String]) -> bool {
+    let words: Vec<String> = args.iter().map(|arg| plain(arg)).collect();
+    words.iter().enumerate().any(|(at, word)| {
+        let next = words.get(at + 1).map_or("", String::as_str);
+        let accel = word.strip_prefix("-accel=").or_else(|| word.strip_prefix("--accel="));
+        (matches!(word.as_str(), "-accel" | "--accel") && next.starts_with("tcg")) || accel.is_some_and(|value| value.starts_with("tcg")) || word.contains("accel=tcg")
+    })
 }
 
 /// The sentence `azci run` gives for a command that needs `/dev/kvm`; `None` for any other. `probe` is asked only for a command

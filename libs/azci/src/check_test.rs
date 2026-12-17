@@ -850,10 +850,33 @@ fn a_step_that_starts_a_guest_with_kvm_is_native_for_the_reason_kernel_and_not_a
 }
 
 #[test]
-fn qemu_without_a_word_for_kvm_stays_a_tool_that_is_missing() {
-    let report = of("      - run: qemu-system-x86_64 -m 1G disk.img\n");
+fn qemu_with_no_guest_to_start_stays_a_tool_that_is_missing() {
+    let report = of("      - run: qemu-system-x86_64 --version\n");
     let found = finding(&report, "qemu-system-x86_64");
     assert_eq!((found.verdict, found.kvm, found.reason), (Verdict::Missing, false, None));
+    let report = of("      - run: qemu-system-x86_64 -accel tcg -cdrom azci.iso\n");
+    let found = finding(&report, "qemu-system-x86_64");
+    assert_eq!((found.verdict, found.kvm, found.reason), (Verdict::Missing, false, None));
+}
+
+#[test]
+fn a_step_that_starts_an_iso_as_a_guest_is_native_for_the_reason_kernel_with_the_device() {
+    let report = of("      - run: qemu-system-x86_64 -cdrom azci.iso -boot d -m 4G -nographic\n");
+    let found = finding(&report, "qemu-system-x86_64");
+    assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
+    assert!(found.note.contains("starts a guest (-cdrom)") && found.note.contains("/dev/kvm"), "{found:?}");
+    assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1);
+}
+
+#[test]
+fn a_linux_step_that_starts_an_iso_needs_the_list_of_the_node_and_the_device() {
+    let report = of("      - run: '@linux --timeout 600 qemu-system-x86_64 -cdrom azci.iso -boot d'\n");
+    let found = finding(&report, "qemu-system-x86_64");
+    assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
+    assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
+    assert_eq!(found.note, crate::native_linux::check_note_kvm("qemu-system-x86_64"));
+    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64") && found.note.contains("kvm = true"), "{}", found.note);
+    assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1);
 }
 
 #[test]
@@ -1193,9 +1216,9 @@ fn the_e2e_json_build_job_of_rust_yml_keeps_every_argument_of_its_programs_in_on
 fn a_linux_step_is_native_for_the_reason_kernel_and_names_the_line_that_lists_its_program() {
     let report = of("      - run: '@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64'\n");
     let found = finding(&report, "qemu-system-x86_64");
-    assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), false));
+    assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
     assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
-    assert_eq!(found.note, crate::native_linux::check_note("qemu-system-x86_64"));
+    assert_eq!(found.note, crate::native_linux::check_note_kvm("qemu-system-x86_64"));
     assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64"), "{}", found.note);
     assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1, "one finding for the program of the step");
     assert!(report.findings.iter().all(|f| f.what != "@linux"), "{:?}", report.findings);

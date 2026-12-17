@@ -877,6 +877,12 @@ pub fn check_note(program: &str) -> String {
     format!("linux program {program}: {NOTE_MARK}: {}", allow_line(program))
 }
 
+/// The note of the check for a program of a `@linux` step that starts a guest with KVM: the node needs the program on its list and
+/// `/dev/kvm`.
+pub fn check_note_kvm(program: &str) -> String {
+    format!("linux program {program}: {NOTE_MARK}, and the step {} (only a node with kvm = true takes it): {}", crate::kvm::MARK, allow_line(program))
+}
+
 /// What the plan says about a node whose list lacks the program of the job.
 pub fn plan_note(program: &str) -> String {
     format!("a step runs {MARK} {program}: only a node that listed {program} takes the job ({})", allow_line(program))

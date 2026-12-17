@@ -1009,7 +1009,9 @@ impl Checker<'_> {
                     // `@linux PROGRAM ...` runs the program of the list of the node that takes the job
                     match native_linux::program_in(&command.args) {
                         Some(program) => {
-                            let note = native_linux::check_note(&program);
+                            // a guest that starts from an iso or a disk, or asks for KVM, needs the device on that node too
+                            let guest = kvm::needs(command).iter().any(|found| found.want == kvm::Want::Kvm);
+                            let note = if guest { native_linux::check_note_kvm(&program) } else { native_linux::check_note(&program) };
                             self.add_linux(site, Need::Program, &program, Verdict::Native, note, Some(program.clone()));
                         }
                         None => self.add(site, Need::Program, name, Verdict::Unsure, "the program of the step is made up when the script runs".to_string()),

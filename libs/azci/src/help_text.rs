@@ -1231,6 +1231,8 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "test reads /dev/kvm, the CPU flags and the groups, and boots a 512-byte sector with qemu-system-x86_64 when that is installed (10 seconds at most;",
             "exit 1 when the boot fails). A command that needs /dev/kvm runs on a node whose nodes file says kvm = true; check and plan say so.",
+            "A step that starts a guest needs /dev/kvm too: qemu-system-* with -cdrom, -drive, -kernel or an image file such as install.iso.",
+            "That holds for a @linux step as well, and a step that says -accel tcg runs the emulator on any node.",
         ],
     },
     // ----------------------------------------------------------------------------------------------------------- subjects

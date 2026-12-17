@@ -1011,9 +1011,12 @@ pub fn jobs_and_drops(
                         blocked.push(line);
                     }
                 }
-                Verdict::Native if finding.kvm => kvm = true,
-                Verdict::Native if finding.linux.is_some() => linux.extend(finding.linux.clone()),
-                Verdict::Native => native = true,
+                Verdict::Native => {
+                    // a `@linux` step that starts a guest with KVM needs the program on the list and the device
+                    kvm |= finding.kvm;
+                    linux.extend(finding.linux.clone());
+                    native |= !finding.kvm && finding.linux.is_none();
+                }
                 Verdict::Unsure => {}
                 Verdict::Ok | Verdict::Patched => {
                     if finding.kind == Need::Program {
@@ -1718,10 +1721,16 @@ pub fn schedule(
                 vec![format!("no node runs {} jobs", os_name(job.os))]
             } else if by_arch {
                 vec![format!("no node runs {} jobs", arch_name(job.arch))]
-            } else if by_kvm {
-                vec!["no node has /dev/kvm: a step starts a guest with KVM, and only a node with kvm = true takes the job".to_string()]
-            } else if let Some(program) = by_linux {
-                vec![crate::native_linux::split_note(program)]
+            } else if by_kvm || by_linux.is_some() {
+                // a `@linux` step that starts a guest needs the device and the list: each reason that holds for every node is named
+                let mut both = Vec::new();
+                if by_kvm {
+                    both.push("no node has /dev/kvm: a step starts a guest with KVM, and only a node with kvm = true takes the job".to_string());
+                }
+                if let Some(program) = by_linux {
+                    both.push(crate::native_linux::split_note(program));
+                }
+                both
             } else {
                 nodes.iter().filter_map(|node| scheduler.why_not(job, node).map(|r| format!("{}: {r}", node.name))).take(3).collect()
             };
@@ -2632,6 +2641,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
         }
         if item.program == crate::native_linux::MARK {
             linux.extend(crate::native_linux::program_in(&item.args));
+            kvm |= crate::kvm::needs(item).iter().any(|w| w.want == crate::kvm::Want::Kvm);
             continue;
         }
         let wants = crate::kvm::needs(item);

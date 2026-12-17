@@ -38,11 +38,67 @@ fn qemu_with_a_word_for_kvm_needs_the_device() {
 }
 
 #[test]
-fn qemu_without_a_word_for_kvm_and_other_commands_need_nothing() {
+fn a_guest_that_starts_from_an_iso_a_disk_or_a_kernel_needs_the_device() {
     for line in [
+        "qemu-system-x86_64 -cdrom azci.iso -boot d -m 4G -nographic",
+        "qemu-system-x86_64 -m 4G -drive file=install.iso,media=cdrom",
+        "qemu-system-x86_64 -m 2G install.iso",
         "qemu-system-x86_64 -m 2G disk.img",
+        "qemu-system-x86_64 -hda disk.qcow2",
+        "qemu-system-x86_64 -drive file=ubuntu.img,format=raw",
+        "qemu-system-x86_64 --cdrom azci.iso",
+        "qemu-system-x86_64 -cdrom 'AzCI Server.ISO'",
+        "qemu-system-aarch64 -M virt -kernel Image -append console=ttyAMA0",
+        "qemu-system-x86_64 -cpu max disk.vmdk",
+        "sudo qemu-system-x86_64 -cdrom azci.iso",
+        "bash -c 'qemu-system-x86_64 -cdrom azci.iso'",
+    ] {
+        let found = needs_in_script(line, 0);
+        assert_eq!(found.len(), 1, "{line}: {found:?}");
+        assert_eq!(found[0].want, Want::Kvm, "{line}");
+        assert!(found[0].replaces && found[0].note.contains(MARK) && found[0].note.contains("starts a guest"), "{line}: {found:?}");
+    }
+}
+
+#[test]
+fn a_guest_that_names_the_emulator_and_a_qemu_with_no_guest_need_nothing() {
+    for line in [
+        "qemu-system-x86_64 -accel tcg -cdrom azci.iso",
+        "qemu-system-x86_64 -accel=tcg disk.img",
+        "qemu-system-x86_64 -machine q35,accel=tcg -m 2G install.iso",
+        "qemu-system-x86_64 --accel tcg,thread=multi -hda disk.qcow2",
+        "qemu-system-x86_64 --version",
+        "qemu-system-x86_64 -machine help",
+        "qemu-system-x86_64 -cpu max -m 2G",
+        "qemu-img convert -O qcow2 azci.iso disk.qcow2",
+        "xorriso -as mkisofs -o azci.iso tree",
+    ] {
+        assert_eq!(wants(line), Vec::<(String, Want)>::new(), "{line}");
+    }
+}
+
+#[test]
+fn a_linux_step_is_read_for_the_program_inside_it() {
+    for line in [
+        "@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64",
+        "@linux qemu-system-x86_64 -cdrom azci.iso -boot d",
+        "@linux --timeout 600 qemu-system-x86_64 -m 4G install.iso",
+        "@linux qemu-kvm disk.img",
+    ] {
+        let found = needs_in_script(line, 0);
+        assert_eq!(found.len(), 1, "{line}: {found:?}");
+        assert_eq!(found[0].want, Want::Kvm, "{line}");
+        assert!(found[0].program.starts_with("qemu"), "{line}: {found:?}");
+    }
+    for line in ["@linux qemu-img create disk.img 1G", "@linux --timeout 5 qemu-system-x86_64 -accel tcg -cdrom azci.iso", "@linux", "@linux --timeout 5"] {
+        assert_eq!(wants(line), Vec::<(String, Want)>::new(), "{line}");
+    }
+}
+
+#[test]
+fn qemu_with_no_guest_to_start_and_other_commands_need_nothing() {
+    for line in [
         "qemu-system-x86_64 -accel tcg disk.img",
-        "qemu-system-x86_64 -cpu max disk.img",
         "qemu-img create -f qcow2 disk.img 1G",
         "qemu-x86_64 ./hello",
         "cargo build --release",
@@ -154,7 +210,10 @@ fn the_sentence_of_a_refusal_names_the_device_and_this_machine() {
     // only a command that needs the device is refused, and the probe is not asked for any other
     assert!(refusal("cargo test -p azul-layout", || panic!("the probe was asked")).is_none());
     assert!(refusal("losetup -f disk.img", || panic!("the probe was asked")).is_none());
-    assert!(refusal("qemu-system-x86_64 -m 1G disk.img", || panic!("the probe was asked")).is_none());
+    assert!(refusal("qemu-system-x86_64 --version", || panic!("the probe was asked")).is_none());
+    assert!(refusal("qemu-system-x86_64 -accel tcg -cdrom azci.iso", || panic!("the probe was asked")).is_none());
+    // an iso that the machine starts as a guest is refused with the same sentence
+    assert!(refusal("qemu-system-x86_64 -cdrom azci.iso -m 4G", probe).unwrap().starts_with("qemu-system-x86_64 needs /dev/kvm"));
 }
 
 // ---------------------------------------------------------------------------------------------
