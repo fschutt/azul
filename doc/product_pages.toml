@@ -121,19 +121,11 @@ href = "/pages/proxy/docs"
 
 [[page.feature]]
 name = "Start your site"
-text = "You want a site, but not an empty folder. Pick a template, and the new folder holds a working site."
-items = [
-  "In AzDrive, right-click and choose New folder from template.",
-  "Pick a blank site, a starter site or a documentation site.",
-]
+text = "In AzDrive, right-click and choose New folder from template. Pick a blank site, a starter site or a documentation site, and the new folder holds a working site."
 
 [[page.feature]]
 name = "Put it online"
-text = "You want your site on the web. After two steps, visitors open it at your own address."
-items = [
-  "In AzDrive, right-click your folder and choose Package as page.",
-  "Run one command. It sets up your server and starts your site.",
-]
+text = "Right-click your folder in AzDrive and choose Package as page. Run one command, and it sets up your server and starts your site. Then visitors open it at your own address."
 
 [page.feature.image_pair]
 mobile = { src = "/pages/img/workspace-pages-mobile.webp", alt = "AzWorkspace on a phone: the pages of a company, each with how it is served and its live version.", width = 412, height = 915 }
@@ -141,18 +133,8 @@ desktop = { src = "/pages/img/workspace-pages-desktop.webp", alt = "AzWorkspace 
 
 [[page.feature]]
 name = "Change it later"
-text = "You changed something and want it live. Visitors see the new version in one step, never half of it."
-items = [
-  "Package the folder again.",
-  "Put the new file in the same place in AzDrive.",
-]
+text = "Package the folder again and put the new file in the same place in AzDrive. Visitors see the new version in one step, never half of it."
 
 [[page.feature]]
 name = "Choose who sees it"
-text = "You decide who opens your site. Visitors sign in only when you ask for it."
-items = [
-  "Anyone can open it.",
-  "Visitors sign in with a passkey.",
-  "Visitors sign in with an account you already run.",
-  "Only your team opens it.",
-]
+text = "You decide who opens your site. Open it to anyone, or ask visitors to sign in with a passkey or with an account you already run. You can also keep it for your team only."

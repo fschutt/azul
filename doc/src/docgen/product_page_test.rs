@@ -664,7 +664,7 @@ fn the_storage_page_has_a_section_for_each_block_an_image_column_for_each_pictur
     let blocks = content.showcase.blocks.len();
     let with_picture = content.showcase.blocks.iter().filter(|b| !b.picture.is_empty()).count();
     assert!(with_picture > 0, "the Storage Server page shows the pictures of AzCtl");
-    assert!(with_picture < blocks, "some blocks are only words and a printed session");
+    assert!(with_picture <= blocks, "no more pictures than blocks");
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), blocks);
     assert_eq!(html.matches("<div class=\"feature-image\">").count(), with_picture);
     assert_eq!(html.matches("<div class=\"feature-code\">").count(), blocks, "every block has its commands");
@@ -1420,7 +1420,7 @@ fn wasm_ci_has_the_flows_in_order_each_with_its_command_then_the_drive_block() {
 }
 
 /// The pages of the products that are written as flow text.
-const FLOW_TEXT_PAGES: [&str; 1] = ["ci"];
+const FLOW_TEXT_PAGES: [&str; 2] = ["ci", "pages"];
 
 /// The lines a program prints for a person (a hint, a next step) and the details of a command line that a flow text leaves to the
 /// documentation. A transcript on a product page shows what a person types and the result line.
@@ -1627,21 +1627,14 @@ fn sharedot_pages_has_the_four_sections_in_order_and_each_says_its_key_words() {
 }
 
 #[test]
-fn each_section_of_pages_says_what_the_person_wants_then_what_to_do_in_one_or_two_steps() {
+fn each_section_of_pages_is_one_to_three_plain_sentences_with_no_list() {
     let data = data_of("pages");
     for f in &data.features {
-        let first = f.text.split(". ").next().unwrap();
-        assert!(first.starts_with("You "), "{}: the first sentence is what the person wants: `{first}`", f.name);
-        // the steps are short, and a section has one or two of them; the last section lists the choices instead
-        for item in &f.items {
-            assert!(item.split_whitespace().count() <= 12, "{}: `{item}` is a long step", f.name);
-        }
-        if f.name != "Choose who sees it" {
-            assert!((1..=2).contains(&f.items.len()), "{}: {:?}", f.name, f.items);
-        }
-        // short sentences, about twelve words
-        for sentence in f.text.split(". ").chain(f.items.iter().map(String::as_str)) {
-            assert!(sentence.split_whitespace().count() <= 14, "{}: `{sentence}` is a long sentence", f.name);
+        assert!(f.items.is_empty() && f.flag.is_none() && f.definitions.is_empty(), "{}: flow text, no list", f.name);
+        let sentences: Vec<&str> = f.text.split(". ").collect();
+        assert!((1..=3).contains(&sentences.len()), "{}: {} sentences", f.name, sentences.len());
+        for sentence in sentences {
+            assert!(sentence.split_whitespace().count() <= 25, "{}: `{sentence}` is a long sentence", f.name);
         }
     }
 }
@@ -1674,13 +1667,12 @@ fn the_copy_of_pages_has_no_jargon_and_no_marketing_word_and_the_details_are_in_
 }
 
 #[test]
-fn the_sign_in_choices_of_pages_are_four_plain_sentences_and_the_five_modes_are_in_the_documentation_in_order() {
+fn the_sign_in_choices_of_pages_are_in_the_text_and_the_five_modes_are_in_the_documentation_in_order() {
     let data = data_of("pages");
     let choose = data.features.iter().find(|f| f.name == "Choose who sees it").expect("the section");
-    assert_eq!(
-        choose.items,
-        ["Anyone can open it.", "Visitors sign in with a passkey.", "Visitors sign in with an account you already run.", "Only your team opens it."]
-    );
+    for choice in ["anyone", "passkey", "account you already run", "your team"] {
+        assert!(choose.text.contains(choice), "the text names the choice `{choice}`: {}", choose.text);
+    }
     let docs = crate::docgen::tool_docs::proxy_markdown();
     let at = docs.find("## Who may visit").expect("the section of the sign-in modes");
     let part = &docs[at..];

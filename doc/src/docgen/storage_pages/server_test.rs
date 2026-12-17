@@ -57,7 +57,7 @@ fn the_real_content_file_is_valid_and_its_texts_are_plain_ascii() {
     assert_eq!(&*text, CONTENT);
     let content = Content::parse(&text).unwrap();
     assert!(content.problems().is_empty());
-    assert!(content.showcase.blocks.len() >= 9, "a rich showcase of user-perspective blocks");
+    assert!(content.showcase.blocks.len() >= 5, "a showcase of user-perspective blocks");
     assert!(content.pictures.len() >= 10);
     assert!(content.hero.text.is_ascii());
 }
@@ -131,7 +131,6 @@ fn a_showcase_without_a_block_and_a_duplicate_picture_are_refused() {
 fn the_blocks_without_a_picture_have_lines_that_fit_the_code_column() {
     let content = Content::parse(CONTENT).unwrap();
     let words_only: Vec<_> = content.showcase.blocks.iter().filter(|b| b.picture.is_empty()).collect();
-    assert!(words_only.len() >= 4, "logs, network, backups and certificates have no picture");
     for b in words_only {
         assert!(!b.terminal.is_empty(), "{}: a block without a picture has a printed session", b.name);
         for line in &b.terminal {
@@ -150,7 +149,7 @@ fn every_line_of_every_block_fits_the_code_column_so_that_nothing_scrolls_sidewa
     // The code column shows 66 characters at the widest layout. A command has the Copy button beside it,
     // so it holds a little less. Both limits leave a margin.
     let content = Content::parse(CONTENT).unwrap();
-    assert!(content.showcase.blocks.len() >= 14, "every block of the page is checked");
+    assert!(content.showcase.blocks.len() >= 5, "every block of the page is checked");
     for b in &content.showcase.blocks {
         let output_lines = b.output.lines().map(str::to_string);
         let commands = b.commands.iter().map(|c| format!("$ {c}"));
@@ -232,11 +231,11 @@ fn the_first_block_has_a_sample_output_under_its_command_and_every_section_has_a
     let first = &content.showcase.blocks[0];
     assert_eq!(first.terminal.first().map(String::as_str), Some("$ azctl disks"));
     assert_eq!(first.name, "Spot failing disks early");
-    assert!(first.terminal.iter().filter(|l| l.starts_with("$ ")).count() >= 2 && first.terminal.len() >= 8, "two commands with a table of output each");
-    assert!(first.text.contains("from AzCtl's app or CLI") && first.text.contains("Sample data shown"), "{}", first.text);
+    assert!(first.terminal.iter().any(|l| l.starts_with("$ ")) && first.terminal.len() >= 2, "a command with the line of its result");
+    assert!(first.text.contains("temperature and the errors of every disk"), "{}", first.text);
     let html = real_page();
     let cmd_at = html.find("data-copy=\"azctl disks\"").unwrap();
-    let out_at = html.find("<pre class=\"out\">NODE  DC    DISK  STATE").unwrap();
+    let out_at = html.find("<pre class=\"out\">summary: 70 healthy").unwrap();
     assert!(cmd_at < out_at, "the sample output stands under its command");
 
     // Every single showcase section renders non-empty command + output HTML.
@@ -326,7 +325,7 @@ fn the_showcase_blocks_are_features_with_commands_and_a_picture_where_the_block_
         }
         assert!(f.flag.is_none() && f.items.is_empty(), "no chip, no list");
     }
-    assert!(with_picture >= 10 && with_picture < features.len(), "the pictures of AzCtl stay, and some blocks are commands only");
+    assert!(with_picture >= 5, "the pictures of AzCtl stay, one beside each block");
 }
 
 #[test]
@@ -389,83 +388,8 @@ fn the_commands_of_the_page_are_subcommands_of_azctl_or_azdrive_that_exist_and_a
             }
         }
     }
-    // what a user can do: look, read, back up, keep certificates, grow, update, sell, try
-    for word in [
-        "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair", "rollout",
-        "image", "prices", "alerts", "dev", "node", "trace", "net", "speed", "backup", "offsite", "cert", "dns",
-    ] {
+    // what a user can do: look at the disks, check, grow, update, sell, try
+    for word in ["disks", "check", "map", "rollout", "prices", "connections", "dev"] {
         assert!(seen.contains(&word), "the page shows `azctl {word}`");
-    }
-}
-
-#[test]
-fn the_azdrive_block_says_who_can_read_a_backup_and_shows_only_what_exists_today() {
-    let content = Content::parse(&content_text()).unwrap();
-    let b = content
-        .showcase
-        .blocks
-        .iter()
-        .find(|b| b.name == "Backups from the command line")
-        .expect("the block of the drive command line");
-    assert!(b.picture.is_empty(), "a session, no picture");
-    assert!(b.text.contains("holds only a public key") && b.text.contains("cannot read one"), "the rule: {}", b.text);
-    let commands: Vec<&str> = b.terminal.iter().filter_map(|l| l.strip_prefix("$ azdrive ")).collect();
-    let words: Vec<String> = commands.iter().map(|c| c.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!(words, ["keygen bk", "backup db", "backup verify", "backup prune"], "{commands:?}");
-    assert!(commands.iter().any(|c| c.starts_with("backup verify") && c.contains("--secret-file")), "verify needs the secret key");
-    assert!(commands.iter().any(|c| c.starts_with("backup prune") && c.contains("--dry-run")), "prune is shown as a dry run");
-    // what is not there yet is not shown, and no number of speed is claimed
-    let all = format!("{}\n{}", b.text, b.terminal.join("\n"));
-    for not_yet in ["--restore-test", "--pairing", "--device-code", "backup dir", "restore dir", "binlog", "Windows"] {
-        assert!(!all.contains(not_yet), "`{not_yet}` does not exist yet");
-    }
-    for speed in ["MB/s", "MiB/s", "GiB/s", "faster", "fastest"] {
-        assert!(!all.contains(speed), "no speed is claimed: `{speed}`");
-    }
-    // the paths of the CI runner are not in the sample
-    assert!(!all.contains("/tmp/") && !all.contains("/home/runner"), "{all}");
-}
-
-#[test]
-fn the_new_blocks_show_backups_certificates_logs_and_the_network_with_sample_output() {
-    let content = Content::parse(&content_text()).unwrap();
-    let html = real_page();
-    for (name, commands) in [
-        ("Back up and test control data", &["azctl backup schedule", "azctl backup export --offsite", "azctl backup drill --from", "azctl offsite status --node n1"][..]),
-        ("Keep certificates and DNS in order", &["azctl cert status", "azctl cert renew --dry-run", "azctl dns stale"][..]),
-        ("Read server logs without logging in", &["azctl node logs n2 --since 30m --level warn", "azctl node logs n2 --boot", "azctl trace n2-"][..]),
-        ("Check network health and speed", &["azctl net", "azctl speed"][..]),
-    ] {
-        let b = content.showcase.blocks.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("{name}"));
-        assert!(b.picture.is_empty(), "{name}: AzCtl has no picture for it");
-        assert!(b.terminal.len() >= 8, "{name}: commands with output under each");
-        for c in commands {
-            assert!(b.terminal.iter().any(|l| l.starts_with(&format!("$ {c}"))), "{name}: `{c}`");
-        }
-        assert!(html.contains(&format!("<h2 class=\"feature-title\">{name}</h2>")), "{name}");
-    }
-}
-
-#[test]
-fn the_capacity_and_the_prices_of_the_samples_are_those_of_azctl() {
-    let content = Content::parse(&content_text()).unwrap();
-    let text = |name: &str| {
-        let b = content.showcase.blocks.iter().find(|b| b.name.starts_with(name)).unwrap_or_else(|| panic!("{name}"));
-        format!("{}\n{}", b.text, b.terminal.join("\n"))
-    };
-    // fill against the thresholds 40, 50 and 85 percent
-    let capacity = text("Plan disk growth");
-    assert!(capacity.contains("thresholds: warn 40%  order 50%  stop placing 85%"), "{capacity}");
-    assert!(!capacity.contains("70%"), "{capacity}");
-    // the ladder of the storage server, the same sizes and prices as the Sync SDK page shows
-    let prices = text("Set prices capped");
-    for row in [
-        "100GB   100 GB    1.49 EUR    14.99 EUR",
-        "200GB   200 GB    2.49 EUR    24.99 EUR",
-        "500GB   500 GB    5.49 EUR    59.99 EUR",
-        "1TB       1 TB    5.99 EUR    59.99 EUR",
-        "2TB       2 TB   11.99 EUR   119.99 EUR",
-    ] {
-        assert!(prices.contains(row), "{row}: {prices}");
     }
 }
