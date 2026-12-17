@@ -92,6 +92,11 @@ impl Paths {
         Paths { socket: folder.join(format!("{short}.sock")), lock: folder.join(format!("{short}.lock")), port: folder.join(format!("{short}.port")), folder }
     }
 
+    /// The note for a system that leaves the access rights of the folder unchecked (every system but Unix). Unix gets none.
+    pub fn rights_note(&self) -> Option<String> {
+        rights_note_for(cfg!(unix), &self.folder)
+    }
+
     /// The folder, made with mode 0700 when it is missing; an existing one is used only when it is the user's own and nobody else can enter.
     pub fn prepare(&self) -> Result<(), String> {
         #[cfg(unix)]
@@ -269,8 +274,45 @@ fn is_token(made: &str, token: Option<&str>) -> bool {
     token.is_some_and(|given| azul_crypto::ct::ct_eq(made.as_bytes(), given.as_bytes()))
 }
 
+/// The note for a system that leaves the access rights of `folder` unchecked (`checked` is false there).
+fn rights_note_for(checked: bool, folder: &Path) -> Option<String> {
+    (!checked).then(|| format!("the access rights of {} are not checked on this system", folder.display()))
+}
+
+/// The arguments of `icacls` that leave one access entry on `path`: full control for `user`, and the entries of the folder above cut off.
+fn icacls_arguments(path: &Path, user: &str) -> Result<Vec<String>, String> {
+    if user.is_empty() || user.chars().any(|c| c.is_control() || matches!(c, ':' | '/' | '\\' | ',' | '"' | '*' | '?' | '<' | '>' | '|')) {
+        return Err(format!("the user name {user:?} cannot go into an icacls grant: the file keeps the access rights of its folder"));
+    }
+    Ok(vec![path.display().to_string(), "/inheritance:r".to_string(), "/grant:r".to_string(), format!("{user}:F")])
+}
+
+/// Leaves one access entry on a file, for this user: on Windows through `icacls`, on Unix `write_private` made the mode 0600 and the
+/// note is none. A failure comes back as a note that names it.
+fn restrict_to_user(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let arguments = match icacls_arguments(path, &user) {
+            Ok(arguments) => arguments,
+            Err(why) => return Some(why),
+        };
+        let ran = std::process::Command::new("icacls").args(arguments).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        match ran {
+            Ok(status) if status.success() => None,
+            Ok(status) => Some(format!("icacls ended with {status} on {}: the file keeps the access rights of its folder", path.display())),
+            Err(e) => Some(format!("icacls: {e}: {} keeps the access rights of its folder", path.display())),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// A file that only this user reads, from its first byte: a file of an earlier run is replaced, and the new one is made with the
-/// mode 0600 at once. (Windows gives it the access rights of its folder.)
+/// mode 0600 at once. (Windows gives it the access rights of its folder, and `restrict_to_user` narrows them.)
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -608,6 +650,9 @@ fn take_lock(path: &Path) -> Result<Option<fs::File>, String> {
 /// Runs the helper until it is idle or told to end. Returns when another helper of the folder holds the lock (that helper serves the folder).
 pub fn serve(settings: Settings) -> Result<(), String> {
     settings.paths.prepare()?;
+    if let Some(note) = settings.paths.rights_note() {
+        eprintln!("AzCI helper: {note}");
+    }
     let Some(_lock) = take_lock(&settings.paths.lock)? else { return Ok(()) };
     let (listener, token) = match settings.kind {
         #[cfg(unix)]
@@ -627,6 +672,9 @@ pub fn serve(settings: Settings) -> Result<(), String> {
             let token = random_token()?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
             write_private(&settings.paths.port, &format!("{port}\n{token}\n")).map_err(|e| format!("{}: {e}", settings.paths.port.display()))?;
+            if let Some(note) = restrict_to_user(&settings.paths.port) {
+                eprintln!("AzCI helper: {note}");
+            }
             (Listener::Tcp(listener), Some(token))
         }
     };
