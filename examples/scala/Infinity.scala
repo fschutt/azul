@@ -1,18 +1,15 @@
 package com.azul
 
-import com.azul.AzulHostInvoker.CallbackWithData
 import scala.util.Using
 
 class State {
   val totalRows = Infinity.TotalRows
-  var firstRow = 0
 }
 
 object Infinity {
   val TotalRows = 1000000
   val RowHeight = 22
-  val VisibleRows = 60
-  val Page = 25
+  val VisibleRows = 48
   val ColWidth = 92
   val RowHeadWidth = 52
   val Mask = 0xFFFFFFFFL
@@ -27,41 +24,61 @@ object Infinity {
     "Bracket", "Spindle", "Coupler", "Sleeve")
   val Regions = Seq("North", "South", "East", "West", "Central")
 
+  val SheetWidth =
+    (RowHeadWidth + ColLabels.size * ColWidth).toFloat
+
   val CornerCss =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:24px;" +
     "line-height:24px;border-right:1px solid #9aa2ae;" +
     "background:#d3d8e0;"
   val HeaderCss =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:24px;" +
     "line-height:24px;padding-left:6px;font-size:11px;" +
     "font-weight:bold;color:#33404f;overflow:hidden;" +
     "border-right:1px solid #9aa2ae;"
   val RowHeadCss =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:%dpx;" +
     "line-height:%dpx;text-align:center;font-size:11px;" +
     "color:#444444;background:#eceff4;" +
     "border-right:1px solid #b6bcc6;" +
     "border-bottom:1px solid #d7dbe2;"
   val CellCss =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:%dpx;" +
     "line-height:%dpx;padding-left:6px;" +
     "padding-right:6px;font-size:12px;color:#1f2933;" +
     "text-align:%s;overflow:hidden;" +
     "border-right:1px solid #d7dbe2;" +
     "border-bottom:1px solid #d7dbe2;"
+  val ViewCss =
+    "display:flex;flex-grow:1;overflow-y:auto;" +
+    "overflow-x:hidden;background:#ffffff;"
+  val StatusCss =
+    "padding:4px 12px;background:#f1f3f6;" +
+    "border-top:1px solid #c9ced6;" +
+    "color:#55606e;font-size:11px;"
 
   def main(args: Array[String]): Unit = {
     val model = new State
     Using.resource(App.create(model, layout(_, _))) { app =>
-      app.run(WindowCreateOptions.create())
+      app.run(windowOptions())
     }
   }
 
-  def scroll(): AzEventFilter.ByValue =
-    EventFilterHelpers.hover(HoverEventFilter.Scroll.value)
-
-  def click(): AzEventFilter.ByValue =
-    EventFilterHelpers.hover(HoverEventFilter.MouseUp.value)
+  def windowOptions(): WindowCreateOptions = {
+    val options = WindowCreateOptions.create()
+    options.editWindowState { window =>
+      window.setTitle("Infinity - 1M row spreadsheet")
+      window.editSize { size =>
+        size.dimensions.width = SheetWidth + 18.0f
+        size.dimensions.height = 620.0f
+      }
+    }
+    options
+  }
 
   def hash2(row: Int, col: Int): Long = {
     var h = (row * 2654435761L ^ col * 40503L) & Mask
@@ -125,55 +142,43 @@ object Infinity {
     line
   }
 
-  def sheetRows(data: State): Dom = {
-    val grid = Dom.createDiv()
-    val first = data.firstRow
-    val last = math.min(first + VisibleRows, data.totalRows)
-    for (row <- first until last) {
-      grid.addChild(sheetRow(row))
-    }
-    grid
-  }
+  def rect(
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float
+  ): LogicalRect =
+    LogicalRect.create(
+      AzLogicalPosition.create(x, y),
+      AzLogicalSize.create(width, height))
 
-  def scrollBy(data: State, rows: Int): Update = {
-    val last = data.totalRows - VisibleRows
-    val first = (data.firstRow + rows).min(last).max(0)
-    if (first == data.firstRow) {
-      Update.DoNothing
-    } else {
-      data.firstRow = first
-      Update.RefreshDom
-    }
-  }
-
-  def onScroll(data: State, info: CallbackInfo): Update = {
-    val delta = info.getScrollDelta(
-      AzDomId.createDefault(), NodeId.create(0))
-    if (delta.isEmpty) {
-      Update.DoNothing
-    } else {
-      val rows = if (delta.get.y > 0) -Page else Page
-      scrollBy(data, rows)
-    }
-  }
-
-  def onNext(data: State, info: CallbackInfo): Update =
-    scrollBy(data, Page)
-
-  def onPrev(data: State, info: CallbackInfo): Update =
-    scrollBy(data, -Page)
-
-  def pager(
-    label: String,
+  def renderRows(
     data: State,
-    callback: CallbackWithData[State]
-  ): Dom =
-    div("padding:2px 10px;margin-right:6px;" +
-      "background:#ffffff;color:#33404f;" +
-      "border:1px solid #b6bcc6;font-size:11px;" +
-      "cursor:pointer;")
-      .withChild(text(label))
-      .withCallback(click(), data, callback)
+    info: VirtualViewCallbackInfo
+  ): VirtualViewReturn = {
+    val total = data.totalRows
+    val scrollY = math.max(0.0f, info.getScrollOffset.y)
+    val first = math.min((scrollY / RowHeight).toInt, total - 1)
+    val count = math.min(VisibleRows, total - first)
+
+    val container = Dom.createDiv()
+    for (i <- 0 until count) {
+      container.addChild(sheetRow(first + i))
+    }
+
+    VirtualViewReturn.withDom(
+      container,
+      rect(
+        0.0f,
+        (first * RowHeight).toFloat,
+        SheetWidth,
+        (count * RowHeight).toFloat),
+      rect(
+        0.0f,
+        0.0f,
+        SheetWidth,
+        (total * RowHeight).toFloat))
+  }
 
   def layout(data: State, info: LayoutCallbackInfo): Dom = {
     val title = div("padding:8px 12px;background:#217346;" +
@@ -184,23 +189,12 @@ object Infinity {
           data.totalRows,
           ColLabels.size)))
 
-    val viewport = div("flex-grow:1;overflow-y:auto;" +
-      "overflow-x:hidden;background:#ffffff;")
-      .withCallback(scroll(), data, onScroll(_, _))
-      .withChild(sheetRows(data))
+    val view = Dom.createVirtualView(data, renderRows(_, _))
+      .withCss(ViewCss)
 
-    val status = div("display:flex;flex-direction:row;" +
-      "align-items:center;padding:4px 12px;" +
-      "background:#f1f3f6;" +
-      "border-top:1px solid #c9ced6;" +
-      "color:#55606e;font-size:11px;")
-      .withChild(pager("Prev", data, onPrev(_, _)))
-      .withChild(pager("Next", data, onNext(_, _)))
-      .withChild(text(
-        "rows %d - %d of %d".format(
-          data.firstRow + 1,
-          data.firstRow + VisibleRows,
-          data.totalRows)))
+    val status = div(StatusCss)
+      .withChild(text("Ready   -   only the visible band " +
+        "of cells exists in the DOM"))
 
     Dom.createBody()
       .withCss("display:flex;flex-direction:column;" +
@@ -208,7 +202,7 @@ object Infinity {
         "font-family:sans-serif;background:#ffffff;")
       .withChild(title)
       .withChild(columnHeader())
-      .withChild(viewport)
+      .withChild(view)
       .withChild(status)
   }
 }

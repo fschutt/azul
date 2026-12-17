@@ -1,12 +1,9 @@
 package com.azul;
 
-import com.azul.AzulHostInvoker.CallbackWithData;
-
 public class Infinity {
     private static final int TOTAL_ROWS = 1000000;
     private static final int ROW_HEIGHT = 22;
-    private static final int VISIBLE_ROWS = 60;
-    private static final int PAGE = 25;
+    private static final int VISIBLE_ROWS = 48;
     private static final int COL_WIDTH = 92;
     private static final int ROW_HEAD_WIDTH = 52;
     private static final long MASK = 0xFFFFFFFFL;
@@ -27,50 +24,64 @@ public class Infinity {
         "North", "South", "East", "West", "Central"
     };
 
+    private static final float SHEET_WIDTH =
+        ROW_HEAD_WIDTH + COL_LABELS.length * COL_WIDTH;
+
     private static final String CORNER_CSS =
-        "width:%dpx;min-width:%dpx;height:24px;"
+        "box-sizing:border-box;"
+        + "width:%dpx;min-width:%dpx;height:24px;"
         + "line-height:24px;border-right:1px solid #9aa2ae;"
         + "background:#d3d8e0;";
     private static final String HEADER_CSS =
-        "width:%dpx;min-width:%dpx;height:24px;"
+        "box-sizing:border-box;"
+        + "width:%dpx;min-width:%dpx;height:24px;"
         + "line-height:24px;padding-left:6px;font-size:11px;"
         + "font-weight:bold;color:#33404f;overflow:hidden;"
         + "border-right:1px solid #9aa2ae;";
     private static final String ROW_HEAD_CSS =
-        "width:%dpx;min-width:%dpx;height:%dpx;"
+        "box-sizing:border-box;"
+        + "width:%dpx;min-width:%dpx;height:%dpx;"
         + "line-height:%dpx;text-align:center;font-size:11px;"
         + "color:#444444;background:#eceff4;"
         + "border-right:1px solid #b6bcc6;"
         + "border-bottom:1px solid #d7dbe2;";
     private static final String CELL_CSS =
-        "width:%dpx;min-width:%dpx;height:%dpx;"
+        "box-sizing:border-box;"
+        + "width:%dpx;min-width:%dpx;height:%dpx;"
         + "line-height:%dpx;padding-left:6px;"
         + "padding-right:6px;font-size:12px;color:#1f2933;"
         + "text-align:%s;overflow:hidden;"
         + "border-right:1px solid #d7dbe2;"
         + "border-bottom:1px solid #d7dbe2;";
+    private static final String VIEW_CSS =
+        "display:flex;flex-grow:1;overflow-y:auto;"
+        + "overflow-x:hidden;background:#ffffff;";
+    private static final String STATUS_CSS =
+        "padding:4px 12px;background:#f1f3f6;"
+        + "border-top:1px solid #c9ced6;"
+        + "color:#55606e;font-size:11px;";
 
     static class State {
         int totalRows = TOTAL_ROWS;
-        int firstRow = 0;
     }
 
     public static void main(String[] args) {
-        var model = new State();
-        var app = App.create(model, Infinity::layout);
+        var app = App.create(new State(), Infinity::layout);
         try (app) {
-            app.run(WindowCreateOptions.create());
+            app.run(windowOptions());
         }
     }
 
-    private static AzEventFilter.ByValue scroll() {
-        return EventFilterHelpers.hover(
-            HoverEventFilter.Scroll.value);
-    }
-
-    private static AzEventFilter.ByValue click() {
-        return EventFilterHelpers.hover(
-            HoverEventFilter.MouseUp.value);
+    private static WindowCreateOptions windowOptions() {
+        var options = WindowCreateOptions.create();
+        options.editWindowState(window -> {
+            window.setTitle("Infinity - 1M row spreadsheet");
+            window.editSize(size -> {
+                size.dimensions.width = SHEET_WIDTH + 18.0f;
+                size.dimensions.height = 620.0f;
+            });
+        });
+        return options;
     }
 
     private static long hash2(int row, int col) {
@@ -154,55 +165,41 @@ public class Infinity {
         return line;
     }
 
-    private static Dom sheetRows(State data) {
-        var grid = Dom.createDiv();
-        int end = data.firstRow + VISIBLE_ROWS;
-        end = Math.min(end, data.totalRows);
-        for (int row = data.firstRow; row < end; row++) {
-            grid.addChild(sheetRow(row));
-        }
-        return grid;
+    private static LogicalRect rect(
+            float x,
+            float y,
+            float width,
+            float height) {
+        return LogicalRect.create(
+            AzLogicalPosition.create(x, y),
+            AzLogicalSize.create(width, height));
     }
 
-    private static Update scrollBy(State data, int rows) {
-        int last = data.totalRows - VISIBLE_ROWS;
-        int first = Math.min(last, data.firstRow + rows);
-        first = Math.max(0, first);
-        if (first == data.firstRow) {
-            return Update.DoNothing;
-        }
-        data.firstRow = first;
-        return Update.RefreshDom;
-    }
-
-    static Update onScroll(State data, CallbackInfo info) {
-        var delta = info.getScrollDelta(
-            AzDomId.createDefault(), NodeId.create(0));
-        if (delta.isEmpty()) {
-            return Update.DoNothing;
-        }
-        int rows = delta.get().y > 0 ? -PAGE : PAGE;
-        return scrollBy(data, rows);
-    }
-
-    static Update onNext(State data, CallbackInfo info) {
-        return scrollBy(data, PAGE);
-    }
-
-    static Update onPrev(State data, CallbackInfo info) {
-        return scrollBy(data, -PAGE);
-    }
-
-    private static Dom pager(
-            String label,
+    static VirtualViewReturn renderRows(
             State data,
-            CallbackWithData<State> callback) {
-        return div("padding:2px 10px;margin-right:6px;"
-                + "background:#ffffff;color:#33404f;"
-                + "border:1px solid #b6bcc6;font-size:11px;"
-                + "cursor:pointer;")
-            .withChild(text(label))
-            .withCallback(click(), data, callback);
+            VirtualViewCallbackInfo info) {
+        int total = data.totalRows;
+        float scrollY = Math.max(
+            0.0f, info.getScrollOffset().y);
+        int row = (int) (scrollY / ROW_HEIGHT);
+        int first = Math.min(row, total - 1);
+        int count = Math.min(VISIBLE_ROWS, total - first);
+
+        var container = Dom.createDiv();
+        for (int i = 0; i < count; i++) {
+            container.addChild(sheetRow(first + i));
+        }
+
+        return VirtualViewReturn.withDom(
+            container,
+            rect(0.0f,
+                first * ROW_HEIGHT,
+                SHEET_WIDTH,
+                count * ROW_HEIGHT),
+            rect(0.0f,
+                0.0f,
+                SHEET_WIDTH,
+                total * ROW_HEIGHT));
     }
 
     static Dom layout(State data, LayoutCallbackInfo info) {
@@ -214,25 +211,13 @@ public class Infinity {
                 data.totalRows,
                 COL_LABELS.length)));
 
-        var viewport = div("flex-grow:1;overflow-y:auto;"
-                + "overflow-x:hidden;background:#ffffff;")
-            .withCallback(scroll(), data, Infinity::onScroll)
-            .withChild(sheetRows(data));
+        var view = Dom.createVirtualView(
+                data, Infinity::renderRows)
+            .withCss(VIEW_CSS);
 
-        var prev = pager("Prev", data, Infinity::onPrev);
-        var next = pager("Next", data, Infinity::onNext);
-        var status = div("display:flex;flex-direction:row;"
-                + "align-items:center;padding:4px 12px;"
-                + "background:#f1f3f6;"
-                + "border-top:1px solid #c9ced6;"
-                + "color:#55606e;font-size:11px;")
-            .withChild(prev)
-            .withChild(next)
-            .withChild(text(String.format(
-                "rows %d - %d of %d",
-                data.firstRow + 1,
-                data.firstRow + VISIBLE_ROWS,
-                data.totalRows)));
+        var status = div(STATUS_CSS)
+            .withChild(text("Ready   -   only the visible band "
+                + "of cells exists in the DOM"));
 
         return Dom.createBody()
             .withCss("display:flex;flex-direction:column;"
@@ -240,7 +225,7 @@ public class Infinity {
                 + "font-family:sans-serif;background:#ffffff;")
             .withChild(title)
             .withChild(columnHeader())
-            .withChild(viewport)
+            .withChild(view)
             .withChild(status);
     }
 }

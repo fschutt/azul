@@ -1,12 +1,10 @@
 package com.azul.infinity
 
 import com.azul.*
-import com.azul.AzulHostInvoker.CallbackWithData
 
 const val TOTAL_ROWS = 1000000
 const val ROW_HEIGHT = 22
-const val VISIBLE_ROWS = 60
-const val PAGE = 25
+const val VISIBLE_ROWS = 48
 const val COL_WIDTH = 92
 const val ROW_HEAD_WIDTH = 52
 const val MASK = 0xFFFFFFFFL
@@ -22,39 +20,58 @@ val PRODUCTS = listOf(
 val REGIONS = listOf(
     "North", "South", "East", "West", "Central")
 
+val SHEET_WIDTH =
+    (ROW_HEAD_WIDTH + COL_LABELS.size * COL_WIDTH).toFloat()
+
 const val CORNER_CSS =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:24px;" +
     "line-height:24px;border-right:1px solid #9aa2ae;" +
     "background:#d3d8e0;"
 const val HEADER_CSS =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:24px;" +
     "line-height:24px;padding-left:6px;font-size:11px;" +
     "font-weight:bold;color:#33404f;overflow:hidden;" +
     "border-right:1px solid #9aa2ae;"
 const val ROW_HEAD_CSS =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:%dpx;" +
     "line-height:%dpx;text-align:center;font-size:11px;" +
     "color:#444444;background:#eceff4;" +
     "border-right:1px solid #b6bcc6;" +
     "border-bottom:1px solid #d7dbe2;"
 const val CELL_CSS =
+    "box-sizing:border-box;" +
     "width:%dpx;min-width:%dpx;height:%dpx;" +
     "line-height:%dpx;padding-left:6px;" +
     "padding-right:6px;font-size:12px;color:#1f2933;" +
     "text-align:%s;overflow:hidden;" +
     "border-right:1px solid #d7dbe2;" +
     "border-bottom:1px solid #d7dbe2;"
+const val VIEW_CSS =
+    "display:flex;flex-grow:1;overflow-y:auto;" +
+    "overflow-x:hidden;background:#ffffff;"
+const val STATUS_CSS =
+    "padding:4px 12px;background:#f1f3f6;" +
+    "border-top:1px solid #c9ced6;" +
+    "color:#55606e;font-size:11px;"
 
 class State {
     val totalRows = TOTAL_ROWS
-    var firstRow = 0
 }
 
-fun scroll() = EventFilterHelpers.hover(
-    HoverEventFilter.Scroll.value)
-
-fun click() = EventFilterHelpers.hover(
-    HoverEventFilter.MouseUp.value)
+fun windowOptions(): WindowCreateOptions {
+    val options = WindowCreateOptions.create()
+    options.editWindowState {
+        title = "Infinity - 1M row spreadsheet"
+        editSize {
+            dimensions.width = SHEET_WIDTH + 18.0f
+            dimensions.height = 620.0f
+        }
+    }
+    return options
+}
 
 fun hash2(row: Int, col: Int): Long {
     var h = (row * 2654435761L xor col * 40503L) and MASK
@@ -118,50 +135,38 @@ fun sheetRow(row: Int): Dom {
     return line
 }
 
-fun sheetRows(data: State): Dom {
-    val grid = Dom.createDiv()
-    val first = data.firstRow
-    val last = minOf(first + VISIBLE_ROWS, data.totalRows)
-    for (row in first until last) {
-        grid.addChild(sheetRow(row))
-    }
-    return grid
-}
+fun rect(x: Float, y: Float, width: Float, height: Float) =
+    LogicalRect.create(
+        AzLogicalPosition.create(x, y),
+        AzLogicalSize.create(width, height))
 
-fun scrollBy(data: State, rows: Int): Update {
-    val last = data.totalRows - VISIBLE_ROWS
-    val first = (data.firstRow + rows).coerceIn(0, last)
-    if (first == data.firstRow) {
-        return Update.DoNothing
-    }
-    data.firstRow = first
-    return Update.RefreshDom
-}
-
-fun onScroll(data: State, info: CallbackInfo): Update {
-    val delta = info.getScrollDelta(
-        AzDomId.default(), NodeId.create(0))
-        ?: return Update.DoNothing
-    val rows = if (delta.y > 0) -PAGE else PAGE
-    return scrollBy(data, rows)
-}
-
-fun onNext(data: State, info: CallbackInfo) =
-    scrollBy(data, PAGE)
-
-fun onPrev(data: State, info: CallbackInfo) =
-    scrollBy(data, -PAGE)
-
-fun pager(
-    label: String,
+fun renderRows(
     data: State,
-    callback: CallbackWithData<State>
-) = div("padding:2px 10px;margin-right:6px;" +
-        "background:#ffffff;color:#33404f;" +
-        "border:1px solid #b6bcc6;font-size:11px;" +
-        "cursor:pointer;")
-    .withChild(text(label))
-    .withCallback(click(), data, callback)
+    info: VirtualViewCallbackInfo
+): VirtualViewReturn {
+    val total = data.totalRows
+    val scrollY = maxOf(0.0f, info.scrollOffset.y)
+    val first = minOf((scrollY / ROW_HEIGHT).toInt(), total - 1)
+    val count = minOf(VISIBLE_ROWS, total - first)
+
+    val container = Dom.createDiv()
+    for (i in 0 until count) {
+        container.addChild(sheetRow(first + i))
+    }
+
+    return VirtualViewReturn.withDom(
+        container,
+        rect(
+            0.0f,
+            (first * ROW_HEIGHT).toFloat(),
+            SHEET_WIDTH,
+            (count * ROW_HEIGHT).toFloat()),
+        rect(
+            0.0f,
+            0.0f,
+            SHEET_WIDTH,
+            (total * ROW_HEIGHT).toFloat()))
+}
 
 fun layout(data: State, info: LayoutCallbackInfo): Dom {
     val title = div("padding:8px 12px;background:#217346;" +
@@ -172,23 +177,12 @@ fun layout(data: State, info: LayoutCallbackInfo): Dom {
                 data.totalRows,
                 COL_LABELS.size)))
 
-    val viewport = div("flex-grow:1;overflow-y:auto;" +
-            "overflow-x:hidden;background:#ffffff;")
-        .withCallback(scroll(), data, ::onScroll)
-        .withChild(sheetRows(data))
+    val view = Dom.createVirtualView(data, ::renderRows)
+        .withCss(VIEW_CSS)
 
-    val status = div("display:flex;flex-direction:row;" +
-            "align-items:center;padding:4px 12px;" +
-            "background:#f1f3f6;" +
-            "border-top:1px solid #c9ced6;" +
-            "color:#55606e;font-size:11px;")
-        .withChild(pager("Prev", data, ::onPrev))
-        .withChild(pager("Next", data, ::onNext))
-        .withChild(text(
-            "rows %d - %d of %d".format(
-                data.firstRow + 1,
-                data.firstRow + VISIBLE_ROWS,
-                data.totalRows)))
+    val status = div(STATUS_CSS)
+        .withChild(text("Ready   -   only the visible band " +
+                "of cells exists in the DOM"))
 
     return Dom.createBody()
         .withCss("display:flex;flex-direction:column;" +
@@ -196,12 +190,12 @@ fun layout(data: State, info: LayoutCallbackInfo): Dom {
                 "font-family:sans-serif;background:#ffffff;")
         .withChild(title)
         .withChild(columnHeader())
-        .withChild(viewport)
+        .withChild(view)
         .withChild(status)
 }
 
 fun main() {
     App.create(State(), ::layout).use { app ->
-        app.run(WindowCreateOptions.create())
+        app.run(windowOptions())
     }
 }
