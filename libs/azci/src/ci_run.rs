@@ -1230,7 +1230,7 @@ fn stop_workspace(store: &Store, code: Code) -> bool {
 pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
     let dir = store.root.join("ci").join(run.to_string());
     if !dir.is_dir() {
-        return Err(format!("there is no run {run}\nNext: azci status shows the runs"));
+        return Err(format!("there is no run {run}"));
     }
     let files: Vec<(String, String)> = fs::read_dir(&dir)
         .into_iter()
@@ -1278,7 +1278,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
     if let Some(run) = run {
         let dir = root.join(run.to_string());
         if !dir.is_dir() {
-            return Err(format!("there is no run {run}\nNext: azci status shows the runs"));
+            return Err(format!("there is no run {run}"));
         }
         let (state, doc) = state_of(&dir);
         let mut lines = vec![format!("run {run}: {state}{}", doc["event"].as_str().map_or(String::new(), |e| format!(" ({e})")))];
@@ -1286,9 +1286,6 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
             let number = job["job"].as_str().map_or(String::new(), |n| format!("  job {n}"));
             let reason = job["reason"].as_str().filter(|r| !r.is_empty()).map_or(String::new(), |r| format!("  {r}"));
             lines.push(format!("  {}  {}{number}{reason}", job["id"].as_str().unwrap_or(""), job["state"].as_str().unwrap_or("")));
-        }
-        if state == "running" {
-            lines.push(format!("Next: azci cancel {run} stops it"));
         }
         return Ok(plain(&lines.join("\n")));
     }
@@ -1301,7 +1298,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
         .collect();
     runs.sort_unstable_by(|a, b| b.cmp(a));
     if runs.is_empty() {
-        return Ok("no runs yet\nNext: azci run ci:push".to_string());
+        return Ok("no runs yet".to_string());
     }
     let lines: Vec<String> = runs
         .iter()

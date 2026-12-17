@@ -609,7 +609,7 @@ pub fn announce_round(
 }
 
 /// The address of this machine on the network its traffic to the LAN leaves by. A UDP socket that is connected
-/// sends nothing; it only asks the routing table.
+/// learns it from the routing table alone.
 fn own_address() -> Option<Ipv4Addr> {
     for probe in ["224.0.0.251:5353", "192.0.2.1:9"] {
         let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { continue };

@@ -1004,12 +1004,12 @@ fn a_run_goes_on_until_it_has_a_summary_or_is_cancelled() {
 }
 
 #[test]
-fn a_run_that_is_not_there_says_how_to_find_the_runs() {
+fn a_missing_run_is_named_and_the_status_of_an_empty_store_is_a_state_sentence() {
     let store = store_in("nocancel");
     let why = cancel_run(&store, c(3)).unwrap_err();
-    assert_eq!(why, format!("there is no run {}\nNext: azci status shows the runs", c(3)));
+    assert_eq!(why, format!("there is no run {}", c(3)));
     assert_eq!(status_text(&store, Some(c(3))).unwrap_err(), why);
-    assert_eq!(status_text(&store, None).unwrap(), "no runs yet\nNext: azci run ci:push");
+    assert_eq!(status_text(&store, None).unwrap(), "no runs yet");
 }
 
 /// A log of `mebibytes` MiB: a line about tools first, lines of text, and a last line.
@@ -1148,7 +1148,8 @@ fn the_status_lists_the_runs_and_names_the_jobs_of_one() {
     assert!(one.starts_with(&format!("run {}: done (ci:push)\n  build  passed  job {}", c(7), c(214))), "{one}");
     assert!(one.contains(&format!("  test  failed  job {}  step 3 cargo test: exit 101", c(215))), "{one}");
     assert!(one.contains("  mac  blocked  it runs on macOS"), "{one}");
-    assert!(status_text(&store, Some(c(8))).unwrap().ends_with(&format!("Next: azci cancel {} stops it", c(8))));
+    assert!(status_text(&store, Some(c(8))).unwrap().starts_with(&format!("run {}: running", c(8))));
+    assert!(!status_text(&store, Some(c(8))).unwrap().contains("Next:"));
 }
 
 #[test]
