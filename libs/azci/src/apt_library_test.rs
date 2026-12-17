@@ -448,3 +448,105 @@ fn a_download_that_fails_for_another_reason_ends_after_one_try_with_its_own_erro
     let why = apt_index::fetch_index(&index, &root.join("cache"), 30, &mut |line| panic!("a line was said: {line}")).unwrap_err();
     assert!(why.ends_with("(os error 2)") && !why.contains("by-hash/SHA256/"), "{why}");
 }
+
+#[test]
+fn the_rules_that_make_a_form_have_a_revision_that_goes_with_their_output() {
+    // when a line below changes, the rules of the form changed: PARSER_REVISION goes up by one and the lines are written anew
+    let mut index = Index::default();
+    index.read("Package: a\nVersion: 1\nSource: s\nSection: x\nDepends: b (>= 1), c | d\nRecommends: e\nProvides: v\n\n".as_bytes());
+    let lines: Vec<String> = package_lines(&index).collect();
+    assert_eq!(lines, ["P\ta\t1\ts\tx\tb,c|d\te\tv", "V\tv\ta"], "revision {PARSER_REVISION}");
+    let contents = "usr/bin/tool utils/pkg\nusr/lib/x86_64-linux-gnu/libz.so.1 libs/pkg\nusr/lib/x86_64-linux-gnu/libz.a libs/pkg\nusr/lib/x86_64-linux-gnu/libz.so libs/pkg\nusr/include/z.h libs/pkg\nusr/share/doc/pkg/readme libs/pkg\nusr/share/pkg/data.bin libs/pkg\nopt/pkg/file libs/pkg\n";
+    let files = apt_index::read_contents_summary(contents.as_bytes()).unwrap();
+    let lines: Vec<String> = contents_lines(&files).collect();
+    assert_eq!(lines, ["C\tpkg\t1\t1\t1\t1\t1\t1\t1\ttool"], "revision {PARSER_REVISION}");
+    assert_eq!(PARSER_REVISION, 1);
+}
+
+#[test]
+fn a_form_of_another_revision_is_made_again_from_the_index_file() {
+    let root = root_of("revision");
+    fs::create_dir_all(&root).unwrap();
+    let form = root.join("p.form");
+    let old = format!("{FORM_MARK} parser {} packages abc", PARSER_REVISION + 1);
+    write_form(&form, &old, &mut std::iter::once("V\tv\ta".to_string())).unwrap();
+    let now = format!("{FORM_MARK} parser {PARSER_REVISION} packages abc");
+    let why = read_form(&form, &now, &mut |_| Ok(())).unwrap_err();
+    assert!(why.contains("the first line is"), "{why}");
+}
+
+#[test]
+fn an_image_that_is_loaded_answers_after_the_limit_tripped_on_another_image() {
+    let root = root_of("after-limit");
+    let base = mirror(&root, "amd64");
+    let clock = Rc::new(std::cell::Cell::new(Duration::ZERO));
+    let seen = clock.clone();
+    let (mut library, _) = library_with(&root, &base, Duration::from_secs(900), Rc::new(move || seen.get()));
+    library.load("ubuntu-22.04").unwrap();
+    clock.set(Duration::from_secs(901));
+    let why = library.load("ubuntu-24.04").err().unwrap();
+    assert!(why.contains("the apt step is over its limit of 900 s"), "{why}");
+    assert!(library.load("ubuntu-22.04").is_ok(), "the image that was read keeps its answer");
+    assert_eq!(library.load("ubuntu-24.04").err().unwrap(), why);
+}
+
+/// Sets the time of the last change of a file to `seconds` ago.
+fn age(path: &Path, seconds: u64) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds)).unwrap();
+}
+
+#[test]
+fn a_mirror_that_changes_its_indexes_between_two_calls_leaves_one_set_of_forms_in_the_folder() {
+    let root = root_of("mirror-change");
+    let base = mirror(&root, "amd64");
+    let cache = root.join("cache");
+    let (mut first, _) = library(&root, &base);
+    first.load("ubuntu-22.04").unwrap();
+    let before: Vec<PathBuf> = forms_in(&cache, "contents-");
+    assert_eq!(before.len(), 2, "one contents form for each pocket");
+    // the mirror serves another contents file for the main pocket; the forms and index files of the first call grow old
+    let changed = Made { contents: format!("{CONTENTS_RELEASE}usr/bin/extra                             utils/extra\n"), cut: false };
+    mirror_of(&root, "amd64", &changed);
+    for entry in fs::read_dir(&cache).unwrap().flatten() {
+        age(&entry.path(), 2 * STALE_SECONDS);
+    }
+    fs::write(cache.join("killed.1.part"), "half").unwrap();
+    age(&cache.join("killed.1.part"), 2 * STALE_SECONDS);
+    fs::write(cache.join("running.2.part"), "half").unwrap();
+    let (mut second, _) = library(&root, &base);
+    let loaded = second.load("ubuntu-22.04").unwrap();
+    assert!(loaded.files.contains_key("extra"), "the new contents are read");
+    assert_eq!(second.counts.contents_indexes_parsed, 1, "only the file that changed is parsed again");
+    let after = forms_in(&cache, "contents-");
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(before.iter().filter(|f| after.contains(f)).count(), 1, "the form of the updates pocket is the same file");
+    let gz = fs::read_dir(&cache).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".gz")).count();
+    assert_eq!(gz, 5, "one set: two package files, the empty universe file that both pockets share, two contents files");
+    assert!(!cache.join("killed.1.part").exists(), "a part file of an hour ago goes");
+    assert!(cache.join("running.2.part").exists(), "a part file that is young stays");
+    assert!(cache.join("current-ubuntu-22.04").is_file());
+}
+
+#[test]
+fn two_threads_that_write_one_form_each_write_a_file_of_their_own() {
+    let root = root_of("form-threads");
+    fs::create_dir_all(&root).unwrap();
+    let form = root.join("p.form");
+    std::thread::scope(|scope| {
+        for turn in 0..2 {
+            let form = &form;
+            scope.spawn(move || {
+                for round in 0..30 {
+                    let lines: Vec<String> = (0..200).map(|n| format!("V\tv{turn}-{round}-{n}\ta")).collect();
+                    write_form(form, "head", &mut lines.into_iter()).unwrap();
+                }
+            });
+        }
+    });
+    let mut index = Index::default();
+    assert!(read_form(&form, "head", &mut |line| add_package_line(&mut index, line)).unwrap().is_some());
+    assert_eq!(index.provides.len(), 200, "the form is one of the writes, whole");
+    let parts = fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count();
+    assert_eq!(parts, 0);
+}

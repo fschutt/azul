@@ -12,7 +12,7 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -35,6 +35,13 @@ const MOST_LIMIT: u64 = 86_400;
 const BEAT_SECONDS: u64 = 15;
 /// The first words of the first line of every form.
 const FORM_MARK: &str = "azci-apt-form 1";
+/// The revision of the rules that make a form from an index: the reading of a `Packages` file, the class of a path in a `Contents` file and
+/// the limits `MOST_PACKAGES` and `MOST_PATHS`. A form carries it in its first line, so a form made by other rules is made again.
+/// `the_rules_that_make_a_form_have_a_revision_that_goes_with_their_output` holds the lines that the rules give for a sample: when
+/// those lines change, the revision goes up by one.
+const PARSER_REVISION: u32 = 1;
+/// An index file or form that every image leaves out of its list, and a `.part` file, is removed when it is this many seconds old.
+const STALE_SECONDS: u64 = 3600;
 /// More decoded bytes than this are left unread in a form.
 const MOST_FORM_BYTES: u64 = 1 << 29;
 const ZSTD_LEVEL: i32 = 3;
@@ -147,6 +154,10 @@ impl Library {
     /// The indexes of the image that `label` (the `runs-on` of a job) names: read at the first ask, shared by every later ask.
     pub fn load(&mut self, label: &str) -> Result<&Loaded, String> {
         let image = apt_index::image_of(label).ok_or_else(|| format!("{label}: no index for this image"))?;
+        if self.images.contains_key(image.name) {
+            // an image that is loaded answers also after the limit of the call has tripped on another image
+            return self.images.get(image.name).ok_or_else(|| format!("{}: the indexes are gone", image.name));
+        }
         if let Some(why) = &self.spent {
             return Err(why.clone());
         }
@@ -170,6 +181,36 @@ impl Library {
             }
         }
         self.images.get(image.name).ok_or_else(|| format!("{}: the indexes are gone", image.name))
+    }
+
+    /// Writes the list of the files that `image` uses (`current-NAME`) and removes the index files and forms that every list leaves out once
+    /// they are an hour old, and every `.part` file of that age. A mirror that changes its indexes leaves one set in the folder, and the `.part` file
+    /// of a killed call goes after the hour. The hour keeps the files that a call of another process has just fetched and has yet to list.
+    fn tidy(&self, image: Image, plan: &Plan) {
+        let mut names: Vec<String> = plan.packages.iter().chain(&plan.contents).map(|i| format!("{}.gz", i.digest)).collect();
+        names.push(packages_form_name(plan));
+        names.extend(plan.contents.iter().map(contents_form_name));
+        let list: String = names.iter().map(|n| format!("{n}\n")).collect();
+        if crate::fsio::write_whole(&self.folder.join(format!("current-{}", image.name)), &list).is_err() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&self.folder) else { return };
+        let entries: Vec<fs::DirEntry> = entries.flatten().collect();
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        for entry in &entries {
+            if entry.file_name().to_string_lossy().starts_with("current-") {
+                if let Ok(text) = fs::read_to_string(entry.path()) {
+                    used.extend(text.lines().map(str::to_string));
+                }
+            }
+        }
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let unlisted = (name.ends_with(".gz") || name.ends_with(".form")) && !used.contains(&name);
+            if (unlisted || name.ends_with(".part")) && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() >= STALE_SECONDS) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// The closing line of a call: what was read, and what was found in the forms.
@@ -216,15 +257,15 @@ impl Library {
         self.say(format!("{name}: {} Release files downloaded in {:.1} s", plan.releases, (self.clock)().saturating_sub(began).as_secs_f64()));
         let index = self.packages(image, &plan)?;
         let files = self.contents(image, &plan)?;
+        self.tidy(image, &plan);
         let release: Vec<&str> = plan.release.split('+').map(|d| d.get(..12).unwrap_or(d)).collect();
         Ok(Loaded { index, files, release: format!("Release {}", release.join("+")) })
     }
 
     fn packages(&mut self, image: Image, plan: &Plan) -> Result<Index, Stop> {
-        let short: Vec<String> = plan.packages.iter().map(IndexRef::short).collect();
-        let form = self.folder.join(format!("packages-{}.form", short.join("-")));
+        let form = self.folder.join(packages_form_name(plan));
         let digests: Vec<&str> = plan.packages.iter().map(|i| i.digest.as_str()).collect();
-        let header = format!("{FORM_MARK} packages {}", digests.join("+"));
+        let header = format!("{FORM_MARK} parser {PARSER_REVISION} packages {}", digests.join("+"));
         let began = (self.clock)();
         let mut index = Index::default();
         let result = read_form(&form, &header, &mut |line| add_package_line(&mut index, line));
@@ -276,8 +317,8 @@ impl Library {
     }
 
     fn contents_of(&mut self, image: Image, part: &IndexRef) -> Result<BTreeMap<String, Files>, Stop> {
-        let form = self.folder.join(format!("contents-{}.form", part.digest));
-        let header = format!("{FORM_MARK} contents {}", part.digest);
+        let form = self.folder.join(contents_form_name(part));
+        let header = format!("{FORM_MARK} parser {PARSER_REVISION} contents {}", part.digest);
         let began = (self.clock)();
         let mut files: BTreeMap<String, Files> = BTreeMap::new();
         let result = read_form(&form, &header, &mut |line| add_contents_line(&mut files, line));
@@ -361,6 +402,17 @@ impl Library {
             (None, Ok(())) => Ok(()),
         }
     }
+}
+
+/// The name of the form of the package indexes of a plan: the first digits of each digest.
+fn packages_form_name(plan: &Plan) -> String {
+    let short: Vec<String> = plan.packages.iter().map(IndexRef::short).collect();
+    format!("packages-{}.form", short.join("-"))
+}
+
+/// The name of the form of one contents index.
+fn contents_form_name(part: &IndexRef) -> String {
+    format!("contents-{}.form", part.digest)
 }
 
 fn over(limit: Duration, what: &str) -> String {
@@ -634,7 +686,9 @@ fn read_form(path: &Path, header: &str, on_line: &mut dyn FnMut(&str) -> Result<
 /// A form made in a file of its own and renamed over `path`, with the mode of a private file: a reader finds the old form or the whole
 /// new one. The size of the file.
 fn write_form(path: &Path, header: &str, lines: &mut dyn Iterator<Item = String>) -> Result<u64, String> {
-    let part = path.with_extension(format!("{}.part", std::process::id()));
+    // named by the process and the thread: two threads of one process that write one form write two files
+    let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
+    let part = path.with_extension(format!("{}.{thread}.part", std::process::id()));
     let failed = |e: io::Error| format!("{}: {e}", path.display());
     let made = (|| -> Result<u64, String> {
         let file = private::create(&part).map_err(failed)?;
