@@ -21,7 +21,7 @@ use crate::{
         ImageFit, LayoutKind, ObjectKind, Paragraph, PlaceholderRole, Run, ShapeKind, TextBody, CODE_FONT,
         CODE_SIZE,
     },
-    structure::{default_object_frame, infer_layout, main_role},
+    structure::{infer_layout, main_role},
 };
 
 /// The size of the text of a shape or a text box read from a file (the template has no say there).
@@ -992,9 +992,6 @@ fn build_slide(deck: &mut Deck, doc: SlideDoc, first: bool, stats: &mut Stats) -
                         role: body_role,
                         after_paragraph: body.iter().filter(|p| p.p.runs.iter().any(|r| !r.text.is_empty())).count(),
                     });
-                    if !element.pinned {
-                        element.frame = default_object_frame(layout, size);
-                    }
                     objects.push(element);
                 }
             }
@@ -1006,6 +1003,7 @@ fn build_slide(deck: &mut Deck, doc: SlideDoc, first: bool, stats: &mut Stats) -
         mint_all(deck, &mut element);
         deck.slides[at].elements.push(element);
     }
+    deck.place_objects(at);
     at
 }
 

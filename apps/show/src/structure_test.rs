@@ -2,7 +2,7 @@
 //! the edits that change the structure and keep the rest.
 
 use super::*;
-use crate::model::{Animation, AnimationEffect, ElementKind, ImageFit, Run, SlideSize, TextBody, Theme};
+use crate::model::{Animation, AnimationEffect, ElementKind, Frame, ImageFit, Run, SlideSize, TextBody, Theme};
 
 /// A deck of one slide of `layout`.
 fn deck_of(layout: LayoutKind) -> Deck {

@@ -18,7 +18,7 @@
 use crate::{
     limits::MAX_LIST_LEVEL,
     model::{
-        Align, Anchor, Deck, Element, ElementKind, Frame, LayoutKind, ObjectKind, Paragraph, PlaceholderRole,
+        Align, Anchor, Deck, Element, ElementKind, LayoutKind, ObjectKind, Paragraph, PlaceholderRole,
         ShapeKind, Slide,
     },
 };
@@ -576,29 +576,16 @@ pub fn switch_kind(slide: &mut Slide, element: u64, to: ObjectKind) -> bool {
     slide.element_mut(element).is_some_and(|e| e.switch_kind(to))
 }
 
-/// The frame a new object gets until the template places it: the middle of the text area of the
-/// layout, a third of its height.
-#[must_use]
-pub fn default_object_frame(layout: LayoutKind, deck_size: crate::model::SlideSize) -> Frame {
-    let area = layout
-        .placeholders(deck_size)
-        .into_iter()
-        .find(|s| s.role == main_role(layout))
-        .map_or_else(
-            || Frame::new(120.0, 260.0, deck_size.width() - 240.0, 740.0),
-            |s| s.frame,
-        );
-    Frame::new(area.x + area.w * 0.1, area.y + area.h * 0.3, area.w * 0.8, area.h * 0.4)
-}
-
-/// Adds a new, empty object of `kind` to slide `slide` at `anchor`; returns its id.
+/// Adds a new, empty object of `kind` to slide `slide` at `anchor`, in the slot the template gives
+/// the anchor's role (next to the objects already there); returns its id.
 pub fn insert_object(deck: &mut Deck, slide: usize, anchor: Anchor, kind: ObjectKind) -> Option<u64> {
     let layout = deck.slides.get(slide)?.layout;
-    let frame = default_object_frame(layout, deck.size);
+    let frame = deck.object_slot(layout, anchor.role);
     let id = deck.mint();
     let mut element = Element::new(id, frame, kind.empty());
     element.anchor = Some(anchor);
     deck.slides[slide].elements.push(element);
+    deck.place_objects(slide);
     Some(id)
 }
 
