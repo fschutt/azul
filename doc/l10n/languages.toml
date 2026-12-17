@@ -3,7 +3,8 @@
 # English is the source: it is in the HTML of every page, and no dictionary of it is shipped.
 # A language with `status = "released"` has a dictionary under /i18n/<code>/, and the pages that are
 # listed in `offered.toml` carry the switcher for it. A language with `status = "draft"` is read by
-# the checks and not shipped.
+# the checks and not shipped: its files stay in the repository, a key it lacks is no error, and
+# `azul-doc l10n report` lists what it lacks and what is stale (`stale.toml`). The release ships English and German.
 #
 # `plural` lists the CLDR plural categories of the language that a plural message must write for whole numbers.
 # A rare category (the "many" of French for millions) is left out: the variant marked default takes it.
@@ -33,33 +34,33 @@ plural = ["one", "other"]
 code = "fr"
 native = "Français"
 dir = "ltr"
-status = "released"
+status = "draft"
 plural = ["one", "other"]
 
 [[language]]
 code = "pt-BR"
 native = "Português (Brasil)"
 dir = "ltr"
-status = "released"
+status = "draft"
 plural = ["one", "other"]
 
 [[language]]
 code = "es"
 native = "Español"
 dir = "ltr"
-status = "released"
+status = "draft"
 plural = ["one", "other"]
 
 [[language]]
 code = "it"
 native = "Italiano"
 dir = "ltr"
-status = "released"
+status = "draft"
 plural = ["one", "other"]
 
 [[language]]
 code = "pl"
 native = "Polski"
 dir = "ltr"
-status = "released"
+status = "draft"
 plural = ["one", "few", "many", "other"]

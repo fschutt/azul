@@ -141,3 +141,33 @@ fn the_names_of_the_terms_are_words_no_text_needs_a_key_for() {
     let words = brand_words(&catalog);
     assert!(words.contains("Azul") && words.contains("Az") && words.contains("Drive"), "{words:?}");
 }
+
+#[test]
+fn a_language_that_is_a_draft_is_not_shipped_only_the_released_ones_are_in_the_site() {
+    let languages = format!(
+        "{LANGUAGES}[[language]]\ncode = \"fr\"\nnative = \"Francais\"\nstatus = \"draft\"\nplural = [\"one\", \"other\"]\n"
+    );
+    let html = page(&format!("<a href=\"#m\">{}</a>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    // the draft has a folder with a part of the keys
+    std::fs::create_dir_all(l10n.join("fr")).unwrap();
+    std::fs::write(l10n.join("fr").join("shell.ftl"), "shell-skip = Aller au contenu\n").unwrap();
+    let mut inputs = inputs(&["/"], EN_SHELL);
+    inputs.languages = Languages::parse(&languages).unwrap();
+    let summary = run_with(&site, &l10n, false, &inputs).unwrap();
+    let out = std::fs::read_to_string(site.join("index.html")).unwrap();
+    // the switcher holds English and German, and the boot snippet knows German only
+    assert!(out.contains("data-site-lang=\"en\"") && out.contains("data-site-lang=\"de\""), "{out}");
+    assert!(!out.contains("data-site-lang=\"fr\"") && !out.contains("Francais") && !out.contains("\"fr\""), "{out}");
+    assert!(out.contains("C=[\"de\"]") || out.contains("[\"de\"]"), "{out}");
+    // the folder of the dictionaries holds only German
+    let mut folders: Vec<String> = std::fs::read_dir(site.join("i18n"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    folders.sort();
+    assert_eq!(folders, vec!["de".to_string()]);
+    // and the lines of the build do not mention the draft
+    assert!(summary.lines.iter().all(|l| !l.contains("Francais") && !l.contains(" fr")), "{:?}", summary.lines);
+    assert!(summary.lines.iter().any(|l| l.contains("1 language(s) released")), "{:?}", summary.lines);
+}

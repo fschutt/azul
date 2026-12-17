@@ -115,6 +115,48 @@ struct OfferedFile {
     pages: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct StaleGroup {
+    languages: Vec<String>,
+    #[serde(default)]
+    keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StaleFile {
+    #[serde(default)]
+    group: Vec<StaleGroup>,
+}
+
+/// The keys whose English was reworded after a language was translated (`doc/l10n/stale.toml`), by language code. A draft
+/// language that holds a value for such a key holds the translation of the old English: the report lists it as stale. A
+/// language that is released has none (the check refuses it): the file loses a language when its values are up to date.
+pub fn parse_stale(text: &str) -> Result<std::collections::BTreeMap<String, BTreeSet<String>>, Vec<String>> {
+    let file: StaleFile = toml::from_str(text).map_err(|e| vec![format!("stale.toml is not readable: {e}")])?;
+    let mut problems = Vec::new();
+    let mut out: std::collections::BTreeMap<String, BTreeSet<String>> = std::collections::BTreeMap::new();
+    for group in file.group {
+        for key in &group.keys {
+            if !super::catalog::is_key(key) {
+                problems.push(format!("`{key}` is not a key"));
+            }
+        }
+        for code in &group.languages {
+            let keys = out.entry(code.clone()).or_default();
+            for key in &group.keys {
+                if !keys.insert(key.clone()) {
+                    problems.push(format!("`{key}` is listed twice for {code}"));
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(problems)
+    }
+}
+
 /// The pages that are offered, by address: `/`, `/storage`.
 pub fn parse_offered(text: &str) -> Result<BTreeSet<String>, Vec<String>> {
     let file: OfferedFile = toml::from_str(text).map_err(|e| vec![format!("offered.toml is not readable: {e}")])?;

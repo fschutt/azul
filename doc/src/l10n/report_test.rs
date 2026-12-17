@@ -101,3 +101,11 @@ fn a_name_in_a_value_is_written_as_a_term() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("shell-a") && found[0].contains("{ -azul }"), "{found:?}");
 }
+
+#[test]
+fn a_language_holds_the_stale_keys_it_has_a_value_for() {
+    let stale: BTreeSet<String> = ["shell-c", "shell-d", "shell-zz"].iter().map(|k| k.to_string()).collect();
+    let fr = catalog("fr", "shell-c = Telecharger\nshell-b = { $n } choses\n");
+    assert_eq!(stale_keys(Some(&stale), &fr), vec!["shell-c".to_string()]);
+    assert!(stale_keys(None, &fr).is_empty());
+}

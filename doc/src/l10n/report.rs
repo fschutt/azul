@@ -100,6 +100,14 @@ fn contains_word(text: &str, word: &str) -> bool {
     false
 }
 
+/// The keys of `stale` (those of one language) that the language holds a value for: translations of English that was
+/// reworded since.
+pub fn stale_keys(stale: Option<&BTreeSet<String>>, other: &Catalog) -> Vec<String> {
+    stale
+        .map(|keys| keys.iter().filter(|key| other.messages.contains_key(key.as_str())).cloned().collect())
+        .unwrap_or_default()
+}
+
 /// Compares `other` with `english`. `extra_ok` are the keys that exist outside the files of English (mirrors).
 pub fn compare(english: &Catalog, other: &Catalog, extra_ok: &BTreeSet<String>) -> Parity {
     let mut parity = Parity::default();

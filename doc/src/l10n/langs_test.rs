@@ -42,3 +42,21 @@ fn the_offered_pages_are_addresses() {
     }
     assert!(parse_offered(&offered_text()).is_ok());
 }
+
+#[test]
+fn the_stale_keys_are_listed_by_language() {
+    let text = "[[group]]\nlanguages = [\"fr\", \"pl\"]\nkeys = [\"pp-ci-f1-text\", \"front-faq-3-a\"]\n\
+                [[group]]\nlanguages = [\"fr\"]\nkeys = [\"shell-skip\"]\n";
+    let stale = parse_stale(text).unwrap();
+    assert_eq!(stale["fr"].len(), 3);
+    assert_eq!(stale["pl"].len(), 2);
+    assert!(!stale.contains_key("de"));
+    assert!(parse_stale("").unwrap().is_empty());
+    for bad in [
+        "[[group]]\nlanguages = [\"fr\"]\nkeys = [\"Not A Key\"]",
+        "[[group]]\nlanguages = [\"fr\", \"fr\"]\nkeys = [\"a-b\"]",
+        "group = 3",
+    ] {
+        assert!(parse_stale(bad).is_err(), "{bad}");
+    }
+}

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! azul-doc l10n check                    every file of doc/l10n/ parses, the languages hold against English
-//! azul-doc l10n report [--lang <code>]   what a language lacks, what it leaves as English, what is long
+//! azul-doc l10n report [--lang <code>]   what a language lacks, what it leaves as English, what is long, what is stale
 //! azul-doc l10n build --site <folder>    the dictionaries and i18n.js of the released languages
 //! azul-doc l10n sync-mirrors             writes doc/l10n/en/nav.ftl from the site map (the English stays in the map)
 //! ```
@@ -40,10 +40,27 @@ fn load(project_root: &Path) -> anyhow::Result<(Languages, Catalog, Vec<Catalog>
     Ok((languages, english, others))
 }
 
+/// The keys whose English was reworded after a language was translated, by language (`doc/l10n/stale.toml`).
+fn load_stale(project_root: &Path) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
+    let path = project_root.join("doc").join("l10n").join("stale.toml");
+    match fs::read_to_string(&path) {
+        Ok(text) => langs::parse_stale(&text).map_err(|p| anyhow::anyhow!("stale.toml:\n  {}", p.join("\n  "))),
+        Err(_) => Ok(BTreeMap::new()),
+    }
+}
+
 /// `l10n check`.
 fn check(project_root: &Path) -> anyhow::Result<()> {
     let (languages, english, others) = load(project_root)?;
     let mut errors: Vec<String> = english.problems.clone();
+    let stale = load_stale(project_root)?;
+    for (code, keys) in &stale {
+        for key in keys {
+            if english.message(key).is_none() {
+                errors.push(format!("stale.toml: `{key}` ({code}) is no key of English"));
+            }
+        }
+    }
     errors.extend(report::brand_literals(&english));
     if let Some(en) = languages.get("en") {
         errors.extend(report::plural_problems(&english, en));
@@ -67,7 +84,10 @@ fn check(project_root: &Path) -> anyhow::Result<()> {
         );
         errors.extend(parity.errors);
         if language.status == "released" {
+            // a language that ships is complete and up to date: every key is there, none is the translation of old English
             errors.extend(parity.missing.iter().map(|k| format!("{}/{k}: missing in a released language", other.lang)));
+            let held = report::stale_keys(stale.get(&other.lang), other);
+            errors.extend(held.iter().map(|k| format!("{}/{k}: stale in a released language (reworded English)", other.lang)));
         }
     }
     if errors.is_empty() {
@@ -81,6 +101,7 @@ fn check(project_root: &Path) -> anyhow::Result<()> {
 /// `l10n report`.
 fn report_cmd(project_root: &Path, only: Option<&str>) -> anyhow::Result<()> {
     let (languages, english, others) = load(project_root)?;
+    let stale = load_stale(project_root)?;
     for other in &others {
         if only.is_some_and(|code| code != other.lang) {
             continue;
@@ -88,6 +109,12 @@ fn report_cmd(project_root: &Path, only: Option<&str>) -> anyhow::Result<()> {
         let Some(language) = languages.get(&other.lang) else { continue };
         let parity = report::compare(&english, other, &BTreeSet::new());
         println!("== {} ({}): {} of {} key(s)", other.lang, language.status, other.messages.len(), english.messages.len());
+        // a draft language holds the translation of the English of its day: a reworded key is stale in it
+        let held = report::stale_keys(stale.get(&other.lang), other);
+        for key in &held {
+            println!("  stale: {key}");
+        }
+        println!("  summary: {} missing, {} stale, {} extra", parity.missing.len(), held.len(), parity.extra.len());
         for key in &parity.missing {
             println!("  missing: {key}");
         }
@@ -254,6 +281,10 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cli_test.rs"]
+mod cli_test;
 
 /// `azul-doc l10n ...`.
 pub fn run(args: &[&str], project_root: &Path) -> anyhow::Result<()> {
