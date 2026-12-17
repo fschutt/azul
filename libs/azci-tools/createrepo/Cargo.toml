@@ -1,0 +1,23 @@
+[package]
+name = "azci-createrepo"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "createrepo_c DIR for the tool store: the repodata of a folder of rpm files, written with rpmrepo_metadata 0.9.1"
+publish = false
+
+[[bin]]
+name = "createrepo_c"
+path = "src/main.rs"
+
+[dependencies]
+rpmrepo_metadata = { version = "=0.9.1", default-features = false, features = ["read_rpm"] }
+
+[dev-dependencies]
+rpm = { version = "=0.30.2", default-features = false, features = ["payload"] }
+
+[profile.release]
+opt-level = "s"
+
+# The crate stands alone: its own Cargo.lock pins the versions that the tool is built from.
+[workspace]

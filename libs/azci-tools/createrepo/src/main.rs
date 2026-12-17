@@ -1,0 +1,203 @@
+//! createrepo_c: the repodata of a folder of rpm files, a tool of the AzCI tool store.
+//!
+//!   createrepo_c [-q] [--general-compress-type gz|bz2|xz|zstd] [--simple-md-filenames] DIR
+//!
+//! The program reads every `.rpm` file below DIR (the folder `repodata` is left out) with rpmrepo_metadata 0.9.1 and writes
+//! `DIR/repodata/` with primary.xml, filelists.xml, other.xml and repomd.xml. The checksums are sha256, the compression of the
+//! metadata files is zstd unless `--general-compress-type` names another one. The metadata files carry the simple names
+//! (primary.xml.zst and so on); repomd.xml lists each one with its checksum, which dnf and zypper follow. The old metadata files of `DIR/repodata` are replaced.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use rpmrepo_metadata::{CompressionType, Package, PackageFileOptions, RepositoryOptions, RepositoryWriter};
+
+const NAME: &str = "createrepo_c";
+const RPMREPO_VERSION: &str = "0.9.1";
+
+/// The version line, on standard output.
+fn version_line() -> String {
+    format!("{NAME} (azci-createrepo {}, rpmrepo_metadata {RPMREPO_VERSION})", env!("CARGO_PKG_VERSION"))
+}
+
+/// The help, on standard output.
+fn help() -> String {
+    format!(
+        "usage: {NAME} [-q] [--general-compress-type gz|bz2|xz|zstd] [--simple-md-filenames] DIR\n\
+         DIR is a folder with rpm files; the program writes DIR/repodata (primary, filelists, other, repomd) with sha256 checksums, zstd by default.\n\
+         {NAME} --version prints the version."
+    )
+}
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    dir: Option<String>,
+    quiet: bool,
+    simple_names: bool,
+    compression: CompressionType,
+    version: bool,
+    help: bool,
+}
+
+fn compression_named(name: &str) -> Result<CompressionType, String> {
+    match name {
+        "gz" | "gzip" => Ok(CompressionType::Gzip),
+        "bz2" | "bzip2" => Ok(CompressionType::Bz2),
+        "xz" => Ok(CompressionType::Xz),
+        "zstd" => Ok(CompressionType::Zstd),
+        other => Err(format!("{NAME}: the compression {other} is not known; the types are gz, bz2, xz and zstd")),
+    }
+}
+
+/// `path` joined to `pwd` when `path` is relative and `pwd` is an absolute folder; any other path as it is.
+fn join_pwd(path: &str, pwd: Option<&std::ffi::OsStr>) -> PathBuf {
+    match pwd.map(Path::new) {
+        Some(folder) if !Path::new(path).is_absolute() && folder.is_absolute() => folder.join(path),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The path as the program opens it. A WASI program has no working folder of its own, so a relative path is joined to $PWD, which
+/// bash sets for every program it starts. Other targets open the path as it is.
+fn open_path(path: &str) -> PathBuf {
+    if cfg!(target_os = "wasi") {
+        join_pwd(path, env::var_os("PWD").as_deref())
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+fn parse(args: &[String]) -> Result<Asked, String> {
+    let mut asked = Asked { dir: None, quiet: false, simple_names: false, compression: CompressionType::Zstd, version: false, help: false };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-q" | "--quiet" | "-v" | "--verbose" | "--no-database" | "--database" => asked.quiet |= arg == "-q" || arg == "--quiet",
+            "--simple-md-filenames" => asked.simple_names = true,
+            "--version" => asked.version = true,
+            "--help" | "-h" => asked.help = true,
+            "--general-compress-type" => {
+                i += 1;
+                let name = args.get(i).ok_or_else(|| format!("{NAME}: --general-compress-type takes a value"))?;
+                asked.compression = compression_named(name)?;
+            }
+            _ if arg.starts_with("--general-compress-type=") => asked.compression = compression_named(&arg["--general-compress-type=".len()..])?,
+            _ if arg.starts_with('-') => {
+                return Err(format!("{NAME}: the option {arg} is not part of this tool; the options are -q, --general-compress-type and --simple-md-filenames"));
+            }
+            _ if asked.dir.is_some() => return Err(format!("{NAME}: one folder at a time, got {} and {arg}", asked.dir.as_deref().unwrap_or(""))),
+            _ => asked.dir = Some(arg.to_string()),
+        }
+        i += 1;
+    }
+    Ok(asked)
+}
+
+/// Every `.rpm` file below `dir`, the folder `repodata` left out, sorted.
+fn find_rpms(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(folder) = open.pop() {
+        let entries = fs::read_dir(&folder).map_err(|e| format!("{NAME}: cannot read {}: {e}", folder.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{NAME}: cannot read {}: {e}", folder.display()))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| format!("{NAME}: {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                if path.file_name().is_some_and(|n| n != "repodata") {
+                    open.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rpm") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The path of `file` below `dir`, with `/` between the parts, as the `location_href` of a package.
+fn href_of(dir: &Path, file: &Path) -> String {
+    let relative = file.strip_prefix(dir).unwrap_or(file);
+    relative.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+}
+
+/// Removes the metadata files of an earlier run from `repodata`, so the new files are the only ones there.
+fn clear_old_metadata(repodata: &Path) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(repodata) else { return Ok(()) };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let metadata = ["primary.xml", "filelists.xml", "other.xml", "repomd.xml"].iter().any(|m| name == *m || name.contains(&format!("-{m}")) || name.starts_with(&format!("{m}.")));
+        if metadata && entry.file_type().is_ok_and(|t| t.is_file()) {
+            fs::remove_file(entry.path()).map_err(|e| format!("{NAME}: cannot remove {}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the repodata of `dir`; the result is the number of packages.
+fn make_repo(dir: &Path, compression: CompressionType, simple_names: bool) -> Result<usize, String> {
+    let rpms = find_rpms(dir)?;
+    if rpms.is_empty() {
+        return Err(format!("{NAME}: no .rpm file below {}", dir.display()));
+    }
+    let mut packages = Vec::with_capacity(rpms.len());
+    for rpm in &rpms {
+        let options = PackageFileOptions { location_href: Some(href_of(dir, rpm)), ..Default::default() };
+        let package = Package::from_file_with_options(rpm, options).map_err(|e| format!("{NAME}: {}: {e}", rpm.display()))?;
+        packages.push(package);
+    }
+    clear_old_metadata(&dir.join("repodata"))?;
+    let options = RepositoryOptions::default().compression_type(compression).simple_metadata_filenames(simple_names);
+    let mut writer = RepositoryWriter::new_with_options(dir, packages.len(), options).map_err(|e| format!("{NAME}: {e}"))?;
+    for package in &packages {
+        writer.add_package(package).map_err(|e| format!("{NAME}: {e}"))?;
+    }
+    writer.finish().map_err(|e| format!("{NAME}: {e}"))?;
+    Ok(packages.len())
+}
+
+/// What the program does: the text for standard output, or the message of a failed run.
+fn run(args: &[String]) -> Result<String, String> {
+    let asked = parse(args)?;
+    if asked.version {
+        return Ok(version_line());
+    }
+    if asked.help || asked.dir.is_none() {
+        return Ok(help());
+    }
+    let dir = open_path(asked.dir.as_deref().unwrap_or("."));
+    if !dir.is_dir() {
+        return Err(format!("{NAME}: {} is not a folder", dir.display()));
+    }
+    let count = make_repo(&dir, asked.compression, asked.simple_names)?;
+    if asked.quiet {
+        return Ok(String::new());
+    }
+    Ok(format!("{NAME}: {count} packages written to {}", dir.join("repodata").display()))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        Ok(text) => {
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;
