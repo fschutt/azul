@@ -784,7 +784,7 @@ impl Launcher for Spawner {
         let name = slug(&entry.id);
         let art = self.art(&entry.id);
         fs::create_dir_all(&art).map_err(|e| format!("{}: {e}", art.display()))?;
-        let create = |suffix: &str| fs::File::create(self.dir.join(format!("{name}.{suffix}"))).map_err(|e| format!("{name}.{suffix}: {e}"));
+        let create = |suffix: &str| crate::private::create(&self.dir.join(format!("{name}.{suffix}"))).map_err(|e| format!("{name}.{suffix}: {e}"));
         let (log, report) = (create("log")?, create("json")?);
         let code = self.dir.join(format!("{name}.code"));
         let mut command = Command::new(&self.exe);
@@ -820,7 +820,7 @@ impl Launcher for Spawner {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let child = command.spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
-        let _ = fs::write(self.dir.join(format!("{name}.pid")), child.id().to_string());
+        let _ = crate::private::write(&self.dir.join(format!("{name}.pid")), child.id().to_string());
         Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art }))
     }
 }
@@ -981,7 +981,7 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
     };
     if !options.dry {
-        let _ = fs::write(dir.join("run.pid"), std::process::id().to_string());
+        let _ = crate::private::write(&dir.join("run.pid"), std::process::id().to_string());
     }
     let (root, tree) = match &options.reference {
         Some(reference) => {
@@ -1125,7 +1125,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     let wall = began.elapsed().as_secs();
     let document = summary_json(run, &label, &entries, &done, wall);
     let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
-    let _ = fs::write(dir.join("run.json"), format!("{text}\n"));
+    let _ = crate::private::write(&dir.join("run.json"), format!("{text}\n"));
     if options.json {
         crate::say(&text);
     } else {
@@ -1185,7 +1185,7 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
             system::kill_group(pid);
         }
     }
-    fs::write(dir.join("cancelled"), "").map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::private::write(&dir.join("cancelled"), "").map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(stopped)
 }
 

@@ -345,11 +345,11 @@ impl Store {
         };
         if let Some(root) = var("AZCI_HOME") {
             let root = std::path::absolute(root).map_err(|e| format!("AZCI_HOME: {e}"))?;
-            return Ok(Store { root });
+            return Store::open_at(root);
         }
         if cfg!(windows) {
             if let Some(data) = var("LOCALAPPDATA").or_else(|| var("APPDATA")) {
-                return Ok(Store { root: data.join("AzCI") });
+                return Store::open_at(data.join("AzCI"));
             }
         }
         let home = var("HOME").ok_or("HOME is not set: set AZCI_HOME")?;
@@ -360,6 +360,12 @@ impl Store {
                 .unwrap_or_else(|| home.join(".local/share"))
                 .join("azci")
         };
+        Store::open_at(root)
+    }
+
+    /// The store in a folder: made with mode 0700 when it is missing, and refused when other accounts can write in it.
+    pub fn open_at(root: PathBuf) -> Result<Store, String> {
+        crate::private::open_root(&root)?;
         Ok(Store { root })
     }
 
@@ -405,7 +411,7 @@ impl Store {
 
     /// A new job folder under a code that no job has.
     pub fn create(&self, spec: &Spec) -> io::Result<Job> {
-        fs::create_dir_all(self.jobs_dir())?;
+        crate::private::make_folder(&self.jobs_dir())?;
         let mut tries = 0;
         let job = loop {
             let code = Code::draw(&|code| self.job_at(code).dir.exists()).map_err(io::Error::other)?;
@@ -418,11 +424,11 @@ impl Store {
             }
         };
         fs::create_dir(job.work())?;
-        fs::write(job.dir.join("spec"), spec.to_text())?;
+        crate::private::write(&job.dir.join("spec"), spec.to_text())?;
         let made = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        fs::write(job.dir.join("queued"), made.as_millis().to_string())?;
-        fs::write(job.dir.join("made"), made.as_nanos().to_string())?;
-        fs::write(job.log_path(), "")?;
+        crate::private::write(&job.dir.join("queued"), made.as_millis().to_string())?;
+        crate::private::write(&job.dir.join("made"), made.as_nanos().to_string())?;
+        crate::private::write(&job.log_path(), "")?;
         job.write_state(&State::new(Status::Preparing))?;
         Ok(job)
     }
@@ -490,7 +496,7 @@ impl Job {
             return bytes;
         }
         let bytes = folder_bytes(&self.work());
-        let _ = fs::write(kept, bytes.to_string());
+        let _ = crate::private::write(&kept, bytes.to_string());
         bytes
     }
 
@@ -498,7 +504,7 @@ impl Job {
     /// and `logs` still answer.
     pub fn remove_work(&self, why: &str) -> io::Result<()> {
         fs::remove_dir_all(self.work())?;
-        fs::write(self.dir.join("work-removed"), format!("{why}\n"))
+        crate::private::write(&self.dir.join("work-removed"), format!("{why}\n"))
     }
 
     /// Why the work folder is gone, when `remove_work` took it.
@@ -532,7 +538,7 @@ impl Job {
     /// Replaces a file in one step, so that a reader never sees half of it.
     fn replace(&self, name: &str, text: &str) -> io::Result<()> {
         let new = self.dir.join(format!("{name}.{}", std::process::id()));
-        fs::write(&new, text)?;
+        crate::private::write(&new, text)?;
         fs::rename(new, self.dir.join(name))
     }
 
@@ -584,7 +590,7 @@ impl Job {
         if size == 0 || fs::metadata(self.marks_path()).map_or(0, |m| m.len()) > MOST_NOTE_BYTES || size <= self.last_marked() {
             return;
         }
-        if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(self.marks_path()) {
+        if let Ok(mut file) = crate::private::append(&self.marks_path()) {
             let _ = writeln!(file, "{size} {}", now_ms());
         }
     }
@@ -596,7 +602,7 @@ impl Job {
     }
 
     pub fn request_cancel(&self) -> io::Result<()> {
-        fs::write(self.dir.join("cancel"), "")
+        crate::private::write(&self.dir.join("cancel"), "")
     }
 
     pub fn cancel_requested(&self) -> bool {

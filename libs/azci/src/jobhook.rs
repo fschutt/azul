@@ -458,7 +458,7 @@ fn pending_dir(store: &Store) -> PathBuf {
 fn write_durable(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut file = fs::File::create(&tmp).map_err(failed)?;
+    let mut file = crate::private::create(&tmp).map_err(failed)?;
     file.write_all(text.as_bytes()).map_err(failed)?;
     file.sync_all().map_err(failed)?;
     drop(file);
@@ -477,7 +477,7 @@ pub fn write_intent(store: &Store, job: &Job, intent: &Intent) -> Result<(), Str
     fs::create_dir_all(hooks_dir(job)).map_err(|e| format!("{}: {e}", hooks_dir(job).display()))?;
     fs::create_dir_all(pending_dir(store)).map_err(|e| format!("{}: {e}", pending_dir(store).display()))?;
     write_durable(&intent_path(job), &intent.to_text())?;
-    fs::write(pending_dir(store).join(job.code.to_string()), "").map_err(|e| format!("{}: {e}", pending_dir(store).display()))
+    crate::private::write(&pending_dir(store).join(job.code.to_string()), "").map_err(|e| format!("{}: {e}", pending_dir(store).display()))
 }
 
 fn read_intent(job: &Job) -> Option<Intent> {
@@ -485,7 +485,7 @@ fn read_intent(job: &Job) -> Option<Intent> {
 }
 
 fn note_to_log(job: &Job, line: &str) {
-    if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(hooks_dir(job).join("log")) {
+    if let Ok(mut file) = crate::private::append(&hooks_dir(job).join("log")) {
         let _ = writeln!(file, "{line}");
     }
 }
@@ -597,7 +597,7 @@ impl Real {
         if !agentcfg::valid_run(run) {
             return Err("the name of the run is not one that mini-cc is given".to_string());
         }
-        let out = fs::OpenOptions::new().append(true).create(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let out = crate::private::append(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.mini_cc);
         command.arg("send").arg(run).arg(text).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
@@ -653,7 +653,7 @@ impl Effects for Real {
             return self.send_to_mini_cc(session, cwd, text, log);
         }
         // the form of claude 2.1.347, read from its --help (no session was started): `claude --resume <session-id> -p <prompt>`
-        let out = fs::OpenOptions::new().append(true).create(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let out = crate::private::append(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.claude);
         command.arg("--resume").arg(session).arg("-p").arg(text).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
@@ -785,7 +785,7 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
         return Delivery::Gone;
     }
     let digest = digest_text(cx.store, job, &state, event);
-    let _ = fs::write(digest_path(job), format!("{}\n{digest}\n{}\n", event.name(), tail_text(cx.store, job, &state)));
+    let _ = crate::private::write(&digest_path(job), format!("{}\n{digest}\n{}\n", event.name(), tail_text(cx.store, job, &state)));
     let mut notes: Vec<String> = Vec::new();
     if action == Some(Action::Resume) {
         let session = intent.session.clone().unwrap_or_default();
@@ -831,7 +831,7 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     for note in &notes {
         record.push_str(&format!("result={}\n", one_line(note)));
     }
-    let _ = fs::write(claim_path(job), record);
+    let _ = crate::private::write(&claim_path(job), record);
     let _ = fs::rename(claim_path(job), delivered_path(job));
     let _ = fs::remove_file(pending_dir(cx.store).join(job.code.to_string()));
     Delivery::Done
@@ -844,13 +844,13 @@ fn note_once(job: &Job, line: &str) {
         return;
     }
     note_to_log(job, line);
-    let _ = fs::write(last, line);
+    let _ = crate::private::write(&last, line);
 }
 
 /// The wish stays, with the count that was raised, and a line in the log of the job.
 fn keep_for_later(job: &Job, intent: &Intent, why: &str) -> Delivery {
     note_once(job, why);
-    let _ = fs::write(claim_path(job), intent.to_text());
+    let _ = crate::private::write(&claim_path(job), intent.to_text());
     if fs::rename(claim_path(job), intent_path(job)).is_err() {
         return Delivery::Gone;
     }
@@ -882,7 +882,7 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
     if !script.is_file() {
         return format!("exec {}: there is no such script, nothing ran", script.display());
     }
-    let out = match fs::OpenOptions::new().append(true).create(true).open(hooks_dir(job).join("script.out")) {
+    let out = match crate::private::append(&hooks_dir(job).join("script.out")) {
         Ok(f) => f,
         Err(e) => return format!("exec {}: {e}", script.display()),
     };
@@ -1011,7 +1011,7 @@ pub fn supervise(cx: &Cx, job: &Job, clock: &dyn Clock) -> Delivery {
             let state = job.state();
             let ran = now.saturating_sub(state.started_ms);
             if state.status == Status::Running && state.started_ms > 0 && ran > limit.saturating_mul(1000) && !timed_out_path(job).exists() {
-                let _ = fs::write(timed_out_path(job), "");
+                let _ = crate::private::write(&timed_out_path(job), "");
                 cx.effects.cancel(job);
             }
         }
@@ -1119,7 +1119,7 @@ fn resume_pulse(cx: &Cx, job: &Job, intent: &Intent, done: u32, text: &str, now:
 /// A look or a wake of a job that runs: the answer is written to `hooks/<event>`, then what the hooks say is done.
 fn pulse_fire(cx: &Cx, job: &Job, intent: &Intent, event: Event, now: u64, pulse: &mut Pulse) {
     let digest = pulse_digest(cx.store, job, event, intent, now);
-    let _ = fs::write(hooks_dir(job).join(event.name()), format!("{now}\n{digest}\n"));
+    let _ = crate::private::write(&hooks_dir(job).join(event.name()), format!("{now}\n{digest}\n"));
     let mut notes: Vec<String> = Vec::new();
     match intent.hooks.action_for(event) {
         Some(Action::Resume) => {

@@ -83,6 +83,7 @@ mod nodehome;
 mod nodes;
 mod offload;
 mod pack;
+mod private;
 #[cfg(feature = "gui")]
 mod password_vault;
 mod profile;
@@ -210,6 +211,10 @@ fn command(args: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     let store = Store::open_default()?;
+    // the node folder holds the keys, the tool database and the compiled modules of Wasmer: the user alone opens it
+    if let Ok(node) = nodehome::node_dir() {
+        private::open_root(&node)?;
+    }
     // a job that ended while no azci was there to deliver its hook is delivered now, once
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
