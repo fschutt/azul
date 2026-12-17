@@ -1021,15 +1021,12 @@ fn unescape_field(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// Writes a kept listing (its folder made first), through a temporary file beside it: a
+/// Writes a kept listing (its folder made on the way), through a temporary file beside it: a
 /// reader never sees half a file. An empty tag counts as none.
 ///
 /// # Errors
 /// The cache folder or the file could not be written.
 pub fn write_listing(path: &Path, listing: &CachedListing) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
     let mut text = Vec::new();
     writeln!(
         text,
@@ -1048,8 +1045,9 @@ pub fn write_listing(path: &Path, listing: &CachedListing) -> io::Result<()> {
         )?;
     }
     // A cache that reads itself back (a damaged one is none): the rename only, no sync of the
-    // file nor of the folder; a reader never sees half a file.
-    azul_storage::durable::replace_cache(path, &text)
+    // file nor of the folder; a reader never sees half a file. The names of the user's files are
+    // in it: the file is `rw-------` and the folders made for it `rwx------`.
+    azul_storage::durable::replace_cache_private(path, &text)
 }
 
 /// A kept listing read back; `None` when there is none, or it is of another format or damaged.
