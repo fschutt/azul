@@ -88,7 +88,17 @@ fn check(project_root: &Path) -> anyhow::Result<()> {
         errors.extend(parity.errors);
         if language.status == "released" {
             // a language that ships is complete and up to date: every key is there, none is the translation of old English
-            errors.extend(parity.missing.iter().map(|k| format!("{}/{k}: missing in a released language", other.lang)));
+            // the texts of the prepared pages (areas `pages-*`) may lack: the page shows English there, and the count is told
+            let (prepared, missing): (Vec<&String>, Vec<&String>) =
+                parity.missing.iter().partition(|k| report::is_prepared_key(&english, k));
+            errors.extend(missing.iter().map(|k| format!("{}/{k}: missing in a released language", other.lang)));
+            if !prepared.is_empty() {
+                println!(
+                    "{}: {} key(s) of the prepared pages have no text yet, those pages show English there",
+                    other.lang,
+                    prepared.len()
+                );
+            }
             let held = report::stale_keys(stale.get(&other.lang), other);
             errors.extend(held.iter().map(|k| format!("{}/{k}: stale in a released language (reworded English)", other.lang)));
         }
@@ -273,6 +283,13 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
         "app-workspace",
         "The section of the app of the suite on the front page, from the copy of the app in api.json.",
         &suite,
+        &english.terms,
+    )?;
+    write_area(
+        &doc_dir,
+        "apppages",
+        "The sections of the pages of the apps, from the copy of the apps in api.json.",
+        &crate::docgen::app_copy::page_entries(&map, &|package: &str| copies.get(package)),
         &english.terms,
     )?;
     write_area(

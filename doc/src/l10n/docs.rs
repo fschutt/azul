@@ -65,6 +65,64 @@ pub fn read(english: &Path, code: &str) -> io::Result<Document> {
     Ok(Document { text: fs::read_to_string(english)?, lang: "en".to_string() })
 }
 
+/// The classes of the elements that hold a long document of a page, whatever the page is: the text of the API reference
+/// (`doc-block`, the summary of a widget, and the lists of the API that a widget uses), the documents and the readme of an app, the notes of a release,
+/// the pages of a product's documents.
+static DOCUMENT_CLASSES: [&str; 11] = [
+    "doc-block",
+    "app-docs",
+    "app-readme",
+    "app-release-notes",
+    "pd-content",
+    "pd-toc",
+    "docs-card-file",
+    "wg-related",
+    "wg-events",
+    "wg-sum",
+    "wg-note",
+];
+
+/// The classes of the long documents of the page at `address`: the ones of every page, and `docs-content` and the title where the
+/// page is a chapter of the guide.
+fn island_classes(address: &str) -> Vec<&'static str> {
+    let mut classes: Vec<&'static str> = DOCUMENT_CLASSES.to_vec();
+    if in_folder(address, "/ui/guide") {
+        classes.extend(["docs-content", "docs-hero"]);
+    }
+    classes
+}
+
+/// Whether `address` is the page `folder` or one below it.
+fn in_folder(address: &str, folder: &str) -> bool {
+    address == folder || address.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The page with `data-i18n-en` on each element that holds a long document: its text is English until a translation of the
+/// document exists (`doc/l10n/DOCS.md`), and no key is made for it.
+pub fn mark_islands(address: &str, html: &str) -> String {
+    use super::scan::{attr, scan, Ev};
+    let classes = island_classes(address);
+    // the title of a page of the reference or the guide is a name of a document
+    let title_is_english = in_folder(address, "/ui/api") || in_folder(address, "/ui/guide");
+    let mut inserts: Vec<usize> = Vec::new();
+    for event in scan(html) {
+        if let Ev::Open { name, ins, attrs, void: false, .. } = event {
+            if attrs.iter().any(|a| a.name == "data-i18n-en") {
+                continue;
+            }
+            let by_class = attr(&attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| classes.contains(&t)));
+            if by_class || (title_is_english && name == "title") {
+                inserts.push(ins);
+            }
+        }
+    }
+    let mut out = html.to_string();
+    for at in inserts.into_iter().rev() {
+        out.insert_str(at, " data-i18n-en");
+    }
+    out
+}
+
 /// The English documents of a checkout, by group: the guide, the documents of the products and of the tools.
 pub fn documents(project_root: &Path) -> Vec<(String, PathBuf)> {
     let doc = project_root.join("doc");

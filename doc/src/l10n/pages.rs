@@ -58,6 +58,7 @@ pub fn read_site(site: &Path, english: &Catalog) -> anyhow::Result<Vec<SitePage>
             continue;
         }
         let resolved = if text.contains(OPEN) { resolve_page(&text, english).html } else { text };
+        let resolved = super::docs::mark_islands(&address, &resolved);
         let keyed = autokey::key_page(&resolved, english, &brands);
         out.push(SitePage { address, resolved, keyed });
     }

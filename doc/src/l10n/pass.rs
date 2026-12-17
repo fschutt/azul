@@ -133,6 +133,8 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
     let mut offered_seen: BTreeSet<String> = BTreeSet::new();
     let mut offered_areas: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut pages_total = 0usize;
+    let mut prepared_pages = 0usize;
+    let mut prepared_missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut with_tokens = 0usize;
     let mut unmarked_total = 0usize;
     let mut missing_mirrors = 0usize;
@@ -158,9 +160,12 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             continue;
         }
         let mut html = text.clone();
+        if is_offered {
+            html = super::docs::mark_islands(&address, &html);
+        }
         let mut page_use = Use::default();
         if has_keys {
-            let resolved = resolve_page(&text, english);
+            let resolved = resolve_page(&html, english);
             for problem in &resolved.problems {
                 problems.push(format!("{rel}: {problem}"));
             }
@@ -205,6 +210,12 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         }
         used_keys.extend(page_keys.iter().cloned());
         if is_offered {
+            // a page the offer lists itself is translated in every released language; a page that only a prefix covers is
+            // prepared: its texts are keys, and a key a language lacks shows its English
+            let strict = offered.contains(&address);
+            if !strict {
+                prepared_pages += 1;
+            }
             offered_seen.insert(address.clone());
             let left = tree::unmarked(&html, &brands);
             unmarked_total += left.len();
@@ -226,7 +237,10 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             for language in &released {
                 let Some(catalog) = catalogs.get(&language.code) else { continue };
                 let missing: Vec<&String> = page_keys.iter().filter(|k| !catalog.messages.contains_key(*k)).collect();
-                if !missing.is_empty() {
+                if !missing.is_empty() && !strict {
+                    // a page that is only prepared shows English where its language has no text yet
+                    prepared_missing.entry(language.code.clone()).or_default().extend(missing.iter().map(|k| (*k).clone()));
+                } else if !missing.is_empty() {
                     let shown: Vec<&str> = missing.iter().take(6).map(|k| k.as_str()).collect();
                     problems.push(format!(
                         "{rel}: offered in {}, and {} key(s) are not translated: {}",
@@ -263,8 +277,9 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
                 }
             }
         }
-        for address in offered {
-            if !released.is_empty() && !address.ends_with(langs::BELOW) && !offered_seen.contains(address) {
+        for entry in offered {
+            let address = entry.strip_prefix(langs::PREPARED).unwrap_or(entry);
+            if !released.is_empty() && !entry.ends_with(langs::BELOW) && !offered_seen.contains(address) {
                 problems.push(format!("offered.toml lists {address}, and the site has no such page"));
             }
         }
@@ -284,6 +299,13 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         used_keys.len(),
         offered_seen.len()
     ));
+    if prepared_pages > 0 {
+        let lacks: Vec<String> = prepared_missing.iter().map(|(code, keys)| format!("{code} lacks {} key(s)", keys.len())).collect();
+        lines.push(format!(
+            "l10n: {prepared_pages} page(s) are prepared (every text is a key), the rest shows English{}",
+            if lacks.is_empty() { String::new() } else { format!(": {}", lacks.join(", ")) }
+        ));
+    }
     near.sort();
     // the six pages that are nearest to being offered show their texts, the others a few
     for (at, (count, rel, first)) in near.iter().take(14).enumerate() {

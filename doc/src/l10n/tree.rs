@@ -78,9 +78,13 @@ pub fn has_words(text: &str, brands: &BTreeSet<String>) -> bool {
         .any(|w| !brands.contains(w.as_str()) && !is_name_like(w))
 }
 
-/// Whether an element holds a command of a terminal panel (`<span class="command">`): what a person types is no text of the page.
+/// Whether an element holds code that a page shows: a command of a terminal panel (`<span class="command">`) or a name of the
+/// API reference (`data-raw`, `data-k`, `data-self`), or anything a generator marks with `data-i18n-code`. What a person types and
+/// what a program calls is no text of the page.
 pub(super) fn is_command(attrs: &[Attr]) -> bool {
-    attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == "command"))
+    // a paragraph with a drop cap that no generator keyed: its first letter is an element of its own, and the text cannot be cut there
+    attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == "command" || t == "has-dropcap"))
+        || attrs.iter().any(|a| matches!(a.name.as_str(), "data-raw" | "data-k" | "data-self" | "data-i18n-code"))
 }
 
 struct Frame {

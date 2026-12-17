@@ -27,7 +27,19 @@ address. A document is read without JavaScript. The script only keeps the choice
 
 A page that has no translation keeps the footer line as it is: the language is chosen for the menu and the buttons, and the
 document under them stays English. Such a document sits in an element marked `data-i18n-en`, so the build does not count it as
-a text without a key.
+a text without a key. The pass marks these elements itself (`mark_islands` in `doc/src/l10n/docs.rs`), by class: the column of
+a guide chapter and its title, the documents and the readme of an app, the notes of a release, the pages of a product's
+documents, the text of the API reference and the summary and the lists of the API on the widgets page. To add a kind of
+document to the list, add its class there. A name or a command that a generator writes (a class of the API, a file name) is
+marked `data-i18n-code`.
+
+## Pages that are prepared
+
+`doc/l10n/offered.toml` has two kinds of entries. A page in `pages` is translated: each of its keys has a text in every
+released language, and the build refuses a page that lacks one. A page in `below` (an address and everything under it) or in
+`prepared` (one page) is prepared: every text of it is a key, so a new language can be added by writing the files in
+`doc/l10n/<code>/`, and until a key has its text the page shows the English of it. `azul-doc l10n check` says how many keys a language
+lacks on the prepared pages.
 
 ## What the code does today
 

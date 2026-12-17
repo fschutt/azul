@@ -150,6 +150,12 @@ pub fn compare(english: &Catalog, other: &Catalog, extra_ok: &BTreeSet<String>) 
     parity
 }
 
+/// Whether a key is one of the prepared pages (`pages-<group>.ftl`, written by `sync-pages`, and the sections of the pages of the
+/// apps). A released language may lack the text of such a key: the page shows its English until the text is written.
+pub fn is_prepared_key(english: &Catalog, key: &str) -> bool {
+    english.message(key).is_some_and(|m| m.area.starts_with("pages-") || m.area == "apppages")
+}
+
 #[cfg(test)]
 #[path = "report_test.rs"]
 mod report_test;

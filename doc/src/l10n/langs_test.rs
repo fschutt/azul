@@ -74,3 +74,12 @@ fn an_address_with_below_offers_it_and_the_pages_under_it() {
     let problems = parse_offered("below = [\"/\", \"/ui/\"]\n").unwrap_err();
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
+
+#[test]
+fn a_prepared_page_is_offered_alone_and_its_neighbours_are_not() {
+    let offered = parse_offered("pages = [\"/\"]\nprepared = [\"/ui\"]\n").unwrap();
+    assert!(is_offered(&offered, "/ui"));
+    assert!(!is_offered(&offered, "/ui/widgets"));
+    assert!(!offered.contains("/ui"), "a prepared page is not a page that is translated");
+    assert!(parse_offered("prepared = [\"/ui/\"]\n").is_err());
+}

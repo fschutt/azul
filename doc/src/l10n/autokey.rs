@@ -133,6 +133,43 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A short text with its whole numbers as variables: `10 fields` is `{ $n1 } fields` and `n1` is 10, so the many counts of a
+/// page are one key. A number that is part of something (`0.2.0`, `v2`, `2026-12-01`) stays in the text.
+fn templated(source: &str) -> (String, Vec<(String, String)>) {
+    if source.split_whitespace().count() > 8 || source.contains('<') {
+        return (source.to_string(), Vec::new());
+    }
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let prev = start.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i).copied();
+        let after = chars.get(i + 1).copied();
+        let opens = prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '"' | '\''));
+        let decimal = matches!(next, Some('.' | ',')) && after.is_some_and(|c| c.is_ascii_digit());
+        let closes = !decimal && next.is_none_or(|c| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | ',' | '.' | ';' | ':' | '!' | '?'));
+        if opens && closes && i - start <= 9 && vars.len() < 4 {
+            let name = format!("n{}", vars.len() + 1);
+            out.push_str(&format!("{{ ${name} }}"));
+            vars.push((name, chars[start..i].iter().collect()));
+        } else {
+            out.extend(&chars[start..i]);
+        }
+    }
+    (out, vars)
+}
+
 /// Whether `text` holds the word `name` as a word of its own.
 fn word_at(text: &str, from: usize, name: &str) -> Option<usize> {
     let mut at = from;
@@ -279,6 +316,14 @@ impl Keyer<'_> {
         }
     }
 
+    /// The token of a text that is no message with links: its numbers are variables of the key.
+    fn plain_token(&mut self, source: &str) -> Option<String> {
+        let (template, vars) = templated(source);
+        let key = self.unit(&template)?;
+        let pairs: Vec<(&str, &str)> = vars.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        Some(make_token(&key, &pairs, &[], None))
+    }
+
     fn text_of(&self, start: usize, end: usize) -> Option<String> {
         decode(&self.html[start..end]).map(|t| collapse(&t))
     }
@@ -395,8 +440,8 @@ impl Keyer<'_> {
             for (_, vstart, vend, value) in candidates {
                 match decode(&value).map(|v| collapse(&v)).and_then(|v| fluent_text(&v, &self.english.terms)) {
                     Some(source) => {
-                        if let Some(key) = self.unit(&source) {
-                            self.edits.push((vstart, vend, make_token(&key, &[], &[], None)));
+                        if let Some(token) = self.plain_token(&source) {
+                            self.edits.push((vstart, vend, token));
                         }
                     }
                     None => self.out.refused.push(shorten(&value)),
@@ -458,8 +503,7 @@ impl Keyer<'_> {
                 self.out.refused.push(shorten(&self.html[start..end]));
                 continue;
             };
-            if let Some(key) = self.unit(&source) {
-                let token = make_token(&key, &[], &[], None);
+            if let Some(token) = self.plain_token(&source) {
                 if only_text {
                     self.edits.push((start, end, token));
                 } else {

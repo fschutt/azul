@@ -34,7 +34,9 @@ fn the_files_of_every_language_parse_and_hold_against_english() {
         let parity = report::compare(&english, &catalog, &std::collections::BTreeSet::new());
         problems.extend(parity.errors);
         if language.status == "released" {
-            problems.extend(parity.missing.iter().map(|k| format!("{}/{k}: missing in a released language", language.code)));
+            // the texts of the prepared pages may lack: the page shows English there
+            let missing = parity.missing.iter().filter(|k| !report::is_prepared_key(&english, k));
+            problems.extend(missing.map(|k| format!("{}/{k}: missing in a released language", language.code)));
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));

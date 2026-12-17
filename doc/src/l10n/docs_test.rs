@@ -57,3 +57,17 @@ fn the_report_counts_the_documents_and_their_translations() {
     let lines = report(dir.path(), &["de".to_string(), "fr".to_string()]);
     assert_eq!(lines, ["ci: 1 document(s), 1 in de, 0 in fr", "guide: 2 document(s), 1 in de, 0 in fr"]);
 }
+
+#[test]
+fn the_elements_of_long_documents_are_marked_as_english_once() {
+    let html = "<div class=\"docs-content\"><p>a</p></div><div class=\"app-docs x\"><p>b</p></div><div class=\"c doc-block\" data-i18n-en><p>c</p></div>";
+    // a page of the API reference: the column holds chrome, only the documents are islands
+    let api = mark_islands("/ui/api/0.2.0/dom", html);
+    assert!(api.contains("<div class=\"docs-content\"><p>a</p>"), "{api}");
+    assert!(api.contains("<div class=\"app-docs x\" data-i18n-en>"), "{api}");
+    assert_eq!(api.matches("data-i18n-en").count(), 2, "{api}");
+    // a page of the guide: the column is the document
+    let guide = mark_islands("/ui/guide/architecture", html);
+    assert!(guide.contains("<div class=\"docs-content\" data-i18n-en><p>a</p>"), "{guide}");
+    assert_eq!(mark_islands("/ui/guide/architecture", &guide), guide, "a second run leaves the page as it is");
+}

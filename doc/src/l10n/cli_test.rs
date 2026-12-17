@@ -56,3 +56,17 @@ fn a_released_language_must_have_every_key() {
     let error = check(dir.path()).unwrap_err().to_string();
     assert!(error.contains("de/shell-menu: missing in a released language"), "{error}");
 }
+
+#[test]
+fn a_released_language_may_lack_the_text_of_a_prepared_page_and_no_other_text() {
+    let dir = checkout(None, None);
+    let l10n = dir.path().join("doc").join("l10n");
+    std::fs::write(l10n.join("en").join("pages-docs.ftl"), "t-0123456789 = Read the guide first.\n").unwrap();
+    // German has no `pages-docs.ftl`: the page shows English there
+    check(dir.path()).unwrap();
+    // a key of any other area is still required
+    std::fs::write(l10n.join("en").join("extra.ftl"), "extra-key = Another text.\n").unwrap();
+    let error = check(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("de/extra-key: missing in a released language"), "{error}");
+    assert!(!error.contains("t-0123456789"), "{error}");
+}

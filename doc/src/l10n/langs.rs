@@ -113,9 +113,12 @@ impl Languages {
 struct OfferedFile {
     #[serde(default)]
     pages: Vec<String>,
-    /// An address and every page below it.
+    /// An address and every page below it. These pages are prepared: every text is a key, and a text a language lacks shows English.
     #[serde(default)]
     below: Vec<String>,
+    /// Pages that are prepared like those of `below`, each one alone.
+    #[serde(default)]
+    prepared: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,9 +166,12 @@ pub fn parse_stale(text: &str) -> Result<std::collections::BTreeMap<String, BTre
 /// The end of an entry of the offer that stands for every page below an address (`/ui/guide/*`).
 pub const BELOW: &str = "/*";
 
+/// The start of an entry of the offer that stands for one prepared page (`~/ui`).
+pub const PREPARED: char = '~';
+
 /// Whether the page at `address` is offered: it is listed, or an address above it is listed with `below`.
 pub fn is_offered(offered: &BTreeSet<String>, address: &str) -> bool {
-    if offered.contains(address) {
+    if offered.contains(address) || offered.contains(&format!("{PREPARED}{address}")) {
         return true;
     }
     offered.iter().any(|entry| {
@@ -175,7 +181,8 @@ pub fn is_offered(offered: &BTreeSet<String>, address: &str) -> bool {
     })
 }
 
-/// The pages that are offered, by address: `/`, `/storage`; an address with `/*` is that page and all below it.
+/// The pages that are offered, by address: `/`, `/storage`; an address with `/*` is that page and all below it; an address with
+/// `~` in front is a prepared page.
 pub fn parse_offered(text: &str) -> Result<BTreeSet<String>, Vec<String>> {
     let file: OfferedFile = toml::from_str(text).map_err(|e| vec![format!("offered.toml is not readable: {e}")])?;
     let mut problems = Vec::new();
@@ -185,6 +192,13 @@ pub fn parse_offered(text: &str) -> Result<BTreeSet<String>, Vec<String>> {
             problems.push(format!("`{below}` is not an address of the site (start with `/`, no end `/`, no `.html`)"));
         } else if !pages.insert(format!("{below}{BELOW}")) {
             problems.push(format!("`{below}` is listed twice"));
+        }
+    }
+    for page in file.prepared {
+        if !page.starts_with('/') || (page.len() > 1 && page.ends_with('/')) || page.ends_with(".html") {
+            problems.push(format!("`{page}` is not an address of the site (start with `/`, no end `/`, no `.html`)"));
+        } else if !pages.insert(format!("{PREPARED}{page}")) {
+            problems.push(format!("`{page}` is listed twice"));
         }
     }
     for page in file.pages {

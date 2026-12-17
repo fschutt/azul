@@ -216,3 +216,45 @@ fn a_prefix_in_the_offer_covers_the_pages_below_it_that_are_pages() {
     let post = std::fs::read_to_string(site.join("blog/post/index.html")).unwrap();
     assert!(!post.contains("data-i18n-areas"), "{post}");
 }
+
+#[test]
+fn a_page_that_a_prefix_covers_shows_english_where_a_language_lacks_a_key() {
+    let key = crate::l10n::autokey::key_of("Read the guide first.");
+    let english = format!("{EN_SHELL}{key} = Read the guide first.\n");
+    let (_dir, l10n, site) = site(&page("<p>x</p>"), DE_SHELL);
+    std::fs::create_dir_all(site.join("docs/a")).unwrap();
+    std::fs::write(site.join("docs/a/index.html"), page("<p>Read the guide first.</p>")).unwrap();
+    // the page is only prepared (a prefix covers it): its key has no German, and the build goes on
+    let summary = run_with(&site, &l10n, false, &inputs(&["/docs/*"], &english)).unwrap();
+    assert!(summary.lines.iter().any(|l| l.contains("1 page(s) are prepared") && l.contains("de lacks 1 key(s)")), "{:?}", summary.lines);
+    let out = std::fs::read_to_string(site.join("docs/a/index.html")).unwrap();
+    assert!(out.contains(&format!("<p data-i18n=\"{key}\">Read the guide first.</p>")), "{out}");
+    // a page the offer lists itself needs the German
+    let (_dir2, l10n2, site2) = self::site(&page("<p>Read the guide first.</p>"), DE_SHELL);
+    let error = run_with(&site2, &l10n2, false, &inputs(&["/"], &english)).unwrap_err().to_string();
+    assert!(error.contains("are not translated"), "{error}");
+}
+
+#[test]
+fn a_long_document_of_an_offered_page_is_english_and_needs_no_key() {
+    let skip = crate::l10n::autokey::key_of("Skip.");
+    let chrome = crate::l10n::autokey::key_of("Chrome of the API.");
+    let english = format!("{EN_SHELL}{skip} = Skip.\n{chrome} = Chrome of the API.\n");
+    let german = format!("{DE_SHELL}{skip} = Weiter.\n{chrome} = Rahmen der API.\n");
+    let (_dir, l10n, site) = site(&page("<p>Skip.</p>"), &german);
+    std::fs::create_dir_all(site.join("ui/guide/a")).unwrap();
+    std::fs::write(site.join("ui/guide/a/index.html"), page("<div class=\"docs-content\"><p>The guide.</p></div>")).unwrap();
+    std::fs::create_dir_all(site.join("ui/api")).unwrap();
+    std::fs::write(
+        site.join("ui/api/index.html"),
+        page("<div class=\"docs-content\"><p>Chrome of the API.</p><div class=\"x doc-block\"><p>Docs of a field.</p></div></div>"),
+    )
+    .unwrap();
+    // the guide column and the doc blocks are English islands with no key; the chrome of the API page is a key
+    run_with(&site, &l10n, false, &inputs(&["/", "/ui/guide/*", "/ui/api/*"], &english)).unwrap();
+    let guide = std::fs::read_to_string(site.join("ui/guide/a/index.html")).unwrap();
+    assert!(guide.contains("<div class=\"docs-content\" data-i18n-en><p>The guide.</p>"), "{guide}");
+    let api = std::fs::read_to_string(site.join("ui/api/index.html")).unwrap();
+    assert!(api.contains(&format!("<p data-i18n=\"{chrome}\">Chrome of the API.</p>")), "{api}");
+    assert!(api.contains("<div class=\"x doc-block\" data-i18n-en><p>Docs of a field.</p>"), "{api}");
+}

@@ -147,3 +147,18 @@ fn the_key_is_a_function_of_the_text_and_the_group_of_the_page_is_its_area() {
     assert_eq!(group_of("/"), "landing");
     assert_eq!(group_of("/notify"), "notify");
 }
+
+#[test]
+fn the_counts_of_a_page_are_one_key_with_the_number_as_a_variable() {
+    let (template, vars) = templated("10 fields");
+    assert_eq!(template, "{ $n1 } fields");
+    assert_eq!(vars, vec![("n1".to_string(), "10".to_string())]);
+    assert_eq!(templated("2 fields").0, template);
+    let (template, vars) = templated("766 types, page 1 of 3");
+    assert_eq!(template, "{ $n1 } types, page { $n2 } of { $n3 }");
+    assert_eq!(vars.len(), 3);
+    // a number that is part of something stays in the text
+    assert_eq!(templated("API v0.2.0").0, "API v0.2.0");
+    assert_eq!(templated("Since 1.5 the page is shown").0, "Since 1.5 the page is shown");
+    assert_eq!(templated("Date 2026-12-01").0, "Date 2026-12-01");
+}

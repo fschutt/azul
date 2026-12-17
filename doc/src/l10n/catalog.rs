@@ -23,7 +23,7 @@ include!(concat!(env!("OUT_DIR"), "/en_files.rs"));
 /// copy of the apps in `api.json`, the scenes of the screenshots). A key of such an area that no page uses any more is a
 /// note, not an error: a page was renamed in its own file. The English of such an area is the text of that file, so it may
 /// hold a straight double quote, which a translation may not.
-pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace", "products"];
+pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace", "apppages", "products"];
 
 /// Whether the keys of an area are written from a source and not by hand: the mirrors, and the texts of the pages that
 /// `azul-doc l10n sync-pages` keys by their English (`pages-<group>`).
@@ -238,11 +238,29 @@ impl Catalog {
 }
 
 /// The English files as they are read now: `(area, text)`.
-pub fn english_sources() -> Vec<(&'static str, Cow<'static, str>)> {
-    EN_FILES
+pub fn english_sources() -> Vec<(String, Cow<'static, str>)> {
+    let mut out: Vec<(String, Cow<'static, str>)> = EN_FILES
         .iter()
-        .map(|(area, compiled)| (*area, crate::live_templates::data(&format!("l10n/en/{area}.ftl"), *compiled)))
-        .collect()
+        .map(|(area, compiled)| (area.to_string(), crate::live_templates::data(&format!("l10n/en/{area}.ftl"), *compiled)))
+        .collect();
+    // a run that reads the checkout also reads the files that were written after the build (`sync-pages` writes new ones)
+    if crate::live_templates::is_live() {
+        let mut extra: Vec<(String, Cow<'static, str>)> = fs::read_dir("l10n/en")
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "ftl"))
+            .filter_map(|p| {
+                let area = p.file_stem()?.to_string_lossy().into_owned();
+                let text = fs::read_to_string(&p).ok()?;
+                (!out.iter().any(|(a, _)| *a == area)).then(|| (area, Cow::Owned(text)))
+            })
+            .collect();
+        extra.sort_by(|a, b| a.0.cmp(&b.0));
+        out.extend(extra);
+    }
+    out
 }
 
 /// One English message, found without reading the whole catalog: the cheap way for the generators' tests, which ask for
@@ -253,7 +271,7 @@ pub fn english_sources() -> Vec<(&'static str, Cow<'static, str>)> {
 /// With the problems of the entry, when the entry is not a good message.
 pub fn lookup_english(key: &str) -> Option<Message> {
     let sources = english_sources();
-    let brands = sources.iter().find(|(area, _)| *area == "brands")?.1.to_string();
+    let brands = sources.iter().find(|(area, _)| area == "brands")?.1.to_string();
     for (area, text) in &sources {
         if let Some(entry) = find_entry(text, key) {
             let files = vec![
