@@ -1,5 +1,5 @@
 //! The work folders of finished jobs. The folder of a job holds the small files `spec`, `state` and `log`, and the folder `work` with a
-//! copy of the checkout and what the job wrote: hundreds of MB for one step of a workflow. [`sweep`] removes the work folder of a
+//! copy of the checkout and what the job wrote: hundreds of MiB for one step of a workflow. [`sweep`] removes the work folder of a
 //! finished job and leaves the small files, so that `status` and `logs` still answer.
 //!
 //! The rules, in this order:
@@ -29,7 +29,7 @@ use crate::{
 pub const KEEP_FAILED: u64 = 3;
 /// The most a setting may keep.
 pub const MOST_KEEP_FAILED: u64 = 100;
-/// The size the work folders of finished jobs stay under by default, in MB.
+/// The size the work folders of finished jobs stay under by default, in MiB.
 pub const MAX_MB: u64 = 8192;
 /// A job whose last sign of life is older than this has ended, in milliseconds.
 pub const LOST_FOR_MS: u64 = 30 * 60 * 1000;
@@ -87,12 +87,12 @@ impl Swept {
     }
 }
 
-/// `1.1 GB` or `300 MB`.
+/// `1.1 GiB` or `300 MiB`.
 pub fn size_text(bytes: u64) -> String {
     if bytes >= 1 << 30 {
-        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
     } else {
-        format!("{} MB", bytes >> 20)
+        format!("{} MiB", bytes >> 20)
     }
 }
 

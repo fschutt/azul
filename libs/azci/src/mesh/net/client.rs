@@ -694,7 +694,7 @@ async fn take_outputs(conn: &Connection, store: &BlobStore, done: &Value, out: O
     let manifest = Manifest::parse(&bytes).map_err(|why| format!("the list of the job's files: {why}"))?;
     let total: u64 = manifest.entries.iter().map(|e| e.size).sum();
     if total > MAX_OUTPUT_BYTES {
-        let _ = writeln!(log, "[mesh] the files of the job are over {} GB; none were taken", MAX_OUTPUT_BYTES >> 30);
+        let _ = writeln!(log, "[mesh] the files of the job are over {} GiB; none were taken", MAX_OUTPUT_BYTES >> 30);
         return Ok((Vec::new(), 0));
     }
     blobs::make_room(store, total, u64::MAX / 2, &std::collections::HashSet::new())?;

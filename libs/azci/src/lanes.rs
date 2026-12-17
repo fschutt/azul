@@ -32,7 +32,7 @@
 //! azul-layout = ["azul_core", "azul_layout"]
 //! [[crate]]
 //! name = "azul_layout"
-//! build = [5346, 264]         # [peak MB, seconds]: optimised build (release, prod-release, e2e-dll)
+//! build = [5346, 264]         # [peak MiB, seconds]: optimised build (release, prod-release, e2e-dll)
 //! dev = [4270, 73]            # debug build
 //! check = [2447, 23]          # cargo check, clippy, doc
 //! test = [7828, 130]          # cargo test
@@ -187,12 +187,12 @@ impl LaneModel {
         };
         let megabytes = |key: &str| -> Result<u64, String> {
             let value = model.get(key).and_then(|v| v.as_integer()).ok_or_else(|| format!("{label}: model.{key} is missing"))?;
-            u64::try_from(value).ok().filter(|v| (64..=(16 << 20)).contains(v)).ok_or_else(|| format!("{label}: model.{key} is {value}, it is a number of megabytes"))
+            u64::try_from(value).ok().filter(|v| (64..=(16 << 20)).contains(v)).ok_or_else(|| format!("{label}: model.{key} is {value}, it is a number of mebibytes"))
         };
         // a part of a process may be small, or 0
         let part = |key: &str| -> Result<u64, String> {
             let value = model.get(key).and_then(|v| v.as_integer()).ok_or_else(|| format!("{label}: model.{key} is missing"))?;
-            u64::try_from(value).ok().filter(|v| *v <= (16 << 20)).ok_or_else(|| format!("{label}: model.{key} is {value}, it is a number of megabytes"))
+            u64::try_from(value).ok().filter(|v| *v <= (16 << 20)).ok_or_else(|| format!("{label}: model.{key} is {value}, it is a number of mebibytes"))
         };
         let cache = match model.get("cache_hit_share") {
             None => 0,
@@ -234,7 +234,7 @@ impl LaneModel {
                     Some([peak, seconds]) => {
                         row.classes.insert(class.to_string(), (*peak, *seconds));
                     }
-                    _ => return Err(format!("{label}: {name}.{class} is not [peak MB, seconds]")),
+                    _ => return Err(format!("{label}: {name}.{class} is not [peak MiB, seconds]")),
                 }
             }
             if out.crates.insert(name.to_string(), row).is_some() {
@@ -394,7 +394,7 @@ impl LaneModel {
         self.crates_in(commands).iter().map(|c| c.peak_mb).max().unwrap_or(0)
     }
 
-    /// How many wasm rustc processes of this heap (native MB) run at the same time on a node of `node_mb`: the shared part is
+    /// How many wasm rustc processes of this heap (native MiB) run at the same time on a node of `node_mb`: the shared part is
     /// there once, the rest for each process.
     pub fn rustc_fit(&self, node_mb: u64, native_heap_mb: u64) -> u64 {
         let each = native_heap_mb * self.heap_milli / 1000 + self.private_mb;
@@ -413,7 +413,7 @@ impl LaneModel {
     pub fn fit_text(&self, node_mb: u64) -> String {
         let heaviest = self.crates.values().flat_map(|row| row.classes.values()).map(|(peak, _)| *peak).max().unwrap_or(0);
         format!(
-            "{} GB: {} rustc of {} MB (median), {} of {} MB (90th), {} of {} MB (99th), {} of {} MB (the largest crate)",
+            "{} GiB: {} rustc of {} MiB (median), {} of {} MiB (90th), {} of {} MiB (99th), {} of {} MiB (the largest crate)",
             node_mb >> 10,
             self.rustc_fit(node_mb, self.typical_mb),
             self.typical_mb,
@@ -435,7 +435,7 @@ impl LaneModel {
     /// One line for the plan.
     pub fn line(&self) -> String {
         format!(
-            "lanes: the wasm lane takes {} times the native time and {} times its heap plus {} MB for each process and {} MB for the node; a wasm step holds {} MB of heap; the native lane (a node with {} MB, native steps allowed, the lockdown) is {}; the cache takes {} percent of the compile seconds{}",
+            "lanes: the wasm lane takes {} times the native time and {} times its heap plus {} MiB for each process and {} MiB for the node; a wasm step holds {} MiB of heap; the native lane (a node with {} MiB, native steps allowed, the lockdown) is {}; the cache takes {} percent of the compile seconds{}",
             LaneModel::ratio_text(self.speed_milli),
             LaneModel::ratio_text(self.heap_milli),
             self.private_mb,

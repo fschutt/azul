@@ -206,3 +206,9 @@ fn text_in_a_page_cannot_make_markup() {
     let page = html(&report, &data);
     assert!(!page.contains("<b>x</b>"));
 }
+
+#[test]
+fn the_peak_of_a_step_is_told_in_mebibytes_and_gibibytes() {
+    assert_eq!(memory(512 * 1024), "512 MiB");
+    assert_eq!(memory(1_572_864), "1.5 GiB");
+}

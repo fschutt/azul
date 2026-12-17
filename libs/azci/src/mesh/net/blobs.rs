@@ -172,7 +172,7 @@ pub fn make_room(store: &BlobStore, need: u64, limit: u64, keep: &HashSet<String
     let used = store.usage();
     if used.saturating_add(need) > limit {
         return Err(format!(
-            "the files of this job need {} MB and the store holds {} MB of files of this job and others; the disk maximum is {} MB (azci mesh set disk-max)",
+            "the files of this job need {} MiB and the store holds {} MiB of files of this job and others; the disk maximum is {} MiB (azci mesh set disk-max)",
             need >> 20,
             used >> 20,
             limit >> 20
@@ -181,7 +181,7 @@ pub fn make_room(store: &BlobStore, need: u64, limit: u64, keep: &HashSet<String
     if let Some(free_kb) = super::super::settings::disk_free_kb(&store.dir) {
         let free = free_kb.saturating_mul(1024);
         if free < need.saturating_add(256 << 20) {
-            return Err(format!("the disk has {} MB free; the files of this job need {} MB and 256 MB stay free", free >> 20, need >> 20));
+            return Err(format!("the disk has {} MiB free; the files of this job need {} MiB and 256 MiB stay free", free >> 20, need >> 20));
         }
     }
     Ok(())
@@ -250,7 +250,7 @@ impl Manifest {
             let size = file.get("s").and_then(Value::as_u64).ok_or("a file of the list has no size")?;
             total = total.saturating_add(size);
             if total > MAX_TREE_BYTES {
-                return Err(format!("the tree is over {} GB", MAX_TREE_BYTES >> 30));
+                return Err(format!("the tree is over {} GiB", MAX_TREE_BYTES >> 30));
             }
             let exec = file.get("x").and_then(Value::as_bool).unwrap_or(false);
             manifest.entries.push(Entry { path: path.to_string(), id: id.to_string(), size, exec, link: None });
@@ -290,7 +290,7 @@ pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap
         }
         total = total.saturating_add(meta.len());
         if total > MAX_TREE_BYTES {
-            return Err(format!("the checkout is over {} GB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
+            return Err(format!("the checkout is over {} GiB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
         }
         let id = id_of_file(&path)?;
         #[cfg(unix)]
@@ -401,7 +401,7 @@ pub async fn serve_get(send: &mut SendStream, request: &Value, served: &Served) 
         }
         total += n;
         if total > MAX_GET_BYTES {
-            return Err(format!("a get of more than {} MB", MAX_GET_BYTES >> 20));
+            return Err(format!("a get of more than {} MiB", MAX_GET_BYTES >> 20));
         }
         let Some(path) = served_path(served, id) else {
             send_item(send, 1, 0, &[]).await?;

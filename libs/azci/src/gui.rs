@@ -410,7 +410,7 @@ fn save(job: &Job, file: &str) -> String {
         Err(why) => return why,
     };
     if path.metadata().map_or(0, |m| m.len()) > SAVE_LIMIT {
-        return format!("{file} is over 256 MB. Use: azci get {} {file}", job.code);
+        return format!("{file} is over 256 MiB. Use: azci get {} {file}", job.code);
     }
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
