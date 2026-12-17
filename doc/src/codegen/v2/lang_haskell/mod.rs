@@ -901,6 +901,11 @@ fn narrow_facade_imports(files: &mut [HsFile], facades: &[(&str, Vec<String>)]) 
         .iter()
         .map(|f| (f.module.clone(), module_scope_names(&f.src)))
         .collect();
+    // the same names as a set, to ask whether a qualified use `Q.name` of a file is a name of the module
+    let name_sets: BTreeMap<&str, std::collections::HashSet<&str>> = by_module
+        .iter()
+        .map(|(module, names)| (module.as_str(), names.iter().map(String::as_str).collect()))
+        .collect();
     let facade_names: BTreeSet<&str> = facades.iter().map(|(f, _)| *f).collect();
     for file in files.iter_mut() {
         if facade_names.contains(file.module.as_str()) {
@@ -942,13 +947,17 @@ fn narrow_facade_imports(files: &mut [HsFile], facades: &[(&str, Vec<String>)]) 
                 } else {
                     return None;
                 };
-                let used = |m: &String| {
-                    by_module.get(m).is_some_and(|names| {
-                        names.iter().any(|n| match qualifier {
-                            Some(q) => tokens.contains(format!("{q}.{n}").as_str()),
-                            None => tokens.contains(n.as_str()),
-                        })
-                    })
+                // a qualified import is used when a token `Q.name` of the file has a name of the module after the dot; the tokens
+                // that start with `Q.` are a few, the names of the module are many
+                let qualified_prefix = qualifier.map(|q| format!("{q}."));
+                let used = |m: &String| match &qualified_prefix {
+                    Some(prefix) => name_sets.get(m.as_str()).is_some_and(|names| {
+                        tokens
+                            .range::<&str, _>(prefix.as_str()..)
+                            .take_while(|t| t.starts_with(prefix.as_str()))
+                            .any(|t| names.contains(&t[prefix.len()..]))
+                    }),
+                    None => by_module.get(m).is_some_and(|names| names.iter().any(|n| tokens.contains(n.as_str()))),
                 };
                 let lines: Vec<String> = members
                     .iter()
@@ -1740,3 +1749,7 @@ mod field_accessor_tests {
         assert!(!f.contains("moveCallbackInfo"), "{}", f);
     }
 }
+
+#[cfg(test)]
+#[path = "facade_imports_test.rs"]
+mod facade_imports_tests;
