@@ -157,9 +157,7 @@ fn write_memory(path: &Path, known: &BTreeMap<String, Known>) -> std::io::Result
     }
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".{}.{}", std::process::id(), cache::now_s()));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+    crate::fsio::write_whole(path, text).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]

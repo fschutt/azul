@@ -146,9 +146,7 @@ impl State {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         }
-        let new = file.with_extension(format!("{}.new", std::process::id()));
-        fs::write(&new, self.to_text()).map_err(|e| format!("{}: {e}", new.display()))?;
-        fs::rename(&new, file).map_err(|e| format!("{}: {e}", file.display()))
+        crate::fsio::write_whole(file, self.to_text())
     }
 }
 

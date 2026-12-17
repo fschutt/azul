@@ -155,9 +155,7 @@ pub fn of(store: &Store, used: &Used) -> Result<Package, String> {
     let package = read_file(&tool_use::blob(store, used))?;
     let failed = |e: io::Error| format!("{}: {e}", kept.display());
     fs::create_dir_all(kept.parent().ok_or("no folder")?).map_err(failed)?;
-    let part = kept.with_extension(format!("{}.part", std::process::id()));
-    fs::write(&part, package.to_text()).map_err(failed)?;
-    fs::rename(&part, &kept).map_err(failed)?;
+    crate::fsio::write_whole(&kept, package.to_text())?;
     Ok(package)
 }
 

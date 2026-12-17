@@ -348,8 +348,7 @@ impl Ring {
         let keep = &lines[lines.len() / 2..];
         let mut kept = keep.join("\n");
         kept.push('\n');
-        let new = self.path.with_extension(format!("new{}", std::process::id()));
-        if fs::write(&new, &kept).is_ok() && fs::rename(&new, &self.path).is_ok() {
+        if crate::fsio::write_whole(&self.path, &kept).is_ok() {
             self.size = kept.len() as u64;
         }
     }

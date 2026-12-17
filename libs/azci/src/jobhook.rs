@@ -455,16 +455,6 @@ fn pending_dir(store: &Store) -> PathBuf {
     store.root.join("hooks").join("pending")
 }
 
-fn write_durable(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut file = crate::private::create(&tmp).map_err(failed)?;
-    file.write_all(text.as_bytes()).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
-    drop(file);
-    fs::rename(&tmp, path).map_err(failed)
-}
-
 fn count_pending(store: &Store) -> usize {
     fs::read_dir(pending_dir(store)).map_or(0, |d| d.flatten().count())
 }
@@ -476,7 +466,7 @@ pub fn write_intent(store: &Store, job: &Job, intent: &Intent) -> Result<(), Str
     }
     fs::create_dir_all(hooks_dir(job)).map_err(|e| format!("{}: {e}", hooks_dir(job).display()))?;
     fs::create_dir_all(pending_dir(store)).map_err(|e| format!("{}: {e}", pending_dir(store).display()))?;
-    write_durable(&intent_path(job), &intent.to_text())?;
+    crate::fsio::write_private(&intent_path(job), &intent.to_text())?;
     crate::private::write(&pending_dir(store).join(job.code.to_string()), "").map_err(|e| format!("{}: {e}", pending_dir(store).display()))
 }
 
@@ -1078,7 +1068,7 @@ pub fn trust(store: &Store, script: &Path) -> Result<String, String> {
         return Ok(format!("{} is trusted already", path.display()));
     }
     let new = format!("{old}{}{line}\n", if old.is_empty() || old.ends_with('\n') { "" } else { "\n" });
-    write_durable(&trust_file(store), &new)?;
+    crate::fsio::write_private(&trust_file(store), &new)?;
     Ok(format!("{} is trusted as it is now ({}): a change of the file takes the trust away", path.display(), &digest[..digest.len().min(23)]))
 }
 
@@ -1191,7 +1181,7 @@ impl Pulse {
 
     fn write(&self, job: &Job) {
         let text = format!("check={}\nkeepalive={}\nwoke={}\nresumes={}\n", self.check, self.keepalive, u8::from(self.woke), self.resumes);
-        let _ = write_durable(&pulse_path(job), &text);
+        let _ = crate::fsio::write_private(&pulse_path(job), &text);
     }
 }
 

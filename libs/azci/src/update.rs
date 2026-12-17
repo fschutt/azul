@@ -213,10 +213,7 @@ fn write_text(file: &Path, text: &str) -> Result<(), String> {
     }
     let folder = file.parent().ok_or_else(|| format!("{} has no folder", file.display()))?;
     fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let part = file.with_extension("part");
-    fs::write(&part, text)
-        .and_then(|()| fs::rename(&part, file))
-        .map_err(|e| format!("{}: {e}", file.display()))
+    crate::fsio::write_whole(file, text)
 }
 
 fn seen_line(name: &str, seen: &Seen) -> String {

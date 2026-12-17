@@ -547,14 +547,8 @@ fn read_epoch(epoch_file: &Path) -> Result<u64, String> {
 /// Keeps `epoch` as the highest serial seen: a file of its own that is renamed over `epoch_file`. A list whose serial fails to be kept
 /// is refused, so a lower one stays refused at the next call.
 fn keep_epoch(epoch_file: &Path, epoch: u64) -> Result<(), String> {
-    let part = epoch_file.with_file_name(format!("{}.{}.part", epoch_file.file_name().map_or_else(|| "epoch".to_string(), |n| n.to_string_lossy().into_owned()), std::process::id()));
-    let kept = (|| -> std::io::Result<()> {
-        let mut file = crate::private::create(&part)?;
-        std::io::Write::write_all(&mut file, epoch.to_string().as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&part, epoch_file)
-    })();
-    kept.map_err(|e| format!("{}: writing the serial {epoch} of the pool list failed ({e}): the list is refused", epoch_file.display()))
+    crate::fsio::write_private(epoch_file, epoch.to_string())
+        .map_err(|why| format!("{}: writing the serial {epoch} of the pool list failed ({why}): the list is refused", epoch_file.display()))
 }
 
 /// The pool list in `path` and `<path>.sig`, verified with `release`; the highest serial seen is kept in `epoch_file` and a lower

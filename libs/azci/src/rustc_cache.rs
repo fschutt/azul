@@ -911,12 +911,6 @@ fn place_held(p: &Prepared, blobs: &[Vec<u8>], names: &[String]) -> Option<Strin
     None
 }
 
-fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
-    let temp = path.with_extension(format!("azci{}", std::process::id()));
-    fs::write(&temp, data)?;
-    fs::rename(&temp, path)
-}
-
 /// What a compile made, as an entry and the bytes of its files; `Err` is the reason it is not kept.
 fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Result<(Entry, Vec<Vec<u8>>), String> {
     if stderr.len() > MOST_STDERR_BYTES {
@@ -1037,7 +1031,7 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
         } else {
             data.clone()
         };
-        write_file(&out_dir.join(&output.name), &data).map_err(|e| format!("{}: {e}", output.name))?;
+        crate::fsio::write_whole(&out_dir.join(&output.name), &data)?;
     }
     let messages = p.mapper.load(&found.entry.stderr);
     let mut stderr = io::stderr();

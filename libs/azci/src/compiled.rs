@@ -71,9 +71,7 @@ fn module_sha256(store: &Store, used: &Used) -> Result<String, String> {
     }
     let failed = |e: std::io::Error| format!("{}: {e}", kept.display());
     fs::create_dir_all(kept.parent().ok_or("no folder")?).map_err(failed)?;
-    let part = kept.with_extension(format!("{}.part", std::process::id()));
-    fs::write(&part, format!("{found}\n")).map_err(failed)?;
-    fs::rename(&part, &kept).map_err(failed)?;
+    crate::fsio::write_whole(&kept, format!("{found}\n"))?;
     Ok(found)
 }
 

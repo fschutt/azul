@@ -307,9 +307,7 @@ pub fn save(store: &Store, devices: &[Device]) -> Result<(), String> {
     fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let entries: Vec<Value> = devices.iter().take(MOST_DEVICES).map(Device::to_json).collect();
     let text = serde_json::to_string(&json!({ "v": 1, "devices": entries })).map_err(|e| e.to_string())?;
-    let part = folder.join("seen.json.part");
-    fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
-    fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::fsio::write_whole(&path, text)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -242,9 +242,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let part = path.with_extension(format!("part{}", std::process::id()));
-    fs::write(&part, data)?;
-    fs::rename(&part, path)
+    crate::fsio::write_whole(path, data).map_err(io::Error::other)
 }
 
 /// One line of the answer, with its id.

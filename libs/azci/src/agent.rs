@@ -147,10 +147,7 @@ pub fn poll_guard(store: &Store, caller: &Caller, job: &Job, now: u64, advice: A
         lines.drain(..lines.len() - MOST_ASKS);
     }
     let kept = lines.join("\n") + "\n";
-    let new = dir.join(format!("asks.{}", std::process::id()));
-    if fs::write(&new, kept).is_ok() {
-        let _ = fs::rename(&new, &file);
-    }
+    let _ = crate::fsio::write_whole(&file, kept);
     let running = !job.state().status.is_final();
     (running && before >= FREE_ASKS).then(|| running_text(store, job, now, advice))
 }

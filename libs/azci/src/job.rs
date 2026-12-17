@@ -542,9 +542,7 @@ impl Job {
 
     /// Replaces a file in one step, so that a reader never sees half of it.
     fn replace(&self, name: &str, text: &str) -> io::Result<()> {
-        let new = self.dir.join(format!("{name}.{}", std::process::id()));
-        crate::private::write(&new, text)?;
-        fs::rename(new, self.dir.join(name))
+        crate::fsio::write_whole(&self.dir.join(name), text).map_err(io::Error::other)
     }
 
     pub fn write_state(&self, state: &State) -> io::Result<()> {

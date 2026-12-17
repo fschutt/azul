@@ -213,13 +213,7 @@ pub fn read(root: &Path) -> (List, Option<String>) {
 /// another mode in its place is replaced too).
 pub fn write(root: &Path, list: &List) -> Result<(), String> {
     private::make_folder(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let tag: String = format!("{}-{:?}", std::process::id(), thread::current().id()).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    let part = root.join(format!("{LIST}.{tag}.part"));
-    private::write(&part, list.to_text()).map_err(|e| format!("{}: {e}", part.display()))?;
-    fs::rename(&part, list_path(root)).map_err(|e| {
-        let _ = fs::remove_file(&part);
-        format!("{}: {e}", list_path(root).display())
-    })
+    crate::fsio::write_whole(&list_path(root), list.to_text())
 }
 
 // ---------------------------------------------------------------------------------------------

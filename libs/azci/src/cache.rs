@@ -448,31 +448,11 @@ fn io_error(path: &Path, e: &io::Error) -> String {
     format!("{}: {e}", path.display())
 }
 
-/// Writes a file whole or not at all.
+/// Writes a file whole, in a folder that is made when it is missing.
 fn write_whole(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
     fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
-    // a name that only this process knows
-    let mut random = [0u8; 8];
-    azul_crypto::Rng::fill(&mut azul_crypto::rng::OsRng, &mut random).map_err(|_| "the random source of the system failed".to_string())?;
-    let temp = path.with_extension(format!("tmp{}-{}", std::process::id(), azul_crypto::vectors::encode_hex(&random)));
-    write_whole_at(&temp, path, data)
-}
-
-/// Writes `data` to the new file `temp` and puts it in the place of `path`. A link that someone planted at the name of `temp` is
-/// is refused and left where it is.
-fn write_whole_at(temp: &Path, path: &Path, data: &[u8]) -> Result<(), String> {
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(temp).map_err(|e| io_error(temp, &e))?;
-    let written = file.write_all(data).map_err(|e| io_error(temp, &e));
-    drop(file);
-    if let Err(why) = written {
-        let _ = fs::remove_file(temp);
-        return Err(why);
-    }
-    fs::rename(temp, path).map_err(|e| {
-        let _ = fs::remove_file(temp);
-        io_error(path, &e)
-    })
+    crate::fsio::write_whole(path, data)
 }
 
 /// How big the cache may be: `AZCI_CACHE_MAX_MB`, else `[disk] max_mb` of ci.toml, else a tenth of the disk `dir` is on.

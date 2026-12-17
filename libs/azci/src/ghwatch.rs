@@ -381,10 +381,7 @@ impl Quota {
         if let Some(dir) = self.file.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        let tmp = self.file.with_extension(std::process::id().to_string());
-        if fs::write(&tmp, format!("remaining={remaining}\nuntil={until_ms}\n")).is_ok() {
-            let _ = fs::rename(&tmp, &self.file);
-        }
+        let _ = crate::fsio::write_whole(&self.file, format!("remaining={remaining}\nuntil={until_ms}\n"));
     }
 
     /// Err with the time at which looks may begin again, and the line that says why, while fewer than [`LEAST_REMAINING`] calls are left.
@@ -610,9 +607,7 @@ pub fn read_info(job: &Job) -> Option<Info> {
 }
 
 fn write_info(job: &Job, info: &Info) -> Result<(), String> {
-    let new = job.dir.join(format!("watch.{}", std::process::id()));
-    fs::write(&new, info.to_text()).map_err(|e| format!("{}: {e}", new.display()))?;
-    fs::rename(&new, info_path(job)).map_err(|e| format!("{}: {e}", info_path(job).display()))
+    crate::fsio::write_whole(&info_path(job), info.to_text())
 }
 
 /// Is this job a watch of a GitHub run?

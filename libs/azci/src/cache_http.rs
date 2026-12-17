@@ -245,15 +245,6 @@ fn read_number(path: &Path) -> Option<u64> {
     fs::read_to_string(path).ok().and_then(|t| t.trim().parse().ok())
 }
 
-/// A file written whole or not at all: the new name is taken only when the bytes are down.
-fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".part{}", std::process::id()));
-    let part = PathBuf::from(name);
-    fs::write(&part, data)?;
-    fs::rename(&part, path)
-}
-
 impl HttpStore {
     pub fn new(remote: Remote, dir: &Path, strict: bool, release: Option<VerifyKeys>, manage_pool_list: bool) -> HttpStore {
         HttpStore {
@@ -496,7 +487,7 @@ impl HttpStore {
         let seen = cache_trust::serial_floor(read_number(&self.dir.join("pool-epoch")).unwrap_or(0));
         match cache_trust::verify_pool_list(&text.body, &sig.body, release, seen) {
             Ok(_) => {
-                if write_whole(&signature, &sig.body).and_then(|()| write_whole(&path, &text.body)).is_err() {
+                if crate::fsio::write_whole(&signature, &sig.body).and_then(|()| crate::fsio::write_whole(&path, &text.body)).is_err() {
                     self.say_line(&format!("AzCI: {}: the pool list could not be kept in {}", host_of(&self.remote.url), self.dir.display()));
                 }
             }

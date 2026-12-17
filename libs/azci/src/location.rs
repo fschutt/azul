@@ -214,9 +214,7 @@ fn keep_copy(keep: &Path, url: &str, tag: &str, body: &[u8]) -> std::io::Result<
     }
     let mut file = format!("{KEPT}\n{url}\n{tag}\n").into_bytes();
     file.extend_from_slice(body);
-    let part = PathBuf::from(format!("{}.{}.part", keep.display(), std::process::id()));
-    fs::write(&part, file)?;
-    fs::rename(&part, keep)
+    crate::fsio::write_whole(keep, file).map_err(std::io::Error::other)
 }
 
 /// [`fetch`] of a whole file that the store changes now and then. The answer is kept in the file `keep` with the `ETag` of the store, and the

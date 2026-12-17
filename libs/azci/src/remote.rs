@@ -82,9 +82,7 @@ pub fn read(job: &Job) -> Option<Record> {
 
 /// Keeps the record, whole or not at all.
 pub fn write(job: &Job, record: &Record) -> io::Result<()> {
-    let part = job.dir.join(format!("remote.{}", std::process::id()));
-    fs::write(&part, record.to_text())?;
-    fs::rename(part, record_path(job))
+    crate::fsio::write_whole(&record_path(job), record.to_text()).map_err(io::Error::other)
 }
 
 /// The member of the mesh the job runs on.

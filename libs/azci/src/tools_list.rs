@@ -340,16 +340,6 @@ fn read_number(file: &Path) -> Option<u64> {
     fs::read_to_string(file).ok()?.trim().parse().ok()
 }
 
-fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder).map_err(failed)?;
-    }
-    let part = file.with_extension(format!("{}.part", std::process::id()));
-    fs::write(&part, bytes).map_err(failed)?;
-    fs::rename(&part, file).map_err(failed)
-}
-
 /// What a node knows of the list.
 #[derive(Debug)]
 enum State {
@@ -547,18 +537,18 @@ pub fn refresh(cache: &Path, base: &str, fetch: &dyn Fn(&str) -> Result<Vec<u8>,
     if read_number(&kept.checked).is_some_and(|at| now_s < at.saturating_add(POLL_S)) {
         return None;
     }
-    let _ = write_whole(&kept.checked, now_s.to_string().as_bytes());
+    let _ = crate::fsio::write_private(&kept.checked, now_s.to_string().as_bytes());
     let text = fetch(&format!("{base}/tools-list")).ok()?;
     let signature = fetch(&format!("{base}/tools-list.sig")).ok()?;
     let seen = kept.seen();
     match verify(&text, &signature, release, seen) {
         Err(why) => Some(format!("the tools list that the store sent is refused: {why}")),
         Ok(list) => {
-            if write_whole(&kept.signature, &signature).and_then(|()| write_whole(&kept.list, &text)).is_err() {
+            if crate::fsio::write_private(&kept.signature, &signature).and_then(|()| crate::fsio::write_private(&kept.list, &text)).is_err() {
                 return Some(format!("the tools list (serial {}) could not be kept beside {}", list.serial, cache.display()));
             }
             if list.serial > seen {
-                let _ = write_whole(&kept.serial, list.serial.to_string().as_bytes());
+                let _ = crate::fsio::write_private(&kept.serial, list.serial.to_string().as_bytes());
             }
             None
         }
@@ -571,9 +561,9 @@ pub fn keep_signed(cache: &Path, release: &cache_trust::Signing, list: &List) ->
     let text = list.text()?;
     let signature = cache_trust::seal_pool_list(release.signing_keys(), text.as_bytes())?;
     let kept = Kept::beside(cache);
-    write_whole(&kept.signature, &signature)?;
-    write_whole(&kept.list, text.as_bytes())?;
-    write_whole(&kept.serial, list.serial.to_string().as_bytes())
+    crate::fsio::write_private(&kept.signature, &signature)?;
+    crate::fsio::write_private(&kept.list, text.as_bytes())?;
+    crate::fsio::write_private(&kept.serial, list.serial.to_string().as_bytes())
 }
 
 #[cfg(test)]
