@@ -525,6 +525,13 @@ def op_schema(path=E2E_SOURCE):
         else:
             ops[snake(name)] = {} if kind == "," else None
             i += 1
+    # the ops that wait for their node take the step's `timeout_ms` besides the fields of their op in the enum
+    waiting = re.search(r"pub static OPS_WAITING_FOR_TARGET[^=]*=\s*&\[(.*?)\];", text, re.S)
+    if waiting is None and pathlib.Path(path) == E2E_SOURCE:
+        raise ValueError(f"{path}: the table OPS_WAITING_FOR_TARGET is not there, so the lint cannot know which steps take timeout_ms")
+    for op in re.findall(r'\("([a-z_]+)",\s*"[a-z_]+",\s*TargetFinder::', waiting.group(1) if waiting else ""):
+        if ops.get(op) is not None:
+            ops[op]["timeout_ms"] = True
     quoted = set(re.findall(r'"([a-z][a-z0-9_]*)"', text))
     if pathlib.Path(path) == E2E_SOURCE:
         # the ops of the apps (azmeet_open_room, azcal_page, ...): each app lists its own in e2e_ops.rs or a file of a name like ws_e2e.rs,
@@ -830,7 +837,9 @@ def scene_env(item, out, folder, base=None):
 
 
 def run_once(item, bins, out, shots):
-    """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
+    """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time. The scene
+    runs once: a failing scene fails the job, and its log stays in `<slug>/<scene>.log`. A step that asks for a node waits for
+    it in the engine (`timeout_ms` of the step, five seconds by default)."""
     binary = bins / item.get("bin", item["package"])
     if not binary.is_file():
         return {"item": item, "code": None, "problem": "no binary %s" % binary, "text": "", "seconds": 0.0, "pictures": 0}
@@ -854,29 +863,6 @@ def run_once(item, bins, out, shots):
     return {"item": item, "code": code, "problem": None, "text": text, "seconds": seconds, "pictures": len(list(folder.rglob("*.png")))}
 
 
-def scene_failed(result):
-    return bool(result["problem"]) or result["code"] != 0 or result["pictures"] != 1
-
-
-def run_one(item, bins, out, shots):
-    """One scene, and once more when the first run failed. A scene on a loaded runner can ask for a node before the app has
-    built it, and the engine's settle step does not hold it back. The second run is a fresh process on a fresh data folder.
-    A scene that fails twice fails the job. A scene that passes the second time is named in the log (`retried`), with the
-    first run's log kept in front of the second."""
-    first = run_once(item, bins, out, shots)
-    if not scene_failed(first) or first["problem"]:
-        return first
-    folder = shots / item["slug"] / item["scene"]
-    for picture in folder.rglob("*.png"):
-        picture.unlink()
-    second = run_once(item, bins, out, shots)
-    second["retried"] = first["text"].strip().splitlines()[-1:] or ["no output"]
-    second["text"] = "---- first run: exit %s ----\n%s\n---- second run ----\n%s" % (first["code"], first["text"], second["text"])
-    second["seconds"] += first["seconds"]
-    (shots / item["slug"] / (item["scene"] + ".log")).write_text(second["text"], encoding="utf-8")
-    return second
-
-
 def report_one(result):
     """The line of one scene, the tail of its log when it failed. Returns the failure text or None."""
     item = result["item"]
@@ -885,8 +871,6 @@ def report_one(result):
         print("scene %s: %s" % (who, result["problem"]), flush=True)
         return "%s: %s" % (who, result["problem"])
     lines = ["scene %s: exit %d, %d picture(s), %.1f s" % (who, result["code"], result["pictures"], result["seconds"])]
-    if result.get("retried"):
-        lines[0] += " (retried: the first run failed, its last line was %r)" % result["retried"][0][:160]
     failure = None
     if result["code"] != 0 or result["pictures"] != 1:
         failure = "%s: exit %d, %d picture(s)" % (who, result["code"], result["pictures"])
@@ -1002,12 +986,12 @@ def run_plan(plan, bins, out, shots, jobs):
     started = time.monotonic()
     results = []
     if jobs <= 1:
-        results = [run_one(item, bins, out, shots) for item in plan]
+        results = [run_once(item, bins, out, shots) for item in plan]
         for result in results:
             result["failure"] = report_one(result)
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = {pool.submit(run_one, item, bins, out, shots): i for i, item in enumerate(plan)}
+            futures = {pool.submit(run_once, item, bins, out, shots): i for i, item in enumerate(plan)}
             slots = [None] * len(plan)
             for future in concurrent.futures.as_completed(futures):
                 result = future.result()

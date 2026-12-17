@@ -351,6 +351,43 @@ class Lint(unittest.TestCase):
         self.assertEqual(ss.lint_step({"op": "wait", "ms": 1500, "real": True}, schema), [])
         self.assertEqual(len(ss.lint_step({"op": "wait", "ms": 1500, "fast": True}, schema)), 1)
 
+    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
+    def test_a_step_that_waits_for_its_node_may_name_its_timeout(self):
+        schema = ss.op_schema()
+        for op in ("click", "double_click", "focus_node", "scroll_into_view", "get_node_layout", "delete_node"):
+            self.assertEqual(ss.lint_step({"op": op, "selector": "#a", "timeout_ms": 8000}, schema), [], op)
+        # an op that waits for no node takes no timeout
+        self.assertEqual(len(ss.lint_step({"op": "key_down", "key": "n", "timeout_ms": 8000}, schema)), 1)
+        # the table of the runner is read whole: every op of it takes the field
+        text = ss.E2E_SOURCE.read_text(encoding="utf-8")
+        table = text[text.index("pub static OPS_WAITING_FOR_TARGET"):]
+        table = table[:table.index("];")]
+        waiting = [line.split('"')[1] for line in table.split("\n") if line.strip().startswith('("')]
+        self.assertGreaterEqual(len(waiting), 10)
+        for op in waiting:
+            self.assertIn("timeout_ms", schema[0][op], op)
+
+    def test_a_runner_source_without_the_table_of_waiting_ops_is_an_error_not_a_quiet_loss_of_the_field(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = pathlib.Path(folder) / "full.rs"
+            source.write_text("pub enum DebugEvent {\n    Click {\n        selector: Option<String>,\n    },\n}\n", encoding="utf-8")
+            # a source that is not the runner's own: no table, no field, no error
+            self.assertIn("click", ss.op_schema(source)[0])
+            with unittest.mock.patch.object(ss, "E2E_SOURCE", source):
+                with self.assertRaises(ValueError) as caught:
+                    ss.op_schema(source)
+            self.assertIn("OPS_WAITING_FOR_TARGET", str(caught.exception))
+
+    def test_the_table_of_waiting_ops_is_read_when_its_closing_bracket_is_not_on_a_line_of_its_own(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = pathlib.Path(folder) / "full.rs"
+            source.write_text(
+                "pub enum DebugEvent {\n    Click {\n        selector: Option<String>,\n    },\n}\n"
+                'pub static OPS_WAITING_FOR_TARGET: &[(&str, &str, TargetFinder)] = &[("click", "selector", TargetFinder::ClickPosition)];\n',
+                encoding="utf-8",
+            )
+            self.assertIn("timeout_ms", ss.op_schema(source)[0]["click"])
+
     def test_the_steps_of_a_scene_are_linted_with_their_place(self):
         m = small(broken('{ op = "click", text = "INSERT" }', '{ op = "clik", text = "INSERT" }'))
         errors = ss.lint_steps(m, self.schema())
@@ -1029,8 +1066,9 @@ class Runs(unittest.TestCase):
         self.assertIn("the verdict of the failing step", out)
         self.assertIn("scene docs desktop-2: exit 0, 1 picture(s)", out)
 
-    def test_a_scene_that_fails_once_is_run_again_and_named(self):
-        # the stand-in fails its first run of the scene (a marker file outside the data folder), and passes the second
+    def test_a_scene_that_fails_once_fails_the_job_and_its_log_stays(self):
+        # the stand-in fails its first run of the scene (a marker file outside the data folder) and would pass a second run:
+        # there is no second run, the scene is red and the log of the one run is kept
         marker = self.tmp / "first-run-done"
         path = self.bins / "AzWriter"
         flaky = self.APP.format(python=sys.executable).replace(
@@ -1042,24 +1080,26 @@ class Runs(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             ss.cmd_scenarios(self.m, self.out)
         code, out, err = self.run_all()
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("scene docs desktop-1: exit 0, 1 picture(s)", out)
-        self.assertIn("retried: the first run failed, its last line was 'no node yet'", out)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("FAIL docs desktop-1: exit 3, 0 picture(s)", err)
+        self.assertNotIn("retried", out)
+        self.assertEqual(len(list((self.shots / "docs" / "desktop-1").glob("*.png"))), 0)
         log = (self.shots / "docs" / "desktop-1.log").read_text(encoding="utf-8")
-        self.assertIn("---- first run: exit 3 ----", log)
         self.assertIn("no node yet", log)
-        self.assertEqual(len(list((self.shots / "docs" / "desktop-1").glob("*.png"))), 1)
-        # a scene that passes at once is not marked
-        self.assertNotIn("retried", out.split("scene docs mobile-1")[1].split("\n")[0])
+        self.assertNotIn("second run", log)
+        # the marker is there: the scene was started once and only once
+        self.assertTrue(marker.exists())
+        # a scene that passes is not marked
+        self.assertIn("scene docs mobile-1: exit 0, 1 picture(s)", out)
 
-    def test_a_scene_that_fails_twice_fails_the_job(self):
+    def test_a_scene_that_fails_fails_the_job(self):
         self.m["app"][0]["scene"][0]["args"] = ["--fail"]
         with contextlib.redirect_stdout(io.StringIO()):
             ss.cmd_scenarios(self.m, self.out)
         self.app()
         code, out, err = self.run_all()
         self.assertEqual(code, 1)
-        self.assertIn("---- first run: exit 3 ----", out)
+        self.assertNotIn("---- first run", out)
         self.assertIn("FAIL docs mobile-1: exit 3, 0 picture(s)", err)
 
     def test_a_scene_starts_from_the_files_of_its_data_folder(self):
