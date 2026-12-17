@@ -32,7 +32,7 @@ pub fn describe(words: &Words) -> String {
         "azworkspace-ssh-kex-refused" => format!("{} offers no key exchange that the ssh of this computer accepts (it offers: {})", get("host"), get("offer")),
         "azworkspace-ssh-local-no-pq-kex" => "the ssh of this computer does not know the key exchange that was asked for".to_string(),
         "azworkspace-ssh-auth-failed" => format!("{} refused the key for {}. Check the key file, and that its public half is in ~/.ssh/authorized_keys of {}", get("host"), get("user"), get("user")),
-        "azworkspace-ssh-host-key-changed" => format!("the host key of {} is not the one that was confirmed. Nothing was sent. If the server was set up again, take its line out of the known_hosts file of azproxy and run the command again", get("host")),
+        "azworkspace-ssh-host-key-changed" => format!("the host key of {} is not the one that was confirmed (the confirmed keys are in {}). No data was sent. If the server was set up again, take its line out of that file and run the command again", get("host"), get("known_hosts")),
         "azworkspace-ssh-refused" => format!("{} refused the connection: nothing listens for ssh on that port", get("host")),
         "azworkspace-ssh-unreachable" => format!("{} did not answer", get("host")),
         "azworkspace-ssh-no-such-host" => format!("the name {} is not known", get("host")),

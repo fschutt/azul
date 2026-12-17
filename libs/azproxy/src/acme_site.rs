@@ -151,23 +151,10 @@ pub fn backoff(failures: u32) -> u64 {
     (BACKOFF_FIRST << failures.saturating_sub(1).min(5)).min(BACKOFF_MAX)
 }
 
-/// The characters that change the direction of the text around them or have no width: they are no part of words that go to a terminal.
-fn is_format_mark(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-}
-
-/// The words of an authority for the file: control characters made into spaces, at most [`SAID_MAX`] bytes, never empty (`-`).
+/// The words of an authority for the file: control characters and the marks that turn text around made into spaces, at most [`SAID_MAX`]
+/// bytes, never empty (`-`).
 fn clean(text: &str) -> String {
-    let mut line = String::new();
-    for word in text.split(|c: char| c.is_control() || c.is_whitespace() || is_format_mark(c)).filter(|word| !word.is_empty()) {
-        if line.len() + word.len() + 1 > SAID_MAX {
-            break;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
+    let line = azlin_sdt::text::plain_words(text, SAID_MAX);
     if line.is_empty() {
         "-".to_string()
     } else {
@@ -245,6 +232,30 @@ impl State {
     #[must_use]
     pub fn load(site: &Store) -> State {
         std::fs::read(site.acme_state_file()).ok().and_then(|bytes| String::from_utf8(bytes).ok()).and_then(|text| State::parse(&text).ok()).unwrap_or_else(State::never)
+    }
+
+    /// The file of the site as a pass of the renewer reads it: `Ok(None)` for a site with no file (it has never tried), the state, or the
+    /// sentence for a file that cannot be read or is damaged.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that names the file and what is wrong with it.
+    pub fn read(site: &Store) -> Result<Option<State>, String> {
+        let path = site.acme_state_file();
+        match std::fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display())).and_then(|text| State::parse(&text).map(Some).map_err(|failure| format!("{} is damaged: {}", path.display(), failure.message))),
+        }
+    }
+
+    /// The state of a site whose file cannot be read: a try that failed at `now` (the authority limits the failed orders for one host in an
+    /// hour, so a state that is lost must not make the next pass order again at once).
+    #[must_use]
+    pub fn unreadable(now: u64, why: &str) -> State {
+        let mut state = State::never();
+        state.failed(now, why);
+        state
     }
 
     /// # Errors

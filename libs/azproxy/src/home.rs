@@ -66,20 +66,15 @@ pub(crate) fn proxy_failure(error: &SdtError) -> Failure {
     }
 }
 
-/// Whether `text` can be the user or the host of a login: what `ssh` takes without quoting.
-fn plain(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 253 && !text.starts_with(['-', '.']) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
 /// `user@host` as two parts.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for a login that is not `user@host` of plain characters.
 pub fn split_login(login: &str) -> Result<(&str, &str), Failure> {
-    match login.split_once('@') {
-        Some((user, host)) if plain(user) && plain(host) && user.len() <= 32 => Ok((user, host)),
-        _ => Err(Failure::usage(format!("{login:?} is not USER@HOST (letters, digits, . _ - only; an IPv6 address is not read by this version)"))),
+    match azlin_sdt::proxy::split_login(login) {
+        Some(parts) => Ok(parts),
+        None => Err(Failure::usage(format!("{login:?} is not USER@HOST (letters, digits, . _ - only; an IPv6 address is not read by this version)"))),
     }
 }
 
@@ -150,7 +145,7 @@ impl ProxyRecord {
             return Err(bad("key"));
         }
         let bind = lines.line("bind")?.to_string();
-        if !crate::config::valid_bind(&bind) {
+        if !azlin_sdt::proxy::valid_bind(&bind) {
             return Err(bad("bind"));
         }
         let port: u16 = lines.line("port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port"))?;

@@ -10,6 +10,7 @@
 //! the time of the next try; `azproxy status` shows it. The old certificate keeps serving whatever happens here.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -80,6 +81,14 @@ pub fn held_back(site: &Store, now: u64) -> bool {
     text.trim().parse::<u64>().is_ok_and(|made| made <= now && now < made.saturating_add(HOLD_SECONDS))
 }
 
+/// What the passes of one run leave for the next one: the state of each site as the last pass saw it, and the sites whose state file could
+/// not be written. A state that cannot be written or read is not lost, so the next pass does not order again at once.
+#[derive(Debug, Default)]
+pub struct Memory {
+    states: BTreeMap<String, State>,
+    unsaved: BTreeSet<String>,
+}
+
 /// What a pass needs.
 pub struct Renewer<'a> {
     pub proxy: &'a Store,
@@ -90,28 +99,66 @@ pub struct Renewer<'a> {
 }
 
 impl Renewer<'_> {
-    /// One pass over the sites that have an `acme.txt`. A line for the log for each try and each window that was asked for.
+    /// One pass over the sites that have an `acme.txt`, with no memory of the passes before it (a test, or a caller that runs one pass).
+    /// A line for the log for each try and each window that was asked for.
     pub fn pass(&self, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
+        self.pass_with(now, rng, &mut Memory::default(), log);
+    }
+
+    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left.
+    pub fn pass_with(&self, now: u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         for host in self.proxy.site_names() {
             let Ok(site) = self.proxy.site(&host) else { continue };
             if site.acme_file().is_file() {
-                self.site(&host, &site, now, rng, log);
+                self.site(&host, &site, now, rng, memory, log);
             }
         }
     }
 
-    fn site(&self, host: &str, site: &Store, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
+    /// The state of the site as the file and the memory give it, one pass over it, and the state kept again: written to the file (the
+    /// refusal of the disk is said once for the host, not at each pass) and held in `memory` for the next pass.
+    fn site(&self, host: &str, site: &Store, now: u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         if held_back(site, now) {
             return;
         }
-        let mut state = State::load(site);
+        // The memory is what the passes of this run know. It stands in for a file that cannot be written (the waits are not lost) and for a
+        // file that is damaged; a file that was written is the state.
+        let file = State::read(site);
+        let lost_save = memory.unsaved.contains(host);
+        let on_disk = file.clone().ok().flatten().unwrap_or_else(State::never);
+        let mut state = match (&file, memory.states.get(host)) {
+            (Ok(Some(_)) | Ok(None), Some(kept)) if lost_save => kept.clone(),
+            (Err(_), Some(kept)) => kept.clone(),
+            (Err(why), None) => {
+                log(&format!("{host}: {why}: it is written again, and the next try waits as after a failed one"));
+                State::unreadable(now, why)
+            }
+            _ => on_disk.clone(),
+        };
+        let damaged = file.is_err();
+        self.step(host, site, &mut state, now, rng, log);
+        if state != on_disk || damaged {
+            match state.save(site) {
+                Ok(()) => {
+                    memory.unsaved.remove(host);
+                }
+                Err(failure) => {
+                    if memory.unsaved.insert(host.to_string()) {
+                        log(&format!("{host}: the state of this site cannot be written ({}): the waits are kept in memory while this proxy runs", failure.message));
+                    }
+                }
+            }
+        }
+        memory.states.insert(host.to_string(), state);
+    }
+
+    fn step(&self, host: &str, site: &Store, state: &mut State, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
         let asked = site.acme_now_file().is_file();
         let settings = match Settings::load(site) {
             Ok(settings) => settings,
             Err(failure) => {
                 if !(matches!(state.outcome, acme_site::Outcome::Failed) && state.next > now) {
                     state.failed(now, &failure.message);
-                    let _ = state.save(site);
                     log(&format!("{host}: the ACME settings are not usable: {}", failure.message));
                 }
                 return;
@@ -119,13 +166,13 @@ impl Renewer<'_> {
         };
         let seed = acme_site::seed_of(site, host);
         let held = acme_site::held_of_site(site, host, self.limits, now);
-        let mut decision = acme_site::decide(&seed, now, held.as_ref(), &state, self.limits, asked);
+        let mut decision = acme_site::decide(&seed, now, held.as_ref(), state, self.limits, asked);
         // The window the authority suggests for this certificate: asked again when its time has come, and only when the person gave no
         // renew-days (that setting is the person's own word on the matter).
         if matches!(decision, Decision::Wait(_)) && self.limits.renew_days == 0 && state.window_next <= now {
             if let Some(held) = &held {
-                self.window(host, site, held, &mut state, now, log);
-                decision = acme_site::decide(&seed, now, Some(held), &state, self.limits, asked);
+                self.window(host, site, held, state, now, log);
+                decision = acme_site::decide(&seed, now, Some(held), state, self.limits, asked);
             }
         }
         let Decision::Order(why) = decision else { return };
@@ -133,7 +180,7 @@ impl Renewer<'_> {
             let _ = std::fs::remove_file(site.acme_now_file());
         }
         log(&format!("{host}: asking {} for a certificate: {}", acme::host_name(&settings.directory), why.words()));
-        self.order(host, site, &settings, &mut state, now, rng, log);
+        self.order(host, site, &settings, state, now, rng, log);
     }
 
     /// Asks the authority for the window of the certificate in use and keeps the answer in the state.
@@ -141,12 +188,10 @@ impl Renewer<'_> {
         let again = now + acme::RECHECK_MAX;
         let (Some(id), Ok(settings)) = (held.id(), Settings::load(site)) else {
             state.windowed(0, 0, again);
-            let _ = state.save(site);
             return;
         };
         let (Ok(account), Ok(transport)) = (acme::read_key(&self.proxy.acme_account_file(), "the account key"), (self.connect)(&settings.directory, now)) else {
             state.windowed(0, 0, again);
-            let _ = state.save(site);
             return;
         };
         let Ok(mut client) = Client::new(&*transport, &account, settings.to_client(), self.sleep) else { return };
@@ -163,14 +208,12 @@ impl Renewer<'_> {
                 log(&format!("{host}: the renewal information could not be read: {}", failure.message));
             }
         }
-        let _ = state.save(site);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn order(&self, host: &str, site: &Store, settings: &Settings, state: &mut State, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
         let fail = |state: &mut State, said: &str, log: &mut dyn FnMut(&str)| {
             state.failed(now, said);
-            let _ = state.save(site);
             log(&format!("{host}: no certificate: {said} (try {} since {}; next {})", state.failures, crate::der::utc_text(state.since), crate::der::utc_text(state.next)));
         };
         let account = match acme::read_key(&self.proxy.acme_account_file(), "the account key") {
@@ -201,16 +244,14 @@ impl Renewer<'_> {
                 match put {
                     Ok(loaded) => {
                         state.succeeded(now);
-                        let _ = state.save(site);
-                        log(&format!("{host}: certificate issued: {} days, put in place as {}", loaded.days_left(now), site.bundle_file().display()));
+                                    log(&format!("{host}: certificate issued: {} days, put in place as {}", loaded.days_left(now), site.bundle_file().display()));
                     }
                     Err(failure) => fail(state, &format!("the certificate of the authority was not taken: {}", failure.message), log),
                 }
             }
             Err(failure) if failure.code == "acme-rate-limited" => {
                 state.limited(now, client.retry_after(), &failure.message);
-                let _ = state.save(site);
-                log(&format!("{host}: the authority's limit: {} (next try {})", failure.message, crate::der::utc_text(state.next)));
+                    log(&format!("{host}: the authority's limit: {} (next try {})", failure.message, crate::der::utc_text(state.next)));
             }
             Err(failure) => fail(state, &failure.message, log),
         }
@@ -219,8 +260,9 @@ impl Renewer<'_> {
     /// Passes until `stop` is set, [`PASS_SECONDS`] apart.
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let mut rng = azul_crypto::rng::OsRng;
+        let mut memory = Memory::default();
         while !stop.load(Ordering::SeqCst) {
-            self.pass(clock(), &mut rng, log);
+            self.pass_with(clock(), &mut rng, &mut memory, log);
             for _ in 0..PASS_SECONDS * 10 {
                 if stop.load(Ordering::SeqCst) {
                     return;

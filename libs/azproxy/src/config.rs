@@ -94,7 +94,7 @@ pub fn check_exposed_bind(bind: &str, exposure: Exposure) -> Result<(), Failure>
 /// Whether `bind` can be given to a socket: an IP address, never a name or an option.
 #[must_use]
 pub fn valid_bind(bind: &str) -> bool {
-    bind.parse::<std::net::IpAddr>().is_ok()
+    azlin_sdt::proxy::valid_bind(bind)
 }
 
 /// Whether `bind` is an address of this computer only (`127.0.0.1`, `::1`).

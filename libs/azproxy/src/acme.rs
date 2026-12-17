@@ -121,19 +121,10 @@ pub fn host_name(url: &str) -> &str {
     host_of(url)
 }
 
-/// What an authority wrote, as words: control characters made into spaces, spaces in a row one, at most [`SAID_MAX`] bytes.
+/// What an authority wrote, as words: control characters and the marks that turn text around made into spaces, spaces in a row one, at most
+/// [`SAID_MAX`] bytes.
 fn words(text: &str) -> String {
-    let mut line = String::new();
-    for word in text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|word| !word.is_empty()) {
-        if line.len() + word.len() + 1 > SAID_MAX {
-            break;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    line
+    azlin_sdt::text::plain_words(text, SAID_MAX)
 }
 
 fn fail(exit_code: i32, code: &str, message: impl Into<String>) -> Failure {

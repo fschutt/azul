@@ -100,6 +100,25 @@ pub fn plain_object(object: &str) -> bool {
     !object.is_empty() && object.len() <= OBJECT_MAX && !object.starts_with('/') && !object.starts_with(".azlin/") && !object.chars().any(char::is_control) && !object.split('/').any(|part| part.is_empty() || part == "." || part == "..")
 }
 
+/// Whether `text` can be the user or the host of a login: what `ssh` takes without quoting (letters, digits, `.`, `_`, `-`; not first a dot
+/// or a dash, so that it is never read as an option). The one rule of every program that builds an `ssh` call from a record.
+#[must_use]
+pub fn plain_part(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 253 && !text.starts_with(['-', '.']) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// `user@host` as two parts, both plain ([`plain_part`]), the user at most 32 bytes. `None` for anything else.
+#[must_use]
+pub fn split_login(login: &str) -> Option<(&str, &str)> {
+    login.split_once('@').filter(|(user, host)| plain_part(user) && plain_part(host) && user.len() <= 32)
+}
+
+/// Whether `bind` can be given to a socket: an IP address, never a name or an option.
+#[must_use]
+pub fn valid_bind(bind: &str) -> bool {
+    bind.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// Whether `name` can name a proxy: letters, digits, `.`, `_`, `-`; not first a dot or a dash.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
@@ -241,12 +260,14 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
     let mut lines = Lines::new("a proxy record", text, RECORD_HEADER)?;
     let bad = |what: &str| SdtError::input("sdt-record", format!("the record of proxy {name:?} has a bad {what}"));
     let login = lines.line("login")?.to_string();
-    if !login.split_once('@').is_some_and(|(user, host)| !user.is_empty() && !host.is_empty()) {
+    if split_login(&login).is_none() {
         return Err(bad("login"));
     }
     let _ssh_port: u16 = lines.line("ssh-port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("ssh-port"))?;
     lines.line("key")?;
-    lines.line("bind")?;
+    if !valid_bind(lines.line("bind")?) {
+        return Err(bad("bind"));
+    }
     let port: u16 = lines.line("port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port"))?;
     let bridge_public = crate::keys::public_from_text(lines.line("bridge-public")?).map_err(|_| bad("bridge-public"))?;
     lines.line("version")?;

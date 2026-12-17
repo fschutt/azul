@@ -22,6 +22,7 @@ use azul_crypto::rng::OsRng;
 
 use crate::{
     error::{Result, SdtError},
+    filelock,
     pack::Ledger,
     proxy,
     sitemeta::SiteMeta,
@@ -100,6 +101,10 @@ pub fn read(home: &Path, host: &str) -> Result<Vec<Build>> {
 ///
 /// As [`read`]: a list that is damaged is never written over.
 pub fn record(home: &Path, host: &str, build: Build) -> Result<()> {
+    let path = file(home, host)?;
+    make_private_folder(&path)?;
+    // Two runs that make a build of one site at the same moment each add their line: the list is read, changed and written under a lock.
+    let _lock = filelock::hold(&filelock::beside(&path))?;
     let mut builds = read(home, host)?;
     builds.push(build);
     let surplus = builds.len().saturating_sub(MAX_BUILDS);
@@ -119,10 +124,8 @@ pub fn highest(home: &Path, host: &str) -> Result<Option<u64>> {
     Ok(read(home, host)?.iter().map(|build| build.version).max())
 }
 
-/// Writes `bytes` to `path` so that a reader sees the old file or the new one: the bytes go to a file next to it (mode 0600 where the
-/// system has modes), which is renamed over `path`.
-fn replace_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
+/// Makes the folder of `path` (mode 0700 where the system has modes).
+fn make_private_folder(path: &Path) -> Result<()> {
     if let Some(folder) = path.parent() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -131,8 +134,16 @@ fn replace_private(path: &Path, bytes: &[u8]) -> Result<()> {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(folder).map_err(|error| io(folder, &error))?;
+        builder.create(folder).map_err(|error| SdtError::io(format!("{}: {error}", folder.display())))?;
     }
+    Ok(())
+}
+
+/// Writes `bytes` to `path` so that a reader sees the old file or the new one: the bytes go to a file next to it (mode 0600 where the
+/// system has modes), which is renamed over `path`.
+fn replace_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
+    make_private_folder(path)?;
     let name = path.file_name().map_or_else(|| "list".to_string(), |name| name.to_string_lossy().to_string());
     let temp = path.with_file_name(format!(".{name}.part-{}", std::process::id()));
     let mut options = fs::OpenOptions::new();

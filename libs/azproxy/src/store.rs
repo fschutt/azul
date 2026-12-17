@@ -46,6 +46,9 @@ pub struct Store {
 /// How old a half-decoded folder must be before a pruning removes it: a decode that is still running in another
 /// process (a push while the proxy looks at its link) must not lose its folder. A decode takes seconds.
 pub const PARTIAL_GRACE: Duration = Duration::from_secs(600);
+/// A half-decoded folder whose name holds the number of a process that is still running is kept this long (a decode on a slow disk can
+/// take more than [`PARTIAL_GRACE`]); after that the number may be one that another program got later.
+pub const PARTIAL_ALIVE_GRACE: Duration = Duration::from_secs(24 * 3600);
 
 /// The name of the folder of a decoded version. It sorts by version, so the oldest sorts first.
 #[must_use]
@@ -384,12 +387,23 @@ impl Store {
             let _ = fs::remove_dir_all(self.versions_dir().join(name));
         }
         for entry in fs::read_dir(self.versions_dir()).into_iter().flatten().flatten() {
-            let old_enough = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age >= grace);
-            if old_enough && entry.file_name().to_string_lossy().ends_with(".partial") {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let age = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok());
+            let old_enough = age.is_some_and(|age| age >= grace);
+            // The age is the time of the last change of the folder itself, which does not move while the files in its `f` folder are written:
+            // a decode that takes longer than the grace is not cut under its own writer while its process is running.
+            let running = partial_process(&name).is_some_and(|pid| !matches!(crate::lock::process(pid), crate::lock::Process::Gone)) && age.is_some_and(|age| age < PARTIAL_ALIVE_GRACE);
+            if old_enough && !running && name.ends_with(".partial") {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
     }
+}
+
+/// The number of the process in the name of a half-decoded folder (`<version>.<pid>-<thread>.partial`), `None` for a name without one.
+fn partial_process(name: &str) -> Option<u32> {
+    let (_, tail) = name.strip_suffix(".partial")?.rsplit_once('.')?;
+    tail.split('-').next()?.parse().ok()
 }
 
 #[cfg(test)]

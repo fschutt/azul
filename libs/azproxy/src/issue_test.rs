@@ -268,6 +268,16 @@ mod remote {
     }
 
     #[test]
+    fn a_record_that_was_signed_a_moment_ago_and_that_the_proxy_took_for_an_old_one_is_a_refusal() {
+        let said = "AZ-RC=0\nAZ-LINE=refused: seq 1800000000 is not above 1800000000, which was applied already (record-replayed)\nAZ-LINE=0 applied, 0 refused\nAZ-STATE=changed\n";
+        let (result, _, out, _) = sent(vec![output(0, said, "")], false);
+        let failure = result.unwrap_err();
+        assert_eq!((failure.exit, failure.code.as_str()), (2, "record-replayed"));
+        assert!(failure.message.contains("the change did not happen") && failure.message.contains("run the command again"), "{}", failure.message);
+        assert!(out.contains("web: refused: seq 1800000000 is not above"), "the line of the proxy is still printed: {out}");
+    }
+
+    #[test]
     fn a_proxy_that_trusts_nobody_says_so_in_the_lines() {
         let (result, _, out, _) = sent(vec![output(0, "AZ-RC=2\nAZ-LINE=azproxy: this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner\nAZ-STATE=changed\n", "")], false);
         assert_eq!(result.unwrap_err().exit, 2);
@@ -307,5 +317,36 @@ mod instance {
         for never in ["azproxy.service", "u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n"] {
             assert!(!script.contains(never), "{never:?}\n{script}");
         }
+    }
+}
+
+#[test]
+fn eight_commands_that_sign_for_one_proxy_at_the_same_moment_never_give_one_number_to_two_records() {
+    let dir = TempDir::new("azproxy-issue");
+    let (owner, secret) = keys();
+    let file = dir.path().join("issued").join("p.txt");
+    let now = 1_800_000_000;
+    let numbers: Vec<Vec<u64>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (file, secret) = (&file, &secret);
+                let owner = &owner;
+                scope.spawn(move || {
+                    (0..3)
+                        .map(|_| {
+                            let bundle = issue(secret, PROXY, file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
+                            opened(owner, &bundle, now)[0].seq
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+    });
+    let mut all: Vec<u64> = numbers.iter().flatten().copied().collect();
+    all.sort_unstable();
+    assert_eq!(all, (now..now + 24).collect::<Vec<u64>>(), "24 records for one counter: 24 numbers, each one above the one before");
+    for own in &numbers {
+        assert!(own.windows(2).all(|pair| pair[0] < pair[1]), "a command sees its own numbers rise: {own:?}");
     }
 }

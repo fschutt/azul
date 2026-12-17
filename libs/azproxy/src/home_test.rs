@@ -62,6 +62,16 @@ fn a_record_that_follows_a_link_keeps_the_address_and_a_bad_address_is_refused()
 }
 
 #[test]
+fn a_login_that_ssh_would_read_as_an_option_is_refused_by_the_record_and_by_the_split() {
+    let good = record().to_text();
+    for login in ["-oProxyCommand=x@host", "deploy@-oProxyCommand=x", "deploy@host name", "deploy@.host"] {
+        assert!(ProxyRecord::parse("web", &good.replacen("deploy@example.org", login, 1)).is_err(), "{login}");
+        assert!(split_login(login).is_err(), "{login}");
+    }
+    assert_eq!(split_login("deploy@example.org").unwrap(), ("deploy", "example.org"));
+}
+
+#[test]
 fn a_record_that_is_not_exactly_a_record_is_refused() {
     let good = record().to_text();
     for (what, text) in [

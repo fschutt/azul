@@ -146,6 +146,25 @@ fn a_record_that_is_not_exactly_the_shape_is_refused_with_a_sentence() {
 }
 
 #[test]
+fn a_login_that_ssh_would_read_as_an_option_and_a_bind_that_is_no_address_are_refused() {
+    let good = record(None, None);
+    assert!(read_target("web", &good).is_ok());
+    for login in ["-oProxyCommand=x@host", "deploy@-oProxyCommand=x", "deploy@.host", "de ploy@host", "deploy@ho st", "@host", "deploy@", "a@b@c", "deploy@host;x"] {
+        let error = read_target("web", &good.replace("deploy@example.org", login)).unwrap_err();
+        assert_eq!((error.code, error.detail.contains("bad login")), ("sdt-record", true), "{login}");
+    }
+    let long_user = format!("{}@host", "u".repeat(33));
+    assert!(read_target("web", &good.replace("deploy@example.org", &long_user)).is_err());
+    for bind in ["localhost", "-oProxy", "0.0.0", "0.0.0.0:80", ""] {
+        let error = read_target("web", &good.replace("bind 0.0.0.0", &format!("bind {bind}"))).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{bind:?}");
+    }
+    for bind in ["127.0.0.1", "::", "::1", "2001:db8::1"] {
+        assert!(read_target("web", &good.replace("bind 0.0.0.0", &format!("bind {bind}"))).is_ok(), "{bind}");
+    }
+}
+
+#[test]
 fn a_proxy_is_loaded_by_its_name_and_a_missing_one_says_what_to_run() {
     let dir = TempDir::new("sdt-proxy");
     save(dir.path(), "web", &record(Some("pages/site.sdt"), None));

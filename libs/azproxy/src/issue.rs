@@ -56,7 +56,8 @@ pub fn settings_of(words: &[&str]) -> Result<Vec<(String, u64)>, Failure> {
 
 /// Signs `bodies` as records for the proxy with the fingerprint `proxy`, and gives the text of the bundle.
 ///
-/// The counters in `issued_file` are written before the text is given back.
+/// The counters in `issued_file` are written before the text is given back, and a lock next to the file (`.lock`) lets one command at a
+/// time read, raise and write them.
 ///
 /// # Errors
 ///
@@ -66,6 +67,12 @@ pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Bo
     if bodies.is_empty() || bodies.len() > MAX_RECORDS {
         return Err(Failure::usage(format!("a bundle holds from 1 to {MAX_RECORDS} records")));
     }
+    if let Some(folder) = issued_file.parent() {
+        perm::make_private_dir(folder)?;
+    }
+    // Two commands that sign for one proxy at the same moment (a terminal and a script) must not give one number to two records:
+    // the counters are read, raised and written back by one command at a time.
+    let lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(issued_file)).map_err(|error| Failure::new(exit::IO, "io", error.detail))?;
     let mut seen = Seen::load_file(issued_file)?;
     let mut entries = Vec::with_capacity(bodies.len());
     for body in bodies {
@@ -76,10 +83,8 @@ pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Bo
         seen.set(&counter, record.seq);
         entries.push(entry);
     }
-    if let Some(folder) = issued_file.parent() {
-        perm::make_private_dir(folder)?;
-    }
     seen.save_file(issued_file)?;
+    drop(lock);
     Ok(records::bundle_text(&entries))
 }
 
@@ -217,6 +222,9 @@ pub(crate) mod remote_issue {
             let _ = writeln!(out, "{name}: the proxy was restarted and reads the new settings");
         }
         match code {
+            // The proxy applies a record again with exit 0 (a bundle that is made again holds old records), but a record that this very
+            // command signed and the proxy took for one it had applied did not change anything: the change did not happen.
+            0 if lines.iter().any(|line| line.contains("(record-replayed)")) => Err(Failure::new(exit::REFUSED, "record-replayed", format!("the proxy {name} had applied a record with this number or a higher one already, so the change did not happen (the lines above name the record): run the command again"))),
             0 => Ok(Delivered { lines, restarted }),
             2 => Err(Failure::new(exit::REFUSED, "refused", "the proxy refused: the lines above say what and why. A record of the bundle that passed its checks was applied")),
             other => Err(Failure::new(exit::FAILED, "apply", format!("the proxy could not apply the records (status {other}): {}", lines.last().map_or("", String::as_str)))),

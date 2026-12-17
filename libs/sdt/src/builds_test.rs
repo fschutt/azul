@@ -56,8 +56,28 @@ fn a_list_is_made_private_and_no_part_file_is_left() {
         assert_eq!(fs::metadata(file(dir.path(), HOST).unwrap()).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(dir.path().join("builds")).unwrap().permissions().mode() & 0o777, 0o700);
     }
-    let names: Vec<String> = fs::read_dir(dir.path().join("builds")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
-    assert_eq!(names, [format!("{HOST}.txt")]);
+    let mut names: Vec<String> = fs::read_dir(dir.path().join("builds")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+    names.sort();
+    assert_eq!(names, [format!("{HOST}.lock"), format!("{HOST}.txt")], "the list, and the lock file that the writers of the list take turns by");
+}
+
+#[test]
+fn eight_runs_that_record_a_build_at_the_same_moment_keep_every_line() {
+    let dir = TempDir::new("sdt-builds");
+    std::thread::scope(|scope| {
+        for runner in 0..8u64 {
+            let home = dir.path();
+            scope.spawn(move || {
+                for number in 0..10u64 {
+                    let version = runner * 10 + number + 1;
+                    record(home, HOST, Build { version, root: [u8::try_from(version).unwrap(); 32], time: version }).unwrap();
+                }
+            });
+        }
+    });
+    let mut versions: Vec<u64> = read(dir.path(), HOST).unwrap().iter().map(|build| build.version).collect();
+    versions.sort_unstable();
+    assert_eq!(versions, (1..=80).collect::<Vec<u64>>(), "a line that two runs wrote at the same moment is not lost");
 }
 
 #[test]

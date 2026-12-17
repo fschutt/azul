@@ -443,3 +443,75 @@ fn the_file_of_test_roots_is_named_only_in_a_build_with_the_feature() {
         assert_eq!(path.parent(), Some(std::path::Path::new("/state/acme")));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_state_folder_that_cannot_be_written_does_not_make_the_next_pass_order_again_at_once() {
+    use std::{os::unix::fs::PermissionsExt, sync::atomic::AtomicUsize};
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    std::fs::create_dir_all(site.state_dir()).unwrap();
+    std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let calls = AtomicUsize::new(0);
+    let down = |_: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("connection refused".to_string())
+    };
+    let renewer = Renewer { proxy: &proxy, limits: &limits(), connect: &down, sleep: &no_sleep };
+    let mut memory = Memory::default();
+    let mut log = Vec::new();
+    for (step, now) in [NOW, NOW + 60, NOW + 120].into_iter().enumerate() {
+        renewer.pass_with(now, &mut SeqRng::counting(u8::try_from(step).unwrap() + 1, 4096), &mut memory, &mut |line| log.push(line.to_string()));
+    }
+    std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "one order in three passes that are a minute apart: {log:?}");
+    assert_eq!(log.iter().filter(|line| line.contains("the state of this site cannot be written")).count(), 1, "said once: {log:?}");
+    // A pass that has no memory of the one before orders again, which is what the loop did before the memory.
+    let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+    renewer.pass(NOW + 180, &mut SeqRng::counting(9, 4096), &mut |_| {});
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
+    // The wait is over (an hour after the first try) and the folder can be written again: the order is made and the state is on disk.
+    renewer.pass_with(NOW + 3700, &mut SeqRng::counting(10, 4096), &mut memory, &mut |_| {});
+    assert_eq!(State::load(&site).failures, 2, "the failures of the memory were kept on: the first try and this one");
+}
+
+#[test]
+fn a_state_file_that_is_damaged_is_a_try_that_failed_just_now_and_is_written_again() {
+    use std::sync::atomic::AtomicUsize;
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    std::fs::create_dir_all(site.state_dir()).unwrap();
+    std::fs::write(site.acme_state_file(), b"azproxy-acme 1\nthis is not a state\n").unwrap();
+    let calls = AtomicUsize::new(0);
+    let down = |_: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("connection refused".to_string())
+    };
+    let renewer = Renewer { proxy: &proxy, limits: &limits(), connect: &down, sleep: &no_sleep };
+    let mut log = Vec::new();
+    renewer.pass(NOW, &mut SeqRng::counting(1, 4096), &mut |line| log.push(line.to_string()));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "a state that cannot be read is no state of never having tried: {log:?}");
+    assert!(log.iter().any(|line| line.contains("is damaged")), "{log:?}");
+    let state = State::load(&site);
+    assert_eq!((state.outcome, state.failures, state.next), (acme_site::Outcome::Failed, 1, NOW + 3600), "the file is whole again");
+    renewer.pass(NOW + 3600, &mut SeqRng::counting(2, 4096), &mut |_| {});
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the order comes when the wait is over");
+}
+
+#[test]
+fn the_state_file_is_read_as_a_state_nothing_or_a_sentence_that_names_the_file() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    assert_eq!(State::read(&site), Ok(None));
+    let mut state = State::never();
+    state.failed(NOW, "no answer");
+    std::fs::create_dir_all(site.state_dir()).unwrap();
+    state.save(&site).unwrap();
+    assert_eq!(State::read(&site), Ok(Some(state)));
+    std::fs::write(site.acme_state_file(), [0xff, 0xfe]).unwrap();
+    let why = State::read(&site).unwrap_err();
+    assert!(why.contains("acme") && why.contains("is not text"), "{why}");
+}

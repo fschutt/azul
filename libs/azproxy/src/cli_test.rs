@@ -983,6 +983,28 @@ fn a_bundle_in_a_file_is_taken_by_apply_on_the_server_the_same_way() {
 }
 
 #[test]
+fn a_change_whose_record_the_proxy_took_for_one_it_had_applied_is_a_refusal_and_a_file_that_is_applied_again_is_not() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_, store, root_flag) = proxy_that_trusts_this_computer(&dir, &env);
+    let (code, out, err) = go(&env, &format!("set poll-seconds=30 {root_flag}"));
+    assert_eq!(code, 0, "{out}{err}");
+    // This computer lost its counters: the next record has the number of the time again, which the proxy applied already.
+    let fingerprint = crate::control::proxy_fingerprint(&store).unwrap();
+    std::fs::remove_file(dir.path().join("home").join("issued").join(format!("{fingerprint}.txt"))).unwrap();
+    let (code, out, err) = go(&env, &format!("set poll-seconds=30 {root_flag}"));
+    assert_eq!(code, 2, "the change did not happen, and the command says so: {out}{err}");
+    assert!(out.contains("(record-replayed)") && out.contains("0 applied, 1 refused"), "{out}");
+    // A file of records that is applied a second time holds the records of before: that is no error.
+    let file = dir.path().join("records.txt");
+    assert_eq!(go(&env, &format!("set sites=4 {root_flag} --out {}", file.display())).0, 0);
+    assert_eq!(go(&env, &format!("apply {} {root_flag}", file.display())).0, 0);
+    let (code, out, _) = go(&env, &format!("apply {} {root_flag}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 already applied, 0 refused"), "{out}");
+}
+
+#[test]
 fn set_writes_the_settings_the_next_start_reads_and_says_to_restart() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
