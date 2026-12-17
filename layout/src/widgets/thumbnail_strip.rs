@@ -267,9 +267,6 @@ pub enum ThumbnailStripEventKind {
     Delete,
     /// The section whose first item is `index` was folded or unfolded.
     SectionToggled,
-    /// The pen in front of the title of the section whose first item is `index` was pressed: the section's
-    /// title is to be changed. The section keeps its fold.
-    SectionRename,
     /// Item `index` was right-clicked or long-pressed, or the Menu key or Shift+F10 was pressed on
     /// it: the app opens its menu for the selection, and selects the item first when it is not in
     /// the selection (`shift` and `ctrl` say what was held on a click).
@@ -279,6 +276,10 @@ pub enum ThumbnailStripEventKind {
     /// A windowed strip was scrolled and stopped: `index` is the first item in view. The app
     /// hands the strip a window around it.
     Scroll,
+    // APPENDED for ABI stability: the variants above keep the numbers an earlier build gave them
+    /// The pen in front of the title of the section whose first item is `index` was pressed: the section's
+    /// title is to be changed. The section keeps its fold.
+    SectionRename,
 }
 
 /// One action in the strip.

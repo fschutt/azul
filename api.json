@@ -140564,12 +140564,6 @@
                                         "The section whose first item is `index` was folded or unfolded."
                                     ]
                                 },
-                                "SectionRename": {
-                                    "doc": [
-                                        "The pen in front of the title of the section whose first item is `index` was pressed: the section's",
-                                        "title is to be changed. The section keeps its fold."
-                                    ]
-                                },
                                 "ContextMenu": {
                                     "doc": [
                                         "Item `index` was right-clicked or long-pressed, or the Menu key or Shift+F10 was",
@@ -140586,6 +140580,12 @@
                                     "doc": [
                                         "A windowed strip was scrolled and stopped: `index` is the first item in view. The app",
                                         "hands the strip a window around it."
+                                    ]
+                                },
+                                "SectionRename": {
+                                    "doc": [
+                                        "The pen in front of the title of the section whose first item is `index` was pressed: the section's",
+                                        "title is to be changed. The section keeps its fold."
                                     ]
                                 }
                             }
