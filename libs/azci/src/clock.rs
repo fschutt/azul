@@ -23,6 +23,22 @@ pub fn seconds(ms: u64) -> String {
     format!("{:.1} s", ms as f64 / 1000.0)
 }
 
+/// A span as a person says it: seconds under two minutes, minutes (cut down) under two hours, hours under two days, then days:
+/// `45 s`, `12 min`, `5 h`, `3 days`.
+pub fn span(seconds: u64) -> String {
+    match seconds {
+        0..=119 => format!("{seconds} s"),
+        120..=7_199 => format!("{} min", seconds / 60),
+        7_200..=172_799 => format!("{} h", seconds / 3600),
+        _ => format!("{} days", seconds / 86_400),
+    }
+}
+
+/// How long ago something was, from the seconds that lie between: `4 min ago`.
+pub fn ago(seconds: u64) -> String {
+    format!("{} ago", span(seconds))
+}
+
 /// Days since 1970 as `(year, month, day)`, after Howard Hinnant's `civil_from_days`.
 pub fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;

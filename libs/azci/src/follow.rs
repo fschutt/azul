@@ -211,18 +211,6 @@ pub fn parse_watch(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
-/// A time as a person says it: seconds under two minutes, minutes under two hours, then hours.
-fn human(time: Duration) -> String {
-    let s = time.as_secs();
-    if s < 120 {
-        format!("{s} s")
-    } else if s < 7200 {
-        format!("{} min", s / 60)
-    } else {
-        format!("{} h", s / 3600)
-    }
-}
-
 fn ids_of(jobs: &[Job]) -> String {
     jobs.iter().map(|j| j.code.to_string()).collect::<Vec<_>>().join(" ")
 }
@@ -437,7 +425,7 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
     }
     let mut out = String::new();
     if outcome.timed_out {
-        let after = timeout.map_or_else(String::new, |t| format!(" after {}", human(t)));
+        let after = timeout.map_or_else(String::new, |t| format!(" after {}", crate::clock::span(t.as_secs())));
         out.push_str(&format!("still running{after}: {running}. Call azci wait {running} again."));
         if !outcome.ended.is_empty() {
             out.push_str(&format!("\nended: {}", count_words(&outcome.ended)));

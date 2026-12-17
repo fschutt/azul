@@ -339,8 +339,6 @@ fn the_text_of_the_hint_is_labelled_model_output_and_joins_nothing() {
     let (run_s, here_s) = here_seconds(&two).unwrap();
     let text = hint_text(&suggest(&devices, &[], run_s, here_s).unwrap(), &two);
     assert!(text.starts_with("AzCI: 2 jobs run ahead of this one: about 30 min here, about 10 min on box"), "{text}");
-    assert_eq!(duration_text(45), "45 s");
-    assert_eq!(duration_text(90), "2 min");
 }
 
 #[test]

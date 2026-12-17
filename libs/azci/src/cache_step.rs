@@ -38,6 +38,7 @@ use crate::{
     cache::{self, valid_id},
     cache_meta,
     cache_trust::{self, Pool, Signing, Trust, DOMAIN_STEP},
+    clock::ago,
     job_run::glob_match,
 };
 
@@ -201,15 +202,6 @@ fn credential_name(path: &str) -> bool {
 
 fn megabytes(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-}
-
-fn ago(seconds: u64) -> String {
-    match seconds {
-        0..=89 => format!("{seconds} s ago"),
-        90..=5399 => format!("{} min ago", seconds / 60),
-        5400..=172_799 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} days ago", seconds / 86_400),
-    }
 }
 
 fn short(id: &str) -> &str {

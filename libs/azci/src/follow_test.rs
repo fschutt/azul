@@ -111,13 +111,6 @@ fn watch_needs_no_job_and_has_no_any() {
     assert!(parse_watch(&words(&[&five, "--any"])).unwrap_err().contains("no --any"));
 }
 
-#[test]
-fn a_time_is_said_in_the_unit_a_person_uses() {
-    assert_eq!(human(Duration::from_secs(90)), "90 s");
-    assert_eq!(human(Duration::from_secs(600)), "10 min");
-    assert_eq!(human(Duration::from_secs(7200)), "2 h");
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // the steps file
 

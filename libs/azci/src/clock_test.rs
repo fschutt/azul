@@ -35,6 +35,29 @@ fn a_span_is_read_from_seconds_minutes_hours_and_on_request_days() {
 }
 
 #[test]
+fn a_span_is_said_in_the_unit_a_person_uses() {
+    assert_eq!(span(0), "0 s");
+    assert_eq!(span(45), "45 s");
+    assert_eq!(span(90), "90 s");
+    assert_eq!(span(119), "119 s");
+    assert_eq!(span(120), "2 min");
+    assert_eq!(span(600), "10 min");
+    assert_eq!(span(7_199), "119 min");
+    assert_eq!(span(7_200), "2 h");
+    assert_eq!(span(90_000), "25 h");
+    assert_eq!(span(172_799), "47 h");
+    assert_eq!(span(172_800), "2 days");
+}
+
+#[test]
+fn how_long_ago_is_a_span_with_the_word_ago() {
+    assert_eq!(ago(45), "45 s ago");
+    assert_eq!(ago(240), "4 min ago");
+    assert_eq!(ago(10_800), "3 h ago");
+    assert_eq!(ago(31 * 86_400), "31 days ago");
+}
+
+#[test]
 fn the_three_readings_of_the_clock_are_one_moment() {
     let before = now_ns();
     let (s, ms) = (now_s(), now_ms());

@@ -364,7 +364,7 @@ fn shown(reported: &Reported) -> &str {
 }
 
 fn block(name: &str, seen: &Seen, verdict: Verdict, reference: &str, now: u64, proto_min: u32) -> String {
-    let read = node::ago(now.saturating_sub(seen.read_ms));
+    let read = crate::clock::ago(now.saturating_sub(seen.read_ms) / 1000);
     let first = match verdict {
         Verdict::NoReport => format!(
             "AzCI: node {name} does not report its version (an older azci), this machine runs {reference} (read {read})."

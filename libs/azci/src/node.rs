@@ -345,17 +345,7 @@ pub fn note_lost(store: &Store, name: &str, why: &str) {
 pub fn last_lost(store: &Store, name: &str) -> Option<String> {
     let text = fs::read_to_string(store.root.join("node-status").join(name)).ok()?;
     let (when, why) = text.trim_end().split_once('\t')?;
-    Some(format!("lost {}: {why}", ago(now_ms().saturating_sub(when.parse().ok()?))))
-}
-
-/// `4 min ago`
-pub fn ago(ms: u64) -> String {
-    match ms / 1000 {
-        s @ 0..=119 => format!("{s} s ago"),
-        s @ 120..=7199 => format!("{} min ago", s / 60),
-        s @ 7200..=172_799 => format!("{} h ago", s / 3600),
-        s => format!("{} days ago", s / 86_400),
-    }
+    Some(format!("lost {}: {why}", crate::clock::ago(now_ms().saturating_sub(when.parse().ok()?) / 1000)))
 }
 
 /// Copies what a job on the node wrote into the folder `to`.

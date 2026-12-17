@@ -376,15 +376,6 @@ pub fn suggest(devices: &[Device], nodes: &[Node], run_s: u64, here_s: u64) -> O
         .map(|device| Suggestion { device: device.clone(), here_s, there_s: run_s })
 }
 
-/// `45 s`, `12 min`
-fn duration_text(seconds: u64) -> String {
-    if seconds < 90 {
-        format!("{seconds} s")
-    } else {
-        format!("{} min", (seconds + 30) / 60)
-    }
-}
-
 /// The text of the hint, after a job was started. Every number is model output and says so.
 pub fn hint_text(suggestion: &Suggestion, estimate: &Estimate) -> String {
     let device = &suggestion.device;
@@ -396,8 +387,8 @@ pub fn hint_text(suggestion: &Suggestion, estimate: &Estimate) -> String {
     format!(
         "AzCI: {ahead}about {} here, about {} on {} ({}, {} cores, {memory} GiB), which runs AzCI on this network.\n\
          AzCI: model output: {}; {} is assumed idle and as fast as this machine; this job runs on this machine.",
-        duration_text(suggestion.here_s),
-        duration_text(suggestion.there_s),
+        crate::clock::span(suggestion.here_s),
+        crate::clock::span(suggestion.there_s),
         device.name(),
         device.address,
         device.announced.cores,
