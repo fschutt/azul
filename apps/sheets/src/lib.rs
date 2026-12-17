@@ -3173,6 +3173,12 @@ fn absolute(area: CellArea) -> String {
     format!("{first}:{}", dollar(CellAddr::new(area.sheet, area.last_row(), area.last_column())))
 }
 
+/// What a name made in the name box points at, in the form the engine reads a reference in: the sheet in quotes (a quote in its name doubled), then
+/// the area as absolute cells ("'Summary'!$B$3:$C$6").
+fn name_formula(sheet_name: &str, area: CellArea) -> String {
+    format!("'{}'!{}", sheet_name.replace('\'', "''"), absolute(area))
+}
+
 /// Whether `text` can be a defined name (a letter or '_' first, then
 /// letters, digits, '_' and '.').
 fn is_name(text: &str) -> bool {
@@ -3909,7 +3915,7 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
                 None if is_name(text.trim()) => {
                     let area = s.current_area();
                     let sheet_name = sheets.get(s.sheet as usize).map(|x| x.name.clone()).unwrap_or_default();
-                    let formula = format!("='{sheet_name}'!{}", absolute(area));
+                    let formula = name_formula(&sheet_name, area);
                     run(
                         info,
                         app,

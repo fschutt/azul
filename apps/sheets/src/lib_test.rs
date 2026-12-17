@@ -329,3 +329,17 @@ fn the_menu_of_the_sheet_has_a_key_and_the_key_is_listed_with_words_in_both_lang
         }
     }
 }
+
+#[test]
+fn a_name_made_in_the_name_box_is_a_reference_the_engine_takes() {
+    let area = CellArea::spanning(0, 3, 2, 6, 3);
+    assert_eq!(name_formula("Summary", area), "'Summary'!$B$3:$C$6");
+    assert_eq!(name_formula("Q1 'draft'", CellArea::cell(CellAddr::new(0, 1, 1))), "'Q1 ''draft'''!$A$1", "a quote in a sheet's name is doubled");
+    let mut engine = IronCalcEngine::new_empty();
+    engine
+        .add_defined_name("Rent", None, &name_formula("Sheet1", area))
+        .expect("the engine takes the reference the name box builds");
+    let names = engine.defined_names();
+    assert_eq!(names.len(), 1);
+    assert_eq!((names[0].name.as_str(), names[0].scope), ("Rent", None));
+}
