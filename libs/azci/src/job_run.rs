@@ -33,7 +33,7 @@ use crate::{
     job::{seconds, Code, Spec, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
     lanes::{LaneModel, Reason},
-    runner, secrets,
+    native_linux, runner, secrets,
     shell::{self, Shell},
     speculate::copy_tree,
     step_class::{self, Class, Context as ClassContext, PathState},
@@ -906,6 +906,25 @@ fn line_break_in(script: &str, kind: Shell) -> Option<String> {
     shell::commands(script, kind).iter().find(|command| shell::broken_argument(command).is_some()).map(|command| command.program.rsplit('/').next().unwrap_or(&command.program).to_string())
 }
 
+/// The sentence for a step over the memory of a guest: the step, the heap it needs, the crate, and the two ways out. `None` for a
+/// step that fits in a guest.
+pub fn memory_sentence(number: usize, script: &str, kind: Shell, lanes: &LaneModel) -> Option<String> {
+    let over = lanes.over_cap(&shell::commands(script, kind));
+    let largest = over.iter().max_by_key(|c| c.peak_mb)?;
+    Some(format!(
+        "step {number} needs about {} MiB ({}); a wasm guest has {} MiB: it runs on a native node, or allow the program with `{}`",
+        largest.peak_mb,
+        largest.name,
+        lanes.cap_mb,
+        native_linux::allow_line("cargo")
+    ))
+}
+
+/// Whether the reason of a step is the sentence of `memory_sentence`: the step is the cause, not a consequence of an earlier one.
+fn is_memory_sentence(step: &StepReport) -> bool {
+    step.reason.starts_with(&format!("step {} needs about ", step.number))
+}
+
 /// What stops the steps after one that did not come out, unless `--keep-going` says to go on and see what each one says.
 fn halt(options: &Options, why: String) -> Option<String> {
     (!options.keep_going).then_some(why)
@@ -1017,15 +1036,31 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                 None => report.reason = "not uploaded: nothing leaves this machine (--collect DIR keeps the files)".to_string(),
             },
             (Act::Run { script, interpreter, env, dir, keep_going }, _) => {
-                run_script(exec, plan, planned, &mut report, script, interpreter, env, dir.as_deref(), limit_s);
-                if place == Place::Native {
-                    report.lane = match guest_reason(script, kind_of(interpreter), &lanes) {
-                        Some((reason, why)) => format!("native because {}: {why}", reason.name()),
-                        None => "native with no reason known: unknown, needs a look (try it in a guest)".to_string(),
-                    };
-                }
-                if report.state == StepState::Failed && !*keep_going && !options.keep_going {
-                    stopped = halt(options, format!("step {} failed", planned.number));
+                let too_big = if place == Place::Guest { memory_sentence(planned.number, script, kind_of(interpreter), &lanes) } else { None };
+                match (too_big, options.keep_going) {
+                    (Some(sentence), false) => {
+                        report.state = StepState::NotRun;
+                        report.reason = sentence;
+                        if !*keep_going {
+                            stopped = halt(options, format!("step {} could not run", planned.number));
+                        }
+                    }
+                    (too_big, _) => {
+                        run_script(exec, plan, planned, &mut report, script, interpreter, env, dir.as_deref(), limit_s);
+                        if let Some(sentence) = too_big {
+                            let said = format!("{sentence}; --keep-going runs it in this guest");
+                            report.reason = if report.reason.is_empty() { said } else { format!("{}; {said}", report.reason) };
+                        }
+                        if place == Place::Native {
+                            report.lane = match guest_reason(script, kind_of(interpreter), &lanes) {
+                                Some((reason, why)) => format!("native because {}: {why}", reason.name()),
+                                None => "native with no reason known: unknown, needs a look (try it in a guest)".to_string(),
+                            };
+                        }
+                        if report.state == StepState::Failed && !*keep_going && !options.keep_going {
+                            stopped = halt(options, format!("step {} failed", planned.number));
+                        }
+                    }
                 }
             }
         }
@@ -1153,7 +1188,7 @@ fn blockers_of(steps: &[StepReport], plan: &Plan, found: &[workaround::Found], j
     steps
         .iter()
         .filter(|s| matches!(s.state, StepState::Failed | StepState::NotRun))
-        .filter(|s| !s.reason.starts_with("never run") && !s.reason.starts_with("step ") || s.state == StepState::Failed)
+        .filter(|s| !s.reason.starts_with("never run") && !s.reason.starts_with("step ") || s.state == StepState::Failed || is_memory_sentence(s))
         .map(|s| {
             let raw = plan.steps.iter().find(|p| p.number == s.number).and_then(|p| p.raw);
             let workarounds = found
