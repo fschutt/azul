@@ -26,6 +26,12 @@ code=$?
 note "tests compiled: exit $code seconds $(( $(now) - s )) errors: $(grep -cE '^error(\[|: could not compile)' "$OUT/test-build.txt")"
 [ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/test-build.txt" | head -n 120; exit 1; }
 
+# a program goes to a node with the record that the release key signed: both builds hold the public half of a test key made for this
+# run, and the programs that the proof sends get the record of that key
+KEY="$W/release-key-$$"
+bash libs/azci/release-record.sh key "$KEY" > "$OUT/release-key.txt" 2>&1 || { note "test release key failed"; cat "$OUT/release-key.txt"; exit 1; }
+export AZCI_RELEASE_PUBLIC_KEY="$(cat "$KEY/release.pub")"
+
 # two builds: the commit of this checkout, and another one (a build that differs only in its commit)
 build() { # build <name> <commit>
   local s code
@@ -46,6 +52,7 @@ note "version of b: $("$B" --version)"
 note "facts of a: $(grep -E '^(azci|cpu|target|proto)=' "$OUT/facts-a.txt" | tr '\n' ' ')"
 note "running jobs here (__running): $("$A" __running)"
 note "sha384 a $(sha384sum "$A" | cut -c1-16), b $(sha384sum "$B" | cut -c1-16)"
+bash libs/azci/release-record.sh sign --key "$KEY" "$A" "$B" > "$OUT/release-record.txt" 2>&1 || { note "records of a and b failed"; cat "$OUT/release-record.txt"; exit 1; }
 
 echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
 export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
@@ -122,6 +129,7 @@ note "after the cancel, running there: $(there '"$HOME"/.local/bin/azci __runnin
 
 # a program that is not an AzCI: the smoke job fails and the old program comes back
 cp /bin/true "$W/not-azci"
+bash libs/azci/release-record.sh sign --key "$KEY" "$W/not-azci" > "$OUT/release-record-not-azci.txt" 2>&1
 block update-bad 600 "$A" node update here --binary "$W/not-azci"
 note "update with a program that is no AzCI: exit $(code_of update-bad) (not 0); the program there is $(digest_there) (b is $(sha384sum "$B" | cut -c1-16))"
 # a script is no program of a node at all
