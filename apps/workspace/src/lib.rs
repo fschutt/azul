@@ -27,6 +27,7 @@ pub mod model;
 mod screen;
 mod settings;
 mod storage;
+mod usage;
 #[cfg(test)]
 mod sample_tests;
 #[cfg(test)]
@@ -171,8 +172,7 @@ pub const SCREENS: [&str; 5] = ["auto", "workspace", "wizard", "apps", "settings
 pub const SPEC: AppSpec = AppSpec {
     name: "AzWorkspace",
     binary: "AzWorkspace",
-    summary: "installs the Azlin apps and keeps them up to date (--apply <app>: carry out an \
-              app's Update now)",
+    summary: "installs the Azlin apps and keeps them up to date",
     screens: &SCREENS,
     files_help: "",
 };
@@ -711,7 +711,13 @@ fn azul_android_init() {
 }
 
 pub fn start() {
-    let (apply, rest) = match model::split_switches(std::env::args().skip(1)) {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand.
+    if azlin_start_mode::asks_for_help(&argv) {
+        azlin_start_mode::print_help(&usage::usage(&SPEC));
+        std::process::exit(azlin_start_mode::EXIT_HELP);
+    }
+    let (apply, rest) = match model::split_switches(argv) {
         Ok(split) => split,
         Err(why) => {
             eprintln!("{why}");
@@ -721,8 +727,9 @@ pub fn start() {
     let args = match AppArgs::parse(&SPEC, rest) {
         Ok(a) => a,
         Err(why) => {
-            println!("{why}");
-            std::process::exit(if why.contains("USAGE") { 0 } else { 2 });
+            // A switch nobody knows or a missing value: what was wrong, on stderr, with the usage under it.
+            eprintln!("{why}");
+            std::process::exit(2);
         }
     };
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.clone());
