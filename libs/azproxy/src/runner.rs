@@ -160,7 +160,7 @@ impl Runner<'_> {
                 last_plan = planned;
             }
             let pass = self.step(clock());
-            crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+            let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
                     log(&line);
@@ -180,8 +180,15 @@ impl Runner<'_> {
                 }
                 thread::sleep(Duration::from_millis(100));
                 // Once a second: a file that was pushed, a new record of the plan, a version that arrived: taken at once.
-                if tick % 10 == 9 && self.stamp() != named {
-                    break;
+                if tick % 10 == 9 {
+                    if self.stamp() != named {
+                        break;
+                    }
+                    // A version that the runner is starting is looked at once a second, so that it is live when it is ready and not at
+                    // the end of the wait.
+                    if hurry {
+                        hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+                    }
                 }
             }
         }
