@@ -175,6 +175,46 @@ impl Host {
         let path = std::env::var_os("PATH").map(|text| std::env::split_paths(&text).collect()).unwrap_or_default();
         Host { tar: "tar".to_string(), path }
     }
+
+    /// `tar` with an environment of its own: the path of the node and the locale C.
+    fn tar_command(&self) -> Result<Command, String> {
+        let path = std::env::join_paths(&self.path).map_err(|e| format!("the path of the node: {e}"))?;
+        let mut command = Command::new(&self.tar);
+        command.env_clear().env("PATH", path).env("LC_ALL", "C").stdin(std::process::Stdio::null());
+        Ok(command)
+    }
+}
+
+/// The blocker of a node whose `tar` cannot unpack an xz archive.
+pub static XZ_BLOCKER: &str = "xz is missing for the Node 22 archive";
+/// The blocker of a node whose `tar` is absent.
+pub static TAR_BLOCKER: &str = "tar is missing for the Node 22 archive";
+
+/// Whether the node can unpack the archive: `Some(blocker)` names what is missing. `tar --version` says which tar it is. A bsdtar holds liblzma
+/// and unpacks xz itself; another tar starts the program `xz` of the path of the node.
+pub fn archive_blocker(host: &Host) -> Option<String> {
+    let probe = host.tar_command().ok()?.arg("--version").output();
+    let said = match probe {
+        Ok(said) if said.status.success() => said,
+        _ => return Some(TAR_BLOCKER.to_string()),
+    };
+    if String::from_utf8_lossy(&said.stdout).contains("liblzma") || host.path.iter().any(|folder| is_program(&folder.join("xz"))) {
+        return None;
+    }
+    Some(XZ_BLOCKER.to_string())
+}
+
+/// Whether `path` is a file that its owner can run.
+fn is_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o100 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// Fetches the archive of the pin from nodejs.org to the file `to`: the download of the apt indexes, with its retry.
@@ -197,6 +237,9 @@ impl Drop for Scratch {
 /// and each program (a file below a folder `bin`, or a file that the archive makes runnable), 0600 for every other file. The digest of
 /// the tree and, last, the digest of the archive are written. A copy that the folder holds is replaced.
 pub fn install(store: &Path, pin: &Pin, host: &Host, fetch: &dyn Fn(&Pin, &Path) -> Result<(), String>) -> Result<PathBuf, String> {
+    if let Some(blocker) = archive_blocker(host) {
+        return Err(blocker);
+    }
     let folder = store.join(FOLDER);
     private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let scratch = Scratch(folder.join(format!("incoming.{}", std::process::id())));
@@ -232,23 +275,23 @@ pub fn install(store: &Path, pin: &Pin, host: &Host, fetch: &dyn Fn(&Pin, &Path)
 /// Unpacks `archive` into the empty folder `into`: `tar -xJf ARCHIVE -C INTO --no-same-owner`, in an environment of its own that holds
 /// the path of the node.
 fn unpack(host: &Host, archive: &Path, into: &Path) -> Result<(), String> {
-    let path = std::env::join_paths(&host.path).map_err(|e| format!("the path of the node: {e}"))?;
-    let output = Command::new(&host.tar)
+    let output = host
+        .tar_command()?
         .arg("-xJf")
         .arg(archive)
         .arg("-C")
         .arg(into)
         .arg("--no-same-owner")
-        .env_clear()
-        .env("PATH", path)
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("{}: {e}", host.tar))?;
     if output.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&output.stderr);
+    // a tar that is told to unpack xz starts the program xz, and says so when that program is absent
+    if said.contains("xz") && ["Cannot exec", "not found", "No such file"].iter().any(|words| said.contains(words)) {
+        return Err(XZ_BLOCKER.to_string());
+    }
     Err(format!("{} failed to unpack {}: {}", host.tar, archive.display(), said.trim().chars().take(300).collect::<String>()))
 }
 

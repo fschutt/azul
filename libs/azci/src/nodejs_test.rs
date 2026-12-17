@@ -241,3 +241,69 @@ fn the_digest_of_the_tree_follows_each_name_mode_content_and_link_of_the_unpacke
     symlink("../lib/node_modules/npm/bin/other.js", top.join("bin/npm")).unwrap();
     assert!(said(&store).contains("the tree has the digest"), "link");
 }
+
+/// A program of a test: the shell script `body` in the file `name` of `folder`.
+#[cfg(unix)]
+fn program(folder: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(folder).unwrap();
+    let file = folder.join(name);
+    fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+#[cfg(unix)]
+#[test]
+fn a_node_whose_tar_lacks_xz_gets_the_blocker_and_nothing_is_fetched() {
+    use std::cell::Cell;
+    let root = folder("xz");
+    let (pin, mut host, _) = rig(&root);
+    let gnu = program(&root.join("gnu"), "tar", "echo 'tar (GNU tar) 1.35'");
+    let path = root.join("path");
+    fs::create_dir_all(&path).unwrap();
+    host.tar = gnu.display().to_string();
+    host.path = vec![path.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")].into_iter().filter(|folder| !folder.join("xz").exists()).collect();
+    assert_eq!(archive_blocker(&host).as_deref(), Some("xz is missing for the Node 22 archive"));
+    let fetched = Cell::new(0);
+    let fetch = |pin: &Pin, to: &Path| {
+        fetched.set(fetched.get() + 1);
+        write_archive(pin, to)
+    };
+    let store = root.join("store");
+    assert_eq!(install(&store, &pin, &host, &fetch).unwrap_err(), XZ_BLOCKER);
+    assert_eq!(fetched.get(), 0, "the archive stays unfetched");
+    assert!(!store.join(FOLDER).exists());
+    // the program xz on the path of the node is what a GNU tar needs
+    program(&path, "xz", "exit 0");
+    assert_eq!(archive_blocker(&host), None);
+    // a bsdtar holds liblzma
+    host.path = Vec::new();
+    host.tar = rig(&root.join("again")).1.tar;
+    assert_eq!(archive_blocker(&host), None);
+    // a node whose tar is absent
+    host.tar = root.join("absent-tar").display().to_string();
+    assert_eq!(archive_blocker(&host).as_deref(), Some("tar is missing for the Node 22 archive"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tar_that_fails_to_start_xz_ends_the_install_with_the_same_blocker() {
+    let root = folder("xz-late");
+    let (pin, mut host, _) = rig(&root);
+    host.tar = program(
+        &root.join("late"),
+        "tar",
+        "if [ \"$1\" = \"--version\" ]; then echo 'bsdtar 3.7.0 liblzma/5.4.5'; exit 0; fi\necho 'tar (child): xz: Cannot exec: No such file or directory' >&2\nexit 2",
+    )
+    .display()
+    .to_string();
+    let store = root.join("store");
+    assert_eq!(install(&store, &pin, &host, &write_archive).unwrap_err(), XZ_BLOCKER);
+    assert_eq!(fs::read_dir(store.join(FOLDER)).unwrap().count(), 0, "the scratch folder is gone");
+    host.tar = program(&root.join("other"), "tar", "if [ \"$1\" = \"--version\" ]; then echo 'bsdtar 3.7.0 liblzma/5.4.5'; exit 0; fi\necho 'tar: Unexpected EOF in archive' >&2\nexit 2")
+        .display()
+        .to_string();
+    let why = install(&store, &pin, &host, &write_archive).unwrap_err();
+    assert!(why.contains("failed to unpack") && why.contains("Unexpected EOF in archive"), "{why}");
+}
