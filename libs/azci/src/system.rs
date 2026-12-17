@@ -72,24 +72,38 @@ pub fn memory_bytes() -> Option<u64> {
     None
 }
 
-/// Ends the process group of `pid`, with `SIGKILL`: the process and the processes it started.
+/// Ends the process group of `pid`, with `SIGKILL`: the process and the processes it started. Whether a group was signalled:
+/// a pid of 0 or 1 (`kill(-1)` signals every process of the user, `kill(0)` the group of azci itself), the group of azci, a
+/// process that sits in the group of another process and a process of another user are left alone, because a pid out of a pid file may
+/// be stale or reused.
 #[cfg(unix)]
-pub fn kill_group(pid: u32) {
-    if let Ok(pid) = i32::try_from(pid) {
-        // SAFETY: a signal to a process group; a group that is gone is no error here.
-        let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
+pub fn kill_group(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    if pid <= 1 {
+        return false;
     }
+    // SAFETY: getpgid and getpgrp only read; kill with signal 0 only asks whether the process may be signalled.
+    let leads_its_group = unsafe { libc::getpgid(pid) } == pid;
+    let ours = unsafe { libc::getpgrp() } != pid;
+    let may_signal = unsafe { libc::kill(pid, 0) } == 0;
+    if !(leads_its_group && ours && may_signal) {
+        return false;
+    }
+    // SAFETY: a signal to a process group that was just seen to be led by `pid`.
+    unsafe { libc::kill(-pid, libc::SIGKILL) == 0 }
 }
 
-/// Ends the process tree of `pid` with the `taskkill` that Windows brings.
+/// Ends the process tree of `pid` with the `taskkill` that Windows brings. Whether it did.
 #[cfg(windows)]
-pub fn kill_group(pid: u32) {
+pub fn kill_group(pid: u32) -> bool {
     use std::process::{Command, Stdio};
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    pid > 4 && Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn kill_group(_pid: u32) {}
+pub fn kill_group(_pid: u32) -> bool {
+    false
+}
 
 /// The exit code of a command that its limit ended, as `timeout` says it.
 pub const LIMIT_EXIT: i32 = 124;
