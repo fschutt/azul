@@ -135,6 +135,66 @@ fn a_network_file_that_is_too_large_is_refused() {
     assert!(FakeNetwork::parse(&big, "n.toml").unwrap_err().contains("larger than"));
 }
 
+fn scratch_folder(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-plan-{name}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_file_over_the_limit_is_refused_by_every_reader_of_files() {
+    let dir = scratch_folder("large");
+    let big = dir.join("big.toml");
+    fs::write(&big, vec![b'#'; 5 << 20]).unwrap();
+    for why in [Costs::read(&big).unwrap_err(), FakeNetwork::read(&big).unwrap_err()] {
+        assert!(why.contains("larger than 4 MiB"), "{why}");
+    }
+    let lanes = LaneModel::read(&big).unwrap_err();
+    assert!(lanes.contains("larger than 1 MiB"), "{lanes}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_that_holds_exactly_the_limit_is_read_and_one_byte_more_is_refused() {
+    let dir = scratch_folder("exact");
+    let file = dir.join("c.toml");
+    fs::write(&file, vec![b'#'; 1000]).unwrap();
+    assert_eq!(read_limited(&file, 1000).unwrap().len(), 1000);
+    assert!(read_limited(&file, 999).unwrap_err().contains("larger than"));
+    fs::write(&file, [0xff, 0xfe]).unwrap();
+    assert!(read_limited(&file, 1000).unwrap_err().contains("not text"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_and_a_device_are_refused_at_once() {
+    let dir = scratch_folder("pipe");
+    let pipe = dir.join("costs.fifo");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let began = std::time::Instant::now();
+    for path in [pipe.as_path(), Path::new("/dev/zero"), Path::new("/dev/null")] {
+        for why in [Costs::read(path).unwrap_err(), FakeNetwork::read(path).unwrap_err(), LaneModel::read(path).unwrap_err()] {
+            assert!(why.contains("not a regular file"), "{why}");
+        }
+    }
+    assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cost_of_nine_quintillion_seconds_is_a_year_and_a_plan_keeps_within_range() {
+    let costs = Costs::parse("[seconds]\n\"huge\" = 9000000000000000000\n[partial]\n\"half\" = 9223372036854775807\n[parts]\n\"huge\" = [9000000000000000000, 1, 2]\n", "c.toml").unwrap();
+    assert_eq!(costs.find("huge")[0].seconds, MOST_SECONDS);
+    assert_eq!(costs.find("huge")[0].parts.setup, MOST_SECONDS);
+    assert_eq!(costs.find("half")[0].seconds, MOST_SECONDS);
+    assert_eq!(scaled(MOST_SECONDS, 1), MOST_SECONDS * 1000);
+    assert_eq!(scaled(u64::MAX, 3), u64::MAX.div_ceil(3));
+    assert_eq!(scaled(10, 0), 10_000);
+}
+
 #[test]
 fn no_network_is_not_connected() {
     assert!(!NoNetwork.connected());
