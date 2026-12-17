@@ -47,7 +47,7 @@ impl Sessions {
         let dir = self.dir.join(name);
         if !dir.is_dir() {
             self.prune(now_ms());
-            fs::create_dir_all(&dir).ok()?;
+            make_private_dirs(&dir).ok()?;
         }
         Some(dir)
     }
@@ -86,9 +86,35 @@ impl Sessions {
         if before.is_some() && !again {
             return None;
         }
-        fs::write(&marker, now.to_string()).ok()?;
+        std::io::Write::write_all(&mut private_options().open(&marker).ok()?, now.to_string().as_bytes()).ok()?;
         Some(hint)
     }
+}
+
+/// Makes `dir` and the folders above it that are missing, for this user alone (`rwx------` on Unix,
+/// whatever the umask is).
+fn make_private_dirs(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Opens (and makes when new) a file for writing, for this user alone (`rw-------` on Unix, whatever
+/// the umask is).
+fn private_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
 }
 
 #[cfg(test)]
