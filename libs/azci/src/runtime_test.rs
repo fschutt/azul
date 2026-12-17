@@ -158,12 +158,47 @@ fn a_wasmer_that_is_not_the_pinned_build_of_the_store_is_not_used() {
     // the digest of another build
     fs::write(digest_file(&store), format!("sha384:{}\n", "00".repeat(48))).unwrap();
     assert!(!is_pinned_build(&store));
-    // the digest the manifest pins
+    // the digest the manifest pins, kept beside a file that is another one: the bytes differ from the pinned build
     fs::write(digest_file(&store), format!("{pin}\n")).unwrap();
-    assert!(is_pinned_build(&store));
+    assert!(!is_pinned_build(&store));
     // the digest of the pinned build without the file is no build
     fs::remove_file(binary(&store)).unwrap();
     assert!(!is_pinned_build(&store));
+}
+
+#[test]
+fn a_wasmer_is_the_pinned_build_when_its_bytes_have_the_pinned_digest() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runtime-bytes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let store = Store { root };
+    fs::create_dir_all(folder(&store).join("bin")).unwrap();
+    let genuine = b"#!/bin/sh\necho wasmer 7.6.0 genuine\n";
+    fs::write(binary(&store), genuine).unwrap();
+    let pin = replicate::sha384_of(&binary(&store)).unwrap();
+    // the file of the pinned bytes with its digest beside it
+    assert!(!is_pinned_build_as(&store, &pin), "the digest file is missing");
+    fs::write(digest_file(&store), format!("{pin}\n")).unwrap();
+    assert!(is_pinned_build_as(&store, &pin));
+    assert!(seen_file(&store).is_file(), "the stamp of the hashed file is kept");
+    // a file with an unchanged stamp is accepted on the kept stamp
+    assert!(is_pinned_build_as(&store, &pin));
+    // the file replaced by one of the same length, the old time put back, the digest file and the kept stamp left as they were
+    let before = fs::metadata(binary(&store)).unwrap().modified().unwrap();
+    let forged = b"#!/bin/sh\necho wasmer 7.6.0 forged!\n";
+    assert_eq!(forged.len(), genuine.len());
+    fs::remove_file(binary(&store)).unwrap();
+    fs::write(binary(&store), forged).unwrap();
+    fs::File::options().write(true).open(binary(&store)).unwrap().set_modified(before).unwrap();
+    #[cfg(unix)]
+    assert!(!is_pinned_build_as(&store, &pin), "the change time of the file differs from the kept one, so the bytes are hashed");
+    // with the kept stamp removed the bytes are hashed
+    let _ = fs::remove_file(seen_file(&store));
+    assert!(!is_pinned_build_as(&store, &pin));
+    // the pinned bytes put back are the pinned build again
+    fs::write(binary(&store), genuine).unwrap();
+    assert!(is_pinned_build_as(&store, &pin));
+    // another pin than the digest file names
+    assert!(!is_pinned_build_as(&store, &format!("sha384:{}", "00".repeat(48))));
 }
 
 #[test]
