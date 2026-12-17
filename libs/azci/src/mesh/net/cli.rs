@@ -506,10 +506,15 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
             let mut answers: Vec<(client::Target, Result<(Value, Option<String>), String>)> = Vec::new();
             for target in &targets {
                 let answer = async {
-                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
+                    // the addresses kept so far: an earlier answer of this loop may have told one
+                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &client::hints_of(&home, &target.id)).await?;
                     let pong = client::ping(&conn).await;
                     let moved = match &pong {
-                        Ok(pong) => client::sync_list(&conn, &home, pong).await,
+                        Ok(pong) => {
+                            let moved = client::sync_list(&conn, &home, pong).await;
+                            client::keep_pong_hints(&home, &me, pong);
+                            moved
+                        }
                         Err(_) => None,
                     };
                     conn.close(0u32.into(), b"ls");

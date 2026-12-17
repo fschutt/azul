@@ -203,13 +203,18 @@ fn founder_home_in(folder: &str, network: &str) -> Held<Home> {
 }
 
 async fn serve(home: Home, name: &str, exec: Arc<dyn Executor>, lifetime: Duration) -> Node {
-    let identity = keys::load_or_create(&home).unwrap();
     let for_bind = keys::load_or_create(&home).unwrap();
+    let bound = endpoint::bind(&for_bind, None, Lan::Off).await.unwrap();
+    serve_on(home, name, exec, lifetime, bound).await
+}
+
+/// A serving machine on the endpoint `bound`.
+async fn serve_on(home: Home, name: &str, exec: Arc<dyn Executor>, lifetime: Duration, bound: endpoint::Bound) -> Node {
+    let identity = keys::load_or_create(&home).unwrap();
     let owner = keys::load_owner(&home).unwrap();
     let id = identity.id();
     let config = Config { home: home.clone(), identity, owner, name: name.to_string(), exec, store: None, limit_bytes: 1 << 30, request_lifetime: lifetime, quiet: true };
     let server = Server::new(config).unwrap();
-    let bound = endpoint::bind(&for_bind, None, Lan::Off).await.unwrap();
     let port = endpoint::port_of(&bound.endpoint).unwrap();
     tokio::spawn(server.clone().run(bound.endpoint.clone()));
     tokio::spawn(server.clone().watch());
@@ -245,6 +250,45 @@ async fn join_and_accept(node: &Node, name: &str) -> (Home, Identity, Vec<String
     joined.unwrap();
     let lines = seen.lock().unwrap().clone();
     (home, identity, lines, keep4)
+}
+
+/// A UDP port that is free on the loopback now.
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// A new machine joins `founder` and says the port it serves on (the person accepts as soon as the request shows), then it serves
+/// on that port.
+async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scratch) {
+    let keep = scratch(&format!("{name}-home"));
+    let home = Home::at(keep.to_path_buf());
+    let identity = keys::load_or_create(&home).unwrap();
+    let port = free_udp_port();
+    let want = JoinWant { network: None, id: None, listen: Some(port) };
+    let (mut confirm, mut say) = (|_: &Announced| Ok(()), |_: &str| {});
+    let joiner = client::join_with(&home, &identity, &want, Some(name), Some(Direct { id: founder.id, addr: founder.addr }), None, Duration::from_secs(60), &mut confirm, &mut say);
+    let server = founder.server.clone();
+    let person = async {
+        let (handle, ..) = until("the request to join", || server.waiting().into_iter().next()).await;
+        server.decide(&handle, "accept").await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(joiner, person);
+    devices::accept(&home, &joined.unwrap().envelope).unwrap();
+    let bound = endpoint::bind_at(&identity, None, Lan::Off, port).await.unwrap();
+    let node = serve_on(home, name, ShellExecutor::new(&format!("{name}-exec")), Duration::from_secs(60), bound).await;
+    (node, keep)
+}
+
+/// The name a machine answers with when `from` asks it how it is, using only the addresses `from` holds.
+async fn ping_by_hints(from: &Node, to: &Node) -> String {
+    let identity = keys::load_or_create(&from.home).unwrap();
+    let bound = endpoint::bind(&identity, None, Lan::Off).await.unwrap();
+    let hints = client::hints_of(&from.home, &to.id.to_string());
+    let conn = endpoint::connect(&bound.endpoint, to.id, &hints).await.unwrap();
+    let pong = client::ping(&conn).await.unwrap();
+    conn.close(0u32.into(), b"done");
+    bound.endpoint.close().await;
+    pong["name"].as_str().unwrap().to_string()
 }
 
 fn tree_with(top: &Path, text: &str) -> Files {
@@ -753,7 +797,7 @@ async fn a_serving_machine_tells_its_network_and_a_join_by_name_and_id_reaches_t
     assert_eq!(about.device, node.id.to_string());
     assert!(about.joining_line().starts_with(&format!("Joining home (id {short}) through device ")), "{}", about.joining_line());
     // a request for another network is refused by the machine itself
-    let why = pair::joiner_side(&conn, &identity, "mac", Some(("office", "000000")), Duration::from_secs(5), &mut |_: &str, _: &str, _: &str| {}).await.unwrap_err();
+    let why = pair::joiner_side(&conn, &identity, "mac", Some(("office", "000000")), None, Duration::from_secs(5), &mut |_: &str, _: &str, _: &str| {}).await.unwrap_err();
     assert!(why.contains("not in office (id 000000)") && why.contains(&format!("in home (id {short})")), "{why}");
     conn.close(0u32.into(), b"done");
     bound.endpoint.close().await;
@@ -763,7 +807,7 @@ async fn a_serving_machine_tells_its_network_and_a_join_by_name_and_id_reaches_t
     let direct = || Some(Direct { id: node.id, addr: node.addr });
     let mut asked = 0;
     for (network, id) in [("office", None), ("home", Some("000000"))] {
-        let want = JoinWant { network: Some(network), id };
+        let want = JoinWant { network: Some(network), id, listen: None };
         let why = client::join_with(&home, &identity, &want, Some("mac"), direct(), None, Duration::from_secs(5), &mut |_: &Announced| { asked += 1; Ok(()) }, &mut |_: &str| {}).await.unwrap_err();
         assert!(why.contains(&format!("that machine is in home (id {short})")), "{network}: {why}");
     }
@@ -771,7 +815,7 @@ async fn a_serving_machine_tells_its_network_and_a_join_by_name_and_id_reaches_t
     assert!(node.server.waiting().is_empty());
 
     // a "no" of the person stops the join before the machine is asked
-    let want = JoinWant { network: Some("home"), id: Some(&short) };
+    let want = JoinWant { network: Some("home"), id: Some(&short), listen: None };
     let why = client::join_with(&home, &identity, &want, Some("mac"), direct(), None, Duration::from_secs(5), &mut |about: &Announced| Err(format!("no to {}", about.name)), &mut |_: &str| {}).await.unwrap_err();
     assert_eq!(why, "no to home");
     assert!(node.server.waiting().is_empty());
@@ -843,7 +887,7 @@ async fn a_machine_that_joins_another_network_is_taken_out_of_its_own_and_both_l
 
     // the machine asks home; the block names the network and the device that answers
     let short = devices::load(&home_node.home).unwrap().unwrap().list.short_id();
-    let want = JoinWant { network: Some("home"), id: Some(&short) };
+    let want = JoinWant { network: Some("home"), id: Some(&short), listen: None };
     let mut block = Vec::new();
     let mut confirm = |about: &Announced| {
         block.push(about.joining_line());
@@ -986,4 +1030,59 @@ async fn a_job_that_the_box_refuses_for_being_full_keeps_its_nonce_for_the_next_
     }
     assert_eq!(text(&answer, "t").unwrap(), "accepted", "the same signed job is taken once a place is free: {answer}");
     conn.close(0u32.into(), b"done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn members_dial_each_other_by_the_addresses_the_founder_saw_and_hands_on() {
+    let kept_lead1 = founder_home_in("hint1-lead", "home");
+    let founder = serve(kept_lead1.clone(), "lead", ShellExecutor::new("hint1-exec"), Duration::from_secs(60)).await;
+    let (first, _kept_a) = join_serving(&founder, "hint1-a").await;
+    // the founder dials the machine that joined by the address the request came from and the port it said
+    assert_eq!(client::hints_of(&founder.home, &first.id.to_string()), [first.addr]);
+    assert_eq!(ping_by_hints(&founder, &first).await, "hint1-a");
+    let (second, _kept_b) = join_serving(&founder, "hint1-b").await;
+    // the answer of the founder names the machines that were in before
+    assert_eq!(client::hints_of(&second.home, &first.id.to_string()), [first.addr]);
+    assert_eq!(client::hints_of(&second.home, &founder.id.to_string()), [founder.addr]);
+    // the list the founder handed to the first machine names the one that came after
+    until("the first machine to hold the address of the second", || (client::hints_of(&first.home, &second.id.to_string()) == [second.addr]).then_some(())).await;
+    assert_eq!(ping_by_hints(&first, &second).await, "hint1-b");
+    assert_eq!(ping_by_hints(&second, &first).await, "hint1-a");
+    assert_eq!(ping_by_hints(&founder, &second).await, "hint1-b");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_that_leaves_out_its_port_is_dialed_on_the_port_of_the_machine_it_joined() {
+    let kept_lead2 = founder_home_in("hint2-lead", "home");
+    let founder = serve(kept_lead2.clone(), "lead", ShellExecutor::new("hint2-exec"), Duration::from_secs(60)).await;
+    let (_home, old, _, _kept_old) = join_and_accept(&founder, "hint2-old").await;
+    assert_eq!(client::hints_of(&founder.home, &old.id().to_string()), [SocketAddr::from(([127, 0, 0, 1], founder.addr.port()))]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pong_names_the_other_members_and_a_connection_puts_its_address_in_front() {
+    let kept_lead3 = founder_home_in("hint3-lead", "home");
+    let founder = serve(kept_lead3.clone(), "lead", ShellExecutor::new("hint3-exec"), Duration::from_secs(60)).await;
+    let (first, _kept_a) = join_serving(&founder, "hint3-a").await;
+    let (second, _kept_b) = join_serving(&founder, "hint3-b").await;
+    until("the first machine to hold the address of the second", || (client::hints_of(&first.home, &second.id.to_string()) == [second.addr]).then_some(())).await;
+
+    // a machine that lost what it held for the second asks the founder how it is and takes the address from the pong
+    let (a_id, first_key) = (first.id.to_string(), keys::load_or_create(&first.home).unwrap());
+    client::remember(&first.home, &second.id.to_string(), &[]).unwrap();
+    assert!(client::hints_of(&first.home, &second.id.to_string()).is_empty());
+    let (_endpoint, conn) = dial(&first_key, &founder).await;
+    let pong = client::ping(&conn).await.unwrap();
+    assert_eq!(pong["hints"][second.id.to_string()], json!([second.addr.to_string()]));
+    assert!(pong["hints"].get(&a_id).is_some(), "the pong names the asking machine too: it takes only the others");
+    client::keep_pong_hints(&first.home, &a_id, &pong);
+    assert_eq!(client::hints_of(&first.home, &second.id.to_string()), [second.addr]);
+    assert!(client::hints_of(&first.home, &a_id).is_empty());
+
+    // the founder holds an old address first: the address the machine connects from goes in front with the port it said
+    let stale: SocketAddr = format!("10.9.9.9:{}", first.addr.port()).parse().unwrap();
+    client::remember(&founder.home, &a_id, &[stale]).unwrap();
+    let (_again, conn) = dial(&first_key, &founder).await;
+    client::ping(&conn).await.unwrap();
+    until("the founder to put the address in front", || (client::hints_of(&founder.home, &a_id) == [first.addr, stale]).then_some(())).await;
 }

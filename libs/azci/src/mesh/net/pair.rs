@@ -265,18 +265,27 @@ async fn next(recv: &mut iroh::endpoint::RecvStream, limit: Duration, what: &str
     }
 }
 
+/// What a joiner gets back: the list of members, as signed, and the addresses the answering machine holds for them.
+#[derive(Debug)]
+pub struct Joined {
+    pub list: Value,
+    pub hints: Value,
+}
+
 /// The joiner's half, on a connection to a serving machine. `network` is the name and the short id of the network that the
 /// person asked for: the machine answers only when it serves that network. `show` is told the member's name, the six digits and the
-/// fingerprint of this machine as soon as they are known; `wait` is how long to wait for the person. Returns the list of
-/// members, as signed; the caller checks it (`devices::accept`, `check_joined`).
+/// fingerprint of this machine as soon as they are known; `wait` is how long to wait for the person. `listen` is the UDP port
+/// this machine serves on (the members dial it at the address they saw the request come from). Returns the list of members, as
+/// signed, and the addresses of the members; the caller checks the list (`devices::accept`, `check_joined`).
 pub async fn joiner_side(
     conn: &Connection,
     identity: &Identity,
     name: &str,
     network: Option<(&str, &str)>,
+    listen: Option<u16>,
     wait: Duration,
     show: &mut (dyn FnMut(&str, &str, &str) + Send),
-) -> Result<Value, String> {
+) -> Result<Joined, String> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
     let about = About::this_machine(name);
     let nonce_j = nonce()?;
@@ -286,7 +295,7 @@ pub async fn joiner_side(
         &json!({
             "t": "join", "v": 1, "name": about.name, "os": about.os, "arch": about.arch, "azci": about.azci,
             "suite": identity.verify.suite.0, "keys": hex(&my_keys), "commit": hex(&commit_of(&nonce_j)),
-            "net": network.map(|(name, id)| json!({"name": name, "id": id})),
+            "net": network.map(|(name, id)| json!({"name": name, "id": id})), "listen": listen,
         }),
     )
     .await?;
@@ -305,7 +314,10 @@ pub async fn joiner_side(
     show(&member_name, &show_digits(&transcript.digits()), &fingerprint(&transcript.joiner_id, &transcript.joiner_keys));
     let answer = next(&mut recv, wait, "nobody accepted").await?;
     match text(&answer, "t")? {
-        "join-ok" => answer.get("list").cloned().ok_or_else(|| "the answer has no list of members".to_string()),
+        "join-ok" => {
+            let list = answer.get("list").cloned().ok_or_else(|| "the answer has no list of members".to_string())?;
+            Ok(Joined { list, hints: answer.get("hints").cloned().unwrap_or(Value::Null) })
+        }
         "join-no" => Err(format!("the request was not accepted: {}", text(&answer, "why").unwrap_or("no reason given"))),
         _ => Err("the machine answered something other than an acceptance".to_string()),
     }

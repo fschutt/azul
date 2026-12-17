@@ -29,7 +29,7 @@ use super::{
     endpoint::{self, Lan},
     keys::Identity,
     limits::*,
-    pair,
+    pair::{self, Joined},
     signed,
     util::{s, Home},
     wire::{recv_frame, recv_json, send_json, text, Frame},
@@ -59,14 +59,79 @@ pub fn hints_of(home: &Home, id: &str) -> Vec<SocketAddr> {
     read_hints(home).remove(id).unwrap_or_default()
 }
 
-/// Keeps the addresses a member was seen at.
-pub fn remember(home: &Home, id: &str, addrs: &[SocketAddr]) -> Result<(), String> {
-    let mut all = read_hints(home);
-    all.insert(id.to_string(), addrs.iter().copied().take(MAX_HINT_ADDRS).collect());
-    let map: serde_json::Map<String, Value> = all.into_iter().take(MAX_HINT_IDS).map(|(id, list)| (id, json!(list.iter().map(SocketAddr::to_string).collect::<Vec<_>>()))).collect();
+fn write_hints(home: &Home, all: HashMap<String, Vec<SocketAddr>>) -> Result<(), String> {
+    let map: serde_json::Map<String, Value> = all.into_iter().filter(|(_, list)| !list.is_empty()).take(MAX_HINT_IDS).map(|(id, list)| (id, json!(list.iter().map(SocketAddr::to_string).collect::<Vec<_>>()))).collect();
     let bytes = serde_json::to_vec_pretty(&Value::Object(map)).map_err(s)?;
     home.ensure()?;
     write_private(&home.hints_file(), &bytes)
+}
+
+/// Whether an address is one that a machine can be dialed at.
+fn dialable(addr: &SocketAddr) -> bool {
+    addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast()
+}
+
+/// Keeps the addresses a member was seen at.
+pub fn remember(home: &Home, id: &str, addrs: &[SocketAddr]) -> Result<(), String> {
+    let mut all = read_hints(home);
+    all.insert(id.to_string(), addrs.iter().copied().filter(dialable).take(MAX_HINT_ADDRS).collect());
+    write_hints(home, all)
+}
+
+/// Puts the address a member just connected from in front of the addresses kept for it.
+pub fn note_seen(home: &Home, id: &str, addr: SocketAddr) -> Result<(), String> {
+    if !dialable(&addr) {
+        return Ok(());
+    }
+    let mut all = read_hints(home);
+    let list = all.entry(id.to_string()).or_default();
+    if list.first() == Some(&addr) {
+        return Ok(());
+    }
+    list.retain(|kept| *kept != addr);
+    list.insert(0, addr);
+    list.truncate(MAX_HINT_ADDRS);
+    write_hints(home, all)
+}
+
+/// The addresses this machine holds for the other members of `list`, as JSON for a message to a member (`{id: [address]}`).
+pub fn hints_json(home: &Home, list: &devices::List, me: &str) -> Value {
+    let mut all = read_hints(home);
+    let map: serde_json::Map<String, Value> = list
+        .devices
+        .iter()
+        .filter(|d| d.id != me)
+        .filter_map(|d| all.remove(&d.id).filter(|addrs| !addrs.is_empty()).map(|addrs| (d.id.clone(), json!(addrs.iter().map(SocketAddr::to_string).collect::<Vec<_>>()))))
+        .collect();
+    Value::Object(map)
+}
+
+/// Adds the addresses a member told for the other members of `list` behind the ones this machine holds (the ones it saw itself
+/// stay in front). The addresses only say where to dial: the id that answers is checked at the connection.
+pub fn take_hints(home: &Home, list: &devices::List, me: &str, given: Option<&Value>) {
+    let Some(given) = given.and_then(Value::as_object) else { return };
+    let mut all = read_hints(home);
+    let mut changed = false;
+    for device in list.devices.iter().filter(|d| d.id != me) {
+        let Some(items) = given.get(&device.id).and_then(Value::as_array) else { continue };
+        let have = all.entry(device.id.clone()).or_default();
+        for addr in items.iter().filter_map(Value::as_str).filter_map(|t| t.parse::<SocketAddr>().ok()).filter(dialable).take(MAX_HINT_ADDRS) {
+            if have.len() < MAX_HINT_ADDRS && !have.contains(&addr) {
+                have.push(addr);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let _ = write_hints(home, all);
+    }
+}
+
+/// After a ping: keeps the addresses the pong names for the other members.
+pub fn keep_pong_hints(home: &Home, me: &str, pong: &Value) {
+    if let Ok(Some(signed)) = devices::load(home) {
+        take_hints(home, &signed.list, me, pong.get("hints"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -151,6 +216,8 @@ pub struct JoinWant<'a> {
     pub network: Option<&'a str>,
     /// The short id that the person typed.
     pub id: Option<&'a str>,
+    /// The UDP port this machine serves on: the members dial it there.
+    pub listen: Option<u16>,
 }
 
 impl JoinWant<'_> {
@@ -375,16 +442,17 @@ async fn join_candidates(
             say(&format!("  fingerprint:  {fp}"));
             say(&format!("Compare the code and the fingerprint with what \"{member}\" shows, then accept there (`azci node accept {my_name}`). The request stays open for {} minutes.", wait.as_secs() / 60));
         };
-        let answer = pair::joiner_side(&conn, identity, my_name, Some((&about.name, &about.id)), wait, &mut show).await;
+        let answer = pair::joiner_side(&conn, identity, my_name, Some((&about.name, &about.id)), want.listen, wait, &mut show).await;
         conn.close(0u32.into(), b"joined");
         match answer {
-            Ok(envelope) => {
+            Ok(Joined { list: envelope, hints }) => {
                 let list = devices::List::open(&envelope, None)?;
                 if list.name != about.name || list.short_id() != about.id {
                     return Err(format!("the list that came back is of {} (id {}), not of {} (id {}) that the machine told", list.name, list.short_id(), about.name, about.id));
                 }
                 pair::check_joined(&list, identity, &id.to_string())?;
                 let _ = remember(home, &id.to_string(), &addrs);
+                take_hints(home, &list, &identity.id_hex(), Some(&hints));
                 return Ok(Signed { list, envelope });
             }
             Err(why) => {
@@ -485,7 +553,7 @@ pub async fn push_list(endpoint: &Endpoint, home: &Home, signed: &Signed, skip: 
             let id = device.id.parse::<EndpointId>().map_err(s)?;
             let conn = endpoint::connect(endpoint, id, &hints_of(home, &device.id)).await?;
             let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
-            send_json(&mut send, &json!({"t": "list-push", "list": signed.envelope})).await?;
+            send_json(&mut send, &json!({"t": "list-push", "list": signed.envelope, "hints": hints_json(home, &signed.list, "")})).await?;
             let _ = send.finish();
             let answer = match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
                 Ok(answer) => answer?,
@@ -517,7 +585,7 @@ pub async fn sync_list(conn: &Connection, home: &Home, pong: &Value) -> Option<S
         return kept.then(|| format!("took the list of members at epoch {} (this machine had {})", list.epoch, mine.list.epoch));
     }
     if theirs < mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list-push", "list": mine.envelope})).await.ok()?;
+        send_json(&mut send, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, "")})).await.ok()?;
         let _ = send.finish();
         let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
         return (text(&answer, "t") == Ok("ok")).then(|| format!("handed over the list of members at epoch {} (it had {theirs})", mine.list.epoch));

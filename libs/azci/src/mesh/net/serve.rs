@@ -20,6 +20,7 @@
 use crate::fsio::write_private;
 use std::{
     collections::HashSet,
+    net::{IpAddr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
@@ -72,6 +73,8 @@ struct Request {
     expires_at: u64,
     /// The request was sent on to the founder.
     asked: bool,
+    /// Where the machine that asked was seen, and the port it serves on: the members dial it there once it is in.
+    seen: Option<SocketAddr>,
     reply: Option<oneshot::Sender<Answer>>,
 }
 
@@ -310,7 +313,7 @@ impl Server {
     }
 
     /// Holds a request open. Refuses it, with the reason, over the caps.
-    fn add_request(&self, asking: Asking, relayed_by: Option<String>, reply: Option<oneshot::Sender<Answer>>) -> Result<String, String> {
+    fn add_request(&self, asking: Asking, relayed_by: Option<String>, seen: Option<SocketAddr>, reply: Option<oneshot::Sender<Answer>>) -> Result<String, String> {
         let id = asking.joiner_hex();
         if self.list()?.list.find(&id).is_some() {
             return Err("this machine is a member already".to_string());
@@ -338,6 +341,7 @@ impl Server {
             deadline: Instant::now() + self.request_lifetime,
             expires_at: now_s() + self.request_lifetime.as_secs(),
             asked: false,
+            seen,
             reply,
         };
         self.mirror(&request);
@@ -510,6 +514,9 @@ impl Server {
                             let _ = reply.send(Ok(signed.envelope.clone()));
                         }
                         let epoch = signed.list.epoch;
+                        if let Some(seen) = request.seen {
+                            let _ = client::note_seen(&self.home, &joiner, seen);
+                        }
                         self.spawn_push(signed, vec![joiner]);
                         Ok(format!("accepted \"{name}\"; the list of members is at epoch {epoch}"))
                     }
@@ -531,13 +538,13 @@ impl Server {
         if self.owner.is_some() {
             return Err("this machine holds the owner key: it accepts, it has nobody to ask".to_string());
         }
-        let (asking, left) = {
+        let (asking, seen, left) = {
             let requests = locked(&self.requests);
             let request = requests.iter().find(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?;
             if request.asked {
                 return Err("the request was sent to the machine that holds the owner key already; its answer comes here".to_string());
             }
-            (request.asking.clone(), request.deadline.saturating_duration_since(Instant::now()))
+            (request.asking.clone(), request.seen, request.deadline.saturating_duration_since(Instant::now()))
         };
         if left.is_zero() {
             return Err("the request expired".to_string());
@@ -548,7 +555,9 @@ impl Server {
         let unreachable = |why: String| format!("{} (the machine that holds the owner key) is not reachable now ({why}); the request stays open until it expires, ask again when it is there", founder.name);
         let conn = endpoint::connect(&endpoint, id, &client::hints_of(&self.home, &founder.id)).await.map_err(&unreachable)?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
-        send_json(&mut send, &pair::relay_message(&asking)).await.map_err(&unreachable)?;
+        let mut relay = pair::relay_message(&asking);
+        relay["hint"] = json!(seen.map(|seen| seen.to_string()));
+        send_json(&mut send, &relay).await.map_err(&unreachable)?;
         let _ = send.finish();
         let seen = match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
             Ok(Ok(seen)) => seen,
@@ -580,7 +589,7 @@ impl Server {
             conn.close(0u32.into(), b"done");
             let outcome: Answer = match text(&message, "t") {
                 Ok("join-relay-ok") => match message.get("list") {
-                    Some(envelope) => me.take_list(envelope, &joiner),
+                    Some(envelope) => me.take_list(envelope, &joiner).inspect(|_| me.take_hints_of(message.get("hints"))),
                     None => Err("the answer of the machine that holds the owner key has no list".to_string()),
                 },
                 Ok(_) => Err(format!("refused by {founder_name}: {}", text(&message, "why").unwrap_or("no reason given"))),
@@ -605,6 +614,31 @@ impl Server {
             return Err("the list of the machine that holds the owner key does not have this machine".to_string());
         }
         Ok(envelope.clone())
+    }
+
+    /// Keeps the addresses a member told for the other members of the list this machine holds.
+    fn take_hints_of(&self, given: Option<&Value>) {
+        if let Ok(signed) = self.list() {
+            client::take_hints(&self.home, &signed.list, &self.identity.id_hex(), given);
+        }
+    }
+
+    /// The addresses this machine holds for the members of its list, for a message to a member.
+    fn hints_now(&self) -> Value {
+        self.list().map_or(Value::Null, |signed| client::hints_json(&self.home, &signed.list, &self.identity.id_hex()))
+    }
+
+    /// The address a machine that connected from `from` is dialed at: the port it said it serves on, else the port kept for it,
+    /// else the port this machine serves on.
+    fn dial_address(&self, id: &str, from: &str, said: Option<u16>) -> Option<SocketAddr> {
+        let ip: IpAddr = from.parse().ok()?;
+        let kept = client::hints_of(&self.home, id).first().map(SocketAddr::port);
+        let own = || {
+            let endpoint = locked(&self.endpoint).clone()?;
+            endpoint.bound_sockets().iter().find(|socket| socket.is_ipv4() == ip.is_ipv4()).map(SocketAddr::port)
+        };
+        let port = said.filter(|port| *port != 0).or(kept).or_else(own)?;
+        Some(SocketAddr::new(ip, port))
     }
 
     /// Hands a new list to the other members, in the background.
@@ -699,6 +733,11 @@ impl Server {
             (None, place, slot)
         };
         let idle = *locked(&self.stranger_idle);
+        if device.is_some() {
+            if let Some(seen) = self.dial_address(&remote, &from, None) {
+                let _ = client::note_seen(&self.home, &remote, seen);
+            }
+        }
         let session = Arc::new(Session { remote, from, device, served: blobs::served() });
         let streams = Arc::new(Semaphore::new(MAX_STREAMS));
         loop {
@@ -808,7 +847,7 @@ impl Server {
                 "t": "pong", "v": 1, "name": self.name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
                 "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
                 "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": epoch, "founder": self.owner.is_some(),
-                "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why,
+                "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "hints": self.hints_now(),
             }),
         )
         .await
@@ -854,6 +893,7 @@ impl Server {
                     let from = session.device.as_ref().map_or("a member", |d| d.name.as_str());
                     self.say(&format!("the list of members is at epoch {} now (from {from})", list.epoch));
                 }
+                client::take_hints(&self.home, &list, &self.identity.id_hex(), request.get("hints"));
                 send_json(send, &json!({"t": "ok", "epoch": list.epoch, "kept": kept})).await
             }
             Err(why) => {
@@ -931,7 +971,9 @@ impl Server {
             }
         };
         let (reply, answer) = oneshot::channel();
-        let handle = match self.add_request(asking, None, Some(reply)) {
+        let said = hello.get("listen").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok());
+        let seen = self.dial_address(&asking.joiner_hex(), &session.from, said);
+        let handle = match self.add_request(asking, None, seen, Some(reply)) {
             Ok(handle) => handle,
             Err(why) => return send_json(send, &no(&why)).await,
         };
@@ -943,7 +985,7 @@ impl Server {
         // a joiner that went away takes its request with it
         let _ = self.take(&handle);
         match waited {
-            Some(Ok(Ok(Ok(envelope)))) => send_json(send, &json!({"t": "join-ok", "list": envelope})).await,
+            Some(Ok(Ok(Ok(envelope)))) => send_json(send, &json!({"t": "join-ok", "list": envelope, "hints": self.hints_now()})).await,
             Some(Ok(Ok(Err(why)))) => send_json(send, &no(&why)).await,
             Some(_) => send_json(send, &no("nobody accepted it in time")).await,
             None => Ok(()),
@@ -967,7 +1009,8 @@ impl Server {
             }
         };
         let (reply, answer) = oneshot::channel();
-        let handle = match self.add_request(asking, Some(member.name.clone()), Some(reply)) {
+        let seen = message.get("hint").and_then(Value::as_str).and_then(|text| text.parse::<SocketAddr>().ok());
+        let handle = match self.add_request(asking, Some(member.name.clone()), seen, Some(reply)) {
             Ok(handle) => handle,
             Err(why) => return send_json(send, &no(&why)).await,
         };
@@ -979,7 +1022,7 @@ impl Server {
         };
         let _ = self.take(&handle);
         match waited {
-            Some(Ok(Ok(Ok(envelope)))) => send_json(send, &json!({"t": "join-relay-ok", "list": envelope})).await,
+            Some(Ok(Ok(Ok(envelope)))) => send_json(send, &json!({"t": "join-relay-ok", "list": envelope, "hints": self.hints_now()})).await,
             Some(Ok(Ok(Err(why)))) => send_json(send, &no(&why)).await,
             Some(_) => send_json(send, &no("nobody accepted it in time")).await,
             None => Ok(()),

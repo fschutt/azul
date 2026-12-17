@@ -66,19 +66,19 @@ fn requests_to_join_are_rate_limited_per_address_and_in_all() {
 fn open_requests_are_capped_one_per_machine_and_mirrored_into_files() {
     let server = founder_server("serve-requests", Duration::from_secs(60));
     let first = asking(&server, "m0");
-    let handle = server.add_request(first.clone(), None, None).unwrap();
+    let handle = server.add_request(first.clone(), None, None, None).unwrap();
     assert_eq!(handle, "m0");
     assert!(server.home.requests_dir().join("m0.json").is_file());
-    assert!(server.add_request(first, None, None).unwrap_err().contains("open already"), "one request for one machine");
+    assert!(server.add_request(first, None, None, None).unwrap_err().contains("open already"), "one request for one machine");
     for number in 1..MAX_REQUESTS {
-        server.add_request(asking(&server, &format!("m{number}")), None, None).unwrap();
+        server.add_request(asking(&server, &format!("m{number}")), None, None, None).unwrap();
     }
-    assert!(server.add_request(asking(&server, "one-too-many"), None, None).unwrap_err().contains("the most"));
+    assert!(server.add_request(asking(&server, "one-too-many"), None, None, None).unwrap_err().contains("the most"));
     assert_eq!(server.waiting().len(), MAX_REQUESTS);
     // two machines with one name are two handles
     let again = server.take("m3").unwrap();
     assert!(!server.home.requests_dir().join("m3.json").exists());
-    assert_eq!(server.add_request(asking(&server, "m4"), None, None).unwrap(), "m4-2");
+    assert_eq!(server.add_request(asking(&server, "m4"), None, None, None).unwrap(), "m4-2");
     assert_eq!(again.asking.about.name, "m3");
     server.shutdown();
     assert!(server.waiting().is_empty());
@@ -89,7 +89,7 @@ fn open_requests_are_capped_one_per_machine_and_mirrored_into_files() {
 fn a_request_that_ran_out_of_time_is_ended_and_its_machine_told() {
     let server = founder_server("serve-expire", Duration::ZERO);
     let (reply, mut answer) = oneshot::channel();
-    server.add_request(asking(&server, "late"), None, Some(reply)).unwrap();
+    server.add_request(asking(&server, "late"), None, None, Some(reply)).unwrap();
     server.expire();
     assert!(server.waiting().is_empty());
     assert!(answer.try_recv().unwrap().unwrap_err().contains("in time"));
@@ -100,7 +100,7 @@ fn a_request_that_ran_out_of_time_is_ended_and_its_machine_told() {
 async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_cannot_accept() {
     let server = founder_server("serve-decide", Duration::from_secs(60));
     let (reply, mut refused) = oneshot::channel();
-    server.add_request(asking(&server, "no"), None, Some(reply)).unwrap();
+    server.add_request(asking(&server, "no"), None, None, Some(reply)).unwrap();
     assert!(server.decide("no", "refuse").await.unwrap().contains("refused"));
     assert!(refused.try_recv().unwrap().unwrap_err().contains("refused"));
     assert!(server.decide("no", "refuse").await.unwrap_err().contains("no request"), "a request is decided once");
@@ -109,7 +109,7 @@ async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_can
     let joiner = asking(&server, "yes");
     let joiner_id = joiner.joiner_hex();
     let (reply, mut accepted) = oneshot::channel();
-    server.add_request(joiner, None, Some(reply)).unwrap();
+    server.add_request(joiner, None, None, Some(reply)).unwrap();
     assert!(server.decide("yes", "accept").await.unwrap().contains("epoch 2"));
     let envelope = accepted.try_recv().unwrap().unwrap();
     let list = devices::List::open(&envelope, None).unwrap();
@@ -128,7 +128,7 @@ async fn the_founder_accepts_or_refuses_and_a_member_that_is_not_the_founder_can
     devices::accept(&home, &signed.envelope).unwrap();
     let member = Server::new(config(home, None, Duration::from_secs(60))).unwrap();
     assert!(!member.is_founder());
-    member.add_request(asking(&member, "someone"), None, None).unwrap();
+    member.add_request(asking(&member, "someone"), None, None, None).unwrap();
     let error = member.decide("someone", "accept").await.unwrap_err();
     assert!(error.contains("holds the owner key"), "{error}");
     assert_eq!(member.waiting().len(), 1, "the request is still open");

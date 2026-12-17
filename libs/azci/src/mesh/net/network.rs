@@ -570,7 +570,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             crate::say(line);
         }
     };
-    let want = JoinWant { network: Some(&network), id: typed_id.as_deref() };
+    let want = JoinWant { network: Some(&network), id: typed_id.as_deref(), listen: Some(conf.listener_port()) };
     let mut confirm = confirmation(typed_id.as_deref(), current.as_ref().map(|have| (have.name.clone(), have.id.clone())), json_out);
     let rt = runtime()?;
     let signed = rt.block_on(client::join_with(&home, &identity, &want, machine.as_deref(), direct, conf.relay.as_deref(), wait, &mut confirm, &mut say))?;
