@@ -7,8 +7,9 @@
 //! A string literal stands for an icon name when it is
 //!
 //! - an argument for a parameter named like an icon (`icon`, `glyph`, `icon_name`,
-//!   `trailing_icon`) of a function, method or closure the sweep can see: the apps', the kit's,
-//!   azul's widgets' and `Dom::create_icon`;
+//!   `trailing_icon`) of a function, method or closure the call can reach: one the file defines
+//!   or brings in with `use`, one of its own crate, or a `pub` one of the kit, of azul's widgets
+//!   and `Dom::create_icon` (a `button` of another crate that takes an icon is no `button` here);
 //! - the value of a field, a `let` or a parameter named like that (`icon: "inbox"`,
 //!   `let play_icon = if on { "pause" } else { "play_arrow" }`);
 //! - a value an `icon` or `glyph` function returns (`Kind::Mail => "mail"`).
@@ -30,6 +31,72 @@ use crate::l10n_check::{rust_files, without_test_module};
 /// What a callee name stands for: the positions of its icon parameters (after a method's
 /// `self`, as a call spells them) and whether it is a method.
 type Signatures = BTreeMap<String, BTreeSet<(usize, bool)>>;
+
+/// The icon takers a call can mean, by the name in the call and whether the call spells a path
+/// before it (`ribbon::button(..)`): what its file, its crate and the public functions of every
+/// crate say that the name is.
+type Takers<'a> = &'a dyn Fn(&str, bool) -> Option<BTreeSet<(usize, bool)>>;
+
+/// The functions, methods and closures the sweep sees defined, and who can call each. A name
+/// means what the file that calls it makes of it: a function or a closure the file defines
+/// itself (the `button` closure of a window is not the `button` of the ribbon), and what it
+/// brings in with `use`: a `pub` function of any crate or a function of its own crate. Where a
+/// file defines a name and does not bring it in, the name is its own definition and no other.
+#[derive(Default)]
+struct Callees {
+    /// The `pub` functions and methods: a file of any crate can call them.
+    public: Signatures,
+    /// The other functions (private, `pub(crate)`), by the crate that defines them: the files
+    /// of that crate call them.
+    private: BTreeMap<String, Signatures>,
+    /// Every name a file defines, by the label of the file: a function, a method or a closure,
+    /// an icon taker or not.
+    own: BTreeMap<String, Signatures>,
+    /// The names a file brings in with `use`, by the label of the file.
+    imported: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Callees {
+    /// The callees `code`, the code of the file `label`, defines.
+    fn add(&mut self, label: &str, code: &str) {
+        let krate = label.split('/').next().unwrap_or(label);
+        self.imported.entry(label.to_string()).or_default().extend(imports_in(code));
+        for callee in callees_in(code) {
+            let positions = icon_positions(callee.params);
+            let own = self.own.entry(label.to_string()).or_default().entry(callee.name.to_string()).or_default();
+            if let Some((positions, method)) = &positions {
+                own.extend(positions.iter().map(|&position| (position, *method)));
+            }
+            let Some((positions, method)) = positions else { continue };
+            if callee.closure {
+                continue;
+            }
+            let into = if callee.public { &mut self.public } else { self.private.entry(krate.to_string()).or_default() };
+            into.entry(callee.name.to_string()).or_default().extend(positions.into_iter().map(|position| (position, method)));
+        }
+    }
+
+    /// The icon parameters a call to `name` in the file `label` can mean; `None` when it
+    /// reaches no icon taker. A call that spells a path (`ribbon::button(..)`, `Self::name(..)`)
+    /// names a function of another place: what the file defines under that name does not
+    /// shadow the others. A file that brings in a whole module (`use x::*`) may have any name of
+    /// it.
+    fn takers(&self, label: &str, name: &str, qualified: bool) -> Option<BTreeSet<(usize, bool)>> {
+        let own = self.own.get(label).and_then(|file| file.get(name));
+        let mut found = own.cloned().unwrap_or_default();
+        let brought_in =
+            qualified || self.imported.get(label).is_some_and(|names| names.contains(name) || names.contains(GLOB));
+        if own.is_none() || brought_in {
+            let krate = label.split('/').next().unwrap_or(label);
+            found.extend(self.public.get(name).into_iter().flatten().copied());
+            found.extend(self.private.get(krate).and_then(|signatures| signatures.get(name)).into_iter().flatten().copied());
+        }
+        (!found.is_empty()).then_some(found)
+    }
+}
+
+/// What `imports_in` records for a `use` of a whole module (`use azul_appkit::ribbon::*`).
+const GLOB: &str = "*";
 
 /// Callees that take too many different things to say what their parameter is: a widget's
 /// `Foo::new(icon, ..)` and a process's `Command::new("git")` are both `new`.
@@ -267,22 +334,70 @@ fn icon_positions(params: &str) -> Option<(Vec<usize>, bool)> {
     (!positions.is_empty()).then_some((positions, method))
 }
 
-fn add_signature(into: &mut Signatures, name: &str, params: &str) {
-    if let Some((positions, method)) = icon_positions(params) {
-        let entry = into.entry(name.to_string()).or_default();
-        for position in positions {
-            entry.insert((position, method));
+/// The names `code` brings in with `use` (every word of a `use` item).
+fn imports_in(code: &str) -> BTreeSet<String> {
+    let b = code.as_bytes();
+    let mut names = BTreeSet::new();
+    let mut from = 0;
+    while let Some(at) = code[from..].find("use ") {
+        let at = from + at;
+        from = at + 4;
+        if at > 0 && is_word_byte(b[at - 1]) {
+            continue;
         }
+        let end = code[at..].find(';').map_or(code.len(), |semi| at + semi);
+        let item = &code[at + 4..end];
+        names.extend(item.split(|c: char| !is_word(c)).filter(|word| !word.is_empty()).map(str::to_string));
+        // a whole module of another place (`super::*` and `self::*` are the file's own neighbours: the crate's own functions already)
+        let path = item.trim_start();
+        if item.contains('*') && !path.starts_with("super") && !path.starts_with("self") {
+            names.insert(GLOB.to_string());
+        }
+        from = end;
     }
+    names
 }
 
-/// The functions, methods and closures of `code` that take an icon name, added to `into`.
-fn collect_signatures(code: &str, into: &mut Signatures) {
+/// A function, a method or a closure as the source spells it.
+struct Callee<'a> {
+    name: &'a str,
+    /// What stands between the parentheses of its parameters.
+    params: &'a str,
+    /// Written `pub` (not `pub(crate)`): a file of any crate can call it.
+    public: bool,
+    closure: bool,
+}
+
+/// Does the `fn` that follows `before` stand under a plain `pub` (`pub fn`, `pub const fn`,
+/// `pub unsafe extern "C" fn`)? `pub(crate)` ends in a bracket and is not it.
+fn is_public(before: &str) -> bool {
+    let mut before = before.trim_end();
+    loop {
+        let shorter = ["const", "async", "unsafe", "default", "extern"]
+            .iter()
+            .find_map(|word| before.strip_suffix(word).filter(|rest| !rest.ends_with(is_word)))
+            .or_else(|| {
+                // `extern "C"`: a quoted ABI before the `fn`
+                let rest = before.strip_suffix('"')?;
+                let quote = rest.rfind('"')?;
+                rest[..quote].trim_end().strip_suffix("extern")
+            });
+        match shorter {
+            Some(rest) => before = rest.trim_end(),
+            None => break,
+        }
+    }
+    before.strip_suffix("pub").is_some_and(|rest| !rest.ends_with(is_word))
+}
+
+/// The functions, methods and closures `code` defines.
+fn callees_in(code: &str) -> Vec<Callee<'_>> {
     let b = code.as_bytes();
+    let mut found = Vec::new();
     // `fn name<..>(..)`
     let mut from = 0;
-    while let Some(found) = code[from..].find("fn ") {
-        let at = from + found;
+    while let Some(at) = code[from..].find("fn ") {
+        let at = from + at;
         from = at + 3;
         if at > 0 && is_word_byte(b[at - 1]) {
             continue;
@@ -300,13 +415,13 @@ fn collect_signatures(code: &str, into: &mut Signatures) {
             continue;
         }
         if let Some(close) = closing(code, open) {
-            add_signature(into, name, &code[open + 1..close]);
+            found.push(Callee { name, params: &code[open + 1..close], public: is_public(&code[..at]), closure: false });
         }
     }
     // `let name = |params|` and `let name = move |params|`
     let mut from = 0;
-    while let Some(found) = code[from..].find("let ") {
-        let at = from + found;
+    while let Some(at) = code[from..].find("let ") {
+        let at = from + at;
         from = at + 4;
         if at > 0 && is_word_byte(b[at - 1]) {
             continue;
@@ -328,9 +443,10 @@ fn collect_signatures(code: &str, into: &mut Signatures) {
             continue;
         }
         if let Some(end) = code[bar + 1..].find('|') {
-            add_signature(into, name, &code[bar + 1..bar + 1 + end]);
+            found.push(Callee { name, params: &code[bar + 1..bar + 1 + end], public: false, closure: true });
         }
     }
+    found
 }
 
 /// The string `arg` is as a whole, with the wrappers that make an `AzString` or a `String` of
@@ -404,7 +520,7 @@ fn expr_end(code: &str, from: usize) -> usize {
 }
 
 /// The icon specs `code` hands to a parameter, a field or a variable that takes one.
-fn icon_literals(code: &str, signatures: &Signatures) -> Vec<Found> {
+fn icon_literals(code: &str, takers: Takers<'_>) -> Vec<Found> {
     let b = code.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
@@ -424,10 +540,11 @@ fn icon_literals(code: &str, signatures: &Signatures) -> Vec<Found> {
         let next = b.get(at).copied();
         // An argument for an icon parameter: `button(app, "mail", ..)`.
         if next == Some(b'(') && !TOO_GENERIC.contains(&name) {
-            if let (Some(takes), Some(close)) = (signatures.get(name), closing(code, at)) {
+            let qualified = start >= 2 && &b[start - 2..start] == b"::";
+            if let (Some(takes), Some(close)) = (takers(name, qualified), closing(code, at)) {
                 let args = split_list(&code[at + 1..close], false);
                 let method_call = start > 0 && b[start - 1] == b'.';
-                for &(position, method) in takes {
+                for (position, method) in takes {
                     let index = match (method, method_call) {
                         (true, true) | (false, false) => position,
                         (true, false) => position + 1,
@@ -535,13 +652,13 @@ fn material_entries(spec: &str) -> Option<Vec<&str>> {
 /// each as `label:line: ...`, and how many names were checked in all.
 fn unknown_icons(
     sources: &[(String, String)],
-    signatures: &Signatures,
+    callees: &Callees,
     known: &BTreeSet<&str>,
 ) -> (usize, Vec<String>) {
     let mut checked = 0;
     let mut unknown = Vec::new();
     for (label, code) in sources {
-        for Found { line, spec, taker } in icon_literals(code, signatures) {
+        for Found { line, spec, taker } in icon_literals(code, &|name, qualified| callees.takers(label, name, qualified)) {
             for name in material_entries(&spec).unwrap_or_default() {
                 checked += 1;
                 if !known.contains(name) {
@@ -594,22 +711,24 @@ fn every_icon_an_app_asks_for_is_a_material_icon_azul_draws() {
     for (top, entry) in ["apps", "libs", "examples"].iter().flat_map(|top| fs::read_dir(examples.join("..").join(top)).into_iter().flatten().flatten().map(move |entry| (*top, entry))) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name != "icons-haiku" && !(top == "libs" && NOT_SWEPT_LIBS.contains(&name.as_str())) {
-            apps.extend(sources_under(&entry.path().join("src"), &name));
+            // `apps:writer` and `examples:writer` are two crates: their private functions are not each other's
+            apps.extend(sources_under(&entry.path().join("src"), &format!("{top}:{name}")));
         }
     }
     apps.sort();
     // The takers azul's own code defines: the widgets' `with_icon` and `Dom::create_icon`.
     let engine = examples.join("..");
-    let mut signatures = Signatures::new();
-    for (_, code) in apps.iter().chain(&sources_under(&engine.join("layout/src/widgets"), "widgets")) {
-        collect_signatures(code, &mut signatures);
+    let mut callees = Callees::default();
+    for (label, code) in apps.iter().chain(&sources_under(&engine.join("layout/src/widgets"), "widgets")) {
+        callees.add(label, code);
     }
     let dom = fs::read_to_string(engine.join("core/src/dom.rs")).expect("core's dom.rs");
-    collect_signatures(&code_of(&dom), &mut signatures);
+    callees.add("core/dom.rs", &code_of(&dom));
 
     let mut known = material_names();
     known.extend(crate::icons::KIT_SVG_ICONS.iter().map(|(name, _)| *name));
-    let (checked, unknown) = unknown_icons(&apps, &signatures, &known);
+    let (checked, unknown) = unknown_icons(&apps, &callees, &known);
+    println!("icon names checked: {checked}");
     assert!(checked > 500, "only {checked} icon names found: the sweep has gone blind");
     assert!(
         unknown.is_empty(),
@@ -620,9 +739,20 @@ fn every_icon_an_app_asks_for_is_a_material_icon_azul_draws() {
 /// The icon names `source` hands to something that takes one, by what `source` itself defines.
 fn specs_in(source: &str) -> Vec<String> {
     let code = code_of(source);
-    let mut signatures = Signatures::new();
-    collect_signatures(&code, &mut signatures);
-    icon_literals(&code, &signatures).into_iter().map(|f| f.spec).collect()
+    let mut callees = Callees::default();
+    callees.add("source/lib.rs", &code);
+    icon_literals(&code, &|name, qualified| callees.takers("source/lib.rs", name, qualified)).into_iter().map(|f| f.spec).collect()
+}
+
+/// What the sweep reports for `files` (a label and the text of each), when the icon set has the names in `known`.
+fn sweep(files: &[(&str, &str)], known: &[&str]) -> Vec<String> {
+    let coded: Vec<(String, String)> = files.iter().map(|(label, text)| (label.to_string(), code_of(text))).collect();
+    let mut callees = Callees::default();
+    for (label, code) in &coded {
+        callees.add(label, code);
+    }
+    let known: BTreeSet<&str> = known.iter().copied().collect();
+    unknown_icons(&coded, &callees, &known).1
 }
 
 #[test]
@@ -712,14 +842,122 @@ fn a_fallback_list_is_checked_by_its_material_entries() {
 fn a_name_the_icon_set_lacks_is_reported_with_its_place() {
     let source = "fn icon_button(icon: &str) -> Dom { todo!() }\nfn lay_out() {\n    icon_button(\"mail\");\n    icon_button(\"envelope_open\");\n}\n";
     let code = code_of(source);
-    let mut signatures = Signatures::new();
-    collect_signatures(&code, &mut signatures);
+    let mut callees = Callees::default();
+    callees.add("azul-test/lib.rs", &code);
     let known: BTreeSet<&str> = BTreeSet::from(["mail"]);
-    let (checked, unknown) = unknown_icons(&[("azul-test/lib.rs".to_string(), code)], &signatures, &known);
+    let (checked, unknown) = unknown_icons(&[("azul-test/lib.rs".to_string(), code)], &callees, &known);
     assert_eq!(checked, 2);
     assert_eq!(
         unknown,
         ["azul-test/lib.rs:4: `envelope_open` is no Material icon (`icon_button`, argument 1)"]
+    );
+}
+
+#[test]
+fn a_call_means_the_function_its_file_defines_then_its_crate_then_a_public_one() {
+    let files = [
+        // the kit's public `button(app, icon, label)`: any crate reaches it
+        ("kit/ribbon.rs", "pub fn button(app: &RefAny, icon: &str, label: &str) -> RibbonButton { todo!() }"),
+        // a real offender: a name the icon set lacks, handed to the kit's `button`
+        ("app/ui.rs", "fn lay_out() { button(app, \"mail\", \"Mail\"); button(app, \"no_such_icon\", \"Broken\"); }"),
+        // a `button` of its own whose third argument is a verb: the same name, no icon
+        (
+            "window/gui.rs",
+            "fn lay_out() { let button = |label: &str, kind: Kind, verb: &'static str| todo!(); button(\"Accept\", Kind::Primary, \"accept\"); }",
+        ),
+        // a `switch` of its own, a function of a table of flags
+        ("table/spec.rs", "const fn switch(long: &str, help: &str) -> Flag { todo!() }\nfn flags() { switch(\"json\", \"print\"); }"),
+        // a `command` that takes no icon, called by its path from another crate
+        ("agent/skill.rs", "pub fn command(program: &str, verb: &str) -> String { todo!() }"),
+        ("window/follow.rs", "fn skill() { skill::command(\"azci\", verb); }"),
+        // a closure takes an icon in its own file only: its real offender is reported, the same name in another file is not it
+        ("maps/ui.rs", "fn lay_out() { let switch = |icon: &str, name: &str| todo!(); switch(\"nope_icon\", \"Name\"); }"),
+        ("maps/other.rs", "fn lay_out() { switch(\"inbox\", \"Name\"); }"),
+        // a private function takes an icon in its own crate only
+        ("other/a.rs", "fn command(icon: &str, label: &str) -> Item { todo!() }"),
+        ("other/b.rs", "fn lay_out() { command(\"gone_icon\", \"Label\"); }"),
+    ];
+    assert_eq!(
+        sweep(&files, &["mail"]),
+        [
+            "app/ui.rs:1: `no_such_icon` is no Material icon (`button`, argument 2)",
+            "maps/ui.rs:1: `nope_icon` is no Material icon (`switch`, argument 1)",
+            "other/b.rs:1: `gone_icon` is no Material icon (`command`, argument 1)",
+        ],
+        "the three real offenders, and not `accept`, `json`, `azci` or `inbox`"
+    );
+}
+
+#[test]
+fn a_call_by_path_reaches_the_function_of_that_path_even_where_the_file_has_a_name_of_its_own() {
+    let files = [
+        ("kit/ribbon.rs", "pub fn button(app: &RefAny, icon: &str, label: &str) -> RibbonButton { todo!() }"),
+        // the file's own `button` takes no icon; the call by path is the kit's
+        (
+            "app/ui.rs",
+            "fn button(label: &str, kind: Kind) -> Item { todo!() }\nfn lay_out() { button(\"Accept\", Kind::Primary); ribbon::button(app, \"bad_name\", \"Label\"); }",
+        ),
+    ];
+    assert_eq!(
+        sweep(&files, &[]),
+        ["app/ui.rs:2: `bad_name` is no Material icon (`button`, argument 2)"],
+        "the kit's call is checked, the file's own call is not read as the kit's"
+    );
+}
+
+#[test]
+fn a_file_that_brings_in_a_whole_module_may_call_any_function_of_it() {
+    let files = [
+        ("kit/ribbon.rs", "pub fn big_button(app: &RefAny, icon: &str, label: &str) -> RibbonButton { todo!() }\npub fn small_button(app: &RefAny, icon: &str) -> RibbonButton { todo!() }"),
+        // the glob names no function: the file defines a `big_button` of its own that takes no icon, and the glob may bring in the kit's
+        (
+            "app/ui.rs",
+            "use azul_appkit::ribbon::*;\nfn big_button(label: &str) -> Item { todo!() }\nfn lay_out() { big_button(app, \"gone_icon\", \"Label\"); }",
+        ),
+        // `super::*` is the file's own neighbours: not a module of another crate
+        (
+            "app/own.rs",
+            "use super::*;\nfn small_button(label: &str) -> Item { todo!() }\nfn lay_out() { small_button(\"verb\"); }",
+        ),
+    ];
+    assert_eq!(
+        sweep(&files, &[]),
+        ["app/ui.rs:3: `gone_icon` is no Material icon (`big_button`, argument 2)"],
+        "a call that the glob may have brought in is checked, and where there is no glob the file's own name is not the kit's"
+    );
+}
+
+#[test]
+fn two_crates_of_the_same_name_in_different_folders_do_not_share_their_private_functions() {
+    // the labels of the real sweep carry the folder: `apps:writer` and `examples:writer`
+    let files = [
+        ("apps:writer/a.rs", "fn command(icon: &str, label: &str) -> Item { todo!() }"),
+        ("apps:writer/b.rs", "fn lay_out() { command(\"gone_icon\", \"Label\"); }"),
+        ("examples:writer/c.rs", "fn lay_out() { command(\"verb\", \"Label\"); }"),
+    ];
+    assert_eq!(
+        sweep(&files, &[]),
+        ["apps:writer/b.rs:1: `gone_icon` is no Material icon (`command`, argument 1)"],
+        "the private `command` of one crate is not reached from the other"
+    );
+}
+
+#[test]
+fn a_public_method_is_called_from_every_crate_and_a_private_one_from_its_own() {
+    let files = [
+        (
+            "widgets/chip.rs",
+            "impl Chip { pub fn with_icon(mut self, icon: AzString) -> Self { todo!() } fn set_glyph(&mut self, glyph: &str) { todo!() } }",
+        ),
+        ("app/ui.rs", "fn lay_out() { Chip::create(\"x\").with_icon(\"bad_one\".into()); chip.set_glyph(\"not_reached\"); }"),
+        ("widgets/own.rs", "fn lay_out() { chip.set_glyph(\"bad_two\"); }"),
+    ];
+    assert_eq!(
+        sweep(&files, &[]),
+        [
+            "app/ui.rs:1: `bad_one` is no Material icon (`with_icon`, argument 1)",
+            "widgets/own.rs:1: `bad_two` is no Material icon (`set_glyph`, argument 1)",
+        ]
     );
 }
 
