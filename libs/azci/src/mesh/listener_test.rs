@@ -83,7 +83,7 @@ fn running_is_read_from_the_file_of_the_mesh_folder() {
 }
 
 #[test]
-fn install_writes_the_unit_starts_it_and_says_what_is_still_to_do() {
+fn install_writes_the_unit_starts_it_and_lets_the_user_linger() {
     let dir = scratch("listener-install");
     let (store, home) = (store_at(&dir), Home::at(dir.join("mesh")));
     let unit = unit(&store);
@@ -98,10 +98,23 @@ fn install_writes_the_unit_starts_it_and_says_what_is_still_to_do() {
     assert!(done.file.as_ref().unwrap().is_file());
     assert!(std::fs::read_to_string(done.file.as_ref().unwrap()).unwrap().contains("ExecStart=/home/me/.local/bin/azci __serve"));
     assert!(seen.iter().any(|c| c.contains("enable --now azci-listener.service")), "{seen:?}");
-    assert_eq!(done.next.len(), 2, "{:?}", done.next);
+    assert!(seen.iter().any(|c| c == "loginctl enable-linger me"), "{seen:?}");
+    assert!(done.line.ends_with("; ran loginctl enable-linger me, so the service starts at boot, before a login (undo: loginctl disable-linger me)"), "{}", done.line);
+    assert_eq!(done.next.len(), 1, "{:?}", done.next);
     assert!(done.next[0].contains("azci network create") && done.next[0].contains("azci join"), "{:?}", done.next);
-    assert_eq!(done.next[1], "Next: loginctl enable-linger me   (the service then starts at boot, before a login)");
     assert!(store.root.is_dir(), "the working folder of the unit exists");
+}
+
+#[test]
+fn a_linger_that_the_system_refuses_stays_a_next_line() {
+    let dir = scratch("listener-linger-refused");
+    let (store, home) = (store_at(&dir), Home::at(dir.join("mesh")));
+    found_network(&home);
+    let mut run = |words: &[String]| if words[0] == "loginctl" { Err("interactive authentication is required".to_string()) } else { Ok(()) };
+    let mut ask = |_: &[String]| Ok("Linger=no\n".to_string());
+    let done = install(&env(Manager::Systemd, &dir, &store, &home), &unit(&store), &mut run, &mut ask).unwrap();
+    assert!(!done.line.contains("linger"), "{}", done.line);
+    assert_eq!(done.next, ["Next: loginctl enable-linger me   (the service then starts at boot, before a login; undo: loginctl disable-linger me)"]);
 }
 
 #[test]

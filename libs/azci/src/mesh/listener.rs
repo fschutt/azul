@@ -171,6 +171,7 @@ pub fn install(env: &Env, unit: &Unit, run: Run, ask: Ask) -> Result<Installed, 
     std::fs::create_dir_all(&env.store.root).map_err(|e| format!("{}: {e}", env.store.root.display()))?;
     let file = service::install(env.manager, env.user_home, unit, run)?;
     let port = settings::load(env.store).listener_port();
+    let mut line = installed_line(env.manager, unit, port);
     let mut next = Vec::new();
     if !has_network(env.home) {
         next.push("Next: azci network create (on the first machine of the network) or azci join (on a machine that joins one)".to_string());
@@ -178,11 +179,15 @@ pub fn install(env: &Env, unit: &Unit, run: Run, ask: Ask) -> Result<Installed, 
     if env.manager == Manager::Systemd {
         if let Some(user) = env.user {
             if lingers(ask, user) == Some(false) {
-                next.push(format!("Next: loginctl enable-linger {user}   (the service then starts at boot, before a login)"));
+                let enable = ["loginctl".to_string(), "enable-linger".to_string(), user.to_string()];
+                match run(&enable) {
+                    Ok(()) => line.push_str(&format!("; ran loginctl enable-linger {user}, so the service starts at boot, before a login (undo: loginctl disable-linger {user})")),
+                    Err(_) => next.push(format!("Next: loginctl enable-linger {user}   (the service then starts at boot, before a login; undo: loginctl disable-linger {user})")),
+                }
             }
         }
     }
-    Ok(Installed { line: installed_line(env.manager, unit, port), port, file, next, firewall: None })
+    Ok(Installed { line, port, file, next, firewall: None })
 }
 
 /// Stops the service and removes its file and the file `listening`. A machine with no listener service says so.
