@@ -61,7 +61,7 @@ impl Run {
     fn lookup(root: &Path, plan: Option<(&str, &str)>, busted: Vec<String>) -> Run {
         let mut vars: Vec<(String, String)> = Vec::new();
         crate::github::add(&mut vars, root);
-        let env: Vec<(String, String)> = std::env::vars().collect();
+        let env = crate::environment::variables();
         let get = |name: &str| -> Option<String> {
             match (name, plan) {
                 ("GITHUB_EVENT_NAME", Some((event, _))) => Some(event.to_string()),

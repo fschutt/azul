@@ -636,7 +636,7 @@ type Out<'a> = &'a mut dyn FnMut(&str);
 
 /// `azci cache init-schema|init-hits-db|set-capacity|set-pool-list|store|evict|remove-entries`.
 pub fn command(verb: Verb, args: &[String]) -> Result<u8, String> {
-    let env: Vec<(String, String)> = std::env::vars().collect();
+    let env = crate::environment::variables();
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let release = cache_trust::release_key().ok();
     let stdin = std::io::stdin();

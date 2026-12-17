@@ -547,7 +547,7 @@ impl Exec for NativeExec {
         let log = self.work.join(WORK).join(format!("log.{}", self.count));
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| e.to_string())?;
-        let vars = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
+        let vars = crate::environment::variables();
         let (kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref());
         if !self.told && !left.is_empty() {
             eprintln!("{}", left_out_text(&left));
