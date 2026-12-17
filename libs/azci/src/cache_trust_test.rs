@@ -291,6 +291,31 @@ fn two_signers_that_disagree_make_the_key_bad_and_neither_entry_is_used() {
 }
 
 #[test]
+fn a_mark_that_an_edit_of_the_stored_text_put_on_a_signed_entry_is_not_taken() {
+    let w = world("marks", 1);
+    let pool = w.pool(&[&w.writers[0]]);
+    // the stored document of a good entry, edited: bad and verified lie outside what the signature covers
+    let mut edited = w.signed_by(&w.writers[0]);
+    edited.bad = true;
+    edited.verified = 9;
+    let reader = Trust::new(1, None, Ok(pool.clone()));
+    match reader.judge(&w.key, vec![edited.clone()]) {
+        Judgement::Use(used) => {
+            assert!(!used.bad, "the entry is still used");
+            assert_eq!(used.verified, 0);
+            assert_eq!(result_of(&used), result_of(&edited));
+        }
+        other => panic!("{other:?}"),
+    }
+    // through the chain: the compile is replayed from the entry, and the copy kept here has the start values
+    let chain = w.chain("marks", w.internet("marks", vec![edited], false), pool, 1);
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert!(!found.entry.bad && found.entry.verified == 0);
+    assert_eq!(found.blobs, vec![w.data.clone()]);
+    assert_eq!(chain.local.usage().bad, 0);
+}
+
+#[test]
 fn an_old_entry_replayed_under_a_new_key_is_refused() {
     let w = world("replay", 1);
     let entry = w.signed_by(&w.writers[0]);
