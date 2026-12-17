@@ -79,7 +79,8 @@ fn another_standard_library_or_another_compiler_is_another_toolchain() {
     // asked for, it is part of the toolchain of that compile
     let with_target = digest_of(&base.join("m"), &at, &[HOST, OTHER]);
     assert_ne!(with_target, same);
-    write(&at.join(format!("lib/rustlib/{OTHER}/lib/libstd-1.rlib")), "and another");
+    // another size: a file of the same size, written in the same clock tick, keeps its time and is not read again
+    write(&at.join(format!("lib/rustlib/{OTHER}/lib/libstd-1.rlib")), "and yet another one");
     assert_ne!(digest_of(&base.join("m"), &at, &[HOST, OTHER]), with_target);
     // the order and a repeated name do not matter, a target that is a path or empty is no folder
     assert_eq!(digest_of(&base.join("m"), &at, &[HOST, OTHER, HOST]), digest_of(&base.join("m"), &at, &[HOST, OTHER]));
