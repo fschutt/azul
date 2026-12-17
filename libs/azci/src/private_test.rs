@@ -291,3 +291,78 @@ fn the_folder_above_is_told_together_with_the_folders_of_azci_each_with_its_own_
     assert!(open_all(&[&fine], &[&above]).is_ok());
     assert!(check_all(&[&fine], &[&above]).is_ok());
 }
+
+#[test]
+fn a_list_file_with_a_bit_of_group_or_others_is_refused_with_its_chmod_line() {
+    let base = folder("list-mode");
+    fs::create_dir_all(&base).unwrap();
+    let file = base.join("native-allow");
+    fs::write(&file, "linux qemu-img /usr/bin/qemu-img 1 2 3\n").unwrap();
+    for (mode, ok) in [(0o600, true), (0o400, true), (0o660, false), (0o640, false), (0o606, false), (0o644, false), (0o700, false), (0o4600, false)] {
+        set_mode(&file, mode);
+        let found = open_checked(&file);
+        assert_eq!(found.is_ok(), ok, "{mode:o}");
+        if !ok {
+            let told = found.unwrap_err();
+            assert!(told.starts_with(&format!("{}: the file has mode {mode:04o}", file.display())), "{told}");
+            assert!(told.ends_with(&format!("chmod 600 {}", file.display())), "{told}");
+            assert_eq!(check_file(&file).unwrap_err(), told);
+        }
+    }
+}
+
+#[test]
+fn a_list_file_is_read_from_the_handle_that_was_checked_and_a_missing_one_passes() {
+    let base = folder("list-handle");
+    fs::create_dir_all(&base).unwrap();
+    let file = base.join("native-allow");
+    assert!(open_checked(&file).unwrap().is_none());
+    assert!(check_file(&file).is_ok());
+    write(&file, "text of the list").unwrap();
+    assert_eq!(mode_of(&file), 0o600);
+    let mut handle = open_checked(&file).unwrap().expect("the file is there");
+    // after a changed mode and a new file in its place the open handle keeps reading the old file
+    set_mode(&file, 0o666);
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, "another text").unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut text).unwrap();
+    assert_eq!(text, "text of the list");
+}
+
+#[test]
+fn a_link_a_folder_or_a_file_of_another_account_stands_in_place_of_the_list_and_is_refused() {
+    let base = folder("list-kinds");
+    fs::create_dir_all(&base).unwrap();
+    let target = base.join("target");
+    write(&target, "x").unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(open_checked(&link).unwrap_err().contains("a link stands where the file belongs"));
+    let dir = base.join("dir");
+    fs::create_dir(&dir).unwrap();
+    assert!(open_checked(&dir).unwrap_err().contains("not a regular file"));
+    let path = Path::new("/x/native-allow");
+    assert!(file_verdict(path, true, 1000, 0o600, 1000).is_ok());
+    assert!(file_verdict(path, true, 0, 0o600, 1000).unwrap_err().contains("belongs to another account (user id 0)"));
+    assert!(file_verdict(path, true, 1001, 0o600, 1000).unwrap_err().ends_with("sudo chown $(id -u) /x/native-allow"));
+    assert!(file_verdict(path, false, 1000, 0o600, 1000).unwrap_err().contains("not a regular file"));
+    assert!(file_verdict(path, true, 1000, 0o600 | 0o020, 1000).unwrap_err().ends_with("chmod 600 /x/native-allow"));
+}
+
+#[test]
+fn the_files_of_the_native_lane_are_told_together_each_with_its_own_command() {
+    let base = folder("list-together");
+    fs::create_dir_all(&base).unwrap();
+    let (list, audit, old) = (base.join("native-allow"), base.join("native-audit"), base.join("native-audit.1"));
+    write(&list, "").unwrap();
+    write(&audit, "").unwrap();
+    assert!(check_files(&[list.clone(), audit.clone(), old.clone()]).is_ok());
+    set_mode(&list, 0o664);
+    set_mode(&audit, 0o666);
+    let told = check_files(&[list.clone(), audit.clone(), old]).unwrap_err();
+    let lines: Vec<&str> = told.lines().collect();
+    assert_eq!(lines.len(), 2, "{told}");
+    assert!(lines[0].ends_with(&format!("chmod 600 {}", list.display())), "{told}");
+    assert!(lines[1].ends_with(&format!("chmod 600 {}", audit.display())), "{told}");
+}

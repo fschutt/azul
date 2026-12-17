@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `fs::write`, with mode 0600 for a file that is new.
 pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
@@ -166,6 +166,73 @@ pub fn check_root(root: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         let _ = root;
+    }
+    Ok(())
+}
+
+/// Opens a file that holds a list the user keeps (the list of native programs): `None` when the file is missing. The file is opened
+/// first, a link where the file belongs is refused by its name, and its type, owner and mode are read from the open handle, so the
+/// text that is read from the handle is the text that was checked.
+pub fn open_checked(path: &Path) -> Result<Option<File>, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let handle = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
+            Ok(handle) => handle,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                    return Err(format!("{}: a link stands where the file belongs, and AzCI reads the file itself", path.display()));
+                }
+                return Err(format!("{}: {e}", path.display()));
+            }
+        };
+        let meta = handle.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+        // SAFETY: geteuid reads the user id of this process and always succeeds.
+        let me = unsafe { libc::geteuid() };
+        file_verdict(path, meta.is_file(), meta.uid(), meta.mode() & 0o7777, me)?;
+        Ok(Some(handle))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(File::open(path).ok())
+    }
+}
+
+/// [`open_checked`] for a file that is read by someone else (the audit file): the check alone.
+pub fn check_file(path: &Path) -> Result<(), String> {
+    open_checked(path).map(|_| ())
+}
+
+/// [`check_file`] for several files, told like [`check_all`]: one line for each refusal, with its own command.
+pub fn check_files(files: &[PathBuf]) -> Result<(), String> {
+    let told: Vec<String> = files.iter().filter_map(|file| check_file(file).err()).collect();
+    if told.is_empty() {
+        Ok(())
+    } else {
+        Err(told.join("\n"))
+    }
+}
+
+/// The judgment of [`open_checked`] for the type, the owner and the mode that were read: a regular file of the user that runs azci,
+/// with every bit of group and others clear.
+pub fn file_verdict(path: &Path, is_file: bool, owner: u32, mode: u32, me: u32) -> Result<(), String> {
+    if !is_file {
+        return Err(format!("{}: this is not a regular file, and AzCI keeps its list in a file", path.display()));
+    }
+    if owner != me {
+        return Err(format!(
+            "{}: the file belongs to another account (user id {owner}), and that account chose its lines. Look through it, then run: sudo chown $(id -u) {}",
+            path.display(),
+            path.display()
+        ));
+    }
+    if mode & 0o7177 != 0 {
+        return Err(format!(
+            "{}: the file has mode {mode:04o}, and other accounts can write in it or read it, so its lines may have been changed. Look through it, then run: chmod 600 {}",
+            path.display(),
+            path.display()
+        ));
     }
     Ok(())
 }
