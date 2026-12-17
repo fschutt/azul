@@ -1,0 +1,135 @@
+use super::*;
+use crate::{
+    limits::Limits,
+    path::check_path,
+    proxy::valid_host,
+    sitemeta::{parse, Kind, Mode, Options},
+};
+
+fn author(text: &str) -> crate::error::Result<crate::sitemeta::SiteMeta> {
+    parse(text, &Options { mode: Mode::Author, program_version: "0.1.0".to_string() }, &Limits::default())
+}
+
+#[test]
+fn there_are_twelve_templates_with_one_name_each() {
+    assert_eq!(names(), ["static", "spa", "astro", "svelte", "next", "remix", "gatsby", "angular", "az-app", "php", "wordpress", "laravel"]);
+    assert!(find("static").is_some() && find("hono").is_none() && find("django").is_none() && find("").is_none());
+}
+
+#[test]
+fn every_sdt_toml_of_a_template_is_read_by_the_reader_of_the_packager() {
+    for template in &TEMPLATES {
+        let files = render(template, "docs");
+        let (_, text) = files.iter().find(|(path, _)| path == "sdt.toml").unwrap_or_else(|| panic!("{} has no sdt.toml", template.name));
+        let meta = author(text).unwrap_or_else(|error| panic!("{}: {error}", template.name));
+        assert_eq!(meta.site.kind.word(), template.kind, "{}", template.name);
+        assert_eq!(meta.site.name, "docs");
+        assert_eq!(meta.site.hosts, ["docs.example.org"]);
+        assert_eq!(template.needs_runner, meta.site.kind == Kind::Wasix, "{}", template.name);
+        assert_eq!(template.kind == "wasix", meta.run.is_some(), "{}", template.name);
+    }
+}
+
+#[test]
+fn the_files_of_a_template_have_plain_paths_and_no_placeholder_is_left() {
+    for template in &TEMPLATES {
+        let mut seen = std::collections::HashSet::new();
+        for (path, text) in render(template, "my-docs") {
+            assert!(seen.insert(path.clone()), "{} writes {path} twice", template.name);
+            assert!(!path.starts_with('/') && !path.ends_with('/'), "{path}");
+            check_path(&format!("/{path}"), 2048).unwrap_or_else(|error| panic!("{} {path}: {error}", template.name));
+            for placeholder in ["@NAME@", "@HOST@", "@DIR@"] {
+                assert!(!text.contains(placeholder), "{} {path} keeps {placeholder}", template.name);
+            }
+            assert!(text.ends_with('\n'), "{} {path} ends without a new line", template.name);
+        }
+        for line in next_lines(template, "my-docs") {
+            assert!(line.starts_with("Next: "), "{line}");
+            assert!(!line.contains("@DIR@"), "{line}");
+        }
+        assert!(!template.next.is_empty(), "{}", template.name);
+    }
+}
+
+#[test]
+fn the_text_of_the_templates_is_ascii_and_holds_no_tab() {
+    for template in &TEMPLATES {
+        for file in template.files {
+            assert!(file.text.is_ascii(), "{} {} is not ASCII", template.name, file.path);
+            assert!(!file.text.contains('\t'), "{} {} holds a tab", template.name, file.path);
+        }
+        assert!(template.about.is_ascii() && !template.about.is_empty());
+    }
+}
+
+#[test]
+fn the_php_files_start_as_php_and_hold_no_literal_secret() {
+    for template in &TEMPLATES {
+        for file in template.files.iter().filter(|file| file.path.ends_with(".php")) {
+            assert!(file.text.starts_with("<?php\n"), "{} {}", template.name, file.path);
+        }
+        for file in template.files.iter().filter(|file| file.path.ends_with("wp-config.php")) {
+            assert_eq!(crate::pack_checks::wp_literal(file.text.as_bytes()), None, "{}", template.name);
+        }
+    }
+}
+
+#[test]
+fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carries_no_wordpress() {
+    let wordpress = find("wordpress").unwrap();
+    let next = next_lines(wordpress, "blog").join("\n");
+    assert!(next.contains("https://downloads.wordpress.org/release/wordpress-7.2.zip"));
+    assert!(next.contains("1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7"));
+    assert!(next.contains("https://downloads.wordpress.org/plugin/sqlite-database-integration.3.2.1.zip"));
+    assert!(next.contains("931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798"));
+    assert!(next.contains("blog/app/wp-content/db.php") && next.contains("azproxy package blog blog.sdt"));
+    let paths: Vec<&str> = wordpress.files.iter().map(|file| file.path).collect();
+    assert_eq!(paths.len(), 9);
+    for path in &paths {
+        assert!(!path.contains("wp-includes") && !path.contains("wp-admin") && !path.ends_with("wp-load.php") && !path.contains("wp-content/plugins/"), "{path}");
+    }
+    let mu = wordpress.files.iter().find(|file| file.path.ends_with("mu-plugins/azrun.php")).unwrap();
+    assert!(mu.text.contains("License: GPL-2.0-or-later"));
+}
+
+#[test]
+fn the_runtime_that_three_templates_name_is_one_pinned_digest() {
+    let digest = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
+    for name in ["php", "wordpress", "laravel"] {
+        let text = &find(name).unwrap().files[0].text;
+        assert!(text.contains(digest) && text.contains("version = \"8.3.2102\""), "{name}");
+    }
+}
+
+#[test]
+fn the_list_line_says_which_templates_need_the_app_runner() {
+    assert_eq!(list_line(find("static").unwrap()), "static     static      a folder of pages that are served as they are");
+    let line = list_line(find("wordpress").unwrap());
+    assert!(line.starts_with("wordpress  wasix       a WordPress site"), "{line}");
+    assert!(line.ends_with("; needs the app runner on the proxy; not deployable yet"), "{line}");
+    for template in &TEMPLATES {
+        assert_eq!(list_line(template).contains(NEEDS_RUNNER_TEXT), template.needs_runner, "{}", template.name);
+        assert!(!list_line(template).contains('\n'));
+    }
+}
+
+#[test]
+fn the_title_and_the_host_come_from_the_name_of_the_folder() {
+    assert_eq!(title_of("docs"), "docs");
+    assert_eq!(title_of("my \"best\" \\site"), "my best site");
+    assert_eq!(title_of("\"\""), "My site");
+    assert_eq!(host_of("docs"), "docs.example.org");
+    assert_eq!(host_of("My Docs_2!"), "my-docs-2.example.org");
+    assert_eq!(host_of("!!!"), "site.example.org");
+    assert_eq!(host_of(&"x".repeat(100)), format!("{}.example.org", "x".repeat(40)));
+    for name in ["docs", "My Docs_2!", "!!!", "\u{e9}t\u{e9}"] {
+        assert!(valid_host(&host_of(name)), "{name}");
+    }
+}
+
+#[test]
+fn a_folder_path_gives_its_last_name_and_the_whole_path_goes_into_the_next_lines() {
+    let files = render(find("static").unwrap(), "sites/blog");
+    assert!(files[0].1.contains("name = \"blog\"") && files[0].1.contains("hosts = [\"blog.example.org\"]"));
+    assert_eq!(next_lines(find("static").unwrap(), "sites/blog"), ["Next: write the host of your site in sites/blog/sdt.toml and edit sites/blog/index.html, then: azproxy package sites/blog sites/blog.sdt"]);
+}

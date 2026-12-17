@@ -1,0 +1,267 @@
+//! `azproxy package` and `azproxy template`: the packager of the zip form and the folders that a site starts from.
+//!
+//! The work is in `azlin-sdt` ([`azlin_sdt::pack`], [`azlin_sdt::convert`], [`azlin_sdt::templates`]), the same code that AzDrive calls.
+//! This module hands it what only this computer knows: the owner's keys, the id that a host keeps in every version, the list of the
+//! builds of a host, and the time.
+
+use std::{
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+use azdrive_cli::tools::exit::{self, Failure};
+use azlin_sdt::{
+    convert::{self, Conversion},
+    limits::bytes_text,
+    pack::{self, Ledger},
+    partfile::PartFile,
+    sitemeta::SiteMeta,
+    templates::{self, Template},
+    text::hex,
+    Container, FileSource, OpenOptions, SdtError,
+};
+use azul_crypto::rng::OsRng;
+
+use crate::{
+    args::Parsed,
+    builds::{self, Build},
+    cli::{home_of, say, Env},
+    home::Home,
+    limits::Limits,
+    package,
+};
+
+/// The program version that `[build]` and `min_azproxy` are checked against.
+const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The ledger of this computer: the id of a host is kept in the folder of azproxy, the builds are the list of the host.
+struct HomeLedger<'a> {
+    home: &'a Home,
+}
+
+fn first_host(meta: &SiteMeta) -> Result<&str, SdtError> {
+    meta.site.hosts.first().map(String::as_str).ok_or_else(|| SdtError::input("sdt-toml-hosts", "sdt.toml [site] hosts names no host: write the host of the site, for example hosts = [\"pages.example.org\"]"))
+}
+
+impl Ledger for HomeLedger<'_> {
+    fn site_id(&mut self, meta: &SiteMeta) -> azlin_sdt::Result<[u8; 16]> {
+        azlin_sdt::proxy::host_site_id(self.home.dir(), first_host(meta)?, &mut OsRng)
+    }
+
+    fn highest_version(&mut self, meta: &SiteMeta) -> azlin_sdt::Result<Option<u64>> {
+        highest_build(self.home, first_host(meta)?)
+    }
+}
+
+/// The highest version of `host` that this computer built.
+fn highest_build(home: &Home, host: &str) -> azlin_sdt::Result<Option<u64>> {
+    let list = builds::read(home, host).map_err(|failure| SdtError::input("sdt-builds-file", failure.message))?;
+    Ok(list.iter().map(|build| build.version).max())
+}
+
+/// What a person reads for a count: `1 file`, `3 files`.
+fn count_text(count: usize, word: &str) -> String {
+    if count == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
+/// The failure for an error that belongs to the file `path`: the sentence starts with the path.
+fn failure_of(path: &str, error: &SdtError) -> Failure {
+    let exit = if error.kind == azlin_sdt::Kind::Io { exit::IO } else { exit::REFUSED };
+    Failure::new(exit, error.code, format!("{path}: {error}"))
+}
+
+/// Writes what a build of `hosts` is into the list that `deploy`, `rollout` and `preview` read; a list that cannot be written is a
+/// sentence on `err`, the file is made.
+fn record_builds(home: &Home, hosts: &[String], version: u64, root: [u8; 32], now: u64, err: &mut dyn Write) {
+    for host in hosts {
+        if let Err(failure) = builds::record(home, host, Build { version, root, time: now }) {
+            let _ = writeln!(err, "azproxy: the build is not in the list of builds of {host} ({}): azproxy deploy cannot name it", failure.message);
+        }
+    }
+}
+
+/// What was made, for the lines that say so.
+struct Made<'a> {
+    from: &'a str,
+    to: &'a str,
+    files: usize,
+    variants: usize,
+    size: u64,
+    version: u64,
+    root: &'a [u8],
+    publisher: &'a [u8],
+}
+
+/// The lines that say what was made.
+fn made_lines(made: &Made<'_>) -> String {
+    let key = hex(made.publisher);
+    format!(
+        "packaged {}: {}, {}, {}, version {}, root {}\na link to this page ends with #pk={key}\nNext: azproxy deploy {}\n",
+        made.from,
+        count_text(made.files, "file"),
+        count_text(made.variants, "variant"),
+        bytes_text(made.size),
+        made.version,
+        &hex(made.root)[..16],
+        made.to
+    )
+}
+
+/// `azproxy package FOLDER FILE.sdt` and `azproxy package OLD.sdt NEW.sdt`.
+///
+/// # Errors
+///
+/// A usage failure (64) for words that do not fit, a refusal (2) for the first check that the folder fails (the sentence names the file
+/// and the way out), (74) for the disk, (78) for a damaged key file.
+pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [from, to] = parsed.positionals.as_slice() else {
+        return Err(Failure::usage("package: give the folder and the file to write: azproxy package FOLDER FILE.sdt. Try: azproxy help package"));
+    };
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    let home = home_of(env)?;
+    if Path::new(from).is_file() {
+        return migrate(parsed, env, &home, &limits, (from.as_str(), to.as_str()), out, err);
+    }
+    if parsed.has("site") {
+        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST); the host of a folder is in its sdt.toml"));
+    }
+    let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
+    let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
+    // The folder is looked at before the owner's keys are asked for: a folder that has no sdt.toml needs no key.
+    pack::read_authored(Path::new(from), &limits.sdt).map_err(|error| package::failure(&error))?;
+    let owner = home.owner_keys(true)?;
+    for note in &owner.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
+    let generator = format!("azproxy {PROGRAM_VERSION}");
+    let request = pack::Request { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, generator: &generator, program_version: PROGRAM_VERSION };
+    let made = pack::pack(&request, &mut HomeLedger { home: &home }, &owner.keys, &limits.sdt, &mut OsRng).map_err(|error| package::failure(&error))?;
+    for warning in &made.warnings {
+        let _ = writeln!(err, "azproxy: warning: {warning}");
+    }
+    record_builds(&home, &made.hosts, made.version, made.build_id, env.now, err);
+    say(out, &made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher }))?;
+    Ok(exit::OK)
+}
+
+/// The number of the new file of a migration: one above the old file and one above every build of the hosts that this computer knows,
+/// or the number that was asked for when that is above the builds.
+fn migrated_version(asked: Option<u64>, old: u64, known: Option<u64>, hosts: &[String]) -> Result<u64, Failure> {
+    let host = hosts.first().map_or("the site", String::as_str);
+    match (asked, known) {
+        (Some(wanted), Some(top)) if wanted <= top => Err(Failure::new(exit::REFUSED, "sdt-pack-version", format!("version {top} is the highest build of {host} on this computer; this build is {wanted}: package without --version, or give a number above {top}"))),
+        (Some(wanted), _) => Ok(wanted),
+        (None, _) => old.max(known.unwrap_or(0)).checked_add(1).ok_or_else(|| Failure::new(exit::REFUSED, "sdt-pack-version", format!("the version of {host} is the last number there is"))),
+    }
+}
+
+/// `azproxy package OLD.sdt NEW.sdt --site HOST`: the file of an earlier version, opened with the owner's key, written again as the zip form.
+fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to): (&str, &str), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.has("allow") {
+        return Err(Failure::usage("package: --allow goes with a folder; a file of an earlier version is written again as it is"));
+    }
+    let hosts: Vec<String> = parsed.values("site").iter().map(|host| (*host).to_string()).collect();
+    if hosts.is_empty() {
+        return Err(Failure::usage(format!("package: {from} is a file of an earlier version and does not say which host it serves: add --site HOST (for example --site pages.example.org)")));
+    }
+    for host in &hosts {
+        if !crate::store::valid_site_name(host) {
+            return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+        }
+    }
+    let asked = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
+    let owner = home.owner_keys(false)?;
+    for note in &owner.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
+    let source = FileSource::open(Path::new(from)).map_err(|error| failure_of(from, &error))?;
+    let container = Container::open(source, &owner.keys.slot_secret, &OpenOptions { limits: limits.sdt.clone(), publisher: None }).map_err(|error| failure_of(from, &error))?;
+    let mut known = None;
+    for host in &hosts {
+        known = known.max(highest_build(home, host).map_err(|error| package::failure(&error))?);
+    }
+    let version = migrated_version(asked, container.version(), known, &hosts)?;
+    let generator = format!("azproxy {PROGRAM_VERSION}");
+    let how = Conversion { hosts: &hosts, version: Some(version), built_at: env.now, generator: &generator, program_version: PROGRAM_VERSION };
+    let part = PartFile::create(Path::new(to), &mut OsRng).map_err(|error| failure_of(to, &error))?;
+    let (writer, written) = convert::convert(&container, &how, &owner.keys, &limits.sdt, &mut OsRng, BufWriter::new(part)).map_err(|error| failure_of(from, &error))?;
+    let part = writer.into_inner().map_err(|error| Failure::io(to, error.error()))?;
+    pack::read_back(part.part_path(), &written, PROGRAM_VERSION, &limits.sdt).map_err(|error| failure_of(to, &error))?;
+    part.commit().map_err(|error| failure_of(to, &error))?;
+    record_builds(home, &hosts, version, written.build_id, env.now, err);
+    let files = container.manifest().files.len();
+    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher }))?;
+    Ok(exit::OK)
+}
+
+/// `azproxy template list` and `azproxy template init NAME [DIR]`.
+///
+/// # Errors
+///
+/// A usage failure (64) for a word that is no verb or a name that is no template, (74) for a folder that cannot be written.
+pub fn template_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+    let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["list"] => {
+            for template in &templates::TEMPLATES {
+                say(out, &format!("{}\n", templates::list_line(template)))?;
+            }
+            say(out, "Next: azproxy template init NAME writes the folder of a template\n")?;
+            Ok(exit::OK)
+        }
+        ["init"] => Err(Failure::usage(format!("template init: name the template: azproxy template init NAME [DIR]. The names: {}", templates::names().join(", ")))),
+        ["init", name] | ["init", name, _] => {
+            let template = templates::find(name).ok_or_else(|| Failure::usage(format!("template init: there is no template {name:?}. The names: {}", templates::names().join(", "))))?;
+            let dir = words.get(2).copied().unwrap_or(*name);
+            init(template, dir, out)?;
+            Ok(exit::OK)
+        }
+        _ => Err(Failure::usage("template: the words are list, or init NAME [DIR]. Try: azproxy help template")),
+    }
+}
+
+/// Writes the files of `template` into `dir`. A file that is there already is left as it is, and the answer says so.
+fn init(template: &Template, dir: &str, out: &mut dyn Write) -> Result<(), Failure> {
+    let folder = Path::new(dir);
+    if folder.exists() && !folder.is_dir() {
+        return Err(Failure::new(exit::REFUSED, "template-folder", format!("{dir} is a file: name a folder for the template, for example azproxy template init {} {}-site", template.name, template.name)));
+    }
+    let mut lines = String::new();
+    for (path, text) in templates::render(template, dir) {
+        let target = folder.join(&path);
+        let shown = target.display();
+        if fs::symlink_metadata(&target).is_ok() {
+            lines.push_str(&format!("kept {shown} (it is there already)\n"));
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| Failure::io(&parent.display().to_string(), &error))?;
+        }
+        // create_new fails for anything that is at the name, a link too, so a file that appeared since the look above is never written over.
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                lines.push_str(&format!("kept {shown} (it is there already)\n"));
+                continue;
+            }
+            Err(error) => return Err(Failure::io(&shown.to_string(), &error)),
+        };
+        file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(|error| Failure::io(&shown.to_string(), &error))?;
+        lines.push_str(&format!("wrote {shown}\n"));
+    }
+    for next in templates::next_lines(template, dir) {
+        lines.push_str(&next);
+        lines.push('\n');
+    }
+    say(out, &lines)
+}
+
+#[cfg(test)]
+#[path = "packager_test.rs"]
+mod tests;

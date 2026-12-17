@@ -1,0 +1,61 @@
+# A Laravel app. The app runner on the proxy starts PHP with the public folder of the app and keeps the storage folder and the
+# database file in folders of the proxy that stay when a new version is served. Before you package:
+#   composer install --no-dev --optimize-autoloader
+#   php artisan config:clear
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "wasix"
+
+[package]
+root = "."
+# Folders that stay on the proxy, files of development, and the file with the secrets.
+exclude = [".env", ".git/*", "storage/*", "*.sqlite", "node_modules/*", "tests/*"]
+
+[run]
+runtime = { tool = "php", version = "8.3.2102", sha256 = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" }
+command = ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"]
+port = "auto"
+workdir = "/app"
+network = "loopback"
+# The names of the secrets this app reads. Set each value on the proxy: azproxy set --site HOST --secret APP_KEY
+secrets = ["APP_KEY"]
+
+[run.env]
+APP_ENV = "production"
+APP_DEBUG = "false"
+APP_URL = "https://${HOST}"
+APP_KEY = "${secret:APP_KEY}"
+LOG_CHANNEL = "stderr"
+LARAVEL_STORAGE_PATH = "/data/storage"
+DB_CONNECTION = "sqlite"
+DB_DATABASE = "/data/db/database.sqlite"
+
+[run.limits]
+memory_mb = 512
+request_seconds = 60
+
+[[run.mount]]
+guest = "/app"
+from = "tree"
+
+[[run.mount]]
+guest = "/data/storage"
+persist = "storage"
+quota_mb = 1024
+
+[[run.mount]]
+guest = "/data/db"
+persist = "db"
+quota_mb = 512
+exclusive = true
+
+[health]
+path = "/up"
+expect = [200]
+
+[deploy]
+first = "staged"

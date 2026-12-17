@@ -1,0 +1,234 @@
+//! The templates of `azproxy template list` and `azproxy template init NAME [DIR]`, and of the New from template of AzDrive: one static table
+//! that both programs read (design section 5).
+//!
+//! A template is a name, a kind, a line that says what it is, the files it writes (an `sdt.toml` with comments, and the sample files of
+//! the kinds that need one), and the `Next:` lines that name the commands of the person's own tools. The files are our own text. They hold
+//! no framework code and no part of WordPress, of its plugins or of any starter repository, and nothing here makes a network call: the
+//! `Next:` lines of the WordPress template name the two downloads and their checksums, and the person's computer does the downloading.
+//!
+//! The text of a file may hold `@NAME@` (the title of the site), `@HOST@` (a placeholder host under example.org) and `@DIR@` (the folder
+//! the template is written to); [`render`] fills them in from the name of that folder.
+
+/// One file of a template.
+#[derive(Debug)]
+pub struct TemplateFile {
+    /// The path from the folder the template is written to.
+    pub path: &'static str,
+    pub text: &'static str,
+}
+
+/// A template.
+#[derive(Debug)]
+pub struct Template {
+    pub name: &'static str,
+    /// `static`, `wasix` or `client-run`: the `kind` of the `sdt.toml` it writes.
+    pub kind: &'static str,
+    /// What it is, in one line.
+    pub about: &'static str,
+    pub files: &'static [TemplateFile],
+    /// The lines printed after the files are written; each starts with `Next:`.
+    pub next: &'static [&'static str],
+    /// Whether the site is run by the app runner of a proxy (kind `wasix`).
+    pub needs_runner: bool,
+}
+
+/// The sentence that `template list` adds for a template that needs the app runner.
+pub static NEEDS_RUNNER_TEXT: &str = "needs the app runner on the proxy; not deployable yet";
+
+const DEPLOY_NEXT: &str = "Next: write the host of your site in @DIR@/sdt.toml, then: azproxy package @DIR@ @DIR@.sdt";
+const BUILD_NEXT: &str = "Next: build the site with its own tool (the commands are at the top of @DIR@/sdt.toml), then: azproxy package @DIR@ @DIR@.sdt";
+
+/// Every template, in the order `template list` prints them.
+pub static TEMPLATES: [Template; 12] = [
+    Template {
+        name: "static",
+        kind: "static",
+        about: "a folder of pages that are served as they are",
+        files: &[
+            TemplateFile { path: "sdt.toml", text: include_str!("../templates/static/sdt.toml") },
+            TemplateFile { path: "index.html", text: include_str!("../templates/static/index.html") },
+            TemplateFile { path: "404.html", text: include_str!("../templates/static/404.html") },
+            TemplateFile { path: "assets/site.css", text: include_str!("../templates/static/assets/site.css") },
+        ],
+        next: &["Next: write the host of your site in @DIR@/sdt.toml and edit @DIR@/index.html, then: azproxy package @DIR@ @DIR@.sdt"],
+        needs_runner: false,
+    },
+    Template {
+        name: "spa",
+        kind: "static",
+        about: "a single-page app built by Vite, React or Vue (the build folder dist)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/spa/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "astro",
+        kind: "static",
+        about: "an Astro site (the build folder dist)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/astro/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "svelte",
+        kind: "static",
+        about: "a SvelteKit site with adapter-static (the build folder build)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/svelte/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "next",
+        kind: "static",
+        about: "a Next.js static export, output \"export\" (the build folder out)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/next/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "remix",
+        kind: "static",
+        about: "a Remix static or single-page export (the build folder build/client)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/remix/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "gatsby",
+        kind: "static",
+        about: "a Gatsby site (the build folder public)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/gatsby/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "angular",
+        kind: "static",
+        about: "an Angular app (the build folder dist/APP/browser)",
+        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/angular/sdt.toml") }],
+        next: &[BUILD_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "az-app",
+        kind: "client-run",
+        about: "an Azul app that runs in the visitor's browser: a shell page and a wasm runtime",
+        files: &[
+            TemplateFile { path: "sdt.toml", text: include_str!("../templates/az-app/sdt.toml") },
+            TemplateFile { path: "index.html", text: include_str!("../templates/az-app/index.html") },
+        ],
+        next: &["Next: build the app into @DIR@ (the build writes the runtime next to index.html), then: azproxy package @DIR@ @DIR@.sdt"],
+        needs_runner: false,
+    },
+    Template {
+        name: "php",
+        kind: "wasix",
+        about: "a PHP app started by the app runner",
+        files: &[
+            TemplateFile { path: "sdt.toml", text: include_str!("../templates/php/sdt.toml") },
+            TemplateFile { path: "app/index.php", text: include_str!("../templates/php/app/index.php") },
+        ],
+        next: &[DEPLOY_NEXT],
+        needs_runner: true,
+    },
+    Template {
+        name: "wordpress",
+        kind: "wasix",
+        about: "a WordPress site with a SQLite database, started by the app runner",
+        files: &[
+            TemplateFile { path: "sdt.toml", text: include_str!("../templates/wordpress/sdt.toml") },
+            TemplateFile { path: "app/azrun.ini", text: include_str!("../templates/wordpress/app/azrun.ini") },
+            TemplateFile { path: "app/azrun-router.php", text: include_str!("../templates/wordpress/app/azrun-router.php") },
+            TemplateFile { path: "app/wp-config.php", text: include_str!("../templates/wordpress/app/wp-config.php") },
+            TemplateFile { path: "app/wp-content/mu-plugins/azrun.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azrun.php") },
+            TemplateFile { path: "app/azrun-health.php", text: include_str!("../templates/wordpress/app/azrun-health.php") },
+            TemplateFile { path: "app/azrun-503.html", text: include_str!("../templates/wordpress/app/azrun-503.html") },
+            TemplateFile { path: "app/azrun-backup.php", text: include_str!("../templates/wordpress/app/azrun-backup.php") },
+            TemplateFile { path: "app/azrun-admin.php", text: include_str!("../templates/wordpress/app/azrun-admin.php") },
+        ],
+        next: &[
+            "Next: write the host of your site in @DIR@/sdt.toml",
+            "Next: download https://downloads.wordpress.org/release/wordpress-7.2.zip and check that its sha256 is 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7, then unpack the folder wordpress/ of the zip into @DIR@/app without replacing the files that are there",
+            "Next: download https://downloads.wordpress.org/plugin/sqlite-database-integration.3.2.1.zip and check that its sha256 is 931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798, then unpack it into @DIR@/app/wp-content/plugins and copy its db.copy to @DIR@/app/wp-content/db.php",
+            "Next: azproxy package @DIR@ @DIR@.sdt",
+        ],
+        needs_runner: true,
+    },
+    Template {
+        name: "laravel",
+        kind: "wasix",
+        about: "a Laravel app with a SQLite database, started by the app runner",
+        files: &[
+            TemplateFile { path: "sdt.toml", text: include_str!("../templates/laravel/sdt.toml") },
+            TemplateFile { path: ".env.example", text: include_str!("../templates/laravel/.env.example") },
+        ],
+        next: &["Next: put your Laravel app into @DIR@ (the files sdt.toml and .env.example stay), run composer install --no-dev --optimize-autoloader and php artisan config:clear there, then: azproxy package @DIR@ @DIR@.sdt"],
+        needs_runner: true,
+    },
+];
+
+/// The template of a name.
+#[must_use]
+pub fn find(name: &str) -> Option<&'static Template> {
+    TEMPLATES.iter().find(|template| template.name == name)
+}
+
+/// The names of the templates, in order.
+#[must_use]
+pub fn names() -> Vec<&'static str> {
+    TEMPLATES.iter().map(|template| template.name).collect()
+}
+
+/// The line `template list` prints for a template: name, kind and what it is.
+#[must_use]
+pub fn list_line(template: &Template) -> String {
+    let more = if template.needs_runner { format!("; {NEEDS_RUNNER_TEXT}") } else { String::new() };
+    format!("{:<10} {:<11} {}{more}", template.name, template.kind, template.about)
+}
+
+/// The title of a site made from the name of its folder: the name without a quote, a backslash or a control character.
+#[must_use]
+pub fn title_of(dir_name: &str) -> String {
+    let title: String = dir_name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').take(64).collect();
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        "My site".to_string()
+    } else {
+        title
+    }
+}
+
+/// A placeholder host made from the name of the folder: `docs` is `docs.example.org`.
+#[must_use]
+pub fn host_of(dir_name: &str) -> String {
+    let label: String = dir_name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let label = label.trim_matches('-');
+    let label: String = label.chars().take(40).collect();
+    let label = label.trim_end_matches('-');
+    format!("{}.example.org", if label.is_empty() { "site" } else { label })
+}
+
+/// The text of a file with the placeholders of a folder named `dir_name` filled in; `dir` is how the folder is written in the
+/// `Next:` lines (the argument the person gave).
+#[must_use]
+pub fn fill(text: &str, dir_name: &str, dir: &str) -> String {
+    text.replace("@NAME@", &title_of(dir_name)).replace("@HOST@", &host_of(dir_name)).replace("@DIR@", dir)
+}
+
+/// The files of a template for the folder `dir` (as the person wrote it): the path of each and its text.
+#[must_use]
+pub fn render(template: &Template, dir: &str) -> Vec<(String, String)> {
+    let dir_name = std::path::Path::new(dir).file_name().map_or_else(|| dir.to_string(), |name| name.to_string_lossy().to_string());
+    template.files.iter().map(|file| (file.path.to_string(), fill(file.text, &dir_name, dir))).collect()
+}
+
+/// The `Next:` lines of a template for the folder `dir`.
+#[must_use]
+pub fn next_lines(template: &Template, dir: &str) -> Vec<String> {
+    let dir_name = std::path::Path::new(dir).file_name().map_or_else(|| dir.to_string(), |name| name.to_string_lossy().to_string());
+    template.next.iter().map(|line| fill(line, &dir_name, dir)).collect()
+}
+
+#[cfg(test)]
+#[path = "templates_test.rs"]
+mod tests;

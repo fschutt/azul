@@ -57,6 +57,7 @@ pub mod machines;
 pub mod migrate;
 pub mod networks;
 pub mod package;
+pub mod packager;
 pub mod pages;
 pub mod plan;
 pub mod place;

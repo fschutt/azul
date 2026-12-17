@@ -1,0 +1,26 @@
+# sdt.toml says what this site is and how azproxy package treats its files. The keys below are the ones most sites set.
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder inside this one that holds the site. "." is this folder. A site generator writes its output to a folder
+# (Hugo: public, Jekyll and Eleventy: _site, MkDocs: site): write its name here.
+root = "."
+
+[routes]
+index = ["index.html"]
+not_found = "/404.html"
+
+[[cache]]
+# Files under /assets/ are fetched again after an hour.
+match = "/assets/*"
+ttl = "1h"
+
+[optimize]
+# Compressed copies that are made once, when the file is packaged.
+variants = ["br", "gzip"]

@@ -1,0 +1,397 @@
+//! `azproxy package FOLDER FILE.sdt`: the one packager of the zip form, shared by `azproxy` and AzDrive.
+//!
+//! [`pack`] reads the `sdt.toml` of the folder, checks the folder against it (design section 3, checks 1 to 23), makes the precompressed
+//! variants the file asks for, writes the zip next to its place under a part name, reads it back with the reader the proxy uses, and only
+//! then gives it its name. A run that stops anywhere before that leaves no file. Nothing here reads the clock, the environment or a
+//! random source on its own: the caller passes the time, the ledger of this computer (site ids and version numbers) and the random source.
+
+use std::{
+    fs,
+    io::{BufWriter, Read, Write},
+    path::Path,
+};
+
+use azul_crypto::rng::Rng;
+
+use crate::{
+    error::{Result, SdtError},
+    keys::OwnerKeys,
+    limits::{bytes_text, raise_text, Limits},
+    pack_checks::{check_cache, check_root_dir, check_site, scan, type_of, Ctx, Tree},
+    pack_walk::{check_old_declaration, check_secret_names, walk, Excludes},
+    partfile::PartFile,
+    sdtfile::{self, digest_of, Build, FileInput, OpenOptions},
+    sitemeta::{self, Kind, Mode, Options, SiteMeta},
+    source::{read_plain_file, FileSource},
+    suite::DIGEST_BYTES,
+    zip::{Compress, Part, Variant},
+};
+
+/// A file of fewer bytes than this gets no variant: the headers cost more than the bytes save.
+pub const VARIANT_MIN_BYTES: u64 = 512;
+/// A file of more bytes than this gets no variant: the time of the best level of the codec grows with the size.
+pub const VARIANT_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// The most bytes of variants that are held in memory before the file is written.
+pub const VARIANT_MEMORY: u64 = 256 * 1024 * 1024;
+/// A variant is kept when it is at least this many percent smaller than the file.
+pub const VARIANT_GAIN_PERCENT: u64 = 5;
+
+/// What the packager asks of the computer: the id of the site and the numbers of its versions.
+pub trait Ledger {
+    /// The id the site of `meta` keeps in every version (made and kept at the first package).
+    ///
+    /// # Errors
+    ///
+    /// `sdt-site-*` when the id cannot be read or kept.
+    fn site_id(&mut self, meta: &SiteMeta) -> Result<[u8; 16]>;
+
+    /// The highest version of the site that this computer built or a server holds, `None` for a new site.
+    ///
+    /// # Errors
+    ///
+    /// `sdt-io` when the list cannot be read.
+    fn highest_version(&mut self, meta: &SiteMeta) -> Result<Option<u64>>;
+}
+
+/// A ledger with the two answers fixed (a test, or a caller that keeps its own).
+#[derive(Clone, Copy, Debug)]
+pub struct FixedLedger {
+    pub site_id: [u8; 16],
+    pub highest: Option<u64>,
+}
+
+impl Ledger for FixedLedger {
+    fn site_id(&mut self, _meta: &SiteMeta) -> Result<[u8; 16]> {
+        Ok(self.site_id)
+    }
+
+    fn highest_version(&mut self, _meta: &SiteMeta) -> Result<Option<u64>> {
+        Ok(self.highest)
+    }
+}
+
+/// What is packaged, and how.
+#[derive(Clone, Debug)]
+pub struct Request<'a> {
+    /// The folder that holds `sdt.toml`.
+    pub folder: &'a Path,
+    /// The file to write.
+    pub out: &'a Path,
+    /// `--version N`: the number to give this build; it must be above every version of the site that is known.
+    pub version: Option<u64>,
+    /// `--allow PATH`: paths that look like secrets and go in on purpose.
+    pub allow: &'a [String],
+    /// The time of the build, in seconds since 1970.
+    pub now: u64,
+    /// The name of the program, as `[build] generator` writes it (`azproxy 0.2.0`).
+    pub generator: &'a str,
+    /// The version of the program, for `min_azproxy` (`0.2.0`).
+    pub program_version: &'a str,
+}
+
+/// What [`pack`] made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Packaged {
+    pub name: String,
+    pub hosts: Vec<String>,
+    pub kind: Kind,
+    pub version: u64,
+    pub site_id: [u8; 16],
+    /// The files of the site.
+    pub files: usize,
+    /// The variants beside them.
+    pub variants: usize,
+    /// The bytes of the files unpacked.
+    pub unpacked_bytes: u64,
+    /// The bytes of the `.sdt` file.
+    pub size: u64,
+    /// The root that records name: the hash of `sdt.toml` as signed.
+    pub build_id: [u8; DIGEST_BYTES],
+    pub publisher: [u8; DIGEST_BYTES],
+    pub meta_bytes: usize,
+    /// What the packager noticed and went on: one sentence each.
+    pub warnings: Vec<String>,
+}
+
+fn name_of(folder: &Path) -> String {
+    folder.file_name().map_or_else(|| "site".to_string(), |name| name.to_string_lossy().to_string())
+}
+
+/// Reads the `sdt.toml` of `folder` (checks 1 to 3).
+///
+/// # Errors
+///
+/// `sdt-pack-folder` when the folder or the file is not there, `sdt-too-large` over the cap of meta-bytes, `sdt-toml-*` for its text.
+pub fn read_authored(folder: &Path, limits: &Limits) -> Result<String> {
+    let shown = folder.display();
+    let name = name_of(folder);
+    match fs::metadata(folder) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(SdtError::input("sdt-pack-folder", format!("{shown} is not a folder: give the folder that holds sdt.toml, or make one: azproxy template init static {name}"))),
+        Err(_) => return Err(SdtError::input("sdt-pack-folder", format!("{shown} is not a folder that can be read: give the folder that holds sdt.toml, or make one: azproxy template init static {name}"))),
+    }
+    let path = folder.join("sdt.toml");
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => return Err(SdtError::input("sdt-pack-folder", format!("{shown} has no sdt.toml: azproxy template init static {name} writes one"))),
+    };
+    if !meta.is_file() {
+        return Err(SdtError::input("sdt-pack-folder", format!("{} is a link or a folder: sdt.toml is a plain file", path.display())));
+    }
+    let cap = limits.meta_bytes as u64;
+    if meta.len() > cap {
+        return Err(SdtError::cap("meta-bytes", format!("sdt.toml is {}", bytes_text(meta.len())), raise_text(cap, meta.len(), Limits::hard().meta_bytes as u64, true), ""));
+    }
+    let bytes = read_plain_file(&path, None, cap)?;
+    String::from_utf8(bytes).map_err(|_| SdtError::input("sdt-toml-syntax", "sdt.toml is not UTF-8 text: save it as UTF-8"))
+}
+
+fn compressible(meta: &SiteMeta, path: &str) -> bool {
+    let kind = type_of(meta, path);
+    let by_type = kind.starts_with("text/") || kind.contains("json") || kind.contains("xml") || kind.contains("javascript") || kind == "application/wasm";
+    let lower = path.to_ascii_lowercase();
+    by_type || [".ttf", ".otf", ".eot", ".map", ".ico", ".bmp", ".wasm", ".svg"].iter().any(|end| lower.ends_with(end))
+}
+
+fn already_compressed(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".mp4", ".webm", ".mp3", ".ogg", ".opus", ".woff", ".woff2", ".zip", ".gz", ".br", ".zst", ".xz", ".bz2", ".7z", ".pdf", ".jar", ".heic", ".mov"].iter().any(|end| lower.ends_with(end))
+}
+
+/// The bytes of `data` as a brotli stream (quality 11 for a small file, lower for a large one: the time grows with the size).
+///
+/// # Errors
+///
+/// `sdt-io` when the codec fails.
+pub fn brotli_bytes(data: &[u8]) -> Result<Vec<u8>> {
+    let (quality, window) = if data.len() <= 1024 * 1024 {
+        (11, 22)
+    } else if data.len() <= 8 * 1024 * 1024 {
+        (9, 22)
+    } else {
+        (6, 22)
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(data.len() / 3 + 64);
+    let mut writer = brotli::CompressorWriter::new(&mut out, 64 * 1024, quality, window);
+    writer.write_all(data).map_err(|error| SdtError::io(format!("brotli could not pack the bytes: {error}")))?;
+    let _ = writer.into_inner();
+    Ok(out)
+}
+
+/// The bytes of `data` as a gzip stream at level 9, with no time and no name in the header, so the same bytes make the same file.
+///
+/// # Errors
+///
+/// `sdt-io` when the codec fails.
+pub fn gzip_bytes(data: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = flate2::GzBuilder::new().mtime(0).write(Vec::with_capacity(data.len() / 3 + 32), flate2::Compression::new(9));
+    encoder.write_all(data).map_err(|error| SdtError::io(format!("gzip could not pack the bytes: {error}")))?;
+    encoder.finish().map_err(|error| SdtError::io(format!("gzip could not pack the bytes: {error}")))
+}
+
+/// The bytes a variant stream unpacks to, at most `cap` of them.
+fn unpack_variant(variant: Variant, bytes: &[u8], cap: u64) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let result = match variant {
+        Variant::Gzip => flate2::read::GzDecoder::new(bytes).take(cap.saturating_add(1)).read_to_end(&mut out),
+        Variant::Br => brotli::Decompressor::new(bytes, 4096).take(cap.saturating_add(1)).read_to_end(&mut out),
+        Variant::Zstd => return Err(SdtError::zip("sdt-pack-variant", "a zstd variant is not read by this program")),
+    };
+    result.map_err(|error| SdtError::zip("sdt-pack-readback", format!("a {} variant does not unpack: {error}", variant.dir())))?;
+    Ok(out)
+}
+
+/// The text of the variants that `[optimize]` asks for, refused when one of them is not made by this program.
+fn wanted_variants(meta: &SiteMeta) -> Result<Vec<Variant>> {
+    let mut wanted = meta.optimize.variants.clone();
+    wanted.sort();
+    wanted.dedup();
+    if wanted.contains(&Variant::Zstd) {
+        return Err(SdtError::input("sdt-pack-variant", "sdt.toml [optimize] variants: zstd is not made by this version of azproxy; br and gzip are: write variants = [\"br\", \"gzip\"]"));
+    }
+    Ok(wanted)
+}
+
+struct Made {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], wanted: &[Variant], warnings: &mut Vec<String>) -> Result<Vec<Made>> {
+    let mut made: Vec<Made> = Vec::new();
+    if wanted.is_empty() {
+        return Ok(made);
+    }
+    let mut held: u64 = 0;
+    let mut skipped = 0usize;
+    for file in files {
+        if file.len < VARIANT_MIN_BYTES || file.len > VARIANT_MAX_BYTES || !compressible(meta, &file.path) {
+            continue;
+        }
+        let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
+        for variant in wanted {
+            let packed = match variant {
+                Variant::Br => brotli_bytes(&bytes)?,
+                Variant::Gzip => gzip_bytes(&bytes)?,
+                Variant::Zstd => continue,
+            };
+            if (packed.len() as u64).saturating_mul(100) > file.len.saturating_mul(100 - VARIANT_GAIN_PERCENT) {
+                continue;
+            }
+            if held.saturating_add(packed.len() as u64) > VARIANT_MEMORY {
+                skipped += 1;
+                continue;
+            }
+            held += packed.len() as u64;
+            made.push(Made { name: format!("variants/{}{}", variant.dir(), file.path), bytes: packed });
+        }
+    }
+    if skipped > 0 {
+        warnings.push(format!("{skipped} variants are left out: the variants of one file together stay under {} while the file is written", bytes_text(VARIANT_MEMORY)));
+    }
+    Ok(made)
+}
+
+fn normalized_allow(meta: &SiteMeta, request: &Request<'_>) -> Vec<String> {
+    let mut allow: Vec<String> = meta.package.allow.clone();
+    allow.extend(request.allow.iter().map(|path| if path.starts_with('/') { path.clone() } else { format!("/{path}") }));
+    allow
+}
+
+fn check_version(meta: &SiteMeta, request: &Request<'_>, highest: Option<u64>) -> Result<u64> {
+    let host = meta.site.hosts.first().map_or("this site", String::as_str);
+    match (request.version, highest) {
+        (Some(wanted), Some(top)) if wanted <= top => {
+            let again = if wanted == top { format!("; this build is {wanted} again") } else { format!("; this build is {wanted}") };
+            Err(SdtError::input("sdt-pack-version", format!("version {top} is the highest build of {host} on this computer{again}: package without --version, or give a number above {top}")))
+        }
+        (Some(wanted), _) => Ok(wanted),
+        (None, Some(top)) => top.checked_add(1).ok_or_else(|| SdtError::input("sdt-pack-version", format!("version {top} of {host} is the last number there is: give a version below 2^53"))),
+        (None, None) => Ok(1),
+    }
+}
+
+/// The largest version number that `sdt.toml` carries (JSON-safe, 2^53 - 1).
+pub const MAX_VERSION: u64 = (1 << 53) - 1;
+
+fn out_inside_root(out: &Path, root_dir: &Path, excludes: &Excludes) -> Result<()> {
+    let Ok(root_abs) = fs::canonicalize(root_dir) else { return Ok(()) };
+    let parent = out.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let Ok(parent_abs) = fs::canonicalize(parent) else { return Ok(()) };
+    let Ok(inside) = parent_abs.strip_prefix(&root_abs) else { return Ok(()) };
+    let name = out.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let mut site_path = String::new();
+    for part in inside.components() {
+        site_path.push('/');
+        site_path.push_str(&part.as_os_str().to_string_lossy());
+    }
+    site_path.push('/');
+    site_path.push_str(&name);
+    if excludes.holds_file(&site_path) {
+        return Ok(());
+    }
+    Err(SdtError::input("sdt-pack-out", format!("{} lies inside the folder that is packaged, and the next package would take it in: write it next to the folder, or leave it out with [package] exclude = [\"{site_path}\"]", out.display())))
+}
+
+/// Packages a folder (design section 3).
+///
+/// # Errors
+///
+/// The first check that fails, as one sentence with a stable code: `sdt-pack-*`, `sdt-toml-*`, `sdt-folder-*`, `sdt-secret-name`,
+/// `sdt-too-large` with the setting that raises the cap, `sdt-input-changed` for a file that changes while it is read, `sdt-io`.
+pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+    let authored = read_authored(request.folder, limits)?;
+    let meta = sitemeta::parse(&authored, &Options { mode: Mode::Author, program_version: request.program_version.to_string() }, limits)?;
+    let wanted = wanted_variants(&meta)?;
+    let root_dir = check_root_dir(request.folder, &meta.package.root)?;
+    let excludes = Excludes::new(&meta.package.exclude)?;
+    out_inside_root(request.out, &root_dir, &excludes)?;
+    check_old_declaration(request.folder, &root_dir)?;
+    let skip_top: &[&str] = if meta.package.root == "." { &["sdt.toml"] } else { &[] };
+    let found = walk(&root_dir, &excludes, skip_top, limits)?;
+    let tree = Tree::new(&found.files);
+    let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
+    let allow = normalized_allow(&meta, request);
+    let ctx = Ctx { meta: &meta, tree: &tree, files: &found.files, root: &meta.package.root, root_abs: &root_abs, allow: &allow };
+    check_secret_names(&found.files, &allow, &|path| ctx.shown(path))?;
+    check_site(&ctx)?;
+    let mut warnings = Vec::new();
+    warnings.extend(scan(&ctx)?.warnings);
+    warnings.extend(check_cache(&ctx)?);
+    for host in &meta.site.hosts {
+        if host == "example.org" || host == "example.com" || host.ends_with(".example.org") || host.ends_with(".example.com") {
+            warnings.push(format!("sdt.toml [site] hosts: {host} is the example host of the templates: write the host of your site"));
+        }
+    }
+    let version = check_version(&meta, request, ledger.highest_version(&meta)?)?;
+    if version > MAX_VERSION {
+        return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number sdt.toml carries")));
+    }
+    let site_id = ledger.site_id(&meta)?;
+    let variants = make_variants(&meta, &found.files, &wanted, &mut warnings)?;
+    let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
+    let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
+    for (file, plain) in found.files.iter().zip(&plains) {
+        let compress = if already_compressed(&file.path) { Compress::Stored } else { Compress::Smallest };
+        inputs.push(FileInput { name: format!("files{}", file.path), content: plain, compress });
+    }
+    for variant in &variants {
+        inputs.push(FileInput { name: variant.name.clone(), content: &variant.bytes, compress: Compress::Stored });
+    }
+    let build = Build { authored: &authored, version, built_at: request.now, generator: request.generator, site_id, program_version: request.program_version };
+    let part = PartFile::create(request.out, rng)?;
+    let (writer, written) = sdtfile::write(BufWriter::new(part), &build, &inputs, owner, limits, rng)?;
+    let part = writer.into_inner().map_err(|error| SdtError::io(format!("{} cannot be written: {}", request.out.display(), error.error())))?;
+    read_back(part.part_path(), &written, request.program_version, limits)?;
+    part.commit()?;
+    warnings.sort();
+    warnings.dedup();
+    Ok(Packaged {
+        name: meta.site.name.clone(),
+        hosts: meta.site.hosts.clone(),
+        kind: meta.site.kind,
+        version,
+        site_id,
+        files: found.files.len(),
+        variants: variants.len(),
+        unpacked_bytes: found.total,
+        size: written.size,
+        build_id: written.build_id,
+        publisher: written.publisher,
+        meta_bytes: written.meta_bytes,
+        warnings,
+    })
+}
+
+/// Check 26: the file that was written is read with the reader the proxy uses, and every entry is checked against its digest. `written` is what
+/// [`sdtfile::write`] returned for the file at `part`; the converter of the old form checks its file the same way.
+///
+/// # Errors
+///
+/// `sdt-pack-readback` when the file does not read back, an entry does not match its digest or a variant does not unpack to its file.
+pub fn read_back(part: &Path, written: &sdtfile::Written, program_version: &str, limits: &Limits) -> Result<()> {
+    let entries = written.entries;
+    let source = FileSource::open(part)?;
+    let options = OpenOptions { limits: limits.clone(), program_version: program_version.to_string(), publisher: Some(written.publisher) };
+    let opened = sdtfile::open(&source, &options).map_err(|error| SdtError::zip("sdt-pack-readback", format!("the file that was written does not read back: {error}")))?;
+    if opened.build_id != written.build_id || opened.index.entries.len() != entries + 2 {
+        return Err(SdtError::zip("sdt-pack-readback", format!("the file that was written reads back with {} entries and another build id than it was made with", opened.index.entries.len())));
+    }
+    let suite = opened.sig.suite;
+    opened
+        .verify_all(&source, |entry, bytes| {
+            if let Part::Variant(variant) = entry.part {
+                let original = opened.listed_digest(&format!("files{}", entry.path)).unwrap_or_default().to_string();
+                let unpacked = unpack_variant(variant, &bytes, limits.entry_bytes)?;
+                if digest_of(suite, &unpacked) != original {
+                    return Err(SdtError::zip("sdt-pack-readback", format!("the variant {} does not unpack to the file {}", entry.name, entry.path)));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| if error.code == "sdt-pack-readback" { error } else { SdtError::zip("sdt-pack-readback", format!("the file that was written does not read back: {error}")) })
+}
+
+#[cfg(test)]
+#[path = "pack_test.rs"]
+mod tests;

@@ -1,0 +1,34 @@
+# A PHP app. The app runner on the proxy starts PHP with the files of the folder app/ and gives it one request at a time.
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "wasix"
+
+[package]
+# The folder that holds the app. It is mounted at /app in the app runner.
+root = "app"
+
+[run]
+runtime = { tool = "php", version = "8.3.2102", sha256 = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" }
+command = ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"]
+port = "auto"
+workdir = "/app"
+network = "loopback"
+
+[run.limits]
+memory_mb = 256
+request_seconds = 30
+
+[[run.mount]]
+guest = "/app"
+from = "tree"
+
+[health]
+path = "/index.php"
+expect = [200]
+
+[optimize]
+variants = ["br", "gzip"]

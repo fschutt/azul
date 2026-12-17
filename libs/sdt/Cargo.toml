@@ -22,6 +22,8 @@ unicode-normalization = "0.1"
 # The deflate of the zip form (pure Rust, the backend that the rest of the tree uses): the entries of a .sdt file are stored or deflated, and the
 # reader and the writer around it are our own (src/zip.rs).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The br variants of the packager (pure Rust, the codec that libs/compress uses; no new package in Cargo.lock).
+brotli = "8"
 # Keys are wiped when they are dropped.
 zeroize = { version = "1.8", features = ["alloc"] }
 

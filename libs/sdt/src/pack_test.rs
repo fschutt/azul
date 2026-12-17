@@ -1,0 +1,582 @@
+use azul_crypto::rng::OsRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{keys::OwnerKeys, suite::Suite, templates, text::hex, zip};
+
+const NOW: u64 = 1_800_000_000;
+const SITE_ID: [u8; 16] = [7; 16];
+
+fn owner() -> OwnerKeys {
+    OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap()
+}
+
+fn put(root: &Path, name: &str, text: &str) {
+    put_bytes(root, name, text.as_bytes());
+}
+
+fn put_bytes(root: &Path, name: &str, bytes: &[u8]) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn write_template(dir: &Path, name: &str) {
+    for (path, text) in templates::render(templates::find(name).unwrap(), "docs") {
+        put(dir, &path, &text);
+    }
+}
+
+/// The WordPress template with the files that the downloads of its `Next:` lines put there.
+fn wordpress(dir: &Path) {
+    write_template(dir, "wordpress");
+    put(dir, "app/wp-includes/version.php", "<?php $wp_version = '7.2';");
+    put(dir, "app/wp-content/db.php", "<?php // drop-in");
+    put(dir, "app/wp-cron.php", "<?php // cron");
+    put(dir, "app/index.php", "<?php require __DIR__ . '/wp-blog-header.php';");
+}
+
+/// The smallest site that `sdt.toml` accepts, with `extra` added.
+fn minimal(extra: &str) -> String {
+    format!("format = 2\n[site]\nname = \"T\"\nhosts = [\"t.example.org\"]\nkind = \"static\"\n{extra}\n")
+}
+
+struct Setup {
+    version: Option<u64>,
+    highest: Option<u64>,
+    allow: Vec<String>,
+    limits: Limits,
+}
+
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup { version: None, highest: None, allow: Vec::new(), limits: Limits::default() }
+    }
+}
+
+fn run_with(folder: &Path, out: &Path, setup: &Setup) -> Result<Packaged> {
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, generator: "azproxy 0.1.0", program_version: "0.1.0" };
+    pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
+}
+
+fn run(folder: &Path, out: &Path) -> Result<Packaged> {
+    run_with(folder, out, &Setup::default())
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    found.sort();
+    found
+}
+
+fn open(out: &Path, made: &Packaged) -> (FileSource, sdtfile::SdtFile) {
+    let source = FileSource::open(out).unwrap();
+    let options = OpenOptions { limits: Limits::default(), program_version: "0.1.0".to_string(), publisher: Some(made.publisher) };
+    let opened = sdtfile::open(&source, &options).unwrap();
+    (source, opened)
+}
+
+fn fails(result: Result<Packaged>, code: &str, part: &str) -> SdtError {
+    let error = result.unwrap_err();
+    assert_eq!(error.code, code, "{error}");
+    assert!(error.detail.contains(part), "{error}");
+    error
+}
+
+#[test]
+fn the_static_template_packages_and_the_file_reads_back_as_signed() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "static");
+    let out = out_dir.path().join("docs.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!((made.name.as_str(), made.hosts.clone(), made.kind, made.version, made.site_id), ("docs", vec!["docs.example.org".to_string()], Kind::Static, 1, SITE_ID));
+    assert_eq!(made.files, 3, "sdt.toml is the description, not a file of the site");
+    assert_eq!(made.variants, 0, "the files are under 512 bytes");
+    assert!(made.warnings.iter().any(|warning| warning.contains("docs.example.org is the example host of the templates")), "{:?}", made.warnings);
+    assert_eq!(names(out_dir.path()), ["docs.sdt"], "no part file stays");
+    assert_eq!(made.size, fs::metadata(&out).unwrap().len());
+    let (source, opened) = open(&out, &made);
+    let generated = opened.meta.generated.as_ref().unwrap();
+    assert_eq!((generated.version, generated.built_at, generated.site_id.as_str()), (1, NOW, hex(&SITE_ID).as_str()));
+    assert_eq!(opened.index.entries.len(), 2 + 3);
+    assert_eq!(opened.build_id, made.build_id);
+    let mut seen = Vec::new();
+    opened.verify_all(&source, |entry, bytes| {
+        seen.push((entry.name.clone(), bytes.len()));
+        Ok(())
+    }).unwrap();
+    assert_eq!(seen.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["files/404.html", "files/assets/site.css", "files/index.html"]);
+}
+
+#[test]
+fn the_text_of_sdt_toml_in_the_file_is_the_text_of_the_folder_and_then_the_generated_tables() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "static");
+    let out = out_dir.path().join("docs.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    let (_, opened) = open(&out, &made);
+    let authored = fs::read_to_string(dir.path().join("sdt.toml")).unwrap();
+    let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
+    assert!(text.starts_with(&authored));
+    assert!(text[authored.len()..].starts_with(sitemeta::MARKER), "{text}");
+}
+
+#[test]
+fn the_version_counts_up_from_the_highest_that_is_known() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "static");
+    let out = out_dir.path().join("docs.sdt");
+    assert_eq!(run_with(dir.path(), &out, &Setup::default()).unwrap().version, 1);
+    assert_eq!(run_with(dir.path(), &out, &Setup { highest: Some(3), ..Setup::default() }).unwrap().version, 4);
+    assert_eq!(run_with(dir.path(), &out, &Setup { highest: Some(3), version: Some(9), ..Setup::default() }).unwrap().version, 9);
+}
+
+#[test]
+fn a_version_that_does_not_rise_is_refused_and_leaves_the_old_file_alone() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "static");
+    let out = out_dir.path().join("docs.sdt");
+    fs::write(&out, b"old file").unwrap();
+    let error = run_with(dir.path(), &out, &Setup { highest: Some(7), version: Some(7), ..Setup::default() }).unwrap_err();
+    assert_eq!(error.code, "sdt-pack-version");
+    assert_eq!(error.detail, "version 7 is the highest build of docs.example.org on this computer; this build is 7 again: package without --version, or give a number above 7");
+    let error = run_with(dir.path(), &out, &Setup { highest: Some(7), version: Some(2), ..Setup::default() }).unwrap_err();
+    assert!(error.detail.contains("; this build is 2: package without --version"), "{error}");
+    assert_eq!(fs::read(&out).unwrap(), b"old file");
+    assert_eq!(names(out_dir.path()), ["docs.sdt"]);
+}
+
+#[test]
+fn a_folder_that_is_none_or_has_no_sdt_toml_says_how_to_make_one() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    let error = run(&dir.path().join("nope"), &out).unwrap_err();
+    assert_eq!(error.code, "sdt-pack-folder");
+    assert!(error.detail.contains("is not a folder that can be read: give the folder that holds sdt.toml, or make one: azproxy template init static nope"), "{error}");
+    put(dir.path(), "afile", "x");
+    let error = run(&dir.path().join("afile"), &out).unwrap_err();
+    assert!(error.detail.contains("afile is not a folder") || error.detail.contains("/afile is not a folder"), "{error}");
+    let docs = dir.path().join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    let error = run(&docs, &out).unwrap_err();
+    assert_eq!(error.code, "sdt-pack-folder");
+    assert!(error.detail.ends_with("has no sdt.toml: azproxy template init static docs writes one"), "{error}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_wrong_key_in_sdt_toml_is_refused_with_the_line_before_a_file_is_written() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/a\"\nttl_s = \"1h\"\n"));
+    put(dir.path(), "index.html", "x");
+    let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
+    assert_eq!(error.code, "sdt-toml-key");
+    assert!(error.detail.contains("ttl_s") && error.detail.contains("line"), "{error}");
+    assert!(names(out_dir.path()).is_empty());
+}
+
+#[test]
+fn a_site_without_the_root_folder_lists_the_folders_that_are_there() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"dist\"\n"));
+    put(dir.path(), "build/index.html", "x");
+    let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
+    assert_eq!(error.code, "sdt-pack-root");
+    assert!(error.detail.contains("root \"dist\" does not exist") && error.detail.contains("the folders here are build"), "{error}");
+}
+
+#[test]
+fn a_root_without_an_index_names_the_folders_that_have_one() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"dist\"\n"));
+    put(dir.path(), "dist/my-app/browser/index.html", "x");
+    put(dir.path(), "dist/a.txt", "x");
+    let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
+    assert_eq!(error.code, "sdt-pack-index");
+    assert_eq!(error.detail, "root \"dist\" has no index.html; the folders that have one: dist/my-app/browser (set root to it)");
+    fs::remove_file(dir.path().join("dist/my-app/browser/index.html")).unwrap();
+    let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
+    assert!(error.detail.contains("no folder under it has one: build the site first"), "{error}");
+}
+
+#[test]
+fn a_single_page_app_with_a_rewrite_packages_and_a_rewrite_to_a_missing_file_does_not() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "spa");
+    put(dir.path(), "dist/index.html", "<a href=\"/anything\">x</a>");
+    put(dir.path(), "dist/assets/index-B3xK9aZq.js", "console.log(1)");
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    assert_eq!(made.files, 2);
+    assert!(!made.warnings.iter().any(|warning| warning.contains("is not in the folder")), "a rewrite of /* finds every path: {:?}", made.warnings);
+    fs::remove_file(dir.path().join("dist/index.html")).unwrap();
+    put(dir.path(), "dist/home.html", "x");
+    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"dist\"\n[routes]\nindex = [\"home.html\"]\n[[rewrite]]\nfrom = \"/*\"\nto = \"/app.html\"\n"));
+    let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
+    assert_eq!(error.code, "sdt-pack-file");
+    assert!(error.detail.starts_with("sdt.toml [[rewrite]] 1: the target /app.html is not in the folder (it would be dist/app.html)"), "{error}");
+}
+
+#[test]
+fn error_pages_and_the_health_path_must_exist() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "sdt.toml", &minimal("[routes]\nnot_found = \"/gone.html\"\n"));
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [routes] not_found: /gone.html is not in the folder (it would be gone.html)");
+    put(dir.path(), "sdt.toml", &minimal("[health]\npath = \"/status.html\"\nexpect = [200]\n"));
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [health] path: /status.html names no file and no route");
+    put(dir.path(), "status.html", "ok");
+    run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+}
+
+#[test]
+fn a_name_that_looks_like_a_secret_is_refused_until_it_is_named() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal(""));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), ".env", "K=V");
+    put(dir.path(), ".env.example", "K=");
+    let out = out_dir.path().join("x.sdt");
+    let error = fails(run(dir.path(), &out), "sdt-secret-name", ".env looks like a secret (it matches .env)");
+    assert!(error.detail.contains("allow = [\"/.env\"] in [package]"), "{error}");
+    assert!(!out.exists());
+    let named_by_flag = Setup { allow: vec![".env".to_string()], ..Setup::default() };
+    assert_eq!(run_with(dir.path(), &out, &named_by_flag).unwrap().files, 3);
+    put(dir.path(), "sdt.toml", &minimal("[package]\nallow = [\"/.env\"]\n"));
+    assert_eq!(run(dir.path(), &out).unwrap().files, 3);
+    put(dir.path(), "sdt.toml", &minimal("[package]\nexclude = [\".env\"]\n"));
+    assert_eq!(run(dir.path(), &out).unwrap().files, 2);
+}
+
+#[test]
+fn a_private_key_in_a_text_file_is_refused_with_its_line() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal(""));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "notes.txt", "my notes\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n");
+    let out = out_dir.path().join("x.sdt");
+    let error = fails(run(dir.path(), &out), "sdt-pack-secret-content", "notes.txt line 2: holds a private key");
+    assert!(error.detail.contains("allow = [\"/notes.txt\"]"), "{error}");
+    let named = Setup { allow: vec!["/notes.txt".to_string()], ..Setup::default() };
+    run_with(dir.path(), &out, &named).unwrap();
+}
+
+#[test]
+fn immutable_is_for_files_whose_name_carries_a_hash() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "assets/app.js", "a");
+    put(dir.path(), "assets/app.3f9c1e2a.js", "b");
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/index.html\"\nttl = \"1y\"\nimmutable = true\n"));
+    let error = fails(run(dir.path(), &out), "sdt-pack-cache", "sdt.toml [[cache]] 1: immutable is for files whose name changes with their content; /index.html is not one: use ttl = \"0\" with revalidate = true");
+    assert!(error.detail.contains("hashed_names"), "{error}");
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.js is not one");
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = [\"/assets/*\"]\n"));
+    run(dir.path(), &out).unwrap();
+    fs::remove_file(dir.path().join("assets/app.js")).unwrap();
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
+    run(dir.path(), &out).unwrap();
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = \"off\"\n"));
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.3f9c1e2a.js is not one");
+}
+
+#[test]
+fn a_cache_rule_that_hits_nothing_and_a_long_ttl_on_plain_names_are_warnings() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "docs/a.html", "a");
+    put(dir.path(), "docs/b.html", "b");
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/nothing/*\"\nttl = \"1h\"\n[[cache]]\nmatch = \"/docs/*\"\nttl = \"7d\"\n"));
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    assert!(made.warnings.contains(&"sdt.toml [[cache]] 1: the pattern /nothing/* matches no file of the folder".to_string()), "{:?}", made.warnings);
+    assert!(
+        made.warnings.contains(&"sdt.toml [[cache]] 2: 2 files that /docs/* hits keep their name when their content changes (/docs/a.html is the first), and a visitor may see an old copy for up to 7d".to_string()),
+        "{:?}",
+        made.warnings
+    );
+}
+
+#[test]
+fn links_of_html_files_that_lead_nowhere_are_warnings_and_the_first_twenty_are_listed() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal(""));
+    let mut page = String::from("<a href=\"/about/\">a</a>\n<a href=\"style.css\">s</a>\n<a href=\"/docs/a.html\">d</a>\n");
+    for number in 0..25 {
+        page.push_str(&format!("<img src=\"/img/{number}.png\">\n"));
+    }
+    put(dir.path(), "index.html", &page);
+    put(dir.path(), "about/index.html", "x");
+    put(dir.path(), "style.css", "x");
+    put(dir.path(), "docs/a.html", "x");
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    let broken: Vec<&String> = made.warnings.iter().filter(|warning| warning.starts_with("index.html line ")).collect();
+    assert_eq!(broken.len(), 20, "{:?}", made.warnings);
+    assert!(made.warnings.contains(&"index.html line 4: /img/0.png is not in the folder".to_string()), "{:?}", made.warnings);
+    assert!(made.warnings.contains(&"5 more links of HTML files point to files that are not in the folder".to_string()), "{:?}", made.warnings);
+}
+
+#[test]
+fn big_text_files_get_br_and_gzip_variants_that_unpack_to_the_file() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal("[optimize]\nvariants = [\"br\", \"gzip\"]\n"));
+    let page = "<p>the same line again and again</p>\n".repeat(200);
+    put(dir.path(), "index.html", &page);
+    put(dir.path(), "tiny.html", "<p>x</p>");
+    let mut noise = Vec::new();
+    let mut state: u32 = 12345;
+    for _ in 0..4096 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        noise.push((state >> 24) as u8);
+    }
+    put_bytes(dir.path(), "noise.txt", &noise);
+    put_bytes(dir.path(), "photo.png", &vec![0u8; 4096]);
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!((made.files, made.variants), (4, 2), "{:?}", made.warnings);
+    let (source, opened) = open(&out, &made);
+    let br = opened.index.find("variants/br/index.html").unwrap();
+    let gzip = opened.index.find("variants/gzip/index.html").unwrap();
+    assert!(opened.index.find("variants/br/noise.txt").is_none() && opened.index.find("variants/gzip/photo.png").is_none() && opened.index.find("variants/br/tiny.html").is_none());
+    assert_eq!(br.method, zip::Method::Stored);
+    let packed_br = opened.read_verified(&source, br).unwrap();
+    let packed_gzip = opened.read_verified(&source, gzip).unwrap();
+    assert!(packed_br.len() * 20 < page.len() && packed_gzip.len() * 10 < page.len(), "{} {} of {}", packed_br.len(), packed_gzip.len(), page.len());
+    assert_eq!(unpack_variant(Variant::Br, &packed_br, 1 << 20).unwrap(), page.as_bytes());
+    assert_eq!(unpack_variant(Variant::Gzip, &packed_gzip, 1 << 20).unwrap(), page.as_bytes());
+}
+
+#[test]
+fn the_same_folder_packs_to_the_same_variant_bytes() {
+    let page = "<p>one more line</p>\n".repeat(300);
+    assert_eq!(brotli_bytes(page.as_bytes()).unwrap(), brotli_bytes(page.as_bytes()).unwrap());
+    assert_eq!(gzip_bytes(page.as_bytes()).unwrap(), gzip_bytes(page.as_bytes()).unwrap());
+    assert_eq!(&gzip_bytes(b"x").unwrap()[..4], &[0x1f, 0x8b, 8, 0]);
+    assert_eq!(&gzip_bytes(b"x").unwrap()[4..8], &[0, 0, 0, 0], "no time in the header");
+}
+
+#[test]
+fn a_zstd_variant_is_refused_with_the_two_that_are_made() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal("[optimize]\nvariants = [\"br\", \"zstd\"]\n"));
+    put(dir.path(), "index.html", "x");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-variant", "zstd is not made by this version of azproxy; br and gzip are");
+}
+
+#[test]
+fn exclude_patterns_and_the_finder_file_leave_files_out() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal("[package]\nexclude = [\"*.map\", \"drafts/*\"]\n"));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "app.js.map", "m");
+    put(dir.path(), "drafts/a.html", "d");
+    put(dir.path(), ".DS_Store", "junk");
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    assert_eq!(made.files, 1);
+}
+
+#[test]
+fn a_file_in_the_folder_that_is_packaged_is_refused_unless_it_is_left_out() {
+    let dir = TempDir::new("sdt-pack");
+    put(dir.path(), "sdt.toml", &minimal(""));
+    put(dir.path(), "index.html", "x");
+    let out = dir.path().join("site.sdt");
+    let error = fails(run(dir.path(), &out), "sdt-pack-out", "lies inside the folder that is packaged");
+    assert!(error.detail.contains("exclude = [\"/site.sdt\"]"), "{error}");
+    assert!(!out.exists());
+    put(dir.path(), "sdt.toml", &minimal("[package]\nexclude = [\"*.sdt\"]\n"));
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!(made.files, 1);
+    assert_eq!(run(dir.path(), &out).unwrap().files, 1, "the file of the run before is not taken in");
+}
+
+#[test]
+fn a_run_that_stops_leaves_no_file_and_no_part_file() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "sdt.toml", &minimal(""));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), ".env", "K=V");
+    assert!(run(dir.path(), &out_dir.path().join("x.sdt")).is_err());
+    assert!(names(out_dir.path()).is_empty());
+    let mut tiny = Limits::default();
+    tiny.entry_bytes = 4;
+    put(dir.path(), "big.txt", "more than four bytes");
+    fs::remove_file(dir.path().join(".env")).unwrap();
+    let error = fails(run_with(dir.path(), &out_dir.path().join("x.sdt"), &Setup { limits: tiny, ..Setup::default() }), "sdt-too-large", "--limit entry-bytes=");
+    assert!(error.detail.contains("big.txt"), "{error}");
+    assert!(names(out_dir.path()).is_empty());
+}
+
+#[test]
+fn the_wordpress_template_asks_for_wordpress_and_the_plugin_before_it_packages() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "wordpress");
+    let out = out_dir.path().join("x.sdt");
+    let error = fails(run(dir.path(), &out), "sdt-pack-file", "app/wp-includes/version.php is not in the folder, and app/wp-config.php is");
+    assert!(error.detail.contains("unpack the WordPress release"), "{error}");
+    put(dir.path(), "app/wp-includes/version.php", "<?php $wp_version = '7.2';");
+    let error = fails(run(dir.path(), &out), "sdt-pack-file", "app/wp-content/db.php is not in the folder");
+    assert!(error.detail.contains("SQLite Database Integration"), "{error}");
+    put(dir.path(), "app/wp-content/db.php", "<?php // drop-in");
+    let error = fails(run(dir.path(), &out), "sdt-pack-file", "sdt.toml [[run.job]] wp-cron command: /app/wp-cron.php is not in the folder");
+    assert!(error.detail.contains("so it would be app/wp-cron.php"), "{error}");
+    put(dir.path(), "app/wp-cron.php", "<?php // cron");
+    put(dir.path(), "app/index.php", "<?php require __DIR__ . '/wp-blog-header.php';");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!((made.kind, made.hosts.clone()), (Kind::Wasix, vec!["docs.example.org".to_string()]));
+    let (_, opened) = open(&out, &made);
+    let run = opened.meta.run.as_ref().unwrap();
+    assert_eq!(run.command[0], "php");
+    assert_eq!(opened.meta.package.root, "app");
+    assert!(opened.index.find("files/wp-config.php").is_some() && opened.index.find("files/wp-content/mu-plugins/azrun.php").is_some());
+}
+
+#[test]
+fn a_wp_config_with_a_written_password_is_refused_with_its_line() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    wordpress(dir.path());
+    put(dir.path(), "app/wp-config.php", "<?php\n// settings\ndefine( 'DB_PASSWORD', 'hunter2' );\n");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-secret-content", "app/wp-config.php line 3: DB_PASSWORD holds a value; read it from the environment instead: getenv('DB_PASSWORD')");
+}
+
+#[test]
+fn uploads_and_database_files_in_the_tree_of_an_app_are_refused() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    wordpress(dir.path());
+    let text = fs::read_to_string(dir.path().join("sdt.toml")).unwrap();
+    assert!(text.contains("\"wp-content/uploads/*\", "));
+    put(dir.path(), "sdt.toml", &text.replace("\"wp-content/uploads/*\", ", ""));
+    put(dir.path(), "app/wp-content/uploads/a.png", "png");
+    let out = out_dir.path().join("x.sdt");
+    let error = fails(run(dir.path(), &out), "sdt-pack-tree", "lives in the mount uploads, and the folder holds app/wp-content/uploads/a.png");
+    assert!(error.detail.contains("exclude = [\"/wp-content/uploads/*\"]"), "{error}");
+    put(dir.path(), "sdt.toml", &text.replace("\"*.sqlite\", ", ""));
+    fs::remove_file(dir.path().join("app/wp-content/uploads/a.png")).unwrap();
+    put(dir.path(), "app/data.sqlite", "db");
+    fails(run(dir.path(), &out), "sdt-pack-tree", "app/data.sqlite is a database file");
+}
+
+#[test]
+fn the_files_that_the_command_names_must_be_in_the_folder() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    wordpress(dir.path());
+    fs::remove_file(dir.path().join("app/azrun-router.php")).unwrap();
+    fails(
+        run(dir.path(), &out_dir.path().join("x.sdt")),
+        "sdt-pack-file",
+        "sdt.toml [run] command: /app/azrun-router.php is not in the folder (the tree is mounted at /app, so it would be app/azrun-router.php)",
+    );
+    wordpress(dir.path());
+    fs::remove_file(dir.path().join("app/azrun-503.html")).unwrap();
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [routes] error_503: /azrun-503.html is not in the folder");
+}
+
+#[test]
+fn the_php_template_packages_and_a_folder_without_php_files_does_not() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "php");
+    let out = out_dir.path().join("x.sdt");
+    assert_eq!(run(dir.path(), &out).unwrap().kind, Kind::Wasix);
+    fs::remove_file(dir.path().join("app/index.php")).unwrap();
+    put(dir.path(), "app/readme.txt", "x");
+    fails(run(dir.path(), &out), "sdt-pack-file", "the folder after -t (/) holds no .php file");
+}
+
+#[test]
+fn the_laravel_checks_ask_for_the_autoloader_and_for_a_clean_cache() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "laravel");
+    put(dir.path(), "public/index.php", "<?php");
+    put(dir.path(), "artisan", "<?php");
+    let out = out_dir.path().join("x.sdt");
+    fails(run(dir.path(), &out), "sdt-pack-file", "vendor/autoload.php is not in the folder: run composer install --no-dev --optimize-autoloader");
+    put(dir.path(), "vendor/autoload.php", "<?php");
+    let root = fs::canonicalize(dir.path()).unwrap();
+    put(dir.path(), "bootstrap/cache/config.php", &format!("<?php return ['path' => '{}/storage'];", root.display()));
+    let error = fails(run(dir.path(), &out), "sdt-pack-file", "bootstrap/cache/config.php holds");
+    assert!(error.detail.contains("run php artisan config:clear"), "{error}");
+    put(dir.path(), "bootstrap/cache/config.php", "<?php return ['path' => '/app/storage'];");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!(made.kind, Kind::Wasix);
+    fs::write(dir.path().join(".env"), "APP_KEY=base64:abc").unwrap();
+    assert_eq!(run(dir.path(), &out).unwrap().kind, Kind::Wasix, "the template leaves .env out");
+}
+
+#[test]
+fn a_native_program_in_the_tree_of_an_app_is_a_warning() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "php");
+    put_bytes(dir.path(), "app/bin/tool", b"\x7fELF\x02\x01\x01\x00rest of the program");
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    assert!(made.warnings.contains(&"app/bin/tool is an ELF program: a guest cannot load native code, so the app cannot use it".to_string()), "{:?}", made.warnings);
+}
+
+#[test]
+fn the_client_run_template_packages_and_its_runtime_file_must_exist() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "az-app");
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!(made.kind, Kind::ClientRun);
+    let (_, opened) = open(&out, &made);
+    assert_eq!(opened.meta.client.as_ref().unwrap().app.as_ref().unwrap().shell, "/index.html");
+    let text = fs::read_to_string(dir.path().join("sdt.toml")).unwrap();
+    put(dir.path(), "sdt.toml", &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n"));
+    fails(run(dir.path(), &out), "sdt-pack-file", "sdt.toml [[client.runtimes]] engine: src /az/engine.wasm is not in the folder (it would be az/engine.wasm)");
+    put_bytes(dir.path(), "az/engine.wasm", b"\0asm\x01\0\0\0");
+    assert_eq!(run(dir.path(), &out).unwrap().files, 2);
+    put(dir.path(), "sdt.toml", &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n[types]\nwasm = \"text/plain\"\n"));
+    fails(run(dir.path(), &out), "sdt-pack-file", "/az/engine.wasm is served as text/plain and a .wasm file is application/wasm");
+}
+
+#[test]
+fn a_shell_page_that_is_missing_is_named() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "az-app");
+    fs::remove_file(dir.path().join("index.html")).unwrap();
+    put(dir.path(), "other.html", "x");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [client.app] shell: /index.html is not in the folder (it would be index.html)");
+}
+
+#[test]
+fn the_same_folder_with_the_same_key_and_time_makes_the_same_build() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "static");
+    let keys = owner();
+    let mut made = Vec::new();
+    for name in ["a.sdt", "b.sdt"] {
+        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, generator: "azproxy 0.1.0", program_version: "0.1.0" };
+        made.push(pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap());
+    }
+    assert_eq!((made[0].site_id, made[0].publisher, made[0].build_id, made[0].size), (made[1].site_id, made[1].publisher, made[1].build_id, made[1].size));
+    assert_eq!(made[0].publisher, keys.publisher());
+}

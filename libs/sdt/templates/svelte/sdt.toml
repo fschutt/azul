@@ -1,0 +1,28 @@
+# A SvelteKit site with adapter-static. Make the project in this folder with its own tool, then build it:
+#   npx sv create .
+#   npm install && npm run build
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder the build writes.
+root = "build"
+
+[routes]
+index = ["index.html"]
+not_found = "/404.html"
+
+[[cache]]
+# SvelteKit gives the files under /_app/immutable/ names that change with their content.
+match = "/_app/immutable/*"
+ttl = "1y"
+immutable = true
+
+[optimize]
+variants = ["br", "gzip"]
+hashed_names = ["/_app/immutable/*"]

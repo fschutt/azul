@@ -19,6 +19,25 @@ fn go(env: &Env, line: &str) -> (i32, String, String) {
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
+/// A folder made from the static template, with the host written into its sdt.toml.
+fn static_site(env: &Env, dir: &TempDir, host: &str) -> PathBuf {
+    let site = dir.path().join("site");
+    let (code, _, err) = go(env, &format!("template init static {}", site.display()));
+    assert_eq!(code, 0, "{err}");
+    let toml = site.join("sdt.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace("site.example.org", host);
+    std::fs::write(&toml, text).unwrap();
+    site
+}
+
+/// The file of the form that is sealed to the proxy `web`, made by the library: what `package` made before the zip form. The tests of
+/// `push`, `accept` and `sync` take such a file until the proxy takes the zip.
+fn old_file(env: &Env, site: &Path, out: &Path, version: u64) {
+    let home = Home::new(env.home.clone().unwrap());
+    let request = package::Request { folder: site, out, to: package::Recipients::Proxy("web"), site: None, version: Some(version), name: None, allow: Vec::new(), block_log2: None, now: env.now };
+    package::package(&home, &request, &azlin_sdt::Limits::default(), &mut OsRng).unwrap();
+}
+
 #[test]
 fn no_arguments_help_and_version_print_the_text_and_succeed() {
     let dir = TempDir::new("azproxy-cli");
@@ -103,17 +122,10 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
 fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_output() {
     let dir = TempDir::new("azproxy-cli");
     let files = env(&dir);
-    let root = dir.path().join("lib");
-    go(&files, &format!("keygen --root {}", root.display()));
-    let bridge = Store::new(&root).bridge_key().unwrap();
     let home = Home::new(files.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
-    home.save_record(&record).unwrap();
-    let site = dir.path().join("site");
-    std::fs::create_dir_all(&site).unwrap();
-    std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
+    let site = static_site(&files, &dir, "pages.test");
     let file = dir.path().join("site.sdt");
-    let package = |env: &Env, version: u32| go(env, &format!("package {} --proxy web --out {} --version {version}", site.display(), file.display()));
+    let package = |env: &Env, version: u32| go(env, &format!("package {} {} --version {version}", site.display(), file.display()));
 
     // the first version of the program: the key is a file
     let (code, _, err) = package(&files, 1);
@@ -144,7 +156,7 @@ fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_ou
 }
 
 #[test]
-fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
+fn a_file_for_a_proxy_is_taken_by_connect_and_sync() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let root = dir.path().join("lib");
@@ -160,37 +172,147 @@ fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
     std::fs::create_dir_all(&drive).unwrap();
     let place = dir.path().join("place.txt");
     std::fs::write(&place, format!("azproxy-place 1\nfolder {}\nobject site.sdt\nfollow latest\n", drive.display())).unwrap();
-    assert_eq!(go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display())).0, 2, "the owner key is made by the first package");
+    assert_eq!(go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display())).0, 2, "the owner key is made by the first file");
 
-    let file = drive.join("site.sdt");
-    let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
-    assert_eq!(code, 0, "{err}");
-    assert!(out.starts_with("packaged ") && out.contains("1 files") && out.contains("version 7"), "{out}");
-    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --proxy web", file.display()));
+    old_file(&env, &site, &drive.join("site.sdt"), 7);
     let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner --site pages.test", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
     assert_eq!((code, out.as_str()), (0, "serving: version 7: version 7 is live (1 files)\n"));
+}
 
+#[test]
+fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let home = Home::new(env.home.clone().unwrap());
+    let site = static_site(&env, &dir, "pages.test");
+    let file = dir.path().join("site.sdt");
+    let (code, out, err) = go(&env, &format!("package {} {} --version 7", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(lines[0].starts_with(&format!("packaged {}: 3 files, 0 variants, ", site.display())) && lines[0].contains(", version 7, root "), "{out}");
+    let pk = "a link to this page ends with #pk=";
+    assert!(lines[1].starts_with(pk) && lines[1].len() == pk.len() + 64, "{out}");
+    assert_eq!(lines[2], format!("Next: azproxy deploy {}", file.display()));
+    assert_eq!(&std::fs::read(&file).unwrap()[..2], b"PK", "the file is a zip");
+    let built: Vec<u64> = builds::read(&home, "pages.test").unwrap().iter().map(|build| build.version).collect();
+    assert_eq!(built, [7], "the build is in the list of the host");
+
+    // a number that is not above the highest build is refused; no number counts on from the list
+    let (code, _, err) = go(&env, &format!("package {} {} --version 7", site.display(), file.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("version 7 is the highest build of pages.test"), "{err}");
+    let (code, out, err) = go(&env, &format!("package {} {}", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(", version 8, root "), "{out}");
+
+    // a file that looks like a secret is refused until it is named
     std::fs::write(site.join(".env"), b"X=1").unwrap();
-    let (code, _, err) = go(&env, &format!("package {} --proxy web --out {}", site.display(), file.display()));
+    let (code, _, err) = go(&env, &format!("package {} {}", site.display(), file.display()));
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("looks like a secret"), "{err}");
-    let (code, _, _) = go(&env, &format!("package {} --proxy web --out {} --allow .env --version 8", site.display(), file.display()));
-    assert_eq!(code, 0);
+    let (code, _, err) = go(&env, &format!("package {} {} --allow .env", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(builds::read(&home, "pages.test").unwrap().iter().any(|build| build.version == 9));
+
+    for line in ["package", "package x", "package x y --version many", "package x y --proxy web", "package x y --site pages.test", "package x y z"] {
+        assert_eq!(go(&env, line).0, 64, "{line}");
+    }
+    let (code, _, err) = go(&env, &format!("package {} {}", dir.path().join("nothing-here").display(), file.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("is not a folder that can be read"), "{err}");
+}
+
+#[test]
+fn a_file_of_the_old_form_becomes_the_zip_form_with_the_next_version() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    go(&env, &format!("keygen --root {}", root.display()));
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let home = Home::new(env.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    home.save_record(&record).unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
+    let old = dir.path().join("old.sdt");
+    old_file(&env, &site, &old, 5);
+    let new = dir.path().join("new.sdt");
+
+    let (code, _, err) = go(&env, &format!("package {} {}", old.display(), new.display()));
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains("--site HOST") && !new.exists(), "{err}");
+    assert_eq!(go(&env, &format!("package {} {} --site pages.test --allow .env", old.display(), new.display())).0, 64);
+    assert_eq!(go(&env, &format!("package {} {} --site Not_A_Host", old.display(), new.display())).0, 64);
+
+    let (code, out, err) = go(&env, &format!("package {} {} --site pages.test", old.display(), new.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with(&format!("packaged {}: 1 file, 0 variants, ", old.display())) && out.lines().next().unwrap().contains(", version 6, root "), "the old file is version 5: {out}");
+    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy deploy {}", new.display()));
+    assert_eq!(&std::fs::read(&new).unwrap()[..2], b"PK");
+    assert_eq!(builds::read(&home, "pages.test").unwrap().iter().map(|build| build.version).collect::<Vec<_>>(), [6]);
+    let (code, _, err) = go(&env, &format!("package {} {} --site pages.test --version 6", old.display(), new.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("version 6 is the highest build of pages.test"), "{err}");
+    assert_eq!(go(&env, &format!("package {} {} --site pages.test --version 40", old.display(), new.display())).0, 0);
+}
+
+#[test]
+fn template_list_prints_a_line_for_each_template_and_init_writes_the_folder_and_keeps_what_is_there() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, out, err) = go(&env, "template list");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out.lines().count(), 13, "{out}");
+    assert!(out.lines().any(|line| line.starts_with("static ") && line.contains(" static ")), "{out}");
+    assert!(out.lines().any(|line| line.starts_with("wordpress  wasix ") && line.ends_with("not deployable yet")), "{out}");
+    assert!(out.lines().last().unwrap().starts_with("Next: azproxy template init NAME"));
+
+    let target = dir.path().join("docs");
+    let (code, out, err) = go(&env, &format!("template init static {}", target.display()));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().filter(|line| line.starts_with("wrote ")).count(), 4, "{out}");
+    assert!(out.lines().last().unwrap().starts_with("Next: ") && out.contains("azproxy package"), "{out}");
+    assert!(target.join("sdt.toml").is_file() && target.join("assets").join("site.css").is_file());
+    assert!(std::fs::read_to_string(target.join("sdt.toml")).unwrap().contains("hosts = [\"docs.example.org\"]"));
+
+    std::fs::write(target.join("index.html"), b"mine").unwrap();
+    let (code, out, err) = go(&env, &format!("template init static {}", target.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(&format!("kept {} (it is there already)", target.join("index.html").display())), "{out}");
+    assert_eq!(out.lines().filter(|line| line.starts_with("wrote ")).count(), 0, "{out}");
+    assert_eq!(std::fs::read(target.join("index.html")).unwrap(), b"mine");
+
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+    let (code, _, err) = go(&env, &format!("template init static {}", file.display()));
+    assert_eq!(code, 2, "{err}");
+    for line in ["template", "template init", "template init nope", "template list extra", "template wat", "template init static a b"] {
+        assert_eq!(go(&env, line).0, 64, "{line}");
+    }
+}
+
+#[test]
+fn a_block_size_is_a_whole_number_from_18_to_22_and_the_file_has_the_one_that_was_asked_for() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_home, site) = deploy_bench(&dir, &env, &["main"]);
+    let file = dir.path().join("block.sdt");
+    let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
     assert_eq!(std::fs::read(&file).unwrap()[49], 20, "the block size of a file is 2^20 when none is asked for");
-    let (code, _, err) = go(&env, &format!("package {} --proxy web --out {} --allow .env --version 9 --block-log2 18", site.display(), file.display()));
+    let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {} --block-log2 18", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert_eq!(std::fs::read(&file).unwrap()[49], 18, "the block size of the file is the one that was asked for");
     for wrong in ["17", "23", "0", "big", "20.5"] {
-        let (code, _, err) = go(&env, &format!("package {} --proxy web --out {} --version 10 --block-log2 {wrong}", site.display(), file.display()));
+        let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {} --block-log2 {wrong}", site.display(), file.display()));
         assert_eq!(code, 64, "{wrong}: {err}");
         assert!(err.contains("--block-log2 is a whole number from 18 to 22"), "{wrong}: {err}");
     }
     assert_eq!(std::fs::read(&file).unwrap()[49], 18, "a refused block size leaves the file of the last build as it was");
-    for line in ["package", "package x", "package x --proxy web", "package x --out y", "package x --proxy web --out y --version many"] {
-        assert_eq!(go(&env, line).0, 64, "{line}");
-    }
 }
 
 #[test]
@@ -272,9 +394,7 @@ fn push_and_accept_put_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2()
     std::fs::create_dir_all(&site).unwrap();
     std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
     let file = dir.path().join("site.sdt");
-    let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --proxy web", file.display()));
+    old_file(&env, &site, &file, 7);
     let (code, out, err) = go(&env, &format!("push {} --root {} --site pages.test", file.display(), root.display()));
     assert_eq!((code, out.as_str()), (0, "accepted: version 7 is live (1 files)\n"), "{err}");
     let (code, out, _) = go(&env, &format!("accept {} --root {}", file.display(), root.display()));
@@ -283,7 +403,7 @@ fn push_and_accept_put_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2()
     assert!(status.contains("state         serving, version 7") && status.contains("put in place by push"), "{status}");
 
     let older = dir.path().join("older.sdt");
-    go(&env, &format!("package {} --proxy web --out {} --version 3", site.display(), older.display()));
+    old_file(&env, &site, &older, 3);
     let (code, out, err) = go(&env, &format!("push {} --root {}", older.display(), root.display()));
     assert_eq!(code, 2, "{out}");
     assert!(out.is_empty() && err.contains("older") && err.contains("refuse-older"), "{err}");

@@ -1,0 +1,32 @@
+# An Angular app. Make the project in this folder with its own tool, then build it:
+#   npx @angular/cli new APP
+#   ng build
+# The build writes dist/APP/browser: write the name of your app in place of APP below.
+format = 2
+
+[site]
+name = "@NAME@"
+# The host names the site answers for, in lower case. Write the host of your own site here.
+hosts = ["@HOST@"]
+kind = "static"
+
+[package]
+# The folder the build writes.
+root = "dist/APP/browser"
+
+[routes]
+index = ["index.html"]
+
+[[rewrite]]
+# A path that is no file shows the app, which reads the path itself.
+from = "/*"
+to = "/index.html"
+only_if_missing = true
+
+[[cache]]
+match = "/index.html"
+ttl = "0"
+revalidate = true
+
+[optimize]
+variants = ["br", "gzip"]

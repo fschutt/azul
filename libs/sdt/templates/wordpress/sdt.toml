@@ -1,0 +1,195 @@
+# A WordPress site with a SQLite database. The app runner on the proxy starts PHP with the files of the folder app/ and keeps the
+# database, the uploads and the backups in folders of the proxy that stay when a new version is served.
+# Next to this file are the files that belong to this setup (app/azrun.ini, app/azrun-router.php, app/wp-config.php and others);
+# WordPress itself and the SQLite plugin are downloaded into app/, as the lines printed by azproxy template init say.
+format = 2
+
+[site]
+name = "@NAME@"
+# The first host is the address of the site; WordPress sends the other hosts to it. Write your own hosts here.
+hosts = ["@HOST@"]
+kind = "wasix"
+
+[package]
+# The folder that holds WordPress. It is mounted at /app in the app runner.
+root = "app"
+# What stays on the proxy and is not part of a version.
+exclude = ["wp-content/uploads/*", "wp-content/database/*", "wp-content/cache/*", "*.log", "*.sqlite", "*.sqlite-journal"]
+
+[routes]
+# A path that is no file runs index.php; azrun-router.php does that, so the proxy sends every path to the app unchanged.
+error_503 = "/azrun-503.html"
+deny = ["/wp-config.php", "/wp-cron.php", "/xmlrpc.php", "/readme.html", "/license.txt", "/azrun-*", "/wp-admin/includes/*", "/wp-content/database/*", "/.git*", "/.ht*", "/.env*", "*.sqlite"]
+
+# Files that the proxy answers itself, from the files of the version or from a folder that stays.
+[[routes.static]]
+prefix = "/wp-includes/"
+from = "tree"
+
+[[routes.static]]
+prefix = "/wp-content/themes/"
+from = "tree"
+
+[[routes.static]]
+prefix = "/wp-content/plugins/"
+from = "tree"
+
+[[routes.static]]
+prefix = "/wp-content/uploads/"
+from = "mount:uploads"
+
+[[header]]
+match = "/*"
+set = { Referrer-Policy = "strict-origin-when-cross-origin", Permissions-Policy = "camera=(), microphone=(), geolocation=()" }
+
+[[header]]
+match = "/wp-admin/*"
+set = { X-Robots-Tag = "noindex" }
+
+[[header]]
+match = "/wp-login.php"
+set = { X-Robots-Tag = "noindex" }
+
+[[cache]]
+match = "/wp-includes/*"
+ttl = "7d"
+
+[[cache]]
+match = "/wp-content/themes/*"
+ttl = "7d"
+
+[[cache]]
+match = "/wp-content/plugins/*"
+ttl = "7d"
+
+[[cache]]
+match = "/wp-content/uploads/*"
+ttl = "30d"
+
+# How often one visitor, and the whole site, may reach these paths.
+[[limit]]
+match = "/wp-login.php"
+method = "POST"
+per_address = "5/min"
+per_site = "60/min"
+
+[[limit]]
+match = "/wp-comments-post.php"
+method = "POST"
+per_address = "6/min"
+
+[[limit]]
+match = "/wp-json/*"
+method = "POST"
+per_address = "30/min"
+
+[[limit]]
+match = "/*"
+scope = "app"
+per_address = "60/min"
+
+[optimize]
+variants = ["br", "gzip"]
+
+[run]
+runtime = { tool = "php", version = "8.3.2102", sha256 = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" }
+command = ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${PORT}", "-t", "/app", "/app/azrun-router.php"]
+port = "auto"
+workdir = "/app"
+# The app reaches the loopback address of its own machine and no other host.
+network = "loopback"
+# Two versions would write to one database file, so one version runs at a time.
+overlap = false
+# The one secret; wp-config.php derives the eight keys and salts of WordPress from it.
+secrets = ["WP_SECRET"]
+
+[run.limits]
+memory_mb = 512
+request_seconds = 60
+body_mb = 64
+concurrency = 1
+queue = 32
+queue_seconds = 10
+start_seconds = 120
+drain_seconds = 30
+
+[run.env]
+WP_HOME = "https://${HOST}"
+WP_ENVIRONMENT_TYPE = "production"
+WP_DB_DIR = "/data/db"
+WP_UPLOADS_DIR = "/data/uploads"
+WP_SECRET = "${secret:WP_SECRET}"
+TZ = "UTC"
+
+[[run.mount]]
+guest = "/app"
+from = "tree"
+
+[[run.mount]]
+guest = "/data/db"
+persist = "db"
+quota_mb = 512
+exclusive = true
+preview = "copy"
+
+[[run.mount]]
+guest = "/data/uploads"
+persist = "uploads"
+quota_mb = 2048
+preview = "ro"
+
+[[run.mount]]
+guest = "/data/backup"
+persist = "backup"
+quota_mb = 2048
+preview = "empty"
+
+[[run.mount]]
+guest = "/data/cache"
+persist = "cache"
+quota_mb = 256
+preview = "empty"
+
+[[run.job]]
+name = "wp-cron"
+command = ["php", "-c", "/app/azrun.ini", "/app/wp-cron.php"]
+every = "5m"
+timeout_seconds = 60
+
+[[run.job]]
+name = "db-backup"
+command = ["php", "-c", "/app/azrun.ini", "/app/azrun-backup.php", "keep=14"]
+every = "6h"
+timeout_seconds = 300
+
+[[run.job]]
+name = "db-snapshot"
+command = ["php", "-c", "/app/azrun.ini", "/app/azrun-backup.php", "snapshot", "keep=3"]
+when = "before-switch"
+timeout_seconds = 300
+
+# The proxy keeps answers of the app for visitors who are not logged in, and drops them when a page changes.
+[app_cache]
+ttl = "60s"
+stale_while_revalidate = "10m"
+stale_if_error = "1h"
+max_entry_kb = 512
+max_mb = 8
+max_variants_per_path = 8
+ignore_query = ["utm_*", "fbclid", "gclid", "msclkid", "mc_*", "_ga"]
+bypass = ["/wp-admin/*", "/wp-login.php", "/wp-comments-post.php", "/wp-json/*"]
+bypass_query = ["s", "preview", "preview_id", "preview_nonce", "replytocom", "customize_changeset_uuid"]
+allow_cookies = ["azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_gcl_*"]
+
+[health]
+path = "/azrun-health.php"
+expect = [200]
+wait_seconds = 120
+interval_seconds = 30
+fail_after = 3
+
+[deploy]
+# The first version is reachable through a preview link only, so that nobody else can run the installer of WordPress before you.
+first = "staged"
+preview = true
+percent = 100
