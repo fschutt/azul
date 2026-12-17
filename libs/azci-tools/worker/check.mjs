@@ -155,6 +155,7 @@ export const TABLE = {
     ["diff",["diff","cmp"]],
     ["gzip",["gzip","gunzip","zcat"]],
     ["python",["python","python3","pip","pip3"]],
+    ["ruby",["ruby","gem"]],
     ["node",["node","npm","npx","corepack"]],
     ["git",["git"]],
     ["curl",["curl"]],

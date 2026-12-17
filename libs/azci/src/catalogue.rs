@@ -42,7 +42,7 @@ pub struct Catalogue {
 
 /// The tools a program of a script comes from. The programs of one tool are the ones it
 /// installs: `coreutils` is `ls`, `sort`, `tee` and the rest.
-static PROVIDES: [(&str, &[&str]); 20] = [
+static PROVIDES: [(&str, &[&str]); 21] = [
     ("bash", &["bash", "sh"]),
     (
         "coreutils",
@@ -65,6 +65,7 @@ static PROVIDES: [(&str, &[&str]); 20] = [
     ("diff", &["diff", "cmp"]),
     ("gzip", &["gzip", "gunzip", "zcat"]),
     ("python", &["python", "python3", "pip", "pip3"]),
+    ("ruby", &["ruby", "gem"]),
     ("node", &["node", "npm", "npx", "corepack"]),
     ("git", &["git"]),
     ("curl", &["curl"]),

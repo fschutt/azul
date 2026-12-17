@@ -5,8 +5,9 @@
 //! it itself, in front of its command: `@send=dist/App.app,app.entitlements` or
 //! `@send=all`, and `@back=target/release/app` or `@back=all`.
 //!
-//! A program that runs in WASM can also need a setting of its own: a variable, or a flag of
-//! `wasmer run`. They are in [`RUNS`] and apply to a job that uses the tool.
+//! A program that runs in WASM can also need a setting of its own: a variable, a flag of
+//! `wasmer run`, or a line of shell in front of the job. They are in [`RUNS`] and apply to a
+//! job that uses the tool.
 
 use std::{
     fs,
@@ -27,6 +28,8 @@ pub struct Runs {
     pub variables: &'static [(&'static str, &'static str)],
     /// Flags of `wasmer run`, each flag with its value.
     pub flags: &'static [&'static [&'static str]],
+    /// Lines of shell that run before the command of the job.
+    pub shell: &'static [&'static str],
 }
 
 /// cargo and rustc: HOME is a folder they can write to (the guest's /tmp), and the main
@@ -37,16 +40,31 @@ pub struct Runs {
 /// stops with "couldn't get the path to cargo executable", and cannot start rustc. A guest
 /// has no file locks, so cargo builds without the incremental cache (`CARGO_INCREMENTAL=0`). The
 /// tool store does not hold such settings yet; when it does, they move into its entries.
-static RUNS: [Runs; 2] = [
+///
+/// ruby and gem are programs of wasm32-unknown-wasip1: such a program starts in the folder `/`
+/// whatever folder the shell is in. `ruby -C "$PWD"` moves a ruby command to the folder of the
+/// shell before it opens its script, and RUBYOPT loads `azci-cwd.rb` of the package, which does
+/// the same for the commands that start the program without the function (gem, make, xargs).
+/// RUBYOPT also loads rubygems, which a ruby.wasm leaves unloaded, so `require "rubygems/package"`
+/// and `Gem::Specification` work as on a machine with its own Ruby.
+static RUNS: [Runs; 3] = [
     Runs {
         name: "cargo",
         variables: &[("HOME", "/tmp"), ("CARGO", "/usr/bin/cargo"), ("CARGO_INCREMENTAL", "0")],
         flags: &[&["--stack-size", "33554432"]],
+        shell: &[],
     },
     Runs {
         name: "rustc",
         variables: &[("HOME", "/tmp"), ("RUSTC", "/rust/bin/rustc.wasm"), ("RUSTC_SYSROOT", "/rust")],
         flags: &[&["--stack-size", "33554432"]],
+        shell: &[],
+    },
+    Runs {
+        name: "ruby",
+        variables: &[("RUBYOPT", "-rrubygems -r/usr/local/lib/azci-cwd.rb")],
+        flags: &[],
+        shell: &["ruby() { command ruby -C \"$PWD\" \"$@\"; }"],
     },
 ];
 
@@ -56,6 +74,8 @@ pub struct Defaults {
     pub variables: Vec<(String, String)>,
     /// The arguments in front of the program, `--stack-size 33554432` and so on.
     pub flags: Vec<String>,
+    /// Lines of shell that run before the command of the job, each once.
+    pub shell: Vec<String>,
 }
 
 /// The settings of the tools by these names. A tool without any asks for nothing: that
@@ -75,6 +95,11 @@ pub fn defaults<'a>(tools: impl IntoIterator<Item = &'a str>) -> Defaults {
             let there = wanted.flags.windows(flag.len()).any(|part| part == *flag);
             if !there {
                 wanted.flags.extend(flag.iter().map(|part| part.to_string()));
+            }
+        }
+        for line in runs.shell {
+            if !wanted.shell.iter().any(|there| there == line) {
+                wanted.shell.push(line.to_string());
             }
         }
     }

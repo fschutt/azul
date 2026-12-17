@@ -41,6 +41,21 @@ fn other_tools_get_no_setting_and_diff_is_never_asked_for_its_version() {
 }
 
 #[test]
+fn a_job_with_ruby_runs_ruby_in_the_folder_of_the_shell_and_the_other_jobs_keep_their_command() {
+    let spec = Spec { tools: vec![tool("ruby")], command: "ruby -c a.rb".to_string(), ..Spec::default() };
+    let args = wasmer_args(None, &spec, None);
+    assert_eq!(flag_values(&args, "--env"), ["RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]);
+    assert_eq!(args.last().unwrap(), "ruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
+    assert!(!args.iter().any(|a| a == "--stack-size"));
+    // a traced job keeps the redirect in front, and the function stays in front of the command of the job
+    let traced = Spec { trace: true, ..spec.clone() };
+    assert_eq!(wasmer_args(None, &traced, None).last().unwrap(), "exec 2>&1\nruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
+    // a job without ruby gets its command as it is
+    let plain = Spec { tools: vec![tool("grep")], command: "grep -c x y".to_string(), ..Spec::default() };
+    assert_eq!(wasmer_args(None, &plain, None).last().unwrap(), "grep -c x y");
+}
+
+#[test]
 fn what_the_job_names_wins_over_a_default() {
     let spec = Spec {
         tools: vec![tool("cargo")],

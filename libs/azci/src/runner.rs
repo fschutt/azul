@@ -106,6 +106,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         ]);
     }
     let mut command = spec.command.clone();
+    if !wanted.shell.is_empty() {
+        command = format!("{}\n{command}", wanted.shell.join("\n"));
+    }
     if spec.variables.iter().any(|(name, _)| name == "GITHUB_ENV") {
         command = format!("{}\n{command}", github::CREATE_FILES);
     }

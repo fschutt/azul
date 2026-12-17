@@ -93,6 +93,19 @@ fn the_defaults_of_the_tools_are_said_once() {
 }
 
 #[test]
+fn ruby_loads_the_file_that_moves_it_to_the_folder_of_the_shell_and_gets_a_function_for_the_script() {
+    let ruby = defaults(["ruby"]);
+    assert_eq!(ruby.variables, [("RUBYOPT".to_string(), "-rrubygems -r/usr/local/lib/azci-cwd.rb".to_string())]);
+    assert!(ruby.flags.is_empty());
+    assert_eq!(ruby.shell, ["ruby() { command ruby -C \"$PWD\" \"$@\"; }"]);
+    // each line once, with other tools next to it
+    let more = defaults(["ruby", "cargo", "ruby"]);
+    assert_eq!(more.shell.len(), 1);
+    assert_eq!(more.flags, ["--stack-size", "33554432"]);
+    assert!(defaults(["cargo", "rustc"]).shell.is_empty());
+}
+
+#[test]
 fn only_the_named_files_and_the_bundle_are_sent() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/azci-profile-test-{}", std::process::id()));

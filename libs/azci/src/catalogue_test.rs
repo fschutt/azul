@@ -62,6 +62,15 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
 }
 
 #[test]
+fn gem_comes_from_the_tool_ruby() {
+    let text = r#"{"tools": [{"name": "ruby", "version": "4.0.0", "get": "build"}]}"#;
+    let catalogue = Catalogue::from_manifest(text, "tools.json").unwrap();
+    assert_eq!(catalogue.tool_of("ruby").unwrap().name, "ruby");
+    assert_eq!(catalogue.tool_of("gem").unwrap().name, "ruby");
+    assert_eq!(Catalogue::name_for("gem"), Some("ruby"));
+}
+
+#[test]
 fn a_program_belongs_to_one_tool_only() {
     for (index, (tool, programs)) in PROVIDES.iter().enumerate() {
         for (other, others) in PROVIDES.iter().skip(index + 1) {
