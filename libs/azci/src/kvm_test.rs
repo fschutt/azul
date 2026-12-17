@@ -578,6 +578,22 @@ fn the_leftovers_of_an_azci_that_is_gone_are_removed_and_nothing_else() {
     assert!(foreign.join("file").exists(), "a folder that is not a test stays");
 }
 
+/// Waits until the command line of a process shows `needle`. `spawn` returns when the exec has replaced the memory of the child, a moment
+/// before the kernel fills in its command line, and a read in that moment gives an empty text. The test waits for the text that the
+/// sweep judges.
+#[cfg(target_os = "linux")]
+fn shows_in_command_line(pid: u32, needle: &str) {
+    let began = Instant::now();
+    loop {
+        let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        if String::from_utf8_lossy(&line).contains(needle) {
+            return;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "after {:?} the command line of process {pid} reads {:?} while {needle:?} was awaited", began.elapsed(), String::from_utf8_lossy(&line));
+        thread::yield_now();
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_guest_left_by_a_killed_azci_is_ended_only_when_its_command_line_is_the_one_of_the_test() {
@@ -589,6 +605,7 @@ fn a_guest_left_by_a_killed_azci_is_ended_only_when_its_command_line_is_the_one_
     fs::write(&boot, BOOT_SECTOR).unwrap();
     // a guest whose command line has the file of the test in it
     let mut guest = std::process::Command::new("sh").arg("-c").arg("sleep 30 & wait").arg(&boot).process_group(0).spawn().unwrap();
+    shows_in_command_line(guest.id(), &boot.to_string_lossy());
     fs::write(folder.join("owner"), format!("azci 99999998\nqemu {}\n", guest.id())).unwrap();
     let lines = sweep(&root);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -601,6 +618,7 @@ fn a_guest_left_by_a_killed_azci_is_ended_only_when_its_command_line_is_the_one_
     let other = root.join("kvm-test/99999997-0");
     fs::create_dir_all(&other).unwrap();
     let mut bystander = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+    shows_in_command_line(bystander.id(), "sleep");
     fs::write(other.join("owner"), format!("azci 99999997\nqemu {}\n", bystander.id())).unwrap();
     let lines = sweep(&root);
     assert_eq!(lines, ["removed the leftovers 99999997-0 of a test whose azci is gone"]);
