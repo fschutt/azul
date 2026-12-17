@@ -237,7 +237,7 @@ impl Manifest {
                 return Err(format!("the path {path:?} of the tree is not a plain relative path"));
             }
             if let Some(target) = file.get("l").and_then(Value::as_str) {
-                if target.is_empty() || target.len() > MAX_PATH_BYTES || target.starts_with('/') || target.contains('\0') {
+                if target.is_empty() || target.len() > MAX_PATH_BYTES || target.starts_with('/') || target.contains('\0') || !crate::safe_tar::link_stays_inside(path, target) {
                     return Err(format!("the link {path:?} points somewhere that a job's folder does not allow"));
                 }
                 manifest.entries.push(Entry { path: path.to_string(), id: String::new(), size: 0, exec: false, link: Some(target.to_string()) });

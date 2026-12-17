@@ -101,3 +101,16 @@ fn nothing_is_written_through_a_link() {
     assert!(error.contains("goes through a link"), "{error}");
     assert!(!elsewhere.join("file").exists());
 }
+
+#[test]
+fn a_link_that_points_out_of_the_tree_is_refused_and_a_link_inside_is_kept() {
+    let link = |path: &str, target: &str| serde_json::to_vec(&json!({"v": 1, "files": [{"p": path, "l": target}]})).unwrap();
+    for (path, target) in [("l", ".."), ("l", "../x"), ("a/l", "../../x"), ("a/b/l", "../../../x"), ("l", "a/../.."), ("l", "a/.."), ("a/l", "b/../../.."), ("l", "./../x")] {
+        let error = Manifest::parse(&link(path, target)).unwrap_err();
+        assert!(error.contains("points somewhere that a job's folder does not allow"), "{path} -> {target}: {error}");
+    }
+    for (path, target) in [("l", "a.txt"), ("l", "./a.txt"), ("a/l", "../a.txt"), ("a/b/l", "../../x/y"), ("a/b/l", "../.."), ("l", "a/b/c")] {
+        let manifest = Manifest::parse(&link(path, target)).unwrap_or_else(|e| panic!("{path} -> {target}: {e}"));
+        assert_eq!(manifest.entries[0].link.as_deref(), Some(target));
+    }
+}
