@@ -2422,6 +2422,8 @@ impl RustGenerator {
             .map(|f| f.class_name.as_str())
             .collect();
 
+        let tables = MethodTables::new(ir);
+
         // Two aliases of one monomorph (`LayoutGridAutoColumnsValue` and
         // `LayoutGridAutoRowsValue` are both `CssPropertyValue<GridAutoTracks>`)
         // are ONE Rust type: the first gets the inherent methods, a second
@@ -2455,7 +2457,7 @@ impl RustGenerator {
             builder.indent();
 
             for func in methods {
-                self.generate_method(&mut builder, func, ir, config);
+                self.generate_method(&mut builder, func, ir, config, &tables);
             }
 
             builder.dedent();
@@ -2473,35 +2475,14 @@ impl RustGenerator {
         func: &FunctionDef,
         ir: &CodegenIR,
         config: &CodegenConfig,
+        tables: &MethodTables<'_>,
     ) {
         let method_name = escape_rust_keyword(&to_snake_case(&func.method_name));
 
-        // Build a map of callback wrapper types for quick lookup
-        // Maps: "VirtualViewCallback" -> ("VirtualViewCallbackType", "cb", "ctx")
-        let callback_wrappers: std::collections::HashMap<&str, (&str, &str, &str)> = ir
-            .structs
-            .iter()
-            .filter_map(|s| {
-                s.callback_wrapper_info.as_ref().map(|info| {
-                    (
-                        s.name.as_str(),
-                        (
-                            info.callback_typedef_name.as_str(),
-                            info.callback_field_name.as_str(),
-                            info.context_field_name.as_str(),
-                        ),
-                    )
-                })
-            })
-            .collect();
-
-        // Build a set of callback typedef names (function pointer types) to exclude from Into
-        // generics
-        let callback_typedefs: std::collections::HashSet<&str> = ir
-            .callback_typedefs
-            .iter()
-            .map(|cb| cb.name.as_str())
-            .collect();
+        // The callback wrapper types and the callback typedefs (function pointer types, excluded from Into generics) come from
+        // the tables of the run.
+        let callback_wrappers = &tables.callback_wrappers;
+        let callback_typedefs = &tables.callback_typedefs;
 
         // Build argument list
         let mut args = Vec::new();
@@ -2595,7 +2576,7 @@ impl RustGenerator {
                 // diagnostic purposes — `callback_wrappers` is now only
                 // consulted to decide whether to skip `Into<T>` wrapping
                 // (callbacks aren't `Into`-friendly).
-                let _ = &callback_wrappers;
+                let _ = callback_wrappers;
 
                 // Check if this type should use Into<T>
                 // Use Into for all non-primitive types that are passed by value
@@ -5531,6 +5512,38 @@ fn option_default_is_derived(enum_def: &EnumDef, config: &CodegenConfig) -> bool
     some_has_one_field && none_is_unit
 }
 
+/// What every method of an impl block asks of the whole IR, made once for the run and not once per method.
+struct MethodTables<'a> {
+    /// The callback wrapper types: name to (typedef, callback field, context field). Maps: "VirtualViewCallback" ->
+    /// ("VirtualViewCallbackType", "cb", "ctx").
+    callback_wrappers: std::collections::HashMap<&'a str, (&'a str, &'a str, &'a str)>,
+    /// The names of the callback typedefs.
+    callback_typedefs: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> MethodTables<'a> {
+    fn new(ir: &'a CodegenIR) -> Self {
+        let callback_wrappers = ir
+            .structs
+            .iter()
+            .filter_map(|s| {
+                s.callback_wrapper_info.as_ref().map(|info| {
+                    (
+                        s.name.as_str(),
+                        (
+                            info.callback_typedef_name.as_str(),
+                            info.callback_field_name.as_str(),
+                            info.context_field_name.as_str(),
+                        ),
+                    )
+                })
+            })
+            .collect();
+        let callback_typedefs = ir.callback_typedefs.iter().map(|cb| cb.name.as_str()).collect();
+        Self { callback_wrappers, callback_typedefs }
+    }
+}
+
 /// The mirror types that are the very type they mirror, so that a transmute between them says nothing
 /// (clippy: `useless_transmute`): a type alias of a primitive (`GLuint = u32`) or of a pointer to one
 /// (`X11Visual = *const c_void`), and a callback typedef whose arguments and result are primitives or `c_void`
@@ -5636,3 +5649,7 @@ fn escape_rust_keyword(s: &str) -> String {
         s.to_string()
     }
 }
+
+#[cfg(test)]
+#[path = "lang_rust_tables_test.rs"]
+mod tables_tests;
