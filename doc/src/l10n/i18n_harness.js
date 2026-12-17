@@ -208,7 +208,7 @@ for (const c of JSON.parse(fs.readFileSync(process.env.AZ_I18N_CASES, 'utf8'))) 
 
 // ---- the page ----
 function page() {
-  const intro = h('p', { class: 'dropcap-kanzlei dc-R', 'data-accent': 'green', 'data-i18n-dc': 'intro' }, h('span', { class: 'dropcap' }, 'R'), 'eader text');
+  const intro = h('p', { class: 'has-dropcap dc-R', 'data-accent': 'green', 'data-i18n-dc': 'intro' }, h('span', { class: 'dropcap' }, 'R'), 'eader text');
   return h(
     'html',
     { lang: 'en', 'data-i18n-areas': 'shell' },
@@ -247,7 +247,7 @@ check(after.includes('>Zum Hauptinhalt springen</a>'), 'a link keeps its address
 check(after.includes('<a data-n="amdg" href="https://x.example/" target="_blank">A.M.D.G.</a> - Projekt 2026'), 'a rich text clones the anchor of the English page, with its address');
 check(after.includes('aria-label="Hell / dunkel"') && after.includes('title="Hell / dunkel"'), 'attributes are set');
 check(after.includes('<li data-i18n-t="item"><svg></svg> Eintrag </li>'), 'only the first text changes, the whitespace stays');
-check(after.includes('class="dropcap-kanzlei dc-D"') && after.includes('<span class="dropcap">D</span>ies ist der Anfang.'), 'the drop cap follows the new first letter');
+check(after.includes('class="has-dropcap dc-D"') && after.includes('<span class="dropcap">D</span>ies ist der Anfang.'), 'the drop cap follows the new first letter');
 check(after.includes('<div data-i18n-en="" lang="en">English only</div>'), 'a text that stays English says so');
 check(after.includes('>3 Sachen</span>'), 'a plural is chosen by the number');
 check(after.includes('<span data-i18n="missing" lang="en">Not translated</span>'), 'a key that is missing leaves the English and says so');
@@ -258,7 +258,7 @@ const accented = { ...de, intro: 'Ärgerlich ist das.' };
 api.apply(doc, accented, 'de');
 const again = html(root);
 check(again.includes('<p data-accent="green" data-i18n-dc="intro">Ärgerlich ist das.</p>') || again.includes('data-i18n-dc="intro">Ärgerlich ist das.</p>'), 'a capital that is no letter A to Z has no initial: ' + again);
-check(!again.includes('dropcap-kanzlei'), 'and the paragraph loses the class');
+check(!again.includes('has-dropcap'), 'and the paragraph loses the class');
 
 // back to English: the page is as it was, byte for byte
 api.apply(doc, {}, 'en');

@@ -173,7 +173,7 @@
     var text = first && first.nodeType === 3 ? first.nodeValue : '';
     var letter = text.charAt(0);
     var classes = (memo.cls || '').split(/\s+/).filter(function (c) {
-      return c && c !== 'dropcap-kanzlei' && !/^dc-[A-Z]$/.test(c);
+      return c && c !== 'has-dropcap' && !/^dc-[A-Z]$/.test(c);
     });
     if (/^[A-Z]$/.test(letter)) {
       var span = doc.createElement('span');
@@ -181,7 +181,7 @@
       span.appendChild(doc.createTextNode(letter));
       first.nodeValue = text.slice(1);
       el.insertBefore(span, first);
-      setClass(el, classes.concat(['dropcap-kanzlei', 'dc-' + letter]).join(' '));
+      setClass(el, classes.concat(['has-dropcap', 'dc-' + letter]).join(' '));
     } else {
       setClass(el, classes.join(' '));
     }

@@ -33,7 +33,7 @@ fn the_initial_has_a_font_file_and_a_family_for_every_letter_and_the_red_is_the_
         assert!(!face.contains("unicode-range"), "{face}");
     }
     // the rule of the initial is on the paragraph that the generator marks, not on a guess about the first child
-    assert!(DOCS.contains("p.dropcap-kanzlei span.dropcap {"));
+    assert!(DOCS.contains("p.has-dropcap span.dropcap {"));
     assert!(!DOCS.contains(".docs-content > p:first-of-type"));
     assert!(DOCS.contains("var(--fl-dropcap)"));
     // the red has a sRGB value for every screen and a P3 value for the screens that have it

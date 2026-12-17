@@ -3,7 +3,7 @@
    The browser cannot do what TeX does: `text-wrap: pretty` only repairs the last lines. This loads tex-linebreak
    (MIT, Robert Knight) and its English hyphenation patterns and sets every paragraph and list item of `.docs-content`
    with them. Without the script, or while it loads, the CSS justification of flora.css stays: same look, plainer
-   breaks. The paragraph with the initial (`p.dropcap-kanzlei`) is left to CSS, because the library cannot flow text round a floated initial.
+   breaks. The paragraph with the initial (`p.has-dropcap`) is left to CSS, because the library cannot flow text round a floated initial.
    The API reference (`#api`) is a listing of names and signatures; only its documentation paragraphs (`p.doc`)
    and their lists are prose. A page without `.docs-content` does nothing. */
 (function () {
@@ -31,7 +31,7 @@
         function pick() {
             return Array.prototype.slice.call(document.querySelectorAll('.docs-content p, .docs-content li')).filter(function (e) {
                 return !e.closest('pre, table, .docs-guide-footer')
-                    && !e.matches('p.dropcap-kanzlei')
+                    && !e.matches('p.has-dropcap')
                     && !(e.closest('#api') && !e.matches('p.doc, .doc-list li'))
                     && !e.querySelector('ul, ol, pre, img')
                     && e.getBoundingClientRect().width > 200;

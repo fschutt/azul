@@ -17,10 +17,10 @@ fn the_first_paragraph_gets_the_class_the_letter_and_the_color_of_the_product() 
     assert_eq!(letter, 'R');
     assert_eq!(
         html,
-        "<p class=\"dropcap-kanzlei dc-R\" data-accent=\"green\"><span class=\"dropcap\">R</span>eader opens books.</p>\n<p>Second paragraph.</p>"
+        "<p class=\"has-dropcap dc-R\" data-accent=\"green\"><span class=\"dropcap\">R</span>eader opens books.</p>\n<p>Second paragraph.</p>"
     );
     let (plain, _) = mark("<p>Text.</p>", None).unwrap();
-    assert_eq!(plain, "<p class=\"dropcap-kanzlei dc-T\"><span class=\"dropcap\">T</span>ext.</p>");
+    assert_eq!(plain, "<p class=\"has-dropcap dc-T\"><span class=\"dropcap\">T</span>ext.</p>");
     assert!(!plain.contains("data-accent"), "a page of no product has the red");
 }
 
@@ -76,7 +76,7 @@ fn the_release_page_opens_its_notes_with_the_initial_and_a_page_whose_notes_open
     let page = mark_main(&release_page("<p>This release is a slice.</p>"), "guide");
     assert!(page.contains("<div id='releasenotes' class='release-notes'>"), "the box of the notes is open");
     assert!(page.contains("<span class=\"dropcap\">T</span>his release is a slice.</p>"), "{page}");
-    assert_eq!(page.matches("dropcap-kanzlei").count(), 1);
+    assert_eq!(page.matches("has-dropcap").count(), 1);
     // the paragraph under the cards is never first
     let listed = mark_main(&release_page("<ul><li>A fix.</li></ul>"), "guide");
     assert!(!listed.contains("dropcap"), "{listed}");
@@ -88,7 +88,7 @@ fn the_paragraphs_of_a_section_and_of_an_app_wrapper_are_paragraphs_of_the_page(
     let section = "<section class=\"pd-section\" aria-labelledby=\"a\">\n<h2 id=\"a\">A</h2>\n<p>Click Add.</p>\n</section>\n";
     let (out, letter) = mark(section, Some("pink")).unwrap();
     assert_eq!(letter, 'C');
-    assert!(out.contains("<p class=\"dropcap-kanzlei dc-C\" data-accent=\"pink\"><span class=\"dropcap\">C</span>lick Add.</p>"), "{out}");
+    assert!(out.contains("<p class=\"has-dropcap dc-C\" data-accent=\"pink\"><span class=\"dropcap\">C</span>lick Add.</p>"), "{out}");
     let app = "<div class=\"app-copy app-docs\">\n<p>Launching opens two panes.</p></div>";
     assert_eq!(mark(app, None).unwrap().1, 'L');
     let readme = "<div class=\"app-readme\"><h1>Name</h1><p>The app.</p></div>";
@@ -119,7 +119,7 @@ fn the_first_part_with_a_paragraph_decides() {
         "<section class=\"pd-section\"><p>Third part.</p></section>".to_string(),
     ];
     assert_eq!(mark_parts(&mut parts, None), Some('S'));
-    assert!(parts[1].contains("dropcap-kanzlei") && !parts[2].contains("dropcap"), "{parts:?}");
+    assert!(parts[1].contains("has-dropcap") && !parts[2].contains("dropcap"), "{parts:?}");
     // a part that opens with a list ends the opening of the text
     let mut listed = vec!["<h2>A heading</h2>\n<ul><li>Item</li></ul>".to_string(), "<p>Text.</p>".to_string()];
     assert_eq!(mark_parts(&mut listed, None), None);
@@ -153,29 +153,29 @@ fn the_capital_may_sit_inside_emphasis_a_link_or_code_and_the_initial_stands_bef
         (
             "<p><em>WIP.</em> The flags.</p>",
             'W',
-            "<p class=\"dropcap-kanzlei dc-W\"><span class=\"dropcap\">W</span><em>IP.</em> The flags.</p>",
+            "<p class=\"has-dropcap dc-W\"><span class=\"dropcap\">W</span><em>IP.</em> The flags.</p>",
         ),
         (
             "<p><code>AzBuilder</code> is a builder.</p>",
             'A',
-            "<p class=\"dropcap-kanzlei dc-A\"><span class=\"dropcap\">A</span><code>zBuilder</code> is a builder.</p>",
+            "<p class=\"has-dropcap dc-A\"><span class=\"dropcap\">A</span><code>zBuilder</code> is a builder.</p>",
         ),
         (
             "<p><a href=\"/ui/guide/dom\">DOM</a> showed how.</p>",
             'D',
-            "<p class=\"dropcap-kanzlei dc-D\"><span class=\"dropcap\">D</span><a href=\"/ui/guide/dom\">OM</a> showed how.</p>",
+            "<p class=\"has-dropcap dc-D\"><span class=\"dropcap\">D</span><a href=\"/ui/guide/dom\">OM</a> showed how.</p>",
         ),
         // two wrappers: the initial stands before the outer one
         (
             "<p><a href=\"/x\"><strong>Bold</strong></a> link.</p>",
             'B',
-            "<p class=\"dropcap-kanzlei dc-B\"><span class=\"dropcap\">B</span><a href=\"/x\"><strong>old</strong></a> link.</p>",
+            "<p class=\"has-dropcap dc-B\"><span class=\"dropcap\">B</span><a href=\"/x\"><strong>old</strong></a> link.</p>",
         ),
         // the space between the paragraph and the wrapper stays before the initial
         (
             "<p>\n<i>Intro</i> text.</p>",
             'I',
-            "<p class=\"dropcap-kanzlei dc-I\">\n<span class=\"dropcap\">I</span><i>ntro</i> text.</p>",
+            "<p class=\"has-dropcap dc-I\">\n<span class=\"dropcap\">I</span><i>ntro</i> text.</p>",
         ),
     ];
     for (html, letter, expected) in cases {
@@ -185,8 +185,8 @@ fn the_capital_may_sit_inside_emphasis_a_link_or_code_and_the_initial_stands_bef
     }
     // a word of one letter leaves an empty wrapper behind the initial, and the stylesheet hides it
     let (out, _) = mark("<p><code>A</code> runs.</p>", None).unwrap();
-    assert_eq!(out, "<p class=\"dropcap-kanzlei dc-A\"><span class=\"dropcap\">A</span><code></code> runs.</p>");
-    assert!(DOCS.contains("p.dropcap-kanzlei > span.dropcap + :empty { display: none; }"));
+    assert_eq!(out, "<p class=\"has-dropcap dc-A\"><span class=\"dropcap\">A</span><code></code> runs.</p>");
+    assert!(DOCS.contains("p.has-dropcap > span.dropcap + :empty { display: none; }"));
     // lower case in code: no initial
     assert!(mark("<p><code>display: flex</code> lays out.</p>", None).is_none());
 }
@@ -224,12 +224,12 @@ fn a_reference_page_with_the_wide_content_has_no_initial() {
 fn mark_main_marks_inside_the_docs_content_and_names_the_product_of_the_page() {
     let main = "<section class=\"docs-hero\"><h1>T</h1></section>\n<div class=\"docs-content\">\n<p>Welcome here.</p>\n<p>More.</p>\n</div>\n";
     let guide = mark_main(main, "guide");
-    assert!(guide.contains("<p class=\"dropcap-kanzlei dc-W\" data-accent=\"blue\"><span class=\"dropcap\">W</span>elcome here.</p>"), "{guide}");
-    assert_eq!(guide.matches("dropcap-kanzlei").count(), 1);
+    assert!(guide.contains("<p class=\"has-dropcap dc-W\" data-accent=\"blue\"><span class=\"dropcap\">W</span>elcome here.</p>"), "{guide}");
+    assert_eq!(guide.matches("has-dropcap").count(), 1);
     assert!(guide.contains("<p>More.</p>"));
     // the blog belongs to no product: no data-accent, the red of `--fl-dropcap`
     let blog = mark_main(main, "blog");
-    assert!(blog.contains("<p class=\"dropcap-kanzlei dc-W\"><span class=\"dropcap\">W</span>elcome"), "{blog}");
+    assert!(blog.contains("<p class=\"has-dropcap dc-W\"><span class=\"dropcap\">W</span>elcome"), "{blog}");
 }
 
 // ---- the color --------------------------------------------------------------------------------------------
@@ -256,7 +256,7 @@ fn every_product_has_the_color_of_its_pill_and_a_page_of_no_product_the_red() {
     assert_eq!(accent_of("no-such-page"), None);
     // the paragraph carries the name, and the token that holds the color of that name is in flora.css:
     // by day the color of the pill, at night its light edge, and P3 comes from the pass over the site
-    assert!(DOCS.contains("p.dropcap-kanzlei[data-accent] span.dropcap { color: var(--tab-hint); }"));
+    assert!(DOCS.contains("p.has-dropcap[data-accent] span.dropcap { color: var(--tab-hint); }"));
     assert!(DOCS.contains("color: var(--fl-dropcap);"), "the red stays the default");
     for accent in ACCENTS {
         let rule = format!("[data-accent=\"{accent}\"] {{ --tab-acc: var(--site-accent-{accent});");
@@ -275,12 +275,12 @@ fn body_of(html: &str) -> &str {
 }
 
 fn initials(html: &str) -> usize {
-    body_of(html).matches("<p class=\"dropcap-kanzlei ").count()
+    body_of(html).matches("<p class=\"has-dropcap ").count()
 }
 
 fn first_initial(html: &str) -> &str {
     let html = body_of(html);
-    let at = html.find("<p class=\"dropcap-kanzlei ").unwrap_or_else(|| panic!("no initial"));
+    let at = html.find("<p class=\"has-dropcap ").unwrap_or_else(|| panic!("no initial"));
     &html[at..at + html[at..].find('>').unwrap() + 1]
 }
 
@@ -323,7 +323,7 @@ fn the_blog_has_the_red_initial_and_the_donate_page_the_blue_one() {
         let html = crate::docgen::blog::generate_blog_post_html(&post);
         assert_eq!(initials(&html), 1, "{}", post.file_name);
         assert!(!first_initial(&html).contains("data-accent"), "{}: {}", post.file_name, first_initial(&html));
-        assert!(body_of(&html).find("dropcap-kanzlei").unwrap() < html.find("Back to blog").unwrap());
+        assert!(body_of(&html).find("has-dropcap").unwrap() < html.find("Back to blog").unwrap());
     }
     let index = crate::docgen::blog::generate_blog_index();
     assert_eq!(initials(&index), 0, "the list of the posts has no text paragraph of its own");
@@ -343,7 +343,7 @@ fn the_docs_of_storage_and_of_the_sdk_open_with_their_own_color_and_end_with_no_
     // the initial is in the first section, before the second heading
     let storage = body_of(&storage);
     let sections: Vec<usize> = storage.match_indices("<section class=\"pd-section\"").map(|(i, _)| i).collect();
-    let at = storage.find("dropcap-kanzlei").unwrap();
+    let at = storage.find("has-dropcap").unwrap();
     assert!(sections.len() > 1 && at > sections[0] && at < sections[1], "{at} {sections:?}");
     let sdk = crate::docgen::storage_pages::docs::sdk_docs_page(map.product("sdk").unwrap()).unwrap();
     assert_eq!(initials(&sdk), 1);
@@ -376,7 +376,7 @@ fn the_docs_of_an_app_open_in_the_color_of_the_workspace_and_have_no_trailing_na
 
 #[test]
 fn the_line_breaker_leaves_the_paragraph_with_the_initial_to_css_and_nothing_else() {
-    assert!(JUSTIFY.contains("!e.matches('p.dropcap-kanzlei')"));
+    assert!(JUSTIFY.contains("!e.matches('p.has-dropcap')"));
     assert!(!JUSTIFY.contains("first-of-type"));
     assert!(!DOCS.contains("first-of-type") && !DOCS.contains("::first-letter"));
 }
@@ -573,7 +573,7 @@ impl Advances {
 /// space between the words.
 fn initial_paragraph(html: &str) -> (char, Vec<String>) {
     let body = body_of(html);
-    let at = body.find("<p class=\"dropcap-kanzlei ").expect("an initial");
+    let at = body.find("<p class=\"has-dropcap ").expect("an initial");
     let inner = &body[at + body[at..].find('>').unwrap() + 1..at + body[at..].find("</p>").unwrap()];
     let span = "<span class=\"dropcap\">";
     assert!(inner.starts_with(span), "the paragraph opens with the initial: {inner}");
@@ -628,7 +628,7 @@ fn column(width: u32) -> (f64, u32, f64) {
     let container = px_of(&rules, &value(&rules, &chain, "max-width", width).expect("the width of the container"), width);
     chain.push(el("div", &["docs-content"], ""));
     let content = px_of(&rules, &value(&rules, &chain, "max-width", width).expect("the width of the text column"), width);
-    chain.push(el("p", &["dropcap-kanzlei"], ""));
+    chain.push(el("p", &["has-dropcap"], ""));
     let font = px_of(&rules, &value(&rules, &chain, "font-size", width).expect("the size of a paragraph"), width);
     let lines: u32 = value(&rules, &chain, "--dc-lines", width).expect("the lines of the initial").parse().unwrap();
     // the column is the measure, and everything in it has that width
@@ -722,7 +722,7 @@ fn a_paragraph_that_is_one_key_gets_the_initial_of_its_english_and_names_its_key
     let token = make_token("app-x-intro-1", &[], &[], Some("Reader opens books & more."));
     let html = format!("<div class=\"docs-content\">\n<p>{token}</p>\n</div>");
     let out = mark_main(&html, "workspace");
-    assert!(out.contains("<p class=\"dropcap-kanzlei dc-R\""), "{out}");
+    assert!(out.contains("<p class=\"has-dropcap dc-R\""), "{out}");
     assert!(
         out.contains("data-i18n-dc=\"app-x-intro-1\"><span class=\"dropcap\">R</span>eader opens books &amp; more.</p>"),
         "{out}"

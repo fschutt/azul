@@ -186,7 +186,7 @@ fn a_page_without_keys_is_not_changed() {
 
 #[test]
 fn a_dropcap_marker_of_the_generator_counts_as_a_use() {
-    let r = resolved("<p class=\"dropcap-kanzlei dc-S\" data-i18n-dc=\"shell-skip\"><span class=\"dropcap\">S</span>kip</p>");
+    let r = resolved("<p class=\"has-dropcap dc-S\" data-i18n-dc=\"shell-skip\"><span class=\"dropcap\">S</span>kip</p>");
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(r.used.keys.contains("shell-skip"));
     // a key that the files do not define is a mirror whose line is not written yet: the pass says so for an offered page

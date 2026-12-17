@@ -880,7 +880,7 @@ fn the_docs_page_uses_the_product_docs_sidebar_layout_and_clean_title() {
     assert!(html.contains("<a href=\"/apps/review\" aria-current=\"page\">Review</a>"), "{html}");
     // the first paragraph has the initial, in the color of the Workspace
     assert!(
-        html.contains("<p class=\"dropcap-kanzlei dc-O\" data-accent=\"green\"><span class=\"dropcap\">O</span>pen a file.</p>"),
+        html.contains("<p class=\"has-dropcap dc-O\" data-accent=\"green\"><span class=\"dropcap\">O</span>pen a file.</p>"),
         "{html}"
     );
 }
@@ -941,7 +941,7 @@ fn the_docs_page_falls_back_gracefully_without_section_headings() {
     assert!(html.contains("<a href=\"/apps/review\" aria-current=\"page\">Review</a>"), "{html}");
     // the first paragraph has the initial, in the color of the Workspace
     assert!(
-        html.contains("<p class=\"dropcap-kanzlei dc-J\" data-accent=\"green\"><span class=\"dropcap\">J</span>ust a plain paragraph.</p>"),
+        html.contains("<p class=\"has-dropcap dc-J\" data-accent=\"green\"><span class=\"dropcap\">J</span>ust a plain paragraph.</p>"),
         "{html}"
     );
 }

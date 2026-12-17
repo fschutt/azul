@@ -110,7 +110,7 @@ body.docs {
 .docs-content li { margin-bottom: 0.3em; }
 
 /* The initial: the first paragraph of a text opens with a Kanzlei capital (docgen/dropcap.rs gives the paragraph
-   the classes dropcap-kanzlei and dc-<letter>, the accent of the product, and a span around the letter).
+   the classes has-dropcap and dc-<letter>, the accent of the product, and a span around the letter).
 
    One rule at every width. The initial is sized from the line height of its paragraph (1lh), so its ink spans
    exactly --dc-lines lines: its top is level with the capitals of line 1 and its bottom sits on the baseline of line N.
@@ -128,16 +128,16 @@ body.docs {
 
    The color is the one of the product of the page: `data-accent` on the paragraph names it, and --tab-hint holds the
    color of the product by day and its light edge at night (flora.css). A page of no product keeps the red --fl-dropcap. */
-p.dropcap-kanzlei {
+p.has-dropcap {
     --dc-lines: 2;
     --dc-cap: 0.685;
     /* the line height of `.docs-content p`, for the browsers that have no lh unit */
     --line-height: 1.38;
 }
 @media (min-width: 650px) {
-    p.dropcap-kanzlei { --dc-lines: 4; }
+    p.has-dropcap { --dc-lines: 4; }
 }
-p.dropcap-kanzlei span.dropcap {
+p.has-dropcap span.dropcap {
     --dc-ink: 0.8;
     float: left;
     font-family: var(--font-serif);
@@ -149,15 +149,15 @@ p.dropcap-kanzlei span.dropcap {
     line-height: calc(var(--dc-lines) * var(--line-height) * var(--dc-ink) / ((var(--dc-lines) - 1) * var(--line-height) + var(--dc-cap)));
     margin: 0 0.06em 0 -0.02em;
 }
-p.dropcap-kanzlei[data-accent] span.dropcap { color: var(--tab-hint); }
+p.has-dropcap[data-accent] span.dropcap { color: var(--tab-hint); }
 /* The initial stands before a wrapper that held it (dropcap.rs). A word of one letter leaves that wrapper empty, and a
    chip of code with no text is hidden. */
-p.dropcap-kanzlei > span.dropcap + :empty { display: none; }
+p.has-dropcap > span.dropcap + :empty { display: none; }
 /* A paragraph shorter than the initial still makes room for it. */
-p.dropcap-kanzlei { min-height: calc(var(--dc-lines) * var(--line-height) * 1em); }
+p.has-dropcap { min-height: calc(var(--dc-lines) * var(--line-height) * 1em); }
 @supports (height: 1lh) {
-    p.dropcap-kanzlei { min-height: calc(var(--dc-lines) * 1lh); }
-    p.dropcap-kanzlei span.dropcap {
+    p.has-dropcap { min-height: calc(var(--dc-lines) * 1lh); }
+    p.has-dropcap span.dropcap {
         /* In font-size and line-height, lh is the line height of the parent: the paragraph. */
         font-size: calc(((var(--dc-lines) - 1) * 1lh + var(--dc-cap) * 1em) / var(--dc-ink));
         line-height: calc(var(--dc-lines) * 1lh);

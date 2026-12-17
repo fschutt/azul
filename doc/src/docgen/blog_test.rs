@@ -209,7 +209,7 @@ fn the_blog_is_a_page_of_the_root_with_its_posts_below_it_and_no_pill_is_lit() {
         assert!(!html.contains("class=\"fl-beta\""), "{path}: the beta banner is the one of a product");
         // the neutral header: no color of a product on the page
         assert!(!html.contains("<html lang=\"en\" data-accent"), "{path}");
-        assert_eq!(html.matches("<p class=\"dropcap-kanzlei ").count(), usize::from(path != "blog"), "{path}");
+        assert_eq!(html.matches("<p class=\"has-dropcap ").count(), usize::from(path != "blog"), "{path}");
     }
     let post = &pages[1].1;
     assert!(post.contains("<a href=\"/blog\">&larr; Back to blog</a>"), "{post}");

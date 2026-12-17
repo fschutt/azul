@@ -4,7 +4,7 @@
 //! content of a page and puts the initial in it:
 //!
 //! ```text
-//! <p class="dropcap-kanzlei dc-R" data-accent="green"><span class="dropcap">R</span>eader ...</p>
+//! <p class="has-dropcap dc-R" data-accent="green"><span class="dropcap">R</span>eader ...</p>
 //! ```
 //!
 //! The stylesheet `azul-docs.css` sets the geometry. The initial is sized from the line height of the
@@ -72,7 +72,7 @@ static VOID: [&str; 14] = [
 ];
 
 /// The class of the paragraph that has the initial.
-pub static PARAGRAPH_CLASS: &str = "dropcap-kanzlei";
+pub static PARAGRAPH_CLASS: &str = "has-dropcap";
 
 /// The class of the paragraph that names the letter, `dc-R`: the family of the font is picked by it.
 pub fn letter_class(letter: char) -> String {
