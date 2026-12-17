@@ -72,7 +72,7 @@ impl Setup {
     }
 
     fn syncer(&self) -> Syncer<'_> {
-        Syncer { store: &self.store, place: &self.place, drive: &self.drive, bridge: &self.keys.bridge, limits: &self.limits }
+        Syncer { store: &self.store, place: &self.place, drive: &self.drive, limits: &self.limits }
     }
 
     fn publish(&mut self, bytes: &[u8]) {
@@ -231,19 +231,14 @@ fn a_publisher_in_the_place_file_is_checked_from_the_first_version_on() {
 }
 
 #[test]
-fn a_file_that_is_no_container_a_file_for_another_key_and_a_file_too_big_are_refused_and_not_read_again() {
+fn a_file_that_is_no_zip_and_a_file_too_big_are_refused_and_not_read_again() {
     let mut setup = Setup::new();
     setup.publish(b"this is not a container, and it is not small enough to be cut short by the head size alone: ".repeat(200).as_slice());
     let pass = setup.syncer().pass(1, None);
-    assert!(refused(&pass).contains("sdt-reject"), "{}", pass.status.note);
+    assert!(refused(&pass).contains("sdt-zip"), "{}", pass.status.note);
     let ranges = setup.ranges();
     assert_eq!(refused(&setup.syncer().pass(2, None)), refused(&pass));
     assert_eq!(setup.ranges(), ranges);
-
-    let other = keyset();
-    let (bytes, _) = container(&other, SITE, 1, &[("index.html", b"x")]);
-    setup.publish(&bytes);
-    assert!(refused(&setup.syncer().pass(3, None)).contains("sdt-key-no-slot"));
 
     setup.limits.sdt.container_bytes = 100;
     setup.publish_version(1, &[("index.html", b"x")]);

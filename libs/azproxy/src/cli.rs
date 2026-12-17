@@ -14,6 +14,12 @@ use azdrive_cli::{
     upload::S3Opener,
 };
 
+use azlin_sdt::{
+    sdtfile::{self, OpenOptions as SdtOpen, SdtFile},
+    sitemeta::{First as FirstSetting, Kind as SiteKind, Mode as SiteMode, Options as SiteOptions, SiteMeta},
+    FileSource,
+};
+
 use crate::{
     args::{self, Parsed},
     acme, acme_owner, builds, certs, clock, commands,
@@ -26,7 +32,6 @@ use crate::{
     lan,
     limits::Limits,
     machines, networks,
-    package::{self, Recipients, Request},
     packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
@@ -152,7 +157,7 @@ fn serve_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn 
     Ok(exit::OK)
 }
 
-/// `serve --file PATH [--lan] [--port N] [--bind ADDRESS] [--public]`: a page served from this computer for a look, with a throwaway key.
+/// `serve --file PATH [--lan] [--port N] [--bind ADDRESS] [--public]`: a page served from this computer for a look.
 fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write, stop: &AtomicBool) -> Result<i32, Failure> {
     let source = parsed.value("file").unwrap_or_default();
     for flag in ["config", "root", "limit"] {
@@ -186,66 +191,10 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(exit::OK)
 }
 
-/// Makes the file of `folder` for `to`, from the flags that say what goes into it (`package` and `deploy` have the same).
-/// `learned` are the numbers of the versions that the servers hold for the site (a build that this computer did not make).
-#[allow(clippy::too_many_arguments)]
-fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Recipients<'_>, site: Option<&str>, learned: &[u64], err: &mut dyn Write) -> Result<package::Packaged, Failure> {
-    let named = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
-    let block_log2 = parsed
-        .value("block-log2")
-        .map(|text| {
-            text.parse::<u8>()
-                .ok()
-                .filter(|log2| (azlin_sdt::prelude::MIN_BLOCK_LOG2..=azlin_sdt::prelude::MAX_BLOCK_LOG2).contains(log2))
-                .ok_or_else(|| Failure::usage("--block-log2 is a whole number from 18 to 22: 18 is 256 KiB, 22 is 4 MiB, and 20 (1 MiB) is the default"))
-        })
-        .transpose()?;
-    let mut limits = Limits::default();
-    limits.set_all(&parsed.values("limit"))?;
-    let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
-    let home = home_of(env)?;
-    // A site counts its versions: 1, 2, 3. Without --site the version is the time (it rises with every build).
-    let version = match (named, site.filter(|host| crate::store::valid_site_name(host))) {
-        (Some(number), _) => Some(number),
-        (None, Some(host)) => Some(counted_version(&home, host, learned)?),
-        (None, None) => None,
-    };
-    let request = Request { folder: Path::new(folder), out: Path::new(target), to, site, version, name: parsed.value("name"), allow, block_log2, now: env.now };
-    let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
-    for note in &made.notes {
-        let _ = writeln!(err, "azproxy: {note}");
-    }
-    // The list of the builds of the site is what `rollout` and `preview` name a version by. A list that cannot be written is a note, not a failure: the file is made.
-    if let Some(host) = site.filter(|host| crate::store::valid_site_name(host)) {
-        if let Err(failure) = builds::record(&home, host, builds::Build { version: made.version, root: made.root, time: env.now }) {
-            let _ = writeln!(err, "azproxy: the build is not in the list of builds of {host} ({}): azproxy rollout cannot name it", failure.message);
-        }
-    }
-    Ok(made)
-}
-
 /// The next number of a site: one more than the highest that this computer built or that a server holds, 1 for a new site.
 fn counted_version(home: &Home, host: &str, learned: &[u64]) -> Result<u64, Failure> {
     let built = builds::read(home, host)?.iter().map(|build| build.version).max();
     Ok(learned.iter().copied().chain(built).max().map_or(1, |top| top.saturating_add(1)))
-}
-
-/// The numbers of the versions of `site` that the servers of the network hold, and the number of the live one; nothing when
-/// they cannot be asked (the list of this computer is then all there is to count from).
-fn learned_versions(scoped: &Parsed, env: &Env, site: &str) -> (Vec<u64>, Option<u64>) {
-    let mut servers = Servers::new(scoped, env);
-    let Ok(listing) = servers.listing() else { return (Vec::new(), None) };
-    let numbers = listing.versions_of(site).map(|versions| versions.iter().map(|one| one.version).collect()).unwrap_or_default();
-    (numbers, listing.held(site).and_then(|(row, _)| row.live.as_ref().map(|live| live.version)))
-}
-
-/// The line that says what was made.
-fn packaged_line(folder: &str, to: Recipients<'_>, made: &package::Packaged) -> String {
-    let who = match to {
-        Recipients::Proxy(_) => String::new(),
-        Recipients::Network(network) => format!(" for the network {network} ({}, epoch {})", if made.proxies == 1 { "1 proxy".to_string() } else { format!("{} proxies", made.proxies) }, made.epoch),
-    };
-    format!("packaged {folder}{who}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n", made.files, made.bytes, made.version, &azlin_sdt::text::hex(&made.root)[..16], azlin_sdt::text::hex(&made.publisher))
 }
 
 /// The site a command that works on a network needs.
@@ -268,138 +217,373 @@ fn need_ssh() -> Result<(), Failure> {
     Err(no_ssh())
 }
 
-/// The network and the site of a deploy: what was said, else what is remembered for the folder, else the one network there is.
-/// Also what is remembered for the site, when something is.
-fn deploy_target(home: &Home, parsed: &Parsed, folder: &str) -> Result<(String, String, Option<folders::Binding>), Failure> {
-    let bound = folders::of_folder(home, Path::new(folder))?;
-    let site = match (parsed.has("site"), bound.as_slice()) {
-        (true, _) => site_of("deploy", parsed)?.to_string(),
-        (false, [one]) => one.host.clone(),
-        (false, []) => return Err(Failure::usage("deploy: say the site: --site HOST (after the first deploy azproxy remembers it for this folder)")),
-        (false, many) => return Err(Failure::usage(format!("deploy: this folder was deployed as more than one site ({}): say which with --site HOST", many.iter().map(|one| one.host.as_str()).collect::<Vec<_>>().join(", ")))),
-    };
-    let binding = match bound.into_iter().find(|one| one.host == site) {
-        Some(binding) => Some(binding),
-        None => folders::read(home, &site)?,
-    };
+/// Where a deploy of `host` goes: what `--network`, `--proxy` or `--root` said, else the network that is remembered for the site,
+/// else the only network there is. The flags are in the returned words, so that the listing and the records that follow reach the
+/// same servers. Also what is remembered for the site, when it is the same network.
+fn deploy_scope(home: &Home, parsed: &Parsed, host: &str) -> Result<(Parsed, Option<folders::Binding>), Failure> {
+    if [parsed.has("network"), parsed.has("proxy"), parsed.has("root")].iter().filter(|given| **given).count() > 1 {
+        return Err(Failure::usage("deploy: give --proxy, --network or --root, only one of them"));
+    }
+    if parsed.has("proxy") || parsed.has("root") {
+        return Ok((parsed.clone(), None));
+    }
+    let binding = folders::read(home, host)?;
     let network = match (parsed.value("network"), &binding) {
         (Some(network), _) => network.to_string(),
         (None, Some(binding)) => binding.network.clone(),
-        (None, None) => {
-            let names = home.network_names();
-            match names.as_slice() {
-                [one] => one.clone(),
-                [] => return Err(Failure::usage("deploy: there is no network yet. Make one: azproxy network create main PROXY... (azproxy install --ssh USER@HOST adds a server)")),
-                many => return Err(Failure::usage(format!("deploy: say which network: --network NAME (the networks: {})", many.join(", ")))),
-            }
-        }
+        (None, None) => match home.network_names().as_slice() {
+            [one] => one.clone(),
+            [] => return Err(Failure::usage("deploy: there is no network yet. Make one: azproxy network create main PROXY... (azproxy install --ssh USER@HOST adds a server), or say the server: --proxy NAME")),
+            many => return Err(Failure::usage(format!("deploy: say which network: --network NAME (the networks: {})", many.join(", ")))),
+        },
     };
-    Ok((network, site, binding))
+    let scoped = if parsed.has("network") { parsed.clone() } else { parsed.with("network", &network) };
+    Ok((scoped, binding.filter(|one| one.network == network)))
 }
 
-/// Switches the site to the mode staged on every server of the network, so that the next version is kept back until a rollout
+/// Switches the site to the mode staged on every server of the network, so that the next version is kept back until a share
 /// says who sees it. The version that is live stays live. `true` when every server took the record; a server that did not is a
 /// sentence on `err`.
-fn stage_site(env: &Env, home: &Home, network: &str, site: &str, err: &mut dyn Write) -> Result<bool, Failure> {
-    let net = networks::members_of(home, network)?;
+fn stage_site(env: &Env, home: &Home, scoped: &Parsed, site: &str, err: &mut dyn Write) -> Result<bool, Failure> {
+    let aims = aims_of("deploy", scoped, home)?;
     let mut all = true;
-    for name in &net.members {
-        let record = home.record(name)?;
-        let aim = Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.clone(), root: None, proxy: Some(name.clone()) };
+    for aim in &aims {
         let body = Body::Page { host: site.to_string(), state: PageState::Staged };
         let mut sink: Vec<u8> = Vec::new();
-        if let Err(failure) = send_records_to(None, env, &aim, home, vec![body], false, &mut sink, err) {
-            let _ = writeln!(err, "azproxy: {name}: the mode staged was not set: {}", failure.message);
+        if let Err(failure) = send_records_to(None, env, aim, home, vec![body], false, &mut sink, err) {
+            let _ = writeln!(err, "azproxy: {}: the mode staged was not set: {}", aim.label, failure.message);
             all = false;
         }
     }
     Ok(all)
 }
 
+/// What a deploy looks at first: the folder (its `sdt.toml` as the author wrote it) or the file (opened, nothing sent yet).
+enum Subject {
+    Folder(PathBuf, Box<SiteMeta>),
+    File(Box<SdtFile>),
+}
+
+impl Subject {
+    fn meta(&self) -> &SiteMeta {
+        match self {
+            Self::Folder(_, meta) => meta,
+            Self::File(file) => &file.meta,
+        }
+    }
+}
+
+/// The version of this program, for `min_azproxy`.
+const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn look_at(path: &str, limits: &Limits) -> Result<Subject, Failure> {
+    let target = Path::new(path);
+    if target.is_dir() {
+        let authored = azlin_sdt::pack::read_authored(target, &limits.sdt).map_err(|error| packager::failure(&error))?;
+        let options = SiteOptions { mode: SiteMode::Author, program_version: PROGRAM_VERSION.to_string() };
+        let meta = azlin_sdt::sitemeta::parse(&authored, &options, &limits.sdt).map_err(|error| packager::failure_of(path, &error))?;
+        return Ok(Subject::Folder(target.to_path_buf(), Box::new(meta)));
+    }
+    if !target.exists() {
+        return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an sdt.toml, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
+    }
+    if crate::adopt::first_form(target) {
+        return Err(Failure::new(exit::REFUSED, "sdt-old-form", format!("{path} is a file of the first form. Make the zip form of it: azproxy package {path} NEW.sdt --site HOST")));
+    }
+    let source = FileSource::open(target).map_err(|error| packager::failure_of(path, &error))?;
+    let options = SdtOpen { limits: limits.sdt.clone(), program_version: PROGRAM_VERSION.to_string(), publisher: None };
+    let file = sdtfile::open(&source, &options).map_err(|error| packager::failure_of(path, &error))?;
+    // The file is read back on this computer before anything is sent: a file that does not match its own list is not put on a server.
+    file.verify_all(&source, |_, _| Ok(())).map_err(|error| packager::failure_of(path, &error))?;
+    Ok(Subject::File(Box::new(file)))
+}
+
+/// What the servers of one scope said about the sites, asked once for each scope.
+#[derive(Default)]
+struct Asked {
+    scopes: Vec<(String, Option<sitelist::Listing>)>,
+}
+
+impl Asked {
+    fn listing(&mut self, scoped: &Parsed, env: &Env) -> Option<&sitelist::Listing> {
+        let words = scope_words(scoped);
+        if !self.scopes.iter().any(|(known, _)| *known == words) {
+            self.scopes.push((words.clone(), site_listing(scoped, env, None).ok().map(|(listing, _, _)| listing)));
+        }
+        self.scopes.iter().find(|(known, _)| *known == words).and_then(|(_, listing)| listing.as_ref())
+    }
+}
+
+/// One site of a deploy: where it goes and what the servers say about it now.
+struct Target {
+    host: String,
+    scoped: Parsed,
+    binding: Option<folders::Binding>,
+    /// What the servers said about the site before the file was sent; `None` when they could not be asked or do not have it.
+    held: Option<sitelist::SiteInfo>,
+    /// The mode of the site: `New` when no server has it yet.
+    standing: folders::Staging,
+}
+
+fn standing_of(binding: Option<&folders::Binding>, held: Option<&sitelist::SiteInfo>) -> folders::Staging {
+    match (held, binding) {
+        (Some(row), _) if row.mode == "staged" => folders::Staging::Staged,
+        (Some(_), Some(one)) if one.staging == folders::Staging::New => folders::Staging::New,
+        (Some(_), _) => folders::Staging::Auto,
+        (None, Some(one)) => one.staging,
+        (None, None) => folders::Staging::New,
+    }
+}
+
+/// The share of a deploy of this site that is refused before anything is built or sent.
+fn check_share(target: &Target, percent: u8) -> Result<(), Failure> {
+    let scope = scope_words(&target.scoped);
+    let host = &target.host;
+    if target.standing == folders::Staging::Auto && percent < 100 {
+        return Err(Failure::new(exit::REFUSED, "site-mode-auto", format!("{host} is in the mode auto, where a file goes live at once and a share below 100 has no meaning: azproxy site mode {host} staged{scope}")));
+    }
+    if target.standing == folders::Staging::Staged && percent < 100 && target.held.as_ref().is_some_and(|row| row.live.is_none()) {
+        return Err(Failure::new(exit::REFUSED, "nothing-live", format!("{host} has no live version yet, so there is none for the rest of the visitors: the first version goes to everybody with --percent 100")));
+    }
+    Ok(())
+}
+
+/// The hosts of the file that this deploy is for: all of them, or the one that `--site` names.
+fn hosts_of(parsed: &Parsed, hosts: &[String], path: &str) -> Result<Vec<String>, Failure> {
+    let Some(site) = parsed.value("site") else { return Ok(hosts.to_vec()) };
+    if hosts.iter().any(|host| host == site) {
+        return Ok(vec![site.to_string()]);
+    }
+    Err(Failure::usage(format!("deploy: {site} is not one of the hosts of {path} ({}): the hosts are written in sdt.toml, [site] hosts", hosts.join(", "))))
+}
+
+/// What the sites of one file share.
+struct Job<'a> {
+    parsed: &'a Parsed,
+    env: &'a Env,
+    home: &'a Home,
+    limits: &'a Limits,
+    file: &'a Path,
+    version: u64,
+    build: [u8; 32],
+    percent: Option<u8>,
+    first_staged: bool,
+    folder: Option<PathBuf>,
+}
+
 fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("deploy: the folder is needed. Try: azproxy help deploy"))?;
-    if !parsed.has("no-push") {
+    let percent_flag = parsed.value("percent").map(percent_of).transpose()?;
+    match parsed.positionals.first() {
+        None => roll_out(parsed, env, percent_flag.unwrap_or(100), out, err),
+        Some(path) => deploy_build(parsed, env, path, percent_flag, out, err),
+    }
+}
+
+/// `deploy FOLDER` and `deploy FILE.sdt`: package when it is a folder, put the file on the servers, and sign the share.
+fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    if !parsed.has("root") {
         need_ssh()?;
     }
-    let home = home_of(env)?;
-    let (network, site, remembered) = deploy_target(&home, parsed, folder)?;
-    let target = match parsed.value("out") {
-        Some(file) => file.to_string(),
-        None if parsed.has("no-push") => return Err(Failure::usage("deploy --no-push: say where the file goes: --out FILE")),
-        // Without --out the file is kept as the newest build of the site, in the folder of azproxy.
-        None => {
-            let kept = home.build_file(&site);
+    let subject = look_at(path, &limits)?;
+    let meta = subject.meta();
+    if meta.site.kind == SiteKind::Wasix {
+        return Err(Failure::new(exit::REFUSED, "sdt-kind-wasix", "kind wasix needs the app runner on this proxy; this proxy serves static sites"));
+    }
+    if matches!(subject, Subject::File(_)) && parsed.has("version") {
+        return Err(Failure::usage("deploy: the version of a file is written in it. --version names the number of a build made from a folder, or the version that --percent gives a share to"));
+    }
+    if matches!(subject, Subject::File(_)) && parsed.has("allow") {
+        return Err(Failure::usage("deploy: --allow goes with a folder: the file is made already"));
+    }
+    let hosts = hosts_of(parsed, &meta.site.hosts, path)?;
+    let percent = percent_flag.or(meta.deploy.percent);
+    let first_staged = meta.deploy.first == FirstSetting::Staged;
+    // The servers are asked what they hold before anything is built, so that a share they cannot take is refused first and a
+    // version that a server holds from another computer is counted.
+    let mut asked = Asked::default();
+    let mut targets: Vec<Target> = Vec::with_capacity(hosts.len());
+    let mut learned: Vec<u64> = Vec::new();
+    for host in &hosts {
+        let (scoped, binding) = deploy_scope(&home, parsed, host)?;
+        let held = asked.listing(&scoped, env).and_then(|listing| listing.held(host).map(|(row, _)| row.clone()));
+        if let Some(listing) = asked.listing(&scoped, env) {
+            if Some(host) == meta.site.hosts.first() {
+                learned = listing.versions_of(host).map(|versions| versions.iter().map(|one| one.version).collect()).unwrap_or_default();
+            }
+        }
+        let standing = standing_of(binding.as_ref(), held.as_ref());
+        let target = Target { host: host.clone(), scoped, binding, held, standing };
+        check_share(&target, percent.unwrap_or(100))?;
+        targets.push(target);
+    }
+    let (file, folder, version, build) = match &subject {
+        Subject::Folder(folder, _) => {
+            let first = meta.site.hosts.first().ok_or_else(|| Failure::new(exit::REFUSED, "sdt-toml-hosts", "sdt.toml [site] hosts names no host: write the host of the site, for example hosts = [\"pages.example.org\"]"))?;
+            let kept = home.build_file(first);
             if let Some(parent) = kept.parent() {
                 azdrive_cli::tools::perm::make_private_dir(parent)?;
             }
-            kept.display().to_string()
-        }
-    };
-    let net = networks::members_of(&home, &network)?;
-    let before = builds::read(&home, &site)?.last().map(|build| build.version);
-    let to = Recipients::Network(&network);
-    let (learned, live_now) = if parsed.has("no-push") { (Vec::new(), None) } else { learned_versions(&parsed.with("network", &network), env, &site) };
-    let before = live_now.or(before);
-    let made = make_package(parsed, env, folder, &target, to, Some(&site), &learned, err)?;
-    say(out, &packaged_line(folder, to, &made))?;
-    let folder_path = folders::normal(Path::new(folder));
-    let mut binding = match remembered {
-        // Another network has other servers: they are not in the mode staged yet.
-        Some(mut binding) => {
-            if binding.network != network {
-                binding.staging = folders::Staging::New;
-                binding.network.clone_from(&network);
+            let version = match parsed.value("version") {
+                Some(text) => text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))?,
+                None => counted_version(&home, first, &learned)?,
+            };
+            let allow: Vec<String> = parsed.values("allow").iter().map(|word| (*word).to_string()).collect();
+            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now };
+            let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
+            for note in &built.notes {
+                let _ = writeln!(err, "azproxy: {note}");
             }
-            binding.folder = folder_path;
-            binding
+            for warning in &built.made.warnings {
+                let _ = writeln!(err, "azproxy: warning: {warning}");
+            }
+            say(out, &packager::made_text(path, &kept.display().to_string(), &built.made, false))?;
+            (kept, Some(folders::normal(folder)), built.made.version, built.made.build_id)
         }
-        None => folders::Binding { host: site.clone(), network: network.clone(), folder: folder_path, staging: folders::Staging::New },
+        Subject::File(opened) => {
+            let generated = opened.meta.generated.as_ref().ok_or_else(|| Failure::new(exit::REFUSED, "sdt-not-built", format!("{path} has no [build] table: it is not made by azproxy package")))?;
+            (PathBuf::from(path), None, generated.version, opened.build_id)
+        }
     };
-    if let Err(failure) = folders::write(&home, &binding) {
-        let _ = writeln!(err, "azproxy: this folder is not remembered for {site} ({}): the next deploy needs --site {site} and --network {network}", failure.message);
+    let job = Job { parsed, env, home: &home, limits: &limits, file: &file, version, build, percent, first_staged, folder };
+    let mut first_failure = exit::OK;
+    for target in &targets {
+        let status = deploy_site(&job, target, out, err)?;
+        if status != exit::OK && first_failure == exit::OK {
+            first_failure = status;
+        }
     }
-    if parsed.has("no-push") {
-        next_line(out, &format!("azproxy push {target} --network {network} --site {site}"))?;
+    Ok(first_failure)
+}
+
+/// Puts the file on every server of the scope of `target`.
+fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let host = target.host.as_str();
+    let scoped = &target.scoped;
+    let file = job.file.display().to_string();
+    let limit_args = job.parsed.values("limit");
+    if let Some(root) = scoped.value("root") {
+        let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+        let store = pick_site(&proxy, Some(host), true, job.limits)?;
+        push::accept_report(&store, job.limits, job.env.now, job.file, staged, out)?;
         return Ok(exit::OK);
     }
-    let mut limits = Limits::default();
-    limits.set_all(&parsed.values("limit"))?;
-    let limit_args = parsed.values("limit");
-    let status = networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(&site), &target, &limits, &limit_args, env, out, err));
+    if let Some(name) = scoped.value("proxy") {
+        return push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err);
+    }
+    let network = scoped.value("network").unwrap_or_default();
+    let net = networks::members_of(job.home, network)?;
+    Ok(networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)))
+}
+
+/// The version that the rest of the visitors keep: the live one, or the old one of the share that is on.
+fn old_root_of(job: &Job<'_>, target: &Target) -> Result<(Option<u64>, [u8; 32]), Failure> {
+    let refused = |why: String| Failure::new(exit::REFUSED, "nothing-to-roll-out", format!("deploy: {why}"));
+    let row = match &target.held {
+        Some(row) => row.clone(),
+        None => {
+            let mut servers = Servers::new(&target.scoped, job.env);
+            servers.held("deploy", &target.host)?
+        }
+    };
+    let one = row.default_old().map_err(refused)?;
+    Ok((Some(one.version), root_of_ref("deploy", &one)?))
+}
+
+/// The words for a version that has a number.
+fn version_word(number: Option<u64>) -> String {
+    number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"))
+}
+
+/// Puts the file of the job on the servers of one site and gives the new version its share.
+fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let host = target.host.as_str();
+    let scoped = &target.scoped;
+    let scope = scope_words(scoped);
+    let version = job.version;
+    let share = job.percent.unwrap_or(100);
+    let staged_first = target.standing == folders::Staging::New && job.first_staged;
+    let status = push_all(job, target, staged_first, out, err)?;
     if status != exit::OK {
-        next_line(out, &format!("azproxy status --network {network}   (then deploy again: a server that has the file takes it as it is)"))?;
+        next_line(out, &format!("azproxy status{scope}   (then deploy again: a server that has the file takes it as it is)"))?;
         return Ok(status);
     }
-    // The first version of a site goes live at once. From then on the site is kept in the mode staged: a new version waits on the
-    // servers until a rollout names who sees it, and the version that is live keeps answering (no 503). A site that its owner
-    // set to auto is left as it is.
-    match binding.staging {
-        folders::Staging::Staged => {
-            let old = before.map_or_else(String::new, |old| format!(" --old {old}"));
-            let still = before.map_or_else(String::new, |old| format!("; visitors still see version {old}"));
-            say(out, &format!("{site}: version {} is on every server and nobody sees it yet{still}\nTo give it to 5 percent of the visitors: azproxy rollout 5 --site {site} --version {}{old} --network {network}\n", made.version, made.version))?;
-            next_line(out, &format!("azproxy preview --site {site} --version {} --network {network}", made.version))?;
+    let mut standing = target.standing;
+    let mut result = exit::OK;
+    match target.standing {
+        folders::Staging::New if staged_first => {
+            standing = folders::Staging::Staged;
+            say(out, &format!("{host}: version {version} is on every server and nobody sees it yet (sdt.toml says [deploy] first = \"staged\")\n"))?;
+            next_line(out, &format!("azproxy deploy --percent 100 --site {host}{scope}"))?;
+        }
+        folders::Staging::New => {
+            if share < 100 {
+                say(out, &format!("{host}: the first version of a site goes to everybody: there is no older version for the rest\n"))?;
+            }
+            // The first version goes live at once. From then on the site is kept in the mode staged: a new version waits on the
+            // servers until a share names who sees it, and the version that is live keeps answering. A site that its owner set
+            // to auto is left as it is.
+            match stage_site(job.env, job.home, scoped, host, err) {
+                Ok(true) => {
+                    standing = folders::Staging::Staged;
+                    say(out, &format!("{host}: version {version} is live for everybody. From now on the site is in the mode staged: a new version is put on the servers and gets the share that --percent says\n"))?;
+                    next_line(out, &format!("azproxy site list{scope}"))?;
+                }
+                Ok(false) | Err(_) => {
+                    say(out, &format!("{host}: version {version} is live for everybody, and the mode staged could not be set on every server\n"))?;
+                    next_line(out, &format!("azproxy site mode {host} staged{scope}"))?;
+                }
+            }
         }
         folders::Staging::Auto => {
-            say(out, &format!("{site}: version {} is live (the site is in the mode auto: a new version goes live at once)\n", made.version))?;
-            next_line(out, &format!("azproxy site list --network {network}"))?;
+            say(out, &format!("{host}: version {version} is live for everybody (the site is in the mode auto: a new version goes live at once)\n"))?;
+            next_line(out, &format!("azproxy site list{scope}"))?;
         }
-        folders::Staging::New => match stage_site(env, &home, &network, &site, err) {
-            Ok(true) => {
-                binding.staging = folders::Staging::Staged;
-                if let Err(failure) = folders::write(&home, &binding) {
-                    let _ = writeln!(err, "azproxy: {}", failure.message);
-                }
-                say(out, &format!("{site}: version {} is live. From now on the site is in the mode staged: a new version is kept on the servers and nobody sees it until you roll it out\n", made.version))?;
-                next_line(out, &format!("azproxy site list --network {network}"))?;
+        folders::Staging::Staged => {
+            let live = target.held.as_ref().and_then(|row| row.live.clone());
+            let live_root = live.as_ref().and_then(|one| azlin_sdt::text::unhex::<32>(&one.root));
+            if share == 100 && live_root == Some(job.build) {
+                say(out, &format!("{host}: version {version} is live for everybody already\n"))?;
+                next_line(out, &format!("azproxy site list{scope}"))?;
+                return Ok(exit::OK);
             }
-            Ok(false) | Err(_) => {
-                say(out, &format!("{site}: version {} is live, and the mode staged could not be set on every server\n", made.version))?;
-                next_line(out, &format!("azproxy site mode {site} staged --network {network}"))?;
+            let (old_number, old) = if share == 100 { (None, None) } else { old_root_of(job, target).map(|(number, root)| (number, Some(root)))? };
+            if old == Some(job.build) {
+                return Err(Failure::usage(format!("deploy: version {version} is the version that the rest of the visitors keep: give another --percent, or deploy a changed folder")));
             }
-        },
+            let aims = aims_of("deploy", scoped, job.home)?;
+            result = send_records_each(scoped, job.env, &aims, job.home, &[Body::Rollout { host: host.to_string(), new: job.build, old, percent: share }], false, out, err)?;
+            let (new_name, old_name) = (format!("v{version}"), version_word(old_number));
+            say(
+                out,
+                &match share {
+                    100 => format!("{host}: {new_name} is live for everybody\n"),
+                    0 => format!("{host}: {new_name} is on the servers and nobody sees it yet; everybody still sees {old_name}\n"),
+                    _ => format!("{host}: {new_name} to {share} of every 100 visitors, {old_name} to the rest\n"),
+                },
+            )?;
+            match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > share) {
+                Some(step) if share > 0 => next_line(out, &format!("azproxy deploy --percent {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
+                None if share == 100 => next_line(out, &format!("azproxy site list{scope}"))?,
+                _ => next_line(out, &format!("azproxy preview --site {host}{scope}   (to look at it before anybody else does)"))?,
+            }
+        }
     }
-    Ok(status)
+    remember(job, target, standing, err);
+    Ok(result)
+}
+
+/// Remembers the folder, the site and the network, so that the next deploy in that folder needs neither flag.
+fn remember(job: &Job<'_>, target: &Target, standing: folders::Staging, err: &mut dyn Write) {
+    let Some(network) = target.scoped.value("network") else { return };
+    let folder = job.folder.clone().or_else(|| target.binding.as_ref().map(|one| one.folder.clone())).unwrap_or_else(|| folders::normal(job.file.parent().unwrap_or_else(|| Path::new("."))));
+    let binding = folders::Binding { host: target.host.clone(), network: network.to_string(), folder, staging: standing };
+    if let Err(failure) = folders::write(job.home, &binding) {
+        let host = &target.host;
+        let _ = writeln!(err, "azproxy: this folder is not remembered for {host} ({}): the next deploy needs --site {host} and --network {network}", failure.message);
+    }
 }
 
 /// The bytes of a certificate chain and its key from the files that were named.
@@ -867,34 +1051,49 @@ fn install_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write, _err: &mu
     Err(no_ssh())
 }
 
-fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let place_file = parsed.positionals.first().ok_or_else(|| Failure::usage("connect: the place file is needed. Try: azproxy help connect"))?;
-    if parsed.has("pin-owner") && parsed.has("publisher") {
-        return Err(Failure::usage("connect: give --pin-owner or --publisher, not both"));
-    }
-    let publisher = match (parsed.has("pin-owner"), parsed.value("publisher")) {
-        (true, _) => {
-            let owner = home_of(env)?.owner_keys(false)?;
+/// What the proxy of a connect is tied to: the key that `--publisher` names, none with `--no-pin`, else the owner key of this
+/// computer (made when there is none, as `package` makes it).
+fn pinned_publisher(parsed: &Parsed, env: &Env, err: &mut dyn Write) -> Result<Option<[u8; 32]>, Failure> {
+    match (parsed.has("no-pin"), parsed.value("publisher")) {
+        (false, None) => {
+            let owner = home_of(env)?.owner_keys(true)?;
             for note in &owner.notes {
                 let _ = writeln!(err, "azproxy: {note}");
             }
-            Some(owner.publisher())
+            Ok(Some(owner.publisher()))
         }
-        (false, Some(text)) => Some(connect::parse_publisher(text)?),
-        (false, None) => None,
-    };
+        (false, Some(text)) => Ok(Some(connect::parse_publisher(text)?)),
+        (true, _) => {
+            let _ = writeln!(err, "azproxy: no key is pinned: the proxy takes the key that signed the first file it sees, and refuses a file that another key signed after that");
+            Ok(None)
+        }
+    }
+}
+
+fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let place_file = parsed.positionals.first().ok_or_else(|| Failure::usage("connect: the place file is needed. Try: azproxy help connect"))?;
+    if parsed.has("no-pin") && parsed.has("publisher") {
+        return Err(Failure::usage("connect: give --publisher KEY or --no-pin, not both"));
+    }
+    if let Some(text) = parsed.value("publisher") {
+        connect::parse_publisher(text)?;
+    }
     match (parsed.value("proxy"), parsed.value("root")) {
         (Some(_), Some(_)) => Err(Failure::usage("connect: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("connect: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
+            let publisher = pinned_publisher(parsed, env, err)?;
             let bundle = prepare(Path::new(place_file), &store.drive_file(), env.now, publisher)?;
             connect_local(&store, &bundle)?;
             say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.root().display()))?;
             Ok(exit::OK)
         }
-        (Some(name), None) => connect_proxy(name, parsed.value("site"), Path::new(place_file), publisher, env, out, err),
+        (Some(name), None) => {
+            let publisher = pinned_publisher(parsed, env, err)?;
+            connect_proxy(name, parsed.value("site"), Path::new(place_file), publisher, env, out, err)
+        }
     }
 }
 
@@ -957,46 +1156,19 @@ fn follow_proxy(_name: &str, _site: Option<&str>, _bundle: &connect::Bundle, _en
     Err(no_ssh())
 }
 
-fn push_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("push: the file is needed. Try: azproxy help push"))?;
-    let mut limits = Limits::default();
-    limits.set_all(&parsed.values("limit"))?;
-    if let Some(network) = parsed.value("network") {
-        if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
-            return Err(Failure::usage("push: give --proxy, --network or --root, only one of them"));
-        }
-        let site = site_of("push", parsed)?;
-        need_ssh()?;
-        let net = networks::members_of(&home_of(env)?, network)?;
-        let limit_args = parsed.values("limit");
-        return Ok(networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(site), file, &limits, &limit_args, env, out, err)));
-    }
-    match (parsed.value("proxy"), parsed.value("root")) {
-        (Some(_), Some(_)) => Err(Failure::usage("push: give --proxy or --root, not both")),
-        (None, None) => Err(Failure::usage("push: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
-        (None, Some(root)) => {
-            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
-            let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
-            push::accept_report(&store, &limits, env.now, Path::new(file), out)?;
-            Ok(exit::OK)
-        }
-        (Some(name), None) => push_proxy(name, parsed.value("site"), file, &limits, &parsed.values("limit"), env, out, err),
-    }
-}
-
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], staged: bool, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = CliSsh::default();
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
-    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, &mut azul_crypto::rng::OsRng, out, err)?;
+    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, staged, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
 #[allow(clippy::too_many_arguments)]
-fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _staged: bool, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -1005,7 +1177,7 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     let (config, proxy) = resolve(parsed)?;
     let limits = limits_of(parsed, &config)?;
     let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
-    push::accept_report(&store, &limits, env.now, Path::new(file), out)?;
+    push::accept_report(&store, &limits, env.now, Path::new(file), parsed.has("staged"), out)?;
     Ok(exit::OK)
 }
 
@@ -1358,9 +1530,9 @@ fn build_number(command: &str, flag: &str, text: &str) -> Result<u64, Failure> {
     text.parse().map_err(|_| Failure::usage(format!("{command}: --{flag} is the number of a build, a whole number")))
 }
 
-/// The share of a rollout: a whole number from 0 to 100, with or without a `%`.
+/// The share of a deploy: a whole number from 0 to 100, with or without a `%`.
 fn percent_of(text: &str) -> Result<u8, Failure> {
-    text.strip_suffix('%').unwrap_or(text).parse::<u8>().ok().filter(|percent| *percent <= 100).ok_or_else(|| Failure::usage("rollout: the share is a whole number from 0 to 100"))
+    text.strip_suffix('%').unwrap_or(text).parse::<u8>().ok().filter(|percent| *percent <= 100).ok_or_else(|| Failure::usage("deploy: --percent is a whole number from 0 to 100, with or without a %"))
 }
 
 /// What a command that signs a rollout, a preview or a way back was not told, found out from the folder it is run in and from
@@ -1462,43 +1634,43 @@ fn root_of_ref(command: &str, one: &sitelist::VersionRef) -> Result<[u8; 32], Fa
     azlin_sdt::text::unhex::<32>(&one.root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", format!("{command}: a server named the version {} with a root that is no hash", one.version)))
 }
 
-fn rollout_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let text = parsed.positionals.first().ok_or_else(|| Failure::usage("rollout: the share is needed, a whole number from 0 to 100. Try: azproxy help rollout"))?;
-    let percent = percent_of(text)?;
+/// `deploy --percent N` with no folder and no file: gives the share to the version that is on the servers already (the newest staged
+/// one, or the one `--version` names).
+fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let told = parsed;
-    let parsed = &pointed("rollout", told, &home)?;
+    let parsed = &pointed("deploy", told, &home)?;
     let mut servers = Servers::new(parsed, env);
     let host = match parsed.value("site") {
-        Some(host) => host_of_site("rollout", host)?.to_string(),
-        None => servers.only_site("rollout")?,
+        Some(host) => host_of_site("deploy", host)?.to_string(),
+        None => servers.only_site("deploy")?,
     };
-    let number = |flag: &str| parsed.value(flag).map(|text| build_number("rollout", flag, text)).transpose();
+    let number = |flag: &str| parsed.value(flag).map(|text| build_number("deploy", flag, text)).transpose();
     let (named_new, named_old) = (number("version")?, number("old")?);
     // What was not named is what the servers hold: the version that is staged, and the one that is live.
-    let row = if named_new.is_none() || (named_old.is_none() && percent < 100) { Some(servers.held("rollout", &host)?) } else { None };
-    let refused = |why: String| Failure::new(exit::REFUSED, "nothing-to-roll-out", format!("rollout: {why}"));
+    let row = if named_new.is_none() || (named_old.is_none() && percent < 100) { Some(servers.held("deploy", &host)?) } else { None };
+    let refused = |why: String| Failure::new(exit::REFUSED, "nothing-to-roll-out", format!("deploy: {why}"));
     let (new_number, new) = match (named_new, &row) {
         (Some(number), _) => (Some(number), servers.root_of(&home, &host, number)?),
         (None, Some(row)) => {
             let one = row.default_new().map_err(refused)?;
-            (Some(one.version), root_of_ref("rollout", &one)?)
+            (Some(one.version), root_of_ref("deploy", &one)?)
         }
-        (None, None) => return Err(Failure::usage("rollout: say the version that gets the share: --version N. Try: azproxy help rollout")),
+        (None, None) => return Err(Failure::usage("deploy: say the version that gets the share: --version N. Try: azproxy help deploy")),
     };
     let (old_number, old) = match (named_old, &row, percent) {
         (Some(number), _, _) => (Some(number), Some(servers.root_of(&home, &host, number)?)),
         (None, _, 100) => (None, None),
         (None, Some(row), _) => {
             let one = row.default_old().map_err(refused)?;
-            (Some(one.version), Some(root_of_ref("rollout", &one)?))
+            (Some(one.version), Some(root_of_ref("deploy", &one)?))
         }
-        (None, None, _) => return Err(Failure::usage("rollout: below 100% the rest of the visitors get an old version: name it with --old N")),
+        (None, None, _) => return Err(Failure::usage("deploy: below 100% the rest of the visitors get an old version: name it with --old N")),
     };
     if old == Some(new) {
-        return Err(Failure::usage("rollout: --version and --old are the same build"));
+        return Err(Failure::usage("deploy: --version and --old are the same build"));
     }
-    let aims = aims_of("rollout", parsed, &home)?;
+    let aims = aims_of("deploy", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old, percent }], false, out, err)?;
     if parsed.value("out").is_none() {
         let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
@@ -1513,7 +1685,7 @@ fn rollout_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         )?;
         let scope = scope_words(told);
         match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > percent) {
-            Some(step) if percent > 0 => next_line(out, &format!("azproxy rollout {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
+            Some(step) if percent > 0 => next_line(out, &format!("azproxy deploy --percent {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
             _ => next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?,
         }
     }
@@ -1807,14 +1979,12 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "install" => install_command(&parsed, env, out, err),
         "connect" => connect_command(&parsed, env, out, err),
         "follow" => follow_command(&parsed, env, out, err),
-        "push" => push_command(&parsed, env, out, err),
         "accept" => accept_command(&parsed, env, out),
         "trust" => trust_command(&parsed, out),
         "apply" => apply_command(&parsed, env, out),
         "control-key" => control_key_command(env, out, err),
         "control-link" => control_link_command(&parsed, env, out, err),
         "site" => site_command(&parsed, env, &mut ask_on_terminal, out, err),
-        "rollout" => rollout_command(&parsed, env, out, err),
         "preview" => preview_command(&parsed, env, out, err),
         "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),

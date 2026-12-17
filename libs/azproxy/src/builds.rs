@@ -1,5 +1,5 @@
 //! The builds of a site that this computer made. `azproxy package` and `azproxy deploy` write one line for each file they
-//! make for a site (`--site HOST`), so that `azproxy rollout` and `azproxy preview` can name a version by its number and
+//! make for a site (`--site HOST`), so that `azproxy deploy --percent` and `azproxy preview` can name a version by its number and
 //! say its root, the hash that names the file, in the record.
 //!
 //! ```text

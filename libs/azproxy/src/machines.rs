@@ -5,7 +5,7 @@
 //! `list` reads the records in `<home>/proxies/`. `remove` stops the service on the server (it is not deleted: its user, its
 //! folder with the keys and the pages, the settings and the program stay, and the answer says so) and moves the record away
 //! (to `removed-proxies/`, nothing is deleted on this computer either). A proxy that is in a network is not removed: it is
-//! taken out of the network first, so that the next file is sealed without its key. `update` is `install` again from the
+//! taken out of the network first, so that the next deploy to the network does not go to it. `update` is `install` again from the
 //! record: the program on the server is brought to the one on this computer, the settings are left as they are.
 
 use azdrive_cli::tools::exit::{self, Failure};
@@ -66,7 +66,7 @@ pub fn check_not_in_network(home: &Home, name: &str) -> Result<(), Failure> {
         return Ok(());
     }
     let steps: Vec<String> = networks.iter().map(|network| format!("azproxy network remove {network} {name}")).collect();
-    Err(Failure::new(exit::REFUSED, "in-network", format!("{name} is a member of {}, and the next page would still be sealed for its key. Take it out first: {}", networks.join(", "), steps.join(" ; "))))
+    Err(Failure::new(exit::REFUSED, "in-network", format!("{name} is a member of {}, and the next deploy to the network would still go to it. Take it out first: {}", networks.join(", "), steps.join(" ; "))))
 }
 
 /// The machines this computer installed on, by name. A record that cannot be read is a line of its own with the reason.

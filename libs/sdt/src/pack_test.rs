@@ -55,7 +55,7 @@ impl Default for Setup {
 }
 
 fn run_with(folder: &Path, out: &Path, setup: &Setup) -> Result<Packaged> {
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, generator: "azproxy 0.1.0", program_version: "0.1.0" };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, generator: "azproxy 0.2.0", program_version: "0.2.0" };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
@@ -71,7 +71,7 @@ fn names(dir: &Path) -> Vec<String> {
 
 fn open(out: &Path, made: &Packaged) -> (FileSource, sdtfile::SdtFile) {
     let source = FileSource::open(out).unwrap();
-    let options = OpenOptions { limits: Limits::default(), program_version: "0.1.0".to_string(), publisher: Some(made.publisher) };
+    let options = OpenOptions { limits: Limits::default(), program_version: "0.2.0".to_string(), publisher: Some(made.publisher) };
     let opened = sdtfile::open(&source, &options).unwrap();
     (source, opened)
 }
@@ -574,7 +574,7 @@ fn the_same_folder_with_the_same_key_and_time_makes_the_same_build() {
     let keys = owner();
     let mut made = Vec::new();
     for name in ["a.sdt", "b.sdt"] {
-        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, generator: "azproxy 0.1.0", program_version: "0.1.0" };
+        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, generator: "azproxy 0.2.0", program_version: "0.2.0" };
         made.push(pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap());
     }
     assert_eq!((made[0].site_id, made[0].publisher, made[0].build_id, made[0].size), (made[1].site_id, made[1].publisher, made[1].build_id, made[1].size));

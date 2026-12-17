@@ -3,6 +3,7 @@
 # Next to this file are the files that belong to this setup (app/azrun.ini, app/azrun-router.php, app/wp-config.php and others);
 # WordPress itself and the SQLite plugin are downloaded into app/, as the lines printed by azproxy template init say.
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

@@ -10,7 +10,7 @@ fn get(path: &str) -> Request {
 fn site(dir: &TempDir) -> Site {
     let keys = keyset();
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
-    crate::site::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
     Site::load(&dir.path().join("v")).unwrap()
 }
 

@@ -1,6 +1,7 @@
 # An Azul app that runs in the visitor's browser: a shell page starts a runtime (a .wasm file of this folder), and the app keeps its
 # state in the browser of the visitor. The build of the app writes the runtime and the shell into this folder.
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

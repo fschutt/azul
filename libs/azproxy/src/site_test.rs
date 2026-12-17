@@ -3,20 +3,35 @@ use std::fs;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::fixtures::{container, keyset, open, small_site, SITE};
+use crate::fixtures::{container, container_with, keyset, open, small_site, SITE};
 
 fn decoded(dir: &TempDir) -> (Site, Decoded) {
     let keys = keyset();
     let (bytes, written) = container(&keys, SITE, 3, &small_site());
     let opened = open(bytes, &keys);
-    let decoded = decode(&opened, &dir.path().join("v")).unwrap();
+    let decoded = crate::fixtures::decode(&opened, &dir.path().join("v")).unwrap();
     let site = Site::load(&dir.path().join("v")).unwrap();
     assert_eq!(site.root, written.root);
+    assert_eq!(site.signer, Some(written.publisher));
     (site, decoded)
 }
 
+/// A folder of the form of the first version, written by hand: an index and two files.
+fn first_form(dir: &TempDir) -> (std::path::PathBuf, String) {
+    let folder = dir.path().join("old");
+    fs::create_dir_all(folder.join("f")).unwrap();
+    let files: [(&str, &[u8], &str); 2] = [("index.html", b"<h1>front</h1>", "text/html; charset=utf-8"), ("style.css", b"body{margin:0}", "text/css; charset=utf-8")];
+    let mut index = format!("azproxy-site 1\nmeta\troot\t{}\nmeta\tversion\t3\nmeta\tsite_id\t{}\nmeta\tsigner\t-\nmeta\tname\tOld site\nmeta\tnot_found\t404.html\nindex\tindex.html\n", "ab".repeat(32), "a1".repeat(16));
+    for (number, (path, bytes, content_type)) in files.iter().enumerate() {
+        fs::write(folder.join("f").join(number.to_string()), bytes).unwrap();
+        index.push_str(&format!("file\t{number}\t{}\ttag{number}\t0\t{content_type}\t{path}\n", bytes.len()));
+    }
+    fs::write(folder.join("site.idx"), &index).unwrap();
+    (folder, index)
+}
+
 #[test]
-fn a_container_decodes_into_files_and_an_index_that_loads_again() {
+fn a_file_decodes_into_files_and_a_table_that_loads_again() {
     let dir = TempDir::new("azproxy-site");
     let (site, decoded) = decoded(&dir);
     assert_eq!(decoded.files, 4);
@@ -24,13 +39,59 @@ fn a_container_decodes_into_files_and_an_index_that_loads_again() {
     assert_eq!((site.version, site.site_id, site.files().len()), (3, SITE, 4));
     assert_eq!(site.index, ["index.html"]);
     assert_eq!(site.not_found.as_deref(), Some("404.html"));
-    assert!(site.signer.is_some());
+    assert_eq!(site.name, "Test site");
+    assert!(site.meta.is_some(), "the version keeps what its sdt.toml says");
     let css = site.get("style.css").unwrap();
     assert_eq!(css.content_type.split(';').next().unwrap(), "text/css");
     assert_eq!(fs::read(site.dir().join("f").join(css.number.to_string())).unwrap(), b"body{margin:0}");
+    assert_eq!((css.br, css.gzip), (None, None));
     let mut text = String::new();
     std::io::Read::read_to_string(&mut site.open(css).unwrap(), &mut text).unwrap();
     assert_eq!(text, "body{margin:0}");
+    let marker = fs::read_to_string(site.dir().join(COMPLETE_FILE)).unwrap();
+    assert_eq!(marker.trim(), hex(&site.root), "the marker that is written last names the build");
+}
+
+#[test]
+fn the_tag_of_a_file_is_the_start_of_its_digest_and_changes_with_the_bytes() {
+    let dir = TempDir::new("azproxy-site");
+    let (site, _) = decoded(&dir);
+    let tags: Vec<&str> = site.files().iter().map(|file| file.etag.as_str()).collect();
+    assert!(tags.iter().all(|tag| tag.len() == 22 && !tag.contains('=')), "{tags:?}");
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 4, &[("index.html", b"<h1>front</h1>"), ("style.css", b"body{margin:1}")]);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("w")).unwrap();
+    let other = Site::load(&dir.path().join("w")).unwrap();
+    assert_eq!(site.get("index.html").unwrap().etag, other.get("index.html").unwrap().etag, "the same bytes have the same tag in every version");
+    assert_ne!(site.get("style.css").unwrap().etag, other.get("style.css").unwrap().etag);
+}
+
+#[test]
+fn the_types_of_sdt_toml_decide_the_type_of_a_file() {
+    let dir = TempDir::new("azproxy-site");
+    let keys = keyset();
+    let text = crate::fixtures::authored("\n[types]\ndat = \"application/x-dat\"\ncss = \"text/x-special\"\n");
+    let (bytes, _) = container_with(&keys, &text, SITE, 1, &[("index.html", b"x"), ("a.dat", b"\0asm"), ("b.css", b"y"), ("c.json", b"{}")]);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    let site = Site::load(&dir.path().join("v")).unwrap();
+    assert_eq!(site.get("a.dat").unwrap().content_type, "application/x-dat");
+    assert_eq!(site.get("b.css").unwrap().content_type, "text/x-special");
+    assert!(site.get("c.json").unwrap().content_type.starts_with("application/json"));
+}
+
+#[test]
+fn the_br_and_gzip_copies_of_a_file_are_kept_and_found_by_their_size() {
+    let dir = TempDir::new("azproxy-site");
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, &[("index.html", b"<h1>front</h1>"), ("variants/br/index.html", b"BR-COPY"), ("variants/gzip/index.html", b"GZIP-COPY-X")]);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    let site = Site::load(&dir.path().join("v")).unwrap();
+    let page = site.get("index.html").unwrap();
+    assert_eq!((page.br, page.gzip), (Some(7), Some(11)));
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut site.open_copy(page, Encoding::Gzip).unwrap(), &mut text).unwrap();
+    assert_eq!(text, "GZIP-COPY-X");
+    assert_eq!((Encoding::Br.word(), Encoding::Gzip.word()), ("br", "gzip"));
 }
 
 #[test]
@@ -59,7 +120,7 @@ fn a_site_without_a_404_page_says_none() {
     let dir = TempDir::new("azproxy-site");
     let keys = keyset();
     let (bytes, _) = container(&keys, SITE, 1, &[("index.html", b"x")]);
-    decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
     let site = Site::load(&dir.path().join("v")).unwrap();
     assert_eq!(site.find("/missing"), Found::Missing(None));
 }
@@ -72,29 +133,108 @@ fn a_decode_replaces_a_half_made_folder() {
     fs::create_dir_all(dest.join("f")).unwrap();
     fs::write(dest.join("f").join("99"), b"left over").unwrap();
     let (bytes, _) = container(&keys, SITE, 1, &[("index.html", b"x")]);
-    decode(&open(bytes, &keys), &dest).unwrap();
+    crate::fixtures::decode(&open(bytes, &keys), &dest).unwrap();
     assert!(!dest.join("f").join("99").exists());
     assert_eq!(Site::load(&dest).unwrap().files().len(), 1);
 }
 
 #[test]
-fn an_index_that_a_crash_cut_short_is_refused() {
+fn a_decode_that_met_a_changed_entry_refuses_and_writes_no_marker() {
+    let dir = TempDir::new("azproxy-site");
+    let keys = keyset();
+    let (mut bytes, _) = container(&keys, SITE, 1, &[("index.html", b"<h1>front</h1>")]);
+    let at = bytes.windows(14).position(|window| window == b"<h1>front</h1>").unwrap();
+    bytes[at + 4] = b'X';
+    let opened = open(bytes, &keys);
+    let dest = dir.path().join("v");
+    let failure = crate::fixtures::decode(&opened, &dest).unwrap_err();
+    assert_eq!(failure.exit, 2, "{}", failure.message);
+    assert!(!dest.join(COMPLETE_FILE).exists(), "a version that was not finished has no marker");
+    assert!(Site::load(&dest).is_err());
+}
+
+#[test]
+fn a_version_that_a_crash_cut_short_or_the_disk_changed_is_refused() {
     let dir = TempDir::new("azproxy-site");
     let (site, _) = decoded(&dir);
     let css = site.get("style.css").unwrap().number;
     let file = site.dir().join("f").join(css.to_string());
+    // The same size and other bytes: the digest of [files] is what tells.
+    fs::write(&file, b"body{margin:9}").unwrap();
+    let failure = Site::load(site.dir()).unwrap_err();
+    assert_eq!(failure.exit, 78);
+    assert!(failure.message.contains("not the bytes that were signed"), "{}", failure.message);
     fs::write(&file, b"short").unwrap();
-    assert!(Site::load(site.dir()).unwrap_err().message.contains("size"));
+    assert!(Site::load(site.dir()).unwrap_err().message.contains("not the bytes that were signed"));
     fs::remove_file(&file).unwrap();
     assert_eq!(Site::load(site.dir()).unwrap_err().exit, 74);
 }
 
 #[test]
-fn an_index_that_is_not_what_decode_writes_is_refused() {
+fn a_copy_that_the_disk_changed_is_refused_as_a_file_is() {
+    let dir = TempDir::new("azproxy-site");
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, &[("index.html", b"<h1>front</h1>"), ("variants/br/index.html", b"BR-COPY")]);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    let copy = dir.path().join("v").join("v").join("br").join("0");
+    fs::write(&copy, b"BR-COPX").unwrap();
+    assert!(Site::load(&dir.path().join("v")).unwrap_err().message.contains("not the bytes that were signed"));
+}
+
+#[test]
+fn a_marker_that_is_missing_or_names_another_build_refuses_the_version() {
     let dir = TempDir::new("azproxy-site");
     let (site, _) = decoded(&dir);
-    let idx = site.dir().join("site.idx");
-    let good = fs::read_to_string(&idx).unwrap();
+    let marker = site.dir().join(COMPLETE_FILE);
+    fs::write(&marker, format!("{}\n", "00".repeat(32))).unwrap();
+    let failure = Site::load(site.dir()).unwrap_err();
+    assert_eq!(failure.exit, 78);
+    assert!(failure.message.contains("marker"), "{}", failure.message);
+    fs::remove_file(&marker).unwrap();
+    assert!(Site::load(site.dir()).is_err(), "a folder without the marker is read as the first form and has no index");
+}
+
+#[test]
+fn a_changed_sdt_toml_is_not_the_build_the_marker_names() {
+    let dir = TempDir::new("azproxy-site");
+    let (site, _) = decoded(&dir);
+    let toml = site.dir().join(META_FILE);
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(&toml, text.replacen("Test site", "Test sitf", 1)).unwrap();
+    let failure = Site::load(site.dir()).unwrap_err();
+    assert!(failure.message.contains("marker") || failure.message.contains("digest"), "{}", failure.message);
+    assert_eq!(failure.exit, 78);
+}
+
+#[test]
+fn a_folder_of_the_first_form_loads_as_it_did() {
+    let dir = TempDir::new("azproxy-site");
+    let (folder, _) = first_form(&dir);
+    let site = Site::load(&folder).unwrap();
+    assert_eq!((site.version, site.name.as_str(), site.signer, site.files().len()), (3, "Old site", None, 2));
+    assert!(site.meta.is_none());
+    assert_eq!(site.not_found.as_deref(), Some("404.html"));
+    assert_eq!(site.get("style.css").unwrap().etag, "tag1");
+    assert_eq!(site.get("style.css").unwrap().br, None);
+    assert!(matches!(site.find("/"), Found::File(file) if file.path == "index.html"));
+}
+
+#[test]
+fn an_index_of_the_first_form_that_a_crash_cut_short_is_refused() {
+    let dir = TempDir::new("azproxy-site");
+    let (folder, _) = first_form(&dir);
+    let file = folder.join("f").join("1");
+    fs::write(&file, b"short").unwrap();
+    assert!(Site::load(&folder).unwrap_err().message.contains("size"));
+    fs::remove_file(&file).unwrap();
+    assert_eq!(Site::load(&folder).unwrap_err().exit, 74);
+}
+
+#[test]
+fn an_index_that_is_not_what_the_first_version_wrote_is_refused() {
+    let dir = TempDir::new("azproxy-site");
+    let (folder, good) = first_form(&dir);
+    let idx = folder.join("site.idx");
     let cases: [(&str, String); 6] = [
         ("header", good.replacen("azproxy-site 1", "azproxy-site 2", 1)),
         ("unknown line", format!("{good}extra\tline\n")),
@@ -116,10 +256,10 @@ fn an_index_that_is_not_what_decode_writes_is_refused() {
     ];
     for (what, text) in cases {
         fs::write(&idx, text).unwrap();
-        assert_eq!(Site::load(site.dir()).unwrap_err().exit, 78, "{what}");
+        assert_eq!(Site::load(&folder).unwrap_err().exit, 78, "{what}");
     }
     fs::write(&idx, good.replacen("style.css", "index.html", 1)).unwrap();
-    assert!(Site::load(site.dir()).is_err(), "two files with one path");
+    assert!(Site::load(&folder).is_err(), "two files with one path");
 }
 
 #[test]

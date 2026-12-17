@@ -1,12 +1,22 @@
-//! What the tests of azproxy share: a key set, a container built with the writer of `azlin-sdt` from a few
-//! files, and a folder drive to put it in.
+//! What the tests of azproxy share: a key set, a `.sdt` file written with the writer of `azlin-sdt` from a few files, and a folder
+//! drive to put it in.
 
-use std::{io::Cursor, path::Path};
+use std::path::Path;
 
-use azlin_sdt::{write, BridgeKey, Build, Container, Input, Keys, Limits, OpenOptions, OwnerKeys, Recipient, Suite, Written};
+use azlin_sdt::{
+    sdtfile::{self, Build, FileInput, OpenOptions, SdtFile},
+    zip::Compress,
+    BridgeKey, Content, Limits, OwnerKeys, Suite,
+};
 use azul_crypto::rng::OsRng;
 
 pub const SITE: [u8; 16] = [0xa1; 16];
+
+/// The host that the files of the tests are for.
+pub const HOST: &str = "site.example.org";
+
+/// The version of the program that the files of the tests are made for.
+pub const PROGRAM: &str = env!("CARGO_PKG_VERSION");
 
 pub struct Keyset {
     pub owner: OwnerKeys,
@@ -18,20 +28,68 @@ pub fn keyset() -> Keyset {
     Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut rng).unwrap(), bridge: BridgeKey::generate(Suite::DEFAULT, &mut rng).unwrap() }
 }
 
-/// A signed container of `site` at `version` holding `files`, readable by the bridge and by the owner.
-pub fn container(keys: &Keyset, site: [u8; 16], version: u64, files: &[(&str, &[u8])]) -> (Vec<u8>, Written) {
-    let mut build = Build::new(keys.owner.suite, "Test site", site, [(version % 250) as u8 + 1; 16], version, 1_800_000_000);
-    build.recipients = vec![Recipient { public: keys.bridge.slot_public(), for_bridge: true }, Recipient { public: keys.owner.slot_public(), for_bridge: false }];
-    let inputs: Vec<Input> = files.iter().map(|(path, bytes)| Input { path: if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }, content: Box::new(bytes.to_vec()) }).collect();
-    let secrets = Keys { root: &keys.owner.root, signer: Some(&*keys.owner.signing_seed) };
-    let mut out = Cursor::new(Vec::new());
-    let written = write(&mut out, &build, &secrets, &inputs, &Limits::default(), &mut OsRng).unwrap();
-    (out.into_inner(), written)
+/// What a file that a test wrote says about itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// The hash of `sdt.toml`: the root that records name.
+    pub root: [u8; 32],
+    pub site_id: [u8; 16],
+    pub version: u64,
+    pub publisher: [u8; 32],
 }
 
-/// The same container opened with the proxy's key.
-pub fn open(bytes: Vec<u8>, keys: &Keyset) -> Container<Vec<u8>> {
-    Container::open(bytes, &keys.bridge.slot_secret, &OpenOptions::default()).unwrap()
+/// The `sdt.toml` of the files of the tests, with the lines of `more` added at the end.
+pub fn authored(more: &str) -> String {
+    format!("format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"Test site\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n{more}")
+}
+
+/// A signed `.sdt` file of `site` at `version` holding `files`, with the `sdt.toml` of [`authored`] and `more` added to it.
+pub fn container_with(keys: &Keyset, authored_text: &str, site: [u8; 16], version: u64, files: &[(&str, &[u8])]) -> (Vec<u8>, Written) {
+    // A name that starts with variants/ is a copy of a file as it is; any other is a file of the site.
+    let contents: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(path, bytes)| {
+            let name = if path.starts_with("variants/") {
+                (*path).to_string()
+            } else {
+                format!("files{}", if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") })
+            };
+            (name, bytes.to_vec())
+        })
+        .collect();
+    let items: Vec<FileInput<'_>> = contents.iter().map(|(name, bytes)| FileInput { name: name.clone(), content: bytes as &dyn Content, compress: Compress::Stored }).collect();
+    let build = Build { authored: authored_text, version, built_at: 1_800_000_000, generator: "azproxy test", site_id: site, program_version: PROGRAM };
+    let (bytes, written) = sdtfile::write(Vec::new(), &build, &items, &keys.owner, &Limits::default(), &mut OsRng).unwrap();
+    (bytes, Written { root: written.build_id, site_id: site, version, publisher: written.publisher })
+}
+
+/// A signed `.sdt` file of `site` at `version` holding `files`.
+pub fn container(keys: &Keyset, site: [u8; 16], version: u64, files: &[(&str, &[u8])]) -> (Vec<u8>, Written) {
+    container_with(keys, &authored(""), site, version, files)
+}
+
+/// A file that is opened, with the bytes it was opened from.
+pub struct Opened {
+    pub file: SdtFile,
+    pub bytes: Vec<u8>,
+}
+
+impl Opened {
+    /// The root that records name.
+    pub fn root(&self) -> [u8; 32] {
+        self.file.build_id
+    }
+}
+
+/// The same file opened as a proxy opens it.
+pub fn open(bytes: Vec<u8>, _keys: &Keyset) -> Opened {
+    let file = sdtfile::open(&bytes, &OpenOptions { limits: Limits::default(), program_version: PROGRAM.to_string(), publisher: None }).unwrap();
+    Opened { file, bytes }
+}
+
+/// Decodes an opened file into the folder `dest`, as a proxy does when it takes a file.
+pub fn decode(opened: &Opened, dest: &Path) -> Result<crate::site::Decoded, azdrive_cli::tools::exit::Failure> {
+    crate::site::decode(&opened.file, &opened.bytes, dest)
 }
 
 /// The files of a small site: a front page, a page in a folder, a style sheet, a 404 page.

@@ -13,22 +13,21 @@ The templates come from a signed list.
 
 ## Package a page
 
-A page is a folder with an `index.html`. `azproxy package` turns the folder into one file that ends in `.sdt`. The file is sealed to the key of the proxy, so only that proxy reads it. It is also sealed to the key of the publisher, so the publisher can read it back. The publisher's key signs it.
+A page is a folder with a file `sdt.toml` that names the site. `azproxy template init static my-site` writes the folder to start from. `azproxy package` turns the folder into one file that ends in `.sdt`. The file is a zip. The key of the publisher signs it, and every proxy checks that signature.
 
 ```
-azproxy package ./site --proxy pages --out ./drive/pages/site.sdt
+azproxy package ./site site.sdt
 ```
 
-- `--proxy NAME`: The proxy the file is for. It is made by `install`. Required.
-- `--site HOST`: The site the page is for, when the proxy has more than one. Each site has its own id.
-- `--out FILE`: The `.sdt` file to write. An old file is replaced.
-- `--version N`: The version of this build. The default is the time now in seconds. Every build of a page needs a higher one.
-- `--name TEXT`: The name of the page. The default is the name of the folder.
+- `--version N`: The version of this build. The default is one more than the highest build of the site that this computer made. Every build of a page needs a higher one.
 - `--allow PATH`: A path that looks like a secret and goes into the page on purpose, as `/PATH`. It can be given more than once.
+- `--limit NAME=VALUE`: Change a cap for this run. `azproxy help limits` lists them.
 
-The command reads every file under the folder. Links are refused, and `.DS_Store` is left out. A file that looks like a secret is refused. These are `.env`, `*.pem`, `id_*` and `.git/`. The first run makes the key and the id of the page. Both stay the same for every later build.
+The command reads every file under the folder, checks it against `sdt.toml`, and puts a gzip copy and a br copy next to each file that gets at least 5 percent smaller. Links are refused, and `.DS_Store` is left out. A file that looks like a secret is refused. These are `.env`, `*.pem`, `id_*` and `.git/`. The first run makes the key of the publisher and the id of the site. Both stay the same for every later build.
 
 The command prints the key that signed the file. A link to the page ends in `#pk=` and that key.
+
+`azproxy deploy site.sdt --proxy pages` puts the file on a proxy. `azproxy deploy ./site --proxy pages` packages the folder first.
 
 In AzDrive, right-click a folder and choose Package as page. The file is published at a public link.
 
@@ -99,14 +98,14 @@ The link is quoted, because the `#` starts a comment in a shell.
 
 The proxy keeps the key and takes only files that this key signed. It asks the link every 60 seconds with the tag of the file it saw last. The answer 304 means nothing changed. It costs one small request.
 
-A new file is read in pieces and checked with every rule. It must be for this proxy, signed by the key of the link, the same site and not older than the live version. Then it is switched in. The old version answers until then.
+A new file is read in pieces and checked with every rule. It must be signed by the key of the link, be for the same site and not be older than the live version. Then it is switched in. The old version answers until then.
 
 A link that is gone, or does not answer, leaves the live version in place. The proxy asks again, with longer waits while it fails. Only https links are followed. A redirect is never followed.
 
-`azproxy push` puts a file on a proxy by hand, with no link. It is for a page that has no link, or for the hour in which the link is down.
+`azproxy deploy` puts a file on a proxy by hand, with no link. It is for a page that has no link, or for the hour in which the link is down. `--percent N` gives the new version to N of every 100 visitors.
 
 ```
-azproxy push site.sdt --proxy pages
+azproxy deploy site.sdt --proxy pages
 ```
 
 The file goes through the same checks as a file from a link. A file that is refused is said with the reason, and the live version keeps answering.

@@ -73,7 +73,6 @@ pub struct Syncer<'a> {
     pub store: &'a Store,
     pub place: &'a Place,
     pub drive: &'a dyn Drive,
-    pub bridge: &'a azlin_sdt::BridgeKey,
     pub limits: &'a Limits,
 }
 
@@ -121,7 +120,7 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
 
 impl Syncer<'_> {
     fn adopter(&self) -> Adopter<'_> {
-        Adopter { store: self.store, bridge: self.bridge, limits: self.limits, publisher: self.place.publisher, what: "the place", remember: true }
+        Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the place", remember: true }
     }
 
     /// Looks once, and writes `state/status.txt`.

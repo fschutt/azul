@@ -18,6 +18,6 @@ fn a_word_with_a_space_or_a_quote_is_put_in_single_quotes() {
 
 #[test]
 fn a_line_is_the_program_the_words_and_the_quoted_arguments() {
-    let line = Line::new("azproxy").word("rollout").number("--version", 8).flag("--site", "my site").flag("--network", "main").finish();
-    assert_eq!(line, "azproxy rollout --version 8 --site 'my site' --network main");
+    let line = Line::new("azproxy").word("deploy").number("--version", 8).flag("--site", "my site").flag("--network", "main").finish();
+    assert_eq!(line, "azproxy deploy --version 8 --site 'my site' --network main");
 }

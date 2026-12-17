@@ -200,9 +200,9 @@ fn a_deploy_says_the_next_number_and_whether_the_version_waits() {
     let plans = ws.plan_page_deploy(&c, &page).expect("a plan");
     assert_eq!(plans.len(), 1);
     assert_eq!((plans[0].version, plans[0].staged), (4, false));
-    assert_eq!(plans[0].command(&DeploySource::Folder("/home/me/site".to_string())), "azproxy deploy /home/me/site --network main --site www.example.org --out www.example.org.sdt --version 4");
-    assert_eq!(plans[0].command(&DeploySource::Folder("my site".to_string())), "azproxy deploy 'my site' --network main --site www.example.org --out www.example.org.sdt --version 4");
-    assert_eq!(plans[0].command(&DeploySource::Sdt("Site.sdt".to_string())), "azproxy push Site.sdt --network main --site www.example.org");
+    assert_eq!(plans[0].command(&DeploySource::Folder("/home/me/site".to_string())), "azproxy deploy /home/me/site --network main --site www.example.org --version 4");
+    assert_eq!(plans[0].command(&DeploySource::Folder("my site".to_string())), "azproxy deploy 'my site' --network main --site www.example.org --version 4");
+    assert_eq!(plans[0].command(&DeploySource::Sdt("Site.sdt".to_string())), "azproxy deploy Site.sdt --network main --site www.example.org");
     assert_eq!(DeploySource::Sdt("Site.sdt".to_string()).path(), "Site.sdt");
     ws.note_page_mode(&page, true).expect("staged");
     assert!(ws.plan_page_deploy(&c, &page).expect("a plan")[0].staged, "a page that holds versions back");
@@ -255,10 +255,10 @@ fn a_rollout_plan_names_the_new_and_the_old_version_and_the_line() {
     let plans = ws.plan_page_rollout(&c, &page, "v4", 25).expect("a plan");
     assert_eq!(plans.len(), 1);
     assert_eq!((plans[0].label.as_str(), plans[0].new, plans[0].old, plans[0].percent), ("v4", 4, Some(3), 25));
-    assert_eq!(plans[0].command(), "azproxy rollout 25 --site www.example.org --version 4 --old 3 --network main");
+    assert_eq!(plans[0].command(), "azproxy deploy --percent 25 --site www.example.org --version 4 --old 3 --network main");
     let all = ws.plan_page_rollout(&c, &page, "v4", 100).expect("everybody");
     assert_eq!(all[0].old, None);
-    assert_eq!(all[0].command(), "azproxy rollout 100 --site www.example.org --version 4 --network main");
+    assert_eq!(all[0].command(), "azproxy deploy --percent 100 --site www.example.org --version 4 --network main");
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn a_rollback_goes_to_the_version_before_the_live_one_for_everybody() {
     let c = ctx(ANNA, &limits);
     let plans = ws.plan_page_rollback(&c, &page).expect("a plan");
     assert_eq!((plans[0].label.as_str(), plans[0].new, plans[0].old, plans[0].percent), ("v2", 2, None, 100));
-    assert_eq!(plans[0].command(), "azproxy rollout 100 --site www.example.org --version 2 --network main");
+    assert_eq!(plans[0].command(), "azproxy deploy --percent 100 --site www.example.org --version 2 --network main");
     ws.note_page_rollout(&page, &plans[0], 50, &limits).expect("noted");
     let now = the(&ws, &page);
     assert_eq!(now.live.as_deref(), Some("v2"));

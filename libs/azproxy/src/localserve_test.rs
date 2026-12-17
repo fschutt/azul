@@ -11,6 +11,7 @@ fn bench() -> (TempDir, Home, std::path::PathBuf) {
     let home = Home::new(dir.path().join("home"));
     let folder = dir.path().join("site");
     std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sdt.toml"), "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Local\"\nhosts = [\"local.test\"]\nkind = \"static\"\n").unwrap();
     std::fs::write(folder.join("index.html"), b"<h1>local</h1>").unwrap();
     (dir, home, folder)
 }
@@ -45,7 +46,7 @@ fn a_listener_is_refused_an_address_its_exposure_does_not_allow() {
 }
 
 #[test]
-fn a_folder_is_packed_for_the_key_of_this_computer_and_is_live_as_the_site_local() {
+fn a_folder_is_packed_with_the_owner_key_of_this_computer_and_is_live_as_the_site_local() {
     let (_dir, home, folder) = bench();
     let prepared = prepare(&home, &folder, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap();
     assert!(prepared.packed && prepared.files == 1 && prepared.version > 0, "{prepared:?}");
@@ -62,16 +63,34 @@ fn a_folder_is_packed_for_the_key_of_this_computer_and_is_live_as_the_site_local
 }
 
 #[test]
-fn a_file_sealed_for_other_keys_is_refused_and_the_sentence_says_to_give_the_folder() {
-    let (dir, home, _folder) = bench();
+fn a_file_that_another_key_signed_is_served_for_a_look_and_a_file_of_the_first_form_names_the_command_that_converts_it() {
+    let (dir, home, folder) = bench();
+    prepare(&home, &folder, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap();
     let (bytes, _) = container(&keyset(), SITE, 1, &[("index.html", "x".as_bytes())]);
     let file = dir.path().join("other.sdt");
     std::fs::write(&file, bytes).unwrap();
-    let refused = prepare(&home, &file, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap_err();
+    let served = prepare(&home, &file, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap();
+    assert!(!served.packed && served.files == 1, "{served:?}");
+    let old = dir.path().join("old.sdt");
+    let mut head = azlin_sdt::prelude::MAGIC.to_vec();
+    head.extend_from_slice(&[0u8; 64]);
+    std::fs::write(&old, head).unwrap();
+    let refused = prepare(&home, &old, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap_err();
     assert_eq!(refused.exit, 2, "{refused:?}");
-    assert!(refused.message.contains("azproxy serve --file FOLDER"), "{}", refused.message);
+    assert!(refused.message.contains("azproxy package OLD.sdt NEW.sdt --site HOST"), "{}", refused.message);
     let missing = prepare(&home, &dir.path().join("none.sdt"), "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap_err();
     assert_ne!(missing.exit, 0);
+}
+
+#[test]
+fn a_folder_without_an_sdt_toml_is_refused_with_the_command_that_writes_one() {
+    let (dir, home, _folder) = bench();
+    let plain = dir.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("index.html"), b"x").unwrap();
+    let refused = prepare(&home, &plain, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap_err();
+    assert_eq!(refused.exit, 2, "{refused:?}");
+    assert!(refused.message.contains("template init"), "{}", refused.message);
 }
 
 #[test]
@@ -85,7 +104,7 @@ fn the_banner_says_what_this_is_where_to_open_it_and_ends_with_what_to_type() {
     ] {
         let prepared = prepare(&home, &folder, bind, exposure, 8080, NOW, &mut OsRng).unwrap();
         let text = banner("site", &prepared, 8080);
-        assert!(text.starts_with("This serves site with a throw-away key") && text.lines().next().unwrap().contains(first), "{text}");
+        assert!(text.starts_with("This serves site ") && !text.contains("throw-away") && text.lines().next().unwrap().contains(first), "{text}");
         assert!(text.contains(open) && text.contains("1 files, version "), "{text}");
         assert!(text.lines().last().unwrap().starts_with("Next: "), "{text}");
     }

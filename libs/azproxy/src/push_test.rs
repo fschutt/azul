@@ -31,7 +31,7 @@ impl Setup {
     }
 
     fn accept(&self, file: &Path) -> Result<Accepted, Failure> {
-        accept(&self.store, &self.limits, 500, file)
+        accept(&self.store, &self.limits, 500, file, false)
     }
 
     fn live(&self) -> Option<Site> {
@@ -91,35 +91,73 @@ fn the_publisher_of_the_place_file_is_the_only_one_a_push_accepts() {
 }
 
 #[test]
-fn a_file_for_another_key_and_a_file_that_is_no_container_are_refused_with_a_sentence() {
+fn a_file_that_another_key_signed_is_taken_when_no_key_is_pinned_and_a_file_that_is_no_zip_is_refused_with_a_sentence() {
     let setup = setup();
+    let junk = setup.dir.path().join("junk.sdt");
+    std::fs::write(&junk, b"this is not a .sdt file, and it is not small enough to be cut short by the head size alone: ".repeat(200)).unwrap();
+    let refused = setup.accept(&junk).unwrap_err();
+    assert!(refused.message.contains("sdt-zip"), "{}", refused.message);
+    assert!(setup.live().is_none());
+    // the first file pins the key that signed it: a file that another key signs is refused from then on
+    let first = setup.file("one.sdt", 1, &small_site());
+    setup.accept(&first).unwrap();
     let other = keyset();
-    let (bytes, _) = container(&other, SITE, 1, &small_site());
+    let (bytes, _) = container(&other, SITE, 2, &small_site());
     let foreign = setup.dir.path().join("foreign.sdt");
     std::fs::write(&foreign, bytes).unwrap();
-    assert!(setup.accept(&foreign).unwrap_err().message.contains("sdt-key-no-slot"));
-    let junk = setup.dir.path().join("junk.sdt");
-    std::fs::write(&junk, b"this is not a container, and it is not small enough to be cut short by the head size alone: ".repeat(200)).unwrap();
-    assert!(setup.accept(&junk).unwrap_err().message.contains("sdt-reject"));
-    assert!(setup.live().is_none());
+    assert!(setup.accept(&foreign).unwrap_err().message.contains("sdt-reject-signer"));
+    assert_eq!(setup.live().unwrap().version, 1);
 }
 
 #[test]
-fn a_file_that_is_not_there_and_a_proxy_without_its_key_are_failures_that_name_the_thing() {
+fn a_file_that_is_not_there_is_a_failure_that_names_it() {
     let setup = setup();
     let missing = setup.accept(&setup.dir.path().join("none.sdt")).unwrap_err();
     assert_eq!(missing.exit, 74);
-    let bare = TempDir::new("azproxy-push-bare");
-    let store = Store::new(bare.path().join("state"));
-    let failure = accept(&store, &Limits::default(), 1, &setup.file("one.sdt", 1, &small_site())).unwrap_err();
-    assert!(failure.message.contains("bridge.key"), "{}", failure.message);
+    assert!(missing.message.contains("none.sdt"), "{}", missing.message);
+}
+
+#[test]
+fn a_file_of_the_first_form_is_refused_with_the_command_that_converts_it() {
+    let setup = setup();
+    let path = setup.dir.path().join("old.sdt");
+    let mut bytes = azlin_sdt::prelude::MAGIC.to_vec();
+    bytes.extend_from_slice(&[0u8; 64]);
+    std::fs::write(&path, bytes).unwrap();
+    let failure = setup.accept(&path).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (2, "refused"));
+    assert!(failure.message.contains("azproxy package OLD.sdt NEW.sdt --site HOST") && failure.message.contains("(sdt-old-form)"), "{}", failure.message);
+}
+
+#[test]
+fn a_file_of_the_kind_wasix_is_refused_with_the_reason() {
+    let setup = setup();
+    let keys = &setup.keys;
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
+    let text = crate::fixtures::authored(run).replace("kind = \"static\"", "kind = \"wasix\"");
+    let (bytes, _) = crate::fixtures::container_with(keys, &text, SITE, 1, &small_site());
+    let path = setup.dir.path().join("app.sdt");
+    std::fs::write(&path, bytes).unwrap();
+    let failure = setup.accept(&path).unwrap_err();
+    assert_eq!(failure.exit, 2, "{}", failure.message);
+    assert!(failure.message.contains("kind wasix needs the app runner on this proxy; this proxy serves static sites"), "{}", failure.message);
+}
+
+#[test]
+fn a_staged_accept_keeps_the_first_file_and_shows_it_to_nobody() {
+    let setup = setup();
+    let file = setup.file("one.sdt", 1, &small_site());
+    let accepted = accept(&setup.store, &setup.limits, 500, &file, true).unwrap();
+    assert_eq!(accepted, Accepted::Staged { version: 1, files: 4 });
+    assert_eq!(crate::plan::Plan::load(&setup.store).unwrap().mode, crate::plan::Mode::Staged);
+    assert!(setup.live().is_none(), "nothing is live until a deploy gives the version a share");
 }
 
 #[test]
 fn the_report_is_one_line() {
     let setup = setup();
     let mut out = Vec::new();
-    accept_report(&setup.store, &setup.limits, 1, &setup.file("one.sdt", 3, &small_site()), &mut out).unwrap();
+    accept_report(&setup.store, &setup.limits, 1, &setup.file("one.sdt", 3, &small_site()), false, &mut out).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "accepted: version 3 is live (4 files)\n");
 }
 
@@ -274,22 +312,37 @@ mod remote {
         let ssh = Scripted::new(1).answering(answers);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let result = push_remote(&ssh, &home, "web", site, file, &["container-bytes=1000000".to_string()], cap, &mut SeqRng::new(&[0x11; 16]), &mut out, &mut err);
+        let result = push_remote(&ssh, &home, "web", site, file, &["container-bytes=1000000".to_string()], cap, false, &mut SeqRng::new(&[0x11; 16]), &mut out, &mut err);
         (result, ssh, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
     #[test]
     fn the_script_runs_accept_as_the_user_of_the_proxy_and_cleans_up() {
-        let script = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), Some("pages.test"), &["container-bytes=1000000".to_string()]).unwrap();
+        let script = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), Some("pages.test"), &["container-bytes=1000000".to_string()], false).unwrap();
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
         assert!(script.contains("SITE=pages.test\n"), "{script}");
-        assert!(script.contains("accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --root \"$ROOT\" --site \"$SITE\" --limit 'container-bytes=1000000'") || script.contains("--limit container-bytes=1000000"), "{script}");
-        assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("rm -f \"$ROOT/sites/$SITE/incoming/push.sdt\""), "{script}");
+        assert!(script.contains("accept \"$ROOT/sites/$SITE/incoming/push-1.sdt\" --root \"$ROOT\" --site \"$SITE\" --limit 'container-bytes=1000000'") || script.contains("--limit container-bytes=1000000"), "{script}");
+        assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("rm -f \"$ROOT/sites/$SITE/incoming/push-1.sdt\""), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed"));
-        let only = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), None, &[]).unwrap();
+        let only = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), None, &[], false).unwrap();
         assert!(only.contains("AZ-ERROR=site-needed") && only.contains("sites/*"), "without a name it is the only folder of the proxy: {only}");
-        assert_eq!(accept_script("/tmp/s", &Instance::default(), Some("../etc"), &[]).unwrap_err().exit, 64, "a name that is no host is no part of a script");
+        assert_eq!(accept_script("/tmp/s", &Instance::default(), Some("../etc"), &[], false).unwrap_err().exit, 64, "a name that is no host is no part of a script");
         assert!(stage_script("/tmp/azlin-stage.azproxy-1").contains("mkdir -m 0700"));
+        assert!(!script.contains("--staged"), "{script}");
+    }
+
+    #[test]
+    fn two_pushes_to_one_site_use_two_names_for_the_file_the_server_reads() {
+        let first = accept_script("/tmp/azlin-stage.azproxy-1a2b", &Instance::default(), Some("pages.test"), &[], false).unwrap();
+        let second = accept_script("/tmp/azlin-stage.azproxy-9f8e", &Instance::default(), Some("pages.test"), &[], false).unwrap();
+        assert!(first.contains("incoming/push-1a2b.sdt") && !first.contains("push-9f8e"), "{first}");
+        assert!(second.contains("incoming/push-9f8e.sdt") && !second.contains("push-1a2b"), "{second}");
+    }
+
+    #[test]
+    fn a_first_file_that_is_to_be_kept_back_says_so_to_accept() {
+        let script = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), Some("pages.test"), &[], true).unwrap();
+        assert!(script.contains("--site \"$SITE\" --staged"), "{script}");
     }
 
     #[test]
@@ -399,8 +452,8 @@ mod instance {
 
     #[test]
     fn the_script_of_an_instance_runs_accept_as_its_own_user_in_its_own_folder_with_its_own_settings() {
-        let script = accept_script("/tmp/azlin-stage.azproxy-1", &two(), Some("pages.test"), &[]).unwrap();
-        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+        let script = accept_script("/tmp/azlin-stage.azproxy-1", &two(), Some("pages.test"), &[], false).unwrap();
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push-1.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
         for never in ["u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n", "azproxy.conf"] {
@@ -417,7 +470,7 @@ mod instance {
         home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
         let ssh = Scripted::new(1).answering(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")]);
         pin(&home.known_hosts(), &ssh.key).unwrap();
-        push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();
+        push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, false, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();
         let sent = &ssh.scripts()[1];
         assert!(sent.contains("ROOT='/var/lib/azproxy-two'\n") && sent.contains("runuser -u azproxy-two --") && sent.contains("--config /etc/azproxy/azproxy-two.conf"), "{sent}");
     }

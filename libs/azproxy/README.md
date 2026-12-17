@@ -15,8 +15,8 @@ in `libs/sdt` (`CUT.md` says which part of the specification this version has).
 azproxy template list
 azproxy template init static docs
 azproxy package docs docs.sdt
+azproxy deploy docs.sdt --proxy NAME
 ```
-
 `template init` writes the folder of a template (static, spa, astro, svelte, next, remix, gatsby, angular, az-app, php,
 wordpress, laravel): an `sdt.toml` with a comment for each setting and the sample files of the kind. A file that is in the folder
 already stays as it is, and the answer names it. The templates are tables inside `libs/sdt`, so AzDrive writes the same folders.
@@ -32,9 +32,14 @@ The owner key signs the file and the id of the first host of the site is made on
 azproxy; an id that an earlier command made for the host is taken over), so every build is a version of one site signed by one
 publisher. The version is one more than the highest build of the host in `builds/HOST.txt`, or `--version N` above it.
 
-`package OLD.sdt NEW.sdt --site HOST` writes a file that an earlier azproxy made (sealed to a proxy) again as the zip form. It
-opens with the owner key, keeps the site id and the publisher, and takes the version above the old one and above every build of
-the host.
+`deploy` puts a file or a folder on a proxy, on every proxy of a network, or on a folder of this computer (`--root`): it checks
+the file the way the proxy does, sends it, and says who sees it. A folder is packaged first, in the folder of azproxy
+(`builds/HOST.sdt`). The share of visitors that get the new version is `--percent N` (100 by default, or the `percent` of the
+`[deploy]` table of `sdt.toml`); `[deploy] first = "staged"` keeps the first version on the servers until a deploy names a share.
+
+`package OLD.sdt NEW.sdt --site HOST` writes a file that the first form of azproxy made (a sealed container) again as the zip
+form. It opens with the owner key, keeps the site id and the publisher, and takes the version above the old one and above every
+build of the host. A proxy refuses the first form with the code `sdt-old-form` and this command.
 
 ## Sites
 
@@ -93,7 +98,7 @@ installed. The others run the old program until they are installed again.
 * On this computer the proxy is called `HOST-NAME` unless `--name` says otherwise, so it never takes the record of the
   first proxy. A name that belongs to another proxy of the server is refused.
 * The record of the proxy gets a last line, `instance NAME`. Every command that works on the proxy reads it
-  (`connect`, `follow`, `push`, `cert`, `status`, `set`, `site remove`, `control-link`), so `--proxy NAME` is all that is
+  (`connect`, `follow`, `deploy`, `accept`, `cert`, `status`, `set`, `site remove`, `control-link`), so `--proxy NAME` is all that is
   typed. Without `--instance` nothing changes: the names are the old ones, and the unit text is the same bytes.
 
 ## The folder, shared with AzWorkspace
@@ -130,43 +135,38 @@ azproxy deploy ./site --site pages.example.org
 azproxy status --network main
 ```
 
-* `deploy` needs the folder and, the first time, the site. With one network the network is not said, and the folder is
-  remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site` is all.
-  The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every server
-  until `rollout` names who sees it, and the version that is live keeps answering. `site mode HOST auto` turns that off for
-  the site. Without `--out` the file is kept in the folder of azproxy (`builds/HOST.sdt`).
+* `deploy` needs the folder (or a `.sdt` file) and, the first time, the site. With one network the network is not said, and
+  the folder is remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site`
+  is all. The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every
+  server until `azproxy deploy --percent N` names who sees it, and the version that is live keeps answering. With
+  `[deploy] first = "staged"` in `sdt.toml` the first version is kept on the servers too. `site mode HOST auto` turns the mode
+  off for the site. The file is kept in the folder of azproxy (`builds/HOST.sdt`).
 * A folder is an application, not only a site, when it has the file `.sdt-app.json` at its top: it names the shell page, the
   runtime files (WebAssembly) with when each loads, what the app may fetch and where its state stays in the visitor's
   browser. The file is not part of the page. `package` and `deploy` check it against the files of the folder and say what
   does not fit (`libs/sdt/CUT.md`, "Apps").
 * A site counts its versions: 1, 2, 3 (a deploy takes one more than the highest that this computer built or that a server
-  holds). `azproxy rollout 5`, `azproxy preview` and `azproxy rollback` need no numbers when they are run in the folder
-  that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
+  holds). `azproxy deploy --percent 5`, `azproxy preview` and `azproxy rollback` need no numbers when they are run in the
+  folder that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
   built can be rolled out too. `rollback` puts everybody back on the version before; the new one stays on the servers.
-* One file, one key slot for each proxy. A page that is packaged for a network is sealed to the key of every proxy of it and
-  to the key of the owner. Each proxy opens the file with its own key. No key is shared: the secret half of the key of a
-  proxy stays on its server.
-* A network has at most 15 proxies. A file has 16 key slots and one is the owner's. The limit is the format's, not a
-  setting, and a sentence says so when it is passed.
-* The proxies do not talk to each other. Each one follows the same public link on its own, or gets the same file by push. A
-  new file reaches them within `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a
-  visitor sees one version at a time from one proxy. Two proxies may show two versions for up to that long.
-* The id of a site is kept for the network and the host (`network-sites/NAME@HOST`), so every proxy takes the file as the
+* One file for every proxy. The owner key signs the file; each proxy checks the signature against the publisher it has pinned.
+  No key of a proxy is in the file, so a proxy that is added later takes the same file, and nothing is packaged again.
+* A network has at most 15 proxies. The limit is a constant of this program, and a sentence says so when it is passed.
+* The proxies do not talk to each other. Each one follows the same public link on its own, or gets the same file from a
+  deploy. A new file reaches them within `poll-seconds` of each other, not at one moment. Each proxy switches at once and
+  whole, so a visitor sees one version at a time from one proxy. Two proxies may show two versions for up to that long.
+* The id of a site is made once for the host (`sites/@HOST` in the folder of azproxy), so every proxy takes the file as the
   same site.
-* `follow`, `push` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
+* `follow`, `deploy` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
   line on the error output and the others go on. The last line says how many did it, and the exit status is the one of the
   first failure.
-* `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. The next file of each site is sealed
-  under a new file key, which that proxy cannot derive. It keeps the files it has and still answers with them. Take the
-  site off it with `azproxy site remove HOST --proxy PROXY`.
-* `network add NAME PROXY` does not change the epoch. A file that was packaged before has no key slot for the new proxy, so
-  package the sites again.
-* A key slot is sealed to the key of a proxy with the `seal` role of `azlin-crypto`, suite 3: P-384 and ML-KEM-1024
-  together. The key of a proxy is 1,665 bytes (3,330 hexadecimal digits) and a slot is 1,792 bytes, so the head of a file
-  grows with the number of proxies: 4 KiB for one or two, 8 KiB for three or four, 32 KiB for sixteen. A file is made in
-  one suite, and the keys of the owner and of every proxy must be of it. A mix is refused with a sentence that says what to
-  do. `keygen` announces the key of a proxy of the first version under suite 3 and needs no new key, so installing that
-  proxy again is enough. Suite 1 stays for the test fixtures and for files that a proxy still opens (see `libs/sdt/CUT.md`).
+* `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. A proxy that is out gets no further
+  file from a deploy. It keeps the files it has and still answers with them. Take the site off it with
+  `azproxy site remove HOST --proxy PROXY`.
+* `network add NAME PROXY` puts a proxy in. The next deploy to the network puts the file on that proxy too.
+* A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
+  default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
+  that says what to do (see `libs/sdt/CUT.md`).
 
 ## A public link
 
@@ -176,7 +176,8 @@ azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>
 
 The part after the `#` is the id of the publisher: 64 hexadecimal digits, the hash of the public keys that sign the page.
 `azproxy package` prints it. The proxy keeps it and takes only files that this publisher signed. The part after the `#` is
-never sent to the server.
+never sent to the server. `azproxy connect` pins the key of the owner of this computer by default; `--publisher HEX` pins
+another key, and `--no-pin` pins none, so that the proxy takes the publisher of the first file it sees.
 
 What the proxy asks, and what it never does:
 
@@ -195,9 +196,10 @@ What the proxy asks, and what it never does:
 * An older version is refused (`refuse-older`, on by default). Roll back by publishing the old files again with a higher
   version. The same version with other content is refused too.
 
-`azproxy push FILE.sdt --proxy NAME --site HOST` puts a file on the proxy by hand, over ssh, through the same checks, and the
-proxy switches to it within a second. The next look at the link then sees an older file and refuses it, so push is for a
-page that has no link, or for the hour in which the link is down. `azproxy accept FILE` is the part that runs on the server.
+`azproxy deploy FILE.sdt --proxy NAME --site HOST` puts a file on the proxy by hand, over ssh, through the same checks, and the
+proxy switches to it within a second. The next look at the link then sees an older file and refuses it, so a deploy is for a
+page that has no link, or for the hour in which the link is down. `azproxy accept FILE` is the part that runs on the server
+(`--staged` keeps the file on the server and leaves the live version as it is).
 A push and the look at the link may meet: the file with the higher version wins, a lock around the switch keeps the live
 version whole, and a folder that is still being decoded is not pruned (a test pushes twelve versions while the proxy polls).
 
@@ -305,8 +307,8 @@ entry. The entry is there in a build with the cargo feature `keyring`; that feat
 server never has it, and it is not on by default. Without it, or on a computer whose system says it has no keyring,
 the keys are the file `owner.key` in the folder of azproxy (mode 0600), as before.
 
-Only `package` and `connect --pin-owner` reach for the key. The program makes its keyring at start behind a gate that
-is open for those two commands and closed for every other one, and it calls nothing until a command needs the key.
+Only `package`, `deploy` of a folder and `connect` (which pins the owner key) reach for the key. The program makes its keyring at start behind a gate that
+is open for those commands and closed for every other one, and it calls nothing until a command needs the key.
 A file of the first version moves into the keyring once: the keys are put there, read back and compared, and only then
 is the file removed, with one line on the error output. A keyring that does not give the keys back leaves the file. A
 keyring and a file that hold different keys stop the command and change nothing.
@@ -426,19 +428,17 @@ the restart.
   several names or a wildcard, and the proof over TLS (`tls-alpn-01`). A command that takes a site off ACME (`acme.txt` in the folder of
   the site is deleted by hand; the certificate in place serves until it ends).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
-* The pinned publisher and the exchange of keys at install: the proxy takes the first publisher it sees unless one is
-  pinned.
 * A signed self-update.
 
 ## Tests
 
 `cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
-link through the simulator, a push, and a second site with its own page and certificate. `smoke-acme.sh` runs the certificate from an
+link through the simulator, a deploy of a file, and a second site with its own page and certificate. `smoke-acme.sh` runs the certificate from an
 authority (Pebble) on two servers, issue and renewal. `smoke-network.sh` runs a network
 of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
-`smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions, `rollout` and
-`rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners
+`smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions,
+`deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners
 only.
 
 To try azproxy on a Linux computer of your own, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it, deploys a page twice,

@@ -20,6 +20,12 @@ sudo systemctl start ssh
 fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
 login="$(id -un)@127.0.0.1"
 
+site_toml() { # folder, host: the sdt.toml that names the host of the folder
+  printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "%s"\nhosts = ["%s"]\nkind = "static"\n' "$2" "$2" > "$1/sdt.toml"
+}
+site_toml "$base/s" s.test
+site_toml "$base/u" u.test
+
 has() { # text, file
   grep -qF -- "$1" "$2" || { echo "FAIL: \"$1\" is not in $2:"; cat "$2"; return 1; }
 }
@@ -227,9 +233,9 @@ done
 
 echo "== s.test, version 1: live at once, and the deploy puts the site in the mode staged for the next version"
 printf '<h1>s one</h1>' > "$base/s/index.html"
-"$azproxy" deploy "$base/s" --network main --site s.test --out "$base/s1.sdt" --version 1 2>&1 | tee "$base/deploy-s1.log"
+"$azproxy" deploy "$base/s" --network main --site s.test --version 1 2>&1 | tee "$base/deploy-s1.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s1.log"
-has 's.test: version 1 is live. From now on the site is in the mode staged' "$base/deploy-s1.log"
+has 's.test: version 1 is live for everybody. From now on the site is in the mode staged' "$base/deploy-s1.log"
 test "$(tail -n 1 "$base/deploy-s1.log")" = 'Next: azproxy site list --network main' || { echo "FAIL: the last line of the first deploy"; exit 1; }
 has 'mode staged' "$AZPROXY_HOME/folders/s.test.txt"
 has "folder $base/s" "$AZPROXY_HOME/folders/s.test.txt"
@@ -243,18 +249,17 @@ has 'one: applied page seq' "$base/mode.log"
 has 'two: applied page seq' "$base/mode.log"
 status_has 'mode          staged' s.test 60
 printf '<h1>s two</h1>' > "$base/s/index.html"
-"$azproxy" deploy "$base/s" --version 2 2>&1 | tee "$base/deploy-s2.log"
+"$azproxy" deploy "$base/s" --version 2 --percent 0 2>&1 | tee "$base/deploy-s2.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s2.log"
-has 's.test: version 2 is on every server and nobody sees it yet; visitors still see version 1' "$base/deploy-s2.log"
-has 'azproxy rollout 5 --site s.test --version 2 --old 1 --network main' "$base/deploy-s2.log"
-test "$(tail -n 1 "$base/deploy-s2.log")" = 'Next: azproxy preview --site s.test --version 2 --network main' || { echo "FAIL: the last line of the second deploy"; exit 1; }
-test -f "$AZPROXY_HOME/builds/s.test.sdt" || { echo "FAIL: a deploy without --out keeps no file"; exit 1; }
+has 's.test: v2 is on the servers and nobody sees it yet; everybody still sees v1' "$base/deploy-s2.log"
+tail -n 1 "$base/deploy-s2.log" | grep -q '^Next: azproxy preview --site s.test --network main' || { echo "FAIL: the last line of the second deploy"; exit 1; }
+test -f "$AZPROXY_HOME/builds/s.test.sdt" || { echo "FAIL: a deploy keeps no file in the folder of azproxy"; exit 1; }
 sleep 12
 same_on_both s.test '<h1>s one</h1>'
 test "$(versions_of /var/lib/azproxy s.test)" = 2 && test "$(versions_of /var/lib/azproxy-two s.test)" = 2 || { echo "FAIL: version 2 is not kept on both proxies"; exit 1; }
 
 echo "== 5 percent of the visitors get version 2"
-"$azproxy" rollout 5 --site s.test --version 2 --old 1 --network main 2>&1 | tee "$base/rollout5.log"
+"$azproxy" deploy --percent 5 --site s.test --version 2 --old 1 --network main 2>&1 | tee "$base/rollout5.log"
 has 'one: applied rollout seq' "$base/rollout5.log"
 has 'two: applied rollout seq' "$base/rollout5.log"
 status_has '5% of the visitors get version 2, the rest get version 1' s.test 60
@@ -264,14 +269,14 @@ python3 "$base/probe.py" pin "$port1" s.test "$base/new5.txt"
 python3 "$base/probe.py" pin "$port2" s.test "$base/new5.txt"
 
 echo "== 50 percent: nobody goes back, and half of the visitors have the new version"
-"$azproxy" rollout 50 --site s.test --version 2 --old 1 --network main 2>&1 | tee "$base/rollout50.log"
+"$azproxy" deploy --percent 50 --site s.test --version 2 --old 1 --network main 2>&1 | tee "$base/rollout50.log"
 status_has '50% of the visitors get version 2, the rest get version 1' s.test 60
 settle
 python3 "$base/probe.py" rise "$port1" "$port2" s.test "$base/new5.txt" 2000 888 1112
 
 echo "== a preview: one browser sees version 3, nobody else does"
 printf '<h1>s three</h1>' > "$base/s/index.html"
-"$azproxy" deploy "$base/s" --version 3 2>&1 | tee "$base/deploy-s3.log"
+"$azproxy" deploy "$base/s" --version 3 --percent 0 2>&1 | tee "$base/deploy-s3.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s3.log"
 "$azproxy" preview --site s.test --version 3 --minutes 5 --network main 2>&1 | tee "$base/preview.log"
 has 'one: applied preview seq' "$base/preview.log"
@@ -293,7 +298,7 @@ has '50% of the visitors of s.test get a new version' "$base/auto-refused.log"
 status_has 'mode          staged' s.test 30
 
 echo "== 100 percent: everybody gets version 2"
-"$azproxy" rollout 100 --site s.test --version 2 --network main 2>&1 | tee "$base/rollout100.log"
+"$azproxy" deploy --percent 100 --site s.test --version 2 --network main 2>&1 | tee "$base/rollout100.log"
 wait_both s.test '<h1>s one</h1>' '<h1>s two</h1>' 60
 status_has 'everyone gets version 2 (100%' s.test 30
 # the first answer of wait_both can come from a visitor that was in the half of 50 percent already, so ten visitors are
@@ -318,7 +323,7 @@ for port in "$port1" "$port2"; do
 done
 
 echo "== 0 percent: the way back, everybody gets version 1 again"
-"$azproxy" rollout 0 --site s.test --version 2 --old 1 --network main 2>&1 | tee "$base/rollout0.log"
+"$azproxy" deploy --percent 0 --site s.test --version 2 --old 1 --network main 2>&1 | tee "$base/rollout0.log"
 wait_both s.test '<h1>s two</h1>' '<h1>s one</h1>' 60
 status_has 'everyone gets version 1 (0% for version 2' s.test 30
 
@@ -333,7 +338,7 @@ hasnt 'rollout       ' "$base/status-auto.log"
 has 'mode auto' "$AZPROXY_HOME/folders/s.test.txt"
 printf '<h1>s four</h1>' > "$base/s/index.html"
 "$azproxy" deploy "$base/s" --version 4 2>&1 | tee "$base/deploy-s4.log"
-has 's.test: version 4 is live (the site is in the mode auto' "$base/deploy-s4.log"
+has 's.test: version 4 is live for everybody (the site is in the mode auto' "$base/deploy-s4.log"
 wait_both s.test '<h1>s one</h1>' '<h1>s four</h1>' 60
 
 echo "== site list, site show and status: the two proxies agree, and the last line says what to type"
@@ -367,7 +372,7 @@ printf '<h1>u two</h1>' > "$base/u/index.html"
 "$azproxy" deploy "$base/u" --version 2 2>&1 | tee "$base/deploy-u2.log"
 settle
 wait_both u.test '' '<h1>u two</h1>' 60
-if "$azproxy" rollout 5 --site u.test --version 2 --old 1 --network main > "$base/auto-rollout.log" 2>&1; then echo "FAIL: a rollout was taken by a site in the mode auto"; exit 1; fi
+if "$azproxy" deploy --percent 5 --site u.test --version 2 --old 1 --network main > "$base/auto-rollout.log" 2>&1; then echo "FAIL: a rollout was taken by a site in the mode auto"; exit 1; fi
 cat "$base/auto-rollout.log"
 has 'record-mode' "$base/auto-rollout.log"
 has 'azproxy site mode u.test staged' "$base/auto-rollout.log"
@@ -376,28 +381,28 @@ same_on_both u.test '<h1>u two</h1>'
 echo "== versions are counted, a rollout needs no numbers, a version that CI built is named by the servers, and rollback"
 mkdir -p "$base/v"
 printf '<h1>v one</h1>' > "$base/v/index.html"
-(cd "$base/v" && "$azproxy" deploy . --site v.test 2>&1) | tee "$base/deploy-v1.log"
+(site_toml "$base/v" v.test; cd "$base/v" && "$azproxy" deploy . --site v.test 2>&1) | tee "$base/deploy-v1.log"
 has 'version 1, root' "$base/deploy-v1.log"
-has 'v.test: version 1 is live. From now on the site is in the mode staged' "$base/deploy-v1.log"
+has 'v.test: version 1 is live for everybody. From now on the site is in the mode staged' "$base/deploy-v1.log"
 printf '<h1>v two</h1>' > "$base/v/index.html"
-(cd "$base/v" && "$azproxy" deploy . 2>&1) | tee "$base/deploy-v2.log"
+(cd "$base/v" && "$azproxy" deploy . --percent 0 2>&1) | tee "$base/deploy-v2.log"
 has 'version 2, root' "$base/deploy-v2.log"
-has 'v.test: version 2 is on every server and nobody sees it yet; visitors still see version 1' "$base/deploy-v2.log"
+has 'v.test: v2 is on the servers and nobody sees it yet; everybody still sees v1' "$base/deploy-v2.log"
 # a build that CI or another computer made: this computer has no line for it
 rm -f "$AZPROXY_HOME/builds/v.test.txt"
 printf '<h1>v three</h1>' > "$base/v/index.html"
-(cd "$base/v" && "$azproxy" deploy . 2>&1) | tee "$base/deploy-v3.log"
+(cd "$base/v" && "$azproxy" deploy . --percent 0 2>&1) | tee "$base/deploy-v3.log"
 has 'version 3, root' "$base/deploy-v3.log"
-has 'visitors still see version 1' "$base/deploy-v3.log"
+has 'everybody still sees v1' "$base/deploy-v3.log"
 rm -f "$AZPROXY_HOME/builds/v.test.txt"
 (cd "$base/v" && "$azproxy" preview --minutes 5 2>&1) | tee "$base/v-preview.log"
 has 'version 3: https://v.test/?azp-preview=' "$base/v-preview.log"
-(cd "$base/v" && "$azproxy" rollout 5 2>&1) | tee "$base/v-rollout5.log"
+(cd "$base/v" && "$azproxy" deploy --percent 5 2>&1) | tee "$base/v-rollout5.log"
 has 'v.test: v3 to 5 of every 100 visitors, v1 to the rest' "$base/v-rollout5.log"
 has 'one: applied rollout seq' "$base/v-rollout5.log"
-test "$(tail -n 1 "$base/v-rollout5.log" | cut -c1-31)" = 'Next: azproxy rollout 25 --site' || { echo "FAIL: the last line of rollout 5"; exit 1; }
+tail -n 1 "$base/v-rollout5.log" | grep -q '^Next: azproxy deploy --percent 25 --site v.test' || { echo "FAIL: the last line of rollout 5"; exit 1; }
 status_has '5% of the visitors get version 3, the rest get version 1' v.test 60
-(cd "$base/v" && "$azproxy" rollout 100 2>&1) | tee "$base/v-rollout100.log"
+(cd "$base/v" && "$azproxy" deploy --percent 100 2>&1) | tee "$base/v-rollout100.log"
 has 'v.test: v3 is live for everybody' "$base/v-rollout100.log"
 status_has 'everyone gets version 3 (100%' v.test 60
 settle
@@ -408,6 +413,6 @@ wait_both v.test '<h1>v three</h1>' '<h1>v two</h1>' 60
 status_has 'everyone gets version 2 (0% for version 3' v.test 60
 
 echo "== a version that this computer did not build is refused before anything is sent"
-if "$azproxy" rollout 100 --site s.test --version 99 --network main > "$base/unknown.log" 2>&1; then echo "FAIL: a rollout of a version that was never built was signed"; exit 1; fi
+if "$azproxy" deploy --percent 100 --site s.test --version 99 --network main > "$base/unknown.log" 2>&1; then echo "FAIL: a rollout of a version that was never built was signed"; exit 1; fi
 has 'no build 99 of s.test' "$base/unknown.log"
 echo "ok: a rollout over two proxies of a network: staged mode, 5 and 50 percent with a binomial check on 2000 visitors for each proxy, the bucket cookie, a preview link, the refusals, 100 and 0 percent, and the mode auto again, on $login"

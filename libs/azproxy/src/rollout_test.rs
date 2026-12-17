@@ -29,7 +29,7 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
     let (bytes, _) = container(&bench.keys, SITE, version, &[("index.html", page.as_bytes())]);
     let opened = open(bytes, &bench.keys);
     let root = opened.root();
-    crate::site::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
+    crate::fixtures::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
     root
 }
 
@@ -405,7 +405,7 @@ fn versions_that_do_not_fit_the_memory_of_a_site_together_are_not_applied() {
         let (bytes, _) = container(&bench.keys, SITE, version, &files);
         let opened = open(bytes, &bench.keys);
         let root = opened.root();
-        crate::site::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
+        crate::fixtures::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
         roots.push(root);
     }
     assert_ne!(roots[0], roots[1]);

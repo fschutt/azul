@@ -3,6 +3,7 @@
 #   ng build
 # The build writes dist/APP/browser: write the name of your app in place of APP below.
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

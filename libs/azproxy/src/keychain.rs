@@ -6,8 +6,8 @@
 //! AzDrive's packaging uses too. Without a keyring, the keys are the file `<home>/owner.key` (mode 0600), as in
 //! the first version of azproxy.
 //!
-//! Only the commands that need the owner's keys reach for them: `package`, and `connect --pin-owner`. The
-//! program makes its keyring at start. The gate is open for those two commands, because a command the person
+//! Only the commands that need the owner's keys reach for them (`NEEDS_OWNER_KEYS`: `package`, `deploy`, `connect` and the
+//! others that sign, and `serve --file`). The program makes its keyring at start. The gate is open for those commands, because a command the person
 //! typed is one explicit action, and closed for every other one. Nothing is asked of the system until a command
 //! needs the keys. The build for a server has no keyring at all.
 //!
@@ -36,9 +36,22 @@ use zeroize::Zeroizing;
 
 use crate::home::Home;
 
-/// The commands that reach for the owner's keys: the key that signs pages (`package`, `connect`) and the control key that signs
-/// records (`control-key`, `site`, `set`), and `install`, which hands the public half of the control key to the proxy.
-pub static NEEDS_OWNER_KEYS: [&str; 6] = ["package", "connect", "install", "control-key", "site", "set"];
+/// The commands that reach for the owner's keys: the key that signs pages (`package`, `deploy`, `connect`) and the
+/// control key that signs records (`control-key`, `site`, `set`, `deploy`, `preview`, `rollback`), and `install`, which hands the
+/// public half of the control key to the proxy. `serve` is no command of this list: it reaches for the key only with `--file`
+/// (a folder is packaged for a look), see [`needs_owner_key`].
+pub static NEEDS_OWNER_KEYS: [&str; 9] = ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback"];
+
+/// Whether the command that `arguments` name reaches for the owner's keys: a command of [`NEEDS_OWNER_KEYS`], and `serve` when
+/// it is given `--file`. A `serve` that runs a server asks the system for no key.
+#[must_use]
+pub fn needs_owner_key(arguments: &[String]) -> bool {
+    match arguments.first().map(String::as_str) {
+        Some("serve") => arguments.iter().skip(1).any(|word| word == "--file" || word.starts_with("--file=")),
+        Some(command) => NEEDS_OWNER_KEYS.contains(&command),
+        None => false,
+    }
+}
 
 /// The item of the control key in the keyring, beside the owner key.
 pub const CONTROL_ITEM: &str = "control-key";
@@ -127,7 +140,7 @@ impl Keychain {
     pub fn of_this_build(arguments: &[String]) -> Keychain {
         #[cfg(feature = "keyring")]
         {
-            if arguments.first().is_some_and(|command| NEEDS_OWNER_KEYS.contains(&command.as_str())) {
+            if needs_owner_key(arguments) {
                 Keychain::for_command("an azproxy command that needs the owner key")
             } else {
                 Keychain::closed("an azproxy command that needs no key")

@@ -184,7 +184,7 @@ fn the_docs_of_page_proxy_hold_what_moved_from_the_page_reworded_and_the_command
         "azproxy package",
         "azproxy install",
         "azproxy follow",
-        "azproxy push",
+        "azproxy deploy",
         "azproxy connect",
         "azproxy cert",
         "azproxy status",
@@ -345,7 +345,7 @@ fn the_docs_keep_the_sentences_short_and_have_no_marketing_word() {
 #[test]
 fn a_command_in_a_code_block_has_its_copy_button_and_the_html_is_escaped() {
     let html = page("pages/proxy/docs");
-    assert!(html.contains("<pre><code>azproxy package ./site --proxy pages --out ./drive/pages/site.sdt\n</code></pre>"), "a command is a block of code");
+    assert!(html.contains("<pre><code>azproxy package ./site site.sdt\n</code></pre>"), "a command is a block of code");
     assert!(html.contains("azproxy-place 1"), "the place file is shown");
     let ci = page("ci/docs");
     assert!(ci.contains("-- &#39;&lt;cmd&gt;&#39;") || ci.contains("-- '&lt;cmd&gt;'"), "the angle brackets of a command are escaped");

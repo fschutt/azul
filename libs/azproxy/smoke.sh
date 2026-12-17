@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `install --ssh`, `package`, `connect`, `follow`, `push`, `cert`, `serve`, and the signed records (`control-key`, `set`, `site remove`) against the sshd of a CI runner: it edits
+# `install --ssh`, `package`, `connect`, `follow`, `deploy`, `cert`, `serve`, and the signed records (`control-key`, `set`, `site remove`) against the sshd of a CI runner: it edits
 # ~/.ssh, adds a user and a service, and opens a port. Runners only. The proxy serves the site smoke.test; a second
 # site, two.test, joins at the end.
 #   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
@@ -24,6 +24,9 @@ install_args=(--ssh "$(id -un)@127.0.0.1" --key "$base/key" --name here --port "
 
 has() { # text, file
   grep -qF -- "$1" "$2" || { echo "FAIL: \"$1\" is not in $2:"; cat "$2"; return 1; }
+}
+site_toml() { # folder, host: the sdt.toml that names the host of the folder
+  printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "%s"\nhosts = ["%s"]\nkind = "static"\n' "$2" "$2" > "$1/sdt.toml"
 }
 expect_code() { # path, status
   local got
@@ -71,9 +74,10 @@ printf '<h1>one</h1>' > "$base/site/index.html"
 printf 'in a folder' > "$base/site/docs/a.txt"
 printf 'docs page' > "$base/site/docs/index.html"
 printf 'azproxy-place 1\nfolder %s\nobject pages/site.sdt\nfollow latest\n' "$drive" > "$base/place.txt"
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
+site_toml "$base/site" "$site"
+"$azproxy" package "$base/site" "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
 has 'packaged' "$base/package.log"
-"$azproxy" connect "$base/place.txt" --proxy here --site "$site" --pin-owner 2>&1 | tee "$base/connect.log"
+"$azproxy" connect "$base/place.txt" --proxy here --site "$site" 2>&1 | tee "$base/connect.log"
 has 'status: serving' "$base/connect.log"
 has "(site $site)" "$base/connect.log"
 test "$(tail -n 1 "$base/connect.log")" = "Next: open http://$site:$port/"
@@ -105,7 +109,7 @@ expect_body / '<h1>one</h1>'
 
 echo "== a second version replaces the first one after the next look"
 printf '<h1>two</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$drive/pages/site.sdt" --version 2 | tee "$base/package.log"
+"$azproxy" package "$base/site" "$drive/pages/site.sdt" --version 2 | tee "$base/package.log"
 touch -d '+2 minutes' "$drive/pages/site.sdt"
 wait_for '<h1>two</h1>' 120
 "$azproxy" status --long --proxy here | tee "$base/status.log"
@@ -170,7 +174,7 @@ echo "== follow a public link: the proxy takes the newer file, asks again with i
 link_port=18090
 mkdir -p "$base/link"
 printf '<h1>three</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/link/site.sdt" --version 3 | tee "$base/package3.log"
+"$azproxy" package "$base/site" "$base/link/site.sdt" --version 3 | tee "$base/package3.log"
 pk="$(sed -n 's/^a link to this page ends with \(#pk=[0-9a-f]*\)$/\1/p' "$base/package3.log")"
 test -n "$pk" || { echo "FAIL: package printed no key for the link"; exit 1; }
 "$link_sim" --file "$base/link/site.sdt" --id abcdefghijkl --port "$link_port" > "$base/link-sim.log" 2>&1 &
@@ -188,31 +192,33 @@ has 'status: 304' "$base/link-sim.log"
 "$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'serving, version 3' "$base/status.log"
 
-echo "== push: a file by hand goes live at once; an older one is refused with the reason"
+echo "== deploy: a file by hand goes live at once; an older one is refused with the reason"
 printf '<h1>four</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/push4.sdt" --version 4 | tee "$base/package4.log"
-"$azproxy" push "$base/push4.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push.log"
+"$azproxy" package "$base/site" "$base/push4.sdt" --version 4 | tee "$base/package4.log"
+"$azproxy" deploy "$base/push4.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push.log"
 has 'accepted: version 4 is live' "$base/push.log"
-test "$(tail -n 1 "$base/push.log")" = "Next: azproxy status --proxy here --site $site"
+test "$(tail -n 1 "$base/push.log")" = "Next: azproxy site list --proxy here"
 wait_for '<h1>four</h1>' 30
 printf '<h1>one</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/push1.sdt" --version 2 | tee "$base/package5.log"
-if "$azproxy" push "$base/push1.sdt" --proxy here --site "$site" > "$base/push2.log" 2>&1; then echo "FAIL: an older file was taken"; exit 1; fi
+"$azproxy" package "$base/site" "$base/push1.sdt" --version 2 | tee "$base/package5.log"
+if "$azproxy" deploy "$base/push1.sdt" --proxy here --site "$site" > "$base/push2.log" 2>&1; then echo "FAIL: an older file was taken"; exit 1; fi
 has 'an older version is refused' "$base/push2.log"
 expect_body / '<h1>four</h1>'
 "$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'version 4' "$base/status.log"
 
 echo "== a second site: its own page, a certificate only for the host it names, and a 421 for every other host"
-printf '<h1>second</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --site two.test --out "$base/second.sdt" --version 1 | tee "$base/package6.log"
+mkdir -p "$base/site2"
+printf '<h1>second</h1>' > "$base/site2/index.html"
+site_toml "$base/site2" two.test
+"$azproxy" package "$base/site2" "$base/second.sdt" --version 1 | tee "$base/package6.log"
 # a certificate that names another host is refused, and no folder is made for the site
 if "$azproxy" cert --proxy here --site two.test --cert "$base/two.pem" --key "$base/two.key" > "$base/cert4.log" 2>&1; then echo "FAIL: a certificate for smoke.test was taken for two.test"; exit 1; fi
 has 'the certificate is for smoke.test and not for two.test' "$base/cert4.log"
 sudo test ! -e /var/lib/azproxy/sites/two.test || { echo "FAIL: the refused certificate made a folder"; exit 1; }
-"$azproxy" push "$base/second.sdt" --proxy here --site two.test 2>&1 | tee "$base/push3.log"
+"$azproxy" deploy "$base/second.sdt" --proxy here --site two.test 2>&1 | tee "$base/push3.log"
 has 'accepted: version 1 is live' "$base/push3.log"
-test "$(tail -n 1 "$base/push3.log")" = "Next: azproxy status --proxy here --site two.test"
+test "$(tail -n 1 "$base/push3.log")" = "Next: azproxy site list --proxy here"
 for _ in $(seq 1 30); do
   [ "$(curl -s -H 'Host: two.test' "$url/")" = '<h1>second</h1>' ] && break
   sleep 1
@@ -276,19 +282,19 @@ echo "== the version a build of a site takes when --version is not given: one mo
 printf '<h1>five</h1>' > "$base/site/index.html"
 top="$(awk '$1 == "build" && $2 + 0 > top { top = $2 + 0 } END { print top + 0 }' "$AZPROXY_HOME/builds/$site.txt")"
 test "$top" -ge 1 || { echo "FAIL: the list of builds of $site is empty"; exit 1; }
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default1.sdt" | tee "$base/package8.log"
+"$azproxy" package "$base/site" "$base/default1.sdt" | tee "$base/package8.log"
 first="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package8.log" | head -n 1)"
 test -n "$first" || { echo "FAIL: package printed no version"; exit 1; }
 test "$first" = "$((top + 1))" || { echo "FAIL: the default version is $first, not $((top + 1))"; exit 1; }
-"$azproxy" push "$base/default1.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push5.log"
+"$azproxy" deploy "$base/default1.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push5.log"
 has "accepted: version $first is live" "$base/push5.log"
 wait_for '<h1>five</h1>' 90
 sleep 2
 printf '<h1>six</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default2.sdt" | tee "$base/package9.log"
+"$azproxy" package "$base/site" "$base/default2.sdt" | tee "$base/package9.log"
 second="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package9.log" | head -n 1)"
 test "$second" = "$((first + 1))" || { echo "FAIL: the later build has version $second, not $((first + 1))"; exit 1; }
-"$azproxy" push "$base/default2.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push6.log"
+"$azproxy" deploy "$base/default2.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push6.log"
 has "accepted: version $second is live" "$base/push6.log"
 wait_for '<h1>six</h1>' 90
 echo "== the size of a page: measurements, printed as SIZE lines (no assertion on a size)"
@@ -300,13 +306,13 @@ mktree() { # folder, number of folders, files in each
   for ((d = 0; d < $2; d++)); do mkflat "$1/d$d" "$3"; done
 }
 measure() { # label, folder
-  local started finished plain got
+  local started finished plain
+  site_toml "$2" "$site"
   started="$(date +%s%N)"
-  if "$azproxy" package "$2" --proxy here --site "$site" --out "$base/measure.sdt" --version 1 > "$base/measure.log" 2>&1; then
+  if "$azproxy" package "$2" "$base/measure.sdt" > "$base/measure.log" 2>&1; then
     finished="$(date +%s%N)"
-    plain="$(find "$2" -type f -print0 | xargs -0 cat | wc -c | tr -d ' ')"
-    got="$(python3 -c 'import sys; d = open(sys.argv[1], "rb").read(64); assert d[:8] == bytes([0x89, 0x53, 0x44, 0x54, 0x0D, 0x0A, 0x1A, 0x0A]); print(d[49])' "$base/measure.sdt")"
-    echo "SIZE $1: files $(find "$2" -type f | wc -l | tr -d ' '), folders $(find "$2" -mindepth 1 -type d | wc -l | tr -d ' '), plain bytes $plain, file bytes $(wc -c < "$base/measure.sdt" | tr -d ' '), block_log2 $got, $(( (finished - started) / 1000000 )) ms"
+    plain="$(find "$2" -type f ! -name sdt.toml -print0 | xargs -0 cat | wc -c | tr -d ' ')"
+    echo "SIZE $1: files $(find "$2" -type f ! -name sdt.toml | wc -l | tr -d ' '), folders $(find "$2" -mindepth 1 -type d | wc -l | tr -d ' '), plain bytes $plain, file bytes $(wc -c < "$base/measure.sdt" | tr -d ' '), $(sed -n 's/^packaged [^:]*: //p' "$base/measure.log" | head -n 1), $(( (finished - started) / 1000000 )) ms"
   else
     echo "SIZE $1: refused, exit $?: $(tail -n 2 "$base/measure.log" | tr '\n' ' ')"
   fi
@@ -326,4 +332,4 @@ measure "300 files in 30 folders" "$sizes/d"
 measure "300 files in 300 folders" "$sizes/e"
 measure "600 files in 600 folders" "$sizes/f"
 measure "one file of 64 MiB" "$sizes/g"
-echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file, served a second site, and took a signed settings record and a signed removal, and took two builds made without --version on $(id -un)@127.0.0.1"
+echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a deployed file, served a second site, and took a signed settings record and a signed removal, and took two builds made without --version on $(id -un)@127.0.0.1"

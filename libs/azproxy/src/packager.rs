@@ -13,7 +13,7 @@ use std::{
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
     convert::{self, Conversion},
-    limits::bytes_text,
+    limits::{bytes_text, Limits as SdtLimits},
     pack::{self, Ledger},
     partfile::PartFile,
     sitemeta::SiteMeta,
@@ -21,7 +21,7 @@ use azlin_sdt::{
     text::hex,
     Container, FileSource, OpenOptions, SdtError,
 };
-use azul_crypto::rng::OsRng;
+use azul_crypto::{rng::OsRng, Rng};
 
 use crate::{
     args::Parsed,
@@ -29,7 +29,6 @@ use crate::{
     cli::{home_of, say, Env},
     home::Home,
     limits::Limits,
-    package,
 };
 
 /// The program version that `[build]` and `min_azproxy` are checked against.
@@ -69,8 +68,14 @@ fn count_text(count: usize, word: &str) -> String {
     }
 }
 
+/// The failure for an error of the file crate: what the person can change is a refusal (2), the disk is 74.
+pub(crate) fn failure(error: &SdtError) -> Failure {
+    let exit = if error.kind == azlin_sdt::Kind::Io { exit::IO } else { exit::REFUSED };
+    Failure::new(exit, error.code, error.to_string())
+}
+
 /// The failure for an error that belongs to the file `path`: the sentence starts with the path.
-fn failure_of(path: &str, error: &SdtError) -> Failure {
+pub(crate) fn failure_of(path: &str, error: &SdtError) -> Failure {
     let exit = if error.kind == azlin_sdt::Kind::Io { exit::IO } else { exit::REFUSED };
     Failure::new(exit, error.code, format!("{path}: {error}"))
 }
@@ -97,19 +102,73 @@ struct Made<'a> {
     publisher: &'a [u8],
 }
 
-/// The lines that say what was made.
-fn made_lines(made: &Made<'_>) -> String {
+/// The lines that say what was made; the last one says what to type next when `next` is set.
+fn made_lines(made: &Made<'_>, next: bool) -> String {
     let key = hex(made.publisher);
-    format!(
-        "packaged {}: {}, {}, {}, version {}, root {}\na link to this page ends with #pk={key}\nNext: azproxy deploy {}\n",
+    let mut text = format!(
+        "packaged {}: {}, {}, {}, version {}, root {}\na link to this page ends with #pk={key}\n",
         made.from,
         count_text(made.files, "file"),
         count_text(made.variants, "variant"),
         bytes_text(made.size),
         made.version,
         &hex(made.root)[..16],
-        made.to
-    )
+    );
+    if next {
+        text.push_str(&format!("Next: azproxy deploy {}\n", made.to));
+    }
+    text
+}
+
+/// The lines that say what [`package_folder`] made.
+pub(crate) fn made_text(from: &str, to: &str, made: &pack::Packaged, next: bool) -> String {
+    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher }, next)
+}
+
+/// What to package.
+#[derive(Clone, Debug)]
+pub struct FolderRequest<'a> {
+    /// The folder that holds `sdt.toml`.
+    pub folder: &'a Path,
+    /// The file to write.
+    pub out: &'a Path,
+    /// The number of this build; it has to be above every build of the host that this computer made.
+    pub version: Option<u64>,
+    /// Paths that look like secrets and go in on purpose.
+    pub allow: &'a [String],
+    /// Seconds since 1970 now.
+    pub now: u64,
+}
+
+/// What [`package_folder`] made, and what was said on the way.
+#[derive(Debug)]
+pub struct Built {
+    pub made: pack::Packaged,
+    /// What was done to the keys that the person should read (the owner key moved into the keyring).
+    pub notes: Vec<String>,
+}
+
+/// Packages a folder with the owner key and the ledger of this computer, and adds the build to the list of the builds of each host.
+/// A list that cannot be written is a sentence in `Built::notes`: the file is made.
+///
+/// # Errors
+///
+/// A refusal (2) for the first check that the folder fails (the sentence names the file and the way out), (74) for the disk,
+/// (78) for a damaged key file.
+pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, rng: &mut dyn Rng) -> Result<Built, Failure> {
+    // The folder is looked at before the owner's keys are asked for: a folder that has no sdt.toml needs no key.
+    pack::read_authored(request.folder, limits).map_err(|error| failure(&error))?;
+    let owner = home.owner_keys(true)?;
+    let generator = format!("azproxy {PROGRAM_VERSION}");
+    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, generator: &generator, program_version: PROGRAM_VERSION };
+    let made = pack::pack(&asked, &mut HomeLedger { home }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
+    let mut notes = owner.notes;
+    for host in &made.hosts {
+        if let Err(failure) = builds::record(home, host, Build { version: made.version, root: made.build_id, time: request.now }) {
+            notes.push(format!("the build is not in the list of builds of {host} ({}): azproxy deploy cannot name it", failure.message));
+        }
+    }
+    Ok(Built { made, notes })
 }
 
 /// `azproxy package FOLDER FILE.sdt` and `azproxy package OLD.sdt NEW.sdt`.
@@ -133,20 +192,15 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     }
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
-    // The folder is looked at before the owner's keys are asked for: a folder that has no sdt.toml needs no key.
-    pack::read_authored(Path::new(from), &limits.sdt).map_err(|error| package::failure(&error))?;
-    let owner = home.owner_keys(true)?;
-    for note in &owner.notes {
+    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now }, &limits.sdt, &mut OsRng)?;
+    for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
-    let generator = format!("azproxy {PROGRAM_VERSION}");
-    let request = pack::Request { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, generator: &generator, program_version: PROGRAM_VERSION };
-    let made = pack::pack(&request, &mut HomeLedger { home: &home }, &owner.keys, &limits.sdt, &mut OsRng).map_err(|error| package::failure(&error))?;
-    for warning in &made.warnings {
+    for warning in &built.made.warnings {
         let _ = writeln!(err, "azproxy: warning: {warning}");
     }
-    record_builds(&home, &made.hosts, made.version, made.build_id, env.now, err);
-    say(out, &made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher }))?;
+    let made = &built.made;
+    say(out, &made_text(from, to, made, true))?;
     Ok(exit::OK)
 }
 
@@ -184,7 +238,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     let container = Container::open(source, &owner.keys.slot_secret, &OpenOptions { limits: limits.sdt.clone(), publisher: None }).map_err(|error| failure_of(from, &error))?;
     let mut known = None;
     for host in &hosts {
-        known = known.max(highest_build(home, host).map_err(|error| package::failure(&error))?);
+        known = known.max(highest_build(home, host).map_err(|error| failure(&error))?);
     }
     let version = migrated_version(asked, container.version(), known, &hosts)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");
@@ -196,7 +250,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     part.commit().map_err(|error| failure_of(to, &error))?;
     record_builds(home, &hosts, version, written.build_id, env.now, err);
     let files = container.manifest().files.len();
-    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher }))?;
+    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher }, true))?;
     Ok(exit::OK)
 }
 

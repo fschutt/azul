@@ -786,11 +786,11 @@ impl Listing {
                 (Some(rollout), _) if rollout.percent > 0 && rollout.percent < 100 => {
                     let step = ROLLOUT_STEPS.iter().copied().find(|step| *step > rollout.percent).unwrap_or(100);
                     let (new, old) = (rollout.new_version, rollout.old_version.or(live));
-                    return format!("Next: azproxy rollout {step} --site {host} --version {} --old {}{scope}   (to undo: rollout 0)", new.map_or_else(|| "N".to_string(), |new| new.to_string()), old.map_or_else(|| "N".to_string(), |old| old.to_string()));
+                    return format!("Next: azproxy deploy --percent {step} --site {host} --version {} --old {}{scope}   (to undo: deploy --percent 0)", new.map_or_else(|| "N".to_string(), |new| new.to_string()), old.map_or_else(|| "N".to_string(), |old| old.to_string()));
                 }
                 (_, Some(staged)) => {
                     let old = live.map_or_else(String::new, |live| format!(" --old {live}"));
-                    return format!("Next: azproxy rollout 5 --site {host} --version {}{old}{scope}", staged.version);
+                    return format!("Next: azproxy deploy --percent 5 --site {host} --version {}{old}{scope}", staged.version);
                 }
                 _ => {}
             }

@@ -1,5 +1,6 @@
 # sdt.toml says what this site is and how azproxy package treats its files. The keys below are the ones most sites set.
 format = 2
+min_azproxy = "0.2.0"
 
 [site]
 name = "@NAME@"

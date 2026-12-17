@@ -306,7 +306,7 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
     Plan::update(&site, |plan| {
         if mode == Mode::Auto {
             if let Some(rollout) = plan.rollout.as_ref().filter(|rollout| rollout.percent != 0 && rollout.percent != 100) {
-                return Err(Failure::new(exit::REFUSED, "record-mode", format!("{}% of the visitors of {host} get a new version: finish the rollout first (azproxy rollout 100 or azproxy rollout 0), then set the mode auto", rollout.percent)));
+                return Err(Failure::new(exit::REFUSED, "record-mode", format!("{}% of the visitors of {host} get a new version: finish the rollout first (azproxy deploy --percent 100 or azproxy deploy --percent 0), then set the mode auto", rollout.percent)));
             }
             plan.rollout = None;
         }

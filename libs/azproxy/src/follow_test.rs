@@ -35,7 +35,7 @@ impl Setup {
     }
 
     fn syncer(&self) -> LinkSyncer<'_> {
-        LinkSyncer { store: &self.store, place: &self.place, transport: &*self.sim, bridge: &self.keys.bridge, limits: &self.limits }
+        LinkSyncer { store: &self.store, place: &self.place, transport: &*self.sim, limits: &self.limits }
     }
 
     fn publish_version(&self, version: u64, files: &[(&str, &[u8])]) {
@@ -262,11 +262,11 @@ fn what_a_server_says_with_a_410_or_a_403_is_shown_and_the_live_version_stays() 
 }
 
 #[test]
-fn a_file_that_is_no_container_is_refused() {
+fn a_file_that_is_no_zip_is_refused() {
     let setup = Setup::new();
     setup.sim.put(ID, &b"this is not a container, and it is not small enough to be cut short by the head size alone: ".repeat(200));
     let pass = setup.syncer().pass(1, None);
-    assert!(refused(&pass).contains("sdt-reject"), "{}", pass.status.note);
+    assert!(refused(&pass).contains("sdt-zip"), "{}", pass.status.note);
     assert!(setup.live().is_none());
 }
 
@@ -285,7 +285,7 @@ fn the_same_look_over_real_http_gives_the_same_answers() {
     let link = PublicLink { origin: format!("http://{}", server.addr), id: ID.to_string() };
     setup.place.source = Source::Url(link);
     let transport = azdrive_cli::transport::UreqTransport::new();
-    let syncer = LinkSyncer { store: &setup.store, place: &setup.place, transport: &transport, bridge: &setup.keys.bridge, limits: &setup.limits };
+    let syncer = LinkSyncer { store: &setup.store, place: &setup.place, transport: &transport, limits: &setup.limits };
     assert_eq!(syncer.pass(1, None).status.state, State::Waiting);
     setup.publish_version(1, &[("index.html", b"over http")]);
     let pass = syncer.pass(2, None);
