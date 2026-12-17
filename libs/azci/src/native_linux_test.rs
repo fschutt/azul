@@ -811,6 +811,42 @@ fn the_audit_moves_to_the_old_name_at_the_cap_and_the_log_of_the_job_says_so() {
     assert_eq!(scene.audit().lines().count(), 2, "{}", scene.audit());
 }
 
+#[test]
+fn starts_that_audit_together_leave_one_whole_line_each() {
+    let root = sub(&folder("audit-together"), "store");
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let root = root.clone();
+            thread::spawn(move || {
+                let place = Place { root, folders: Vec::new(), me: current_uid(), cgroup: None };
+                for i in 0..100 {
+                    place.audit(&format!("line-{t}-{i}"), &mut Vec::new()).unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let text = fs::read_to_string(root.join(AUDIT)).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 800, "{} bytes", text.len());
+    let whole = |line: &&str| line.strip_prefix("line-").and_then(|rest| rest.split_once('-')).is_some_and(|(t, i)| t.parse::<u32>().is_ok() && i.parse::<u32>().is_ok());
+    assert!(lines.iter().all(whole), "a line is cut or joined");
+}
+
+#[test]
+fn a_rotation_that_another_start_did_first_counts_as_done() {
+    let place = Place { root: sub(&folder("audit-moved"), "store"), folders: Vec::new(), me: current_uid(), cgroup: None };
+    let mut said = Vec::new();
+    assert_eq!(place.rotate_audit(&mut said), Ok(()));
+    assert!(said.is_empty(), "{said:?}");
+    private::write(&place.root.join(AUDIT), "x").unwrap();
+    assert_eq!(place.rotate_audit(&mut said), Ok(()));
+    assert_eq!(said, ["native-audit rotated"]);
+    assert!(place.root.join(AUDIT_OLD).exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_values_of_the_secrets_of_the_job_are_masked_in_the_log() {

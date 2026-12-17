@@ -542,14 +542,24 @@ impl Place {
 
     fn audit(&self, line: &str, said: &mut Vec<String>) -> Result<(), String> {
         let path = self.root.join(AUDIT);
-        let full = fs::metadata(&path).is_ok_and(|m| m.len() >= MOST_AUDIT);
-        if full {
-            fs::rename(&path, self.root.join(AUDIT_OLD)).map_err(|e| format!("{}: {e}", path.display()))?;
-            said.push("native-audit rotated".to_string());
+        if fs::metadata(&path).is_ok_and(|m| m.len() >= MOST_AUDIT) {
+            self.rotate_audit(said)?;
         }
         private::check_file(&path)?;
         let mut file = private::append(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        writeln!(file, "{line}").map_err(|e| format!("{}: {e}", path.display()))
+        // one write puts the whole line into the file: starts that audit together leave one line each
+        file.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The audit file moves to the old name. A start that came first has moved it already, which counts as done.
+    fn rotate_audit(&self, said: &mut Vec<String>) -> Result<(), String> {
+        let path = self.root.join(AUDIT);
+        match fs::rename(&path, self.root.join(AUDIT_OLD)) {
+            Ok(()) => said.push("native-audit rotated".to_string()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+        Ok(())
     }
 
     /// Runs the step. `cancel` is asked while it runs. An error says why the step stays unstarted.
