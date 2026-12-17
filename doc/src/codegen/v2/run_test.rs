@@ -22,7 +22,7 @@ fn two_files() -> Vec<Step> {
 
 fn log_with_binary(root: &Path, binary: &str) -> InputLog {
     let mut inputs = InputLog::new(root);
-    inputs.use_binary(BinaryId { name: String::from("azul-doc"), bytes: 1, sha256: binary.to_string() });
+    inputs.use_binary(BinaryId { name: String::from("azul-doc"), bytes: 1, sha256_of_parts: binary.to_string() });
     fs::write(root.join("api.json"), "abc").expect("an input");
     inputs.read(&root.join("api.json")).expect("read");
     inputs

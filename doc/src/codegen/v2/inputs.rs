@@ -4,8 +4,8 @@
 //! (`inputs_test.rs` keeps the sources of the command to that rule). The log keeps each file once, by its path relative to the project
 //! root, with its size and its SHA-256, and the run writes the list as `inputs.json` next to its outputs.
 //!
-//! The key of a run is the SHA-256 of one text: the group of the run, the SHA-256 of the `azul-doc` binary (its code and every
-//! `include_str!` template are in it), and the path and SHA-256 of every input in the order of the paths. Two runs with the same key
+//! The key of a run is the SHA-256 of one text: the group of the run, the hash of the `azul-doc` binary (its code and every
+//! `include_str!` template are in it; see [`BinaryId`]), and the path and SHA-256 of every input in the order of the paths. Two runs with the same key
 //! write the same files. The key is stored in `.key` when the run is finished, and a later run that computes the same key and finds
 //! its outputs finishes at once.
 
@@ -23,7 +23,7 @@ pub const INPUTS_FILE: &str = "inputs.json";
 /// The key of the run that wrote the outputs; written last, so a run that stopped half way leaves no key.
 pub const KEY_FILE: &str = ".key";
 /// The version line of the key text: a change to what the key covers changes this line, and every earlier key stops matching.
-const KEY_TEXT_VERSION: &str = "azul-doc-codegen 1";
+const KEY_TEXT_VERSION: &str = "azul-doc-codegen 2";
 
 /// One file the run read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,14 +36,21 @@ pub struct InputFile {
     pub sha256: String,
 }
 
-/// The `azul-doc` binary that runs: its file name and the SHA-256 of its bytes. The folder it sits in belongs to the machine, so the
-/// record holds the file name only.
+/// The `azul-doc` binary that runs: its file name, its size and its hash. The folder it sits in belongs to the machine, so the record
+/// holds the file name only.
+///
+/// The hash is the SHA-256 of a small header (the size of a part and the size of the file) followed by the SHA-256 digest of every part
+/// of [`BINARY_PART_BYTES`] bytes of the file, in the order of the parts. The parts are hashed on as many threads as the run has jobs,
+/// so a binary of 370 MB is hashed in a fraction of the time that one stream of SHA-256 takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryId {
     pub name: String,
     pub bytes: u64,
-    pub sha256: String,
+    pub sha256_of_parts: String,
 }
+
+/// The size of the parts a binary is hashed in.
+pub const BINARY_PART_BYTES: usize = 4 << 20;
 
 /// The files a run reads, recorded as they are read.
 #[derive(Debug)]
@@ -90,7 +97,7 @@ impl InputLog {
         String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8 text", path.display()))
     }
 
-    /// The SHA-256 of the running `azul-doc` binary, kept in the log. The bytes are hashed as they stream by and not held.
+    /// The hash of the running `azul-doc` binary, kept in the log. The bytes are hashed as they stream by and not held.
     ///
     /// # Errors
     ///
@@ -100,15 +107,24 @@ impl InputLog {
         self.fingerprint_binary_at(&exe)
     }
 
-    /// [`Self::fingerprint_binary`] for the binary at `exe`.
+    /// [`Self::fingerprint_binary`] for the binary at `exe`, hashed on one thread per core.
     ///
     /// # Errors
     ///
     /// The sentence that names the binary and the reason it was not read.
     pub fn fingerprint_binary_at(&mut self, exe: &Path) -> Result<BinaryId> {
-        let (_, entry) = scan(exe, &self.root, false)?;
+        self.fingerprint_binary_with(exe, std::thread::available_parallelism().map_or(1, usize::from))
+    }
+
+    /// [`Self::fingerprint_binary`] for the binary at `exe`, hashed on `threads` threads (1 to 64). The hash is the same for every number.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that names the binary and the reason it was not read.
+    pub fn fingerprint_binary_with(&mut self, exe: &Path, threads: usize) -> Result<BinaryId> {
+        let (bytes, sha256_of_parts) = scan_in_parts(exe, threads)?;
         let name = exe.file_name().map_or_else(|| String::from("azul-doc"), |n| n.to_string_lossy().into_owned());
-        let id = BinaryId { name, bytes: entry.bytes, sha256: entry.sha256 };
+        let id = BinaryId { name, bytes, sha256_of_parts };
         self.binary = Some(id.clone());
         Ok(id)
     }
@@ -147,7 +163,7 @@ impl InputLog {
     /// The run has not fingerprinted its binary.
     pub fn key_text(&self, group: &str) -> Result<String> {
         let binary = self.binary.as_ref().context("the key needs the hash of the azul-doc binary")?;
-        let mut text = format!("{KEY_TEXT_VERSION}\ngroup {group}\nbinary {}\n", binary.sha256);
+        let mut text = format!("{KEY_TEXT_VERSION}\ngroup {group}\nbinary {}\n", binary.sha256_of_parts);
         for file in self.files.values() {
             text.push_str(&format!("input {} {}\n", file.path, file.sha256));
         }
@@ -202,6 +218,68 @@ fn scan(path: &Path, root: &Path, keep: bool) -> Result<(Option<Vec<u8>>, InputF
     }
     let entry = InputFile { path: relative(path, root), bytes, sha256: hex(&hasher.finalize().bytes) };
     Ok((keep.then_some(kept), entry))
+}
+
+/// The size of the file at `path` and the hash of it that [`BinaryId`] describes, with the parts hashed on `threads` threads.
+fn scan_in_parts(path: &Path, threads: usize) -> Result<(u64, String)> {
+    use std::sync::{mpsc, Mutex};
+    let mut file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let threads = threads.clamp(1, 64);
+    let mut bytes = 0u64;
+    let mut digests: Vec<(usize, Vec<u8>)> = Vec::new();
+    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(threads);
+    let job_rx = Mutex::new(job_rx);
+    let (done_tx, done_rx) = mpsc::channel::<(usize, Vec<u8>)>();
+    let read: Result<()> = std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let done_tx = done_tx.clone();
+            let job_rx = &job_rx;
+            scope.spawn(move || loop {
+                let job = match job_rx.lock() {
+                    Ok(receiver) => receiver.recv().ok(),
+                    Err(_) => None,
+                };
+                let Some((index, part)) = job else { break };
+                let mut hasher = Hasher::new(HashAlg::Sha256);
+                hasher.update(&part);
+                if done_tx.send((index, hasher.finalize().bytes)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(done_tx);
+        let mut index = 0usize;
+        loop {
+            let mut part = Vec::with_capacity(BINARY_PART_BYTES);
+            let n = (&mut file)
+                .take(BINARY_PART_BYTES as u64)
+                .read_to_end(&mut part)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            if job_tx.send((index, part)).is_err() {
+                break;
+            }
+            index += 1;
+            if n < BINARY_PART_BYTES {
+                break;
+            }
+        }
+        drop(job_tx);
+        digests = done_rx.iter().collect();
+        Ok(())
+    });
+    read?;
+    digests.sort_unstable_by_key(|(index, _)| *index);
+    let mut whole = Hasher::new(HashAlg::Sha256);
+    whole.update(&(BINARY_PART_BYTES as u64).to_le_bytes());
+    whole.update(&bytes.to_le_bytes());
+    for (_, digest) in &digests {
+        whole.update(digest);
+    }
+    Ok((bytes, hex(&whole.finalize().bytes)))
 }
 
 /// `path` below `root` with `/` between the parts, or `path` as it is when it is outside the root.
