@@ -1693,6 +1693,8 @@ pub fn start() {
     }
     // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     azul_appkit::ui::add_kit_icons(&mut config);
+    // Calmet UI, the typeface of every Azlin app.
+    azul_appkit::typeface::use_calmet(&mut config);
     // AzCalendar's words and appkit's, the engine's locale deciding.
     let _words = l10n::register(&mut config);
     // The data a phone cannot be started with (it has no command line for `--sample`): the scenario

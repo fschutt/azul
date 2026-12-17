@@ -860,6 +860,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
  "azlin-contract",
+ "azlin-fonts-calmet",
  "azlin-icons-haiku",
  "azlin-localai",
  "azlin-office-core",
@@ -978,6 +979,7 @@ dependencies = [
 name = "azlin-builder"
 version = "0.1.0"
 dependencies = [
+ "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
 ]
@@ -1139,6 +1141,7 @@ dependencies = [
 name = "azlin-companion"
 version = "0.1.0"
 dependencies = [
+ "azlin-fonts-calmet",
  "azlin-review-link",
  "azul-dll",
  "ctor",
@@ -1270,7 +1273,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit",
  "azlin-cloud-kit",
- "azlin-fonts-calmet",
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-pay",
@@ -2020,6 +2022,7 @@ dependencies = [
 name = "azlin-selftest"
 version = "0.1.0"
 dependencies = [
+ "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
 ]

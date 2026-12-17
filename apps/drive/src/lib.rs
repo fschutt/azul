@@ -4880,11 +4880,8 @@ pub fn start() {
     azul_appkit::ui::remove_kit_icons(&mut config);
     // AzDrive's words, appkit's and the kit's error table for the engine's localization.
     let _words = l10n::register(&mut config);
-    // The design's typeface, Calmet UI (regular and italic): the app ships it, not libazul.
-    // Its stack is `azul_fonts_calmet::STACK`.
-    azul_fonts_calmet::register(&mut config);
-    // "Calmet everywhere" (SPEC 5): the theme's widgets set their words and capitals in it too.
-    config.set_theme_font(AzString::from(azul_fonts_calmet::STACK));
+    // The design's typeface, Calmet UI (regular and italic), is the kit's: `app_config` registered it and
+    // set the theme's widgets, words and capitals in it ("Calmet everywhere", SPEC 5).
     // The E2E commands, when a scenario or the debug server drives this run.
     e2e::register(&mut config);
     // A picker is a smaller window (as a system's file dialog).

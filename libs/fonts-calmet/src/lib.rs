@@ -52,6 +52,15 @@ pub fn register(config: &mut azul::prelude::AppConfig) {
     }
 }
 
+/// Makes Calmet UI the typeface of the app: [`register`] its faces and set the theme's text, the words and the capitals of the
+/// widgets, in [`STACK`] (`AppConfig::set_theme_font`). Every Azlin app calls it once on its configuration; the framework keeps its own
+/// default.
+#[cfg(feature = "azul")]
+pub fn use_as_default(config: &mut azul::prelude::AppConfig) {
+    register(config);
+    config.set_theme_font(azul::str::String::from(STACK));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

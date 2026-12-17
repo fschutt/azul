@@ -39,6 +39,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, opt
 # Haiku's icons: an optional pack for the flora theme. Only the `haiku-icons` feature builds it in.
 # Then `ui::app_config` registers it and the About rows credit it.
 azlin-icons-haiku = { path = "../icons-haiku", optional = true }
+# Calmet UI, the typeface of every Azlin app (`typeface::use_calmet`): the app links it, libazul does not.
+azlin-fonts-calmet = { path = "../fonts-calmet", features = ["azul"], optional = true }
 # The facts about an Office file that comes in (a refusal, what the app does not keep); `office` says them in words.
 azlin-office-core = { path = "../office-core", optional = true }
 # What azlin-pim knows to say (a repeat rule's words, `l10n::t_said`): in the tree, as chrono
@@ -69,7 +71,7 @@ app = ["dep:azlin-office-core", "dep:azlin-pim", "dep:csv", "dep:chrono", "dep:f
 look = ["app", "dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azlin-icons-haiku?/azul", "dep:azlin-localai", "dep:azlin-storage-azul", "dep:sysinfo"]
+azul = ["look", "azul/link-dynamic", "azlin-icons-haiku?/azul", "dep:azlin-localai", "dep:azlin-storage-azul", "dep:sysinfo", "dep:azlin-fonts-calmet"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.

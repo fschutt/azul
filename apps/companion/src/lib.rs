@@ -49,6 +49,8 @@ const HELP: &str = "companion_sim: the AzReview phone companion in a window\n\
 /// is closed.
 pub fn start() {
     let mut config = AppConfig::create();
+    // Calmet UI, the typeface of every Azlin app.
+    azul_fonts_calmet::use_as_default(&mut config);
     config.set_mode(azul::option::OptionDarkLightMode::Some(azul::css::DarkLightMode::Dark));
     let app = App::create(RefAny::new(phone_root()), config);
     app.run(glue::phone_window_options("AzReview Companion"));

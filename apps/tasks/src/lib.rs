@@ -592,6 +592,8 @@ pub fn start() {
         });
     // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     azul_appkit::ui::add_kit_icons(&mut config);
+    // Calmet UI, the typeface of every Azlin app.
+    azul_appkit::typeface::use_calmet(&mut config);
     // AzTasks' words after appkit's; the run's language (`--language`, else the file's).
     let _words = crate::l10n::register(&mut config);
     // The debug server's op that loads the sample (a phone has no command line).

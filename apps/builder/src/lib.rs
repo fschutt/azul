@@ -162,6 +162,8 @@ extern "C" fn on_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
 pub fn run_app() {
     // Every Az app starts in flora.
     let mut config = AppConfig::create().with_theme("flora");
+    // Calmet UI, the typeface of every Azlin app.
+    azul_fonts_calmet::use_as_default(&mut config);
     if !scripted() {
         // The editor's server, asked for here and not by the environment: a free port on this computer
         // (`AZ_DEBUG=<port>` still names one for a developer) and a key made for this run, so that no

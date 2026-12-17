@@ -3089,6 +3089,8 @@ fn run(me: MeetState) {
     let _words = crate::l10n::register(&mut config);
     // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     kit::add_kit_icons(&mut config);
+    // Calmet UI, the typeface of every Azlin app.
+    azul_appkit::typeface::use_calmet(&mut config);
     // The rooms and the call a phone cannot be started with (no meeting server in a scenario): the
     // scenario files and the debug server load them through ops.
     e2e_ops::register_ops(&mut config);

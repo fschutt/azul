@@ -31,9 +31,6 @@ azlin-pay = { path = "../../libs/pay" }
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
 azlin-start-mode = { path = "../../libs/start-mode" }
-# The design's typeface, Calmet UI, registered at startup (AppConfig::add_font): the app links
-# its 26 KB, libazul does not.
-azlin-fonts-calmet = { path = "../../libs/fonts-calmet", features = ["azul"] }
 # The search box: the open folder and every folder below it, names then contents (ripgrep's
 # walker and searcher; AzCode's find in files runs on it too).
 azlin-search = { path = "../../libs/search" }
