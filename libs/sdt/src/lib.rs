@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod builds;
 pub mod convert;
 pub mod custody;
 pub mod error;

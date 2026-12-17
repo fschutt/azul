@@ -11,26 +11,20 @@
 //! The newest line of a version is the one that counts: a build with the same number and other content replaces it. The list
 //! holds the last [`MAX_BUILDS`] builds of the site.
 
-use azdrive_cli::tools::{
-    exit::{self, Failure},
-    perm,
-};
-use azlin_sdt::text::{hex, unhex};
+use azdrive_cli::tools::exit::{self, Failure};
+use azlin_sdt::{builds as list, Kind, SdtError};
 
-use crate::{home::Home, store::Store};
+use crate::home::Home;
 
-/// The first line of the file.
-pub const BUILDS_HEADER: &str = "azproxy-builds 1";
-/// The most builds the list of a site keeps.
-pub const MAX_BUILDS: usize = 200;
+pub use azlin_sdt::builds::{Build, BUILDS_HEADER, MAX_BUILDS};
 
-/// One build.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Build {
-    pub version: u64,
-    pub root: [u8; 32],
-    /// Seconds since 1970 when it was made.
-    pub time: u64,
+/// The failure for an error of the list: a list that is damaged is a config failure (78), the disk is 74.
+fn failure(error: &SdtError) -> Failure {
+    match error.kind {
+        Kind::Io => Failure::new(exit::IO, "io", error.detail.clone()),
+        _ if error.code == "sdt-builds-file" => Failure::config("builds-file", error.detail.clone()),
+        _ => Failure::new(exit::REFUSED, error.code, error.to_string()),
+    }
 }
 
 /// The builds of the site `host`, oldest first. A site with no list has no build.
@@ -39,30 +33,7 @@ pub struct Build {
 ///
 /// A config failure (78) for a file that is not a list of builds.
 pub fn read(home: &Home, host: &str) -> Result<Vec<Build>, Failure> {
-    let path = home.builds_file(host);
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    let text = Store::read_text(&path)?;
-    let bad = |number: usize, why: &str| Failure::config("builds-file", format!("{} line {number}: {why}", path.display()));
-    let mut lines = text.lines().enumerate().map(|(at, line)| (at + 1, line));
-    if lines.next().map(|(_, line)| line) != Some(BUILDS_HEADER) {
-        return Err(bad(1, &format!("the first line is {BUILDS_HEADER:?}")));
-    }
-    let mut builds = Vec::new();
-    for (number, line) in lines {
-        let parts: Vec<&str> = line.split(' ').collect();
-        let [word, version, root, time] = parts.as_slice() else { return Err(bad(number, "a line is \"build VERSION ROOT TIME\"")) };
-        if *word != "build" {
-            return Err(bad(number, "a line is \"build VERSION ROOT TIME\""));
-        }
-        builds.push(Build {
-            version: version.parse().map_err(|_| bad(number, "the version is no number"))?,
-            root: unhex::<32>(root).ok_or_else(|| bad(number, "the root is no hash"))?,
-            time: time.parse().map_err(|_| bad(number, "the time is no number"))?,
-        });
-    }
-    Ok(builds)
+    list::read(home.dir(), host).map_err(|error| failure(&error))
 }
 
 /// Adds a build to the list of the site `host`.
@@ -71,18 +42,7 @@ pub fn read(home: &Home, host: &str) -> Result<Vec<Build>, Failure> {
 ///
 /// As [`read`], and an IO failure (74).
 pub fn record(home: &Home, host: &str, build: Build) -> Result<(), Failure> {
-    let mut builds = read(home, host)?;
-    builds.push(build);
-    let surplus = builds.len().saturating_sub(MAX_BUILDS);
-    let mut text = format!("{BUILDS_HEADER}\n");
-    for kept in builds.iter().skip(surplus) {
-        text.push_str(&format!("build {} {} {}\n", kept.version, hex(&kept.root), kept.time));
-    }
-    let path = home.builds_file(host);
-    if let Some(folder) = path.parent() {
-        perm::make_private_dir(folder)?;
-    }
-    perm::write_file(&path, text.as_bytes(), 0o600, true)
+    list::record(home.dir(), host, build).map_err(|error| failure(&error))
 }
 
 /// The root of the build `version` of the site `host`.

@@ -12,11 +12,11 @@ use std::{
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
+    builds::LocalLedger,
     convert::{self, Conversion},
     limits::{bytes_text, Limits as SdtLimits},
-    pack::{self, Ledger},
+    pack,
     partfile::PartFile,
-    sitemeta::SiteMeta,
     templates::{self, Template},
     text::hex,
     Container, FileSource, OpenOptions, SdtError,
@@ -33,31 +33,6 @@ use crate::{
 
 /// The program version that `[build]` and `min_azproxy` are checked against.
 const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// The ledger of this computer: the id of a host is kept in the folder of azproxy, the builds are the list of the host.
-struct HomeLedger<'a> {
-    home: &'a Home,
-}
-
-fn first_host(meta: &SiteMeta) -> Result<&str, SdtError> {
-    meta.site.hosts.first().map(String::as_str).ok_or_else(|| SdtError::input("sdt-toml-hosts", "sdt.toml [site] hosts names no host: write the host of the site, for example hosts = [\"pages.example.org\"]"))
-}
-
-impl Ledger for HomeLedger<'_> {
-    fn site_id(&mut self, meta: &SiteMeta) -> azlin_sdt::Result<[u8; 16]> {
-        azlin_sdt::proxy::host_site_id(self.home.dir(), first_host(meta)?, &mut OsRng)
-    }
-
-    fn highest_version(&mut self, meta: &SiteMeta) -> azlin_sdt::Result<Option<u64>> {
-        highest_build(self.home, first_host(meta)?)
-    }
-}
-
-/// The highest version of `host` that this computer built.
-fn highest_build(home: &Home, host: &str) -> azlin_sdt::Result<Option<u64>> {
-    let list = builds::read(home, host).map_err(|failure| SdtError::input("sdt-builds-file", failure.message))?;
-    Ok(list.iter().map(|build| build.version).max())
-}
 
 /// What a person reads for a count: `1 file`, `3 files`.
 fn count_text(count: usize, word: &str) -> String {
@@ -161,7 +136,7 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
     let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, generator: &generator, program_version: PROGRAM_VERSION };
-    let made = pack::pack(&asked, &mut HomeLedger { home }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
+    let made = pack::pack(&asked, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
     let mut notes = owner.notes;
     for host in &made.hosts {
         if let Err(failure) = builds::record(home, host, Build { version: made.version, root: made.build_id, time: request.now }) {
@@ -238,7 +213,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     let container = Container::open(source, &owner.keys.slot_secret, &OpenOptions { limits: limits.sdt.clone(), publisher: None }).map_err(|error| failure_of(from, &error))?;
     let mut known = None;
     for host in &hosts {
-        known = known.max(highest_build(home, host).map_err(|error| failure(&error))?);
+        known = known.max(azlin_sdt::builds::highest(home.dir(), host).map_err(|error| failure(&error))?);
     }
     let version = migrated_version(asked, container.version(), known, &hosts)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");

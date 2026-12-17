@@ -37,7 +37,7 @@ pub(crate) enum BarAction {
     Terminal,
     /// `/search all <text>`: the text searched on every drive.
     SearchAll,
-    /// `/deploy [proxy] [site]`: the folder as a page, put where the proxy follows.
+    /// `/deploy [proxy]`: the folder as a page, put where the proxy follows.
     Deploy,
 }
 
@@ -151,7 +151,7 @@ pub(crate) static COMMANDS: [Command; 43] = [
     Command::new("hide", 40).keywords(&["hidden"]).icon("visibility_off").title("azdrive-ribbon-hide-selected"),
     Command::new("index drive", 41).keywords(&["full text"]).icon("manage_search").title("azdrive-ribbon-index-drive"),
     // pages
-    Command::new("deploy", 42).keywords(&["page", "publish", "azproxy"]).icon("publish").title("azdrive-bar-deploy").args(Args::Optional("[proxy] [site]")),
+    Command::new("deploy", 42).keywords(&["page", "publish", "azproxy"]).icon("publish").title("azdrive-bar-deploy").args(Args::Optional("[proxy]")),
 ];
 
 /// What each command runs, by the number of the command.

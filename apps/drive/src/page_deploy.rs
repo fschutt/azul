@@ -1,11 +1,13 @@
 //! "Package as page" and `/deploy`: a folder of this computer becomes one `.sdt` file for a proxy of azproxy,
 //! and, for `/deploy`, the file goes into the place the proxy follows.
 //!
-//! The work is the shared packager of `azlin-sdt` ([`azlin_sdt::package`]): the same file `azproxy package` makes
-//! from the same folder. What this module adds is AzDrive's side of it: which proxy (the records azproxy keeps on
-//! this computer, [`azlin_sdt::proxy`]), where the file goes, the owner key (the system keyring behind the app's
-//! gate, [`azlin_sdt::custody`]) and the words for the person. The words are keys of the resources with their
-//! arguments ([`Phrase`]); nothing here reads a window.
+//! The work is the shared packager of `azlin-sdt` ([`azlin_sdt::pack`]): the same file `azproxy package` makes
+//! from the same folder, signed with the same key, with the same id of the site and the next number of the version
+//! (the list of builds that the command line keeps is the one AzDrive reads and writes, [`azlin_sdt::builds`]). The
+//! host of the page is the one `sdt.toml` of the folder names. What this module adds is AzDrive's side of it: which
+//! proxy (the records azproxy keeps on this computer, [`azlin_sdt::proxy`]), where the file goes, the owner key (the
+//! system keyring behind the app's gate, [`azlin_sdt::custody`]) and the words for the person. The words are keys of
+//! the resources with their arguments ([`Phrase`]); nothing here reads a window.
 //!
 //! The owner key is the entry `owner-key` of the keyring service `io.azlin.azproxy`, the same one the azproxy
 //! command line reads. It is asked for only when a page is packaged ([`KeyringUse::Person`](crate::jobs::KeyringUse)
@@ -30,8 +32,9 @@ use std::{
 };
 
 use azlin_sdt::{
+    builds::{self, Build, LocalLedger},
     custody::{self, Custody, KeyShelf, ShelfError, Zeroizing, OWNER_ITEM},
-    package::{self as sdt, Packaged},
+    pack::{self, Packaged, AZPROXY_VERSION},
     proxy::{self, Target},
     Kind, Limits, SdtError,
 };
@@ -96,8 +99,6 @@ pub(crate) struct Ask {
     pub(crate) deploy: bool,
     /// The proxy, when the person named one. `None`: the only one.
     pub(crate) proxy: Option<String>,
-    /// The site of the proxy, when it serves more than one.
-    pub(crate) site: Option<String>,
 }
 
 /// Where the file goes and what to say after it.
@@ -120,7 +121,6 @@ pub(crate) struct Plan {
     pub(crate) home: PathBuf,
     pub(crate) folder: PathBuf,
     pub(crate) out: PathBuf,
-    pub(crate) site: Option<String>,
     pub(crate) target: Target,
     pub(crate) delivery: Delivery,
 }
@@ -150,22 +150,21 @@ pub(crate) fn azproxy_home() -> Option<PathBuf> {
     proxy::home_dir(read("AZPROXY_HOME").as_deref(), read("XDG_CONFIG_HOME").as_deref(), user.as_deref())
 }
 
-/// What is typed after `/deploy`: the proxy and the site, each optional.
+/// What is typed after `/deploy`: the proxy, when one is named. The site is the host that `sdt.toml` of the folder names.
 ///
 /// # Errors
 ///
-/// A phrase for text that is too long or has more than two words.
-pub(crate) fn words_of(args: &str) -> Result<(Option<String>, Option<String>), Phrase> {
+/// A phrase for text that is too long or has more than one word.
+pub(crate) fn words_of(args: &str) -> Result<Option<String>, Phrase> {
     if args.len() > ARGS_MAX {
         return Err(Phrase::new("azdrive-page-args-long").arg("max", ARGS_MAX));
     }
     let mut words = args.split_whitespace();
     let proxy = words.next().map(str::to_string);
-    let site = words.next().map(str::to_string);
     if words.next().is_some() {
         return Err(Phrase::new("azdrive-page-args-many"));
     }
-    Ok((proxy, site))
+    Ok(proxy)
 }
 
 /// The names of the proxies of this computer, for a message (at most [`NAMED_PROXIES`]).
@@ -241,14 +240,19 @@ pub(crate) fn plan(ask: &Ask) -> Result<Plan, Phrase> {
     if out.starts_with(&ask.folder) {
         return Err(Phrase::new("azdrive-page-inside").arg("file", out.display().to_string()));
     }
-    Ok(Plan { home: ask.home.clone(), folder: ask.folder.clone(), out, site: ask.site.clone(), target, delivery })
+    Ok(Plan { home: ask.home.clone(), folder: ask.folder.clone(), out, target, delivery })
 }
+
+/// The most warnings of the packager that a message repeats.
+const WARNINGS_SHOWN: usize = 3;
 
 /// What a packaged page says to the person.
 #[derive(Clone, Debug)]
 pub(crate) struct Made {
     pub(crate) packaged: Packaged,
     pub(crate) plan: Plan,
+    /// What went wrong after the file was made: a build that is not in the list of builds.
+    pub(crate) notes: Vec<Phrase>,
 }
 
 impl Made {
@@ -267,7 +271,26 @@ impl Made {
     /// The first line: what was made.
     pub(crate) fn said(&self) -> Phrase {
         let name = self.plan.folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_string());
-        Phrase::new("azdrive-page-made").arg("name", name).arg("files", self.packaged.files).arg("size", crate::browse::format_size(Some(self.packaged.bytes))).arg("version", self.packaged.version.to_string()).arg("proxy", self.plan.target.name.as_str())
+        Phrase::new("azdrive-page-made").arg("name", name).arg("files", self.packaged.files).arg("size", crate::browse::format_size(Some(self.packaged.size))).arg("version", self.packaged.version.to_string()).arg("proxy", self.plan.target.name.as_str())
+    }
+}
+
+impl Made {
+    /// The sentences after the next step: what the packager noticed and went on (the first [`WARNINGS_SHOWN`], then how many more),
+    /// and what could not be kept.
+    pub(crate) fn notes(&self) -> Vec<Phrase> {
+        let mut said: Vec<Phrase> = self.packaged.warnings.iter().take(WARNINGS_SHOWN).map(|warning| Phrase::new("azdrive-page-warning").arg("text", warning.as_str())).collect();
+        let more = self.packaged.warnings.len().saturating_sub(WARNINGS_SHOWN);
+        if more > 0 {
+            said.push(Phrase::new("azdrive-page-warnings-more").arg("count", more));
+        }
+        said.extend(self.notes.iter().cloned());
+        said
+    }
+
+    /// The first line, the next step and the notes, as one text.
+    pub(crate) fn text(&self) -> Text {
+        self.notes().into_iter().fold(self.said().then(" ").then(self.next()), |text, note| text.then(" ").then(note))
     }
 }
 
@@ -314,22 +337,25 @@ fn key_words(error: &Custody) -> Text {
 fn error_words(error: &SdtError) -> Text {
     let detail = error.detail.as_str();
     let key = match (error.kind, error.code) {
-        (Kind::TooLarge, _) => "azdrive-page-err-too-large",
-        (Kind::SecretName, _) => "azdrive-page-err-secret",
+        (Kind::TooLarge, _) | (_, "sdt-too-large") => "azdrive-page-err-too-large",
+        (Kind::SecretName, _) | (_, "sdt-secret-name" | "sdt-pack-secret-content") => "azdrive-page-err-secret",
         (_, "sdt-folder-link") => "azdrive-page-err-link",
-        (_, "sdt-input-name") => "azdrive-page-err-name",
+        (_, "sdt-folder-name") => "azdrive-page-err-name",
+        (_, "sdt-pack-folder") => "azdrive-page-err-toml",
+        (_, code) if code.starts_with("sdt-toml-") => "azdrive-page-err-toml",
         (Kind::Io, _) => "azdrive-page-err-io",
         _ => "azdrive-page-err-other",
     };
     Phrase::new(key).arg("detail", detail).into()
 }
 
-/// Makes the page: the owner key from the keyring (made when there is none), the id of the site, the file.
+/// Makes the page: the owner key from the keyring (made when there is none), the id of the host and the next number of its version
+/// from the files of azproxy, the file; then the build goes into the list of builds of each host.
 ///
 /// # Errors
 ///
 /// The words for what could not be done: the keyring, an owner key of an earlier azproxy that is still a file, a
-/// folder the packager refuses (a cap, a link, a name that looks like a secret), the disk.
+/// folder the packager refuses (no `sdt.toml`, a cap, a link, a name that looks like a secret), the disk.
 pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut dyn Rng) -> Result<Made, Text> {
     let shelf = Ring(owner);
     match shelf.get() {
@@ -341,27 +367,20 @@ pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut
         Err(error) => return Err(key_words(&Custody::Shelf(error))),
     }
     let keys = custody::owner_keys(&shelf, true, rng).map_err(|error| key_words(&error))?;
-    let site_id = proxy::site_id(&plan.home, &plan.target.name, plan.site.as_deref(), rng).map_err(|error| error_words(&error))?;
     if let Some(parent) = plan.out.parent() {
         fs::create_dir_all(parent).map_err(|error| Phrase::new("azdrive-page-err-io").arg("detail", format!("{}: {error}", parent.display())))?;
     }
     let generator = format!("azdrive {}", env!("CARGO_PKG_VERSION"));
-    let request = sdt::Request {
-        folder: &plan.folder,
-        out: &plan.out,
-        proxies: vec![plan.target.bridge_public.clone()],
-        site_id,
-        version: None,
-        name: None,
-        fallback_name: &plan.target.name,
-        allow: Vec::new(),
-        block_log2: None,
-        epoch: 0,
-        now,
-        generator: &generator,
-    };
-    let packaged = sdt::package(&request, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
-    Ok(Made { packaged, plan: plan.clone() })
+    let request = pack::Request { folder: &plan.folder, out: &plan.out, version: None, allow: &[], now, generator: &generator, program_version: AZPROXY_VERSION };
+    let packaged = pack::pack(&request, &mut LocalLedger { home: &plan.home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
+    let mut notes = Vec::new();
+    for host in &packaged.hosts {
+        let build = Build { version: packaged.version, root: packaged.build_id, time: now };
+        if let Err(error) = builds::record(&plan.home, host, build) {
+            notes.push(Phrase::new("azdrive-page-builds-not-kept").arg("host", host.clone()).arg("why", error.detail));
+        }
+    }
+    Ok(Made { packaged, plan: plan.clone(), notes })
 }
 
 /// Puts the file of an [`Delivery::Upload`] into its bucket, at its object. Any other delivery has nothing to send.
@@ -379,22 +398,32 @@ pub(crate) fn send(made: &Made, drive: Option<&dyn Drive>) -> Result<(), Text> {
 }
 
 /// The files a template makes: its folder (`key` ends in `/`) and each file in it, by the drive's own calls, so a
-/// cloud drive gets them as well as a folder of this computer. Nothing that is there is overwritten.
+/// cloud drive gets them as well as a folder of this computer. The title and the example host in `sdt.toml` come from the name of
+/// the folder. Nothing that is there is overwritten.
 ///
 /// # Errors
 ///
 /// A refusal for a template that is none, a drive error for the folder or a file.
 pub(crate) fn make_template(drive: &dyn Drive, index: usize, key: &str) -> Result<String, DriveError> {
-    let template = page_templates::template(index).map_err(|refused| match refused {
+    let unsupported = |refused: Refused| match refused {
         Refused::Unknown(number) => DriveError::Unsupported(format!("there is no template {number}")),
         Refused::Malformed(why) => DriveError::Unsupported(format!("the template cannot be made: {why}")),
-    })?;
+    };
+    let chosen = page_templates::template(index).map_err(unsupported)?;
+    let name = key.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    let files = page_templates::files(&chosen, name).map_err(unsupported)?;
     drive.create_folder(key)?;
-    for file in template.files {
-        let file_key = format!("{key}{}", file.path);
-        match drive.put_if(&file_key, file.text.as_bytes(), &Precondition::Absent) {
+    let mut folders: Vec<String> = files.iter().filter_map(|(path, _)| path.rsplit_once('/').map(|(folder, _)| format!("{key}{folder}/"))).collect();
+    folders.sort();
+    folders.dedup();
+    for folder in &folders {
+        drive.create_folder(folder)?;
+    }
+    for (path, text) in files {
+        let file_key = format!("{key}{path}");
+        match drive.put_if(&file_key, text.as_bytes(), &Precondition::Absent) {
             Ok(_) => {}
-            Err(DriveError::Unsupported(_)) => drive.put(&file_key, file.text.as_bytes())?,
+            Err(DriveError::Unsupported(_)) => drive.put(&file_key, text.as_bytes())?,
             Err(error) => return Err(error),
         }
     }

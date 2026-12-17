@@ -3694,7 +3694,7 @@ pub(crate) extern "C" fn on_job_done(
             PageDone::Page(made) => match *made {
                 Ok(made) => {
                     println!("AZDRIVE_DONE page {}", made.plan.out.display());
-                    s.success(made.said().then(" ").then(made.next()));
+                    s.success(made.text());
                     changed_here(&mut info, &handle, s);
                 }
                 Err(words) => s.error(words),
