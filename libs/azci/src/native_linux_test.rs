@@ -1,0 +1,847 @@
+//! The native Linux lane: the list, the refusals, the step, the start, the audit.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-native-linux-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    set_mode(&folder, 0o700);
+    folder
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn sub(base: &Path, name: &str) -> PathBuf {
+    let path = base.join(name);
+    fs::create_dir_all(&path).unwrap();
+    set_mode(&path, 0o700);
+    path
+}
+
+fn entry(name: &str) -> Entry {
+    Entry { name: name.to_string(), path: PathBuf::from(format!("/usr/bin/{name}")), size: 123456, mtime_ns: 1_700_000_000_123_456_789, inode: 99 }
+}
+
+fn strings(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// the words of a step
+
+#[test]
+fn a_native_step_is_a_command_that_begins_with_the_mark() {
+    assert!(is_step("@linux qemu-system-x86_64 -m 64"));
+    assert!(is_step("  @linux\ttrue"));
+    assert!(is_step("@linux"));
+    assert!(!is_step("@linuxy true"));
+    assert!(!is_step("@macos target/t"));
+    assert!(!is_step("echo @linux"));
+    assert!(!is_step("linux true"));
+}
+
+#[test]
+fn the_words_of_a_step_are_split_by_blanks_and_quotes_and_taken_as_written() {
+    assert_eq!(words("echo a  b").unwrap(), ["echo", "a", "b"]);
+    assert_eq!(words("echo 'a  b' \"c d\" e'f'g").unwrap(), ["echo", "a  b", "c d", "efg"]);
+    assert_eq!(words("echo '$HOME' '' x").unwrap(), ["echo", "$HOME", "", "x"]);
+    assert_eq!(words("a\tb").unwrap(), ["a", "b"]);
+    assert_eq!(words("ls * ? ~").unwrap(), ["ls", "*", "?", "~"]);
+    assert_eq!(words("   ").unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn every_feature_of_a_shell_refuses_the_step_with_a_named_message() {
+    for c in ['$', '`', '|', ';', '&', '<', '>', '(', ')', '\\'] {
+        let why = words(&format!("echo a{c}b")).unwrap_err();
+        assert!(why.contains("starts a feature of a shell"), "{c}: {why}");
+    }
+    for text in ["echo \"a$b\"", "echo \"a`b`\"", "echo \"a\\b\""] {
+        assert!(words(text).unwrap_err().contains("starts a feature of a shell"), "{text}");
+    }
+    assert_eq!(words("echo 'a$b`c|d;e'").unwrap(), ["echo", "a$b`c|d;e"]);
+    assert!(words("echo a\nb").is_err());
+    assert!(words("echo a\0b").is_err());
+    assert!(words("echo 'a").unwrap_err().contains("quote is not closed"));
+    assert!(words("echo \"a").unwrap_err().contains("quote is not closed"));
+}
+
+#[test]
+fn the_cap_of_a_step_is_a_refusal_with_a_count() {
+    let long = format!("echo {}", "a".repeat(MOST_COMMAND));
+    assert!(words(&long).unwrap_err().contains("bytes"));
+    let many = format!("echo {}", "a ".repeat(MOST_WORDS + 1));
+    assert!(words(&many).unwrap_err().contains("words"));
+}
+
+#[test]
+fn the_flags_of_a_step_come_before_the_program_and_the_words_after_it_are_the_programs_own() {
+    let step = Step::parse("@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64").unwrap();
+    assert_eq!(step.until_line.as_deref(), Some("AZCI-KVM-OK"));
+    assert_eq!(step.timeout_s, Some(120));
+    assert_eq!(step.program, "qemu-system-x86_64");
+    assert_eq!(step.args, strings(&["-accel", "kvm", "-m", "64"]));
+    let plain = Step::parse("@linux echo --timeout 5").unwrap();
+    assert_eq!((plain.until_line, plain.timeout_s, plain.program.as_str()), (None, None, "echo"));
+    assert_eq!(plain.args, strings(&["--timeout", "5"]));
+    let quoted = Step::parse("@linux --until-line 'boot ok' echo 'a b'").unwrap();
+    assert_eq!(quoted.until_line.as_deref(), Some("boot ok"));
+    assert_eq!(quoted.args, strings(&["a b"]));
+}
+
+#[test]
+fn a_step_with_a_missing_program_or_a_path_or_a_bad_flag_is_refused_with_what_to_write() {
+    assert!(Step::parse("@linux").unwrap_err().contains("names a program"));
+    assert!(Step::parse("@linux --timeout 5").unwrap_err().contains("names a program"));
+    assert!(Step::parse("@linux /usr/bin/qemu").unwrap_err().contains("bare name"));
+    assert!(Step::parse("@linux ./qemu").unwrap_err().contains("bare name"));
+    assert!(Step::parse("@linux --bogus echo").unwrap_err().contains("--until-line TEXT and --timeout N"));
+    assert!(Step::parse("@linux --until-line").unwrap_err().contains("--until-line takes"));
+    assert!(Step::parse("@linux --until-line '' echo").unwrap_err().contains("--until-line takes"));
+    assert!(Step::parse("@linux --timeout 0 echo").unwrap_err().contains("--timeout takes"));
+    assert!(Step::parse("@linux --timeout 99999999 echo").unwrap_err().contains("--timeout takes"));
+    assert!(Step::parse("@linux --timeout x echo").unwrap_err().contains("--timeout takes"));
+    assert!(Step::parse("echo hi").is_err());
+    let at_cap = format!("@linux --until-line {} echo", "a".repeat(MOST_PATTERN));
+    let over = format!("@linux --until-line {} echo", "a".repeat(MOST_PATTERN + 1));
+    assert!(Step::parse(&at_cap).is_ok());
+    assert!(Step::parse(&over).unwrap_err().contains("--until-line takes"));
+}
+
+/// The shape of a digest of a step: the number of SHA-384 (33, the default hash of ids in azlin-crypto), a dash and 16 hex digits.
+fn has_digest_shape(digest: &str) -> bool {
+    let prefix = format!("{}-", azul_crypto::ids::SHA384);
+    digest.strip_prefix(&prefix).is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+#[test]
+fn the_digest_of_a_step_names_the_algorithm_and_hides_the_words() {
+    let one = Step::parse("@linux echo a-secret-word").unwrap();
+    let two = Step::parse("@linux echo another").unwrap();
+    assert!(has_digest_shape(&one.digest()), "{}", one.digest());
+    assert_ne!(one.digest(), two.digest());
+    assert_eq!(one.digest(), Step::parse("@linux echo a-secret-word").unwrap().digest());
+    assert!(!one.digest().contains("secret"));
+}
+
+#[test]
+fn the_matcher_finds_a_literal_text_and_takes_dots_and_stars_as_letters() {
+    let found = |text: &str, pattern: &str| Finder::new(pattern).found_in(text.as_bytes());
+    assert!(found("boot\nAZCI-KVM-OK\n", "AZCI-KVM-OK"));
+    assert!(!found("boot\nAZCI-KVM-O\n", "AZCI-KVM-OK"));
+    assert!(found("aaab", "aab"));
+    assert!(found("abcabcabd", "abcabd"));
+    assert!(found("x", "x"));
+    assert!(!found("", "x"));
+    assert!(!found("ab", "abc"));
+    // a dot, a star and a bracket are letters
+    assert!(found("a.b*c[d]", ".b*c[d]"));
+    assert!(!found("axbxc", "a.b"));
+}
+
+#[test]
+fn the_matcher_takes_linear_time_on_a_line_made_to_slow_a_naive_search() {
+    let text = vec![b'a'; MOST_LINE];
+    let pattern = format!("{}b", "a".repeat(MOST_PATTERN - 1));
+    let began = Instant::now();
+    for _ in 0..200 {
+        assert!(!Finder::new(&pattern).found_in(&text));
+    }
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+}
+
+// ---------------------------------------------------------------------------------------------
+// the refused names
+
+#[test]
+fn a_program_that_starts_other_programs_is_refused_by_its_name() {
+    for name in [
+        "sh", "bash", "dash", "zsh", "fish", "env", "xargs", "busybox", "python", "python3", "python3.12", "perl", "perl5.38", "ruby", "node", "nodejs", "lua", "lua5.4", "luajit", "php", "php8.2", "awk", "sed", "find", "sudo", "su", "doas", "ssh", "nsenter", "chroot", "unshare", "setpriv",
+    ] {
+        assert!(refused(name), "{name}");
+        let why = resolve(name, &[PathBuf::from("/usr/bin"), PathBuf::from("/bin")], 1000).unwrap_err();
+        assert!(why.contains("may not be on the list"), "{name}: {why}");
+    }
+    for name in ["qemu-system-x86_64", "qemu-img", "kvm", "firecracker", "true", "echo", "cargo", "make", "suspend", "finder"] {
+        assert!(!refused(name), "{name}");
+    }
+}
+
+#[test]
+fn a_source_scan_holds_the_table_of_refused_names() {
+    let source = include_str!("native_linux.rs");
+    for name in [
+        "sh", "bash", "dash", "zsh", "fish", "env", "xargs", "busybox", "python*", "perl*", "ruby*", "node*", "lua*", "php*", "awk", "sed", "find", "sudo", "su", "doas", "ssh", "nsenter", "chroot", "unshare", "setpriv",
+    ] {
+        assert!(source.contains(&format!("\"{name}\"")), "{name} is not in the table of refused names");
+    }
+}
+
+#[test]
+fn a_name_is_a_bare_name_of_a_program() {
+    for fine in ["qemu-system-x86_64", "qemu-img", "g++", "a", "x.y_z+1"] {
+        assert!(valid_name(fine).is_ok(), "{fine}");
+    }
+    let long = "a".repeat(65);
+    for bad in ["", "-x", ".x", "a b", "a/b", "../x", "a$b", "\u{e9}", long.as_str()] {
+        assert!(valid_name(bad).is_err(), "{bad:?}");
+    }
+    assert!(valid_name("/usr/bin/x").unwrap_err().contains("bare name"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// the list
+
+#[test]
+fn a_line_of_the_list_is_read_back_and_a_bad_line_is_left_out() {
+    let one = entry("qemu-system-x86_64");
+    assert_eq!(one.to_line(), "linux qemu-system-x86_64 /usr/bin/qemu-system-x86_64 123456 1700000000123456789 99");
+    assert_eq!(Entry::parse(&one.to_line()), Some(one));
+    for bad in ["", "linux", "linux a /x 1 2", "macos a /x 1 2 3", "linux a x 1 2 3", "linux -a /x 1 2 3", "linux a /x one 2 3", "linux a /x 1 2 3 4"] {
+        assert_eq!(Entry::parse(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn the_list_keeps_the_mac_lines_first_and_the_linux_lines_after_them() {
+    let list = List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: vec![entry("qemu-img"), entry("qemu-system-x86_64")] };
+    let text = list.to_text();
+    assert!(text.starts_with("macos\n"), "{text}");
+    assert_eq!(List::parse(&text), list);
+    // the old file of the Mac lane is a list of Mac lines only
+    let old = List::parse("macos\nbusy-load=1.5\nfree-memory=5\n");
+    assert_eq!(old.macos, Some(Allowed { busy_load: 1.5, free_memory: 5 }));
+    assert!(old.linux.is_empty());
+    // with the Mac lane off the file begins with a Linux line, and the Mac lane reads it as empty
+    let only = List { macos: None, linux: vec![entry("qemu-img")] };
+    assert!(only.to_text().starts_with("linux "));
+    assert_eq!(Allowed::parse(&only.to_text()), None);
+    assert_eq!(List::parse(&only.to_text()), only);
+    assert_eq!(List::parse(""), List::default());
+}
+
+#[test]
+fn a_program_twice_in_the_file_counts_once_and_the_later_line_wins() {
+    let mut later = entry("qemu-img");
+    later.size = 7;
+    let text = format!("{}\n{}\n", entry("qemu-img").to_line(), later.to_line());
+    let list = List::parse(&text);
+    assert_eq!(list.linux, vec![later]);
+}
+
+#[test]
+fn the_text_of_the_list_says_the_rule_and_the_line_to_type() {
+    let text = list_text(&List { macos: None, linux: vec![entry("qemu-img")] }, None);
+    assert!(text.contains(SENTENCE), "{text}");
+    assert!(text.contains("azci native allow linux PROGRAM"), "{text}");
+    assert!(text.contains("qemu-img is /usr/bin/qemu-img (123456 bytes)"), "{text}");
+    let refused = list_text(&List::default(), Some("the file has mode 0660"));
+    assert!(refused.contains("counts as empty: the file has mode 0660"), "{refused}");
+}
+
+#[test]
+fn a_list_with_bits_of_group_or_others_counts_as_empty_and_the_message_has_the_chmod_line() {
+    let base = folder("list-mode");
+    let list = List { macos: None, linux: vec![entry("qemu-img")] };
+    write(&base, &list).unwrap();
+    let file = list_path(&base);
+    assert_eq!(mode_of(&file), 0o600);
+    assert_eq!(read(&base), (list.clone(), None));
+    for mode in [0o660, 0o640, 0o644, 0o666, 0o604] {
+        set_mode(&file, mode);
+        let (found, why) = read(&base);
+        assert_eq!(found, List::default(), "{mode:o}");
+        let why = why.unwrap();
+        assert!(why.starts_with(&format!("{}: the file has mode {mode:04o}", file.display())), "{why}");
+        assert!(why.ends_with(&format!("chmod 600 {}", file.display())), "{why}");
+        assert_eq!(private::check_files(&files_of(&base)).unwrap_err(), why);
+    }
+    set_mode(&file, 0o600);
+    assert_eq!(read(&base).0, list);
+}
+
+#[test]
+fn a_link_or_a_folder_in_place_of_the_list_counts_as_empty_with_a_reason() {
+    let base = folder("list-link");
+    let real = base.join("elsewhere");
+    fs::write(&real, entry("qemu-img").to_line()).unwrap();
+    set_mode(&real, 0o600);
+    std::os::unix::fs::symlink(&real, list_path(&base)).unwrap();
+    let (found, why) = read(&base);
+    assert_eq!(found, List::default());
+    assert!(why.unwrap().contains("a link stands where the file belongs"));
+    fs::remove_file(list_path(&base)).unwrap();
+    fs::create_dir(list_path(&base)).unwrap();
+    let (found, why) = read(&base);
+    assert_eq!(found, List::default());
+    assert!(why.unwrap().contains("not a regular file"));
+}
+
+#[test]
+fn a_missing_list_is_an_empty_list_and_passes_the_start_check() {
+    let base = folder("list-missing");
+    assert_eq!(read(&base), (List::default(), None));
+    assert!(private::check_files(&files_of(&base)).is_ok());
+}
+
+#[test]
+fn writing_the_list_makes_a_file_with_mode_0600_and_replaces_a_link_by_a_file() {
+    let base = folder("list-write");
+    let elsewhere = base.join("elsewhere");
+    fs::write(&elsewhere, "kept").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, list_path(&base)).unwrap();
+    write(&base, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
+    assert_eq!(mode_of(&list_path(&base)), 0o600);
+    assert!(!fs::symlink_metadata(list_path(&base)).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "kept");
+    let parts: Vec<_> = fs::read_dir(&base).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).collect();
+    assert!(parts.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// putting a program on the list
+
+#[cfg(target_os = "linux")]
+fn copy_of(from: &str, to: &Path) {
+    let source = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(from)).find(|p| p.is_file()).expect("a program of the system");
+    fs::copy(source, to).unwrap();
+    set_mode(to, 0o755);
+}
+
+#[test]
+fn a_program_is_looked_for_in_the_folders_in_their_order_and_its_file_is_noted() {
+    let base = folder("resolve-order");
+    let (first, second) = (sub(&base, "first"), sub(&base, "second"));
+    fs::write(second.join("tool"), "second").unwrap();
+    set_mode(&second.join("tool"), 0o755);
+    let me = current_uid();
+    let found = resolve("tool", &[first.clone(), second.clone()], me).unwrap();
+    assert_eq!(found.path, second.join("tool").canonicalize().unwrap());
+    assert_eq!((found.size, found.name.as_str()), (6, "tool"));
+    fs::write(first.join("tool"), "the first").unwrap();
+    set_mode(&first.join("tool"), 0o755);
+    let found = resolve("tool", &[first.clone(), second], me).unwrap();
+    assert_eq!(found.path, first.join("tool").canonicalize().unwrap());
+    assert_eq!(found.size, 9);
+    let why = resolve("missing", &[first], me).unwrap_err();
+    assert!(why.starts_with("missing: no such program in "), "{why}");
+}
+
+#[test]
+fn a_program_is_looked_for_in_the_three_fixed_folders_only() {
+    let base = folder("resolve-path");
+    let elsewhere = sub(&base, "elsewhere");
+    fs::write(elsewhere.join("only-here"), "x").unwrap();
+    set_mode(&elsewhere.join("only-here"), 0o755);
+    let fixed: Vec<PathBuf> = FOLDERS.iter().map(PathBuf::from).collect();
+    assert!(resolve("only-here", &fixed, current_uid()).is_err());
+    assert_eq!(FOLDERS, ["/usr/local/bin", "/usr/bin", "/bin"]);
+}
+
+#[test]
+fn a_link_that_leads_to_a_refused_program_is_refused_by_the_name_of_the_file() {
+    let base = folder("resolve-link");
+    let bin = sub(&base, "bin");
+    fs::write(bin.join("busybox"), "x").unwrap();
+    set_mode(&bin.join("busybox"), 0o755);
+    std::os::unix::fs::symlink(bin.join("busybox"), bin.join("qemu-fake")).unwrap();
+    let why = resolve("qemu-fake", &[bin], current_uid()).unwrap_err();
+    assert!(why.contains("qemu-fake leads to busybox") && why.contains("may not be on the list"), "{why}");
+}
+
+#[test]
+fn a_file_with_the_setuid_or_setgid_bit_is_refused() {
+    let base = folder("resolve-setuid");
+    let bin = sub(&base, "bin");
+    for (name, mode) in [("with-setuid", 0o4755), ("with-setgid", 0o2755)] {
+        fs::write(bin.join(name), "x").unwrap();
+        set_mode(&bin.join(name), mode);
+        let why = resolve(name, &[bin.clone()], current_uid()).unwrap_err();
+        assert!(why.contains("setuid or the setgid bit"), "{name}: {why}");
+    }
+}
+
+#[test]
+fn a_file_writable_by_all_or_missing_the_run_bit_or_of_another_kind_is_refused() {
+    let base = folder("resolve-file");
+    let bin = sub(&base, "bin");
+    fs::write(bin.join("writable"), "x").unwrap();
+    set_mode(&bin.join("writable"), 0o757);
+    fs::write(bin.join("plain"), "x").unwrap();
+    set_mode(&bin.join("plain"), 0o644);
+    fs::create_dir(bin.join("a-folder")).unwrap();
+    let me = current_uid();
+    assert!(resolve("writable", &[bin.clone()], me).unwrap_err().contains("every account can write in the file"));
+    assert!(resolve("plain", &[bin.clone()], me).unwrap_err().contains("cannot be run"));
+    assert!(resolve("a-folder", &[bin], me).unwrap_err().contains("not a regular file"));
+}
+
+#[test]
+fn a_folder_that_every_account_can_write_in_is_refused() {
+    let base = folder("resolve-folder");
+    let bin = sub(&base, "bin");
+    fs::write(bin.join("tool"), "x").unwrap();
+    set_mode(&bin.join("tool"), 0o755);
+    set_mode(&bin, 0o777);
+    let why = resolve("tool", &[bin.clone()], current_uid()).unwrap_err();
+    assert!(why.contains("every account can write in this folder") && why.starts_with(&bin.canonicalize().unwrap().display().to_string()), "{why}");
+    set_mode(&bin, 0o700);
+    assert!(resolve("tool", &[bin], current_uid()).is_ok());
+}
+
+#[test]
+fn a_file_of_an_account_besides_root_and_the_user_is_refused() {
+    let base = folder("resolve-owner");
+    let bin = sub(&base, "bin");
+    fs::write(bin.join("tool"), "x").unwrap();
+    set_mode(&bin.join("tool"), 0o755);
+    // the user of azci is another account than the owner of the file
+    let why = resolve("tool", &[bin], current_uid() + 1).unwrap_err();
+    assert!(why.contains("belongs to user id") && why.contains("neither root nor the user of azci"), "{why}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// the files of the node's own list
+
+#[test]
+fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_name_is_refused() {
+    let base = folder("hand-edit");
+    let root = sub(&base, "store");
+    let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid() };
+    let line = Entry { name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1 };
+    write(&root, &List { macos: None, linux: vec![line] }).unwrap();
+    let why = place.admit(&Step::parse("@linux sh -c x").unwrap()).unwrap_err();
+    assert!(why.contains("may not be on the list"), "{why}");
+}
+
+#[test]
+fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
+    let base = folder("not-listed");
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: current_uid() };
+    let why = place.admit(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap()).unwrap_err();
+    assert!(why.contains("qemu-system-x86_64 is not on the list of native programs of this node"), "{why}");
+    assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64"), "{why}");
+    // a list that is refused says why
+    write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")] }).unwrap();
+    set_mode(&list_path(&place.root), 0o660);
+    let why = place.admit(&Step::parse("@linux qemu-system-x86_64").unwrap()).unwrap_err();
+    assert!(why.contains("the file has mode 0660") && why.contains("azci native allow linux qemu-system-x86_64"), "{why}");
+}
+
+#[test]
+fn a_node_that_runs_as_root_refuses_a_native_step() {
+    let base = folder("root");
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0 };
+    write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
+    let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap()).unwrap_err();
+    assert!(why.contains("does not start as root"), "{why}");
+}
+
+#[test]
+fn a_native_step_passes_the_kvm_refusal_of_wasm_jobs_and_another_command_meets_it() {
+    let probe = || crate::kvm::Probe { device: false, opens: None, cpu: None, hypervisor: None, in_group: None, usable: false, why: "no device".to_string() };
+    assert_eq!(crate::kvm::refusal("@linux qemu-system-x86_64 -enable-kvm", || panic!("a native step asked the probe")), None);
+    assert!(crate::kvm::refusal("qemu-system-x86_64 -enable-kvm", probe).is_some());
+    let run = crate::parse_run(&strings(&["--", "@linux qemu-system-x86_64 -enable-kvm -m 64"]));
+    assert!(run.is_ok(), "{:?}", run.err());
+}
+
+#[test]
+fn the_sentence_is_in_each_place_once_and_the_old_sentence_is_gone() {
+    for (name, text) in [
+        ("main.rs", include_str!("main.rs")),
+        ("native.rs", include_str!("native.rs")),
+        ("help_text.rs", include_str!("help_text.rs")),
+        ("Cargo.toml", include_str!("../Cargo.toml")),
+    ] {
+        let lower = text.to_lowercase();
+        assert_eq!(lower.matches(SENTENCE).count(), 1, "{name}");
+        assert_eq!(lower.matches("never natively").count(), 0, "{name}");
+    }
+    assert_eq!(include_str!("help.rs").to_lowercase().matches("never natively").count(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// running a step (programs of the system, run from /usr/bin and /bin as they are)
+
+#[cfg(target_os = "linux")]
+struct Scene {
+    place: Place,
+    work: PathBuf,
+    home: PathBuf,
+    log: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+fn scene(name: &str) -> Scene {
+    let base = folder(name);
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid() };
+    let (work, home, log) = (sub(&base, "work"), sub(&base, "home"), base.join("log"));
+    fs::write(&log, "").unwrap();
+    Scene { place, work, home, log }
+}
+
+#[cfg(target_os = "linux")]
+impl Scene {
+    fn allow(&self, name: &str) -> Entry {
+        let found = resolve(name, &self.place.folders, self.place.me).unwrap();
+        let (mut list, why) = read(&self.place.root);
+        assert_eq!(why, None);
+        list.linux.retain(|e| e.name != name);
+        list.linux.push(found.clone());
+        write(&self.place.root, &list).unwrap();
+        found
+    }
+
+    fn go_with(&self, command: &str, hidden: &[String], cancel: &dyn Fn() -> bool) -> Result<Done, String> {
+        let step = Step::parse(command).unwrap();
+        let entry = self.place.admit(&step)?;
+        let run = Run { code: "abc-defg-hij".to_string(), work: &self.work, home: &self.home, log: &self.log, hidden, requester: "local" };
+        self.place.run(&step, &entry, &run, cancel)
+    }
+
+    fn go(&self, command: &str) -> Done {
+        self.go_with(command, &[], &|| false).unwrap()
+    }
+
+    fn log(&self) -> String {
+        String::from_utf8_lossy(&fs::read(&self.log).unwrap_or_default()).into_owned()
+    }
+
+    fn audit(&self) -> String {
+        fs::read_to_string(self.place.root.join(AUDIT)).unwrap_or_default()
+    }
+}
+
+/// Whether a process of the system has `needle` in its command line.
+#[cfg(target_os = "linux")]
+fn running(needle: &str) -> bool {
+    fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) && fs::read(entry.path().join("cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(needle))
+    })
+}
+
+/// Waits a few seconds for a process to be gone (the system takes a moment to remove what was killed).
+#[cfg(target_os = "linux")]
+fn gone(needle: &str) -> bool {
+    for _ in 0..150 {
+        if !running(needle) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_runs_the_listed_program_with_its_words_as_the_argv_and_the_words_stay_literal() {
+    let scene = scene("argv");
+    scene.allow("echo");
+    let done = scene.go("@linux echo 'a  b' \"c d\" '$HOME' *");
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    assert!(scene.log().contains("a  b c d $HOME *\n"), "{}", scene.log());
+    assert!(scene.log().contains("azci: native step: echo is "), "{}", scene.log());
+    assert!(scene.log().contains("asked by local"), "{}", scene.log());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_environment_is_cleaned_and_a_variable_of_the_parent_stays_with_the_parent() {
+    // cargo gives every test process this variable, so the parent has it
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let scene = scene("env");
+    scene.allow("printenv");
+    let done = scene.go("@linux printenv");
+    assert_eq!(done.status, Status::Passed, "{}", scene.log());
+    let log = scene.log();
+    assert!(!log.contains("CARGO_MANIFEST_DIR"), "{log}");
+    let mut names: Vec<&str> = log.lines().filter(|l| !l.starts_with("azci: ")).filter_map(|l| l.split_once('=').map(|(n, _)| n)).collect();
+    names.sort();
+    assert_eq!(names, ["HOME", "LANG", "PATH", "TERM", "TMPDIR"], "{log}");
+    assert!(log.contains("PATH=/usr/bin:/bin\n"), "{log}");
+    assert!(log.contains(&format!("HOME={}\n", scene.home.display())) && log.contains(&format!("TMPDIR={}\n", scene.home.display())), "{log}");
+    assert!(log.contains("LANG=C.UTF-8\n") && log.contains("TERM=dumb\n"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_step_runs_in_the_work_folder_of_the_job() {
+    let scene = scene("cwd");
+    scene.allow("pwd");
+    let done = scene.go("@linux pwd");
+    assert_eq!(done.status, Status::Passed, "{}", scene.log());
+    assert!(scene.log().contains(&format!("{}\n", scene.work.canonicalize().unwrap().display())), "{}", scene.log());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_exit_code_of_the_program_is_the_exit_code_of_the_step() {
+    let scene = scene("exit");
+    scene.allow("true");
+    scene.allow("false");
+    let ok = scene.go("@linux true");
+    assert_eq!((ok.status, ok.exit, ok.signal), (Status::Passed, Some(0), None));
+    let bad = scene.go("@linux false");
+    assert_eq!((bad.status, bad.exit), (Status::Failed, Some(1)), "{}", bad.why);
+    assert!(bad.why.contains("exit 1"), "{}", bad.why);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_limit_ends_the_whole_process_group() {
+    let scene = scene("limit");
+    scene.allow("timeout");
+    let began = Instant::now();
+    let done = scene.go("@linux --timeout 1 timeout 120 sleep 97.31");
+    assert_eq!((done.status, done.exit), (Status::Failed, Some(124)), "{}", scene.log());
+    assert!(done.why.contains("step limit of 1 s"), "{}", done.why);
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    assert!(gone("97.31"), "the sleep that timeout started is still there");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_line_the_step_waits_for_passes_the_step_and_ends_the_group() {
+    let scene = scene("until");
+    scene.allow("yes");
+    let word = format!("AZCI-KVM-OK-{}", std::process::id());
+    let began = Instant::now();
+    let done = scene.go(&format!("@linux --until-line {word} --timeout 60 yes {word}"));
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", done.why);
+    assert!(done.why.contains("showed") && done.why.contains("the group was ended"), "{}", done.why);
+    assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+    assert!(gone(&format!("yes\0{word}")), "yes is still running");
+    assert!(scene.log().len() < 64 << 20, "the log of a step that was ended at its line holds {} bytes", scene.log().len());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_ends_before_the_line_shows_fails_the_step() {
+    let scene = scene("early");
+    scene.allow("echo");
+    let done = scene.go("@linux --until-line never-printed echo hello");
+    assert_eq!(done.status, Status::Failed);
+    assert_eq!(done.exit, Some(1));
+    assert!(done.why.contains("before a line with \"never-printed\" showed"), "{}", done.why);
+    let found = scene.go("@linux --until-line ell echo hello");
+    assert_eq!((found.status, found.exit), (Status::Passed, Some(0)), "{}", found.why);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_to_cancel_ends_the_step_and_its_group() {
+    let scene = scene("cancel");
+    scene.allow("sleep");
+    let asked = Arc::new(AtomicBool::new(false));
+    let later = asked.clone();
+    let helper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        later.store(true, Ordering::Relaxed);
+    });
+    let done = scene.go_with("@linux sleep 97.32", &[], &|| asked.load(Ordering::Relaxed)).unwrap();
+    helper.join().unwrap();
+    assert_eq!((done.status, done.exit), (Status::Cancelled, None));
+    assert!(gone("97.32"), "the sleep is still there");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
+    let base = folder("changed");
+    let bin = sub(&base, "bin");
+    copy_of("true", &bin.join("true"));
+    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid() };
+    let found = resolve("true", &place.folders, place.me).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
+    let log = base.join("log");
+    fs::write(&log, "").unwrap();
+    let (work, home) = (sub(&base, "work"), sub(&base, "home"));
+    let step = Step::parse("@linux true").unwrap();
+    let ask = |place: &Place| -> Result<Done, String> {
+        let entry = place.admit(&step)?;
+        place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false)
+    };
+    // the same file in place: a longer file
+    let mut bytes = fs::read(bin.join("true")).unwrap();
+    bytes.push(0);
+    fs::write(bin.join("true"), &bytes).unwrap();
+    let why = ask(&place).unwrap_err();
+    assert!(why.contains("true changed since it was allowed: azci native allow linux true"), "{why}");
+    // another file of the same size in its place: another inode
+    copy_of("true", &bin.join("true.new"));
+    let again = resolve("true", &place.folders, place.me).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![again] }).unwrap();
+    fs::rename(bin.join("true.new"), bin.join("true")).unwrap();
+    let why = ask(&place).unwrap_err();
+    assert!(why.contains("changed since it was allowed"), "{why}");
+    assert_eq!(scene_log(&log), "", "the step left the log empty");
+}
+
+#[cfg(target_os = "linux")]
+fn scene_log(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_start_has_a_line_in_the_audit_with_the_digest_in_place_of_the_words() {
+    let scene = scene("audit");
+    scene.allow("echo");
+    scene.go("@linux echo hello-secret-word");
+    let audit = scene.audit();
+    let lines: Vec<&str> = audit.lines().collect();
+    assert_eq!(lines.len(), 2, "{audit}");
+    for needle in ["event=exec", "program=echo", "job=abc-defg-hij", "requester=local", "size="] {
+        assert!(lines[0].contains(needle), "{needle}: {}", lines[0]);
+    }
+    let argv = lines[0].split(' ').find_map(|field| field.strip_prefix("argv=")).unwrap_or("");
+    assert!(has_digest_shape(argv), "{}", lines[0]);
+    assert!(lines[1].contains("event=done") && lines[1].contains("exit=0") && lines[1].contains("ms="), "{}", lines[1]);
+    assert!(!audit.contains("hello-secret-word"), "{audit}");
+    assert_eq!(mode_of(&scene.place.root.join(AUDIT)), 0o600);
+    assert!(private::check_files(&files_of(&scene.place.root)).is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_audit_line_that_fails_to_write_refuses_the_start() {
+    let scene = scene("audit-refused");
+    scene.allow("echo");
+    fs::create_dir(scene.place.root.join(AUDIT)).unwrap();
+    let why = scene.go_with("@linux echo must-not-run", &[], &|| false).unwrap_err();
+    assert!(why.contains("its audit line cannot be written"), "{why}");
+    assert!(!scene.log().contains("must-not-run"), "{}", scene.log());
+    // an audit file with the mode of a file that others read is refused too
+    fs::remove_dir(scene.place.root.join(AUDIT)).unwrap();
+    fs::write(scene.place.root.join(AUDIT), "").unwrap();
+    set_mode(&scene.place.root.join(AUDIT), 0o666);
+    let why = scene.go_with("@linux echo must-not-run", &[], &|| false).unwrap_err();
+    assert!(why.contains("chmod 600"), "{why}");
+    assert!(!scene.log().contains("must-not-run"), "{}", scene.log());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_audit_moves_to_the_old_name_at_the_cap_and_the_log_of_the_job_says_so() {
+    let scene = scene("audit-rotate");
+    scene.allow("true");
+    private::write(&scene.place.root.join(AUDIT), "x".repeat(MOST_AUDIT as usize)).unwrap();
+    let done = scene.go("@linux true");
+    assert_eq!(done.status, Status::Passed, "{}", scene.log());
+    assert!(scene.log().contains("azci: native-audit rotated"), "{}", scene.log());
+    let old = scene.place.root.join(AUDIT_OLD);
+    assert!(fs::metadata(&old).unwrap().len() >= MOST_AUDIT);
+    assert_eq!(mode_of(&old), 0o600);
+    assert_eq!(scene.audit().lines().count(), 2, "{}", scene.audit());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_values_of_the_secrets_of_the_job_are_masked_in_the_log() {
+    let scene = scene("mask");
+    scene.allow("echo");
+    let done = scene.go_with("@linux echo token s3cret-value end", &strings(&["s3cret-value"]), &|| false).unwrap();
+    assert_eq!(done.status, Status::Passed);
+    assert!(scene.log().contains("token *** end"), "{}", scene.log());
+    assert!(!scene.log().contains("s3cret-value"), "{}", scene.log());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_line_over_the_cap_is_matched_in_pieces_and_the_log_says_so() {
+    let scene = scene("long-line");
+    scene.allow("head");
+    let done = scene.go(&format!("@linux head -c {} /dev/zero", MOST_LINE + 1000));
+    assert_eq!(done.status, Status::Passed, "{}", done.why);
+    let log = scene.log();
+    assert!(log.contains(&format!("a line of the output was over {MOST_LINE} bytes")), "{} bytes of log", log.len());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
+    let base = folder("no-start");
+    let bin = sub(&base, "bin");
+    // a file that the kernel refuses to execute
+    fs::write(bin.join("broken"), [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
+    set_mode(&bin.join("broken"), 0o755);
+    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid() };
+    let found = resolve("broken", &place.folders, place.me).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
+    let log = base.join("log");
+    fs::write(&log, "").unwrap();
+    let step = Step::parse("@linux broken").unwrap();
+    let entry = place.admit(&step).unwrap();
+    let (work, home) = (sub(&base, "work"), sub(&base, "home"));
+    let why = place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
+    assert!(why.starts_with("broken: "), "{why}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// the job and the verbs
+
+#[cfg(target_os = "linux")]
+#[test]
+fn allow_and_forbid_write_the_list_and_keep_the_lines_of_the_other_lane() {
+    let base = folder("verbs");
+    let store = Store::open_at(base.join("store")).unwrap();
+    let say = |words: &[&str]| crate::native::command(&store, &strings(words));
+    write(&store.root, &List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: Vec::new() }).unwrap();
+    say(&["allow", "linux", "echo"]).unwrap();
+    let (list, why) = read(&store.root);
+    assert_eq!(why, None);
+    assert_eq!(list.macos, Some(Allowed { busy_load: 1.5, free_memory: 5 }));
+    assert_eq!(list.linux.len(), 1);
+    assert_eq!(list.linux[0].name, "echo");
+    assert!(list.linux[0].path.is_absolute() && list.linux[0].size > 0);
+    for name in ["sh", "python3", "ssh", "env"] {
+        let why = say(&["allow", "linux", name]).unwrap_err();
+        assert!(why.contains("may not be on the list"), "{name}: {why}");
+    }
+    assert!(say(&["allow", "linux", "no-such-program-here"]).unwrap_err().contains("no such program"));
+    assert!(say(&["allow", "linux", "/usr/bin/echo"]).unwrap_err().contains("bare name"));
+    assert_eq!(read(&store.root).0.linux.len(), 1);
+    // forbid macos leaves the Linux lines
+    say(&["forbid", "macos"]).unwrap();
+    let (list, _) = read(&store.root);
+    assert_eq!((list.macos, list.linux.len()), (None, 1));
+    say(&["forbid", "linux", "echo"]).unwrap();
+    assert!(read(&store.root).0.linux.is_empty());
+    say(&["list"]).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_with_a_native_command_runs_the_program_of_the_list_and_a_program_off_the_list_fails_the_job_with_the_line_to_type() {
+    let base = folder("job");
+    let store = Store::open_at(base.join("store")).unwrap();
+    crate::native::command(&store, &strings(&["allow", "linux", "echo"])).unwrap();
+    let job = store.create(&crate::job::Spec { command: "@linux echo from the list".to_string(), ..crate::job::Spec::default() }).unwrap();
+    crate::runner::note_origin(&job, "ssh").unwrap();
+    assert_eq!(supervise(&store, &job, &[]), (Status::Passed, Some(0), None));
+    let log = fs::read_to_string(job.log_path()).unwrap();
+    assert!(log.contains("from the list\n") && log.contains("asked by ssh"), "{log}");
+    assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=ssh"));
+    let other = store.create(&crate::job::Spec { command: "@linux true".to_string(), ..crate::job::Spec::default() }).unwrap();
+    assert_eq!(supervise(&store, &other, &[]), (Status::Failed, Some(127), None));
+    let log = fs::read_to_string(other.log_path()).unwrap();
+    assert!(log.contains("On the node, run: azci native allow linux true"), "{log}");
+    let shell = store.create(&crate::job::Spec { command: "@linux echo $HOME".to_string(), ..crate::job::Spec::default() }).unwrap();
+    assert_eq!(supervise(&store, &shell, &[]), (Status::Failed, Some(127), None));
+    assert!(fs::read_to_string(shell.log_path()).unwrap().contains("starts a feature of a shell"));
+    // a job with an unrecorded origin gets the word unrecorded in its audit line
+    let nameless = store.create(&crate::job::Spec { command: "@linux echo again".to_string(), ..crate::job::Spec::default() }).unwrap();
+    assert_eq!(supervise(&store, &nameless, &[]).0, Status::Passed);
+    assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=unrecorded"));
+}
