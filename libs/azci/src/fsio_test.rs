@@ -53,3 +53,68 @@ fn the_error_of_a_file_call_names_the_path() {
     let text = io_error(missing, &error);
     assert!(text.starts_with("/this/folder/is/missing/at/all/file.txt: ") && text.contains("os error"), "{text}");
 }
+
+#[test]
+fn a_private_file_is_whole_and_closed_to_others() {
+    let dir = folder("private");
+    let file = dir.join("deep").join("secret");
+    write_private(&file, b"one").unwrap();
+    write_private(&file, b"two").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"two");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn threads_that_write_one_private_file_at_once_all_succeed_and_leave_one_whole_file() {
+    let dir = folder("private-race");
+    let file = dir.join("members.json");
+    let writers: Vec<_> = (0..8u8)
+        .map(|n| {
+            let file = file.clone();
+            std::thread::spawn(move || (0..60).try_for_each(|_| write_private(&file, &[b'a' + n; 4096])))
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap().unwrap();
+    }
+    let kept = fs::read(&file).unwrap();
+    assert_eq!(kept.len(), 4096);
+    assert!(kept.iter().all(|byte| *byte == kept[0]), "the file is one write");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "the folder holds the file only");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_planted_at_the_name_of_the_part_is_replaced_and_the_file_of_the_link_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("planted");
+    let victim = dir.join("victim.txt");
+    fs::write(&victim, "the file of the owner").unwrap();
+    let file = dir.join("entry.json");
+    std::os::unix::fs::symlink(&victim, part_of(&file)).unwrap();
+    write_whole(&file, b"data").unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "the file of the owner");
+    assert_eq!(fs::read(&file).unwrap(), b"data");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    // a second write replaces the first, and only the final file is left
+    write_whole(&file, b"more data").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"more data");
+    let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["entry.json", "victim.txt"]);
+}
+
+#[test]
+fn a_write_that_fails_leaves_the_folder_as_it_was_and_names_the_file() {
+    let dir = folder("failed");
+    let file = dir.join("taken");
+    fs::create_dir(&file).unwrap();
+    let why = write_whole(&file, b"data").unwrap_err();
+    assert!(why.starts_with(&file.display().to_string()), "{why}");
+    let names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["taken"]);
+}

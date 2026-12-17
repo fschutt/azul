@@ -21,40 +21,6 @@ fn only_plain_relative_paths_pass() {
 }
 
 #[test]
-fn a_private_file_is_whole_and_closed_to_others() {
-    let dir = crate::mesh::net::scratch("util-private");
-    let file = dir.join("deep").join("secret");
-    write_private(&file, b"one").unwrap();
-    write_private(&file, b"two").unwrap();
-    assert_eq!(read_capped(&file, 16).unwrap(), b"two");
-    assert!(read_capped(&file, 2).is_err(), "a file over the cap is an error, not a truncation");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-}
-
-#[test]
-fn threads_that_write_one_private_file_at_once_all_succeed_and_leave_one_whole_file() {
-    let dir = crate::mesh::net::scratch("util-private-race");
-    let file = dir.join("members.json");
-    let writers: Vec<_> = (0..8u8)
-        .map(|n| {
-            let file = file.clone();
-            std::thread::spawn(move || (0..60).try_for_each(|_| write_private(&file, &[b'a' + n; 4096])))
-        })
-        .collect();
-    for writer in writers {
-        writer.join().unwrap().unwrap();
-    }
-    let kept = read_capped(&file, 8192).unwrap();
-    assert_eq!(kept.len(), 4096);
-    assert!(kept.iter().all(|byte| *byte == kept[0]), "the file is one write, not a mix");
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no part is left behind");
-}
-
-#[test]
 fn the_home_is_the_variable_or_below_the_user() {
     let home = Home::at(std::path::PathBuf::from("/x"));
     assert_eq!(home.key_file(), std::path::PathBuf::from("/x/node.key"));

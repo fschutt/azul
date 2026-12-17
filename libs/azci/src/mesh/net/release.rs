@@ -11,6 +11,7 @@
 //! that a package manager owns is never touched. Every member that has a record serves it onward, so a machine that cannot reach
 //! the founder takes it from another member. A record of an older version than the one running is not applied (no downgrade).
 
+use crate::fsio::write_private;
 use std::{
     collections::BTreeMap,
     fs,
@@ -29,7 +30,7 @@ use super::{
     blobs,
     keys::{self, Owner, DOMAIN_RELEASE},
     limits::*,
-    util::{hex, now_s, read_capped, unhex, write_private, Home},
+    util::{hex, now_s, read_capped, unhex, Home},
 };
 
 /// What a record says.

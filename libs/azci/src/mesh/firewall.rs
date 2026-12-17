@@ -24,6 +24,7 @@
 //! What azci applied is written to the file `firewall` of the mesh folder, so that `azci status` can answer where the firewall
 //! cannot be read without rights (ufw lists its rules to root only), and so that a change of port finds the rule to replace.
 
+use crate::fsio::write_private;
 use std::{
     ffi::OsString,
     io::{BufRead, IsTerminal, Write},
@@ -33,7 +34,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use super::net::util::{read_capped, write_private, Home};
+use super::net::util::{read_capped, Home};
 
 /// The tag of the rule, the name of the firewalld service and of the rule of Windows Defender.
 pub const TAG: &str = "azci-listener";

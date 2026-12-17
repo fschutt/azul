@@ -13,6 +13,7 @@
 //! The firewall of the machine is the listener's business, too: `install`, `join`, `network create` and `set port` open the one
 //! UDP port to the local network, and `remove --service` closes it (`firewall.rs`).
 
+use crate::fsio::write_private;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -26,7 +27,7 @@ use super::{
     firewall::{self, Mode},
     net::{
         devices,
-        util::{now_s, read_capped, write_private, Home},
+        util::{now_s, read_capped, Home},
     },
     settings,
 };

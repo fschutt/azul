@@ -17,6 +17,7 @@
 //! request into `requests/<name>.json` and looks every 400 ms for `requests/<name>.accept` (or `.refuse`, `.ask`) that a
 //! command or the console wrote, so nothing listens on a local port for them.
 
+use crate::fsio::write_private;
 use std::{
     collections::HashSet,
     path::Path,
@@ -45,7 +46,7 @@ use super::{
     pair::{self, Asking},
     release,
     signed::{self, Nonces, Senders},
-    util::{hex, now_s, s, write_private, Home},
+    util::{hex, now_s, s, Home},
     wire::{recv_json, send_json, send_log, text},
 };
 

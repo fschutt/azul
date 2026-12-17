@@ -311,9 +311,7 @@ pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), Str
         return Err(format!("{} would not be TOML after the change; nothing was written", path.display()));
     }
     fs::create_dir_all(&store.root).map_err(|e| format!("{}: {e}", store.root.display()))?;
-    let part = path.with_extension(format!("toml.{}.part", std::process::id()));
-    fs::write(&part, after).map_err(|e| format!("{}: {e}", part.display()))?;
-    fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::fsio::write_whole(&path, after)
 }
 
 /// `20G`, `20480`, `512M`: a size in MiB. Whole numbers only; the unit is M (default) or G or T, also written MB, MiB, GB, GiB, TB, TiB.

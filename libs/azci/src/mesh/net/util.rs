@@ -1,9 +1,8 @@
-//! Small things every part of the mesh uses: the folder of its files, hex, the clock, files that are written whole or
-//! not at all. No global state: the folder is a value that the commands pass down.
+//! Small things every part of the mesh uses: the folder of its files, hex, the clock, reads of a file with a cap. No global state: the folder is a value that the commands pass down.
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -147,34 +146,6 @@ pub fn check_private(path: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-fn create_private(part: &Path) -> std::io::Result<fs::File> {
-    let _ = fs::remove_file(part);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(part)
-}
-
-/// Writes a file whole or not at all, readable by this user only (mode 0600 from the first byte).
-pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    // the part is this thread's own: two threads that write one file would otherwise take each other's part away
-    let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(|c| c.is_ascii_digit()).collect();
-    let part = parent.join(format!(".{name}.{}.{thread}.part", std::process::id()));
-    let failed = |e: std::io::Error| format!("{}: {e}", part.display());
-    let mut file = create_private(&part).map_err(failed)?;
-    file.write_all(bytes).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
-    drop(file);
-    fs::rename(&part, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The bytes of a file of at most `max` bytes.

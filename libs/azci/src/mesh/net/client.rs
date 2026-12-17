@@ -4,6 +4,7 @@
 //! serves the hashes of THIS job and no others (the files of the tree, the list of them, the tools). The log comes back
 //! while the job runs, the exit code is the job's, and with an output folder the files the job wrote come back by hash.
 
+use crate::fsio::write_private;
 use std::{
     collections::HashMap,
     fs,
@@ -30,7 +31,7 @@ use super::{
     limits::*,
     pair,
     signed,
-    util::{read_capped, s, write_private, Home},
+    util::{read_capped, s, Home},
     wire::{recv_frame, recv_json, send_json, text, Frame},
 };
 

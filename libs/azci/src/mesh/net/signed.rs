@@ -16,6 +16,7 @@
 //! of the box does not let a job in a second time). The tree hash covers the workflow's files too: a changed file is a
 //! different job and needs a new signature. The spec names no secret and the box gets none.
 
+use crate::fsio::write_private;
 use std::{
     collections::HashMap,
     fs,
@@ -31,7 +32,7 @@ use super::{
     devices::{Device, ROLE_FOUNDER, ROLE_MEMBER},
     keys::{self, Identity, DOMAIN_CONTROL, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
-    util::{hex, s, unhex, write_private},
+    util::{hex, s, unhex},
 };
 
 /// The most bytes of the body of a job.

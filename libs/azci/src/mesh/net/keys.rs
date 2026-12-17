@@ -17,6 +17,7 @@
 //! The owner of a mesh has a second key, `owner.key`, that only the founder holds: it signs the list of members and nothing
 //! else. It is a file of its own so that it can move to another machine one day without moving the identity of the first.
 
+use crate::fsio::write_private;
 use azul_crypto::{
     policy::Policy,
     registry::SUITE_STRONG_1024,
@@ -26,7 +27,7 @@ use azul_crypto::{
 };
 use iroh::{EndpointId, SecretKey};
 
-use super::util::{check_private, hex, now_s, read_capped, s, unhex, unhex32, write_private, Home};
+use super::util::{check_private, hex, now_s, read_capped, s, unhex, unhex32, Home};
 
 /// The domain of the signature of a job. A signature of one domain never verifies in another.
 pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";

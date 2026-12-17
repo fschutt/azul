@@ -1,6 +1,6 @@
 //! Files that more than one process reads and writes: a lock that processes take turns on, and a write that a reader sees whole.
 
-use std::{fs, path::Path, time::{Duration, Instant}};
+use std::{fs, io::Write, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 /// The most seconds a process waits for a lock.
 const MOST_LOCK_WAIT_S: u64 = 10;
@@ -34,10 +34,43 @@ pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Resul
     work()
 }
 
-/// Writes `text` to `file` whole: a file of its own with mode 0600, renamed over it, so a reader sees the old text or the new one.
-pub fn write_whole(file: &Path, text: &str) -> Result<(), String> {
-    let part = file.with_file_name(format!("{}.{}.part", name_of(file, "file"), std::process::id()));
-    crate::private::write(&part, text).and_then(|()| fs::rename(&part, file)).map_err(|e| format!("{}: {e}", file.display()))
+/// The part file of `file`: a name of this thread alone, so that each of two threads that write one file keeps its own part.
+fn part_of(file: &Path) -> PathBuf {
+    let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
+    file.with_file_name(format!(".{}.{}.{thread}.part", name_of(file, "file"), std::process::id()))
+}
+
+/// The part file with the bytes in it (mode 0600 from the first byte), renamed over `file`. A part that fails to be whole is removed.
+fn put(file: &Path, bytes: &[u8], sync: bool) -> Result<(), String> {
+    let part = part_of(file);
+    let _ = fs::remove_file(&part);
+    let done = (|| {
+        let mut part_file = crate::private::create_new(&part)?;
+        part_file.write_all(bytes)?;
+        if sync {
+            part_file.sync_all()?;
+        }
+        drop(part_file);
+        fs::rename(&part, file)
+    })();
+    done.map_err(|e| {
+        let _ = fs::remove_file(&part);
+        io_error(file, &e)
+    })
+}
+
+/// Writes `bytes` to `file` whole: a part file with mode 0600, renamed over it, so a reader sees the old bytes or the new ones. The
+/// folder of `file` is there. An error names `file`.
+pub fn write_whole(file: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    put(file, bytes.as_ref(), false)
+}
+
+/// [`write_whole`] for a file that must survive a crash of the machine (a key, a serial, a hand-over record): the folder is made when
+/// it is missing and the bytes are on the disk when the rename happens.
+pub fn write_private(file: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    let parent = file.parent().ok_or_else(|| format!("{}: no folder", file.display()))?;
+    fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+    put(file, bytes.as_ref(), true)
 }
 
 #[cfg(test)]
