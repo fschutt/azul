@@ -115,10 +115,23 @@ wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
 engines = wasmer.get("engines", {})
 if not engines:
     fail("tools.json wasmer: engines is missing (the sha384 of the patched engine of each target)")
+# The patch set of the wasmer row: sha384 of the sha384 of each patch, one per line, in order (the key of the artifacts, store-join.py and upload.py use the same).
+patch_set_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in wasmer["patches"]).encode()).hexdigest()
+stale_targets = []
 for target, e in engines.items():
-    if not {"size", "sha384"} <= set(e) or not set(e) <= {"size", "sha384", "built_in_run", "regress_run", "note"} or ("built_in_run" in e) != ("regress_run" in e):
-        fail(f"tools.json wasmer engines {target}: needs size and sha384, the two run ids together, and may have a note")
+    if not {"size", "sha384", "patch_set"} <= set(e) or not set(e) <= {"size", "sha384", "patch_set", "stale", "built_in_run", "regress_run", "note"} or ("built_in_run" in e) != ("regress_run" in e):
+        fail(f"tools.json wasmer engines {target}: needs size, sha384 and patch_set (null when the patch files of that build are not known), the two run ids together, and may have stale and a note")
         continue
+    if e["patch_set"] is not None and (not isinstance(e["patch_set"], str) or not e["patch_set"].startswith("sha384:") or len(e["patch_set"]) != 103
+                                       or any(c not in hexdigits for c in e["patch_set"][7:])):
+        fail(f"tools.json wasmer engines {target}: patch_set is not sha384: and 96 lower-case hex characters")
+    if e["patch_set"] != patch_set_now and e.get("stale") is not True:
+        fail(f"tools.json wasmer engines {target}: the pin is for the patch set {str(e['patch_set'])[:19]}..., the patches of the row give {patch_set_now[:19]}... now. "
+             "Pin the engine that is built from the current patch files, or mark this pin \"stale\": true until it is")
+    if e["patch_set"] == patch_set_now and e.get("stale"):
+        fail(f"tools.json wasmer engines {target}: the pin is for the current patch set and must not be marked stale")
+    if e["patch_set"] != patch_set_now:
+        stale_targets.append(target)
     if len(e["sha384"]) != 96 or any(c not in hexdigits for c in e["sha384"]):
         fail(f"tools.json wasmer engines {target}: sha384 is not 96 lower-case hex characters")
     if not isinstance(e["size"], int) or e["size"] < 1_000_000:
@@ -127,6 +140,8 @@ for target, e in engines.items():
         if k in e and (not isinstance(e[k], int) or e[k] < 1_000_000_000):
             fail(f"tools.json wasmer engines {target}: {k} is not a run id")
 print(f"tools.json: the patched wasmer has a pinned sha384 for {len(engines)} targets ({', '.join(sorted(engines))})")
+if stale_targets:
+    print(f"tools.json: STALE engine pins for {', '.join(sorted(stale_targets))} (patch set {patch_set_now[:19]}... is current): upload.py refuses these engines until a build of the current patch files is pinned")
 ids = {p["id"] for p in patches["patches"]}
 for p in patches["patches"]:
     for key in ("engine_patch", "repro"):

@@ -429,15 +429,26 @@ def tools_spec():
     return json.loads(pathlib.Path(os.environ.get("AZCI_TOOLS_JSON") or HERE / "tools.json").read_text())
 
 
+def patch_set_of(spec):
+    """The patch set of the wasmer row: sha384 of the sha384 of each patch, one per line, in order (the key that store-join.py gives the artifacts)."""
+    row = next((p for p in spec["tools"] if p["name"] == "wasmer"), {})
+    return "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in row.get("patches", [])).encode()).hexdigest()
+
+
 def check_engine(t, data):
     """The patched Wasmer is the one engine that is built, tested by the regress suite and then stored. tools.json pins the sha384 of the engine of
     each target ("engines"). Bytes of another build are not stored: the store would hold an engine that no regress run has seen."""
     if t["name"] != "wasmer" or t["source"] != "build":
         return
     target = t.get("target", TARGET)
-    pinned = next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {}).get("engines", {}).get(target)
+    spec = tools_spec()
+    pinned = next((p for p in spec["tools"] if p["name"] == "wasmer"), {}).get("engines", {}).get(target)
     if pinned is None:
         sys.exit(f"wasmer {t['version']} for {target}: tools.json pins no engine for this target (engines). Nothing was uploaded.")
+    now = patch_set_of(spec)
+    if pinned.get("patch_set") != now:
+        sys.exit(f"wasmer {t['version']} for {target}: the pin is for the patch set {str(pinned.get('patch_set'))[:19]}..., the patches of tools.json give {now[:19]}... now. "
+                 "Build the engine from the current patch files, run the regress suite on it and pin it. Nothing was uploaded.")
     got = hashlib.sha384(data).hexdigest()
     if got != pinned["sha384"]:
         sys.exit(f"wasmer {t['version']} for {target}: the engine has sha384 {got[:16]}..., tools.json pins {pinned['sha384'][:16]}... "

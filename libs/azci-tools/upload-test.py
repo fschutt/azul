@@ -11,7 +11,8 @@
     (the Turso address is a name that does not exist) and writes nothing
   - an object of encoding azc1 without an encoder stops with a message
   - --folder: the same objects as a folder (index.json and blobs/sha384-<hex>), each blob decodes to its digest, the artifacts are { schema, rows }
-  - the patched Wasmer: bytes with the sha384 that tools.json pins for the target pass; other bytes, and a target without a pin, stop with a message
+  - the patched Wasmer: bytes with the sha384 that tools.json pins for the target pass; other bytes, a target without a pin and a pin of another
+    patch set (or without one) stop with a message
   - the list: `--dry-run --list FILE` writes every object with its digest and size; an upload without --list is refused; an upload obeys the list and sends nothing
     when one digest is wrong, one size is wrong, one object is missing from the list or from the files, or the files are another ingest of the same tools
   - the publisher of a package of a third party: a complete block is listed; a missing or false "offline", a copyleft license without its source, a bad
@@ -304,8 +305,10 @@ check(code != 0 and "is not a list of format 1" in said, "a list of another form
 engine = b"a native program " * 5000
 (OUT / "files" / "wasmer-7.6.0-x86_64-unknown-linux-gnu").write_bytes(engine)
 pin = WORK / "tools-pin.json"
-pin.write_text(json.dumps({"tools": [{"name": "wasmer", "engines": {"x86_64-unknown-linux-gnu": {
-    "size": len(engine), "sha384": hashlib.sha384(engine).hexdigest(), "built_in_run": 1111111111, "regress_run": 2222222222}}}]}))
+PATCHES = [{"sha384": "aa" * 48}, {"sha384": "bb" * 48}]
+PATCH_SET = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in PATCHES).encode()).hexdigest()
+ENGINE_PIN = {"size": len(engine), "sha384": hashlib.sha384(engine).hexdigest(), "built_in_run": 1111111111, "regress_run": 2222222222}
+pin.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": PATCHES, "engines": {"x86_64-unknown-linux-gnu": {**ENGINE_PIN, "patch_set": PATCH_SET}}}]}))
 row = {"name": "wasmer", "version": "7.6.0", "target": "x86_64-unknown-linux-gnu", "ok": True, "file": "files/wasmer-7.6.0-x86_64-unknown-linux-gnu",
        "source": "build", "smoke": "{}", "sha256": hashlib.sha256(engine).hexdigest(), "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}}
 eng = WORK / "out-engine"
@@ -323,6 +326,17 @@ check(r.returncode != 0 and "This is not the engine that was tested" in r.stderr
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
 check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an engine for a target without a pin is refused")
+
+# 7b. a pin of another patch set (a patch file was added after the engine was built) stops the upload of bytes that match its sha384
+(eng / "files" / row["file"].split("/")[1]).write_bytes(engine)
+(eng / "ingest.json").write_text(json.dumps({"tools": [row]}))
+for what, pin_set in (("another patch set", "sha384:" + "cc" * 48), ("no patch set", None)):
+    stale_pin = WORK / "tools-pin-stale.json"
+    stale_pin.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": PATCHES, "engines": {"x86_64-unknown-linux-gnu": {**ENGINE_PIN, "patch_set": pin_set, "stale": True}}}]}))
+    r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, "AZCI_TOOLS_JSON": str(stale_pin), "AZCI_POLICY": str(identity)})
+    check(r.returncode != 0 and "the pin is for the patch set" in r.stderr and PATCH_SET[:19] in r.stderr and "Nothing was uploaded" in r.stderr,
+          f"an engine whose pin has {what} is refused and says which patch set tools.json gives")
 
 # 8. the publisher of a package: who published it, the license, the upstream source; a copyleft license needs the source; the smoke test ran without network
 pub_dir = WORK / "out-publisher"
