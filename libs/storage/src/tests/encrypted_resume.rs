@@ -126,6 +126,39 @@ fn a_cut_encrypted_upload_resumes_at_its_next_part() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn the_resume_folder_of_a_cut_encrypted_upload_is_private_under_umask_002() {
+    use crate::testing::{assert_private_tree, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_resume_folder_of_a_cut_encrypted_upload_is_private_under_umask_002",
+        |base| {
+            let resume = base.join("resume");
+            let path = base.join("film.bin");
+            std::fs::write(&path, noise(10 * PART + 7)).unwrap();
+            let s3 = FakeBucket::new();
+            let index: Arc<dyn NameIndex> = Arc::new(MemoryIndex::new());
+            s3.take_parts(Some(4));
+            let drive = EncryptedDrive::new(
+                drive_on(&s3, &resume, NOW),
+                DriveKey::generate().unwrap(),
+                index,
+            );
+            assert!(
+                drive.put_file("film.bin", &path, &|_| {}).is_err(),
+                "cut off after four parts"
+            );
+            assert!(
+                files_under(&resume).len() >= 2,
+                "the state and the ciphertext wait in the resume folder"
+            );
+            assert_private_tree(&resume);
+        },
+    );
+}
+
 /// An index whose next `failing` changes get no answer (a commit over a dropped connection, a
 /// service over its quota), then works.
 struct FlakyIndex {

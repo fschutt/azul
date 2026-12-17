@@ -296,7 +296,7 @@ impl<D: Drive> EncryptedDrive<D> {
             return Ok(Some(Spooled::Changed));
         }
         let dir = folder.join(SPOOL_DIR);
-        fs::create_dir_all(&dir)?;
+        durable::create_private_dirs(&dir)?;
         sweep(&dir);
         let drive_key = self.drive_key.id().to_hex();
         let record_path = record_path(&dir, &drive_key, key, path);
@@ -477,7 +477,7 @@ impl<D: Drive> EncryptedDrive<D> {
                 dir: &folder,
                 name: &piece_name,
             },
-            Publish::new(durable::Expect::Absent, Mode::Shared, &Quiet),
+            Publish::new(durable::Expect::Absent, Mode::Private, &Quiet),
         )
         .map_err(|e| e.into_drive(key));
         if let Err(e) = placed {

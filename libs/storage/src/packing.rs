@@ -71,13 +71,13 @@ use crate::{
         codec::{self, Compression},
         CryptoError, DriveKey, ObjectId, WrappedKey,
     },
+    durable::{self, Mode},
     encrypted::{
         expect_of, info_of, read_error, EncryptedDrive, Expect, IndexChange, IndexEntry, ReadError,
         StoredObject,
     },
     key::check_key,
     limits::{Declared, Limit, LimitError},
-    local::write_atomically,
     meta::reclaim::{
         ask_retired_delete, delete_reclaimable, drop_new_object_after, Deleted, Gate, History,
         LiveObjects, Released,
@@ -739,7 +739,7 @@ impl Journal {
             return Ok(());
         };
         let folder = dir.join(IN_FLIGHT_DIR);
-        fs::create_dir_all(&folder).map_err(|e| io_error(&folder, &e))?;
+        durable::create_private_dirs(&folder).map_err(|e| io_error(&folder, &e))?;
         let record = InFlight {
             format: IN_FLIGHT_FORMAT.to_string(),
             pack: pack.to_hex(),
@@ -747,7 +747,7 @@ impl Journal {
         };
         let text = serde_json::to_string(&record).unwrap_or_default();
         let file = Journal::in_flight_file(dir, pack);
-        write_atomically(&file, text.as_bytes()).map_err(|e| io_error(&file, &e))
+        durable::replace(&file, text.as_bytes(), Mode::Private).map_err(|e| io_error(&file, &e))
     }
 
     /// `pack` is no longer in flight: committed, or taken back out of the bucket.
@@ -835,7 +835,7 @@ impl Journal {
             memory.retired = retired;
             return Ok(());
         };
-        fs::create_dir_all(dir).map_err(|e| io_error(dir, &e))?;
+        durable::create_private_dirs(dir).map_err(|e| io_error(dir, &e))?;
         let list = RetiredList {
             format: RETIRED_FORMAT.to_string(),
             packs: retired
@@ -848,7 +848,7 @@ impl Journal {
         };
         let text = serde_json::to_string_pretty(&list).unwrap_or_default();
         let file = dir.join(RETIRED_FILE);
-        write_atomically(&file, text.as_bytes()).map_err(|e| io_error(&file, &e))
+        durable::replace(&file, text.as_bytes(), Mode::Private).map_err(|e| io_error(&file, &e))
     }
 
     /// `packs` are retired at `at` (those retired already keep their time).
@@ -934,17 +934,14 @@ impl Journal {
             .map(|(id, bytes)| format!("+{} {bytes}\n", id.to_hex()))
             .collect();
         let file = dir.join(KNOWN_FILE);
-        write_atomically(&file, text.as_bytes()).map_err(|e| io_error(&file, &e))
+        durable::replace(&file, text.as_bytes(), Mode::Private).map_err(|e| io_error(&file, &e))
     }
 
     fn append(dir: &Path, lines: &str) -> Result<(), DriveError> {
         use std::io::Write as _;
-        fs::create_dir_all(dir).map_err(|e| io_error(dir, &e))?;
+        durable::create_private_dirs(dir).map_err(|e| io_error(dir, &e))?;
         let file = dir.join(KNOWN_FILE);
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&file)
+        durable::open_private(&file, fs::OpenOptions::new().create(true).append(true))
             .and_then(|mut f| f.write_all(lines.as_bytes()))
             .map_err(|e| io_error(&file, &e))
     }
