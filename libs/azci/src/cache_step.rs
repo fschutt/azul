@@ -200,7 +200,7 @@ fn credential_name(path: &str) -> bool {
 }
 
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 fn ago(seconds: u64) -> String {
@@ -258,7 +258,7 @@ impl StepSpec {
                         spec.bust = value.clone();
                     }
                     "max-mb" => {
-                        let mb: u64 = value.parse().map_err(|_| format!("--max-mb {value:?} is no number of megabytes"))?;
+                        let mb: u64 = value.parse().map_err(|_| format!("--max-mb {value:?} is no number of mebibytes"))?;
                         let most = DEFAULT_MAX_BYTES >> 20;
                         if mb == 0 || mb > most {
                             eprintln!("AzCI: step cache: --max-mb {mb} is outside 1 to {most}: {} is used", mb.clamp(1, most));

@@ -125,9 +125,9 @@ fn the_save_line_gives_the_mb_stored_and_the_hit_line_the_mb_restored_as_the_hel
 
     let second = restore(&spec, &run, &store, &trust, &root);
     assert!(second.hit, "{}", second.line);
-    assert!(second.line.contains(", 3.0 MB restored in "), "{}", second.line);
+    assert!(second.line.contains(", 3.0 MiB restored in "), "{}", second.line);
     let help = crate::cache_help::find("step").unwrap().sentence;
-    assert!(help.contains("MB stored (packed)") && help.contains("MB restored (unpacked)"), "{help}");
+    assert!(help.contains("MiB stored (packed)") && help.contains("MiB restored (unpacked)"), "{help}");
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_save_is_refused_for_a_credential_file_a_secret_value_a_missing_output_and_a
     let small = StepSpec::parse(&args(&["codegen", "--deps", "api.json", "--deps", "doc", "--outputs", "gen", "--max-mb", "1"])).unwrap();
     let restored = restore(&small, &run, &store, &trust, &root);
     let report = save(&restored.record, &run, &store, Some(&signer)).unwrap();
-    assert!(!report.saved && report.line.contains("as stored, the limit is 1.0 MB") && report.line.contains("the biggest file is gen/big.bin"), "{}", report.line);
+    assert!(!report.saved && report.line.contains("as stored, the limit is 1.0 MiB") && report.line.contains("the biggest file is gen/big.bin"), "{}", report.line);
     assert!(store.list().unwrap().is_empty(), "no refused entry is kept");
     assert!(fs::read_dir(store.scratch()).map_or(true, |mut d| d.next().is_none()), "the archive that was too large is removed");
 
@@ -647,7 +647,7 @@ fn the_arguments_of_a_step_are_checked_for_names_paths_numbers_and_repeats() {
     assert!(named(&["a", "--deps", "/etc", "--outputs", "b"]).contains("no path below the checkout"));
     assert!(named(&["a", "--deps", "x", "--outputs", "b/*"]).contains("no path below the checkout"));
     assert!(named(&["a", "--deps", "cargo:", "--outputs", "b"]).contains("package name"));
-    assert!(named(&["a", "--deps", "x", "--outputs", "b", "--max-mb", "ten"]).contains("no number of megabytes"));
+    assert!(named(&["a", "--deps", "x", "--outputs", "b", "--max-mb", "ten"]).contains("no number of mebibytes"));
     assert!(named(&["a", "--deps", "x", "--outputs", "b", "--bust"]).contains("needs a value"));
     assert!(named(&["a", "--deps", "x", "--outputs", "b", "--bust", "two\nlines"]).contains("one short line"));
     assert!(named(&["a", "--deps", "x", "--outputs", "b", "--mystery", "1"]).contains("not a flag"));

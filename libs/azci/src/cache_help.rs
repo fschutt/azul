@@ -209,8 +209,8 @@ pub static COMMANDS: [Command; 19] = [
             flag("--all", "", "every entry of the pool"),
             flag("--lock", "FILE", "the crates a Cargo.lock names; repeat the flag for more files"),
             flag("--graph", "PACKAGE", "the crates a package of the workspace here depends on, read by cargo metadata"),
-            flag("--max-mb", "N", "stop after N megabytes were fetched (stored size)"),
-            flag("--keep-free-mb", "N", "stop before the disk has less than N megabytes free (default 6144)"),
+            flag("--max-mb", "N", "stop after N MiB were fetched (stored size)"),
+            flag("--keep-free-mb", "N", "stop before the disk has less than N MiB free (default 6144)"),
             DRY,
             flag("--dir", "DIR", "the cache folder"),
         ],
@@ -250,7 +250,7 @@ pub static COMMANDS: [Command; 19] = [
     },
     Command {
         name: "step",
-        sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again. The save line gives the MB stored (packed); the hit line gives the MB restored (unpacked).",
+        sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again. The save line gives the MiB stored (packed); the hit line gives the MiB restored (unpacked).",
         usages: &[
             "restore NAME --deps PATTERN --outputs PATH",
             "restore NAME --deps PATTERN --outputs PATH --bust TEXT",

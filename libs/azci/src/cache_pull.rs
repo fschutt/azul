@@ -9,7 +9,7 @@
 //! * Requests ride the pooled connections of the helper, at most [`PER_SECOND`] a second for the whole pull, and [`WORKERS`] entries
 //!   are fetched at a time (one by default). An answer of 429 ends the pull with a line; the next call goes on.
 //! * The pull stops before the folder passes 90 percent of its limit, before the disk has less free space than `--keep-free-mb`, and
-//!   when `--max-mb` stored megabytes were fetched. The entries of the largest compile time come first.
+//!   when `--max-mb` stored mebibytes were fetched. The entries of the largest compile time come first.
 //! * At the end the entries of this folder whose signer left the pool list are removed (the entries of this machine's own key stay),
 //!   and the digest of the active toolchain is made once, so that the first build starts at once.
 
@@ -46,7 +46,7 @@ const MOST_PAGES: usize = 1000;
 const MOST_ROWS: usize = 200_000;
 /// The pull stops before the folder holds more than this percent of its limit.
 const FOLDER_PERCENT: u64 = 90;
-/// Free space that stays on the disk, in megabytes, unless `--keep-free-mb` says another number.
+/// Free space that stays on the disk, in mebibytes, unless `--keep-free-mb` says another number.
 pub const DEFAULT_KEEP_FREE_MB: u64 = 6144;
 /// Requests in a row that fail before the pull gives up.
 const MOST_FAILED_IN_A_ROW: usize = 3;
@@ -397,7 +397,8 @@ fn left(machine: &Machine, entry: &Entry) -> bool {
     entry.signer.as_ref().is_some_and(|s| !machine.pool.contains(&s.key_id) && machine.own.as_deref() != Some(s.key_id.as_str()))
 }
 
-fn megabytes(bytes: u64) -> u64 {
+/// Whole mebibytes (1 048 576 bytes), rounded up: the unit of every size the pull prints.
+fn mebibytes(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 20)
 }
 
@@ -465,20 +466,20 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
         }
         if let Some(most) = settings.max_stored {
             if shared.stored.load(Ordering::SeqCst) >= most {
-                shared.stop(format!("--max-mb: {} MB of stored bytes were fetched", megabytes(most)));
+                shared.stop(format!("--max-mb: {} MiB of stored bytes were fetched", mebibytes(most)));
                 return;
             }
         }
         if let Some(free) = (machine.free_bytes)() {
             if free < settings.keep_free {
-                shared.stop(format!("the disk has {} MB free and --keep-free-mb keeps {} MB", free >> 20, settings.keep_free >> 20));
+                shared.stop(format!("the disk has {} MiB free, --keep-free-mb asks for {} MiB", free >> 20, settings.keep_free >> 20));
                 return;
             }
         }
         let used = folder_start + shared.written.load(Ordering::SeqCst);
         if used >= settings.folder_limit / 100 * FOLDER_PERCENT {
             shared.stop(format!(
-                "the cache folder would pass {FOLDER_PERCENT} percent of its limit ({} MB used of {} MB); AZCI_CACHE_MAX_MB raises the limit",
+                "the cache folder would pass {FOLDER_PERCENT} percent of its limit ({} MiB used of {} MiB); AZCI_CACHE_MAX_MB raises the limit",
                 used >> 20,
                 settings.folder_limit >> 20
             ));
@@ -496,9 +497,9 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
                 let done = shared.fetched.fetch_add(1, Ordering::SeqCst) + 1;
                 if done % PROGRESS_EVERY == 0 {
                     (machine.say)(&format!(
-                        "pull: {done} of {} entries, {} MB stored, {} s",
+                        "pull: {done} of {} entries, {} MiB stored, {} s",
                         plan.fetch.len(),
-                        megabytes(shared.stored.load(Ordering::SeqCst)),
+                        mebibytes(shared.stored.load(Ordering::SeqCst)),
                         started.elapsed().as_secs()
                     ));
                 }
@@ -539,9 +540,9 @@ pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, fr
     let mut lines = Vec::new();
     if settings.dry {
         lines.push(format!(
-            "pull (dry): {} entries to copy ({} MB stored), {} here already, {} left out (signer not in the pool list), {} not asked for; {} entries of signers that left the pool would be removed",
+            "pull (dry): {} entries to copy ({} MiB stored), {} here already, {} left out (signer not in the pool list), {} not asked for; {} entries of signers that left the pool would be removed",
             report.would_fetch,
-            megabytes(report.would_fetch_bytes),
+            mebibytes(report.would_fetch_bytes),
             report.here,
             report.left_out,
             report.not_wanted,
@@ -554,7 +555,7 @@ pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, fr
     }
     let free = free_bytes.map_or(String::new(), |f| format!(", {:.1} GiB free", f as f64 / (1u64 << 30) as f64));
     lines.push(format!(
-        "pull: {} entries in {} s: {} new, {} here already, {} left out (signer not in the pool list), {} refused, {} gone from the host, {} failed; {:.2} GB downloaded; removed {} entries of signers that left the pool; folder {} MB of {} MB{free}",
+        "pull: {} entries in {} s: {} new, {} here already, {} left out (signer not in the pool list), {} refused, {} gone from the host, {} failed; {:.2} GiB downloaded; removed {} entries of signers that left the pool; folder {} MiB of {} MiB{free}",
         report.fetched + report.here,
         report.seconds,
         report.fetched,
@@ -563,13 +564,13 @@ pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, fr
         report.refused,
         report.missing,
         report.failed,
-        report.stored_bytes as f64 / 1e9,
+        report.stored_bytes as f64 / (1u64 << 30) as f64,
         report.removed,
-        megabytes(folder_bytes),
-        megabytes(settings.folder_limit)
+        mebibytes(folder_bytes),
+        mebibytes(settings.folder_limit)
     ));
     if let Some(why) = &report.stopped {
-        lines.push(format!("pull: stopped: {why}"));
+        lines.push(format!("pull: stopped after {} new entries: {why}", report.fetched));
     }
     lines
 }
@@ -593,7 +594,7 @@ fn take_values(args: &[String], name: &str) -> (Vec<String>, Vec<String>) {
 }
 
 fn number(text: &str, flag: &str) -> Result<u64, String> {
-    text.parse::<u64>().map_err(|_| format!("{flag} {text:?} is no number of megabytes"))
+    text.parse::<u64>().map_err(|_| format!("{flag} {text:?} is no number of mebibytes"))
 }
 
 /// What the arguments ask for.

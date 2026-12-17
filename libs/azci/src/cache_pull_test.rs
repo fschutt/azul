@@ -380,7 +380,7 @@ fn a_dry_pull_lists_the_work_and_sends_no_entry_request() {
     assert_eq!(w.local().usage().entries, 0);
     let lines = summary_lines(&report, &dry, 0, None);
     assert_eq!(lines.len(), 1);
-    assert!(lines[0].starts_with("pull (dry): 3 entries to copy (3 MB stored)"), "{}", lines[0]);
+    assert!(lines[0].starts_with("pull (dry): 3 entries to copy (3 MiB stored)"), "{}", lines[0]);
 }
 
 #[test]
@@ -390,7 +390,9 @@ fn the_pull_stops_before_the_disk_has_less_free_than_keep_free_mb() {
     keep.keep_free = 6144 << 20;
     let report = w.pull(&keep, &w.index(5), None, 100 << 20);
     assert_eq!(report.fetched, 0);
-    assert!(report.stopped.as_deref().is_some_and(|why| why.contains("--keep-free-mb") && why.contains("100 MB free")), "{:?}", report.stopped);
+    assert_eq!(report.stopped.as_deref(), Some("the disk has 100 MiB free, --keep-free-mb asks for 6144 MiB"));
+    let lines = summary_lines(&report, &keep, 0, Some(100 << 20));
+    assert_eq!(lines.last().map(String::as_str), Some("pull: stopped after 0 new entries: the disk has 100 MiB free, --keep-free-mb asks for 6144 MiB"), "{lines:?}");
     assert!(w.requested().is_empty());
 }
 
@@ -533,7 +535,7 @@ fn the_entry_requests_of_a_pull_carry_pull_1_and_the_list_is_asked_in_pages() {
 }
 
 #[test]
-fn the_arguments_name_one_source_and_numbers_of_megabytes() {
+fn the_arguments_name_one_source_and_numbers_of_mebibytes() {
     let asked = parse_args(&args(&["--all"])).unwrap();
     assert_eq!(asked, Asked { all: true, locks: Vec::new(), graph: None, max_mb: None, keep_free_mb: DEFAULT_KEEP_FREE_MB, dry: false });
     let asked = parse_args(&args(&["--lock", "a.lock", "--lock", "b.lock", "--max-mb", "2048", "--keep-free-mb", "100", "--dry"])).unwrap();
@@ -557,12 +559,13 @@ fn the_help_row_of_pull_accepts_its_forms_and_refuses_other_flags() {
 
 #[test]
 fn the_lines_that_end_a_pull_give_the_counts_and_the_reason_it_stopped() {
-    let report = Report { fetched: 5, here: 2, left_out: 1, refused: 1, missing: 1, failed: 0, stored_bytes: 2_500_000_000, removed: 3, seconds: 14, refusals: vec!["forged 1.2.3: entry refused".to_string()], stopped: Some("--max-mb: 2048 MB of stored bytes were fetched".to_string()), ..Report::default() };
+    let report = Report { fetched: 5, here: 2, left_out: 1, refused: 1, missing: 1, failed: 0, stored_bytes: 5 << 29, removed: 3, seconds: 14, refusals: vec!["forged 1.2.3: entry refused".to_string()], stopped: Some("--max-mb: 2048 MiB of stored bytes were fetched".to_string()), ..Report::default() };
     let lines = summary_lines(&report, &settings(), 300 << 20, Some(20 << 30));
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert_eq!(lines[0], "pull: refused: forged 1.2.3: entry refused");
     assert!(lines[1].starts_with("pull: 7 entries in 14 s: 5 new, 2 here already, 1 left out"), "{}", lines[1]);
-    assert!(lines[1].contains("1 refused, 1 gone from the host, 0 failed; 2.50 GB downloaded; removed 3 entries of signers that left the pool"), "{}", lines[1]);
+    assert!(lines[1].contains("1 refused, 1 gone from the host, 0 failed; 2.50 GiB downloaded; removed 3 entries of signers that left the pool"), "{}", lines[1]);
     assert!(lines[1].ends_with("20.0 GiB free"), "{}", lines[1]);
-    assert_eq!(lines[2], "pull: stopped: --max-mb: 2048 MB of stored bytes were fetched");
+    assert_eq!(lines[2], "pull: stopped after 5 new entries: --max-mb: 2048 MiB of stored bytes were fetched");
+    assert!(lines[1].contains("folder 300 MiB of "), "{}", lines[1]);
 }

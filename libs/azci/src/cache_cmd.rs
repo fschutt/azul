@@ -295,7 +295,7 @@ fn config_of(args: &[String]) -> Result<Config, String> {
 }
 
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 fn stats(args: &[String]) -> Result<u8, String> {

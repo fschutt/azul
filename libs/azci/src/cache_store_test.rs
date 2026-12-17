@@ -335,12 +335,12 @@ fn a_dry_run_says_what_goes_and_why_the_rest_stays_and_writes_no_row() {
     fake.reset();
     let lines = m.ok(&fake, READ, &["--dry"]);
     eprintln!("{}", lines.join("\n"));
-    assert!(has(&lines, "send    memchr 1.0.0 (1 files, 97.7 KB plain, 97.7 KB stored)"));
+    assert!(has(&lines, "send    memchr 1.0.0 (1 files, 97.7 KiB plain, 97.7 KiB stored)"));
     assert!(has(&lines, "send    serde 1.0.0"));
     assert!(has(&lines, "skip    secret_workspace_crate 1.0.0") && has(&lines, "never leaves this machine"));
     assert!(has(&lines, "skip    fresh 1.0.0") && has(&lines, "compiled again and equal 0 times"));
     assert!(has(&lines, "skip    foreign 1.0.0") && has(&lines, "not by the key of this machine"));
-    assert!(has(&lines, "dry run: 2 entries (195.3 KB plain, 195.3 KB stored) would be sent, 0 are there, 3 are skipped, 0 refused"));
+    assert!(has(&lines, "dry run: 2 entries (195.3 KiB plain, 195.3 KiB stored) would be sent, 0 are there, 3 are skipped, 0 refused"));
     let stats = fake.stats();
     assert_eq!(stats["rows_written"], 0);
     assert_eq!(fake.count("entries"), 0);
@@ -458,7 +458,7 @@ fn the_capacity_counts_stored_bytes_so_plain_bytes_over_it_start_no_eviction_and
     let lines = m.ok(&fake, WRITE, &[]);
     let evicting = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
     eprintln!("{}\n{}", lines.join("\n"), evicting.join("\n"));
-    assert!(has(&lines, "sent 5 entries (2.9 MB plain,"), "{lines:?}");
+    assert!(has(&lines, "sent 5 entries (2.9 MiB plain,"), "{lines:?}");
     let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
     let chunks: i64 = fake.db(WRITE).one("SELECT SUM(LENGTH(data)) FROM blob_chunks", vec![]).unwrap().first().unwrap().int();
     let docs: i64 = fake.db(WRITE).one("SELECT SUM(LENGTH(doc)) FROM entries", vec![]).unwrap().first().unwrap().int();
@@ -470,7 +470,7 @@ fn the_capacity_counts_stored_bytes_so_plain_bytes_over_it_start_no_eviction_and
     // the stats of this machine say both numbers
     let line = last_store_line(&m.dir).unwrap();
     eprintln!("{line}");
-    assert!(line.contains("5 entries sent, 2.9 MB plain stored as") && line.contains("stored bytes of 2.4 MB") && line.contains("the capacity counts stored bytes"), "{line}");
+    assert!(line.contains("5 entries sent, 2.9 MiB plain stored as") && line.contains("stored bytes of 2.4 MiB") && line.contains("the capacity counts stored bytes"), "{line}");
     // stored bytes over ninety percent of the capacity: four files that do not compress, 575 000 bytes each (2.3 MB stored of 2.5 MB)
     for name in ["noise-a", "noise-b", "noise-c", "noise-d"] {
         m.keep(&Spec { size: 575_000, ..spec(name) }, None);
