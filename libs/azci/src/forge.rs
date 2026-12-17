@@ -343,9 +343,11 @@ pub trait Gh {
 pub struct RealGh;
 
 fn gh(args: &[String]) -> Result<std::process::Output, String> {
-    Command::new("gh")
-        .args(args)
-        .stdin(Stdio::null())
+    // `gh run download` writes the artifacts into a folder of the user: gh makes them with the umask of the user
+    let mut command = Command::new("gh");
+    command.args(args).stdin(Stdio::null());
+    crate::private::like_the_user(&mut command);
+    command
         .output()
         .map_err(|e| format!("gh: {e}; install the GitHub command line and log in with `gh auth login`"))
 }
