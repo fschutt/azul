@@ -777,3 +777,26 @@ fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
     let ran = exec.run("sleep 30", 1).unwrap();
     assert_eq!((ran.exit, ran.stopped.as_deref()), (Some(LIMIT_EXIT), Some("the step limit of 1 s ended it")));
 }
+
+const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
+
+#[test]
+fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native_node() {
+    let workflow = of(MULTI_LINE_STEPS);
+    for (job, program) in [("test_lib_e2e_build", "python3"), ("rubygems", "ruby")] {
+        let plan = plan(&workflow, job_of(&workflow, job), Unknown::Skip, Path::new("/there-is-no-such-checkout")).unwrap();
+        let mut guest = Fake::new(&format!("multi-guest-{job}"), Place::Guest, Vec::new());
+        let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut guest, &Options::default(), &[]);
+        let step = &report.steps[0];
+        assert_eq!(step.state, StepState::NotRun, "{job}");
+        let begins = format!("a multi-line argument of {program} in step 1 is cut at the first line in the WASM lane: ");
+        assert!(step.reason.starts_with(&begins) && step.reason.contains("heredoc"), "{}", step.reason);
+        assert!(guest.commands.is_empty(), "the guest was started with {:?}", guest.commands);
+        assert_eq!(report.blockers.len(), 1, "{job}");
+        assert_eq!(report.blockers[0].number, 1);
+        let mut native = Fake::new(&format!("multi-native-{job}"), Place::Native, Vec::new());
+        let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut native, &Options::default(), &[]);
+        assert_eq!(report.steps[0].state, StepState::Passed, "{job}");
+        assert_eq!(native.commands.len(), 1, "{job}");
+    }
+}

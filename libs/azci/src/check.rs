@@ -237,6 +237,17 @@ fn steps_wasm(workflow: &Workflow, findings: &[Finding]) -> BTreeMap<String, Vec
     out
 }
 
+/// What happens to a multi-line argument of `program` in the WASM lane: `step` names the step where the text stands alone.
+pub fn line_break_note(program: &str, step: Option<usize>) -> String {
+    let place = step.map(|number| format!(" in step {number}")).unwrap_or_default();
+    format!("a multi-line argument of {program}{place} is cut at the first line in the WASM lane")
+}
+
+/// What to do about it.
+pub fn line_break_fix(program: &str) -> String {
+    format!("write the argument to a file and give {program} its path, or give it as a heredoc on stdin; a native node runs the step as it stands")
+}
+
 /// What the tool list says about one program: for a command that is not in a workflow.
 pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) {
     let checker = Checker {
@@ -944,6 +955,10 @@ impl Checker<'_> {
             }
             Kind::Program => {
                 let name = command.program.as_str();
+                if shell::broken_argument(command).is_some() {
+                    let program = base(name);
+                    self.add(site, Need::Script, program, Verdict::Missing, line_break_note(program, None));
+                }
                 if is_script_path(name) {
                     self.script(site, name, depth, seen);
                     return;

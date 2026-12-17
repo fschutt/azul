@@ -901,6 +901,11 @@ pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Rea
     commands.iter().find_map(check::reason_of_command)
 }
 
+/// The program of the first command of a script that has a multi-line argument.
+fn line_break_in(script: &str, kind: Shell) -> Option<String> {
+    shell::commands(script, kind).iter().find(|command| shell::broken_argument(command).is_some()).map(|command| command.program.rsplit('/').next().unwrap_or(&command.program).to_string())
+}
+
 /// What stops the steps after one that did not come out, unless `--keep-going` says to go on and see what each one says.
 fn halt(options: &Options, why: String) -> Option<String> {
     (!options.keep_going).then_some(why)
@@ -934,10 +939,21 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
             lane: String::new(),
         };
         let needs_run = matches!(planned.act, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. });
+        // in a guest, bash hands the arguments of a program on separated by line breaks: a multi-line argument is cut
+        let cut = match (&planned.act, place) {
+            (Act::Run { script, interpreter, .. }, Place::Guest) => line_break_in(script, kind_of(interpreter)),
+            _ => None,
+        };
         match (&planned.act, &halted) {
             (_, Some(why)) if needs_run => {
                 report.state = StepState::NotRun;
                 report.reason = why.clone();
+            }
+            (Act::Run { .. }, _) if cut.is_some() => {
+                let program = cut.as_deref().unwrap_or("");
+                report.state = StepState::NotRun;
+                report.reason = format!("{}: {}", check::line_break_note(program, Some(planned.number)), check::line_break_fix(program));
+                stopped = halt(options, format!("step {} could not run", planned.number));
             }
             (Act::Skip(why), _) => report.reason = why.clone(),
             (Act::Opens(action), _) => report.reason = format!("the steps of the local action {action} follow"),
