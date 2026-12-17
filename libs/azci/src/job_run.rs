@@ -518,6 +518,7 @@ impl Exec for NativeExec {
         }
         let began = Instant::now();
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+        crate::private::like_the_user(&mut process);
         let ended = crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);

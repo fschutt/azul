@@ -902,6 +902,7 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
+    crate::private::like_the_user(&mut command);
     detach(&mut command);
     let mut child = match spawn_again(&mut command) {
         Ok(child) => child,

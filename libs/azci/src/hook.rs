@@ -103,6 +103,7 @@ pub fn payload(store: &Store, job: &Job, event: &Event, seq: usize, allow_cancel
 fn shell_command(text: &str) -> Command {
     let mut command = Command::new("sh");
     command.arg("-c").arg(text);
+    crate::private::like_the_user(&mut command);
     command
 }
 

@@ -156,6 +156,7 @@ impl WasmerEmbedded {
         let mut command = Command::new(&self.program);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::arg0(&mut command, ARG0);
+        crate::private::like_the_user(&mut command);
         command
     }
 }
