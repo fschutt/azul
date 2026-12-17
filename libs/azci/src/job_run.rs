@@ -511,7 +511,7 @@ impl Exec for NativeExec {
         let errors = file.try_clone().map_err(|e| e.to_string())?;
         let mut process = Command::new("bash");
         process.arg("-c").arg(command).env(step_plan::IN_A_STEP, "1");
-        for (name, _) in std::env::vars() {
+        for name in crate::environment::variable_names() {
             if withheld(&name) {
                 process.env_remove(&name);
             }

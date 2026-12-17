@@ -433,7 +433,7 @@ pub fn cache_dir_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Str
 
 impl Config {
     pub fn from_env() -> Result<Config, String> {
-        let env: Vec<(String, String)> = std::env::vars().collect();
+        let env = crate::environment::variables();
         let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         let dir = cache_dir_in(&get)?;
         Ok(Config {
@@ -1128,6 +1128,23 @@ pub fn wrapper(args: &[String]) -> u8 {
         }
     };
     run_with(&config, &chain, args)
+}
+
+/// The compiler with the arguments as they came, for a call that has an argument with bytes outside UTF-8: the cache is left out, with
+/// one line that says why. The exit code of the compiler.
+pub fn uncached(raw: &[std::ffi::OsString]) -> u8 {
+    eprintln!("AzCI: compile cache: an argument has bytes outside UTF-8 (the compiler runs with the arguments as they came)");
+    let Some((program, rest)) = raw.split_first() else {
+        eprintln!("AzCI: the call lacks the compiler");
+        return 1;
+    };
+    match Command::new(program).args(rest).status() {
+        Ok(status) => status.code().map_or(1, |code| code as u8),
+        Err(why) => {
+            eprintln!("AzCI: {}: {why}", program.to_string_lossy());
+            1
+        }
+    }
 }
 
 fn passthrough(args: &[String]) -> u8 {

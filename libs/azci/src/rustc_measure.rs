@@ -145,7 +145,7 @@ impl Plan {
             .ok()
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from("/usr/bin/time")).filter(|p| p.exists()));
-        Plan::new(rest, Path::new(&file), program, std::env::vars().collect())
+        Plan::new(rest, Path::new(&file), program, crate::environment::variables())
     }
 
     pub fn new(rest: &[String], file: &Path, time_program: Option<PathBuf>, env: Vec<(String, String)>) -> Option<Plan> {
