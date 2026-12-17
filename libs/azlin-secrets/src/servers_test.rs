@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    test_folder, Access, HttpRequest, HttpResponse, JobScope, MemoryKeyring, Programs, Scope,
+    test_folder, Access, Builtin, HttpRequest, HttpResponse, JobScope, MemoryKeyring, Scope,
     Secrets, SecretsError, StoreKind, Transport, Zeroizing,
 };
 
@@ -132,12 +132,12 @@ impl Transport for Between {
     fn http(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
         let body = request.body.as_deref().unwrap_or("");
         self.before(body.contains("INSERT INTO secrets") || body.contains("\"cas\""));
-        Programs.http(request)
+        Builtin.http(request)
     }
 
     fn sqlite(&self, file: &Path, statements: &[String]) -> Result<Vec<String>, String> {
         self.before(statements.iter().any(|s| s.starts_with("INSERT INTO secrets")));
-        Programs.sqlite(file, statements)
+        Builtin.sqlite(file, statements)
     }
 }
 

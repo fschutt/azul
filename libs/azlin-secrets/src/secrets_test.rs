@@ -1,5 +1,5 @@
-//! The local store, through the system's sqlite3. `servers_test.rs` runs the same checks
-//! against servers.
+//! The local store, through the transport of the library (SQLite in the program).
+//! `servers_test.rs` runs the same checks against servers.
 
 use std::sync::Arc;
 
@@ -57,4 +57,68 @@ fn the_caps() {
         secrets.for_job(LOCAL_STORE, &many, &JobScope::default()).err(),
         Some(SecretsError::TooMany { max: SECRETS_PER_JOB })
     );
+}
+
+#[test]
+fn a_store_file_that_the_system_sqlite3_wrote_opens_lists_and_takes_a_new_version() {
+    let root = test_folder("local-old");
+    std::fs::create_dir_all(&root).unwrap();
+    // three rows of the table as the program `sqlite3` made it: two numbers and a date as `created_at`
+    std::fs::write(crate::stores::local_file(&root), include_bytes!("../testing/old_store.sqlite.db")).unwrap();
+    let keyring = Arc::new(MemoryKeyring::default());
+    let secrets = Secrets::open(&root, Box::new(keyring.clone())).expect("open");
+
+    let mut list = secrets.list(LOCAL_STORE).expect("list");
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    let rows: Vec<(String, Scope, u64, u64)> = list.into_iter().map(|i| (i.name, i.scope, i.version, i.created_at)).collect();
+    assert_eq!(
+        rows,
+        [
+            ("DEPLOY".to_string(), Scope::Repo("acme/widgets".to_string()), 1, 1_700_000_000),
+            ("OLD_TOKEN".to_string(), Scope::Org, 2, 1_700_000_100),
+        ]
+    );
+    let versions = secrets.versions(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("versions");
+    assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), [2, 1]);
+    // the rows hold sealed bytes of another key: the keyring of this test has none
+    assert_eq!(
+        secrets.get(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").err(),
+        Some(SecretsError::MissingKey(crate::DEFAULT_KEY_ID.to_string()))
+    );
+
+    // with a root key the next write is version 3 of the same table
+    keyring.put(crate::DEFAULT_KEY_ID, "11".repeat(32).as_bytes()).expect("key");
+    assert_eq!(secrets.put(LOCAL_STORE, &Scope::Org, "OLD_TOKEN", "the new value"), Ok(3));
+    let (version, value) = secrets.get(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("get");
+    assert_eq!((version, value.as_str()), (3, "the new value"));
+    assert_eq!(secrets.versions(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("versions").len(), 3);
+}
+
+/// The test that runs in a process of its own with an empty PATH.
+const EMPTY_PATH_CHILD: &str = "AZLIN_SECRETS_EMPTY_PATH_CHILD";
+
+#[test]
+fn the_local_store_and_a_server_are_reached_with_an_empty_path() {
+    if std::env::var_os(EMPTY_PATH_CHILD).is_some() {
+        let root = test_folder("local-empty-path");
+        let keyring = Arc::new(MemoryKeyring::default());
+        let secrets = Secrets::open(&root, Box::new(keyring)).expect("open");
+        assert_eq!(secrets.put(LOCAL_STORE, &Scope::Org, "NO_PROGRAM", "value"), Ok(1));
+        let (version, value) = secrets.get(LOCAL_STORE, &Scope::Org, "NO_PROGRAM").expect("get");
+        assert_eq!((version, value.as_str()), (1, "value"));
+        assert_eq!(secrets.list(LOCAL_STORE).expect("list").len(), 1);
+        crate::builtin::tests::a_loopback_server_is_reached();
+        println!("EMPTY-PATH-DONE");
+        return;
+    }
+    // the same test in a copy of this program whose PATH is empty: a program that the library would start fails the test
+    let me = std::env::current_exe().expect("this program");
+    let out = std::process::Command::new(me)
+        .args(["--exact", "secrets::tests::the_local_store_and_a_server_are_reached_with_an_empty_path", "--nocapture", "--test-threads", "1"])
+        .env("PATH", "")
+        .env(EMPTY_PATH_CHILD, "1")
+        .output()
+        .expect("the copy of the program starts");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("EMPTY-PATH-DONE"), "{said}{}", String::from_utf8_lossy(&out.stderr));
 }

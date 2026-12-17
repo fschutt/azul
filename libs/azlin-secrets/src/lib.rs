@@ -11,7 +11,7 @@
 //! The list of stores is `<root>/stores.json`, usually `~/.azlin/ci/stores.json`. It never
 //! holds a secret. Tokens and root keys live in the system [`Keyring`], which the app
 //! hands in. Servers and the local database are reached through a [`Transport`];
-//! [`Programs`] uses the system's `curl` and `sqlite3`.
+//! [`Builtin`] speaks HTTPS and SQLite inside the program.
 //!
 //! The crate prints nothing and asks nothing: "are you sure", the check that the user is
 //! present before a value is shown, and who may see what are the app's. A [`SecretsError`]
@@ -34,6 +34,7 @@
 //! # Ok::<(), azlin_secrets::SecretsError>(())
 //! ```
 
+mod builtin;
 mod connect;
 mod error;
 mod keyring;
@@ -45,13 +46,14 @@ mod stores;
 mod transport;
 mod vault;
 
+pub use builtin::{block_on, is_held, Builtin};
 pub use connect::{is_account_token, Access};
 pub use error::{Result, SecretsError};
 pub use keyring::{Keyring, KeyringError, MemoryKeyring, KEYRING_SERVICE};
 pub use name::{check_name, looks_like_value, JobScope, Scope};
 pub use secrets::{SecretInfo, Secrets, VersionInfo, SECRETS_PER_JOB};
 pub use stores::{Caps, StoreEntry, StoreKind, DEFAULT_KEY_ID, LOCAL_STORE};
-pub use transport::{HttpRequest, HttpResponse, Programs, Transport};
+pub use transport::{HttpRequest, HttpResponse, Transport};
 pub use zeroize::Zeroizing;
 
 /// A new folder under `target/` for one test.

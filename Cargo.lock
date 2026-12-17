@@ -1993,8 +1993,12 @@ dependencies = [
 name = "azlin-secrets"
 version = "0.1.0"
 dependencies = [
+ "aegis",
  "azlin-crypto",
+ "azlin-tls",
  "serde_json",
+ "turso-azul",
+ "ureq",
  "zeroize",
 ]
 

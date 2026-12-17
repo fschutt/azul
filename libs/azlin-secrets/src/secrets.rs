@@ -14,7 +14,7 @@ use crate::{
     sql::{Database, Sealed},
     stores::StoreList,
     vault::Vault,
-    Access, Caps, JobScope, Keyring, Programs, Result, Scope, SecretsError, StoreEntry,
+    Access, Builtin, Caps, JobScope, Keyring, Result, Scope, SecretsError, StoreEntry,
     StoreKind, Transport,
 };
 
@@ -101,7 +101,7 @@ fn random_value() -> Result<Zeroizing<String>> {
 impl Secrets {
     /// `root` is the folder of the list of stores, usually `~/.azlin/ci`.
     pub fn open(root: &Path, keyring: Box<dyn Keyring>) -> Result<Secrets> {
-        Secrets::open_with(root, keyring, Box::new(Programs))
+        Secrets::open_with(root, keyring, Box::new(Builtin))
     }
 
     /// [`Secrets::open`] with another way to reach servers and the local database.
