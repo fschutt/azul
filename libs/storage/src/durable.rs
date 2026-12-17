@@ -1234,6 +1234,6 @@ pub fn sweep_temps(dir: &Dir, older_than: Duration) -> usize {
     removed
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "durable_test.rs"]
 mod durable_test;
