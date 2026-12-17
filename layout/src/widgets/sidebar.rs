@@ -2411,8 +2411,20 @@ fn face_css(ctx: &Ctx) -> String {
     )
 }
 
+/// The mark of a face that is lit (the shown document, a toggle that is on), beside its icon's colour ([`SurfaceLook::active`]): a bar of
+/// that colour, 3 px wide, down the side of the face at the window's edge. The state rests on the bar as well as on a colour, and the face
+/// keeps its plain fill. It comes before the pseudo-state rules of [`face_states`] in the style, and the focus ring takes its place while
+/// the face has focus.
+fn lit_bar(ctx: &Ctx) -> String {
+    let x = match ctx.edge {
+        Edge::Left => "3px",
+        Edge::Right => "-3px",
+    };
+    format!("box-shadow: inset {x} 0px 0px 0px {}; ", ctx.look.active)
+}
+
 /// The wash of a face under the pointer, and its focus ring. A face that is lit (the shown document, a toggle that is on)
-/// has no fill: its icon is coloured ([`SurfaceLook::active`]).
+/// has no fill: its icon is coloured and its edge carries the bar of [`lit_bar`].
 fn face_states(ctx: &Ctx, css: &mut String) {
     let _ = write!(css, ":hover {{ background: {h}; }} :active {{ background: {h}; }} ", h = ctx.look.hover);
     css.push_str(":focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }");
@@ -2439,6 +2451,9 @@ fn tip_callbacks(name: &AzString, long_press: bool) -> Vec<CoreCallbackData> {
 /// One navigation button of the rail (a row with an icon).
 fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let mut css = face_css(ctx);
+    if row.selected {
+        css.push_str(&lit_bar(ctx));
+    }
     face_states(ctx, &mut css);
     let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
     // the shown row is its icon in the active colour (a row with a colour of its own keeps it)
@@ -2527,6 +2542,9 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     if disabled {
         css.push_str("opacity: 0.38; cursor: default; ");
     } else {
+        if on {
+            css.push_str(&lit_bar(ctx));
+        }
         face_states(ctx, &mut css);
     }
     let ink = if on { ctx.look.active } else { ctx.look.quiet };
@@ -2605,6 +2623,9 @@ fn tool_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     if disabled {
         css.push_str("opacity: 0.38; cursor: default; ");
     } else {
+        if on {
+            css.push_str(&lit_bar(ctx));
+        }
         face_states(ctx, &mut css);
     }
     let ink = if on { ctx.look.active } else { ctx.look.quiet };

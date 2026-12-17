@@ -275,6 +275,32 @@ fn the_selected_row_is_marked_for_the_eye_and_for_a_screen_reader() {
     }
 }
 
+/// Whether the node has an inline `box-shadow` at rest: the bar of a face that is lit.
+fn rests_on_a_bar(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root.style.iter_inline_properties().any(|(property, when)| {
+        when.as_ref().is_empty()
+            && matches!(
+                property.get_type(),
+                CssPropertyType::BoxShadowLeft
+                    | CssPropertyType::BoxShadowRight
+                    | CssPropertyType::BoxShadowTop
+                    | CssPropertyType::BoxShadowBottom
+            )
+    })
+}
+
+#[test]
+fn the_shown_row_of_the_rail_has_a_bar_at_its_edge_as_well_as_its_colour() {
+    let dom = mail().with_state(SidebarState::Rail).dom();
+    let buttons = all(&dom, SIDEBAR_BUTTON_CLASS);
+    let (shown, others): (Vec<_>, Vec<_>) = buttons.into_iter().partition(|b| has_class(b, SIDEBAR_SELECTED_CLASS));
+    assert_eq!(shown.len(), 1);
+    assert!(rests_on_a_bar(shown[0]), "the shown row carries the bar");
+    assert!(!rests_on_a_background(shown[0]), "and it has no fill");
+    assert!(others.iter().all(|b| !rests_on_a_bar(b)), "a row that is not shown has none");
+}
+
 #[test]
 fn the_rows_are_one_tab_stop_the_selected_row() {
     let dom = mail().with_state(SidebarState::Expanded).dom();
