@@ -1753,3 +1753,7 @@ mod field_accessor_tests {
 #[cfg(test)]
 #[path = "facade_imports_test.rs"]
 mod facade_imports_tests;
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_tests;

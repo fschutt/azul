@@ -299,3 +299,7 @@ pub fn snake_to_pascal(s: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_tests;

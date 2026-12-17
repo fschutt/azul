@@ -51,10 +51,22 @@
 //!    running callback. `windowCreateOptionsCreate` takes the layout closure
 //!    the same way (spliced into the default options at the oracle's
 //!    `offsetof`).
+//!
+//!    A field that holds a callback, or an Option of one, has a setter that
+//!    takes the kind's handler (`windowCreateOptionsSetCreateCallback
+//!    startup window`): the closure is registered and moved into the field,
+//!    and the old value is released. A borrowed read-only slice argument
+//!    (`U8VecRef`, `TessellatedSvgNodeVecRef`) is a Haskell list: a list of
+//!    numbers, or a list of handles whose values are copied into one array
+//!    for the call. `<vec>FromList` of a Vec of a tagged union takes the
+//!    union values. A struct that owns heap memory and is only its fields
+//!    (`ListViewRow`) is built by `<class>Create` from its field values, and a
+//!    callback receives a C `bool` as a Haskell `Bool`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::config::CodegenConfig;
+use super::super::field_access::owning_record_fields;
 use super::super::generator::CodeBuilder;
 use super::super::ir::{
     ArgRefKind, CallbackTypedefDef, CodegenIR, FieldDef, FieldRefKind, FunctionArg, FunctionDef, FunctionKind,
@@ -152,6 +164,7 @@ pub fn generate_api_module(ctx: &Ctx, api_module: &str) -> String {
             emit_layout_factory(&mut b, s, ctx, &module);
             emit_class_functions(&mut b, &s.name, ctx, &module, true);
             emit_field_accessors(&mut b, s, ctx, &module);
+            emit_record_create(&mut b, s, ctx, &module);
         }
     }
     b.finish()
@@ -889,7 +902,32 @@ fn emit_prelude(b: &mut CodeBuilder, ctx: &Ctx) {
     }
     b.raw(OPTION_PRELUDE);
     b.blank();
+    b.raw(SLICE_PRELUDE);
+    b.blank();
 }
+
+/// A borrowed read-only slice (`U8VecRef`, `TessellatedSvgNodeVecRef`) is a Haskell list at the
+/// boundary: the list is copied into a native array that lives for the call.
+const SLICE_PRELUDE: &str = r#"-- ---------------------------------------------------------------------------
+-- Slices at the boundary.
+-- ---------------------------------------------------------------------------
+
+-- | Lend a list of numbers to a call that reads a slice. @mk@ is the
+-- slice record's constructor; the array lives until the call returned.
+withSliceArg :: (Storable e, Storable s) => (Ptr () -> CSize -> s) -> [e] -> (Ptr s -> IO a) -> IO a
+withSliceArg mk xs k = withArrayLen xs $ \n buf -> alloca $ \ps -> poke ps (mk (castPtr buf) (fromIntegral n)) >> k ps
+
+-- | Lend a list of handles to a call that reads a slice of their values.
+-- The values are copied into one array, and every handle stays lent until
+-- the call returned.
+withSliceOfArg :: forall e s x a. (Storable e, Storable s) => (Ptr () -> CSize -> s) -> (x -> (Ptr e -> IO a) -> IO a) -> [x] -> (Ptr s -> IO a) -> IO a
+withSliceOfArg mk lend xs k = do
+    let n = length xs
+        sz = sizeOf (undefined :: e)
+        go _ buf [] = alloca $ \ps -> poke ps (mk (castPtr buf) (fromIntegral n)) >> k ps
+        go i buf (x : rest) = lend x $ \p -> copyBytes (buf `plusPtr` (i * sz)) p sz >> go (i + 1) buf rest
+    allocaBytesAligned (max 1 n * sz) (alignment (undefined :: e)) $ \buf -> go (0 :: Int) buf xs
+"#;
 
 /// `Maybe` / `Either` at the boundary: every Option a function takes is a
 /// `Maybe`, every Option or Result it returns a `Maybe` / `Either` (see
@@ -1405,6 +1443,8 @@ enum CbArg {
     Borrow(String),
     /// A `Azul.Types` value (enum, POD struct, alias) or primitive: peeked.
     Peek(String),
+    /// A C `bool`: peeked as a `CBool` and handed over as a Haskell `Bool`.
+    Flag,
 }
 
 enum CbRet {
@@ -1421,6 +1461,9 @@ fn cb_arg(a: &FunctionArg, ctx: &Ctx) -> Option<CbArg> {
         return Some(CbArg::Borrow(haskell_data_name(t)));
     }
     if super::cshim::is_c_primitive(t) {
+        if t == "bool" {
+            return Some(CbArg::Flag);
+        }
         return Some(CbArg::Peek(hs_type_q(t, ctx)));
     }
     ctx.value_type(t).map(CbArg::Peek)
@@ -1451,6 +1494,7 @@ fn closure_type(cb: &CallbackTypedefDef, ctx: &Ctx) -> Option<String> {
         parts.push(match cb_arg(a, ctx)? {
             CbArg::Borrow(w) => w,
             CbArg::Peek(t) => t,
+            CbArg::Flag => "Bool".to_string(),
         });
     }
     let ret = match cb_ret(cb, ctx)? {
@@ -1603,6 +1647,7 @@ fn emit_callback_kind(b: &mut CodeBuilder, cb: &CallbackTypedefDef, ctx: &Ctx) {
         match cb_arg(a, ctx).unwrap() {
             CbArg::Borrow(w) => b.line(&format!("v{} <- borrow{} p{}", i, w, i)),
             CbArg::Peek(_) => b.line(&format!("v{} <- peek p{}", i, i)),
+            CbArg::Flag => b.line(&format!("v{} <- toBool <$> (peek p{} :: IO CBool)", i, i)),
         }
         call.push_str(&format!(" v{}", i));
     }
@@ -1700,6 +1745,7 @@ fn emit_handler_class(
         .map(|a| match cb_arg(a, ctx) {
             Some(CbArg::Borrow(w)) => w,
             Some(CbArg::Peek(t)) => t,
+            Some(CbArg::Flag) => "Bool".to_string(),
             None => String::new(),
         })
         .collect();
@@ -2020,6 +2066,19 @@ enum ArgPlan {
     Closure { kind: String, hs: String },
     /// An Option by value: a `Maybe` (`Nothing` is None).
     Opt(HsOpt),
+    /// A borrowed read-only slice (`U8VecRef`): a Haskell list of the items,
+    /// copied into a native array that lives for the call.
+    Slice { vec: String, items: SliceItems },
+}
+
+/// What the list of a [`ArgPlan::Slice`] holds.
+#[derive(Clone)]
+enum SliceItems {
+    /// The Haskell number of a primitive (`Word8`).
+    Prim(String),
+    /// Handles of a wrapped class (`TessellatedSvgNode`), whose values are
+    /// copied into the array.
+    Handles(String),
 }
 
 enum RetPlan {
@@ -2101,6 +2160,25 @@ fn arg_plan(a: &FunctionArg, ctx: &Ctx) -> Option<ArgPlan> {
         if let Some(o) = hs_option(t, ctx) {
             return Some(ArgPlan::Opt(o));
         }
+    }
+    // A borrowed read-only slice is a Haskell list. A slice of anything
+    // else keeps the raw record below.
+    match managed_lang_helpers::borrowed_slice_items(a, ctx.ir) {
+        Some(managed_lang_helpers::VecItems::Prim(item)) if ctx.value_type(t).is_some() => {
+            return Some(ArgPlan::Slice {
+                vec: format!("T.{}", haskell_data_name(t)),
+                items: SliceItems::Prim(hs_type_q(&item, ctx)),
+            });
+        }
+        Some(managed_lang_helpers::VecItems::Wrapper(item))
+            if ctx.value_type(t).is_some() && ctx.wrapped.contains(&item) =>
+        {
+            return Some(ArgPlan::Slice {
+                vec: format!("T.{}", haskell_data_name(t)),
+                items: SliceItems::Handles(haskell_data_name(&item)),
+            });
+        }
+        _ => {}
     }
     if ctx.wrapped.contains(t) {
         // Only a type that owns heap memory (`_delete`) moves: passing it
@@ -2374,16 +2452,22 @@ fn emit_vec_to_list(b: &mut CodeBuilder, class: &str, ctx: &Ctx, module: &str) {
 /// `<vec>FromList :: [item] -> IO <Vec>`: a Vec built from a Haskell list. The items are copied
 /// into one native buffer and `copyFromPtr` clones them, so the caller keeps its own.
 ///
-/// The items are Haskell `String`s, the Haskell number of a primitive or a wrapper handle. A
-/// Vec of anything else has no list constructor.
+/// The items are Haskell `String`s, the Haskell number of a primitive, a wrapper handle or the
+/// `Azul.Types` value of a tagged union. A Vec of anything else has no list constructor.
 fn emit_vec_from_list(b: &mut CodeBuilder, class: &str, ctx: &Ctx, module: &str) {
-    use super::super::managed_lang_helpers::{vec_list, VecItems};
+    use super::super::managed_lang_helpers::{vec_list_or_union, VecItems};
     let Some(s) = ctx.ir.find_struct(class) else {
         return;
     };
-    let Some(list) = vec_list(s, ctx.ir) else {
+    let Some(list) = vec_list_or_union(s, ctx.ir) else {
         return;
     };
+    // A tagged union is an `Azul.Types` value: its list needs the value type.
+    if let VecItems::Wrapper(item) = &list.items {
+        if ctx.ir.find_enum(item).is_some() && ctx.value_type(item).is_none() {
+            return;
+        }
+    }
     let hs = haskell_data_name(class);
     let class_prefix = lower_first(&hs);
     let name = ctx.unique_name(module, &format!("{class_prefix}FromList"));
@@ -2484,6 +2568,17 @@ enum FieldShape {
     /// owns heap memory), written from a `Maybe` after the old value is
     /// released.
     Opt { opt: HsOpt, delete: Option<String>, clone: Option<String> },
+    /// A callback of a host-invoker kind, or an Option of one: there is no
+    /// getter; the setter takes the kind's handler (a closure) and registers
+    /// it. `raw` is the field's `Azul.Types` type, `none` / `some` the
+    /// constructors of the Option (empty for a plain callback).
+    Callback {
+        kind: String,
+        hs: String,
+        raw: String,
+        delete: Option<String>,
+        option: Option<(String, String)>,
+    },
 }
 
 /// The `_delete` FFI binding of `class`, when it has one.
@@ -2501,6 +2596,34 @@ fn field_shape(f: &FieldDef, ctx: &Ctx) -> Option<FieldShape> {
     let t = f.type_name.trim();
     if t.contains('<') || !ctx.config.should_include_type(t) && !super::cshim::is_c_primitive(t) {
         return None;
+    }
+    // A callback of a kind with a closure type: its setter registers a
+    // handler. One without a closure type has no field accessor.
+    if let Some(cb) = managed_host_invoker::callback_field_info(ctx.ir, t) {
+        let has_closure = ctx
+            .kinds
+            .iter()
+            .find(|k| managed_host_invoker::wrapper_name(k) == cb.wrapper)
+            .and_then(|k| closure_type(k, ctx))
+            .is_some_and(|hs| !hs.is_empty());
+        if !has_closure {
+            return None;
+        }
+        let option = match &cb.option {
+            Some(o) => Some((
+                format!("T.{}", super::haskell_variant_name(o, "None")),
+                format!("T.{}", super::haskell_variant_name(o, "Some")),
+            )),
+            None => None,
+        };
+        let held = cb.option.as_deref().unwrap_or(&cb.wrapper);
+        return Some(FieldShape::Callback {
+            kind: cb.wrapper.clone(),
+            hs: haskell_data_name(&cb.wrapper),
+            raw: ctx.value_type(held)?,
+            delete: delete_binding_of(held, ctx),
+            option,
+        });
     }
     // Callbacks, their wrappers and the type-erased handle are wired up by
     // the closure plumbing, never by poking bytes into a field.
@@ -2542,6 +2665,98 @@ fn field_shape(f: &FieldDef, ctx: &Ctx) -> Option<FieldShape> {
     ctx.value_type(t).map(|hs| FieldShape::Value { hs, delete, clone })
 }
 
+/// The `Azul.Types` type of the field's bytes.
+fn field_raw_type(shape: &FieldShape) -> String {
+    match shape {
+        FieldShape::Prim { hs, .. } => hs.clone(),
+        FieldShape::Str { hs, .. } => hs.clone(),
+        FieldShape::Wrapper { hs, .. } => format!("T.{}", hs),
+        FieldShape::Value { hs, .. } => hs.clone(),
+        FieldShape::Opt { opt, .. } => opt.raw.clone(),
+        FieldShape::Callback { raw, .. } => raw.clone(),
+    }
+}
+
+/// The type a setter takes for the field (and a record's `create` for its parameter).
+fn field_user_type(shape: &FieldShape) -> String {
+    match shape {
+        FieldShape::Prim { is_bool: true, .. } => "Bool".to_string(),
+        FieldShape::Prim { hs, .. } => hs.clone(),
+        // allow-api-name: Haskell's own `String`.
+        FieldShape::Str { .. } => "String".to_string(),
+        FieldShape::Wrapper { hs, .. } => hs.clone(),
+        FieldShape::Value { hs, .. } => hs.clone(),
+        FieldShape::Opt { opt, .. } => format!("Maybe {}", paren(&opt.payload.user)),
+        // the handler the setter takes (`h`, constrained in the signature)
+        FieldShape::Callback { .. } => "h".to_string(),
+    }
+}
+
+/// The statements that write the value `v` into the field at `fp` of the handle `self`, which
+/// `wx` lends: the setter of a field, which releases the old value first (`release_old`), and
+/// the build of a record from its field values, whose fresh buffer holds no old value. A line
+/// that starts with `>` is one level deeper (the statements of a nested `do`).
+fn field_store(shape: &FieldShape, wx: &str, fp: &str, v: &str, release_old: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let release = |d: &Option<String>, out: &mut Vec<String>| {
+        if let (Some(d), true) = (d, release_old) {
+            out.push(format!(">{} __fp", d));
+        }
+    };
+    match shape {
+        FieldShape::Prim { is_bool: true, .. } => {
+            out.push(format!("{wx} self $ \\p -> poke {fp} (fromBool {v})"));
+        }
+        FieldShape::Prim { .. } => {
+            out.push(format!("{wx} self $ \\p -> poke {fp} {v}"));
+        }
+        FieldShape::Str { hs, delete } => {
+            out.push(format!("withAzStringArg {v} $ \\__vp -> {wx} self $ \\p -> do"));
+            out.push(format!(">let __fp = {fp}"));
+            release(&Some(delete.clone()), &mut out);
+            out.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: {hs}))"));
+        }
+        FieldShape::Wrapper { hs, delete, .. } => {
+            // A POD wrapper is copied, so a borrowed one can be stored.
+            let bracket = if delete.is_some() { "move" } else { "with" };
+            out.push(format!("{bracket}{hs} {v} $ \\__vp -> {wx} self $ \\p -> do"));
+            out.push(format!(">let __fp = {fp}"));
+            release(delete, &mut out);
+            out.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: T.{hs}))"));
+        }
+        FieldShape::Value { delete, .. } => {
+            out.push(format!("{wx} self $ \\p -> do"));
+            out.push(format!(">let __fp = {fp}"));
+            release(delete, &mut out);
+            out.push(format!(">poke __fp {v}"));
+        }
+        FieldShape::Opt { opt, delete, .. } => {
+            out.push(format!(
+                "withMaybeArg {} {} {} {v} $ \\__vp -> {wx} self $ \\p -> do",
+                opt.none, opt.some, opt.payload.lend
+            ));
+            out.push(format!(">let __fp = {fp}"));
+            release(delete, &mut out);
+            out.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: {}))", opt.raw));
+        }
+        FieldShape::Callback { kind, hs, raw, delete, option } => {
+            let register = format!("azulRegister{} ({}Handler", kind, lower_first(hs));
+            match option {
+                Some((none, some)) => out.push(format!(
+                    "withMaybeArg {none} {some} (\\__h -> {register} __h)) (Just {v}) $ \\__vp -> {wx} self $ \\p -> do"
+                )),
+                None => out.push(format!(
+                    "{register} {v}) $ \\__vp -> {wx} self $ \\p -> do"
+                )),
+            }
+            out.push(format!(">let __fp = {fp}"));
+            release(delete, &mut out);
+            out.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: {raw}))"));
+        }
+    }
+    out
+}
+
 /// `get<Field>` / `set<Field>` / `with<Field>` for every public field of a
 /// wrapped struct, so a handle's fields are as reachable as a record's:
 ///
@@ -2567,24 +2782,10 @@ fn emit_field_accessors(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx, module: &
             class_prefix,
             super::super::lang_c::escape_cpp_keyword_for_c(&f.name)
         );
-        let raw_ty = match &shape {
-            FieldShape::Prim { hs, .. } => hs.clone(),
-            FieldShape::Str { hs, .. } => hs.clone(),
-            FieldShape::Wrapper { hs, .. } => format!("T.{}", hs),
-            FieldShape::Value { hs, .. } => hs.clone(),
-            FieldShape::Opt { opt, .. } => opt.raw.clone(),
-        };
+        let raw_ty = field_raw_type(&shape);
         // The field's address inside the handle's buffer `p`.
         let fp = format!("(castPtr (p `plusPtr` ({})) :: Ptr {})", off, paren(&raw_ty));
-        let user_ty = match &shape {
-            FieldShape::Prim { is_bool: true, .. } => "Bool".to_string(),
-            FieldShape::Prim { hs, .. } => hs.clone(),
-            // allow-api-name: Haskell's own `String`.
-            FieldShape::Str { .. } => "String".to_string(),
-            FieldShape::Wrapper { hs, .. } => hs.clone(),
-            FieldShape::Value { hs, .. } => hs.clone(),
-            FieldShape::Opt { opt, .. } => format!("Maybe {}", paren(&opt.payload.user)),
-        };
+        let user_ty = field_user_type(&shape);
         let doc: Vec<String> = f.doc.iter().map(|d| sanitize_doc(d)).collect();
 
         // Bodies are `do` blocks, one string per line; a leading `>` marks
@@ -2629,50 +2830,13 @@ fn emit_field_accessors(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx, module: &
             _ => None,
         };
         // Setter: release the old value, then write the new one.
-        let mut setter: Vec<String> = Vec::new();
-        let release = |d: &Option<String>, out: &mut Vec<String>| {
-            if let Some(d) = d {
-                out.push(format!(">{} __fp", d));
-            }
-        };
-        match &shape {
-            FieldShape::Prim { is_bool: true, .. } => {
-                setter.push(format!("{wx} self $ \\p -> poke {fp} (fromBool v)"));
-            }
-            FieldShape::Prim { .. } => {
-                setter.push(format!("{wx} self $ \\p -> poke {fp} v"));
-            }
-            FieldShape::Str { hs, delete } => {
-                setter.push(format!("withAzStringArg v $ \\__vp -> {wx} self $ \\p -> do"));
-                setter.push(format!(">let __fp = {fp}"));
-                setter.push(format!(">{delete} __fp"));
-                setter.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: {hs}))"));
-            }
-            FieldShape::Wrapper { hs, delete, .. } => {
-                // A POD wrapper is copied, so a borrowed one can be stored.
-                let bracket = if delete.is_some() { "move" } else { "with" };
-                setter.push(format!("{bracket}{hs} v $ \\__vp -> {wx} self $ \\p -> do"));
-                setter.push(format!(">let __fp = {fp}"));
-                release(delete, &mut setter);
-                setter.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: T.{hs}))"));
-            }
-            FieldShape::Value { delete, .. } => {
-                setter.push(format!("{wx} self $ \\p -> do"));
-                setter.push(format!(">let __fp = {fp}"));
-                release(delete, &mut setter);
-                setter.push(">poke __fp v".to_string());
-            }
-            FieldShape::Opt { opt, delete, .. } => {
-                setter.push(format!(
-                    "withMaybeArg {} {} {} v $ \\__vp -> {wx} self $ \\p -> do",
-                    opt.none, opt.some, opt.payload.lend
-                ));
-                setter.push(format!(">let __fp = {fp}"));
-                release(delete, &mut setter);
-                setter.push(format!(">copyBytes __fp __vp (sizeOf (undefined :: {}))", opt.raw));
-            }
-        }
+        let setter = field_store(&shape, &wx, &fp, "v", true);
 
+        // A callback setter is polymorphic in the handler it takes.
+        let context = match &shape {
+            FieldShape::Callback { hs, .. } => format!("({}Handler h) => ", hs),
+            _ => String::new(),
+        };
         let mut emit = |verb: &str, sig: String, params: &str, body: &[String], what: &str| -> bool {
             let full = format!("{}{}{}", class_prefix, pascal(verb), field);
             if ctx.is_taken(module, &full) {
@@ -2713,7 +2877,7 @@ fn emit_field_accessors(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx, module: &
         }
         emit(
             "set",
-            format!("{} -> {} -> IO ()", paren(&user_ty), w),
+            format!("{}{} -> {} -> IO ()", context, paren(&user_ty), w),
             "v self",
             &setter,
             "Replaces the @{}@ field (the old value is released).",
@@ -2722,7 +2886,7 @@ fn emit_field_accessors(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx, module: &
         builder.push("pure self".to_string());
         emit(
             "with",
-            format!("{} -> {} -> IO {}", paren(&user_ty), w, w),
+            format!("{}{} -> {} -> IO {}", context, paren(&user_ty), w, w),
             "v self",
             &builder,
             "Replaces the @{}@ field and returns the handle, for builder chains.",
@@ -2731,6 +2895,75 @@ fn emit_field_accessors(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx, module: &
     if emitted_any {
         ctx.set_home(&s.name, module);
     }
+}
+
+/// `<class>Create field ...` for a wrapped struct that owns heap memory and is only its fields
+/// (`listViewRowCreate cells height`): the value is built from the field values in declaration
+/// order, which is the only way to make one. A parameter has the type the field's setter takes,
+/// and a wrapper is moved in. A struct that has a `create` of its own keeps that one (see
+/// [`owning_record_fields`]).
+fn emit_record_create(b: &mut CodeBuilder, s: &StructDef, ctx: &Ctx, module: &str) {
+    let Some(fields) = owning_record_fields(s, ctx.ir, ctx.config) else {
+        return;
+    };
+    let w = haskell_data_name(&s.name);
+    let class_prefix = lower_first(&w);
+    let mut types: Vec<String> = Vec::new();
+    let mut args: Vec<String> = Vec::new();
+    let mut stores: Vec<Vec<String>> = Vec::new();
+    for (i, (f, _)) in fields.iter().enumerate() {
+        let Some(shape) = field_shape(f, ctx) else {
+            return;
+        };
+        if matches!(shape, FieldShape::Callback { .. }) {
+            return;
+        }
+        let off = format!(
+            "fromIntegral T.c_az_hs_offsetof_{}_{}",
+            class_prefix,
+            super::super::lang_c::escape_cpp_keyword_for_c(&f.name)
+        );
+        let fp = format!(
+            "(castPtr (p `plusPtr` ({})) :: Ptr {})",
+            off,
+            paren(&field_raw_type(&shape))
+        );
+        let arg = format!("a{}", i);
+        stores.push(field_store(&shape, &format!("with{}", w), &fp, &arg, false));
+        types.push(paren(&field_user_type(&shape)));
+        args.push(arg);
+    }
+    let name = format!("{}Create", class_prefix);
+    if ctx.is_taken(module, &name) {
+        return;
+    }
+    let full = ctx.unique_name(module, &name);
+    let what = format!(
+        "Builds a `{}` from its field values, in declaration order: a wrapper is moved in.",
+        s.name
+    );
+    b.line(&format!("-- | {}", what));
+    b.line(&format!("{} :: {} -> IO {}", full, types.join(" -> "), w));
+    b.line(&format!("{} {} = do", full, args.join(" ")));
+    b.indent();
+    b.line(&format!("self <- alloc{}", w));
+    for store in &stores {
+        for line in store {
+            match line.strip_prefix('>') {
+                Some(inner) => {
+                    b.indent();
+                    b.line(inner);
+                    b.dedent();
+                }
+                None => b.line(line),
+            }
+        }
+    }
+    b.line("pure self");
+    b.dedent();
+    b.blank();
+    ctx.record_alias(&s.name, &full, "create", &[what]);
+    ctx.set_home(&s.name, module);
 }
 
 /// One idiomatic wrapper around one C function.
@@ -2792,6 +3025,8 @@ fn emit_function(
             ArgPlan::Value { hs } => hs.clone(),
             ArgPlan::Closure { .. } => format!("h{}", i),
             ArgPlan::Opt(o) => format!("Maybe {}", paren(&o.payload.user)),
+            ArgPlan::Slice { items: SliceItems::Prim(e), .. } => format!("[{}]", e),
+            ArgPlan::Slice { items: SliceItems::Handles(h), .. } => format!("[{}]", h),
         }
     };
     let constraints: Vec<String> = plans
@@ -2910,6 +3145,18 @@ fn emit_function(
                     ),
                     vec![],
                 ));
+                call_args.push(ptr);
+            }
+            ArgPlan::Slice { vec, items } => {
+                let opener = match items {
+                    SliceItems::Prim(_) => {
+                        format!("withSliceArg {} {} $ \\{} -> do", vec, p, ptr)
+                    }
+                    SliceItems::Handles(h) => {
+                        format!("withSliceOfArg {} with{} {} $ \\{} -> do", vec, h, p, ptr)
+                    }
+                };
+                openers.push((opener, vec![]));
                 call_args.push(ptr);
             }
         }

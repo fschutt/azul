@@ -8,7 +8,9 @@
 //!   `AzApp_setHostHandleReleaser`), a handle registry (`sync.Map` + atomic
 //!   counter), the per-kind `Register<Kind>(fn)` helpers, `Bind`, `Str`,
 //!   `RefAnyWrap`/`RefAnyGet`, the smart layout factory and per-widget
-//!   `On<Event>` setters, and the cross-package `Raw()` accessors.
+//!   `On<Event>` setters, the argument adapters (`azGo<Core>Arg` for the
+//!   core form of a callback, `azGo<Slice>Arg` for a read-only slice) and the
+//!   cross-package `Raw()` accessors.
 //! * `callbacks_trampolines.go` — the Go functions libazul calls back into,
 //!   one per invoker *arity* (pointer parameters after the `uint64`
 //!   handle) plus the host-handle releaser. `LoadLibrary` turns each into a
@@ -46,10 +48,11 @@ use super::super::config::CodegenConfig;
 use super::super::generator::CodeBuilder;
 use super::super::ir::{CodegenIR, FunctionKind, TypeCategory};
 use super::super::managed_host_invoker::{
-    host_invoker_kinds, is_callback_wrapper, layout_callback_factory_info, wrapper_name,
+    core_callback_info, host_invoker_kinds, is_callback_wrapper, layout_callback_factory_info,
+    wrapper_name,
 };
 use super::super::managed_lang_helpers::is_refany_type;
-use super::wrappers::{has_destructor, should_emit_wrapper};
+use super::wrappers::{go_slice_items, has_destructor, should_emit_wrapper, GoSliceItems};
 
 /// Go-native type name of a callback arg / return (`Dom` -> `AzDom`).
 fn go_native(t: &str) -> String {
@@ -75,17 +78,33 @@ fn arg_go_name(i: usize, t: &str, ir: &CodegenIR) -> String {
         "info".to_string()
     } else if t == "usize" {
         "index".to_string()
+    } else if go_scalar_arg(t).is_some() {
+        "value".to_string()
     } else {
         lower_camel(t)
     }
+}
+
+/// The Go type a callback receives for a number or a flag. The invoker lends
+/// such an argument as a pointer to the value, which the adapter reads: `usize`
+/// reaches the callback as `uint`, every other number and `bool` as its own Go
+/// type. `None` for what is no scalar (`char` has no fixed width in the IR).
+fn go_scalar_arg(t: &str) -> Option<&'static str> {
+    if t == "usize" {
+        return Some("uint");
+    }
+    if t == "char" {
+        return None;
+    }
+    super::primitive_to_go(t).filter(|p| !p.is_empty())
 }
 
 /// Go-facing parameter type for a callback argument. Wrapper types come
 /// from `wrappers.go`; types without a wrapper degrade to
 /// `unsafe.Pointer` (still namable cross-package).
 fn arg_go_type(t: &str, wrapper_types: &[String], ir: &CodegenIR) -> String {
-    if t == "usize" {
-        "uint".to_string()
+    if let Some(scalar) = go_scalar_arg(t) {
+        scalar.to_string()
     } else if is_refany_type(t, ir) {
         "any".to_string()
     } else if wrapper_types.iter().any(|w| w.as_str() == t) {
@@ -373,6 +392,7 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     }
     emit_register_fns(&mut b, ir, &kinds, &wrapper_types);
     emit_smart_helpers(&mut b, ir, config);
+    emit_arg_adapters(&mut b, ir, config, &wrapper_types);
     emit_raw_accessors(&mut b, ir, &wrapper_types);
 
     Ok(b.finish())
@@ -727,6 +747,19 @@ fn emit_refany_helpers(b: &mut CodeBuilder, refany: &RefAnyInfo) {
     b.line("    }");
     b.line("}");
     b.blank();
+    b.line("// Bind4 is Bind for a callback with two more arguments after the context,");
+    b.line("// such as a list view's row click: `func(*T, *CallbackInfo, *ListViewState, uint) Ret`.");
+    b.line("func Bind4[T any, Ctx any, A any, B any, Ret any](cb func(*T, Ctx, A, B) Ret) func(any, Ctx, A, B) any {");
+    b.line("    return func(data any, ctx Ctx, a A, b B) any {");
+    b.line("        model, ok := data.(*T)");
+    b.line("        if !ok {");
+    b.line("            azGoReportError(fmt.Sprintf(\"azul.Bind4: type assertion failed, expected %T, got %T\", new(T), data), any(ctx))");
+    b.line("            return nil");
+    b.line("        }");
+    b.line("        return cb(model, ctx, a, b)");
+    b.line("    }");
+    b.line("}");
+    b.blank();
 }
 
 fn emit_register_fns(
@@ -816,6 +849,8 @@ fn emit_register_fns(
         for (i, (nm, t)) in names.iter().zip(&k.arg_types).enumerate() {
             if t == "usize" {
                 b.line(&format!("        {} := uint(*(*uintptr)(args[{}]))", nm, i));
+            } else if let Some(scalar) = go_scalar_arg(t) {
+                b.line(&format!("        {} := *(*{})(args[{}])", nm, scalar, i));
             } else if is_refany_type(t, ir) {
                 let w = super::sanitize_identifier(t);
                 b.line(&format!(
@@ -1064,6 +1099,122 @@ fn emit_smart_helpers(b: &mut CodeBuilder, ir: &CodegenIR, config: &CodegenConfi
             b.line("}");
             b.blank();
         }
+    }
+}
+
+/// Argument adapters: what a Go program passes where the C API takes a struct that has no Go
+/// form of its own.
+///
+/// * `azGo<Core>Arg(v)` for the core form of a callback (the struct `ImageRef::callback` takes):
+///   it accepts a `*<Core>`, the raw struct, or anything `azGo<Kind>Arg` accepts (a Go function, a
+///   `*<Kind>`), which is registered and converted with the kind's `to_core` method.
+/// * `azGo<Slice>Arg(v)` for a read-only slice (`U8VecRef`, `TessellatedSvgNodeVecRef`): it
+///   accepts a Go slice of the items (numbers, or wrapper pointers whose raw values are copied
+///   into one contiguous array), a `*<Slice>`, or the raw struct. The engine only reads the
+///   slice during the call.
+fn emit_arg_adapters(
+    b: &mut CodeBuilder,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+    wrapper_types: &[String],
+) {
+    b.line("// ============================================================================");
+    b.line("// Argument adapters (Go functions and slices where the C API takes a struct)");
+    b.line("// ============================================================================");
+    b.blank();
+    for s in ir.structs.iter().filter(|s| config.should_include_type(&s.name)) {
+        let Some(info) = core_callback_info(ir, &s.name) else {
+            continue;
+        };
+        let core = super::sanitize_identifier(&s.name);
+        let raw = go_native(&s.name);
+        b.line(&format!(
+            "// azGo{core}Arg is a {core} argument: a *{core}, an {raw}, or anything azGo{w}Arg takes",
+            w = info.wrapper
+        ));
+        b.line(&format!(
+            "// (a Go function, a *{w}), converted with {}.",
+            info.to_core,
+            w = info.wrapper
+        ));
+        b.line(&format!("func azGo{core}Arg(v any) {raw} {{"));
+        b.line("    switch f := v.(type) {");
+        if wrapper_types.iter().any(|w| *w == s.name) {
+            b.line(&format!("    case *{core}:"));
+            b.line("        return f.Raw()");
+        }
+        b.line(&format!("    case {raw}:"));
+        b.line("        return f");
+        b.line("    }");
+        b.line(&format!(
+            "    return {}(azGo{}Arg(v))",
+            info.to_core, info.wrapper
+        ));
+        b.line("}");
+        b.blank();
+    }
+    for s in ir.structs.iter().filter(|s| config.should_include_type(&s.name)) {
+        let Some(items) = go_slice_items(&s.name, ir, config) else {
+            continue;
+        };
+        let slice = super::sanitize_identifier(&s.name);
+        let raw = go_native(&s.name);
+        let ptr = super::types::go_field_name("ptr");
+        let len = super::types::go_field_name("len");
+        let (go_items, doc) = match &items {
+            GoSliceItems::Prim(p) => (format!("[]{p}"), "a Go slice, lent to the call"),
+            GoSliceItems::Wrapper { go, .. } => (
+                format!("[]*{go}"),
+                "a Go slice of wrappers, whose raw values are copied for the call",
+            ),
+        };
+        b.line(&format!(
+            "// azGo{slice}Arg is a {slice} argument: {doc}, a *{slice} or an {raw}."
+        ));
+        b.line(&format!("func azGo{slice}Arg(v any) {raw} {{"));
+        b.line("    switch s := v.(type) {");
+        b.line(&format!("    case {go_items}:"));
+        match &items {
+            GoSliceItems::Prim(p) => {
+                b.line("        if cap(s) == 0 {");
+                b.line(&format!("            s = make([]{p}, 1)[:0]"));
+                b.line("        }");
+                b.line(&format!(
+                    "        return {raw}{{ {ptr}: unsafe.Pointer(&s[:1][0]), {len}: uintptr(len(s)) }}"
+                ));
+            }
+            GoSliceItems::Wrapper { ffi, owning, .. } => {
+                b.line(&format!("        out := make([]{ffi}, len(s), len(s)+1)"));
+                b.line("        for i, item := range s {");
+                if *owning {
+                    b.line("            if item == nil || item.inner == nil {");
+                    b.line("                panic(\"azul: an item of the slice is closed\")");
+                    b.line("            }");
+                    b.line("            out[i] = *item.inner");
+                } else {
+                    b.line("            if item == nil {");
+                    b.line("                panic(\"azul: an item of the slice is nil\")");
+                    b.line("            }");
+                    b.line("            out[i] = item.inner");
+                }
+                b.line("        }");
+                b.line(&format!(
+                    "        return {raw}{{ {ptr}: unsafe.Pointer(&out[:1][0]), {len}: uintptr(len(s)) }}"
+                ));
+            }
+        }
+        if wrapper_types.iter().any(|w| *w == s.name) {
+            b.line(&format!("    case *{slice}:"));
+            b.line("        return s.Raw()");
+        }
+        b.line(&format!("    case {raw}:"));
+        b.line("        return s");
+        b.line("    }");
+        b.line(&format!(
+            "    panic(fmt.Sprintf(\"azul: %T is not a {slice} argument\", v))"
+        ));
+        b.line("}");
+        b.blank();
     }
 }
 

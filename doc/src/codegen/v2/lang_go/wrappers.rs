@@ -38,6 +38,18 @@
 //!   wrapper) to the raw layer.
 //! * Aggregate parameters and returns are the Go-native `Az*` types, so a
 //!   consumer package can name every type in every signature.
+//! * A method that returns a plain value type with a wrapper (no destructor)
+//!   returns that wrapper, so its methods can be called on the result
+//!   (`info.GetBounds().GetPhysicalSize()`) and it fits where the API takes
+//!   the wrapper.
+//! * A field that holds a callback, or an Option of one, has a setter that
+//!   takes a Go function (`opts.SetCreateCallback(azul.Bind(f))`).
+//! * A parameter that takes the core form of a callback (`ImageRefCallback`)
+//!   is `any`: a Go function, a wrapper or the raw struct. A parameter that
+//!   takes a borrowed read-only slice (`U8VecRef`, `TessellatedSvgNodeVecRef`)
+//!   is `any`: a Go slice of the items, a wrapper or the raw struct. Both
+//!   are converted by the `azGo<Type>Arg` functions of `callbacks.go`.
+//! * `<Vec>FromList` of a Vec of a tagged union takes the native values.
 //!
 //! Every native call goes through the raw layer in `functions.go`; this
 //! file contains no purego of its own.
@@ -52,15 +64,16 @@
 use anyhow::Result;
 
 use super::super::config::CodegenConfig;
+use super::super::field_access::owning_record_fields;
 use super::super::generator::CodeBuilder;
 use super::super::ir::{ArgRefKind, CodegenIR, FunctionDef, FunctionKind, StructDef, TypeCategory};
 use super::types::{go_pointer_to, go_value_type};
 use super::super::managed_host_invoker::{
-    host_invoker_kinds, layout_callback_factory_info, to_snake_case, wrapper_name,
-    LayoutCallbackFactoryInfo,
+    callback_field_info, core_callback_arg, host_invoker_kinds, layout_callback_factory_info,
+    read_slice_element, to_snake_case, wrapper_name, CallbackFieldInfo, LayoutCallbackFactoryInfo,
 };
-use super::super::managed_lang_helpers::{is_refany_type, vec_list, VecItems};
-use super::{ffi_type_name, idiomatic_method_name, sanitize_identifier};
+use super::super::managed_lang_helpers::{is_refany_type, vec_list_or_union, VecItems};
+use super::{ffi_type_name, idiomatic_method_name, sanitize_identifier, snake_to_pascal};
 
 /// Generate the contents of `wrappers.go`.
 pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
@@ -213,6 +226,46 @@ fn host_callback_arg(a: &super::super::ir::FunctionArg, ir: &CodegenIR) -> Optio
         .then(|| ci.callback_wrapper_name.clone())
 }
 
+/// The items of a read-only slice type (`U8VecRef`, `TessellatedSvgNodeVecRef`) as Go spells them.
+pub(crate) enum GoSliceItems {
+    /// A number: the Go slice's own memory is lent for the call.
+    Prim(String),
+    /// A wrapper: the raw values of the wrappers are copied into one contiguous array for the call.
+    Wrapper { go: String, ffi: String, owning: bool },
+}
+
+/// The Go items of slice type `type_name`, or `None` when it is no read-only slice or its items
+/// have no Go spelling.
+pub(crate) fn go_slice_items(
+    type_name: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) -> Option<GoSliceItems> {
+    let element = read_slice_element(ir, type_name)?;
+    if let Some(p) = super::primitive_to_go(&element) {
+        return (!p.is_empty()).then(|| GoSliceItems::Prim(p.to_string()));
+    }
+    let s = ir.find_struct(&element)?;
+    should_emit_wrapper(s, ir, config).then(|| GoSliceItems::Wrapper {
+        go: sanitize_identifier(&element),
+        ffi: ffi_type_name(&element),
+        owning: has_destructor(&element, ir),
+    })
+}
+
+/// The items of an argument that takes a Go slice: an owned read-only slice, which the engine
+/// only borrows for the call.
+fn go_slice_arg(
+    a: &super::super::ir::FunctionArg,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) -> Option<GoSliceItems> {
+    if a.ref_kind != ArgRefKind::Owned {
+        return None;
+    }
+    go_slice_items(&a.type_name, ir, config)
+}
+
 fn emit_optional_helpers(b: &mut CodeBuilder, ir: &CodegenIR, config: &CodegenConfig) {
     b.line("// AzulError is the error of a call whose Result was Err: Value holds the");
     b.line("// API's error value (a wrapper or a plain value).");
@@ -291,16 +344,25 @@ fn emit_optional_helpers(b: &mut CodeBuilder, ir: &CodegenIR, config: &CodegenCo
 }
 
 /// If a method/factory returns this (by-value, owned) type, report the Go
-/// wrapper name to box it in so a `runtime.SetFinalizer` GC safety net can
-/// be armed — mirroring how self-returning factories/methods are handled.
+/// wrapper name to box it in, and whether the wrapper owns native memory.
+///
+/// An owning wrapper (the type has an `Az<T>_delete`) is boxed with a
+/// `runtime.SetFinalizer` GC safety net armed, mirroring how self-returning
+/// factories/methods are handled. A wrapper of a plain value type (no
+/// destructor) holds the value itself and needs no finalizer; boxing it keeps
+/// a returned value usable wherever the API takes that wrapper, which the
+/// raw `Az*` struct is not.
 ///
 /// Returns `None` (keep the raw `Az*` return) unless ALL hold:
-///   * the return is a bare type name — pointers/refs (`*`, `&`) are
+///   * the return is a bare type name - pointers/refs (`*`, `&`) are
 ///     borrows the callee still owns, so we must never free them;
 ///   * the IR has a matching struct whose wrapper is actually emitted;
-///   * that type has an `Az<T>_delete` — the gate that makes the
-///     wrapper's `Close()` (which the finalizer calls) exist.
-fn owned_wrapper_return(ret_ty: &str, ir: &CodegenIR, config: &CodegenConfig) -> Option<String> {
+///   * the type is no Option / Result mirror, which has its own return form.
+fn owned_wrapper_return(
+    ret_ty: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) -> Option<(String, bool)> {
     let t = ret_ty.trim();
     if t.starts_with('&') || t.starts_with('*') {
         return None;
@@ -309,10 +371,11 @@ fn owned_wrapper_return(ret_ty: &str, ir: &CodegenIR, config: &CodegenConfig) ->
     if !should_emit_wrapper(s, ir, config) {
         return None;
     }
-    if !has_destructor(t, ir) {
+    let owning = has_destructor(t, ir);
+    if !owning && go_optional_return(t, ir, config).is_some() {
         return None;
     }
-    Some(sanitize_identifier(t))
+    Some((sanitize_identifier(t), owning))
 }
 
 
@@ -514,6 +577,8 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR, confi
 
     emit_vec_from_list(b, s, &go_name, ir);
 
+    emit_record_create(b, s, &go_name, ir, config);
+
     // Instance methods.
     for f in ir.functions_for_class(&s.name) {
         match f.kind {
@@ -570,10 +635,10 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR, confi
 /// `<Vec>FromList(items)`: a Vec built from a Go slice. `copyFromPtr` clones the items, so the
 /// caller keeps its own.
 ///
-/// The items are Go `string`s, Go numbers or wrapper pointers. A Vec of anything else has no
-/// list constructor.
+/// The items are Go `string`s, Go numbers, wrapper pointers or the native values of a tagged
+/// union. A Vec of anything else has no list constructor.
 fn emit_vec_from_list(b: &mut CodeBuilder, s: &StructDef, go_name: &str, ir: &CodegenIR) {
-    let Some(list) = vec_list(s, ir) else {
+    let Some(list) = vec_list_or_union(s, ir) else {
         return;
     };
     let copy = format!("{}_copyFromPtr", ffi_type_name(&s.name));
@@ -639,6 +704,29 @@ fn emit_vec_from_list(b: &mut CodeBuilder, s: &StructDef, go_name: &str, ir: &Co
             b.line("}");
             b.blank();
         }
+        VecItems::Wrapper(item) if ir.find_enum(item).is_some() => {
+            // A tagged union is no wrapper in Go: its items are the native `Az*` values.
+            let item_ffi = ffi_type_name(item);
+            b.line(&format!(
+                "// {go_name}FromList builds a `{}` from native `{item_ffi}` values (`copyFromPtr` clones them).",
+                s.name
+            ));
+            b.line(&format!(
+                "func {go_name}FromList(items []{item_ffi}) *{go_name} {{"
+            ));
+            b.indent();
+            b.line("if cap(items) == 0 {");
+            b.line(&format!("    items = make([]{item_ffi}, 1)[:0]"));
+            b.line("}");
+            b.line(&format!(
+                "self_val := {copy}(&items[:1][0], uintptr(len(items)))"
+            ));
+            b.line("runtime.KeepAlive(items)");
+            wrap(b);
+            b.dedent();
+            b.line("}");
+            b.blank();
+        }
         VecItems::Wrapper(item) | VecItems::Raw(item) => {
             let owning = has_destructor(item, ir);
             let item_go = sanitize_identifier(item);
@@ -675,6 +763,81 @@ fn emit_vec_from_list(b: &mut CodeBuilder, s: &StructDef, go_name: &str, ir: &Co
             b.blank();
         }
     }
+}
+
+/// `<Class>Create(field, ...)` for a struct that owns heap memory and is only its fields
+/// (`ListViewRowCreate(cells, height)`): the value is built from the field values in declaration
+/// order, which is the only way to make one, since the wrapper's storage is private.
+///
+/// A parameter has the type the field's setter takes: a number or a native value as it is, a text
+/// as a Go `string`, a wrapper (consumed: its value moves into the new one and its finalizer is
+/// disarmed) and an Option as a nil-able pointer (nil is None). A struct that has a `create` of
+/// its own keeps that one (see [`owning_record_fields`]).
+fn emit_record_create(
+    b: &mut CodeBuilder,
+    s: &StructDef,
+    go_name: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) {
+    let Some(fields) = owning_record_fields(s, ir, config) else {
+        return;
+    };
+    let ffi_name = ffi_type_name(&s.name);
+    let mut params: Vec<String> = Vec::new();
+    let mut moves: Vec<String> = Vec::new();
+    for (f, _) in &fields {
+        let Some(shape) = go_field_shape(f, ir, config) else {
+            return;
+        };
+        let slot = format!("self_val.{}", super::types::go_field_name(&f.name));
+        let param = go_param_name(&f.name);
+        let (ty, value) = match (go_option(&f.type_name, ir, config), &shape) {
+            (Some(p), GoFieldShape::Value { .. }) => {
+                (p.param(), format!("azOptIn{}({})", f.type_name.trim(), param))
+            }
+            (_, GoFieldShape::Prim { ty }) => (ty.clone(), param.clone()),
+            (_, GoFieldShape::Str { .. }) => ("string".to_string(), format!("azGoAzString({param})")),
+            (_, GoFieldShape::Wrapper { go, .. }) => (format!("*{go}"), format!("{param}.Raw()")),
+            (_, GoFieldShape::Value { ty, .. }) => (ty.clone(), param.clone()),
+        };
+        params.push(format!("{param} {ty}"));
+        moves.push(format!("{slot} = {value}"));
+    }
+    let mut label = format!("{go_name}Create");
+    while is_emitted_type_name(&label, ir, config) {
+        label.push_str("Fn");
+    }
+    b.line(&format!(
+        "// {label} builds a `{}` from its field values, in declaration order: a wrapper is",
+        s.name
+    ));
+    b.line("// moved in (consumed), a string is copied and nil is None.");
+    b.line(&format!("func {label}({}) *{go_name} {{", params.join(", ")));
+    b.indent();
+    b.line(&format!("var self_val {ffi_name}"));
+    for m in &moves {
+        b.line(m);
+    }
+    b.line(&format!("self := &{go_name}{{ inner: &self_val }}"));
+    b.line(&format!(
+        "runtime.SetFinalizer(self, func(x *{go_name}) {{ x.Close() }})"
+    ));
+    b.line("return self");
+    b.dedent();
+    b.line("}");
+    b.blank();
+}
+
+/// The Go parameter name of a field (`first_row` -> `firstRow`), a keyword escaped.
+fn go_param_name(field: &str) -> String {
+    let pascal = snake_to_pascal(field);
+    let mut chars = pascal.chars();
+    let lower = match chars.next() {
+        Some(c) => c.to_lowercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    };
+    sanitize_identifier(&lower)
 }
 
 /// How one field of a wrapped struct is read and written.
@@ -823,6 +986,17 @@ fn emit_field_accessors(
     }
     let mut taken = wrapper_method_names(s, ir);
     for f in &s.fields {
+        // A callback has no value form in Go: its setter takes a Go function.
+        if f.is_public && f.ref_kind == super::super::ir::FieldRefKind::Owned {
+            if let Some(cb) = callback_field_info(ir, &f.type_name) {
+                let field = super::types::go_field_name(&f.name);
+                let set_name = format!("Set{}", field);
+                if taken.insert(set_name.clone()) {
+                    emit_callback_field_setter(b, go_name, &set_name, f, &cb, ir);
+                }
+                continue;
+            }
+        }
         let Some(shape) = go_field_shape(f, ir, config) else {
             continue;
         };
@@ -986,6 +1160,43 @@ fn emit_field_accessors(
     }
 }
 
+/// `Set<Field>(fn any)` for a field that holds a callback (or an Option of one): the setter takes
+/// a Go function, a wrapper or the raw struct, registers a Go function through `azGo<Kind>Arg`,
+/// and releases the old value. For an Option field, nil is None.
+fn emit_callback_field_setter(
+    b: &mut CodeBuilder,
+    go_name: &str,
+    set_name: &str,
+    f: &super::super::ir::FieldDef,
+    cb: &CallbackFieldInfo,
+    ir: &CodegenIR,
+) {
+    let slot = format!("self.inner.{}", super::types::go_field_name(&f.name));
+    let arg = format!("azGo{}Arg(fn)", cb.wrapper);
+    let held = cb.option.as_deref().unwrap_or(&cb.wrapper);
+    let ffi = ffi_type_name(held);
+    let nil_note = if cb.option.is_some() { " (nil is None)" } else { "" };
+    b.line(&format!(
+        "// {} sets the `{}` field to a Go function, a *{} or an Az{}{}; the old value is released.",
+        set_name, f.name, cb.wrapper, cb.wrapper, nil_note
+    ));
+    b.line(&format!("func (self *{}) {}(fn any) {{", go_name, set_name));
+    if cb.option.is_some() {
+        b.line(&format!("    nv := {ffi}_None()"));
+        b.line("    if fn != nil {");
+        b.line(&format!("        nv = {ffi}_Some({arg})"));
+        b.line("    }");
+    } else {
+        b.line(&format!("    nv := {arg}"));
+    }
+    if has_destructor(held, ir) {
+        b.line(&format!("    {ffi}_delete(&{slot})"));
+    }
+    b.line(&format!("    {slot} = nv"));
+    b.line("}");
+    b.blank();
+}
+
 /// Is `f` the constructor `layout_callback_factory_info` matched for its
 /// class: a constructor / static factory whose single argument is the
 /// factory's callback kind and which returns the class itself? The same
@@ -1050,8 +1261,8 @@ fn emit_static_factory(
         b.line(&format!("// {}", d));
     }
 
-    let params = format_params(&f.args, self_arg, /* skip_self */ false, ir, config);
-    let call_args = format_call_args(&f.args, self_arg, /* skip_self */ false, ir, config);
+    let params = format_params(f, self_arg, /* skip_self */ false, ir, config);
+    let call_args = format_call_args(f, self_arg, /* skip_self */ false, ir, config);
 
     let returns_self = f
         .return_type
@@ -1078,7 +1289,7 @@ fn emit_static_factory(
         (None, _) => "".to_string(),
         (Some(_), true) => format!("*{}", go_name),
         (Some(rt), false) => {
-            if let Some(w) = &owned_wrapper {
+            if let Some((w, _)) = &owned_wrapper {
                 format!("*{}", w)
             } else if let Some((w, _)) = &borrowed_wrapper {
                 format!("*{}", w)
@@ -1103,6 +1314,9 @@ fn emit_static_factory(
     };
     b.line(&header);
     b.indent();
+    for name in slice_keep_alive(f, self_arg, /* skip_self */ false, ir, config) {
+        b.line(&format!("defer runtime.KeepAlive({})", name));
+    }
 
     // The raw layer is named after the api.json C name; the `Struct`
     // symbol substitution for callback-wrapper args happens inside it.
@@ -1117,8 +1331,12 @@ fn emit_static_factory(
             b.line(&format!("self := &{}{{ inner: {} }}", go_name, call));
         }
         b.line("return self");
-    } else if let Some(w) = &owned_wrapper {
-        emit_boxed_return(b, "ret", w, &call);
+    } else if let Some((w, owning)) = &owned_wrapper {
+        if *owning {
+            emit_boxed_return(b, "ret", w, &call);
+        } else {
+            b.line(&format!("ret := &{}{{ inner: {} }}", w, call));
+        }
         b.line("return ret");
     } else if return_ty.is_empty() {
         b.line(&call);
@@ -1155,8 +1373,8 @@ fn emit_instance_method(
         b.line(&format!("// {}", d));
     }
 
-    let params = format_params(&f.args, self_arg, /* skip_self */ true, ir, config);
-    let user_call_args = format_call_args(&f.args, self_arg, /* skip_self */ true, ir, config);
+    let params = format_params(f, self_arg, /* skip_self */ true, ir, config);
+    let user_call_args = format_call_args(f, self_arg, /* skip_self */ true, ir, config);
 
     let returns_self = f
         .return_type
@@ -1183,7 +1401,7 @@ fn emit_instance_method(
         (None, _) => "".to_string(),
         (Some(_), true) => format!("*{}", go_name),
         (Some(rt), false) => {
-            if let Some(w) = &owned_wrapper {
+            if let Some((w, _)) = &owned_wrapper {
                 format!("*{}", w)
             } else if let Some((w, _)) = &borrowed_wrapper {
                 format!("*{}", w)
@@ -1211,6 +1429,9 @@ fn emit_instance_method(
     };
     b.line(&header);
     b.indent();
+    for name in slice_keep_alive(f, self_arg, /* skip_self */ true, ir, config) {
+        b.line(&format!("defer runtime.KeepAlive({})", name));
+    }
 
     // Some C ABIs take self by VALUE (e.g.
     // `AzScrollIntoViewOptions_withInstant(AzScrollIntoViewOptions self, ...)`)
@@ -1264,8 +1485,12 @@ fn emit_instance_method(
         }
         consume_self(b);
         b.line("return ret");
-    } else if let Some(w) = &owned_wrapper {
-        emit_boxed_return(b, "ret", w, &call);
+    } else if let Some((w, owning)) = &owned_wrapper {
+        if *owning {
+            emit_boxed_return(b, "ret", w, &call);
+        } else {
+            b.line(&format!("ret := &{}{{ inner: {} }}", w, call));
+        }
         consume_self(b);
         b.line("return ret");
     } else if let Some((w, has_del)) = &borrowed_wrapper {
@@ -1301,12 +1526,13 @@ fn emit_instance_method(
 // ============================================================================
 
 fn format_params(
-    args: &[super::super::ir::FunctionArg],
+    f: &FunctionDef,
     self_arg: &str,
     skip_self: bool,
     ir: &CodegenIR,
     config: &CodegenConfig,
 ) -> String {
+    let args = &f.args;
     let mut out = Vec::new();
     // When skip_self is set this is an instance method — the first IR
     // arg IS the implicit self regardless of how api.json named it.
@@ -1320,7 +1546,10 @@ fn format_params(
         if is_self_arg(&a.name, self_arg) {
             continue;
         }
-        let ty = if host_callback_arg(a, ir).is_some() {
+        let ty = if host_callback_arg(a, ir).is_some()
+            || core_callback_arg(f, a, ir).is_some()
+            || go_slice_arg(a, ir, config).is_some()
+        {
             "any".to_string()
         } else {
             map_arg_type(&a.type_name, a.ref_kind, ir, config)
@@ -1331,12 +1560,13 @@ fn format_params(
 }
 
 fn format_call_args(
-    args: &[super::super::ir::FunctionArg],
+    f: &FunctionDef,
     self_arg: &str,
     skip_self: bool,
     ir: &CodegenIR,
     config: &CodegenConfig,
 ) -> String {
+    let args = &f.args;
     let mut out = Vec::new();
     let iter: Box<dyn Iterator<Item = &super::super::ir::FunctionArg>> =
         if skip_self && !args.is_empty() {
@@ -1351,6 +1581,12 @@ fn format_call_args(
         let var_name = sanitize_identifier(&a.name);
         if let Some(kind) = host_callback_arg(a, ir) {
             out.push(format!("azGo{}Arg({})", kind, var_name));
+        } else if core_callback_arg(f, a, ir).is_some() || go_slice_arg(a, ir, config).is_some() {
+            out.push(format!(
+                "azGo{}Arg({})",
+                sanitize_identifier(a.type_name.trim()),
+                var_name
+            ));
         } else if let (ArgRefKind::Owned, true) =
             (a.ref_kind, go_option(&a.type_name, ir, config).is_some())
         {
@@ -1381,6 +1617,24 @@ fn format_call_args(
         }
     }
     out.join(", ")
+}
+
+/// The parameters that take a Go slice of wrappers. The call copies their raw values, and the
+/// wrappers own the native memory behind them, so each one is kept alive until the call returned.
+fn slice_keep_alive(
+    f: &FunctionDef,
+    self_arg: &str,
+    skip_self: bool,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) -> Vec<String> {
+    f.args
+        .iter()
+        .skip(usize::from(skip_self))
+        .filter(|a| !is_self_arg(&a.name, self_arg))
+        .filter(|a| matches!(go_slice_arg(a, ir, config), Some(GoSliceItems::Wrapper { .. })))
+        .map(|a| sanitize_identifier(&a.name))
+        .collect()
 }
 
 fn is_self_arg(name: &str, self_arg: &str) -> bool {

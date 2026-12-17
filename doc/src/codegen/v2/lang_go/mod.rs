@@ -473,3 +473,7 @@ pub fn primitive_to_go(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_tests;

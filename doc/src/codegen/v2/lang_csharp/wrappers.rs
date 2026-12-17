@@ -14,9 +14,20 @@
 //! Ownership at method boundaries is keyed on `_delete` (see
 //! [`is_owning_wrapper`]): owning types cross by-value call sites as
 //! wrapper classes (consumed on transfer), value types as their raw
-//! `Az*` structs. Callback arguments handed in by the engine are wrapped
-//! as *borrowed* (`__Borrow`) so their methods work but nothing frees the
-//! engine's bytes.
+//! `Az*` structs. A method that returns a value type with a wrapper class
+//! returns the class, so its methods can be called on the result
+//! (`info.GetBounds().GetPhysicalSize()`); the class converts back to the
+//! raw struct implicitly. Callback arguments handed in by the engine are
+//! wrapped as *borrowed* (`__Borrow`) so their methods work and the
+//! engine's bytes are never freed by the wrapper.
+//!
+//! Three more typed forms sit next to the literal ones. A function that
+//! takes the core form of a callback and a `RefAny` (`ImageRef.Callback`)
+//! also takes the typed delegate and any object. A function that takes a
+//! borrowed read-only slice (`AzU8VecRef`, `AzTessellatedSvgNodeVecRef`)
+//! also takes a C# array of the items. A field that holds a callback, or an
+//! Option of one, has a `Set<Field><T>(HostInvoker.<Kind>WithData<T> fn)`
+//! method. `FromList` of a Vec of a tagged union takes the native values.
 //!
 //! Callback registration is typed end to end: `Button.OnClick<T>(T, HostInvoker.ButtonOnClickCallbackWithData<T>)`,
 //! `WindowCreateOptions.Create<T>(HostInvoker.LayoutCallbackWithData<T>)`, `App.Create<T>(T, AppConfig)`
@@ -39,16 +50,20 @@ use super::{
     options::cs_option,
     super::{
         config::CodegenConfig,
+        field_access::owning_record_fields,
         generator::CodeBuilder,
         ir::{
             ArgRefKind, CodegenIR, EnumDef, EnumVariantKind, FieldRefKind, FunctionArg,
             FunctionDef, FunctionKind, MonomorphizedKind, StructDef, TypeCategory, TypeTraits,
         },
         managed_host_invoker::{
-            app_factory_info, layout_callback_factory_info, managed_c_symbol,
-            smart_callback_setter_info,
+            app_factory_info, callback_field_info, core_callback_arg, layout_callback_factory_info,
+            managed_c_symbol, smart_callback_setter_info,
         },
-        managed_lang_helpers::{has_delete_function, has_wrapper_class},
+        managed_lang_helpers::{
+            borrowed_slice_items, has_delete_function, has_wrapper_class, vec_list_or_union,
+            VecItems,
+        },
     },
     derives, ffi_type_name, managed::typed_delegate_info_for_kind, map_type_to_csharp,
     sanitize_identifier, snake_to_pascal, types::ref_kind_field_type,
@@ -828,7 +843,11 @@ fn emit_wrapper_class(
         }
         emit_wrapper_method(builder, &class_name, func, ir, event_loop_methods);
         emit_typed_data_callback_overload(builder, &class_name, func, ir);
+        emit_core_callback_overload(builder, &class_name, func, ir);
+        emit_slice_overload(builder, &class_name, func, ir);
     }
+
+    emit_cs_record_create(builder, s, &class_name, &ffi_name, ir, config);
 
     // The struct's fields as properties (`opts.WindowState.Title = "x"`).
     emit_field_properties(builder, s, &class_name, ir, config);
@@ -1288,8 +1307,8 @@ fn vec_copy_from_ptr_symbol(class: &str, ir: &CodegenIR) -> Option<String> {
 /// `FromList(params T[] items)`: a Vec built from native items. The items are copied into one
 /// native buffer and `copyFromPtr` clones them, so the caller keeps its own items.
 ///
-/// Items are `string`s, the C# number of a primitive, or an owning wrapper class. Any other
-/// element has no list constructor.
+/// Items are `string`s, the C# number of a primitive, a wrapper class, or the native value of a
+/// tagged union. Any other element has no list constructor.
 fn emit_cs_vec_from_list(
     builder: &mut CodeBuilder,
     s: &StructDef,
@@ -1314,6 +1333,21 @@ fn emit_cs_vec_from_list(
         "f32" => Some("float"),
         "f64" => Some("double"),
         _ => None,
+    };
+    // The item type of a list of classes (an owning class, or a plain struct whose class only
+    // hosts its builders: both have `Raw`) or of native values (a tagged union is no class), and
+    // how an item reaches its native value.
+    let is_union_list = ir.find_enum(elem).is_some()
+        && vec_list_or_union(s, ir).is_some_and(|list| matches!(list.items, VecItems::Wrapper(_)));
+    let listed_items: Option<(String, &str)> = if ir
+        .find_struct(elem)
+        .is_some_and(|e| should_emit_wrapper(e, ir, config))
+    {
+        Some((sanitize_class_name(elem), ".Raw"))
+    } else if is_union_list {
+        Some((ffi_elem.clone(), ""))
+    } else {
+        None
     };
     if let Some(cs) = prim {
         builder.line(&format!(
@@ -1388,9 +1422,7 @@ fn emit_cs_vec_from_list(
         builder.dedent();
         builder.line("}");
         builder.blank();
-    } else if ir.find_struct(elem).is_some_and(|e| should_emit_wrapper(e, ir, config)) {
-        // an owning class, or a plain struct whose class only hosts its builders: both have `Raw`
-        let item = sanitize_class_name(elem);
+    } else if let Some((item, raw)) = listed_items {
         builder.line(&format!(
             "/// <summary>A `{}` of clones of the items (the caller keeps its own).</summary>",
             s.name
@@ -1409,7 +1441,7 @@ fn emit_cs_vec_from_list(
         builder.line("for (var __i = 0; __i < __n; __i++)");
         builder.indent();
         builder.line(&format!(
-            "{marshal}.StructureToPtr(items[__i].Raw, global::System.IntPtr.Add(__buf, __i * __sz), false);"
+            "{marshal}.StructureToPtr(items[__i]{raw}, global::System.IntPtr.Add(__buf, __i * __sz), false);"
         ));
         builder.dedent();
         builder.line(&format!("var __raw = NativeMethods.{copy}(__buf, (UIntPtr)__n);"));
@@ -1920,6 +1952,139 @@ fn class_member_names(s: &StructDef, class_name: &str, ir: &CodegenIR) -> BTreeS
     taken
 }
 
+/// `Set<Field><T>(HostInvoker.<Kind>WithData<T> fn)` for a field that holds a callback (or an
+/// Option of one, where null is None): the delegate is registered as the callback, `T` is the model
+/// type the callback receives, and the old value is released.
+fn emit_callback_field_setter(
+    builder: &mut CodeBuilder,
+    f: &super::super::ir::FieldDef,
+    cb: &super::super::managed_host_invoker::CallbackFieldInfo,
+    taken: &mut BTreeSet<String>,
+    guard: &str,
+    ir: &CodegenIR,
+) {
+    let Some(typed) = typed_delegate_info_for_kind(&cb.wrapper, ir) else {
+        return;
+    };
+    let set_name = format!("Set{}", snake_to_pascal(&f.name));
+    let fid = format!("_inner.{}", sanitize_identifier(&f.name));
+    let held = cb.option.as_deref().unwrap_or(&cb.wrapper);
+    let register = format!("HostInvoker.Register{}<T>(fn)", cb.wrapper);
+    let (nullable, build) = match &cb.option {
+        Some(option) => {
+            let (Some(none), Some(some)) = (
+                ir.variant_constructor(option, "None"),
+                ir.variant_constructor(option, "Some"),
+            ) else {
+                return;
+            };
+            (
+                "?",
+                format!(
+                    "var __nv = fn is null ? NativeMethods.{}() : NativeMethods.{}({});",
+                    managed_c_symbol(none),
+                    managed_c_symbol(some),
+                    register
+                ),
+            )
+        }
+        None => ("", format!("var __nv = {};", register)),
+    };
+    if !taken.insert(set_name.clone()) {
+        return;
+    }
+    builder.line(&format!(
+        "/// <summary>Sets the `{}` field to `fn`, registered as the {}: `T` is the model type the \
+         callback receives. The old value is released{}.</summary>",
+        f.name,
+        cb.wrapper,
+        if cb.option.is_some() { "; null is None" } else { "" }
+    ));
+    builder.line(&format!(
+        "public void {}<T>(HostInvoker.{}{} fn) where T : class",
+        set_name,
+        typed.delegate_name(),
+        nullable
+    ));
+    builder.line("{");
+    builder.indent();
+    builder.line(guard);
+    builder.line(&build);
+    if has_delete_function(held, ir) {
+        builder.line(&format!(
+            "__AzDerive.Consume({}, NativeMethods.{}_delete);",
+            fid,
+            ffi_type_name(held)
+        ));
+    }
+    builder.line(&format!("{} = __nv;", fid));
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// `<Class>.Create(field, ...)` for a struct that owns heap memory and is only its fields
+/// (`ListViewRow.Create(cells, height)`): the value is built from the field values in declaration
+/// order, which is the only way to make one, since the wrapper's constructor is internal.
+///
+/// A parameter has the type the field's property takes: a number or a raw value as it is, a text
+/// as a C# `string`, a class (consumed: its value moves into the new one) and an Option as its
+/// nullable (null is None). A struct that has a `create` of its own keeps that one (see
+/// [`owning_record_fields`]).
+fn emit_cs_record_create(
+    builder: &mut CodeBuilder,
+    s: &StructDef,
+    class_name: &str,
+    ffi_name: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) {
+    let Some(fields) = owning_record_fields(s, ir, config) else {
+        return;
+    };
+    if ir
+        .functions_for_class(&s.name)
+        .any(|f| idiomatic_method_name(&f.method_name) == "Create")
+    {
+        return;
+    }
+    let mut params: Vec<String> = Vec::new();
+    let mut moves: Vec<String> = Vec::new();
+    for (f, _) in &fields {
+        let Some(shape) = cs_field_shape(f, ir, config) else {
+            return;
+        };
+        let field = sanitize_identifier(&f.name);
+        let (ty, value) = match &shape {
+            CsFieldShape::Prim { ty } | CsFieldShape::Value { ty, .. } => {
+                (ty.clone(), field.clone())
+            }
+            CsFieldShape::Str { .. } => {
+                ("string".to_string(), format!("__AzField.MakeString({field})"))
+            }
+            CsFieldShape::Wrapper { class, .. } => (class.clone(), format!("{field}.__Take()")),
+            CsFieldShape::Opt { opt, .. } => (opt.native(), opt.into_raw(&field)),
+        };
+        params.push(format!("{ty} {field}"));
+        moves.push(format!("__v.{field} = {value};"));
+    }
+    builder.line(
+        "/// <summary>Builds the value from its field values, in declaration order: a class \
+         is moved in (consumed), a string is copied and null is None.</summary>",
+    );
+    builder.line(&format!("public static {class_name} Create({})", params.join(", ")));
+    builder.line("{");
+    builder.indent();
+    builder.line(&format!("var __v = new {ffi_name}();"));
+    for m in &moves {
+        builder.line(m);
+    }
+    builder.line(&format!("return new {class_name}(__v);"));
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
 /// Properties for the public fields of a wrapped struct, so a class's
 /// fields are as reachable as a struct's:
 ///
@@ -1957,6 +2122,13 @@ fn emit_field_properties(
     let guard = "if (_disposed) throw new ObjectDisposedException(nameof(_inner));";
 
     for f in &s.fields {
+        // A callback has no value form in C#: its setter takes the typed delegate.
+        if f.is_public && f.ref_kind == FieldRefKind::Owned {
+            if let Some(cb) = callback_field_info(ir, &f.type_name) {
+                emit_callback_field_setter(builder, f, &cb, &mut taken, guard, ir);
+                continue;
+            }
+        }
         let Some(shape) = cs_field_shape(f, ir, config) else {
             continue;
         };
@@ -2290,8 +2462,240 @@ fn emit_typed_data_callback_overload(
     builder.blank();
 }
 
-/// The return type a wrapper method declares: the class itself, an owning
-/// wrapper class, an Option's nullable, a Result's Ok type, or the FFI type.
+/// A typed overload for every function that takes the core form of a callback
+/// (`ImageRef.Callback(CoreRenderImageCallback, RefAny)`) and a `RefAny`: the
+/// callback is the typed delegate of its kind and the data any object `T`.
+/// The delegate is registered as the kind's callback, converted to the core
+/// struct through the kind's own conversion method, and the data is wrapped,
+/// the same way the overloads of `emit_typed_data_callback_overload` do it.
+fn emit_core_callback_overload(
+    builder: &mut CodeBuilder,
+    class_name: &str,
+    func: &FunctionDef,
+    ir: &CodegenIR,
+) {
+    if func.kind.is_trait_function() {
+        return;
+    }
+    let user_args = cs_user_args(func);
+    let Some(callback_at) = user_args
+        .iter()
+        .position(|a| core_callback_arg(func, a, ir).is_some())
+    else {
+        return;
+    };
+    let Some(info) = core_callback_arg(func, user_args[callback_at], ir) else {
+        return;
+    };
+    let Some(data_at) = user_args.iter().position(|a| {
+        matches!(a.ref_kind, ArgRefKind::Owned)
+            && ir
+                .find_struct(a.type_name.trim())
+                .is_some_and(|s| matches!(s.category, TypeCategory::RefAny))
+    }) else {
+        return;
+    };
+    let Some(typed) = typed_delegate_info_for_kind(&info.wrapper, ir) else {
+        return;
+    };
+    let Some(to_core) = ir
+        .functions_for_class(&info.wrapper)
+        .find(|f| f.c_name == info.to_core)
+    else {
+        return;
+    };
+    let mut params = Vec::new();
+    let mut call = Vec::new();
+    for (j, a) in user_args.iter().enumerate() {
+        let name = sanitize_identifier(&a.name);
+        if j == callback_at {
+            params.push(format!("HostInvoker.{} {}", typed.delegate_name(), name));
+            call.push(format!(
+                "new {}(HostInvoker.Register{}<T>({})).{}()",
+                sanitize_class_name(&info.wrapper),
+                info.wrapper,
+                name,
+                idiomatic_method_name(&to_core.method_name)
+            ));
+        } else if j == data_at {
+            params.push(format!("T {}", name));
+            call.push(format!("new RefAny(HostInvoker.RefanyCreate({}))", name));
+        } else {
+            params.push(format!("{} {}", cs_param_type(a, ir), name));
+            call.push(name);
+        }
+    }
+    let is_static = matches!(
+        func.kind,
+        FunctionKind::Constructor | FunctionKind::StaticMethod | FunctionKind::Default
+    );
+    let ret = cs_displayed_return(class_name, func, ir);
+    let method = idiomatic_method_name(&func.method_name);
+    builder.line(&format!(
+        "/// <summary>Typed {}: `{}` is registered as the {} and `{}` is handed back to it \
+         as `T`; the registration and the RefAny wrapping happen inside.</summary>",
+        method,
+        sanitize_identifier(&user_args[callback_at].name),
+        info.wrapper,
+        sanitize_identifier(&user_args[data_at].name)
+    ));
+    builder.line(&format!(
+        "public {}{} {}<T>({}) where T : class",
+        if is_static { "static " } else { "" },
+        ret,
+        method,
+        params.join(", ")
+    ));
+    builder.line("{");
+    builder.indent();
+    let invoke = format!("{}({})", method, call.join(", "));
+    if ret == "void" {
+        builder.line(&format!("{};", invoke));
+    } else {
+        builder.line(&format!("return {};", invoke));
+    }
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// The C# number a slice of `item` (`u8`, `f32`, ...) holds, or `None` for a number a pinned
+/// array cannot carry.
+fn cs_slice_number(item: &str) -> Option<&'static str> {
+    Some(match item {
+        "u8" => "byte",
+        "i8" => "sbyte",
+        "u16" => "ushort",
+        "i16" => "short",
+        "u32" => "uint",
+        "i32" => "int",
+        "u64" => "ulong",
+        "i64" => "long",
+        "usize" => "UIntPtr",
+        "isize" => "IntPtr",
+        "f32" => "float",
+        "f64" => "double",
+        _ => return None,
+    })
+}
+
+/// A typed overload for every function that takes a borrowed read-only slice (`U8VecRef`,
+/// `TessellatedSvgNodeVecRef`): the slice is a C# array. An array of numbers is pinned for the
+/// call; an array of classes is copied (their native values) into one native buffer for the call,
+/// and the classes keep their memory. The engine only reads the slice during the call.
+fn emit_slice_overload(
+    builder: &mut CodeBuilder,
+    class_name: &str,
+    func: &FunctionDef,
+    ir: &CodegenIR,
+) {
+    if func.kind.is_trait_function() {
+        return;
+    }
+    let user_args = cs_user_args(func);
+    if !user_args.iter().any(|a| borrowed_slice_items(a, ir).is_some()) {
+        return;
+    }
+    let marshal = "global::System.Runtime.InteropServices.Marshal";
+    let mut params = Vec::new();
+    let mut call = Vec::new();
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for a in &user_args {
+        let name = sanitize_identifier(&a.name);
+        let stem = name.trim_start_matches('@').to_string();
+        let slice_ty = format!("Az{}", a.type_name.trim());
+        match borrowed_slice_items(a, ir) {
+            Some(VecItems::Prim(item)) => {
+                let Some(number) = cs_slice_number(&item) else {
+                    return;
+                };
+                params.push(format!("{}[] {}", number, name));
+                before.push(format!(
+                    "var __{stem}_pin = global::System.Runtime.InteropServices.GCHandle.Alloc({name}, \
+                     global::System.Runtime.InteropServices.GCHandleType.Pinned);"
+                ));
+                call.push(format!(
+                    "new {slice_ty} {{ ptr = __{stem}_pin.AddrOfPinnedObject(), len = (UIntPtr){name}.Length }}"
+                ));
+                after.push(format!("__{stem}_pin.Free();"));
+            }
+            Some(VecItems::Wrapper(item)) => {
+                let ffi_item = format!("Az{}", item);
+                params.push(format!("{}[] {}", sanitize_class_name(&item), name));
+                before.push(format!(
+                    "var __{stem}_sz = {marshal}.SizeOf<{ffi_item}>();"
+                ));
+                before.push(format!(
+                    "var __{stem}_buf = {marshal}.AllocHGlobal(global::System.Math.Max(1, {name}.Length * __{stem}_sz));"
+                ));
+                before.push(format!(
+                    "for (var __{stem}_i = 0; __{stem}_i < {name}.Length; __{stem}_i++) \
+                     {marshal}.StructureToPtr({name}[__{stem}_i].Raw, \
+                     global::System.IntPtr.Add(__{stem}_buf, __{stem}_i * __{stem}_sz), false);"
+                ));
+                call.push(format!(
+                    "new {slice_ty} {{ ptr = __{stem}_buf, len = (UIntPtr){name}.Length }}"
+                ));
+                after.push(format!("{marshal}.FreeHGlobal(__{stem}_buf);"));
+                after.push(format!("global::System.GC.KeepAlive({name});"));
+            }
+            _ => {
+                params.push(format!("{} {}", cs_param_type(a, ir), name));
+                call.push(name);
+            }
+        }
+    }
+    let is_static = matches!(
+        func.kind,
+        FunctionKind::Constructor | FunctionKind::StaticMethod | FunctionKind::Default
+    );
+    let ret = cs_displayed_return(class_name, func, ir);
+    let method = idiomatic_method_name(&func.method_name);
+    builder.line(&format!(
+        "/// <summary>{} with the borrowed slice arguments as C# arrays; the engine reads them \
+         during the call only.</summary>",
+        method
+    ));
+    builder.line(&format!(
+        "public {}{} {}({})",
+        if is_static { "static " } else { "" },
+        ret,
+        method,
+        params.join(", ")
+    ));
+    builder.line("{");
+    builder.indent();
+    for l in &before {
+        builder.line(l);
+    }
+    builder.line("try");
+    builder.line("{");
+    builder.indent();
+    let invoke = format!("{}({})", method, call.join(", "));
+    if ret == "void" {
+        builder.line(&format!("{};", invoke));
+    } else {
+        builder.line(&format!("return {};", invoke));
+    }
+    builder.dedent();
+    builder.line("}");
+    builder.line("finally");
+    builder.line("{");
+    builder.indent();
+    for l in &after {
+        builder.line(l);
+    }
+    builder.dedent();
+    builder.line("}");
+    builder.dedent();
+    builder.line("}");
+    builder.blank();
+}
+
+/// The return type a wrapper method declares: the class itself, a wrapper
+/// class (owning or a value type), an Option's nullable, a Result's Ok type,
+/// or the FFI type.
 fn cs_displayed_return(class_name: &str, func: &FunctionDef, ir: &CodegenIR) -> String {
     let return_cs = func
         .return_type
@@ -2311,7 +2715,7 @@ fn cs_displayed_return(class_name: &str, func: &FunctionDef, ir: &CodegenIR) -> 
             .return_type
             .as_deref()
             .map(str::trim)
-            .filter(|r| is_owning_wrapper(r, ir))
+            .filter(|r| has_wrapper_class(r, ir))
         {
             return r.to_string();
         }
@@ -2551,16 +2955,18 @@ fn emit_wrapper_method(
 
     let idiom = classify_return(func, ir);
 
-    // Auto-wrap non-self OWNING wrapper-class returns (the caller now
-    // owns the bytes and must be able to Dispose them); value types are
-    // returned as raw structs.
+    // Auto-wrap non-self wrapper-class returns: an owning type, so the
+    // caller can Dispose the bytes it now owns, and a value type, so the
+    // methods of its class can be called on the result
+    // (`info.GetBounds().GetPhysicalSize()`). A wrapper converts back to
+    // the raw struct implicitly where a method takes the plain value.
     let returns_wrapper_other: Option<String> = if returns_self {
         None
     } else if matches!(idiom, ReturnIdiom::Plain) {
         func.return_type
             .as_deref()
             .map(|r| r.trim())
-            .filter(|r| is_owning_wrapper(r, ir))
+            .filter(|r| has_wrapper_class(r, ir))
             .map(|r| r.to_string())
     } else {
         None
