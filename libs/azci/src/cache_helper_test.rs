@@ -11,15 +11,16 @@ use super::*;
 /// A helper keeps the pool list for ten minutes.
 const LONG: Duration = Duration::from_secs(600);
 
-/// A folder of this test run. Its name is short: the path of a Unix socket is limited to about 100 bytes.
+/// A folder of this test run, as a path from the package folder (where cargo runs the tests). The path of a Unix socket is limited
+/// to about 100 bytes, and a path from the package folder keeps the socket short in a checkout of any depth.
 fn folder(name: &str) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut hasher);
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/h{:08x}-{}", hasher.finish() as u32, std::process::id()));
+    let folder = PathBuf::from(format!("../../target/h{:08x}-{}", hasher.finish() as u32, std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    folder.canonicalize().unwrap()
+    folder
 }
 
 /// A host that keeps connections open, counts them and the requests, and answers the pool list with an ETag.
