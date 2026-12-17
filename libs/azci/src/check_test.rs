@@ -983,3 +983,52 @@ fn local_actions_are_read_three_levels_deep_and_the_next_one_is_told() {
     }
     assert!(report.findings.iter().all(|f| f.what != "ls"), "the step of the last action is left unread");
 }
+
+const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
+
+fn script_finding<'a>(report: &'a Report, program: &str) -> &'a Finding {
+    report.findings.iter().find(|f| f.what == program && f.kind == Need::Script && f.verdict == Verdict::Missing).unwrap_or_else(|| panic!("no multi-line finding for {program}: {:?}", report.findings))
+}
+
+#[test]
+fn the_multi_line_python3_and_ruby_steps_of_rust_yml_are_blockers_that_name_the_program_and_the_fix() {
+    let workflow = workflow::read(MULTI_LINE_STEPS, "multi.yml", &Options::default()).unwrap();
+    let report = check(&workflow, &sample(), None);
+    let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &sample(), None);
+    for (job, program) in [("test_lib_e2e_build", "python3"), ("rubygems", "ruby")] {
+        let found = script_finding(&report, program);
+        assert_eq!(found.cell, job);
+        assert_eq!(found.step, Some(0));
+        assert_eq!(found.note, format!("a multi-line argument of {program} is cut at the first line in the WASM lane"));
+        assert_eq!(report.jobs[job], Verdict::Missing);
+        assert_eq!(report.steps_wasm[job][0].wasm, Wasm::No, "{job}");
+        let judged = verdicts.jobs.iter().find(|v| v.job == job).unwrap();
+        assert_eq!(judged.lane, verdict::Lane::Tool, "{job}");
+        let blocker = judged.blockers.iter().find(|b| b.why.contains("multi-line argument")).unwrap_or_else(|| panic!("{job}: {:?}", judged.blockers));
+        assert_eq!(blocker.step, Some(0));
+        assert!(blocker.fix.contains(program) && blocker.fix.contains("heredoc") && blocker.fix.contains("native node"), "{}", blocker.fix);
+    }
+}
+
+#[test]
+fn a_script_in_one_line_a_heredoc_a_builtin_and_a_made_text_keep_their_lines_whole_and_pass_the_check() {
+    let report = of("      - run: python3 -c 'print(1)'
+      - run: |
+          python3 - <<'PY'
+          import sys
+          print(1)
+          PY
+      - run: |
+          echo \"one
+          two\"
+          printf 'a
+          b\\n'
+      - run: |
+          x=\"$(printf '%s' foo |
+            tr a-z A-Z)\"
+          python3 -c \"$x\"
+          python3 \\
+            -c 'print(2)'
+");
+    assert!(report.findings.iter().all(|f| !(f.kind == Need::Script && f.verdict == Verdict::Missing)), "{:?}", report.findings);
+}
