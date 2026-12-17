@@ -5,8 +5,7 @@ const Allocator = std.mem.Allocator;
 
 const row_count = 1000000;
 const row_height = 22;
-const visible_rows = 60;
-const page_rows = 25;
+const visible_rows = 48;
 const col_width = 92;
 const head_width = 52;
 
@@ -26,14 +25,16 @@ const regions = [_][]const u8{
 };
 
 const corner_css = std.fmt.comptimePrint(
-    "width:{0d}px;min-width:{0d}px;height:24px;" ++
+    "box-sizing:border-box;" ++
+        "width:{0d}px;min-width:{0d}px;height:24px;" ++
         "line-height:24px;border-right:1px solid #9aa2ae;" ++
         "background:#d3d8e0;",
     .{head_width},
 );
 
 const title_css = std.fmt.comptimePrint(
-    "width:{0d}px;min-width:{0d}px;height:24px;" ++
+    "box-sizing:border-box;" ++
+        "width:{0d}px;min-width:{0d}px;height:24px;" ++
         "line-height:24px;padding-left:6px;font-size:11px;" ++
         "font-weight:bold;color:#33404f;overflow:hidden;" ++
         "border-right:1px solid #9aa2ae;",
@@ -41,7 +42,8 @@ const title_css = std.fmt.comptimePrint(
 );
 
 const number_css = std.fmt.comptimePrint(
-    "width:{0d}px;min-width:{0d}px;height:{1d}px;" ++
+    "box-sizing:border-box;" ++
+        "width:{0d}px;min-width:{0d}px;height:{1d}px;" ++
         "line-height:{1d}px;text-align:center;" ++
         "font-size:11px;color:#444444;background:#eceff4;" ++
         "border-right:1px solid #b6bcc6;" ++
@@ -59,7 +61,8 @@ fn rowCss(comptime band: []const u8) []const u8 {
 
 fn cellCss(comptime alignment: []const u8) []const u8 {
     return std.fmt.comptimePrint(
-        "width:{0d}px;min-width:{0d}px;height:{1d}px;" ++
+        "box-sizing:border-box;" ++
+            "width:{0d}px;min-width:{0d}px;height:{1d}px;" ++
             "line-height:{1d}px;padding-left:6px;" ++
             "padding-right:6px;font-size:12px;color:#1f2933;" ++
             "text-align:{2s};overflow:hidden;" ++
@@ -74,23 +77,14 @@ const odd_css = rowCss("#f6f8fb");
 const left_css = cellCss("left");
 const right_css = cellCss("right");
 
+const sheet_width: f32 =
+    head_width + col_labels.len * col_width;
+
 const Sheet = struct {
-    first_row: u32 = 0,
+    total_rows: usize,
 };
 
 const Ref = azul.ReflectModel(Sheet).Ref;
-
-fn click() azul.EventFilter.Raw {
-    return azul.EventFilter.hover(
-        azul.C.AzHoverEventFilter_MouseUp,
-    );
-}
-
-fn scroll() azul.EventFilter.Raw {
-    return azul.EventFilter.hover(
-        azul.C.AzHoverEventFilter_Scroll,
-    );
-}
 
 fn hash2(row: u64, col: u64) u32 {
     var h: u32 = @truncate(row * 2654435761 ^ col * 40503);
@@ -152,76 +146,67 @@ fn columnHeader(allocator: Allocator) !azul.Dom {
     return header;
 }
 
-fn sheetRows(allocator: Allocator, first: u32) !azul.Dom {
-    var grid = azul.Dom.createDiv();
-    const end = @min(first + visible_rows, row_count);
-    for (first..end) |index| {
-        const even = index % 2 == 0;
-        var line = azul.Dom.createDiv();
-        line.setCss(if (even) even_css else odd_css);
-        const number = try std.fmt.allocPrint(
-            allocator,
-            "{d}",
-            .{index + 1},
-        );
-        line.addChild(cell(number_css, number));
-        for (0..col_labels.len) |col| {
-            const css = if (col >= 3) right_css else left_css;
-            const text = try cellText(allocator, index, col);
-            line.addChild(cell(css, text));
-        }
-        grid.addChild(line);
-    }
-    return grid;
-}
-
-fn scrollBy(model: Ref, rows: i32) azul.Update {
-    const sheet = model.get();
-    const target = @as(i64, sheet.first_row) + rows;
-    const last = row_count - visible_rows;
-    const clamped = std.math.clamp(target, 0, last);
-    const first: u32 = @intCast(clamped);
-    if (first == sheet.first_row) return .DoNothing;
-    sheet.first_row = first;
-    return .RefreshDom;
-}
-
-fn onScroll(model: Ref, info: azul.CallbackInfo) azul.Update {
-    var wheel = info;
-    const root = azul.DomId.createDefault();
-    const first = azul.NodeId.create(0);
-    const delta = wheel.getScrollDelta(root, first) orelse
-        return .DoNothing;
-    if (delta.getY() > 0) return scrollBy(model, -page_rows);
-    return scrollBy(model, page_rows);
-}
-
-fn onPageDown(model: Ref, _: azul.CallbackInfo) azul.Update {
-    return scrollBy(model, page_rows);
-}
-
-fn onPageUp(model: Ref, _: azul.CallbackInfo) azul.Update {
-    return scrollBy(model, -page_rows);
-}
-
-fn pagerButton(
-    label: []const u8,
-    model: Ref,
-    callback: anytype,
-) azul.Dom {
-    var div = cell(
-        "padding:2px 10px;margin-right:6px;" ++
-            "background:#ffffff;color:#33404f;" ++
-            "border:1px solid #b6bcc6;font-size:11px;" ++
-            "cursor:pointer;",
-        label,
+fn sheetRow(allocator: Allocator, index: usize) !azul.Dom {
+    const even = index % 2 == 0;
+    var line = azul.Dom.createDiv();
+    line.setCss(if (even) even_css else odd_css);
+    const number = try std.fmt.allocPrint(
+        allocator,
+        "{d}",
+        .{index + 1},
     );
-    div.addCallback(click(), model.clone(), callback);
-    return div;
+    line.addChild(cell(number_css, number));
+    for (0..col_labels.len) |col| {
+        const css = if (col >= 3) right_css else left_css;
+        const text = try cellText(allocator, index, col);
+        line.addChild(cell(css, text));
+    }
+    return line;
+}
+
+fn logicalRect(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) azul.LogicalRect {
+    return azul.LogicalRect.create(
+        azul.LogicalPosition.create(x, y),
+        azul.LogicalSize.create(width, height),
+    );
+}
+
+fn renderRows(
+    model: Ref,
+    info: azul.VirtualViewCallbackInfo,
+) !azul.VirtualViewReturn {
+    const total = model.get().total_rows;
+    const scroll_y = @max(info.getScrollOffset().getY(), 0.0);
+    const offset: usize = @intFromFloat(scroll_y / row_height);
+    const first = @min(offset, total - 1);
+    const count = @min(visible_rows, total - first);
+
+    const page = std.heap.page_allocator;
+    var arena = std.heap.ArenaAllocator.init(page);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var rows = azul.Dom.createDiv();
+    for (first..first + count) |index| {
+        rows.addChild(try sheetRow(allocator, index));
+    }
+
+    const top: f32 = @floatFromInt(first * row_height);
+    const band: f32 = @floatFromInt(count * row_height);
+    const whole: f32 = @floatFromInt(total * row_height);
+    return azul.VirtualViewReturn.withDom(
+        rows,
+        logicalRect(0.0, top, sheet_width, band),
+        logicalRect(0.0, 0.0, sheet_width, whole),
+    );
 }
 
 fn layout(model: Ref, _: azul.LayoutCallbackInfo) !azul.Dom {
-    const first = model.get().first_row;
     const page = std.heap.page_allocator;
     var arena = std.heap.ArenaAllocator.init(page);
     defer arena.deinit();
@@ -237,29 +222,22 @@ fn layout(model: Ref, _: azul.LayoutCallbackInfo) !azul.Dom {
         ),
     );
 
-    var viewport = azul.Dom.createDiv();
+    var viewport = azul.Dom.createVirtualView(
+        model.clone(),
+        renderRows,
+    );
     viewport.setCss(
-        "flex-grow:1;overflow-y:auto;overflow-x:hidden;" ++
-            "background:#ffffff;",
+        "display:flex;flex-grow:1;overflow-y:auto;" ++
+            "overflow-x:hidden;background:#ffffff;",
     );
-    viewport.addCallback(scroll(), model.clone(), onScroll);
-    viewport.addChild(try sheetRows(allocator, first));
 
-    const range = try std.fmt.allocPrint(
-        allocator,
-        "rows {d} - {d} of {d}",
-        .{ first + 1, first + visible_rows, row_count },
-    );
-    var status = azul.Dom.createDiv();
-    status.setCss(
-        "display:flex;flex-direction:row;align-items:center;" ++
-            "padding:4px 12px;background:#f1f3f6;" ++
+    const status = cell(
+        "padding:4px 12px;background:#f1f3f6;" ++
             "border-top:1px solid #c9ced6;color:#55606e;" ++
             "font-size:11px;",
+        "Ready   -   only the visible band of cells " ++
+            "exists in the DOM",
     );
-    status.addChild(pagerButton("Prev", model, onPageUp));
-    status.addChild(pagerButton("Next", model, onPageDown));
-    status.addChild(azul.Dom.createPWithText(range));
 
     var body = azul.Dom.createBody();
     body.setCss(
@@ -275,8 +253,18 @@ fn layout(model: Ref, _: azul.LayoutCallbackInfo) !azul.Dom {
 }
 
 pub fn main() void {
-    const window = azul.WindowCreateOptions.create(layout);
+    var window = azul.WindowCreateOptions.create(layout);
+    var state = window.getWindowState();
+    state.setTitle("Infinity - 1M row spreadsheet");
+    var size = state.getSize();
+    size.setDimensions(
+        azul.LogicalSize.create(sheet_width + 18.0, 620.0),
+    );
+    state.setSize(size);
+    window.setWindowState(state);
+
     const config = azul.AppConfig.create();
-    var app = azul.App.create(Sheet{}, config);
+    const sheet = Sheet{ .total_rows = row_count };
+    var app = azul.App.create(sheet, config);
     app.run(window);
 }

@@ -8,10 +8,10 @@ uses
 const
   RowCount = 1000000;
   RowHeight = 22;
-  VisibleRows = 60;
+  VisibleRows = 48;
   ColWidth = 92;
   RowHeadWidth = 52;
-  Page = 25;
+  SheetWidth = RowHeadWidth + 12 * ColWidth;
 
   ColLabels: array[0..11] of string = (
     'A', 'B', 'C', 'D', 'E', 'F',
@@ -29,9 +29,11 @@ const
     'display:flex;flex-direction:row;background:#dfe3ea;' +
     'border-bottom:1px solid #9aa2ae;';
   CornerCss =
+    'box-sizing:border-box;' +
     'width:%dpx;min-width:%dpx;height:24px;line-height:24px;' +
     'border-right:1px solid #9aa2ae;background:#d3d8e0;';
   HeadCellCss =
+    'box-sizing:border-box;' +
     'width:%dpx;min-width:%dpx;height:24px;line-height:24px;' +
     'padding-left:6px;font-size:11px;font-weight:bold;' +
     'color:#33404f;overflow:hidden;' +
@@ -40,31 +42,31 @@ const
     'display:flex;flex-direction:row;height:%dpx;' +
     'background:%s;';
   RowHeadCss =
+    'box-sizing:border-box;' +
     'width:%dpx;min-width:%dpx;height:%dpx;line-height:%dpx;' +
     'text-align:center;font-size:11px;color:#444444;' +
     'background:#eceff4;border-right:1px solid #b6bcc6;' +
     'border-bottom:1px solid #d7dbe2;';
   DataCellCss =
+    'box-sizing:border-box;' +
     'width:%dpx;min-width:%dpx;height:%dpx;line-height:%dpx;' +
     'padding-left:6px;padding-right:6px;font-size:12px;' +
     'color:#1f2933;text-align:%s;overflow:hidden;' +
     'border-right:1px solid #d7dbe2;' +
     'border-bottom:1px solid #d7dbe2;';
-  PagerCss =
-    'padding:2px 10px;margin-right:6px;background:#ffffff;' +
-    'color:#33404f;border:1px solid #b6bcc6;font-size:11px;' +
-    'cursor:pointer;';
   TitleCss =
     'padding:8px 12px;background:#217346;color:white;' +
     'font-size:13px;font-weight:bold;';
   ViewportCss =
-    'flex-grow:1;overflow-y:auto;overflow-x:hidden;' +
-    'background:#ffffff;';
+    'display:flex;flex-grow:1;overflow-y:auto;' +
+    'overflow-x:hidden;background:#ffffff;';
   StatusCss =
-    'display:flex;flex-direction:row;align-items:center;' +
     'padding:4px 12px;background:#f1f3f6;' +
     'border-top:1px solid #c9ced6;color:#55606e;' +
     'font-size:11px;';
+  StatusText =
+    'Ready   -   only the visible band of cells ' +
+    'exists in the DOM';
   BodyCss =
     'display:flex;flex-direction:column;height:100%;' +
     'margin:0;padding:0;font-family:sans-serif;' +
@@ -73,7 +75,6 @@ const
 type
   TSheetState = class
     TotalRows: Integer;
-    FirstRow: Integer;
   end;
 
 function Hash(Row, Col: Integer): Int64;
@@ -107,14 +108,6 @@ begin
     .AddChild(TDom.P(Text));
 end;
 
-procedure Listen(Node: TDom; Filter: TAzHoverEventFilter;
-  Callback: TAzCallbackFunc<TSheetState>);
-begin
-  Node.WithCallback<TSheetState>(
-    AzEventFilterHover(Filter),
-    Callback);
-end;
-
 function ColumnHeader: TDom;
 var
   Col: Integer;
@@ -144,96 +137,58 @@ begin
         RowHeight, IfThen(Col >= 3, 'right', 'left')])));
 end;
 
-function SheetRows(Model: TSheetState): TDom;
+function LogicalArea(X, Y, Width,
+  Height: Single): TAzLogicalRect;
+begin
+  Result := AzLogicalRectCreate(
+    AzLogicalPositionCreate(X, Y),
+    AzLogicalSizeCreate(Width, Height));
+end;
+
+function RenderRows(Model: TSheetState;
+  Info: TAzVirtualViewCallbackInfo): TVirtualViewReturn;
 var
-  Index, Stop: Integer;
+  ScrollY: Single;
+  First, Count, Index: Integer;
+  Rows: TDom;
 begin
-  Result := TDom.Div_;
-  Stop := Min(Model.FirstRow + VisibleRows, Model.TotalRows);
-  for Index := Model.FirstRow to Stop - 1 do
-    Result.AddChild(SheetRow(Index));
+  ScrollY := Info.scroll_offset.y;
+  if ScrollY < 0 then
+    ScrollY := 0;
+  First := Min(Trunc(ScrollY / RowHeight), Model.TotalRows - 1);
+  Count := Min(VisibleRows, Model.TotalRows - First);
+  Rows := TDom.Div_;
+  for Index := First to First + Count - 1 do
+    Rows.AddChild(SheetRow(Index));
+  Result := TVirtualViewReturn.CreateWithDom(Rows,
+    LogicalArea(0, First * RowHeight, SheetWidth,
+      Count * RowHeight),
+    LogicalArea(0, 0, SheetWidth, Model.TotalRows * RowHeight));
 end;
 
-function ScrollBy(Model: TSheetState; Rows: Integer): TAzUpdate;
-var
-  NewFirst: Integer;
+function SheetView: TDom;
 begin
-  NewFirst := Max(0, Min(Model.TotalRows - VisibleRows,
-    Model.FirstRow + Rows));
-  if NewFirst = Model.FirstRow then
-    Exit(azDoNothing);
-  Model.FirstRow := NewFirst;
-  Result := azRefreshDom;
-end;
-
-function OnScroll(Model: TSheetState;
-  Info: TAzCallbackInfo): TAzUpdate;
-var
-  Root: TAzDomId;
-  Node: TAzNodeId;
-  Delta: TAzOptionLogicalPosition;
-begin
-  Root.inner := 0;
-  Node.inner := 0;
-  Delta := AzCallbackInfoGetScrollDelta(Info, Root, Node);
-  if Delta.Tag = 0 then
-    Exit(azDoNothing);
-  if Delta.Payload_Some.y > 0 then
-    Result := ScrollBy(Model, -Page)
-  else
-    Result := ScrollBy(Model, Page);
-end;
-
-function OnPageDown(Model: TSheetState;
-  Info: TAzCallbackInfo): TAzUpdate;
-begin
-  Result := ScrollBy(Model, Page);
-end;
-
-function OnPageUp(Model: TSheetState;
-  Info: TAzCallbackInfo): TAzUpdate;
-begin
-  Result := ScrollBy(Model, -Page);
-end;
-
-function PagerButton(const Caption: string;
-  Callback: TAzCallbackFunc<TSheetState>): TDom;
-begin
-  Result := TDom.Div_
-    .WithCss(PagerCss)
-    .AddChild(TDom.P(Caption));
-  Listen(Result, TAzHoverEventFilter_MouseUp, Callback);
+  Result := TDom.VirtualView(azul_refany_current,
+    azul_register_virtualviewcallback(
+      TAzVirtualViewCallbackTypedWrapper<TSheetState>
+        .Create(RenderRows)))
+    .WithCss(ViewportCss);
 end;
 
 function Layout(Model: TSheetState;
   Info: TAzLayoutCallbackInfo): TDom;
 var
-  Title, Viewport, Status: TDom;
+  Title: TDom;
 begin
-  Title := TDom.Div_
-    .WithCss(TitleCss)
-    .AddChild(TDom.P(Format('Sheet1  -  %d rows x %d columns',
-      [Model.TotalRows, Length(ColLabels)])));
-
-  Viewport := TDom.Div_
-    .WithCss(ViewportCss)
-    .AddChild(SheetRows(Model));
-  Listen(Viewport, TAzHoverEventFilter_Scroll, OnScroll);
-
-  Status := TDom.Div_
-    .WithCss(StatusCss)
-    .AddChild(PagerButton('Prev', OnPageUp))
-    .AddChild(PagerButton('Next', OnPageDown))
-    .AddChild(TDom.P(Format('rows %d - %d of %d',
-      [Model.FirstRow + 1, Model.FirstRow + VisibleRows,
-       Model.TotalRows])));
+  Title := Cell(Format('Sheet1  -  %d rows x %d columns',
+    [Model.TotalRows, Length(ColLabels)]), TitleCss);
 
   Result := TDom.Body
     .WithCss(BodyCss)
     .AddChild(Title)
     .AddChild(ColumnHeader)
-    .AddChild(Viewport)
-    .AddChild(Status);
+    .AddChild(SheetView)
+    .AddChild(Cell(StatusText, StatusCss));
 end;
 
 var
@@ -244,6 +199,9 @@ begin
   Model.TotalRows := RowCount;
 
   App := TAzApp<TSheetState>.Create(Model, Layout);
+  App.Window.Title := 'Infinity - 1M row spreadsheet';
+  App.Window.Width := SheetWidth + 18;
+  App.Window.Height := 620;
   App.Run;
 
   App.Free;

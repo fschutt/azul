@@ -1,12 +1,11 @@
 open Azul
 
-type sheet = { total_rows : int; mutable first_row : int }
+type sheet = { total_rows : int }
 
 let key : sheet RefAny.key = RefAny.key "sheet"
 
 let row_count = 1_000_000
-let visible_rows = 60
-let page = 25
+let visible_rows = 48
 let col_width = 92
 let row_head_width = 52
 let row_height = 22
@@ -24,21 +23,12 @@ let products =
 
 let regions = [ "North"; "South"; "East"; "West"; "Central" ]
 
-let scroll =
-  EventFilter.hover
-    (HoverEventFilter.to_int HoverEventFilter.Scroll)
-
-let click =
-  EventFilter.hover
-    (HoverEventFilter.to_int HoverEventFilter.MouseUp)
+let sheet_width =
+  row_head_width + (List.length col_labels * col_width)
 
 let css style dom = Dom.with_css dom style
 
 let children kids dom = List.fold_left Dom.with_child dom kids
-
-let on_event filter s callback dom =
-  let data, f = RefAny.bind key s callback in
-  Dom.with_callback dom filter data f
 
 let hash2 row col =
   let mixed = (row * 2654435761) lxor (col * 40503) in
@@ -63,7 +53,8 @@ let cell text style =
 let head_cell text =
   cell text
     (Printf.sprintf
-       "width:%dpx;min-width:%dpx;height:24px;line-height:24px;\
+       "box-sizing:border-box;\
+        width:%dpx;min-width:%dpx;height:24px;line-height:24px;\
         border-right:1px solid #9aa2ae;background:#d3d8e0;"
        row_head_width row_head_width)
 
@@ -71,7 +62,8 @@ let title_cell label title =
   cell
     (Printf.sprintf "%s   %s" label title)
     (Printf.sprintf
-       "width:%dpx;min-width:%dpx;height:24px;line-height:24px;\
+       "box-sizing:border-box;\
+        width:%dpx;min-width:%dpx;height:24px;line-height:24px;\
         padding-left:6px;font-size:11px;font-weight:bold;\
         color:#33404f;overflow:hidden;\
         border-right:1px solid #9aa2ae;"
@@ -90,7 +82,8 @@ let row_number row =
   cell
     (string_of_int (row + 1))
     (Printf.sprintf
-       "width:%dpx;min-width:%dpx;height:%dpx;line-height:%dpx;\
+       "box-sizing:border-box;\
+        width:%dpx;min-width:%dpx;height:%dpx;line-height:%dpx;\
         text-align:center;font-size:11px;color:#444444;\
         background:#eceff4;border-right:1px solid #b6bcc6;\
         border-bottom:1px solid #d7dbe2;"
@@ -101,7 +94,8 @@ let data_cell row col =
   cell
     (cell_text row col)
     (Printf.sprintf
-       "width:%dpx;min-width:%dpx;height:%dpx;line-height:%dpx;\
+       "box-sizing:border-box;\
+        width:%dpx;min-width:%dpx;height:%dpx;line-height:%dpx;\
         padding-left:6px;padding-right:6px;font-size:12px;\
         color:#1f2933;text-align:%s;overflow:hidden;\
         border-right:1px solid #d7dbe2;\
@@ -121,79 +115,54 @@ let sheet_row row =
           row_height band)
   |> children (row_number row :: cells)
 
-let sheet_rows s =
-  let last = min (s.first_row + visible_rows) s.total_rows in
-  let rows =
-    List.init (last - s.first_row)
-      (fun i -> sheet_row (s.first_row + i))
-  in
-  Dom.create_div () |> children rows
-
-let scroll_by s rows =
-  let limit = s.total_rows - visible_rows in
-  let next = max 0 (min limit (s.first_row + rows)) in
-  if next = s.first_row then Update.DoNothing
-  else begin
-    s.first_row <- next;
-    Update.RefreshDom
-  end
-
-let on_scroll s info =
-  let delta =
-    CallbackInfo.get_scroll_delta info (DomId.create_default ())
-      (NodeId.create (Unsigned.Size_t.of_int 0))
-  in
-  match delta with
-  | None -> Update.DoNothing
-  | Some position ->
-      let up = LogicalPosition.get_y position > 0.0 in
-      scroll_by s (if up then -page else page)
-
-let on_page_down s _ = scroll_by s page
-let on_page_up s _ = scroll_by s (-page)
-
-let pager_button text s callback =
+let sheet_rows first count =
   Dom.create_div ()
-  |> css
-       "padding:2px 10px;margin-right:6px;background:#ffffff;\
-        color:#33404f;border:1px solid #b6bcc6;\
-        font-size:11px;cursor:pointer;"
-  |> children [ Dom.p text ]
-  |> on_event click s callback
+  |> children (List.init count (fun i -> sheet_row (first + i)))
+
+let rect x y width height =
+  LogicalRect.create
+    ~origin:(LogicalPosition.create x y)
+    ~size:(LogicalSize.create width height)
+    ()
+
+let render_rows s info =
+  let offset = VirtualViewCallbackInfo.get_scroll_offset info in
+  let scroll_y = Float.max 0.0 (LogicalPosition.get_y offset) in
+  let first =
+    min
+      (int_of_float (scroll_y /. float_of_int row_height))
+      (s.total_rows - 1)
+  in
+  let count = min visible_rows (s.total_rows - first) in
+  let width = float_of_int sheet_width in
+  let height rows = float_of_int (rows * row_height) in
+  VirtualViewReturn.with_dom
+    (sheet_rows first count)
+    (rect 0.0 (height first) width (height count))
+    (rect 0.0 0.0 width (height s.total_rows))
 
 let layout s (_ : LayoutCallbackInfo.t) =
   let title =
-    Dom.create_div ()
-    |> css
-         "padding:8px 12px;background:#217346;color:white;\
-          font-size:13px;font-weight:bold;"
-    |> children
-         [ Dom.p
-             (Printf.sprintf "Sheet1  -  %d rows x %d columns"
-                s.total_rows (List.length col_labels)) ]
+    cell
+      (Printf.sprintf "Sheet1  -  %d rows x %d columns"
+         s.total_rows (List.length col_labels))
+      "padding:8px 12px;background:#217346;color:white;\
+       font-size:13px;font-weight:bold;"
   in
   let viewport =
-    Dom.create_div ()
+    let data, render = RefAny.bind key s render_rows in
+    Dom.create_virtual_view data render
     |> css
-         "flex-grow:1;overflow-y:auto;overflow-x:hidden;\
-          background:#ffffff;"
-    |> on_event scroll s on_scroll
-    |> children [ sheet_rows s ]
+         "display:flex;flex-grow:1;overflow-y:auto;\
+          overflow-x:hidden;background:#ffffff;"
   in
   let status =
-    Dom.create_div ()
-    |> css
-         "display:flex;flex-direction:row;align-items:center;\
-          padding:4px 12px;background:#f1f3f6;\
-          border-top:1px solid #c9ced6;color:#55606e;\
-          font-size:11px;"
-    |> children
-         [ pager_button "Prev" s on_page_up;
-           pager_button "Next" s on_page_down;
-           Dom.p
-             (Printf.sprintf "rows %d - %d of %d"
-                (s.first_row + 1) (s.first_row + visible_rows)
-                s.total_rows) ]
+    cell
+      "Ready   -   only the visible band of cells exists in \
+       the DOM"
+      "padding:4px 12px;background:#f1f3f6;\
+       border-top:1px solid #c9ced6;color:#55606e;\
+       font-size:11px;"
   in
   let header = column_header () in
   Dom.body ~children:[ title; header; viewport; status ]
@@ -202,11 +171,21 @@ let layout s (_ : LayoutCallbackInfo.t) =
         margin:0;padding:0;font-family:sans-serif;\
         background:#ffffff;"
 
+let titled title width height window =
+  WindowCreateOptions.update_window_state window (fun state ->
+      FullWindowState.set_title state title;
+      FullWindowState.update_size state (fun size ->
+          let dimensions = LogicalSize.create width height in
+          WindowSize.set_dimensions size dimensions))
+
 let () =
-  let sheet = { total_rows = row_count; first_row = 0 } in
+  let sheet = { total_rows = row_count } in
   let data = RefAny.upcast key sheet in
   let layout = RefAny.lift key layout in
   let window = WindowCreateOptions.create ~layout () in
+  titled "Infinity - 1M row spreadsheet"
+    (float_of_int (sheet_width + 18))
+    620.0 window;
   let app_config = AppConfig.create () in
   let app = App.create ~data ~app_config () in
   App.run app window

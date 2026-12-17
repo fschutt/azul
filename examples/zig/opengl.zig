@@ -1,126 +1,278 @@
 const std = @import("std");
 const azul = @import("azul.zig");
 
+const C = azul.C;
+const Node = azul.TessellatedSvgNode;
+const GpuNode = azul.TessellatedGPUSvgNode;
+const Allocator = std.mem.Allocator;
+
+const data_path = "../assets/testdata.json";
+const max_bytes = 16 * 1024 * 1024;
+
+const body_css =
+    "background: linear-gradient(blue, black); padding: 10px;";
+
+const image_css =
+    "flex-grow: 1; border-radius: 50px; " ++
+    "box-sizing: border-box; box-shadow: 0px 0px 10px black;";
+
+const button_css = "margin-top: 50px; margin-left: 50px;";
+
+const no_bytes = [1]u8{0};
+
+const Dataset = struct {
+    coordinates: [][][][2]f32,
+};
+
 const State = struct {
     rotation_deg: f32 = 0.0,
-    step_deg: f32 = 15.0,
+    fill_to_upload: ?Node = null,
+    stroke_to_upload: ?Node = null,
+    fill_buffer: ?GpuNode = null,
+    stroke_buffer: ?GpuNode = null,
 };
 
 const Ref = azul.ReflectModel(State).Ref;
 
-fn click() azul.EventFilter.Raw {
-    return azul.EventFilter.hover(
-        azul.C.AzHoverEventFilter_MouseUp,
+fn layout(model: Ref, _: azul.LayoutCallbackInfo) azul.Dom {
+    var callback =
+        azul.RenderImageCallback.create(renderTexture);
+    const source = azul.ImageRef.callback(
+        callback.toCore(),
+        model.clone(),
     );
-}
+    var image = azul.Dom.createImage(source);
+    image.setCss(image_css);
 
-fn text(css: []const u8, content: []const u8) azul.Dom {
-    const paragraph = azul.Dom.createPWithText(content);
-    var div = azul.Dom.createDiv();
-    div.setCss(css);
-    div.addChild(paragraph);
-    return div;
-}
-
-fn button(
-    label: []const u8,
-    model: Ref,
-    callback: anytype,
-) azul.Dom {
-    var div = text(
-        "padding:6px 14px;margin-right:8px;" ++
-            "background:#2d3f5e;color:white;" ++
-            "border:1px solid #4a6a9e;font-size:12px;" ++
-            "cursor:pointer;",
-        label,
+    var button = azul.Button.create(
+        "Button drawn on top of OpenGL!",
     );
-    div.addCallback(click(), model.clone(), callback);
-    return div;
-}
-
-fn onRotate(model: Ref, _: azul.CallbackInfo) azul.Update {
-    const state = model.get();
-    state.rotation_deg =
-        @mod(state.rotation_deg + state.step_deg, 360.0);
-    return .RefreshDom;
-}
-
-fn onFaster(model: Ref, _: azul.CallbackInfo) azul.Update {
-    const state = model.get();
-    state.step_deg = @min(90.0, state.step_deg + 5.0);
-    return .RefreshDom;
-}
-
-fn onSlower(model: Ref, _: azul.CallbackInfo) azul.Update {
-    const state = model.get();
-    state.step_deg = @max(5.0, state.step_deg - 5.0);
-    return .RefreshDom;
-}
-
-fn layout(model: Ref, _: azul.LayoutCallbackInfo) !azul.Dom {
-    const state = model.get();
-    const page = std.heap.page_allocator;
-    var arena = std.heap.ArenaAllocator.init(page);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const title = text(
-        "color:white;font-size:22px;margin-bottom:16px;",
-        "OpenGL Integration Demo",
-    );
-
-    var quad = azul.Dom.createDiv();
-    quad.setCss(try std.fmt.allocPrint(
-        allocator,
-        "width:160px;height:160px;background:#39c0ed;" ++
-            "border-radius:12px;" ++
-            "box-shadow:0px 0px 24px rgba(0,0,0,0.6);" ++
-            "transform:rotate({d:.0}deg);",
-        .{state.rotation_deg},
-    ));
-
-    var stage = azul.Dom.createDiv();
-    stage.setCss(
-        "flex-grow:1;min-height:280px;border-radius:10px;" ++
-            "background:#222222;display:flex;" ++
-            "align-items:center;justify-content:center;" ++
-            "margin-bottom:16px;",
-    );
-    stage.addChild(quad);
-
-    const readout = text(
-        "color:#9fb0c4;font-size:12px;",
-        try std.fmt.allocPrint(
-            allocator,
-            "{d:.0} deg   step {d:.0} deg",
-            .{ state.rotation_deg, state.step_deg },
-        ),
-    );
-
-    var controls = azul.Dom.createDiv();
-    controls.setCss(
-        "display:flex;flex-direction:row;align-items:center;",
-    );
-    controls.addChild(button("Rotate", model, onRotate));
-    controls.addChild(button("Faster", model, onFaster));
-    controls.addChild(button("Slower", model, onSlower));
-    controls.addChild(readout);
+    var button_dom = button.dom();
+    button_dom.setCss(button_css);
+    image.addChild(button_dom);
 
     var body = azul.Dom.createBody();
-    body.setCss(
-        "display:flex;flex-direction:column;height:100%;" ++
-            "padding:20px;background:#16213e;" ++
-            "font-family:sans-serif;",
-    );
-    body.addChild(title);
-    body.addChild(stage);
-    body.addChild(controls);
+    body.setCss(body_css);
+    body.addChild(image);
     return body;
 }
 
-pub fn main() void {
-    const window = azul.WindowCreateOptions.create(layout);
+fn nullImage(size: C.AzPhysicalSizeU32) azul.ImageRef {
+    return azul.ImageRef.nullImage(
+        size.width,
+        size.height,
+        C.AzRawImageFormat_R8,
+        C.AzU8VecRef{ .ptr = &no_bytes, .len = 0 },
+    );
+}
+
+fn fillTransforms(rotation_deg: f32) [2]C.AzStyleTransform {
+    const origin = C.AzStyleTransformTranslate2D{
+        .x = azul.PixelValue.percent(50.0).inner,
+        .y = azul.PixelValue.percent(50.0).inner,
+    };
+    return .{
+        azul.StyleTransform.translate(origin),
+        azul.StyleTransform.rotate(
+            azul.AngleValue.deg(rotation_deg),
+        ),
+    };
+}
+
+fn strokeTransforms(rotation_deg: f32) [1]C.AzStyleTransform {
+    return .{azul.StyleTransform.rotate(
+        azul.AngleValue.deg(rotation_deg),
+    )};
+}
+
+fn drawScene(
+    state: *State,
+    info: *azul.RenderImageCallbackInfo,
+    size: C.AzPhysicalSizeU32,
+) ?azul.ImageRef {
+    const gl = info.getGlContext() orelse return null;
+    var fill = state.fill_buffer orelse return null;
+    var stroke = state.stroke_buffer orelse return null;
+    const rotation_deg = state.rotation_deg;
+
+    var texture = azul.Texture.allocateRgba8(
+        &gl,
+        size,
+        azul.ColorU.fromStr("#ffffffef"),
+    );
+    texture.clear();
+
+    _ = fill.draw(
+        &texture,
+        size,
+        azul.ColorU.fromStr("#cc00cc"),
+        fillTransforms(rotation_deg),
+    );
+    _ = stroke.draw(
+        &texture,
+        size,
+        azul.ColorU.fromStr("#158DE3"),
+        strokeTransforms(rotation_deg),
+    );
+    _ = texture.applyFxaa();
+
+    return azul.ImageRef.glTexture(texture);
+}
+
+fn renderTexture(
+    model: Ref,
+    info: azul.RenderImageCallbackInfo,
+) azul.ImageRef {
+    var request = info;
+    var bounds = request.getBounds();
+    const size = bounds.getPhysicalSize();
+    return drawScene(model.get(), &request, size) orelse
+        nullImage(size);
+}
+
+fn take(slot: *?Node) ?Node {
+    const node = slot.*;
+    slot.* = null;
+    return node;
+}
+
+fn animate(
+    model: Ref,
+    _: azul.TimerCallbackInfo,
+) azul.TimerCallbackReturn {
+    model.get().rotation_deg += 1.0;
+    return azul.TimerCallbackReturn.create(
+        C.AzUpdate_RefreshDom,
+        C.AzTerminateTimer_Continue,
+    );
+}
+
+fn startupWindow(
+    model: Ref,
+    info: azul.CallbackInfo,
+) azul.Update {
+    var window = info;
+    const state = model.get();
+    const fill = take(&state.fill_to_upload) orelse
+        return .DoNothing;
+    const stroke = take(&state.stroke_to_upload) orelse
+        return .DoNothing;
+    const gl = window.getGlContext() orelse return .DoNothing;
+
+    state.fill_buffer = GpuNode.create(fill, &gl);
+    state.stroke_buffer = GpuNode.create(stroke, &gl);
+
+    const timer = azul.Timer.create(
+        model.clone(),
+        animate,
+        window.getSystemTimeFn(),
+    );
+    window.addTimer(azul.TimerId.unique(), timer);
+    return .DoNothing;
+}
+
+fn project(point: [2]f32) C.AzSvgPoint {
+    return .{
+        .x = ((point[0] - 13.804483) * 50000.0 + 700.0) * 2.0,
+        .y = ((point[1] - 51.05274) * 50000.0 + 700.0) * 2.0,
+    };
+}
+
+fn ringPath(
+    allocator: Allocator,
+    ring: []const [2]f32,
+) !C.AzSvgPath {
+    const count = ring.len -| 1;
+    const items = try allocator.alloc(
+        C.AzSvgPathElement,
+        count,
+    );
+    for (items, 0..) |*item, index| {
+        item.* = azul.SvgPathElement.line(C.AzSvgLine{
+            .start = project(ring[index]),
+            .end = project(ring[index + 1]),
+        });
+    }
+    return azul.SvgPath.create(items).inner;
+}
+
+fn multiPolygon(
+    allocator: Allocator,
+    dataset: Dataset,
+) !azul.SvgMultiPolygon {
+    const rings = dataset.coordinates[0];
+    const paths = try allocator.alloc(C.AzSvgPath, rings.len);
+    for (paths, rings) |*path, ring| {
+        path.* = try ringPath(allocator, ring);
+    }
+    return azul.SvgMultiPolygon.create(paths);
+}
+
+fn joined(nodes: []C.AzTessellatedSvgNode) Node {
+    return Node.fromNodes(
+        C.AzTessellatedSvgNodeVecRef{
+            .ptr = nodes.ptr,
+            .len = nodes.len,
+        },
+    );
+}
+
+fn loadState(init: std.process.Init) !State {
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const dir = std.Io.Dir.cwd();
+    const limit: std.Io.Limit = .limited(max_bytes);
+    const source = try dir.readFileAlloc(
+        init.io,
+        data_path,
+        allocator,
+        limit,
+    );
+    const datasets = try std.json.parseFromSliceLeaky(
+        []Dataset,
+        allocator,
+        source,
+        .{ .ignore_unknown_fields = true },
+    );
+
+    var stroke_style = azul.SvgStrokeStyle.createDefault();
+    stroke_style.setLineWidth(4.0);
+
+    const fills = try allocator.alloc(
+        C.AzTessellatedSvgNode,
+        datasets.len,
+    );
+    const strokes = try allocator.alloc(
+        C.AzTessellatedSvgNode,
+        datasets.len,
+    );
+    for (datasets, fills, strokes) |dataset, *fill, *stroke| {
+        var polygon = try multiPolygon(allocator, dataset);
+        const fill_style = azul.SvgFillStyle.createDefault();
+        fill.* = polygon.tessellateFill(fill_style).inner;
+        stroke.* = polygon.tessellateStroke(stroke_style).inner;
+    }
+
+    return State{
+        .fill_to_upload = joined(fills),
+        .stroke_to_upload = joined(strokes),
+    };
+}
+
+pub fn main(init: std.process.Init) !void {
+    var window = azul.WindowCreateOptions.create(layout);
+    var state = window.getWindowState();
+    var flags = state.getFlags();
+    flags.setFrame(C.AzWindowFrame_Maximized);
+    state.setFlags(flags);
+    window.setWindowState(state);
+    window.inner.create_callback = azul.OptionCallback.some(
+        azul.Callback.create(startupWindow),
+    );
+
     const config = azul.AppConfig.create();
-    var app = azul.App.create(State{}, config);
+    var app = azul.App.create(try loadState(init), config);
     app.run(window);
 }

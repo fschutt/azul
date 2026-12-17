@@ -1,20 +1,19 @@
 module sheet
-  use azul, only: dom_t, layout_callback_info_t, &
-    callback_info_t, callback_iface, c_int64_t, c_size_t, &
-    dom_id_t, node_id_t, dom_id_createDefault, node_id_create, &
-    AzLogicalPosition, azul_try_get_some, &
+  use azul, only: dom_t, layout_callback_info_t, c_int64_t, &
+    virtual_view_callback_info_t, virtual_view_return_t, &
+    virtual_view_return_with_dom, &
+    virtual_view_return_createDefault, logical_position_t, &
+    logical_rect_t, logical_rect_create, &
+    logical_position_create, logical_size_create, &
     dom_create_body, dom_create_div, dom_create_p_with_text, &
-    az_event_filter_hover, HoverEventFilter_MouseUp, &
-    HoverEventFilter_Scroll, Update_DoNothing, &
-    Update_RefreshDom, AppLogLevel_Error
+    dom_create_virtual_view, AppLogLevel_Error
   implicit none
 
   integer, parameter :: row_count = 1000000
   integer, parameter :: row_height = 22
-  integer, parameter :: visible_rows = 60
+  integer, parameter :: visible_rows = 48
   integer, parameter :: col_width = 92
   integer, parameter :: row_head_width = 52
-  integer, parameter :: page_size = 25
 
   character(len=1), parameter :: col_labels(12) = &
     ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L']
@@ -41,29 +40,29 @@ module sheet
     'text-align:center;font-size:11px;color:#444444;' // &
     'background:#eceff4;border-right:1px solid #b6bcc6;' // &
     'border-bottom:1px solid #d7dbe2;'
-  character(len=*), parameter :: pager_css = &
-    'padding:2px 10px;margin-right:6px;background:#ffffff;' // &
-    'color:#33404f;border:1px solid #b6bcc6;' // &
-    'font-size:11px;cursor:pointer;'
   character(len=*), parameter :: title_css = &
     'padding:8px 12px;background:#217346;color:white;' // &
     'font-size:13px;font-weight:bold;'
   character(len=*), parameter :: viewport_css = &
-    'flex-grow:1;overflow-y:auto;overflow-x:hidden;' // &
-    'background:#ffffff;'
+    'display:flex;flex-grow:1;overflow-y:auto;' // &
+    'overflow-x:hidden;background:#ffffff;'
   character(len=*), parameter :: status_css = &
-    'display:flex;flex-direction:row;align-items:center;' // &
     'padding:4px 12px;background:#f1f3f6;' // &
     'border-top:1px solid #c9ced6;color:#55606e;' // &
     'font-size:11px;'
+  character(len=*), parameter :: status_text = &
+    'Ready   -   only the visible band of cells ' // &
+    'exists in the DOM'
   character(len=*), parameter :: body_css = &
     'display:flex;flex-direction:column;height:100%;' // &
     'margin:0;padding:0;font-family:sans-serif;' // &
     'background:#ffffff;'
 
+  integer, parameter :: sheet_width = &
+    row_head_width + size(col_labels) * col_width
+
   type :: sheet_t
     integer :: total_rows = row_count
-    integer :: first_row = 0
   end type sheet_t
 
 contains
@@ -116,7 +115,8 @@ contains
     integer, intent(in) :: width, height
     character(len=:), allocatable :: css
 
-    css = 'width:' // number(width) // 'px;min-width:' // &
+    css = 'box-sizing:border-box;' // &
+      'width:' // number(width) // 'px;min-width:' // &
       number(width) // 'px;height:' // number(height) // &
       'px;line-height:' // number(height) // 'px;'
   end function box_css
@@ -177,83 +177,79 @@ contains
     end do
   end function sheet_row
 
-  function sheet_rows(state) result(grid)
-    type(sheet_t), intent(in) :: state
+  function sheet_rows(first, count) result(grid)
+    integer, intent(in) :: first, count
     type(dom_t) :: grid
-    integer :: index, last
+    integer :: index
 
     grid = dom_create_div()
-    last = min(state%first_row + visible_rows, state%total_rows)
-    do index = state%first_row, last - 1
+    do index = first, first + count - 1
       call grid%with_child(sheet_row(index))
     end do
   end function sheet_rows
 
-  function pager_button(caption, state, callback) result(node)
-    character(len=*), intent(in) :: caption
-    type(sheet_t), intent(in) :: state
-    procedure(callback_iface) :: callback
-    type(dom_t) :: node
+  function area(top, height) result(rect)
+    real, intent(in) :: top, height
+    type(logical_rect_t) :: rect
 
-    node = dom_create_div()
-    call node%with_css(pager_css)
-    call node%with_child(dom_create_p_with_text(caption))
-    call node%with_callback( &
-      az_event_filter_hover(HoverEventFilter_MouseUp), &
-      state, callback)
-  end function pager_button
+    rect = logical_rect_create( &
+      logical_position_create(0.0, top), &
+      logical_size_create(real(sheet_width), height))
+  end function area
+
+  function first_visible(offset, total) result(first)
+    type(logical_position_t), intent(in) :: offset
+    integer, intent(in) :: total
+    integer :: first
+    real :: scroll_y
+
+    scroll_y = max(offset%get_y(), 0.0)
+    first = min(int(scroll_y / row_height), total - 1)
+  end function first_visible
+
+  function render_rows(model, info) result(rows)
+    class(*), intent(inout) :: model
+    type(virtual_view_callback_info_t), intent(inout) :: info
+    type(virtual_view_return_t) :: rows
+    type(logical_position_t) :: offset
+    integer :: first, count
+    real :: top, height, total
+
+    select type (model)
+    type is (sheet_t)
+      offset = info%get_scroll_offset()
+      first = first_visible(offset, model%total_rows)
+      count = min(visible_rows, model%total_rows - first)
+      top = real(first * row_height)
+      height = real(count * row_height)
+      total = real(model%total_rows * row_height)
+      rows = virtual_view_return_with_dom( &
+        sheet_rows(first, count), area(top, height), &
+        area(0.0, total))
+    class default
+      rows = virtual_view_return_createDefault()
+      call info%log(AppLogLevel_Error, &
+        'render_rows: the model is not a sheet_t')
+    end select
+  end function render_rows
 
   function page(state) result(body)
     type(sheet_t), intent(in) :: state
-    type(dom_t) :: body, title, viewport, status
+    type(dom_t) :: body, viewport
 
-    title = dom_create_div()
-    call title%with_css(title_css)
-    call title%with_child(dom_create_p_with_text( &
-      'Sheet1  -  ' // number(state%total_rows) // &
-      ' rows x ' // number(size(col_labels)) // ' columns'))
-
-    viewport = dom_create_div()
+    viewport = dom_create_virtual_view(state, render_rows)
     call viewport%with_css(viewport_css)
-    call viewport%with_callback( &
-      az_event_filter_hover(HoverEventFilter_Scroll), &
-      state, on_scroll)
-    call viewport%with_child(sheet_rows(state))
-
-    status = dom_create_div()
-    call status%with_css(status_css)
-    call status%with_child( &
-      pager_button('Prev', state, on_page_up))
-    call status%with_child( &
-      pager_button('Next', state, on_page_down))
-    call status%with_child(dom_create_p_with_text('rows ' // &
-      number(state%first_row + 1) // ' - ' // &
-      number(state%first_row + visible_rows) // ' of ' // &
-      number(state%total_rows)))
 
     body = dom_create_body()
     call body%with_css(body_css)
-    call body%with_child(title)
+    call body%with_child(cell( &
+      'Sheet1  -  ' // number(state%total_rows) // &
+      ' rows x ' // number(size(col_labels)) // ' columns', &
+      title_css))
     call body%with_child(column_header())
     call body%with_child(viewport)
-    call body%with_child(status)
+    call body%with_child(cell(status_text, status_css))
   end function page
-
-  function scroll_by(state, rows) result(update)
-    type(sheet_t), intent(inout) :: state
-    integer, intent(in) :: rows
-    integer :: update
-    integer :: new_first
-
-    new_first = max(0, min(state%total_rows - visible_rows, &
-      state%first_row + rows))
-    if (new_first == state%first_row) then
-      update = Update_DoNothing
-    else
-      state%first_row = new_first
-      update = Update_RefreshDom
-    end if
-  end function scroll_by
 
   function layout(model, info) result(body)
     class(*), intent(inout) :: model
@@ -270,73 +266,23 @@ contains
     end select
   end function layout
 
-  function on_scroll(model, info) result(update)
-    class(*), intent(inout) :: model
-    type(callback_info_t), intent(inout) :: info
-    integer :: update
-    type(dom_id_t) :: root
-    type(node_id_t) :: first
-    type(AzLogicalPosition) :: delta
-
-    update = Update_DoNothing
-    select type (model)
-    type is (sheet_t)
-      root = dom_id_createDefault()
-      first = node_id_create(0_c_size_t)
-      if (azul_try_get_some( &
-          info%get_scroll_delta(root, first), delta)) then
-        if (delta%y > 0.0) then
-          update = scroll_by(model, -page_size)
-        else
-          update = scroll_by(model, page_size)
-        end if
-      end if
-    class default
-      call info%log(AppLogLevel_Error, &
-        'on_scroll: the model is not a sheet_t')
-    end select
-  end function on_scroll
-
-  function on_page_down(model, info) result(update)
-    class(*), intent(inout) :: model
-    type(callback_info_t), intent(inout) :: info
-    integer :: update
-
-    update = Update_DoNothing
-    select type (model)
-    type is (sheet_t)
-      update = scroll_by(model, page_size)
-    class default
-      call info%log(AppLogLevel_Error, &
-        'on_page_down: the model is not a sheet_t')
-    end select
-  end function on_page_down
-
-  function on_page_up(model, info) result(update)
-    class(*), intent(inout) :: model
-    type(callback_info_t), intent(inout) :: info
-    integer :: update
-
-    update = Update_DoNothing
-    select type (model)
-    type is (sheet_t)
-      update = scroll_by(model, -page_size)
-    class default
-      call info%log(AppLogLevel_Error, &
-        'on_page_up: the model is not a sheet_t')
-    end select
-  end function on_page_up
-
 end module sheet
 
 program infinity
-  use azul, only: app_t, app_create, app_config_create, &
-    window_create_options_create
-  use sheet, only: sheet_t, layout
+  use azul, only: app_t, window_create_options_t, app_create, &
+    app_config_create, window_create_options_create, azul_string
+  use sheet, only: sheet_t, sheet_width, layout
   implicit none
 
   type(app_t) :: app
+  type(window_create_options_t) :: window
 
   app = app_create(sheet_t(), app_config_create())
-  call app%run(window_create_options_create(layout))
+  window = window_create_options_create(layout)
+  window%raw%window_state%title = &
+    azul_string('Infinity - 1M row spreadsheet')
+  window%raw%window_state%size_%dimensions%width = &
+    real(sheet_width + 18)
+  window%raw%window_state%size_%dimensions%height = 620.0
+  call app%run(window)
 end program infinity
