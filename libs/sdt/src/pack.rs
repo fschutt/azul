@@ -87,6 +87,9 @@ pub struct Request<'a> {
     pub allow: &'a [String],
     /// The time of the build, in seconds since 1970.
     pub now: u64,
+    /// The end of the file (`until` of `[build]`), in seconds since 1970: the signed text says the file is not to be taken after it.
+    /// It has to be after `now`; `None` names no end.
+    pub until: Option<u64>,
     /// The name of the program, as `[build] generator` writes it (`azproxy 0.2.0`).
     pub generator: &'a str,
     /// The version of the program, for `min_azproxy` (`0.2.0`).
@@ -305,6 +308,9 @@ fn out_inside_root(out: &Path, root_dir: &Path, excludes: &Excludes) -> Result<(
 /// `sdt-too-large` with the setting that raises the cap, `sdt-input-changed` for a file that changes while it is read, `sdt-io`.
 pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     let authored = read_authored(request.folder, limits)?;
+    if request.until.is_some_and(|end| end <= request.now) {
+        return Err(SdtError::input("sdt-pack-until", "the end of the file is not after the time of the build: give --valid-days a number of days from 1"));
+    }
     let meta = sitemeta::parse(&authored, &Options { mode: Mode::Author, program_version: request.program_version.to_string() }, limits)?;
     let wanted = wanted_variants(&meta)?;
     let root_dir = check_root_dir(request.folder, &meta.package.root)?;
@@ -342,7 +348,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     for variant in &variants {
         inputs.push(FileInput { name: variant.name.clone(), content: &variant.bytes, compress: Compress::Stored });
     }
-    let build = Build { authored: &authored, version, built_at: request.now, generator: request.generator, site_id, program_version: request.program_version };
+    let build = Build { authored: &authored, version, built_at: request.now, until: request.until, generator: request.generator, site_id, program_version: request.program_version };
     let part = PartFile::create(request.out, rng)?;
     let (writer, written) = sdtfile::write(BufWriter::new(part), &build, &inputs, owner, limits, rng)?;
     let part = writer.into_inner().map_err(|error| SdtError::io(format!("{} cannot be written: {}", request.out.display(), error.error())))?;

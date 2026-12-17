@@ -113,6 +113,24 @@ pub struct FolderRequest<'a> {
     pub allow: &'a [String],
     /// Seconds since 1970 now.
     pub now: u64,
+    /// `--valid-days N`: the file names an end `N` days after `now` in its signed text (from 1 to [`MAX_VALID_DAYS`]); `None` names none.
+    pub valid_days: Option<u64>,
+}
+
+/// The most days a file may be valid, as the most a signed record may be.
+pub const MAX_VALID_DAYS: u64 = crate::issue::MAX_VALID_DAYS;
+
+/// The days of `--valid-days` for the end that a file names (`package`, and `deploy` of a folder): from 1 to [`MAX_VALID_DAYS`].
+///
+/// # Errors
+///
+/// A usage failure (64) for a word that is no number of days in that range.
+pub fn file_valid_days(parsed: &Parsed) -> Result<Option<u64>, Failure> {
+    let Some(text) = parsed.value("valid-days") else { return Ok(None) };
+    match text.parse::<u64>() {
+        Ok(days) if (1..=MAX_VALID_DAYS).contains(&days) => Ok(Some(days)),
+        _ => Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
+    }
 }
 
 /// What [`package_folder`] made, and what was said on the way.
@@ -133,9 +151,14 @@ pub struct Built {
 pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, rng: &mut dyn Rng) -> Result<Built, Failure> {
     // The folder is looked at before the owner's keys are asked for: a folder that has no sdt.toml needs no key.
     pack::read_authored(request.folder, limits).map_err(|error| failure(&error))?;
+    let until = match request.valid_days {
+        Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(request.now.saturating_add(days * 86_400)),
+        Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
+        None => None,
+    };
     let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");
-    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, generator: &generator, program_version: PROGRAM_VERSION };
+    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION };
     let made = pack::pack(&asked, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
     let mut notes = owner.notes;
     for host in &made.hosts {
@@ -167,7 +190,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     }
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
-    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now }, &limits.sdt, &mut OsRng)?;
+    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)? }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }

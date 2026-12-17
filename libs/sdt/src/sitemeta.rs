@@ -184,6 +184,9 @@ pub struct Deploy {
 pub struct Generated {
     pub version: u64,
     pub built_at: u64,
+    /// The end of the build, in seconds since 1970: the signed text says the file is not to be taken after it, and a version that
+    /// is live shows as expired after it. `None` for a build that names no end.
+    pub valid_until: Option<u64>,
     pub generator: String,
     /// 32 lower-case hexadecimal digits.
     pub site_id: String,
@@ -276,7 +279,7 @@ static CLIENT_KEYS: [(&str, &str); 3] = [("app", "[client.app]"), ("runtimes", "
 static CLIENT_APP_KEYS: [(&str, &str); 4] = [("shell", "shell = \"/index.html\""), ("state", "state = { persist = \"opfs\", quota_mb = 100 }"), ("network", "network = \"none\""), ("kind", "kind = \"client-run\"")];
 static CLIENT_STATE_KEYS: [(&str, &str); 2] = [("persist", "persist = \"opfs\""), ("quota_mb", "quota_mb = 100")];
 static CLIENT_RUNTIME_KEYS: [(&str, &str); 4] = [("id", "id = \"engine\""), ("src", "src = \"/az/engine.wasm\""), ("load", "load = \"eager\""), ("requires", "requires = [\"wasm\"]")];
-static BUILD_KEYS: [(&str, &str); 4] = [("version", "version = 3"), ("built_at", "built_at = 1797400000"), ("generator", "generator = \"azproxy 0.2.0\""), ("site_id", "site_id = \"<32 hex digits>\"")];
+static BUILD_KEYS: [(&str, &str); 5] = [("version", "version = 3"), ("built_at", "built_at = 1797400000"), ("until", "until = 1799992000"), ("generator", "generator = \"azproxy 0.2.0\""), ("site_id", "site_id = \"<32 hex digits>\"")];
 static SIGN_KEYS: [(&str, &str); 3] = [("file", "file = \"sdt.sig\""), ("suite", "suite = 3"), ("publisher", "publisher = \"<64 hex digits>\"")];
 
 /// `30s`, `10m`, `1h`, `1d`, `1y` or `0`, in seconds.
@@ -651,6 +654,10 @@ fn parse_generated(root: &Rd<'_>, files: &Table, marker_line: u32) -> Result<Gen
     }
     let version = build.int_opt("version", 1, 9_007_199_254_740_991)?.ok_or_else(|| build.fail("sdt-toml-missing", "version", "version is missing"))?;
     let built_at = build.int_opt("built_at", 0, 9_007_199_254_740_991)?.ok_or_else(|| build.fail("sdt-toml-missing", "built_at", "built_at is missing"))?;
+    let valid_until = build.int_opt("until", 1, 9_007_199_254_740_991)?;
+    if valid_until.is_some_and(|end| end <= built_at) {
+        return Err(build.fail("sdt-toml-value", "until", "until is a time after built_at"));
+    }
     let generator = build.str_req("generator", "generator = \"azproxy 0.2.0\"")?;
     if generator.len() > 128 || !generator.bytes().all(|b| (0x20..0x7f).contains(&b)) {
         return Err(build.fail("sdt-toml-value", "generator", "generator is ASCII text of at most 128 bytes"));
@@ -670,7 +677,7 @@ fn parse_generated(root: &Rd<'_>, files: &Table, marker_line: u32) -> Result<Gen
         }
         rows.push((entry.key.clone(), digest.clone()));
     }
-    Ok(Generated { version, built_at, generator: generator.to_string(), site_id, suite, publisher, files: rows })
+    Ok(Generated { version, built_at, valid_until, generator: generator.to_string(), site_id, suite, publisher, files: rows })
 }
 
 /// Chains of redirects: a loop, or more than [`MAX_REDIRECT_CHAIN`] steps, is refused. The packager follows each rule from a path it

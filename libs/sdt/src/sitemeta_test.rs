@@ -526,6 +526,21 @@ fn a_built_file_has_the_marker_and_the_generated_tables() {
 }
 
 #[test]
+fn the_end_of_a_build_is_a_number_after_the_time_of_the_build() {
+    let publisher = "9f2c41d8aa07e5b1c3d94f6e20b8a7155d3c9e04b6f1a2c87d5e3b90a41f6c28";
+    let digest = "sha256-7d1a09c2e3b4f5a6c4e8a1f07b2d9e537d1a09c2e3b4f5a6c4e8a1f07b2d9e53";
+    let built = |line: &str| format!("{STATIC_EXAMPLE}\n{MARKER}\n[build]\nversion = 3\nbuilt_at = 1797400000\n{line}generator = \"azproxy 0.2.0\"\nsite_id = \"4f1c0a9e7b2d4c18a3e65d90b1f7c2aa\"\n\n[sign]\nfile = \"sdt.sig\"\nsuite = 3\npublisher = \"{publisher}\"\n\n[files]\n\"files/index.html\" = \"{digest}\"\n");
+    let options = Options { mode: Mode::Built, program_version: "0.2.0".to_string() };
+    assert_eq!(parse(&built(""), &options, &Limits::default()).unwrap().generated.unwrap().valid_until, None);
+    assert_eq!(parse(&built("until = 1799992000\n"), &options, &Limits::default()).unwrap().generated.unwrap().valid_until, Some(1_799_992_000));
+    assert_eq!(parse(&built("until = 1797400001\n"), &options, &Limits::default()).unwrap().generated.unwrap().valid_until, Some(1_797_400_001), "one second after the build is an end");
+    for (line, word) in [("until = 1797400000\n", "after built_at"), ("until = 5\n", "after built_at"), ("until = 0\n", "until"), ("until = \"soon\"\n", "until"), ("until = -1\n", "until")] {
+        let error = parse(&built(line), &options, &Limits::default()).unwrap_err();
+        assert!(error.detail.contains(word), "{line}: {error}");
+    }
+}
+
+#[test]
 fn the_duration_and_the_rate_have_their_forms() {
     assert_eq!(duration("30s"), Some(30));
     assert_eq!(duration("10m"), Some(600));

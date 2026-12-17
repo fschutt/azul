@@ -371,7 +371,7 @@ pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut
         fs::create_dir_all(parent).map_err(|error| Phrase::new("azdrive-page-err-io").arg("detail", format!("{}: {error}", parent.display())))?;
     }
     let generator = format!("azdrive {}", env!("CARGO_PKG_VERSION"));
-    let request = pack::Request { folder: &plan.folder, out: &plan.out, version: None, allow: &[], now, generator: &generator, program_version: AZPROXY_VERSION };
+    let request = pack::Request { folder: &plan.folder, out: &plan.out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION };
     let packaged = pack::pack(&request, &mut LocalLedger { home: &plan.home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
     let mut notes = Vec::new();
     for host in &packaged.hosts {

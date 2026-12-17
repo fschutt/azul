@@ -9,7 +9,7 @@ use crate::{
 const AUTHORED: &str = "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Example Docs\"\nhosts = [\"docs.example.org\"]\nkind = \"static\"\n\n[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n";
 
 fn build(authored: &str) -> Build<'_> {
-    Build { authored, version: 3, built_at: 1_797_400_000, generator: "azproxy 0.2.0", site_id: [0xa1; 16], program_version: "0.2.0" }
+    Build { authored, version: 3, built_at: 1_797_400_000, until: None, generator: "azproxy 0.2.0", site_id: [0xa1; 16], program_version: "0.2.0" }
 }
 
 fn page(n: usize) -> Vec<u8> {
@@ -325,4 +325,29 @@ fn digests_and_quoted_names_have_one_form() {
     let table = crate::tomlite::parse(&format!("{} = {}\n", quote("files/a b\"c.html"), quote("x\\y"))).unwrap();
     assert_eq!(table.entries[0].key, "files/a b\"c.html");
     assert_eq!(table.entries[0].value, crate::tomlite::Value::Str("x\\y".to_string()));
+}
+
+#[test]
+fn an_end_that_is_signed_in_is_read_back_and_an_end_before_the_build_is_refused() {
+    let keys = keyset();
+    let body = b"<h1>x</h1>".to_vec();
+    let items = vec![FileInput { name: "files/index.html".to_string(), content: &body as &dyn Content, compress: Compress::Stored }];
+    let ended = Build { until: Some(1_799_992_000), ..build(AUTHORED) };
+    let (bytes, _) = write(Vec::new(), &ended, &items, &keys.owner, &Limits::default(), &mut rng()).unwrap();
+    let opened = open(&bytes, &options()).unwrap();
+    let generated = opened.meta.generated.unwrap();
+    assert_eq!((generated.built_at, generated.valid_until), (1_797_400_000, Some(1_799_992_000)));
+    let text = String::from_utf8(zip::read_all(&bytes, &zip::open(&bytes, &Limits::default()).unwrap().entries[0], &Limits::default()).unwrap()).unwrap();
+    assert!(text.contains("built_at = 1797400000\nuntil = 1799992000\n"), "the end is in the signed text, after the time of the build:\n{text}");
+    let (plain, _) = make(&keys);
+    let plain_text = String::from_utf8(zip::read_all(&plain, &zip::open(&plain, &Limits::default()).unwrap().entries[0], &Limits::default()).unwrap()).unwrap();
+    assert!(!plain_text.contains("until"), "{plain_text}");
+    assert_eq!(open(&plain, &options()).unwrap().meta.generated.unwrap().valid_until, None);
+    for end in [1_797_400_000u64, 1_000] {
+        let early = Build { until: Some(end), ..build(AUTHORED) };
+        let (bytes, _) = write(Vec::new(), &early, &items, &keys.owner, &Limits::default(), &mut rng()).unwrap();
+        let error = open(&bytes, &options()).unwrap_err();
+        assert_eq!(error.code, "sdt-toml-value", "{end}: {error}");
+        assert!(error.detail.contains("until"), "{error}");
+    }
 }

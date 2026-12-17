@@ -278,7 +278,7 @@ fn the_folder_and_the_file_are_one_build_and_a_second_package_replaces_the_file_
     let site = dir.path().join("site");
     write_app_folder(&desc, &site, &Limits::default()).unwrap();
     let out = dir.path().join("by-hand.sdt");
-    let request = pack::Request { folder: &site, out: &out, version: None, allow: &[], now: NOW, generator: "azproxy 0.2.0", program_version: AZPROXY_VERSION };
+    let request = pack::Request { folder: &site, out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.2.0", program_version: AZPROXY_VERSION };
     let by_hand = pack::pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap();
     assert_eq!(by_hand.build_id, made.packaged.build_id, "azproxy package of the folder is the file that package_app writes");
     let again = package_with(&desc, dir.path(), &keys, Some(1)).unwrap();

@@ -51,7 +51,7 @@ fn a_folder_made_from_the_static_row_is_a_folder_that_the_packager_takes_and_nam
         std::fs::write(target, text).unwrap();
     }
     let out = dir.path().join("site.sdt");
-    let request = Request { folder: &folder, out: &out, version: None, allow: &[], now: 1_800_000_000, generator: "azdrive test", program_version: AZPROXY_VERSION };
+    let request = Request { folder: &folder, out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azdrive test", program_version: AZPROXY_VERSION };
     let made = pack(&request, &mut FixedLedger { site_id: [3; 16], highest: None }, &owner, &Limits::default(), &mut OsRng).unwrap();
     assert_eq!((made.hosts.as_slice(), made.version), (["site.example.org".to_string()].as_slice(), 1));
     assert!(made.warnings.iter().any(|line| line.contains("site.example.org is the example host of the templates")), "{:?}", made.warnings);

@@ -54,8 +54,14 @@ impl Default for Setup {
     }
 }
 
+fn run_until(folder: &Path, out: &Path, until: Option<u64>) -> Result<Packaged> {
+    let setup = Setup::default();
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.2.0", program_version: "0.2.0" };
+    pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
+}
+
 fn run_with(folder: &Path, out: &Path, setup: &Setup) -> Result<Packaged> {
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, generator: "azproxy 0.2.0", program_version: "0.2.0" };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.2.0", program_version: "0.2.0" };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
@@ -574,9 +580,35 @@ fn the_same_folder_with_the_same_key_and_time_makes_the_same_build() {
     let keys = owner();
     let mut made = Vec::new();
     for name in ["a.sdt", "b.sdt"] {
-        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, generator: "azproxy 0.2.0", program_version: "0.2.0" };
+        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.2.0", program_version: "0.2.0" };
         made.push(pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap());
     }
     assert_eq!((made[0].site_id, made[0].publisher, made[0].build_id, made[0].size), (made[1].site_id, made[1].publisher, made[1].build_id, made[1].size));
     assert_eq!(made[0].publisher, keys.publisher());
+}
+
+#[test]
+fn a_file_is_packed_with_an_end_that_is_signed_into_it_and_an_end_that_is_not_after_the_build_is_refused() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "static");
+    let out = out_dir.path().join("docs.sdt");
+    let end = NOW + 30 * 86_400;
+    let made = run_until(dir.path(), &out, Some(end)).unwrap();
+    let (_, opened) = open(&out, &made);
+    let generated = opened.meta.generated.as_ref().unwrap();
+    assert_eq!((generated.built_at, generated.valid_until), (NOW, Some(end)));
+    // The end is in the signed text: another end is another file with another build id.
+    let other_out = out_dir.path().join("other.sdt");
+    let other = run_until(dir.path(), &other_out, Some(end + 1)).unwrap();
+    assert_ne!(other.build_id, made.build_id);
+    let none = run_until(dir.path(), &out_dir.path().join("none.sdt"), None).unwrap();
+    let (_, opened) = open(&out_dir.path().join("none.sdt"), &none);
+    assert_eq!(opened.meta.generated.as_ref().unwrap().valid_until, None, "a file with no end names none");
+    for refused in [NOW, NOW - 1, 0] {
+        let error = run_until(dir.path(), &out_dir.path().join("late.sdt"), Some(refused)).unwrap_err();
+        assert_eq!(error.code, "sdt-pack-until", "{refused}: {error}");
+        assert!(error.detail.contains("--valid-days"), "{error}");
+    }
+    assert!(!out_dir.path().join("late.sdt").exists(), "no file was written for a refused end");
 }

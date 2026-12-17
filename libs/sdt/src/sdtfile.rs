@@ -166,6 +166,8 @@ pub struct Build<'a> {
     pub authored: &'a str,
     pub version: u64,
     pub built_at: u64,
+    /// The end the signed file names (`until` of `[build]`), in seconds since 1970; it is after `built_at`.
+    pub until: Option<u64>,
     pub generator: &'a str,
     pub site_id: [u8; 16],
     /// The version of this program, for `min_azproxy`.
@@ -209,7 +211,8 @@ pub fn built_text(authored: &str, build: &Build<'_>, suite: Suite, publisher: &[
         out.push('\n');
     }
     out.push_str(MARKER);
-    out.push_str(&format!("\n[build]\nversion = {}\nbuilt_at = {}\ngenerator = {}\nsite_id = \"{}\"\n\n", build.version, build.built_at, quote(build.generator), hex(&build.site_id)));
+    let until = build.until.map_or_else(String::new, |end| format!("until = {end}\n"));
+    out.push_str(&format!("\n[build]\nversion = {}\nbuilt_at = {}\n{until}generator = {}\nsite_id = \"{}\"\n\n", build.version, build.built_at, quote(build.generator), hex(&build.site_id)));
     out.push_str(&format!("[sign]\nfile = \"{}\"\nsuite = {}\npublisher = \"{}\"\n\n[files]\n", zip::SIG_ENTRY, suite.id(), hex(publisher)));
     for (name, digest) in files {
         out.push_str(&format!("{} = \"{digest}\"\n", quote(name)));

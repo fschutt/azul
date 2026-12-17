@@ -128,7 +128,7 @@ pub fn convert<S: ReadAt, W: Write>(container: &Container<S>, how: &Conversion<'
     let contents: Vec<OldBody<'_, S>> = bodies.iter().map(|(path, body)| OldBody { container, body, path }).collect();
     let items: Vec<FileInput<'_>> = bodies.iter().zip(&contents).map(|((path, _), content)| FileInput { name: format!("files{path}"), content: content as &dyn Content, compress: Compress::Smallest }).collect();
     let authored = authored_text(manifest, how);
-    let build = Build { authored: &authored, version: how.version.unwrap_or(manifest.version).max(1), built_at: how.built_at, generator: how.generator, site_id: manifest.site_id, program_version: how.program_version };
+    let build = Build { authored: &authored, version: how.version.unwrap_or(manifest.version).max(1), built_at: how.built_at, until: None, generator: how.generator, site_id: manifest.site_id, program_version: how.program_version };
     sdtfile::write(out, &build, &items, owner, limits, rng)
 }
 

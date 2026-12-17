@@ -73,7 +73,7 @@ pub struct LocalRequest<'a> {
 pub fn pack_local(home: &Home, request: &LocalRequest<'_>, rng: &mut dyn Rng) -> Result<sdt::Packaged, Failure> {
     let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {}", env!("CARGO_PKG_VERSION"));
-    let asked = sdt::Request { folder: request.folder, out: request.out, version: Some(request.now), allow: &request.allow, now: request.now, generator: &generator, program_version: env!("CARGO_PKG_VERSION") };
+    let asked = sdt::Request { folder: request.folder, out: request.out, version: Some(request.now), allow: &request.allow, now: request.now, until: None, generator: &generator, program_version: env!("CARGO_PKG_VERSION") };
     let mut ledger = FixedLedger { site_id: LOCAL_SITE_ID, highest: None };
     sdt::pack(&asked, &mut ledger, &owner.keys, &Limits::default().sdt, rng).map_err(|error| packager::failure(&error))
 }

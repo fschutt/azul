@@ -87,6 +87,8 @@ static APPLY_FLAGS: [Flag; 2] = [CONFIG_FLAG, ROOT_FLAG];
 const OUT_FLAG: Flag = Flag { name: "out", value: Some("FILE"), help: "write the signed records to this file and send nothing; it is replaced when it is there" };
 
 const VALID_DAYS_FLAG: Flag = Flag { name: "valid-days", value: Some("N"), help: "the records end N days from now, from 1 to 366 (default: they are valid for the setting record-days of the proxy, 30 days). Only a proxy of this version takes a record that has an end; an older one refuses it" };
+const FILE_VALID_DAYS_FLAG: Flag = Flag { name: "valid-days", value: Some("N"), help: "with a folder: the file names an end N days from now, from 1 to 366, in its signed text (default: no end). A proxy takes no file after its end, and a version that is live shows as expired in azproxy status once the end has passed" };
+const DEPLOY_VALID_DAYS_FLAG: Flag = Flag { name: "valid-days", value: Some("N"), help: "the records end N days from now, from 1 to 366 (default: they are valid for the setting record-days of the proxy, 30 days); with a folder the packaged file names the same end in its signed text. Only a proxy of this version takes a record or a file that has an end; an older one refuses it" };
 
 const RECORDS_PROXY_FLAG: Flag = Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" };
 const RECORDS_ROOT_FLAG: Flag = Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" };
@@ -136,11 +138,12 @@ static SET_FLAGS: [Flag; 5] = [
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
 ];
 
-static PACKAGE_FLAGS: [Flag; 4] = [
+static PACKAGE_FLAGS: [Flag; 5] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
     Flag { name: "site", value: Some("HOST"), help: "with a file of an earlier version: the host the page serves; give it once for each host (the hosts of a folder are in its sdt.toml)" },
     LIMIT_FLAG,
+    FILE_VALID_DAYS_FLAG,
 ];
 
 static SERVE_FLAGS: [Flag; 8] = [
@@ -175,7 +178,7 @@ static DEPLOY_FLAGS: [Flag; 10] = [
     Flag { name: "version", value: Some("N"), help: "with a folder: the number of this build (default: one more than the highest build of the site that this computer made or a server holds, 1 for a new site); with no folder: the version that gets the share" },
     Flag { name: "old", value: Some("N"), help: "with no folder: the version that the rest of the visitors keep (default: the live one; at 100 none is needed)" },
     Flag { name: "allow", value: Some("PATH"), help: "with a folder: a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
-    VALID_DAYS_FLAG,
+    DEPLOY_VALID_DAYS_FLAG,
     LIMIT_FLAG,
 ];
 
@@ -362,7 +365,7 @@ pub static COMMANDS: [Command; 32] = [
     Command {
         name: "package",
         summary: "make the .sdt file of a folder that has an sdt.toml",
-        usage: "package FOLDER FILE.sdt [--version N] [--allow PATH] [--limit NAME=VALUE]\nazproxy package OLD.sdt NEW.sdt --site HOST [--version N] [--limit NAME=VALUE]",
+        usage: "package FOLDER FILE.sdt [--version N] [--allow PATH] [--valid-days N] [--limit NAME=VALUE]\nazproxy package OLD.sdt NEW.sdt --site HOST [--version N] [--limit NAME=VALUE]",
         details: "Reads sdt.toml in FOLDER, checks the folder against it, and writes one .sdt file: a zip that holds sdt.toml, its signature and the files of the site, with a gzip copy and a br copy next to each file that gets at least 5 percent smaller. sdt.toml names the site: its hosts, its kind, its routes, its headers and its cache rules. azproxy template init writes one to start from.\n\nThe file is signed with your owner key and written under a temporary name. It is read back with the reader that a proxy uses, every file and every copy is compared with its digest, and then the file gets its name. The first time it makes your key and the id of the host; both stay the same for every later build, so a proxy that pinned the publisher takes each new version.\n\nThe version is one more than the highest build of the host that this computer made, 1 for a new site; --version N gives a number above it. Every package adds a line to the list of builds of the host (the file builds/HOST.txt in the folder of azproxy), which deploy and preview read.\n\nA file that looks like a secret (.env, *.pem, id_*, .git/) is refused until sdt.toml [package] allow or --allow names it. Every refusal is one sentence that names the file and the way out. A warning is a line that starts with azproxy: warning:, and the file is made.\n\nThe answer says what was made and which key signed it: a link to the page ends with #pk= and that key. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so.\n\nA file that an earlier azproxy made (sealed to a proxy) becomes the zip form with azproxy package OLD.sdt NEW.sdt --site HOST. It opens with your owner key, keeps its site id and its publisher, takes the hosts from --site, and gets a version above the old one and above every build of the host that this computer made.",
         flags: &PACKAGE_FLAGS,
         positionals: 2,

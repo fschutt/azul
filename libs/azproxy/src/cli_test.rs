@@ -255,6 +255,30 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
 }
 
 #[test]
+fn package_with_valid_days_signs_an_end_into_the_file_and_without_it_names_none() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let site = static_site(&env, &dir, "pages.test");
+    let (file, other) = (dir.path().join("site.sdt"), dir.path().join("plain.sdt"));
+    let end_of = |path: &std::path::Path| crate::fixtures::open(std::fs::read(path).unwrap(), &crate::fixtures::keyset()).file.meta.generated.unwrap().valid_until;
+    let (code, _, err) = go(&env, &format!("package {} {} --valid-days 30", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(end_of(&file), Some(env.now + 30 * 86_400), "the end is a number of days from the time of the build");
+    let (code, _, err) = go(&env, &format!("package {} {}", site.display(), other.display()));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(end_of(&other), None);
+    for bad in ["0", "367", "x", "-1", "1.5"] {
+        let (code, _, err) = go(&env, &format!("package {} {} --valid-days {bad}", site.display(), dir.path().join("late.sdt").display()));
+        assert_eq!(code, 64, "{bad}: {err}");
+        assert!(err.contains("--valid-days is a number of days from 1 to 366"), "{err}");
+    }
+    assert!(!dir.path().join("late.sdt").exists());
+    let (code, _, err) = go(&env, &format!("package {} {} --valid-days 366", site.display(), dir.path().join("year.sdt").display()));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(end_of(&dir.path().join("year.sdt")), Some(env.now + 366 * 86_400));
+}
+
+#[test]
 fn a_file_of_the_old_form_becomes_the_zip_form_with_the_next_version() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);

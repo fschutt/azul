@@ -455,7 +455,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
                 None => counted_version(&home, first, &learned)?,
             };
             let allow: Vec<String> = parsed.values("allow").iter().map(|word| (*word).to_string()).collect();
-            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now };
+            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days: packager::file_valid_days(parsed)? };
             let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
             for note in &built.notes {
                 let _ = writeln!(err, "azproxy: {note}");

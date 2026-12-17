@@ -45,6 +45,11 @@ pub fn authored(more: &str) -> String {
 
 /// A signed `.sdt` file of `site` at `version` holding `files`, with the `sdt.toml` of [`authored`] and `more` added to it.
 pub fn container_with(keys: &Keyset, authored_text: &str, site: [u8; 16], version: u64, files: &[(&str, &[u8])]) -> (Vec<u8>, Written) {
+    container_ending(keys, authored_text, site, version, files, 1_800_000_000, None)
+}
+
+/// [`container_with`] built at `built_at` and, when `until` is given, signed to be taken no later than that second.
+pub fn container_ending(keys: &Keyset, authored_text: &str, site: [u8; 16], version: u64, files: &[(&str, &[u8])], built_at: u64, until: Option<u64>) -> (Vec<u8>, Written) {
     // A name that starts with variants/ is a copy of a file as it is; any other is a file of the site.
     let contents: Vec<(String, Vec<u8>)> = files
         .iter()
@@ -58,7 +63,7 @@ pub fn container_with(keys: &Keyset, authored_text: &str, site: [u8; 16], versio
         })
         .collect();
     let items: Vec<FileInput<'_>> = contents.iter().map(|(name, bytes)| FileInput { name: name.clone(), content: bytes as &dyn Content, compress: Compress::Stored }).collect();
-    let build = Build { authored: authored_text, version, built_at: 1_800_000_000, generator: "azproxy test", site_id: site, program_version: PROGRAM };
+    let build = Build { authored: authored_text, version, built_at, until, generator: "azproxy test", site_id: site, program_version: PROGRAM };
     let (bytes, written) = sdtfile::write(Vec::new(), &build, &items, &keys.owner, &Limits::default(), &mut OsRng).unwrap();
     (bytes, Written { root: written.build_id, site_id: site, version, publisher: written.publisher })
 }
