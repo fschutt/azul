@@ -16,7 +16,7 @@ use azdrive_cli::{
 
 use azlin_sdt::{
     sdtfile::{self, OpenOptions as SdtOpen, SdtFile},
-    sitemeta::{First as FirstSetting, Kind as SiteKind, Mode as SiteMode, Options as SiteOptions, SiteMeta},
+    sitemeta::{First as FirstSetting, Mode as SiteMode, Options as SiteOptions, SiteMeta},
     FileSource,
 };
 
@@ -414,9 +414,6 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     }
     let subject = look_at(path, &limits)?;
     let meta = subject.meta();
-    if meta.site.kind == SiteKind::Wasix {
-        return Err(Failure::new(exit::REFUSED, "sdt-kind-wasix", "kind wasix needs the app runner on this proxy; this proxy serves static sites"));
-    }
     if matches!(subject, Subject::File(_)) && parsed.has("version") {
         return Err(Failure::usage("deploy: the version of a file is written in it. --version names the number of a build made from a folder, or the version that --percent gives a share to"));
     }

@@ -162,7 +162,7 @@ fn a_file_of_the_kind_wasix_is_refused_with_the_reason() {
     std::fs::write(&path, bytes).unwrap();
     let failure = setup.accept(&path).unwrap_err();
     assert_eq!(failure.exit, 2, "{}", failure.message);
-    assert!(failure.message.contains("kind wasix needs the app runner on this proxy; this proxy serves static sites"), "{}", failure.message);
+    assert!(failure.message.contains("kind wasix needs the app runner, and this proxy has none") && failure.message.contains("azproxy install --runner"), "{}", failure.message);
 }
 
 #[test]

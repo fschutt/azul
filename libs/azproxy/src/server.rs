@@ -331,14 +331,14 @@ enum HeadError {
 }
 
 /// One connection, plain or TLS.
-enum Wire {
+pub(crate) enum Wire {
     Plain(TcpStream),
     Tls(Box<TlsStream>),
 }
 
 impl Wire {
     /// Reads some bytes, at the latest until `deadline`. `Ok(0)` is the end.
-    fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+    pub(crate) fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
         match self {
             Wire::Plain(stream) => {
                 let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
@@ -389,7 +389,8 @@ impl Write for Wire {
     }
 }
 
-fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
+/// Reads the head of a request. What the client sent after the head (the start of a body) is put in `rest`.
+fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>) -> Result<Vec<u8>, HeadError> {
     let deadline = Instant::now() + Duration::from_secs(limits.read_seconds);
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -398,10 +399,11 @@ fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
         if proxy_protocol::is_header(&buffer) {
             return Err(HeadError::ProxyHeader);
         }
-        if let Some((end, _)) = http::head_end_from(&buffer, seen.saturating_sub(3)) {
+        if let Some((end, body)) = http::head_end_from(&buffer, seen.saturating_sub(3)) {
             if end > limits.header_bytes {
                 return Err(HeadError::TooLarge);
             }
+            rest.extend_from_slice(&buffer[body..]);
             buffer.truncate(end);
             return Ok(buffer);
         }
@@ -547,10 +549,19 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         },
         _ => Wire::Plain(stream),
     };
+    let mut rest = Vec::new();
     let head = match early {
         Some(response) => Err(HeadError::Early(response)),
-        None => read_head(&mut wire, limits),
+        None => read_head(&mut wire, limits, &mut rest),
     };
+    // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
+    if let Ok(head) = &head {
+        if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref()) {
+            crate::app::serve(&claim, head, rest, &mut wire, address, mode.is_tls(), limits.read_seconds, now);
+            wire.finish();
+            return;
+        }
+    }
     let (mut response, site) = match head {
         Err(HeadError::Gone) => return,
         Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),

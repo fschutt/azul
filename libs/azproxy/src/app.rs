@@ -1,0 +1,359 @@
+//! The app runner behind the proxy. A site of the kind wasix is a site with an app: its requests are passed to `azrun`, the runner of the
+//! apps, over a unix socket, and the files of the version that its `[[routes.static]]` name are still answered by the proxy itself.
+//!
+//! The pieces, each called from one place of the proxy:
+//!
+//! - [`missing_runner`]: a file of the kind wasix is taken only on a proxy that has a runner (the check of `accept` and `deploy`).
+//! - [`sync`]: once in each look of the loop of a site, the versions that the proxy shows to visitors (the live one, the two of a share, the
+//!   previews) are laid out as a tree, announced to the runner, switched to when the live one is ready, and stopped when none shows them.
+//! - [`claims`] and [`serve`]: a request for a site with an app is read to its end from the wire and passed to the runner; the answer goes
+//!   back on the same wire.
+//!
+//! The runner is a service of its own (`azrun`, unit written by `azproxy install --runner`). Its socket is where the names of the instance
+//! put it; a proxy with another state folder (a test, a trial) has it at `ROOT/azrun.sock`.
+
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    fs,
+    io::{self, BufReader, Cursor, Read, Write},
+    net::{IpAddr, Ipv4Addr},
+    os::unix::fs::{chown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use azlin_sdt::sitemeta::Source;
+use azrun::{
+    bridge::{self, Link, Visit as Passed},
+    http as raw,
+    plan::{Announce, Mode as AppMode},
+    unit::Names,
+};
+
+use crate::{
+    config::DEFAULT_ROOT,
+    http,
+    rollout::{self, Chosen, Visit},
+    server::{Mode, Shared, Wire},
+    site::{Route as FileRoute, Site},
+    sites::{Route, Sites},
+    store::Store,
+};
+
+/// The names of the runner that goes with the proxy whose state folder is `root`: the default one, or the instance of the folder
+/// `/var/lib/azproxy-NAME`. `None` for any other folder.
+fn names_of(root: &Path) -> Option<Names> {
+    let default = Path::new(DEFAULT_ROOT);
+    if root == default {
+        return Names::new(None).ok();
+    }
+    let instance = root.file_name()?.to_str()?.strip_prefix("azproxy-")?;
+    if root.parent() != default.parent() {
+        return None;
+    }
+    Names::new(Some(instance)).ok()
+}
+
+/// Where the runner of the proxy with the state folder `root` listens.
+#[must_use]
+pub fn socket_for(root: &Path) -> PathBuf {
+    names_of(root).map_or_else(|| root.join("azrun.sock"), |names| PathBuf::from(names.socket()))
+}
+
+/// The sentence for a proxy that has no runner, `None` when it has one.
+#[must_use]
+pub fn missing_runner(root: &Path) -> Option<String> {
+    let socket = socket_for(root);
+    if socket.exists() {
+        None
+    } else {
+        Some(format!("kind wasix needs the app runner, and this proxy has none (there is no socket at {}): put it on the server with azproxy install --runner (sdt-kind-wasix)", socket.display()))
+    }
+}
+
+/// The first host of a site: the name the runner knows it by.
+fn host_of(site: &Site) -> Option<String> {
+    site.meta.as_ref()?.site.hosts.first().cloned()
+}
+
+fn has_app(site: &Site) -> bool {
+    site.meta.as_ref().is_some_and(|meta| meta.run.is_some())
+}
+
+/// The versions of the site that visitors can be shown now, each with the way the runner starts it: the live one, both versions of a share,
+/// and the versions that a preview names.
+fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
+    let mut list: Vec<(Arc<Site>, AppMode)> = Vec::new();
+    let mut add = |site: &Arc<Site>, mode: AppMode| {
+        if has_app(site) && !list.iter().any(|(have, _)| have.version == site.version) {
+            list.push((Arc::clone(site), mode));
+        }
+    };
+    if let Some(live) = shared.get() {
+        add(&live, AppMode::Live);
+    }
+    let picture = shared.picture();
+    if let Some(split) = &picture.split {
+        add(&split.old, AppMode::Candidate);
+        add(&split.new, AppMode::Candidate);
+    }
+    for preview in picture.previews.iter().filter(|preview| preview.until > now) {
+        add(&preview.site, AppMode::Preview);
+    }
+    list
+}
+
+/// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600). A secret that has no
+/// file yet is made from the random source of the system and kept, so a site that names `WP_SECRET` has one from its first start.
+fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, String)>, String> {
+    let folder = root.join("secrets").join(host);
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let mut out = Vec::new();
+    for name in names {
+        let file = folder.join(name);
+        let value = match fs::read_to_string(&file) {
+            Ok(text) => text.trim().to_string(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
+                match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file) {
+                    Ok(mut created) => created.write_all(fresh.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?,
+                    // Another look made it first: its value is the one.
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(format!("{}: {error}", file.display())),
+                }
+                fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?.trim().to_string()
+            }
+            Err(error) => return Err(format!("{}: {error}", file.display())),
+        };
+        out.push((name.clone(), value));
+    }
+    Ok(out)
+}
+
+/// The versions the runner has for a site, with their state words, and the live one.
+fn known(link: &Link, host: &str) -> Result<(Vec<(u64, String)>, Option<u64>), String> {
+    let value = match link.state(Some(host)) {
+        Ok(value) => value,
+        Err(note) if note.contains("answered 404") => return Ok((Vec::new(), None)),
+        Err(note) => return Err(format!("app runner: {note}")),
+    };
+    let site = &value["sites"][host];
+    let versions: Vec<(u64, String)> = site["versions"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|entry| Some((entry["version"].as_u64()?, entry["state"].as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    Ok((versions, site["live"].as_u64()))
+}
+
+/// Lets the group of the runner enter the state folder and its `versions` folder (mode 0710: it enters, it does not list), which is the
+/// way to the files that the runner reads. A folder that is as wanted is left alone.
+fn open_the_way(root: &Path, group: u32) -> Result<(), String> {
+    for folder in [root.to_path_buf(), root.join("versions")] {
+        let meta = fs::metadata(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        if meta.permissions().mode() & 0o777 == 0o710 && meta.gid() == group {
+            continue;
+        }
+        chown(&folder, None, Some(group)).map_err(|error| format!("{}: the group of the runner cannot be set: {error}", folder.display()))?;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o710)).map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
+    Ok(())
+}
+
+fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(lines) };
+    let (running, live) = known(link, &host)?;
+    let group = names_of(store.root()).and_then(|names| bridge::group_id(&names.user()));
+    if let Some(group) = group {
+        open_the_way(store.root(), group)?;
+    }
+    for (site, mode) in wanted {
+        let version = site.version;
+        match running.iter().find(|(number, _)| *number == version).map(|(_, state)| state.as_str()) {
+            Some("starting" | "draining" | "failed") => continue,
+            Some("ready") => {
+                if *mode == AppMode::Live && live != Some(version) {
+                    link.switch(&host, version).map_err(|note| format!("app runner: {note}"))?;
+                    lines.push(format!("app: version {version} of {host} is live in the runner"));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
+        let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
+        let secrets = secrets_of(store.root(), &host, &names)?;
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets };
+        link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
+        lines.push(format!("app: version {version} of {host} announced to the runner as {}", mode.word()));
+    }
+    let shown: BTreeSet<u64> = wanted.iter().map(|(site, _)| site.version).collect();
+    for (number, state) in &running {
+        if !shown.contains(number) && matches!(state.as_str(), "starting" | "ready") {
+            link.stop(&host, *number).map_err(|note| format!("app runner: {note}"))?;
+            lines.push(format!("app: version {number} of {host} is shown to no visitor and is stopped"));
+        }
+    }
+    Ok(lines)
+}
+
+/// One look of the loop of a site at its apps: lays out, announces, switches and stops what the picture of the site asks for. A failure
+/// is said once (`last` holds the sentence that was said) and tried again at the next look; a proxy with no app has no work here.
+pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) {
+    let list = wanted(shared, now);
+    if list.is_empty() {
+        return;
+    }
+    match pass(store, &Link::new(socket_for(store.root())), &list) {
+        Ok(lines) => {
+            last.clear();
+            for line in lines {
+                log(&line);
+            }
+        }
+        Err(note) => {
+            if *last != note {
+                log(&note);
+                last.clone_from(&note);
+            }
+        }
+    }
+}
+
+/// A request that goes to an app.
+pub struct Claim {
+    shared: Arc<Shared>,
+    request: raw::Request,
+    /// The same request as a `GET`, in the form the rollout and the files of the version read it.
+    probe: http::Request,
+}
+
+/// Whether the request in `head` is for the app of a site: the site is the one the host (or, over TLS, the name of the handshake) names,
+/// it has an app, and the path is no file that the proxy gives itself (`[[routes.static]]` from the tree, or a path that is denied or
+/// redirected). `None` for everything else, which the proxy answers as it always did.
+#[must_use]
+pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>) -> Option<Claim> {
+    if matches!(mode, Mode::Redirect { .. }) {
+        return None;
+    }
+    // The head that the listener keeps ends before its blank line. The reader of azrun reads up to that line, so it is put back.
+    let mut text = head.to_vec();
+    text.extend_from_slice(b"\r\n\r\n");
+    let request = raw::read_request(&mut Cursor::new(text), head.len().saturating_add(4)).ok()?;
+    let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
+    let shared = match mode {
+        Mode::Tls { .. } => {
+            let name = server_name?;
+            if host != name {
+                return None;
+            }
+            sites.get(name)?
+        }
+        _ => match sites.route_plain(Some(host.as_str())) {
+            Route::Site(shared) => shared,
+            _ => return None,
+        },
+    };
+    let live = shared.get().or_else(|| shared.picture().previews.first().map(|preview| Arc::clone(&preview.site)))?;
+    let meta = live.meta.as_ref()?;
+    meta.run.as_ref()?;
+    // The path as the proxy reads it for a file, decoded and made plain: the request is asked as a GET for that (a head, as `read_head`
+    // keeps it, ends before its blank line).
+    let probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
+    let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
+    match live.route(&probe.path, probe.query.as_deref()) {
+        FileRoute::Denied(_) | FileRoute::Redirect { .. } => return None,
+        FileRoute::File { .. } if file_method && meta.routes.statics.iter().any(|route| route.from == Source::Tree && probe.path.starts_with(&route.prefix)) => return None,
+        _ => {}
+    }
+    Some(Claim { shared, request, probe })
+}
+
+/// The wire seen from the two sides of the relay, one after the other: the reader and the writer both borrow it for the length of one call.
+struct WireReader<'a, 'b> {
+    wire: &'a RefCell<&'b mut Wire>,
+    seconds: u64,
+}
+
+impl Read for WireReader<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.wire.borrow_mut().read_by(buf, Instant::now() + Duration::from_secs(self.seconds))
+    }
+}
+
+struct WireWriter<'a, 'b> {
+    wire: &'a RefCell<&'b mut Wire>,
+}
+
+impl Write for WireWriter<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.wire.borrow_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.wire.borrow_mut().flush()
+    }
+}
+
+/// The page that the site shows when its app cannot answer (`error_503` of its routes), when the version keeps it in memory.
+fn error_page(site: &Site) -> Option<Arc<[u8]>> {
+    let meta = site.meta.as_ref()?;
+    let file = site.get(meta.routes.error_503.as_deref()?.trim_start_matches('/'))?;
+    site.pinned(file).identity.clone()
+}
+
+/// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
+/// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one the rollout picks
+/// for this visitor, as it is for a file.
+pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
+    let extras = http::extras(head);
+    let visit = Visit { address, extras: &extras, secure };
+    let (site, cookies, between) = match rollout::choose(&claim.shared, &claim.probe, &visit, now) {
+        Chosen::Answer(response) => {
+            let _ = http::write_response(wire, &response, None);
+            return;
+        }
+        Chosen::Serve { site: Some(site), cookies, between, .. } => (site, cookies, between),
+        Chosen::Serve { site: None, .. } => {
+            let _ = http::write_response(wire, &http::plain(503, "this site has no version that can answer yet", now), None);
+            return;
+        }
+    };
+    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else {
+        let response = http::respond(Some(&*site), &claim.probe, now);
+        let _ = http::write_response(wire, &response, Some(&*site));
+        return;
+    };
+    let Some(host) = host_of(&site) else { return };
+    let live = claim.shared.get().map(|live| live.version);
+    let mut added: Vec<(String, String)> = site.always().to_vec();
+    added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
+    if between {
+        added.push(("Vary".to_string(), "Cookie".to_string()));
+    }
+    if secure {
+        added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
+    }
+    let page = error_page(&site);
+    let passed = Passed {
+        site: &host,
+        version: (live != Some(site.version)).then_some(site.version),
+        peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        https: secure,
+        body_cap: run.limits.body_mb.saturating_mul(1024 * 1024),
+        wait: Duration::from_secs(run.limits.request_seconds.saturating_add(5)),
+        add_headers: &added,
+        error_page: page.as_deref(),
+    };
+    let cell = RefCell::new(&mut *wire);
+    let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
+    let mut writer = WireWriter { wire: &cell };
+    let link = Link::new(socket_for(site.dir().parent().and_then(Path::parent).unwrap_or_else(|| Path::new(DEFAULT_ROOT))));
+    let _ = bridge::relay(&link, &claim.request, &mut reader, &mut writer, &passed);
+}
+
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod tests;

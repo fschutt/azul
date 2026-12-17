@@ -1581,13 +1581,13 @@ fn a_deploy_that_cannot_be_what_was_asked_is_refused_before_anything_is_built_or
     assert!(builds::read(&home, "pages.test").unwrap().is_empty(), "nothing was packaged");
     assert!(!root.join("sites").join("pages.test").exists(), "nothing was sent");
 
-    // a site of the kind wasix is refused with the reason, whether it is a folder or a file
+    // a site of the kind wasix is refused with the reason on a proxy that has no app runner
     let app = dir.path().join("app");
-    let (code, _, err) = go(&env, &format!("template init wordpress {}", app.display()));
+    let (code, _, err) = go(&env, &format!("template init php {}", app.display()));
     assert_eq!(code, 0, "{err}");
     let (code, _, err) = go(&env, &format!("deploy {} --root {}", app.display(), root.display()));
     assert_eq!(code, 2, "{err}");
-    assert!(err.contains("kind wasix needs the app runner on this proxy; this proxy serves static sites"), "{err}");
+    assert!(err.contains("kind wasix needs the app runner, and this proxy has none") && err.contains("azproxy install --runner"), "{err}");
     assert!(!root.join("sites").join("pages.test").exists());
 
     // the file of a deploy is read back first: a file that is cut short is refused

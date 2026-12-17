@@ -142,6 +142,7 @@ impl Runner<'_> {
         let mut last_plan: Option<String> = None;
         let mut failures = 0u32;
         let mut round = 0u64;
+        let mut app_note = String::new();
         // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
         // answers 503 with Retry-After until its version is loaded, and the others answer as before.
         if self.shared.get().is_none() {
@@ -159,6 +160,7 @@ impl Runner<'_> {
                 last_plan = planned;
             }
             let pass = self.step(clock());
+            crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
                     log(&line);

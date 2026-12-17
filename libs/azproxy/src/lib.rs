@@ -24,6 +24,7 @@ pub mod acme_owner;
 pub mod acme_serve;
 pub mod acme_site;
 pub mod adopt;
+pub mod app;
 pub mod args;
 pub mod builds;
 pub mod certs;

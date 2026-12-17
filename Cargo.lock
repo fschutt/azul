@@ -928,6 +928,7 @@ dependencies = [
 name = "azlin-azproxy"
 version = "0.2.0"
 dependencies = [
+ "azlin-azrun",
  "azlin-crypto",
  "azlin-drive-cli",
  "azlin-sdt",

@@ -33,6 +33,8 @@ loopback-bench = []
 [dependencies]
 # The format: writer and reader of the .sdt container, the key files, the limits. Every primitive is behind it.
 azlin-sdt = { path = "../sdt" }
+# The runner of the apps of a site of the kind wasix: the calls on its socket and the files of a version laid out for it (src/app.rs).
+azlin-azrun = { path = "../azrun" }
 # The drive: the Drive trait (list, head, get_range, put), the folder drive of the tests.
 azlin-storage = { path = "../storage" }
 # The sync code of AzDrive and the azdrive command line, shared and not copied: the drive link file

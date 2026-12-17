@@ -7,8 +7,8 @@
 //!    the signature names against the one that is pinned (by the place file, which for a public link is the `pk` of the link,
 //!    or by the first version this proxy took), `min_azproxy` against this program, and the digests of `[files]` against the
 //!    entries. A file of the form that the first version of azproxy made is refused with the command that writes it again.
-//! 2. The kind of the site: a site of the kind wasix needs the app runner, and this proxy serves static sites, so it is refused
-//!    with a sentence that says so.
+//! 2. The kind of the site: a site of the kind wasix needs the app runner, so it is taken on a proxy that has one and refused with
+//!    a sentence that says what to install on any other.
 //! 3. Against the live version: another site id is refused. The same version with the same build id is the same file
 //!    again. With `refuse-older` (on by default) an older version is refused, and the same version with other
 //!    content is refused too; with it off the proxy serves what it is given as long as the signature is valid. The live
@@ -222,7 +222,9 @@ impl Adopter<'_> {
             return self.refuse(seen, "the file has no tables of azproxy package (sdt-toml-missing)".to_string());
         };
         if file.meta.site.kind == SiteKind::Wasix {
-            return self.refuse(seen, "kind wasix needs the app runner on this proxy; this proxy serves static sites (sdt-kind-wasix)".to_string());
+            if let Some(sentence) = crate::app::missing_runner(self.store.root()) {
+                return self.refuse(seen, sentence);
+            }
         }
         if let Some(early) = self.compare(&file, current, seen)? {
             return Ok(early);
