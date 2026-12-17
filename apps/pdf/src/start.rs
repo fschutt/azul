@@ -5,7 +5,7 @@
 //! the way it always went: the export switches write a page without a window, the window switches (`--screen`, `--size`,
 //! `--theme` and the rest) and the bare words (the PDF to open) open the window with them.
 
-use azlin_start_mode::{decide, Start, NO_DISPLAY};
+use azlin_start_mode::{asks_for_help, decide, Start, NO_DISPLAY};
 
 use crate::model::{parse_export, ExportRequest};
 
@@ -58,11 +58,6 @@ fn other_start(args: &[String]) -> Action {
         return Action::Help { reason: false };
     }
     Action::Window(args.to_vec())
-}
-
-/// Whether `-h` or `--help` is among the arguments.
-fn asks_for_help(args: &[String]) -> bool {
-    args.iter().any(|a| a == "-h" || a == "--help")
 }
 
 /// The short help of AzPdf. `reason` ends it with the line that says why no window opens.

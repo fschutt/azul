@@ -12,6 +12,10 @@
 //!   the exit code [`EXIT_NO_DISPLAY`], never a crash.
 //! - Any other first argument: the command line.
 //!
+//! The words `-h` and `--help` are no part of the rule: a program asks [`asks_for_help`] first, whatever the machine has, and prints
+//! its help with [`print_help`] on stdout, then ends with the code 0. A wrong switch or a missing value is no help: the program
+//! says it on stderr and ends with the code 2.
+//!
 //! [`decide`] holds the rule and is pure: it reads no environment and keeps no state. [`terminal_here`] and [`display_here`] read
 //! the two facts, and [`decide_here`] glues the three. A program without a window compiled in never calls its window for
 //! [`Start::Window`]; it decides that with its own feature, this crate only decides.
@@ -48,8 +52,27 @@ pub static NO_DISPLAY: &str = "No window can open here: DISPLAY and WAYLAND_DISP
 /// The exit code of a program that was asked for its window (`gui`) where none can open.
 pub const EXIT_NO_DISPLAY: i32 = 2;
 
+/// The exit code of a program that printed its help because it was asked to.
+pub const EXIT_HELP: i32 = 0;
+
 /// The word of the first argument that always asks for the window.
 static GUI_WORD: &str = "gui";
+
+/// Whether `-h` or `--help` is one of the arguments (without the program name): the start asks for the help.
+pub fn asks_for_help<S: AsRef<str>>(args: &[S]) -> bool {
+    args.iter().any(|arg| matches!(arg.as_ref(), "-h" | "--help"))
+}
+
+/// Writes the help text to `out`, ended by one line end whatever line ends the text has. A reader that is gone
+/// (`AzDrive --help | head -3`) is no error.
+pub fn write_help(out: &mut dyn std::io::Write, text: &str) {
+    let _ = writeln!(out, "{}", text.trim_end()).and_then(|()| out.flush());
+}
+
+/// Prints the help text on stdout. The caller ends the program with [`EXIT_HELP`].
+pub fn print_help(text: &str) {
+    write_help(&mut std::io::stdout().lock(), text);
+}
 
 /// The rule. `first_arg` is the first argument after the program name, if there is one; `terminal` is whether a person is at a
 /// shell ([`terminal_here`]); `display` is whether a window can open ([`display_here`]).

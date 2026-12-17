@@ -104,3 +104,46 @@ fn the_use_in_the_docs_names_every_start_once() {
     assert_eq!(what_a_main_does(decide(Some("gui"), false, true)), "window");
     assert_eq!(what_a_main_does(decide(Some("x"), false, true)), "cli");
 }
+
+#[test]
+fn the_help_words_are_asked_for_anywhere_among_the_arguments() {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    for case in [&["-h"][..], &["--help"], &["--theme", "flat", "--help"], &["gui", "-h"], &["a.pdf", "--help", "--size", "1x1"]] {
+        assert!(asks_for_help(&words(case)), "{case:?}");
+    }
+    assert!(asks_for_help(&["--help"]), "string slices are fine too");
+}
+
+#[test]
+fn a_wrong_switch_a_missing_value_and_a_near_miss_are_no_request_for_the_help() {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    for case in [&[][..], &["--bogus"], &["--size"], &["--helpme"], &["-help"], &["--HELP"], &["-H"], &["help"], &["--help=1"], &[""]] {
+        assert!(!asks_for_help(&words(case)), "{case:?}");
+    }
+}
+
+#[test]
+fn the_help_goes_out_as_the_text_and_one_line_end() {
+    let mut out = Vec::new();
+    write_help(&mut out, "line one\nline two");
+    assert_eq!(String::from_utf8(out).unwrap(), "line one\nline two\n");
+    let mut out = Vec::new();
+    write_help(&mut out, "line one\n\nline three\n\n");
+    assert_eq!(String::from_utf8(out).unwrap(), "line one\n\nline three\n", "any number of line ends at the end of the text becomes one");
+    assert_eq!(EXIT_HELP, 0);
+    assert_ne!(EXIT_HELP, EXIT_NO_DISPLAY, "the help and the missing display end with different codes");
+}
+
+#[test]
+fn a_reader_that_is_gone_does_not_make_the_help_fail() {
+    struct Gone;
+    impl std::io::Write for Gone {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+    write_help(&mut Gone, "text");
+}

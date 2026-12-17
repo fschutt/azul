@@ -571,8 +571,8 @@ pub fn run() {
             std::process::exit(code);
         }
         start::Action::Help { reason } => {
-            println!("{}", start::help_text(reason));
-            std::process::exit(0);
+            azlin_start_mode::print_help(&start::help_text(reason));
+            std::process::exit(azlin_start_mode::EXIT_HELP);
         }
         start::Action::NoWindow => {
             eprintln!("{}", azlin_start_mode::NO_DISPLAY);
