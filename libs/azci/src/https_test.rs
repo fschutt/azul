@@ -144,7 +144,9 @@ fn a_client_keeps_its_connection_for_the_next_request_and_every_request_leaves_a
     let text = fs::read_to_string(&log).unwrap();
     let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
     assert_eq!(lines.iter().map(|l| (l[1], l[2])).collect::<Vec<_>>(), [("200", "new"), ("200", "reused"), ("200", "reused")]);
-    assert!(lines.iter().all(|l| l[7] == "GET" && l[8] == "/v2/x" && l.len() == 9));
+    assert!(lines.iter().all(|l| l[7] == "GET" && l[8] == "/v2/x" && l.len() == 11 && l[10] == "-"));
+    let port = url.split(':').nth(2).unwrap().split('/').next().unwrap();
+    assert_eq!(lines.iter().map(|l| l[9]).collect::<Vec<_>>(), [format!("127.0.0.1:{port}").as_str(), "-", "-"], "a new connection names the address it tried");
     let sum = tally(&text);
     assert_eq!((sum.requests, sum.opened, sum.failed), (3, 1, 0));
     assert!(sum.first_byte_ms > 0.0 && sum.slowest_first_byte_ms <= sum.first_byte_ms);
@@ -166,7 +168,11 @@ fn a_request_that_got_no_answer_is_a_line_with_status_zero_and_the_tally_leaves_
     let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: 2, most: 1 << 20, redirects: 0 };
     assert!(client.send(&call).is_err());
     let text = fs::read_to_string(folder.join("http.log")).unwrap();
-    assert_eq!(text.lines().next().unwrap().split('\t').nth(1), Some("0"));
+    let first: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
+    assert_eq!(first[1], "0");
+    assert_eq!(first.len(), 11);
+    assert_eq!(first[9], url.trim_start_matches("http://").trim_end_matches("/v2/x"), "the line names the address that was tried");
+    assert!(first[10] != "-" && !first[10].is_empty(), "the line names why the request got no answer: {}", first[10]);
     let sum = tally(&format!("{text}12\t200\tnew\n1\t200\treused\t1.0\t2.0\t3.0\t4.0\tGET\t/\n"));
     // the first line made a connection that was refused: an attempt to connect counts as a connection made for the request
     assert_eq!((sum.requests, sum.failed, sum.opened), (2, 1, 1));

@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
+    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::ThreadId,
@@ -62,13 +63,15 @@ struct Phases {
     by_thread: Mutex<HashMap<ThreadId, Phase>>,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Phase {
     dns: Duration,
     /// TCP and TLS together: the time the connector took to make the connection.
     connect: Duration,
     /// A connection was made for this request (without it the request used a kept one).
     connected: bool,
+    /// The addresses the lookup named, in the order the connector tries them.
+    addrs: Vec<SocketAddr>,
 }
 
 impl Phases {
@@ -80,8 +83,12 @@ impl Phases {
         self.slot(|m| m.remove(&std::thread::current().id()));
     }
 
-    fn resolved(&self, took: Duration) {
-        self.slot(|m| m.entry(std::thread::current().id()).or_default().dns += took);
+    fn resolved(&self, took: Duration, addrs: &[SocketAddr]) {
+        self.slot(|m| {
+            let phase = m.entry(std::thread::current().id()).or_default();
+            phase.dns += took;
+            phase.addrs.extend_from_slice(addrs);
+        });
     }
 
     fn connected(&self, took: Duration) {
@@ -108,7 +115,8 @@ impl Resolver for TimedResolver {
     fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let started = Instant::now();
         let answer = self.inner.resolve(uri, config, timeout);
-        self.phases.resolved(started.elapsed());
+        let named: Vec<SocketAddr> = answer.as_ref().map(|found| found.iter().copied().collect()).unwrap_or_default();
+        self.phases.resolved(started.elapsed(), &named);
         answer
     }
 }
@@ -137,7 +145,9 @@ const MOST_LOG_BYTES: u64 = 4 << 20;
 /// The agent of one sender, made once and kept: its pool keeps the connections that answered, so a second request to the same host
 /// reuses one, and its TLS configuration is built once. With a log, each request leaves one line: when, the status (0 for a request that
 /// got no answer), `new` or `reused` for its connection, and the milliseconds of the lookup of the name, of the connection (TCP and TLS), of
-/// the wait until the answer began and of the whole request, then the method and the path.
+/// the wait until the answer began and of the whole request, then the method and the path, then the addresses the lookup named for a
+/// new connection in the order they are tried (`-` for a kept connection) and the text of the error of a request that got no answer
+/// (`-` for an answered one).
 pub struct Client {
     agents: Agents,
     phases: Arc<Phases>,
@@ -174,7 +184,7 @@ impl Client {
         let started = Instant::now();
         let mut first_byte = None;
         let result = self.run(call, started, &mut first_byte);
-        self.note(call, result.as_ref().map(|r| r.status).unwrap_or(0), first_byte, started.elapsed());
+        self.note(call, result.as_ref().map(|r| r.status).unwrap_or(0), first_byte, started.elapsed(), result.as_ref().err().map(String::as_str));
         result
     }
 
@@ -230,15 +240,17 @@ impl Client {
         Ok(Reply { status, retry_after, headers, body })
     }
 
-    fn note(&self, call: &Call, status: u16, first_byte: Option<Duration>, total: Duration) {
+    fn note(&self, call: &Call, status: u16, first_byte: Option<Duration>, total: Duration, error: Option<&str>) {
         let phase = self.phases.take();
         let Some(path) = &self.log else { return };
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let rest = call.url.split_once("://").map_or(call.url, |(_, rest)| rest);
         let on = rest.find('/').map_or("/", |at| &rest[at..]);
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let addrs = if !phase.connected || phase.addrs.is_empty() { "-".to_string() } else { phase.addrs.iter().map(SocketAddr::to_string).collect::<Vec<_>>().join(",") };
+        let why = error.map_or_else(|| "-".to_string(), |text| text.replace(['\t', '\n', '\r'], " "));
         let line = format!(
-            "{at}\t{status}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{on}\n",
+            "{at}\t{status}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{on}\t{addrs}\t{why}\n",
             if phase.connected { "new" } else { "reused" },
             ms(phase.dns),
             ms(phase.connect),
