@@ -69,8 +69,6 @@ const HOLD_UNKNOWN_MS: u64 = 15 * 60_000;
 const BUSY_MS: u64 = 5_000;
 const LOCK_TRIES: u32 = 50;
 const LOCK_PAUSE: Duration = Duration::from_millis(20);
-/// A lock of a ledger that nobody released is taken over after this long.
-const STALE_LOCK: Duration = Duration::from_secs(10);
 
 pub const FORMS: &str = "a run number (digits only, at most 20) with --repo OWNER/REPO, or exactly https://github.com/OWNER/REPO/actions/runs/NUMBER (optionally followed by /job/NUMBER)";
 
@@ -246,14 +244,6 @@ pub struct Full {
     pub failure: Option<String>,
 }
 
-struct Lock(PathBuf);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 /// When the hour has room for one look more: now, or the time at which enough of the looks are an hour old.
 fn room_in(recent: &[u64], now: u64, limit: u32) -> Result<(), Full> {
     let used = recent.len() as u32;
@@ -304,21 +294,14 @@ impl Ledger {
         room_in(&self.recent(now), now, limit)
     }
 
-    fn lock(&self) -> Option<Lock> {
+    /// The lock of the folder, waited for up to a second. The system drops it with the process, so a holder that died leaves it free.
+    fn lock(&self) -> Option<fs::File> {
         fs::create_dir_all(&self.dir).ok()?;
         let path = self.dir.join("lock");
         for _ in 0..LOCK_TRIES {
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Some(Lock(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // a lock that nobody released: the process that made it died
-                    let stale = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_LOCK);
-                    if stale {
-                        let _ = fs::remove_file(&path);
-                    } else {
-                        thread::sleep(LOCK_PAUSE);
-                    }
-                }
+            match crate::fsio::lock_file(&path) {
+                Ok(Some(file)) => return Some(file),
+                Ok(None) => thread::sleep(LOCK_PAUSE),
                 Err(_) => return None,
             }
         }

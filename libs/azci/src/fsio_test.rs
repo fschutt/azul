@@ -56,6 +56,39 @@ fn the_error_of_a_file_call_names_the_path() {
 }
 
 #[test]
+fn a_lock_on_a_file_has_one_holder_and_is_free_when_the_holder_drops_it() {
+    let dir = folder("lock-file");
+    let path = dir.join("one.lock");
+    let first = lock_file(&path).unwrap();
+    assert!(first.is_some(), "the first call holds the lock");
+    assert!(lock_file(&path).unwrap().is_none(), "a second call finds the lock held");
+    drop(first);
+    let again = lock_file(&path).unwrap();
+    assert!(again.is_some(), "the lock is free after the holder drops it");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_file_that_was_left_behind_with_text_in_it_is_a_free_lock_and_keeps_its_text() {
+    let dir = folder("lock-left");
+    let path = dir.join("left.lock");
+    fs::write(&path, "left by a process that ended").unwrap();
+    let held = lock_file(&path).unwrap();
+    assert!(held.is_some());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "left by a process that ended");
+}
+
+#[test]
+fn a_lock_in_a_missing_folder_names_the_path() {
+    let text = lock_file(Path::new("/this/folder/is/missing/at/all/one.lock")).unwrap_err();
+    assert!(text.starts_with("/this/folder/is/missing/at/all/one.lock: ") && text.contains("os error"), "{text}");
+}
+
+#[test]
 fn a_private_file_is_whole_and_closed_to_others() {
     let dir = folder("private");
     let file = dir.join("deep").join("secret");

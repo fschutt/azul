@@ -629,38 +629,13 @@ impl Listener {
     }
 }
 
-/// The exclusive lock of a helper: `None` when another process holds it. The lock goes with the process.
-fn take_lock(path: &Path) -> Result<Option<fs::File>, String> {
-    let mut options = fs::OpenOptions::new();
-    options.create(true).write(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // share mode 0: a second open of the file fails while the first process lives
-        options.share_mode(0);
-        return match options.open(path) {
-            Ok(file) => Ok(Some(file)),
-            Err(e) if e.raw_os_error() == Some(32) => Ok(None),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        };
-    }
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let file = options.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // SAFETY: flock takes the descriptor of a file that is open.
-        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        Ok(taken.then_some(file))
-    }
-}
-
 /// Runs the helper until it is idle or told to end. Returns when another helper of the folder holds the lock (that helper serves the folder).
 pub fn serve(settings: Settings) -> Result<(), String> {
     settings.paths.prepare()?;
     if let Some(note) = settings.paths.rights_note() {
         eprintln!("AzCI helper: {note}");
     }
-    let Some(_lock) = take_lock(&settings.paths.lock)? else { return Ok(()) };
+    let Some(_lock) = crate::fsio::lock_file(&settings.paths.lock)? else { return Ok(()) };
     let (listener, token) = match settings.kind {
         #[cfg(unix)]
         Kind::Unix => {
@@ -879,7 +854,7 @@ pub fn find(paths: &Paths, kind: Kind, remote: &Remote, cache_dir: &Path, start:
         Ok(_) => Outcome::Direct,
         Err(e) => {
             // nobody answers: with the lock free the socket is stale and goes; then a helper is started
-            if matches!(take_lock(&paths.lock), Ok(Some(_))) {
+            if matches!(crate::fsio::lock_file(&paths.lock), Ok(Some(_))) {
                 if e.kind() != io::ErrorKind::NotFound {
                     let _ = fs::remove_file(&paths.socket);
                 }

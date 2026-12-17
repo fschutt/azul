@@ -388,15 +388,25 @@ fn five_watches_at_the_same_time_cannot_take_more_places_than_there_are() {
 fn a_list_of_looks_that_is_in_use_is_waited_for_and_then_the_look_is_not_made() {
     let store = store("busy");
     let ledger = Ledger::global(&store);
-    fs::create_dir_all(store.root.join("watch").join("looks")).unwrap();
-    fs::write(store.root.join("watch").join("looks").join("lock"), "").unwrap();
+    let lock = store.root.join("watch").join("looks").join("lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = crate::fsio::lock_file(&lock).unwrap().unwrap();
     let full = ledger.take(T0, 5).unwrap_err();
     assert_eq!(full.until_ms, T0 + BUSY_MS);
     assert!(full.failure.as_deref().is_some_and(|f| f.contains("in use")), "{full:?}");
     assert_eq!(ledger.count(T0), 0, "no look was taken while the list was in use");
-    fs::remove_file(store.root.join("watch").join("looks").join("lock")).unwrap();
+    drop(held);
     assert_eq!(ledger.take(T0, 5), Ok(1));
-    assert!(!store.root.join("watch").join("looks").join("lock").exists(), "the lock is released when the look is taken");
+    assert!(crate::fsio::lock_file(&lock).unwrap().is_some(), "the lock is released when the look is taken");
+}
+
+#[test]
+fn a_lock_file_that_a_process_left_behind_is_free_at_once() {
+    let store = store("left");
+    let looks = store.root.join("watch").join("looks");
+    fs::create_dir_all(&looks).unwrap();
+    fs::write(looks.join("lock"), "").unwrap();
+    assert_eq!(Ledger::global(&store).take(T0, 5), Ok(1));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

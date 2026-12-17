@@ -48,9 +48,10 @@ pub fn follow(store: &Store, job: &Job) -> Result<(), String> {
     runtime.block_on(follow_in(&Setup { home, identity, relay, lan: Lan::Look, give_up: FOLLOW_GIVE_UP }, store, job))
 }
 
-/// The follower of one job folder. Only one runs for a folder: a second one ends at once.
+/// The follower of one job folder. Only one runs for a folder: a second one ends at once. The lock on `follow.lock` goes with the
+/// process, however it ends.
 pub async fn follow_in(setup: &Setup, store: &Store, job: &Job) -> Result<(), String> {
-    let Some(_alone) = Lock::take(job)? else { return Ok(()) };
+    let Some(_alone) = crate::fsio::lock_file(&job.dir.join("follow.lock"))? else { return Ok(()) };
     let mut record = remote::read(job).ok_or_else(|| format!("job {} runs on no member of the mesh", job.code))?;
     let beating = tokio::spawn(beat(job.clone()));
     let result = run(setup, store, job, &mut record).await;
@@ -84,21 +85,6 @@ pub fn state_on_box(store: &Store, job: &Job) -> Result<String, String> {
     }
     let exit = state.exit.map_or(String::new(), |exit| format!(" (exit {exit})"));
     Ok(format!("{}{exit}, {} s there", state.status, state.seconds))
-}
-
-/// The job folder has one follower: the lock goes when its process does, however it ends.
-struct Lock(#[allow(dead_code)] fs::File);
-
-impl Lock {
-    fn take(job: &Job) -> Result<Option<Lock>, String> {
-        let path = job.dir.join("follow.lock");
-        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Lock(file))),
-            Err(fs::TryLockError::WouldBlock) => Ok(None),
-            Err(fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
-        }
-    }
 }
 
 /// Tells the job folder that its follower is there, once a second.

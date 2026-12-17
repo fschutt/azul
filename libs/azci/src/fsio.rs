@@ -50,6 +50,17 @@ pub fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Takes the lock on the file at `path`, which is made with mode 0600 when it is missing: `None` when another holder has it. The lock
+/// lasts while the returned file is open. The system drops it with the process, however it ends.
+pub fn lock_file(path: &Path) -> Result<Option<fs::File>, String> {
+    let file = crate::private::options_for_lock(path).map_err(|e| io_error(path, &e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(io_error(path, &e)),
+    }
+}
+
 /// Runs `work` while this process holds the lock `<file>.lock`. Processes of one node that read a counter, change it and write it
 /// take turns, so a change is counted once. The system drops the lock with the process, however it ends.
 pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -57,16 +68,16 @@ pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Resul
     if let Some(parent) = lock_path.parent() {
         crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let lock = crate::private::options_for_lock(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
     let began = Instant::now();
-    loop {
-        match lock.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if began.elapsed().as_secs() < MOST_LOCK_WAIT_S => std::thread::sleep(Duration::from_millis(10)),
-            Err(fs::TryLockError::WouldBlock) => return Err(format!("{}: held by another process for {MOST_LOCK_WAIT_S} s", lock_path.display())),
-            Err(fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", lock_path.display())),
+    let _held = loop {
+        if let Some(file) = lock_file(&lock_path)? {
+            break file;
         }
-    }
+        if began.elapsed().as_secs() >= MOST_LOCK_WAIT_S {
+            return Err(format!("{}: held by another process for {MOST_LOCK_WAIT_S} s", lock_path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     work()
 }
 
