@@ -198,9 +198,14 @@ impl InputLog {
     }
 }
 
+/// The one place that opens a file for reading; the scan of an input and the scan of the binary in parts both come here.
+fn open_for_reading(path: &Path) -> Result<File> {
+    File::open(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
 /// The one place that opens a file for reading: size and SHA-256 of `path`, and its bytes when `keep` says so.
 fn scan(path: &Path, root: &Path, keep: bool) -> Result<(Option<Vec<u8>>, InputFile)> {
-    let mut file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut file = open_for_reading(path)?;
     let mut hasher = Hasher::new(HashAlg::Sha256);
     let mut kept = Vec::new();
     let mut chunk = vec![0u8; 1 << 20];
@@ -223,7 +228,7 @@ fn scan(path: &Path, root: &Path, keep: bool) -> Result<(Option<Vec<u8>>, InputF
 /// The size of the file at `path` and the hash of it that [`BinaryId`] describes, with the parts hashed on `threads` threads.
 fn scan_in_parts(path: &Path, threads: usize) -> Result<(u64, String)> {
     use std::sync::{mpsc, Mutex};
-    let mut file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut file = open_for_reading(path)?;
     let threads = threads.clamp(1, 64);
     let mut bytes = 0u64;
     let mut digests: Vec<(usize, Vec<u8>)> = Vec::new();

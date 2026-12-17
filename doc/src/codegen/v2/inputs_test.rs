@@ -110,7 +110,7 @@ fn the_key_text_names_the_group_the_binary_and_the_sorted_inputs() {
     log.read(&root.path().join("a.txt")).expect("read");
     assert_eq!(
         log.key_text("all").expect("text"),
-        format!("azul-doc-codegen 1\ngroup all\nbinary beef\ninput a.txt {ABC}\ninput b.txt {ABC}\n")
+        format!("azul-doc-codegen 2\ngroup all\nbinary beef\ninput a.txt {ABC}\ninput b.txt {ABC}\n")
     );
 }
 
