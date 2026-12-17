@@ -623,3 +623,26 @@ fn what_the_test_mail_found_is_kept_for_its_mailbox_and_goes_to_the_activity() {
     assert_eq!(ws.activity.len(), 2);
     assert_eq!(ws.activity[0].words.key, "azworkspace-test-mail-late");
 }
+
+/// S653: the release cache and the saved zone file are for this user alone.
+#[cfg(unix)]
+#[test]
+fn the_release_cache_and_a_saved_text_are_0600_in_folders_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_release_cache_and_a_saved_text_are_0600_in_folders_of_0700_under_umask_002",
+        |base| {
+            let releases = base.join("state").join("releases.json");
+            keep_releases(&releases, &ReleaseCache::default());
+            assert_eq!(mode_bits(&releases), 0o600, "the release cache");
+            assert_eq!(mode_bits(releases.parent().unwrap()), 0o700, "its folder");
+
+            let zone = base.join("zones").join("example.org.zone");
+            run(WsJob::SaveText { path: zone.clone(), text: "example.org. IN A 192.0.2.1\n".to_string() }, &Limits::default());
+            assert_eq!(mode_bits(&zone), 0o600, "the zone file");
+            assert_eq!(mode_bits(zone.parent().unwrap()), 0o700, "its folder");
+        },
+    );
+}

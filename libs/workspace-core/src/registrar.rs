@@ -525,7 +525,7 @@ impl JournalStore for FileJournal {
         side.push(".new");
         let side = PathBuf::from(side);
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent).map_err(|_| failed())?;
+            azul_storage::durable::create_private_dirs(parent).map_err(|_| failed())?;
         }
         let mut file = fs::File::create(&side).map_err(|_| failed())?;
         #[cfg(unix)]

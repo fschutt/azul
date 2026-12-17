@@ -698,3 +698,22 @@ fn the_accounts_of_the_token_are_listed() {
     let found = accounts(&cf).unwrap();
     assert_eq!(found, vec![Account { id: ACCOUNT.to_string(), name: "Acme".to_string() }]);
 }
+
+/// S653: the journal of a purchase names the account and the price.
+#[cfg(unix)]
+#[test]
+fn the_registrar_journal_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_registrar_journal_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let path = base.join("state").join("registrar").join("journal.json");
+            FileJournal::new(&path).save(b"[]").unwrap();
+            assert_eq!(mode_bits(&path), 0o600, "the journal");
+            assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+            assert_eq!(mode_bits(path.parent().unwrap().parent().unwrap()), 0o700, "the folder above it");
+        },
+    );
+}

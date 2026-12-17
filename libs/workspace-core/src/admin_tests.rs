@@ -523,3 +523,22 @@ fn a_pinned_host_key_is_kept_with_both_fingerprints_and_an_exception_is_kept_wit
     assert_eq!(workspace.pin_host_key("nobody", &key).unwrap_err().key, "azworkspace-model-unknown");
     assert_eq!(workspace.set_kex_rule("nobody", None).unwrap_err().key, "azworkspace-model-unknown");
 }
+
+/// S653: the saved workspace names the servers and the people of its owner.
+#[cfg(unix)]
+#[test]
+fn the_saved_workspace_is_0600_in_a_folder_of_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_saved_workspace_is_0600_in_a_folder_of_0700_under_umask_002",
+        |base| {
+            let dir = base.join("share").join("workspace");
+            save(&dir, &Workspace::default(), &Limits::default()).unwrap();
+            assert_eq!(mode_bits(&path_in(&dir)), 0o600, "the workspace file");
+            assert_eq!(mode_bits(&dir), 0o700, "its folder");
+            assert_eq!(mode_bits(dir.parent().unwrap()), 0o700, "the folder above it");
+        },
+    );
+}
