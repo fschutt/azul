@@ -1,0 +1,253 @@
+use super::*;
+
+use openpgp::{
+    cert::{CertBuilder, CipherSuite},
+    parse::stream::{DetachedVerifierBuilder, MessageLayer, MessageStructure, VerificationHelper, VerifierBuilder},
+    serialize::SerializeInto,
+    KeyHandle,
+};
+
+/// A folder of the tests, new for each test.
+fn folder(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("gpg-sign-test").join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+/// A key with a secret, for the user id repo@example.org, as the armored text that standard input of --import carries.
+fn key_text(suite: CipherSuite, password: Option<&str>) -> (Cert, Vec<u8>) {
+    let mut builder = CertBuilder::general_purpose(Some("repo@example.org")).set_cipher_suite(suite);
+    if let Some(password) = password {
+        builder = builder.set_password(Some(password.into()));
+    }
+    let (cert, _revocation) = builder.generate().unwrap();
+    let text = cert.as_tsk().armored().to_vec().unwrap();
+    (cert, text)
+}
+
+/// The helper of the verifier: the public key of the test, and a good signature as the one thing that counts.
+struct Judge(Cert);
+
+impl VerificationHelper for Judge {
+    fn get_certs(&mut self, _ids: &[KeyHandle]) -> Result<Vec<Cert>> {
+        Ok(vec![self.0.clone().strip_secret_key_material()])
+    }
+
+    fn check(&mut self, structure: MessageStructure) -> Result<()> {
+        for layer in structure {
+            if let MessageLayer::SignatureGroup { results } = layer {
+                if results.iter().any(|r| r.is_ok()) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(openpgp::anyhow::anyhow!("no good signature"))
+    }
+}
+
+fn verify_detached(cert: &Cert, signature: &[u8], data: &[u8]) -> Result<()> {
+    let policy = StandardPolicy::new();
+    let mut verifier = DetachedVerifierBuilder::from_bytes(signature)?.with_policy(&policy, None, Judge(cert.clone()))?;
+    let verified = verifier.verify_bytes(data);
+    verified
+}
+
+fn verify_cleartext(cert: &Cert, signed: &[u8]) -> Result<Vec<u8>> {
+    let policy = StandardPolicy::new();
+    let mut verifier = VerifierBuilder::from_bytes(signed)?.with_policy(&policy, None, Judge(cert.clone()))?;
+    let mut text = Vec::new();
+    io::copy(&mut verifier, &mut text)?;
+    Ok(text)
+}
+
+#[test]
+fn the_help_names_the_verbs_and_says_in_one_sentence_what_the_rsa_code_is() {
+    let text = help();
+    for verb in ["--import", "--detach-sign", "--clearsign", "--export"] {
+        assert!(text.contains(verb), "{text}");
+    }
+    assert_eq!(text.matches("experimental and variable-time").count(), 1, "{text}");
+    assert!(text.contains("Ed25519 keys are the default"), "{text}");
+    assert!(text.contains("LGPL-2.0-or-later"), "{text}");
+    assert!(version_line().contains("sequoia-openpgp 2.6.0"));
+    let manifest = include_str!("../Cargo.toml");
+    assert!(manifest.contains(&format!("sequoia-openpgp = {{ version = \"={SEQUOIA_VERSION}\"")), "{manifest}");
+    assert!(run(&[], &mut io::empty()).unwrap().starts_with("usage: gpg"));
+    assert!(run(&strings(&["--version"]), &mut io::empty()).unwrap().starts_with("gpg (azci-gpg-sign 0.1.0"));
+}
+
+#[test]
+fn the_arguments_of_the_repository_jobs_are_taken() {
+    let asked = parse(&strings(&["--batch", "--yes", "--armor", "--detach-sign", "-o", "Release.gpg", "Release"])).unwrap();
+    assert_eq!(asked.verb, Some("detach-sign"));
+    assert!(asked.armor && asked.yes);
+    assert_eq!(asked.output.as_deref(), Some("Release.gpg"));
+    assert_eq!(asked.files, ["Release"]);
+    assert_eq!(parse(&strings(&["--batch", "--import"])).unwrap().verb, Some("import"));
+    assert_eq!(parse(&strings(&["--batch", "--armor", "--export"])).unwrap().verb, Some("export"));
+    assert_eq!(parse(&strings(&["--clearsign", "-o", "InRelease", "Release"])).unwrap().verb, Some("clearsign"));
+    let why = parse(&strings(&["--decrypt", "x"])).unwrap_err();
+    assert!(why.contains("--decrypt") && why.contains("--detach-sign"), "{why}");
+    assert!(parse(&strings(&["--import", "--export"])).is_err());
+    assert!(parse(&strings(&["-o"])).unwrap_err().contains("takes a value"));
+}
+
+#[test]
+fn an_ed25519_key_is_imported_signs_detached_and_the_signature_verifies() {
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    let home = folder("ed25519-detached");
+    let said = run(&strings(&["--batch", "--import", "--homedir", home.to_str().unwrap()]), &mut text.as_slice()).unwrap();
+    assert!(said.contains(&cert.fingerprint().to_string()) && said.contains("repo@example.org") && said.contains("secret key"), "{said}");
+    let release = home.join("Release");
+    fs::write(&release, "Origin: azul\nSuite: stable\n").unwrap();
+    let out = home.join("Release.gpg");
+    let args = strings(&["--batch", "--yes", "--armor", "--detach-sign", "--homedir", home.to_str().unwrap(), "-o", out.to_str().unwrap(), release.to_str().unwrap()]);
+    run(&args, &mut io::empty()).unwrap();
+    let signature = fs::read(&out).unwrap();
+    assert!(String::from_utf8_lossy(&signature).starts_with("-----BEGIN PGP SIGNATURE-----"));
+    verify_detached(&cert, &signature, b"Origin: azul\nSuite: stable\n").unwrap();
+    assert!(verify_detached(&cert, &signature, b"Origin: azul\nSuite: other\n").is_err());
+    // a second run keeps the file only with --yes
+    let plain = strings(&["--batch", "--armor", "--detach-sign", "--homedir", home.to_str().unwrap(), "-o", out.to_str().unwrap(), release.to_str().unwrap()]);
+    assert!(run(&plain, &mut io::empty()).unwrap_err().contains("--yes replaces it"));
+    // the key file of the folder is private
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(home.join(KEYRING)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_binary_signature_and_the_default_names_of_gpg() {
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    let home = folder("binary-names");
+    let home_text = home.to_str().unwrap().to_string();
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    let file = home.join("Packages");
+    fs::write(&file, b"Package: azul\n").unwrap();
+    run(&strings(&["--batch", "--detach-sign", "--homedir", &home_text, file.to_str().unwrap()]), &mut io::empty()).unwrap();
+    let binary = fs::read(home.join("Packages.sig")).unwrap();
+    assert!(!binary.starts_with(b"-----BEGIN"));
+    verify_detached(&cert, &binary, b"Package: azul\n").unwrap();
+    run(&strings(&["--batch", "--armor", "--detach-sign", "--homedir", &home_text, file.to_str().unwrap()]), &mut io::empty()).unwrap();
+    verify_detached(&cert, &fs::read(home.join("Packages.asc")).unwrap(), b"Package: azul\n").unwrap();
+}
+
+#[test]
+fn a_cleartext_message_carries_the_text_and_verifies() {
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    let home = folder("clearsign");
+    let home_text = home.to_str().unwrap().to_string();
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    let release = home.join("Release");
+    fs::write(&release, "Origin: azul\nSHA256:\n abc 12 main/binary-amd64/Packages\n").unwrap();
+    let out = home.join("InRelease");
+    run(&strings(&["--batch", "--yes", "--clearsign", "--homedir", &home_text, "-o", out.to_str().unwrap(), release.to_str().unwrap()]), &mut io::empty()).unwrap();
+    let signed = fs::read(&out).unwrap();
+    assert!(String::from_utf8_lossy(&signed).starts_with("-----BEGIN PGP SIGNED MESSAGE-----"));
+    let plain = verify_cleartext(&cert, &signed).unwrap();
+    assert_eq!(String::from_utf8_lossy(&plain).trim_end(), "Origin: azul\nSHA256:\n abc 12 main/binary-amd64/Packages");
+    let mut tampered = signed.clone();
+    let at = tampered.windows(6).position(|w| w == b"Origin").unwrap();
+    tampered[at] = b'X';
+    assert!(verify_cleartext(&cert, &tampered).is_err());
+}
+
+#[test]
+fn the_export_holds_the_public_key_and_no_secret() {
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    let home = folder("export");
+    let home_text = home.to_str().unwrap().to_string();
+    assert!(run(&strings(&["--armor", "--export", "--homedir", &home_text]), &mut io::empty()).unwrap_err().contains("no public key"));
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    let out = home.join("azul-archive-keyring.asc");
+    run(&strings(&["--batch", "--armor", "--export", "--homedir", &home_text, "-o", out.to_str().unwrap()]), &mut io::empty()).unwrap();
+    let exported = fs::read(&out).unwrap();
+    assert!(String::from_utf8_lossy(&exported).starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+    let parsed = Cert::from_bytes(&exported).unwrap();
+    assert_eq!(parsed.fingerprint(), cert.fingerprint());
+    assert!(!parsed.is_tsk());
+    // a filter that names no key exports no key
+    let wrong = strings(&["--armor", "--export", "--homedir", &home_text, "nobody@example.org"]);
+    assert!(run(&wrong, &mut io::empty()).unwrap_err().contains("no public key"));
+    // a second import of the same key keeps one key in the folder
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    assert_eq!(read_keyring(&home).unwrap().len(), 1);
+}
+
+#[test]
+fn an_rsa_key_signs_and_the_signature_verifies() {
+    let (cert, text) = key_text(CipherSuite::RSA2k, None);
+    let home = folder("rsa");
+    let home_text = home.to_str().unwrap().to_string();
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    let release = home.join("Release");
+    fs::write(&release, "Origin: azul\n").unwrap();
+    let out = home.join("Release.gpg");
+    run(&strings(&["--batch", "--yes", "--armor", "--detach-sign", "--homedir", &home_text, "-o", out.to_str().unwrap(), release.to_str().unwrap()]), &mut io::empty()).unwrap();
+    verify_detached(&cert, &fs::read(&out).unwrap(), b"Origin: azul\n").unwrap();
+}
+
+#[test]
+fn a_missing_key_and_a_key_with_a_passphrase_name_what_is_missing() {
+    let home = folder("missing");
+    let home_text = home.to_str().unwrap().to_string();
+    let release = home.join("Release");
+    fs::write(&release, "x\n").unwrap();
+    let sign = strings(&["--batch", "--detach-sign", "--homedir", &home_text, release.to_str().unwrap()]);
+    assert!(run(&sign, &mut io::empty()).unwrap_err().contains("no secret key for signing; import one with --import"));
+    let (cert, text) = key_text(CipherSuite::Cv25519, Some("passphrase"));
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    let why = run(&sign, &mut io::empty()).unwrap_err();
+    assert!(why.contains(&cert.fingerprint().to_hex()) && why.contains("has a passphrase"), "{why}");
+    // a public key alone is imported and does not sign
+    let home = folder("public-only");
+    let home_text = home.to_str().unwrap().to_string();
+    let public = cert.strip_secret_key_material().armored().to_vec().unwrap();
+    let said = run(&strings(&["--import", "--homedir", &home_text]), &mut public.as_slice()).unwrap();
+    assert!(said.contains("public key"), "{said}");
+    let sign = strings(&["--batch", "--detach-sign", "--homedir", &home_text, release.to_str().unwrap()]);
+    assert!(run(&sign, &mut io::empty()).unwrap_err().contains("no secret key"));
+    // an import of text that holds no key
+    assert!(run(&strings(&["--import", "--homedir", &home_text]), &mut "not a key".as_bytes()).is_err());
+}
+
+#[test]
+fn the_local_user_picks_one_of_two_keys() {
+    let (first, first_text) = key_text(CipherSuite::Cv25519, None);
+    let (second, second_text) = {
+        let (cert, _) = CertBuilder::general_purpose(Some("other@example.org")).generate().unwrap();
+        let text = cert.as_tsk().armored().to_vec().unwrap();
+        (cert, text)
+    };
+    let home = folder("two-keys");
+    let home_text = home.to_str().unwrap().to_string();
+    run(&strings(&["--import", "--homedir", &home_text]), &mut first_text.as_slice()).unwrap();
+    run(&strings(&["--import", "--homedir", &home_text]), &mut second_text.as_slice()).unwrap();
+    assert_eq!(read_keyring(&home).unwrap().len(), 2);
+    let certs = read_keyring(&home).unwrap();
+    let signature = detach_sign(&certs, Some("other@example.org"), b"data", true).unwrap();
+    verify_detached(&second, &signature, b"data").unwrap();
+    assert!(verify_detached(&first, &signature, b"data").is_err());
+    let signature = detach_sign(&certs, None, b"data", true).unwrap();
+    verify_detached(&first, &signature, b"data").unwrap();
+}
+
+#[test]
+fn a_relative_path_is_joined_to_the_working_folder_that_bash_sets() {
+    use std::ffi::OsStr;
+    assert_eq!(join_pwd("Release", Some(OsStr::new("/w"))), PathBuf::from("/w/Release"));
+    assert_eq!(join_pwd("dist/Release", Some(OsStr::new("/w/job"))), PathBuf::from("/w/job/dist/Release"));
+    assert_eq!(join_pwd("/abs/Release", Some(OsStr::new("/w"))), PathBuf::from("/abs/Release"));
+    assert_eq!(join_pwd("-", Some(OsStr::new("/w"))), PathBuf::from("-"));
+    assert_eq!(join_pwd("Release", None), PathBuf::from("Release"));
+    assert_eq!(join_pwd("Release", Some(OsStr::new("relative"))), PathBuf::from("Release"));
+    // this build is not WASI: the path stays as it is
+    assert_eq!(open_path("Release"), PathBuf::from("Release"));
+}

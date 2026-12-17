@@ -1,0 +1,366 @@
+//! gpg: the signing verbs of gpg for CI repositories, a tool of the AzCI tool store.
+//!
+//! The program reads and writes OpenPGP with sequoia-openpgp 2.6.0 (Rust backend). It takes the arguments of the gpg calls of
+//! the apt and rpm repository jobs:
+//!
+//!   gpg --batch --import                                 a secret key on standard input, kept in the folder of the job
+//!   gpg --batch --yes --armor --detach-sign -o OUT FILE  a detached signature of FILE
+//!   gpg --batch --yes --clearsign -o OUT FILE            FILE as a cleartext signed message
+//!   gpg --batch --armor --export                         the public key on standard output
+//!
+//! The keys live in `azci-keys.pgp` of the folder `--homedir DIR`, or `$GNUPGHOME`, or `$HOME/.gnupg`. A key that has no
+//! passphrase signs; a key with a passphrase is named in the message and stays unused.
+//!
+//! Source of this program and of sequoia-openpgp (LGPL-2.0-or-later): https://github.com/fschutt/azul/tree/master/libs/azci-tools/gpg-sign
+//! and https://crates.io/crates/sequoia-openpgp/2.6.0; a copy of both is available on request at the address of the
+//! tool store.
+
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use sequoia_openpgp as openpgp;
+
+use openpgp::{
+    armor,
+    cert::{Cert, CertParser},
+    crypto::KeyPair,
+    parse::Parse,
+    policy::StandardPolicy,
+    serialize::{
+        stream::{Armorer, Message, Signer},
+        Serialize,
+    },
+    Result,
+};
+
+const NAME: &str = "gpg";
+const SEQUOIA_VERSION: &str = "2.6.0";
+const KEYRING: &str = "azci-keys.pgp";
+
+/// The one sentence of the help about the RSA code.
+const RSA_SENTENCE: &str = "The tool signs CI repositories on a native node of the owner: its RSA code is experimental and variable-time, and Ed25519 keys are the default for repositories.";
+
+/// The version line, on standard output.
+fn version_line() -> String {
+    format!("{NAME} (azci-gpg-sign {}, sequoia-openpgp {SEQUOIA_VERSION}, Rust crypto backend)", env!("CARGO_PKG_VERSION"))
+}
+
+/// The help, on standard output.
+fn help() -> String {
+    format!(
+        "usage: {NAME} [--batch] [--yes] [--armor] [--homedir DIR] [--local-user KEY] [-o OUT] VERB [FILE]\n\
+         verbs: --import (key on standard input), --detach-sign FILE, --clearsign FILE, --export, --version, --help\n\
+         {RSA_SENTENCE}\n\
+         The source of this program and of sequoia-openpgp (LGPL-2.0-or-later) is at https://github.com/fschutt/azul/tree/master/libs/azci-tools/gpg-sign."
+    )
+}
+
+/// `path` joined to `pwd` when `path` is relative and `pwd` is an absolute folder; any other path as it is. "-" stays "-".
+fn join_pwd(path: &str, pwd: Option<&std::ffi::OsStr>) -> PathBuf {
+    match pwd.map(Path::new) {
+        Some(folder) if path != "-" && !Path::new(path).is_absolute() && folder.is_absolute() => folder.join(path),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The path as the program opens it. A WASI program has no working folder of its own, so a relative path is joined to $PWD, which
+/// bash sets for every program it starts. Other targets open the path as it is.
+fn open_path(path: &str) -> PathBuf {
+    if cfg!(target_os = "wasi") {
+        join_pwd(path, env::var_os("PWD").as_deref())
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// What the arguments ask for.
+#[derive(Debug, Default, PartialEq)]
+struct Asked {
+    verb: Option<&'static str>,
+    armor: bool,
+    yes: bool,
+    homedir: Option<String>,
+    local_user: Option<String>,
+    output: Option<String>,
+    files: Vec<String>,
+}
+
+/// The arguments of the gpg verbs this tool takes; others are named in the message.
+fn parse(args: &[String]) -> std::result::Result<Asked, String> {
+    let mut asked = Asked::default();
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> std::result::Result<String, String> {
+        *i += 1;
+        args.get(*i).cloned().ok_or_else(|| format!("gpg: {flag} takes a value"))
+    };
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let verb = match arg {
+            "--import" | "--fast-import" => Some("import"),
+            "--detach-sign" | "-b" => Some("detach-sign"),
+            "--clearsign" => Some("clearsign"),
+            "--export" => Some("export"),
+            "--version" => Some("version"),
+            "--help" | "-h" => Some("help"),
+            _ => None,
+        };
+        if let Some(verb) = verb {
+            if asked.verb.is_some_and(|v| v != verb) {
+                return Err(format!("gpg: one verb at a time: {} and --{verb}", asked.verb.unwrap_or("")));
+            }
+            asked.verb = Some(verb);
+        } else {
+            match arg {
+                "--batch" | "--no-tty" | "--quiet" | "-q" | "--no-greeting" | "--no-secmem-warning" => {}
+                "--yes" => asked.yes = true,
+                "--armor" | "-a" | "--armour" => asked.armor = true,
+                "--homedir" => asked.homedir = Some(open_path(&value(&mut i, arg)?).display().to_string()),
+                "--local-user" | "-u" => asked.local_user = Some(value(&mut i, arg)?),
+                "--output" | "-o" => asked.output = Some(open_path(&value(&mut i, arg)?).display().to_string()),
+                _ if arg.starts_with('-') && arg != "-" => {
+                    return Err(format!("gpg: the option {arg} is not part of this tool; the verbs are --import, --detach-sign, --clearsign, --export"));
+                }
+                _ => asked.files.push(open_path(arg).display().to_string()),
+            }
+        }
+        i += 1;
+    }
+    Ok(asked)
+}
+
+/// The folder of the keys: `--homedir`, `$GNUPGHOME`, `$HOME/.gnupg`.
+fn home_of(asked: &Asked) -> PathBuf {
+    if let Some(dir) = &asked.homedir {
+        return PathBuf::from(dir);
+    }
+    if let Some(dir) = env::var_os("GNUPGHOME") {
+        return PathBuf::from(dir);
+    }
+    PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".gnupg")
+}
+
+/// The keys of the folder.
+fn read_keyring(home: &Path) -> Result<Vec<Cert>> {
+    let path = home.join(KEYRING);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path)?;
+    let certs: Result<Vec<Cert>> = CertParser::from_bytes(&bytes)?.collect();
+    certs
+}
+
+/// Writes the keys of the folder with the mode 0600, the file as a whole.
+fn write_keyring(home: &Path, certs: &[Cert]) -> Result<()> {
+    fs::create_dir_all(home)?;
+    let mut bytes = Vec::new();
+    for cert in certs {
+        cert.as_tsk().serialize(&mut bytes)?;
+    }
+    let path = home.join(KEYRING);
+    let part = home.join(format!("{KEYRING}.part"));
+    fs::write(&part, &bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::rename(&part, &path)?;
+    Ok(())
+}
+
+/// Adds the keys of `input` (armored or binary) to the folder. The line of each key is `fingerprint user-id`.
+fn import(home: &Path, input: &[u8]) -> Result<Vec<String>> {
+    let mut certs = read_keyring(home)?;
+    let mut lines = Vec::new();
+    for parsed in CertParser::from_bytes(input)? {
+        let cert = parsed?;
+        let mut line = format!("{} {}", cert.fingerprint(), cert.userids().next().map(|u| String::from_utf8_lossy(u.userid().value()).into_owned()).unwrap_or_default());
+        line.push_str(if cert.is_tsk() { " (secret key)" } else { " (public key)" });
+        lines.push(line);
+        match certs.iter().position(|c| c.fingerprint() == cert.fingerprint()) {
+            Some(at) => certs[at] = certs[at].clone().merge_public_and_secret(cert)?,
+            None => certs.push(cert),
+        }
+    }
+    if lines.is_empty() {
+        return Err(openpgp::Error::MalformedCert("standard input holds no key".into()).into());
+    }
+    write_keyring(home, &certs)?;
+    Ok(lines)
+}
+
+/// The key pair that signs: the first key with a secret that is alive, not revoked and for signing; `user` picks the key whose
+/// fingerprint, key id or user id contains it.
+fn signer_of(certs: &[Cert], user: Option<&str>) -> Result<KeyPair> {
+    let policy = StandardPolicy::new();
+    let mut protected = Vec::new();
+    for cert in certs {
+        if let Some(user) = user {
+            let wanted = user.to_ascii_uppercase().replace(' ', "");
+            let by_user = cert.userids().any(|u| String::from_utf8_lossy(u.userid().value()).contains(user));
+            if !(cert.fingerprint().to_hex().contains(&wanted) || cert.keyid().to_hex().contains(&wanted) || by_user) {
+                continue;
+            }
+        }
+        for key in cert.keys().with_policy(&policy, None).supported().alive().revoked(false).for_signing().secret() {
+            if key.key().secret().is_encrypted() {
+                protected.push(cert.fingerprint().to_hex());
+                continue;
+            }
+            return Ok(key.key().clone().parts_into_secret()?.into_keypair()?);
+        }
+    }
+    if let Some(fingerprint) = protected.first() {
+        return Err(anyhow_message(format!("the key {fingerprint} has a passphrase; this tool signs with keys that have none")));
+    }
+    Err(anyhow_message("no secret key for signing; import one with --import".to_string()))
+}
+
+fn anyhow_message(text: String) -> openpgp::anyhow::Error {
+    openpgp::anyhow::anyhow!(text)
+}
+
+/// A detached signature of `data`, armored when `armored`.
+fn detach_sign(certs: &[Cert], user: Option<&str>, data: &[u8], armored: bool) -> Result<Vec<u8>> {
+    let keypair = signer_of(certs, user)?;
+    let mut out = Vec::new();
+    {
+        let mut message = Message::new(&mut out);
+        if armored {
+            message = Armorer::new(message).kind(armor::Kind::Signature).build()?;
+        }
+        let mut message = Signer::new(message, keypair)?.detached().build()?;
+        message.write_all(data)?;
+        message.finalize()?;
+    }
+    Ok(out)
+}
+
+/// `data` as a cleartext signed message.
+fn clear_sign(certs: &[Cert], user: Option<&str>, data: &[u8]) -> Result<Vec<u8>> {
+    let keypair = signer_of(certs, user)?;
+    let mut out = Vec::new();
+    {
+        let message = Message::new(&mut out);
+        let mut message = Signer::new(message, keypair)?.cleartext().build()?;
+        message.write_all(data)?;
+        message.finalize()?;
+    }
+    Ok(out)
+}
+
+/// The public keys of the folder, those that match `filters` (fingerprint, key id or user id parts) or all, armored when `armored`.
+fn export(certs: &[Cert], filters: &[String], armored: bool) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for cert in certs {
+        let matches = filters.is_empty()
+            || filters.iter().any(|f| {
+                let wanted = f.to_ascii_uppercase().replace(' ', "");
+                cert.fingerprint().to_hex().contains(&wanted)
+                    || cert.keyid().to_hex().contains(&wanted)
+                    || cert.userids().any(|u| String::from_utf8_lossy(u.userid().value()).contains(f.as_str()))
+            });
+        if !matches {
+            continue;
+        }
+        let public = cert.clone().strip_secret_key_material();
+        if armored {
+            public.armored().export(&mut out)?;
+        } else {
+            openpgp::serialize::Marshal::export(&public, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Writes `bytes` to `path`; an existing file needs `--yes`.
+fn write_output(path: &str, bytes: &[u8], yes: bool) -> std::result::Result<(), String> {
+    if path == "-" {
+        return io::stdout().write_all(bytes).map_err(|e| format!("gpg: standard output: {e}"));
+    }
+    if !yes && Path::new(path).exists() {
+        return Err(format!("gpg: {path} exists; --yes replaces it"));
+    }
+    fs::write(path, bytes).map_err(|e| format!("gpg: cannot write {path}: {e}"))
+}
+
+/// The input of a signing verb: the file, or standard input for `-` and for no file.
+fn read_input(file: Option<&String>, stdin: &mut dyn Read) -> std::result::Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    match file.map(String::as_str) {
+        None | Some("-") => stdin.read_to_end(&mut data).map(|_| ()).map_err(|e| format!("gpg: standard input: {e}"))?,
+        Some(path) => data = fs::read(path).map_err(|e| format!("gpg: cannot open {path}: {e}"))?,
+    }
+    Ok(data)
+}
+
+/// What the program does: the text for standard output and the text for standard error of a good run, or the message of a failed one.
+fn run(args: &[String], stdin: &mut dyn Read) -> std::result::Result<String, String> {
+    let asked = parse(args)?;
+    let fail = |e: openpgp::anyhow::Error| format!("gpg: {e}");
+    match asked.verb {
+        Some("version") => Ok(version_line()),
+        Some("help") | None => Ok(help()),
+        Some("import") => {
+            let input = read_input(None, stdin)?;
+            let lines = import(&home_of(&asked), &input).map_err(fail)?;
+            Ok(format!("gpg: imported {}", lines.join("; ")))
+        }
+        Some(verb @ ("detach-sign" | "clearsign")) => {
+            let file = asked.files.first();
+            let data = read_input(file, stdin)?;
+            let certs = read_keyring(&home_of(&asked)).map_err(fail)?;
+            let user = asked.local_user.as_deref();
+            let (bytes, suffix) = if verb == "clearsign" {
+                (clear_sign(&certs, user, &data).map_err(fail)?, "asc")
+            } else {
+                (detach_sign(&certs, user, &data, asked.armor).map_err(fail)?, if asked.armor { "asc" } else { "sig" })
+            };
+            let target = match (&asked.output, file) {
+                (Some(out), _) => out.clone(),
+                (None, Some(f)) if f != "-" => format!("{f}.{suffix}"),
+                _ => "-".to_string(),
+            };
+            write_output(&target, &bytes, asked.yes)?;
+            Ok(String::new())
+        }
+        Some("export") => {
+            let certs = read_keyring(&home_of(&asked)).map_err(fail)?;
+            let bytes = export(&certs, &asked.files, asked.armor).map_err(fail)?;
+            if bytes.is_empty() {
+                return Err("gpg: no public key to export; import one with --import".to_string());
+            }
+            write_output(asked.output.as_deref().unwrap_or("-"), &bytes, asked.yes)?;
+            Ok(String::new())
+        }
+        Some(other) => Err(format!("gpg: the verb {other} is not part of this tool")),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args, &mut io::stdin()) {
+        Ok(text) => {
+            let verb_prints = args.iter().any(|a| a == "--version" || a == "--help" || a == "-h") || args.is_empty();
+            if verb_prints {
+                println!("{text}");
+            } else if !text.is_empty() {
+                eprintln!("{text}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;

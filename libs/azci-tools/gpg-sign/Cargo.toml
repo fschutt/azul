@@ -1,0 +1,24 @@
+[package]
+name = "azci-gpg-sign"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.0-or-later"
+description = "The signing verbs of gpg for CI repositories: import a key, sign detached, clearsign, export, with sequoia-openpgp 2.6.0"
+publish = false
+
+[[bin]]
+name = "gpg"
+path = "src/main.rs"
+
+[dependencies]
+sequoia-openpgp = { version = "=2.6.0", default-features = false, features = ["crypto-rust", "allow-experimental-crypto", "allow-variable-time-crypto", "compression-deflate"] }
+
+# The tests make RSA keys: the code of the dependencies runs optimized there.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+
+# The crate stands alone: its own Cargo.lock pins the versions that the tool is built from.
+[workspace]
