@@ -127,8 +127,6 @@ pub struct NodeReport {
     pub lane: Lane,
     /// The tools it holds.
     pub tools: BTreeSet<String>,
-    /// Job names whose results it holds warm (a cache that answers them).
-    pub warm: BTreeSet<String>,
     pub busy_cores: u32,
     /// Seconds until the busy cores are free.
     pub free_in_s: u64,
@@ -164,7 +162,6 @@ impl NodeReport {
             kvm: false,
             lane: Lane::Wasm,
             tools: BTreeSet::new(),
-            warm: BTreeSet::new(),
             busy_cores: 0,
             free_in_s: 0,
             owner_active: false,
@@ -385,7 +382,9 @@ impl FakeNetwork {
                 };
                 node.owner_active = entry.get("owner_active").and_then(|v| v.as_bool()).unwrap_or(false);
                 node.tools = words_of(entry, "tools").into_iter().collect();
-                node.warm = words_of(entry, "warm").into_iter().collect();
+                if entry.get("warm").is_some() {
+                    return Err(format!("{label}: node {name}: warm is not a key of a node: the plan reads the programs a node holds from tools = [...] and the seconds a cache saves from [saved] of the costs file"));
+                }
                 node.busy_cores = number_of(entry, "busy_cores").unwrap_or(0).min(u64::from(cores)) as u32;
                 node.free_in_s = number_of(entry, "free_in_s").unwrap_or(0);
                 node.pools = match entry.get("pool") {

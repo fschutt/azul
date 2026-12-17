@@ -323,6 +323,14 @@ fn the_choice_does_not_depend_on_the_order_of_the_nodes() {
 }
 
 #[test]
+fn a_network_file_that_gives_a_node_a_warm_list_is_refused_with_the_node_named() {
+    let why = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"n\"\nwarm = [\"a\"]\n", "n.toml").unwrap_err();
+    assert!(why.contains("n.toml") && why.contains("node n") && why.contains("warm is not a key of a node"), "{why}");
+    assert!(why.contains("tools = [...]") && why.contains("[saved]"), "{why}");
+    assert!(FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"n\"\ntools = [\"a\"]\n", "n.toml").is_ok());
+}
+
+#[test]
 fn a_node_that_holds_the_tools_wins_over_one_that_must_fetch_them() {
     let network = "[[node]]\narch = \"x64\"\nname = \"cold\"\ncores = 8\nlink_mbps = 100\n[[node]]\narch = \"x64\"\nname = \"warm\"\ncores = 8\nlink_mbps = 100\ntools = [\"cargo\"]\n";
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n";
