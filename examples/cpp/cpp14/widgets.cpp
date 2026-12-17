@@ -1,14 +1,67 @@
 #include "azul14.hpp"
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <numeric>
+#include <vector>
 
 using namespace azul;
+
+static constexpr size_t NODE_BITS = 32;
+
+static constexpr uint32_t node_bit(size_t index) {
+    return 1u << index;
+}
 
 struct WidgetShowcase {
     size_t active_tab = 0;
     float progress_value = 25.0f;
     bool checkbox_checked = false;
+    size_t selected_row = 0;
+    uint32_t expanded_nodes = node_bit(0) | node_bit(1);
+    size_t selected_node = 2;
+    size_t sort_column = 0;
 };
 
+using FileRow = std::array<const char*, 3>;
+
 static constexpr const char* SPACED = "margin-bottom:10px;";
+
+static constexpr std::array<const char*, 3> COLUMNS = {
+    "Name", "Size", "Type",
+};
+
+static constexpr std::array<FileRow, 8> ROWS = {{
+    {{"report.pdf", "120 KB", "PDF"}},
+    {{"photo.png", "2.4 MB", "Image"}},
+    {{"notes.txt", "4 KB", "Text"}},
+    {{"archive.zip", "88 MB", "Archive"}},
+    {{"slides.key", "12 MB", "Slides"}},
+    {{"budget.numbers", "340 KB", "Sheet"}},
+    {{"logo.svg", "18 KB", "Vector"}},
+    {{"readme.md", "2 KB", "Text"}},
+}};
+
+static constexpr std::array<const char*, 7> TREE_LABELS = {
+    "Home", "Documents", "report.pdf", "photo.png",
+    "notes.txt", "Downloads", "azul-0.2.0.tar.gz",
+};
+
+static bool is_before(size_t a, size_t b, size_t column) {
+    return std::strcmp(ROWS[a][column], ROWS[b][column]) < 0;
+}
+
+static auto sorted_order(size_t column) {
+    std::vector<size_t> order(ROWS.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(
+        order.begin(),
+        order.end(),
+        [column](auto a, auto b) {
+            return is_before(a, b, column);
+        });
+    return order;
+}
 
 static auto small_button(
     const char* icon,
@@ -31,6 +84,10 @@ static auto large_button(
     ffi::RibbonArrow arrow) {
     return RibbonItem::large_button(
         RibbonButton::create(icon, label).with_arrow(arrow));
+}
+
+static auto big_button(const char* icon, const char* label) {
+    return large_button(icon, label, RibbonArrow::None);
 }
 
 static auto clipboard_group() {
@@ -105,10 +162,69 @@ static auto home_tab() {
         .with_group(editing_group());
 }
 
-static auto ribbon(const WidgetShowcase& showcase) {
-    return Ribbon::create(RibbonTabVec::from_item(home_tab()))
+static auto tables_group() {
+    return RibbonGroup::create("Tables")
+        .with_item(large_button(
+            "grid_on",
+            "Table",
+            RibbonArrow::Menu));
+}
+
+static auto illustrations_group() {
+    return RibbonGroup::create("Illustrations")
+        .with_item(big_button("image", "Pictures"))
+        .with_item(big_button("insert_chart", "Chart"))
+        .with_item(large_button(
+            "category",
+            "Shapes",
+            RibbonArrow::Menu));
+}
+
+static auto insert_tab() {
+    return RibbonTab::create("INSERT")
+        .with_group(tables_group())
+        .with_group(illustrations_group());
+}
+
+static auto views_group() {
+    return RibbonGroup::create("Views")
+        .with_item(big_button("article", "Read Mode"))
+        .with_item(big_button("description", "Print Layout"))
+        .with_item(big_button("public", "Web Layout"));
+}
+
+static auto zoom_group() {
+    return RibbonGroup::create("Zoom")
+        .with_item(big_button("zoom_in", "Zoom"))
+        .with_item(big_button("fit_screen", "One Page"));
+}
+
+static auto view_tab() {
+    return RibbonTab::create("VIEW")
+        .with_group(views_group())
+        .with_group(zoom_group());
+}
+
+ffi::Update on_tab_click(
+    ffi::RefAny data,
+    ffi::CallbackInfo,
+    size_t index) {
+    RefAny data_wrapper(data);
+    auto d = data_wrapper.downcast_mut<WidgetShowcase>();
+    if (!d) return Update::DoNothing;
+    d->active_tab = index;
+    return Update::RefreshDom;
+}
+
+static auto ribbon(RefAny data, size_t active_tab) {
+    std::vector<RibbonTab> tabs;
+    tabs.push_back(home_tab());
+    tabs.push_back(insert_tab());
+    tabs.push_back(view_tab());
+    return Ribbon::create(RibbonTabVec::from_std_vector(tabs))
         .with_app_button(RibbonAppButton::create("FILE"))
-        .with_active_tab(showcase.active_tab)
+        .with_active_tab(active_tab)
+        .with_on_tab_click(std::move(data), on_tab_click)
         .dom();
 }
 
@@ -132,6 +248,162 @@ ffi::Update on_checkbox_toggle(
     if (!d) return Update::DoNothing;
     d->checkbox_checked = state.checked;
     return Update::RefreshDom;
+}
+
+ffi::Update on_list_row_click(
+    ffi::RefAny data,
+    ffi::CallbackInfo,
+    ffi::ListViewState state,
+    size_t row_index) {
+    AzListViewState_delete(&state);
+    RefAny data_wrapper(data);
+    auto d = data_wrapper.downcast_mut<WidgetShowcase>();
+    if (!d) return Update::DoNothing;
+    d->selected_row = row_index;
+    return Update::RefreshDom;
+}
+
+ffi::Update on_list_column_click(
+    ffi::RefAny data,
+    ffi::CallbackInfo,
+    ffi::ListViewState state,
+    size_t column_index) {
+    AzListViewState_delete(&state);
+    RefAny data_wrapper(data);
+    auto d = data_wrapper.downcast_mut<WidgetShowcase>();
+    if (!d) return Update::DoNothing;
+    d->sort_column = column_index;
+    return Update::RefreshDom;
+}
+
+ffi::Update on_tree_node_click(
+    ffi::RefAny data,
+    ffi::CallbackInfo,
+    size_t node_index) {
+    RefAny data_wrapper(data);
+    auto d = data_wrapper.downcast_mut<WidgetShowcase>();
+    if (!d) return Update::DoNothing;
+    d->selected_node = node_index;
+    d->expanded_nodes ^= node_bit(node_index);
+    return Update::RefreshDom;
+}
+
+ffi::Update on_tree_node_toggle(
+    ffi::RefAny data,
+    ffi::CallbackInfo,
+    size_t node_index,
+    bool expand) {
+    RefAny data_wrapper(data);
+    auto d = data_wrapper.downcast_mut<WidgetShowcase>();
+    if (!d || node_index >= NODE_BITS)
+        return Update::DoNothing;
+    if (expand)
+        d->expanded_nodes |= node_bit(node_index);
+    else
+        d->expanded_nodes &= ~node_bit(node_index);
+    return Update::RefreshDom;
+}
+
+static auto column_names() {
+    std::vector<String> names(COLUMNS.begin(), COLUMNS.end());
+    return StringVec::from_std_vector(names);
+}
+
+static auto file_cells(size_t file) {
+    std::vector<Dom> cells;
+    for (const char* text : ROWS[file])
+        cells.push_back(Dom::create_span_with_text(text));
+    return DomVec::from_std_vector(cells);
+}
+
+static auto file_row(size_t file) {
+    AzListViewRow row = {
+        file_cells(file).release(),
+        OptionPixelValueNoPercent::none().release()
+    };
+    return ListViewRow(row);
+}
+
+static auto file_rows(size_t sort_column) {
+    std::vector<ListViewRow> rows;
+    for (size_t file : sorted_order(sort_column))
+        rows.push_back(file_row(file));
+    return ListViewRowVec::from_std_vector(rows);
+}
+
+static auto file_list(const RefAny& data, size_t sort_column) {
+    return ListView::create(column_names())
+        .with_rows(file_rows(sort_column))
+        .with_sorted_by(OptionUsize::some(sort_column))
+        .with_on_row_click(data.clone(), on_list_row_click)
+        .with_on_column_click(
+            data.clone(),
+            on_list_column_click)
+        .dom()
+        .with_css("flex-grow:1;overflow-y:auto;");
+}
+
+static auto tree_node(
+    size_t index,
+    uint32_t expanded,
+    size_t selected) {
+    return TreeViewNode::create(TREE_LABELS[index])
+        .with_expanded((expanded & node_bit(index)) != 0)
+        .with_selected(index == selected);
+}
+
+static auto tree_root(uint32_t expanded, size_t selected) {
+    TreeViewNode documents = tree_node(1, expanded, selected)
+        .with_child(tree_node(2, expanded, selected))
+        .with_child(tree_node(3, expanded, selected))
+        .with_child(tree_node(4, expanded, selected));
+    TreeViewNode downloads = tree_node(5, expanded, selected)
+        .with_child(tree_node(6, expanded, selected));
+    return tree_node(0, expanded, selected)
+        .with_child(std::move(documents))
+        .with_child(std::move(downloads));
+}
+
+static auto file_tree(
+    const RefAny& data,
+    uint32_t expanded,
+    size_t selected) {
+    return TreeView::create(tree_root(expanded, selected))
+        .with_on_node_click(data.clone(), on_tree_node_click)
+        .with_on_node_toggle(
+            data.clone(),
+            on_tree_node_toggle)
+        .dom()
+        .with_css("width:200px;margin-right:10px;");
+}
+
+static auto file_browser(
+    const RefAny& data,
+    const WidgetShowcase& model) {
+    return Dom::create_div()
+        .with_css("display:flex;flex-direction:row;"
+                  "height:150px;margin-bottom:10px;")
+        .with_child(file_tree(
+            data,
+            model.expanded_nodes,
+            model.selected_node))
+        .with_child(file_list(data, model.sort_column));
+}
+
+static void size_window(
+    WindowCreateOptions& window,
+    const char* title,
+    float width,
+    float height) {
+    FullWindowState state = window.get_window_state();
+    state.set_title(title);
+    WindowSize size = state.get_size();
+    LogicalSize dimensions = size.get_dimensions();
+    dimensions.set_width(width);
+    dimensions.set_height(height);
+    size.set_dimensions(dimensions);
+    state.set_size(std::move(size));
+    window.set_window_state(std::move(state));
 }
 
 ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
@@ -184,13 +456,14 @@ ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
         .with_child(std::move(progress))
         .with_child(std::move(text_input))
         .with_child(std::move(color_input))
-        .with_child(std::move(number_input));
+        .with_child(std::move(number_input))
+        .with_child(file_browser(data_wrapper, *d));
 
     return Dom::create_body()
         .with_css("display:flex;flex-direction:column;"
                   "height:100%;margin:0;padding:0;"
                   "font-family:sans-serif;")
-        .with_child(ribbon(*d))
+        .with_child(ribbon(data_wrapper.clone(), d->active_tab))
         .with_child(std::move(content));
 }
 
@@ -199,6 +472,7 @@ int main() {
 
     WindowCreateOptions window =
         WindowCreateOptions::create(layout);
+    size_window(window, "Azul Widgets", 900.0f, 620.0f);
     App app = App::create(std::move(data), AppConfig::create());
     app.run(std::move(window));
     return 0;

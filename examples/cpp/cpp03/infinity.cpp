@@ -8,7 +8,7 @@ using namespace azul;
 
 static const int TOTAL_ROWS = 1000000;
 static const int ROW_HEIGHT = 22;
-static const int VISIBLE_ROWS = 60;
+static const int VISIBLE_ROWS = 48;
 
 static const char* const COL_LABELS[] = {
     "A", "B", "C", "D", "E", "F",
@@ -28,18 +28,20 @@ static const char* const REGIONS[] = {
 
 static const int COL_WIDTH = 92;
 static const int ROW_HEAD_WIDTH = 52;
-static const int PAGE = 25;
 
 template <class T, size_t N>
 static size_t count(const T (&)[N]) {
     return N;
 }
 
+static float sheet_width() {
+    return ROW_HEAD_WIDTH + count(COL_LABELS) * COL_WIDTH;
+}
+
 struct SheetState {
     int total_rows;
-    int first_row;
 
-    SheetState() : total_rows(TOTAL_ROWS), first_row(0) {}
+    SheetState() : total_rows(TOTAL_ROWS) {}
 };
 
 AZ_REFLECT(SheetState)
@@ -51,14 +53,6 @@ static std::string format(const char* pattern, ...) {
     std::vsnprintf(text, sizeof(text), pattern, args);
     va_end(args);
     return text;
-}
-
-static ffi::EventFilter scroll() {
-    return EventFilter::hover(HoverEventFilter::Scroll);
-}
-
-static ffi::EventFilter click() {
-    return EventFilter::hover(HoverEventFilter::MouseUp);
 }
 
 static uint32_t hash2(uint32_t row, uint32_t col) {
@@ -95,6 +89,7 @@ static Dom cell(
 
 static Dom corner_cell() {
     std::string css = format(
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:24px;"
         "line-height:24px;border-right:1px solid #9aa2ae;"
         "background:#d3d8e0;",
@@ -109,6 +104,7 @@ static Dom title_cell(size_t col) {
         COL_LABELS[col],
         COL_TITLES[col]);
     std::string css = format(
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:24px;"
         "line-height:24px;padding-left:6px;"
         "font-size:11px;font-weight:bold;color:#33404f;"
@@ -131,6 +127,7 @@ static Dom column_header() {
 
 static Dom row_head_cell(int row) {
     std::string css = format(
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:%dpx;"
         "line-height:%dpx;text-align:center;font-size:11px;"
         "color:#444444;background:#eceff4;"
@@ -146,6 +143,7 @@ static Dom row_head_cell(int row) {
 static Dom data_cell(int row, int col) {
     const char* align = col >= 3 ? "right" : "left";
     std::string css = format(
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:%dpx;"
         "line-height:%dpx;padding-left:6px;"
         "padding-right:6px;font-size:12px;color:#1f2933;"
@@ -174,120 +172,103 @@ static Dom sheet_row(int row) {
     return line;
 }
 
-static Dom sheet_rows(const SheetState& sheet) {
-    Dom grid = Dom::create_div();
-    int first = sheet.first_row;
-    int end = std::min(first + VISIBLE_ROWS, sheet.total_rows);
-    for (int row = first; row < end; ++row)
-        grid.add_child(sheet_row(row));
-    return grid;
+static LogicalRect rows_rect(float first_row, float rows) {
+    return LogicalRect::create(
+        LogicalPosition::create(0.0f, first_row * ROW_HEIGHT),
+        LogicalSize::create(sheet_width(), rows * ROW_HEIGHT));
 }
 
-static ffi::Update scroll_by(ffi::RefAny data, int rows) {
-    RefAny data_wrapper(data);
-    SheetState* sheet = SheetState_downcast_mut(data_wrapper);
-    if (!sheet) return Update::DoNothing;
-    int last = sheet->total_rows - VISIBLE_ROWS;
-    int target = sheet->first_row + rows;
-    int first = std::max(0, std::min(last, target));
-    if (first == sheet->first_row) return Update::DoNothing;
-    sheet->first_row = first;
-    return Update::RefreshDom;
+static Dom sheet_rows(int first_row, int visible) {
+    Dom rows = Dom::create_div();
+    for (int row = first_row; row < first_row + visible; ++row)
+        rows.add_child(sheet_row(row));
+    return rows;
 }
 
-ffi::Update on_scroll(
+static float scroll_top(ffi::VirtualViewCallbackInfo info) {
+    VirtualViewCallbackInfo info_wrapper(info);
+    LogicalPosition offset = info_wrapper.get_scroll_offset();
+    return std::max(0.0f, offset.get_y());
+}
+
+ffi::VirtualViewReturn render_rows(
     ffi::RefAny data,
-    ffi::CallbackInfo info) {
-    CallbackInfo info_wrapper(info);
-    OptionLogicalPosition wheel =
-        info_wrapper.get_scroll_delta(
-            DomId::createDefault(),
-            NodeId::create(0));
-    if (!wheel.isSome()) return Update::DoNothing;
-    return scroll_by(data, wheel.unwrap().y > 0 ? -PAGE : PAGE);
+    ffi::VirtualViewCallbackInfo info) {
+    RefAny data_wrapper(data);
+    const SheetState* sheet =
+        SheetState_downcast_ref(data_wrapper);
+    if (!sheet)
+        return VirtualViewReturn::createDefault().release();
+
+    int total = sheet->total_rows;
+    int first_row = std::min(
+        static_cast<int>(scroll_top(info) / ROW_HEIGHT),
+        total - 1);
+    int visible = std::min(VISIBLE_ROWS, total - first_row);
+
+    return VirtualViewReturn::with_dom(
+        sheet_rows(first_row, visible),
+        rows_rect(first_row, visible),
+        rows_rect(0, total)).release();
 }
 
-ffi::Update on_page_down(ffi::RefAny data, ffi::CallbackInfo) {
-    return scroll_by(data, PAGE);
+static Dom sheet_view(RefAny data) {
+    Dom view = Dom::create_virtual_view(data, render_rows);
+    return view.with_css(String("display:flex;flex-grow:1;"
+                                "overflow-y:auto;"
+                                "overflow-x:hidden;"
+                                "background:#ffffff;"));
 }
 
-ffi::Update on_page_up(ffi::RefAny data, ffi::CallbackInfo) {
-    return scroll_by(data, -PAGE);
+static Dom title_bar() {
+    std::string heading = format(
+        "Sheet1  -  %d rows x %d columns",
+        TOTAL_ROWS,
+        static_cast<int>(count(COL_LABELS)));
+    return cell(
+        heading,
+        "padding:8px 12px;background:#217346;color:white;"
+        "font-size:13px;font-weight:bold;");
 }
 
-static Dom pager_button(
-    const char* text,
-    RefAny data,
-    CallbackType callback) {
-    return Dom::create_div()
-        .with_css(String("padding:2px 10px;margin-right:6px;"
-                         "background:#ffffff;color:#33404f;"
-                         "border:1px solid #b6bcc6;"
-                         "font-size:11px;cursor:pointer;"))
-        .with_child(Dom::create_p_with_text(String(text)))
-        .with_callback(click(), data, callback);
+static Dom status_bar() {
+    return cell(
+        "Ready   -   only the visible band of cells "
+        "exists in the DOM",
+        "padding:4px 12px;background:#f1f3f6;"
+        "border-top:1px solid #c9ced6;color:#55606e;"
+        "font-size:11px;");
 }
 
 ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
     RefAny data_wrapper(data);
-    const SheetState* sheet =
-        SheetState_downcast_ref(data_wrapper);
-    if (!sheet) return Dom::create_body().release();
-
-    std::string heading = format(
-        "Sheet1  -  %d rows x %d columns",
-        sheet->total_rows,
-        static_cast<int>(count(COL_LABELS)));
-    Dom title = Dom::create_div()
-        .with_css(String("padding:8px 12px;background:#217346;"
-                         "color:white;font-size:13px;"
-                         "font-weight:bold;"))
-        .with_child(Dom::create_p_with_text(
-            String(heading.c_str())));
-
-    Dom viewport = Dom::create_div()
-        .with_css(String("flex-grow:1;overflow-y:auto;"
-                         "overflow-x:hidden;"
-                         "background:#ffffff;"))
-        .with_callback(
-            scroll(),
-            data_wrapper.clone(),
-            on_scroll)
-        .with_child(sheet_rows(*sheet));
-
-    std::string range = format(
-        "rows %d - %d of %d",
-        sheet->first_row + 1,
-        sheet->first_row + VISIBLE_ROWS,
-        sheet->total_rows);
-    Dom status = Dom::create_div()
-        .with_css(String("display:flex;flex-direction:row;"
-                         "align-items:center;"
-                         "padding:4px 12px;"
-                         "background:#f1f3f6;"
-                         "border-top:1px solid #c9ced6;"
-                         "color:#55606e;font-size:11px;"))
-        .with_child(pager_button(
-            "Prev",
-            data_wrapper.clone(),
-            on_page_up))
-        .with_child(pager_button(
-            "Next",
-            data_wrapper.clone(),
-            on_page_down))
-        .with_child(Dom::create_p_with_text(
-            String(range.c_str())));
 
     return Dom::create_body()
         .with_css(String("display:flex;flex-direction:column;"
                          "height:100%;margin:0;padding:0;"
                          "font-family:sans-serif;"
                          "background:#ffffff;"))
-        .with_child(title)
+        .with_child(title_bar())
         .with_child(column_header())
-        .with_child(viewport)
-        .with_child(status)
+        .with_child(sheet_view(data_wrapper.clone()))
+        .with_child(status_bar())
         .release();
+}
+
+static void size_window(
+    WindowCreateOptions& window,
+    const char* title,
+    float width,
+    float height) {
+    FullWindowState state = window.get_window_state();
+    state.set_title(String(title));
+    WindowSize size = state.get_size();
+    LogicalSize dimensions = size.get_dimensions();
+    dimensions.set_width(width);
+    dimensions.set_height(height);
+    size.set_dimensions(dimensions);
+    state.set_size(size);
+    window.set_window_state(state);
 }
 
 int main() {
@@ -295,6 +276,11 @@ int main() {
 
     WindowCreateOptions window =
         WindowCreateOptions::create(layout);
+    size_window(
+        window,
+        "Infinity - 1M row spreadsheet",
+        sheet_width() + 18.0f,
+        620.0f);
     App app = App::create(data, AppConfig::create());
     app.run(window);
     return 0;
