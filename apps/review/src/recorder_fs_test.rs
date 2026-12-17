@@ -413,3 +413,26 @@ fn a_scan_of_what_the_writer_wrote_to_disk_is_the_same_as_in_memory() {
     assert_eq!(s.samples, 50);
     assert_eq!(track_folders(), ["screen", "camera", "audio"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_session_folder_and_its_files_are_private_under_umask_002() {
+    use azul_storage::testing::{assert_private_tree, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "a_session_folder_and_its_files_are_private_under_umask_002",
+        |base| {
+            let recordings = base.join("recordings");
+            let (_, dir) = new_session_dir(&recordings, "2026-12-17-10-00-00").unwrap();
+            let mut store = DiskStore::new(dir.clone());
+            store.create("screen/0001.mp4").unwrap();
+            open_lines(&dir.join(EVENTS_FILE)).unwrap();
+            open_lines(&dir.join(TRANSCRIPT_FILE)).unwrap();
+            // the side file of a run that was cut: it is replaced by a private one
+            fs::write(dir.join("manifest.json.tmp"), "old").unwrap();
+            ManifestFile::new(&dir).write("{}").unwrap();
+            assert_private_tree(&recordings);
+        },
+    );
+}

@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azul_storage::durable;
+
 use crate::{
     recorder_manifest::{
         is_safe_relative, FileInfo, Manifest, SessionState, EVENTS_FILE, MANIFEST_FILE, TRACK_DIRS, TRANSCRIPT_FILE,
@@ -55,9 +57,9 @@ impl SegmentStore for DiskStore {
         }
         let path = self.root.join(rel_path);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            durable::create_private_dirs(parent)?;
         }
-        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let file = durable::open_private(&path, OpenOptions::new().write(true).create_new(true))?;
         Ok(Box::new(DiskFile { file, len: 0 }))
     }
 }
@@ -87,7 +89,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().map_or_else(|| String::from("file"), |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!("{name}.tmp"));
     {
-        let mut f = File::create(&tmp)?;
+        // A side file that an earlier run left keeps its bits when it is opened again, so it goes first.
+        let _ = fs::remove_file(&tmp);
+        let mut f = durable::open_private(&tmp, OpenOptions::new().write(true).create_new(true))?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -128,11 +132,11 @@ impl ManifestSink for ManifestFile {
 /// # Errors
 /// The folder could not be made.
 pub fn new_session_dir(recordings: &Path, base: &str) -> io::Result<(String, PathBuf)> {
-    fs::create_dir_all(recordings)?;
+    durable::create_private_dirs(recordings)?;
     for n in 1..=99 {
         let name = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
         let path = recordings.join(&name);
-        match fs::create_dir(&path) {
+        match create_session_dir(&path) {
             Ok(()) => return Ok((name, path)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
@@ -141,12 +145,28 @@ pub fn new_session_dir(recordings: &Path, base: &str) -> io::Result<(String, Pat
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "there are 99 sessions of the same second"))
 }
 
-/// A file that is appended to, made when it is not there (the events and the transcript).
+/// Makes the folder `path` of one session, `rwx------` on Unix. The folder is new: a name that is taken
+/// is an `AlreadyExists` error.
+fn create_session_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
+    builder.create(path)
+}
+
+/// A file that is appended to, made when it is not there, `rw-------` on Unix (the events and the
+/// transcript).
 ///
 /// # Errors
 /// The file could not be opened.
 pub fn open_lines(path: &Path) -> io::Result<File> {
-    OpenOptions::new().append(true).create(true).open(path)
+    durable::open_private(path, OpenOptions::new().append(true).create(true))
 }
 
 // ---------------------------------------------------------------------------
