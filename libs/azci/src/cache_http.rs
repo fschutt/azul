@@ -532,12 +532,12 @@ impl HttpStore {
                 if estimate > entry.compile_ms {
                     // a hit that takes longer than the compile it saves is no hit: the crate is compiled and the log says why
                     self.notes.borrow_mut().push(format!(
-                        "{} {}: {:.1} MB stored, about {:.1} s to fetch at {:.1} MB/s, the compile took {:.1} s",
+                        "{} {}: {:.1} MiB stored, about {:.1} s to fetch at {:.1} MiB/s, the compile took {:.1} s",
                         entry.crate_name,
                         entry.version,
-                        bytes as f64 / 1e6,
+                        bytes as f64 / 1_048_576.0,
                         estimate as f64 / 1000.0,
-                        rate as f64 / 1e6,
+                        rate as f64 / 1_048_576.0,
                         entry.compile_ms as f64 / 1000.0
                     ));
                     continue;

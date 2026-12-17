@@ -299,12 +299,12 @@ fn within_limits(entry: &Entry, max_file_bytes: u64) -> Result<(), String> {
         if output.size > max_file_bytes {
             let named = if max_file_bytes < MOST_FILE_BYTES { " (lowered with --max-file-bytes)" } else { "" };
             return Err(format!(
-                "the file {} of {} {} is {} plain bytes ({:.1} MB), at most {max_file_bytes} for one file{named}",
+                "the file {} of {} {} is {} plain bytes ({:.1} MiB), at most {max_file_bytes} for one file{named}",
                 output.name,
                 entry.crate_name,
                 entry.version,
                 output.size,
-                output.size as f64 / 1e6
+                output.size as f64 / 1_048_576.0
             ));
         }
         total += output.size;
