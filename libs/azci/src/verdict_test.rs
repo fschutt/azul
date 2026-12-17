@@ -236,3 +236,14 @@ fn every_workflow_of_the_repository_has_a_reason_for_each_blocked_job() {
         }
     }
 }
+
+#[test]
+fn a_linux_step_needs_a_native_node_and_the_fix_is_the_line_that_lists_its_program() {
+    let verdicts = judged("jobs:\n  vm:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: '@linux qemu-system-x86_64 -m 64'\n");
+    let vm = job(&verdicts, "vm");
+    let blocker = vm.blockers.iter().find(|b| b.lane == Lane::Native).unwrap_or_else(|| panic!("{:?}", vm.blockers));
+    assert!(blocker.what.contains("@linux qemu-system-x86_64"), "{blocker:?}");
+    assert!(blocker.why.contains("[reason: kernel]") && blocker.why.contains("azci native allow linux qemu-system-x86_64"), "{blocker:?}");
+    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64"), "{}", blocker.fix);
+    assert_eq!(Lane::Native.phrase(), "needs a native node");
+}
