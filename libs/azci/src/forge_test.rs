@@ -551,6 +551,23 @@ fn the_branches_of_a_prefix_are_listed_by_name() {
 }
 
 #[test]
+fn the_repository_of_a_node_is_public_when_github_gives_private_false() {
+    let node = node();
+    for (answer, public) in [(r#"{"private":false}"#, true), (r#"{"private":true,"permissions":{"push":true}}"#, false)] {
+        let dir = scratch("visibility");
+        let gh = FakeGh::default().says("repos/fschutt/azul", vec![reply(200, None, answer)]);
+        assert_eq!(github(&dir, &node, &gh).is_public(), Ok(public), "{answer}");
+    }
+    // an answer that leaves the field out and an answer that fails are errors, so the files stay here
+    let dir = scratch("visibility-field");
+    let gh = FakeGh::default().says("repos/fschutt/azul", vec![reply(200, None, r#"{"permissions":{"push":true}}"#)]);
+    assert!(github(&dir, &node, &gh).is_public().unwrap_err().contains("`private`"));
+    let dir = scratch("visibility-404");
+    let gh = FakeGh::default().says("repos/fschutt/azul", vec![reply(404, None, "{}")]);
+    assert!(github(&dir, &node, &gh).is_public().unwrap_err().contains("404"));
+}
+
+#[test]
 fn the_check_of_a_node_needs_write_access_and_the_workflow() {
     let dir = scratch("check");
     let node = node();

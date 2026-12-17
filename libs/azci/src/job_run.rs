@@ -1416,7 +1416,7 @@ pub fn json(report: &Report) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--bust-cache NAME,NAME|all] [--forge NODE]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--bust-cache NAME,NAME|all] [--forge NODE] [--allow-public]";
 
 /// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
 /// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
@@ -1538,6 +1538,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut metrics_to: Option<String> = None;
     // `--forge NODE`: the job runs on the runner of a forge, with the options of this list
     let (mut forge, mut forward): (Option<String>, Vec<String>) = (None, Vec::new());
+    let mut allow_public = false;
     let mut options = Options::default();
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
@@ -1574,6 +1575,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 json_to = Some(PathBuf::from(dir));
             }
             "--forge" => forge = Some(it.next().ok_or(USAGE)?.clone()),
+            "--allow-public" => allow_public = true,
             "--keep-going" => {
                 options.keep_going = true;
                 forward.push(arg.clone());
@@ -1649,6 +1651,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             assume: &options.assume,
             collect: options.collect.as_deref(),
             json_to: json_to.as_deref(),
+            allow_public,
         };
         let secrets = crate::offload::secrets_named(&workflow, job);
         return crate::offload::command(store, node, offer, &secrets, &publishers, job.reusable.is_some());

@@ -4,7 +4,7 @@ use crate::{
     workflow::{self, Options as ReadOptions},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -180,6 +180,9 @@ struct FakeForge {
     passed: bool,
     dispatch_error: Option<String>,
     uploads: bool,
+    /// What GitHub says of the repository: `Ok(true)` public, `Ok(false)` private.
+    public: Result<bool, String>,
+    asked_public: Cell<usize>,
     requests: RefCell<Vec<Request>>,
     deleted: RefCell<Vec<Target>>,
     fetched: RefCell<Vec<PathBuf>>,
@@ -192,6 +195,8 @@ impl FakeForge {
             passed,
             dispatch_error: None,
             uploads: true,
+            public: Ok(false),
+            asked_public: Cell::new(0),
             requests: RefCell::new(Vec::new()),
             deleted: RefCell::new(Vec::new()),
             fetched: RefCell::new(Vec::new()),
@@ -243,6 +248,11 @@ impl Forge for FakeForge {
         Ok(self.refs.clone())
     }
 
+    fn is_public(&self) -> Result<bool, String> {
+        self.asked_public.set(self.asked_public.get() + 1);
+        self.public.clone()
+    }
+
     fn limits(&self) -> Limits {
         Limits { calls_per_hour: 1000, parallel: 4 }
     }
@@ -251,6 +261,8 @@ impl Forge for FakeForge {
 #[derive(Default)]
 struct FakeRepo {
     push_error: Option<String>,
+    /// The tracked files that differ from HEAD.
+    changed: Vec<String>,
     commits: RefCell<Vec<(Vec<String>, String)>>,
     pushed: RefCell<Vec<(String, String)>>,
 }
@@ -267,6 +279,10 @@ impl Repo for FakeRepo {
             Some(why) => Err(why.clone()),
             None => Ok(()),
         }
+    }
+
+    fn changes(&self) -> Result<Vec<String>, String> {
+        Ok(self.changed.clone())
     }
 }
 
@@ -288,6 +304,7 @@ fn a_job_that_passed_comes_back_with_its_files_and_its_report_and_the_branch_is_
         assume: &[],
         collect: Some(collect.as_path()),
         json_to: Some(json_to.as_path()),
+        allow_public: false,
     };
     assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
     let branch = "ci-wip/azci-forge-no_std_check-1000000";
@@ -318,6 +335,7 @@ fn a_job_that_failed_is_exit_1_with_its_files_and_the_branch_is_gone_too() {
         assume: &[],
         collect: Some(collect.as_path()),
         json_to: None,
+        allow_public: false,
     };
     assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(1));
     assert!(collect.join("tool-bin/tool").is_file());
@@ -330,7 +348,7 @@ fn a_dispatch_that_fails_still_deletes_the_branch_it_pushed() {
     let mut forge = FakeForge::new(true);
     forge.dispatch_error = Some("GitHub answered 422".to_string());
     let repo = FakeRepo::default();
-    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None };
+    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
     assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Err("GitHub answered 422".to_string()));
     assert_eq!(forge.deleted.borrow().as_slice(), &[Target::Ref("ci-wip/azci-forge-j-1000000".to_string())]);
     assert!(forge.fetched.borrow().is_empty());
@@ -341,7 +359,7 @@ fn a_push_that_fails_dispatches_nothing_and_deletes_no_branch_of_its_own() {
     let dir = scratch("push-fails");
     let forge = FakeForge::new(true);
     let repo = FakeRepo { push_error: Some("git push: rejected".to_string()), ..FakeRepo::default() };
-    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None };
+    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
     assert!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err().contains("rejected"));
     assert!(forge.requests.borrow().is_empty());
     assert!(forge.deleted.borrow().is_empty());
@@ -353,7 +371,7 @@ fn the_branches_an_earlier_run_left_are_deleted_when_they_are_a_day_old_and_ours
     let mut forge = FakeForge::new(true);
     forge.refs = vec!["ci-wip/azci-forge-old-100".to_string(), "ci-wip/azci-forge-new-999999".to_string(), "ci-wip/other-1".to_string()];
     let repo = FakeRepo::default();
-    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None };
+    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
     assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
     assert_eq!(
         forge.deleted.borrow().as_slice(),
@@ -377,12 +395,13 @@ fn the_files_asked_for_that_did_not_come_back_are_an_error_that_names_the_run() 
         assume: &[],
         collect: Some(collect.as_path()),
         json_to: None,
+        allow_public: false,
     };
     let why = run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err();
     assert!(why.contains("uploaded no azci-forge-out") && why.contains("runs/77"), "{why}");
     assert_eq!(forge.deleted.borrow().len(), 1, "the branch is deleted all the same");
     // and without files asked for, a job that wrote none is only its exit code
-    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None };
+    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
     assert_eq!(run(&forge, &FakeRepo::default(), &offer, &[], &dir.join("runs2"), NOW), Ok(1));
 }
 
@@ -394,11 +413,168 @@ fn the_files_of_the_assumed_jobs_are_what_the_commit_is_given() {
     let assumed = scratch("extras-files");
     fs::write(assumed.join("one.txt"), "1").unwrap();
     let assume = vec![("build".to_string(), assumed)];
-    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &assume, collect: None, json_to: None };
+    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &assume, collect: None, json_to: None, allow_public: false };
     let extras = gather(&assume, MOST_EXTRA_BYTES).unwrap();
     assert_eq!(run(&forge, &repo, &offer, &extras, &dir.join("runs"), NOW), Ok(0));
     let commits = repo.commits.borrow();
     assert_eq!(commits[0].0, vec!["azci-forge/assume/build/one.txt".to_string()]);
     assert_eq!(commits[0].1, "AzCI: job j of f.yml");
     assert!(forge.requests.borrow()[0].command.contains("--assume 'build=azci-forge/assume/build'"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what leaves with the branch
+
+#[test]
+fn only_the_host_github_com_names_the_repository_of_a_remote() {
+    let listing = "evil\thttps://evilgithub.com/fschutt/azul (push)\n\
+                   dots\thttps://github.com.evil.net/fschutt/azul (push)\n\
+                   path\thttps://example.com/github.com/fschutt/azul (push)\n\
+                   scp\tgit@evilgithub.com:fschutt/azul.git (push)\n";
+    assert_eq!(remote_of(listing, "fschutt/azul"), None);
+    let real = "origin\thttps://user:secret@GitHub.com/FSchutt/azul.git/ (push)\n";
+    assert_eq!(remote_of(real, "fschutt/azul"), Some("origin".to_string()));
+    assert_eq!(remote_of("ssh\tssh://git@github.com:22/fschutt/azul.git (push)\n", "fschutt/azul"), Some("ssh".to_string()));
+    assert_eq!(remote_of("scp\tgit@github.com:fschutt/azul (push)\n", "fschutt/azul"), Some("scp".to_string()));
+}
+
+#[test]
+fn the_names_of_keys_and_environment_files_are_known_and_their_public_parts_and_forms_are_free() {
+    for name in [".env", "app/.env", ".env.production", "keys/server.pem", "tls/site.KEY", "a/b/cert.p12", "cert.pfx", "home/id_rsa", "id_ed25519", ".netrc"] {
+        assert!(secret_name(name), "{name}");
+    }
+    for name in ["id_rsa.pub", ".env.example", "config.env.sample", "src/main.rs", "environment.md", "keyboard.rs", "idle.rs", "monkey.txt"] {
+        assert!(!secret_name(name), "{name}");
+    }
+}
+
+#[test]
+fn the_line_of_the_files_that_leave_names_eight_and_counts_the_rest() {
+    let one = vec!["a.rs".to_string()];
+    assert_eq!(leaving_line(&one), "files that go to GitHub with the branch, besides the history of this checkout (1): a.rs");
+    let many: Vec<String> = (0..11).map(|n| format!("f{n}.rs")).collect();
+    let line = leaving_line(&many);
+    assert!(line.starts_with("files that go to GitHub") && line.contains("(11)"), "{line}");
+    assert!(line.ends_with("f0.rs, f1.rs, f2.rs, f3.rs, f4.rs, f5.rs, f6.rs, f7.rs and 3 more"), "{line}");
+}
+
+#[test]
+fn a_public_repository_takes_files_beyond_the_history_only_with_the_flag() {
+    let mut forge = FakeForge::new(true);
+    forge.public = Ok(true);
+    let files = vec!["src/lib.rs".to_string(), "notes.txt".to_string()];
+    let why = leak_refusal(&files, &forge, false).unwrap_err();
+    assert!(why.contains("is public") && why.contains("src/lib.rs, notes.txt") && why.contains("--allow-public"), "{why}");
+    assert_eq!(leak_refusal(&files, &forge, true), Ok(()));
+    // a private repository takes them, and with zero files the question stays unasked
+    let private = FakeForge::new(true);
+    assert_eq!(leak_refusal(&files, &private, false), Ok(()));
+    assert_eq!(leak_refusal(&[], &forge, false), Ok(()));
+    assert_eq!(forge.asked_public.get(), 1, "the repository is asked about once, and only when a file leaves");
+}
+
+#[test]
+fn files_that_look_like_keys_stay_whatever_the_repository_and_the_flag() {
+    let private = FakeForge::new(true);
+    let files = vec!["src/lib.rs".to_string(), "deploy/server.pem".to_string(), ".env".to_string()];
+    for allow in [false, true] {
+        let why = leak_refusal(&files, &private, allow).unwrap_err();
+        assert!(why.contains("deploy/server.pem, .env look like a key"), "{why}");
+        assert!(!why.contains("src/lib.rs"), "{why}");
+    }
+    assert!(leak_refusal(&[".env".to_string()], &private, true).unwrap_err().starts_with(".env looks like a key"));
+}
+
+#[test]
+fn files_stay_here_when_github_leaves_the_visibility_out() {
+    let mut forge = FakeForge::new(true);
+    forge.public = Err("GitHub left the field `private` out of its answer for fschutt/azul".to_string());
+    let why = leak_refusal(&["a.rs".to_string()], &forge, false).unwrap_err();
+    assert!(why.contains("`private`"), "{why}");
+    // the flag says the repository may be public, so the answer is unneeded
+    assert_eq!(leak_refusal(&["a.rs".to_string()], &forge, true), Ok(()));
+}
+
+#[test]
+fn an_edited_file_of_the_checkout_goes_to_a_public_repository_only_with_the_flag() {
+    let dir = scratch("public-edit");
+    let mut forge = FakeForge::new(true);
+    forge.public = Ok(true);
+    let repo = FakeRepo { changed: vec!["src/lib.rs".to_string()], ..FakeRepo::default() };
+    let mut offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
+    let why = run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err();
+    assert!(why.contains("is public") && why.contains("src/lib.rs"), "{why}");
+    assert!(repo.commits.borrow().is_empty() && repo.pushed.borrow().is_empty() && forge.requests.borrow().is_empty());
+    assert!(forge.deleted.borrow().is_empty());
+    offer.allow_public = true;
+    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(repo.pushed.borrow().len(), 1);
+}
+
+#[test]
+fn the_assumed_files_go_to_a_public_repository_only_with_the_flag_too() {
+    let dir = scratch("public-assume");
+    let mut forge = FakeForge::new(true);
+    forge.public = Ok(true);
+    let repo = FakeRepo::default();
+    let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
+    let extras = vec![Extra { path: "azci-forge/assume/build/one.txt".to_string(), bytes: b"1".to_vec(), exec: false }];
+    let why = run(&forge, &repo, &offer, &extras, &dir.join("runs"), NOW).unwrap_err();
+    assert!(why.contains("azci-forge/assume/build/one.txt"), "{why}");
+    assert!(repo.pushed.borrow().is_empty());
+    // a checkout with its history alone sends zero extra files, so the repository stays unasked
+    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(forge.asked_public.get(), 1);
+}
+
+fn git_here(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+        .args(args)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn the_changes_of_a_checkout_are_the_tracked_files_that_differ_from_head() {
+    let dir = scratch("changes");
+    git_here(&dir, &["init", "--quiet"]);
+    fs::write(dir.join("kept.txt"), "one").unwrap();
+    fs::write(dir.join("edited.txt"), "one").unwrap();
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/deep.txt"), "one").unwrap();
+    git_here(&dir, &["add", "."]);
+    git_here(&dir, &["commit", "--quiet", "-m", "one"]);
+    let repo = GitRepo { root: dir.clone(), remote: "origin".to_string(), index: dir.join("azci-index") };
+    assert_eq!(repo.changes(), Ok(Vec::new()));
+    fs::write(dir.join("edited.txt"), "two").unwrap();
+    fs::write(dir.join("sub/deep.txt"), "two").unwrap();
+    fs::write(dir.join("staged.txt"), "new").unwrap();
+    git_here(&dir, &["add", "staged.txt"]);
+    fs::write(dir.join("untracked.txt"), "new").unwrap();
+    let mut found = repo.changes().unwrap();
+    found.sort();
+    assert_eq!(found, vec!["edited.txt".to_string(), "staged.txt".to_string(), "sub/deep.txt".to_string()]);
+}
+
+#[test]
+fn the_files_that_come_back_are_capped_in_count_and_in_bytes() {
+    let from = scratch("back-from");
+    fs::create_dir_all(from.join("sub")).unwrap();
+    for (name, text) in [("a.txt", "aaaa"), ("b.txt", "bbbb"), ("sub/c.txt", "cccc")] {
+        fs::write(from.join(name), text).unwrap();
+    }
+    let to = scratch("back-to");
+    assert_eq!(copy_capped(&from, &to.join("all"), 3, 12), Ok(3));
+    assert_eq!(fs::read_to_string(to.join("all/sub/c.txt")).unwrap(), "cccc");
+    let why = copy_capped(&from, &to.join("count"), 2, 1 << 30).unwrap_err();
+    assert!(why.contains("more than 2 files") && why.contains("sub/c.txt"), "{why}");
+    let why = copy_capped(&from, &to.join("bytes"), 10, 11).unwrap_err();
+    assert!(why.contains("more than 10 files or 11 bytes") && why.contains("sub/c.txt"), "{why}");
+    // the cap in bytes counts every file: 12 bytes fit a cap of 12
+    assert_eq!(copy_capped(&from, &to.join("exact"), 10, 12), Ok(3));
 }

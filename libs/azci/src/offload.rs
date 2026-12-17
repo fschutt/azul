@@ -2,7 +2,9 @@
 //!
 //! The runner needs the checkout and the job's small input files, so the submitter makes a branch of the repository for it:
 //! a commit with the files of this working tree (what `git ls-files` lists, as they are on disk) and the folders of `--assume`
-//! under `azci-forge/assume/`. The branch is `ci-wip/azci-forge-<job>-<second>`; AzCI deletes it when the job is over, whatever
+//! under `azci-forge/assume/`. The tracked files that differ from HEAD and the assumed files are listed by name ahead of the push; a
+//! name that looks like a key (`.env`, `*.pem`, `id_*`) stays here, and a repository that everybody can read takes them only with
+//! `--allow-public`. The branch is `ci-wip/azci-forge-<job>-<second>`; AzCI deletes it when the job is over, whatever
 //! the job came to, and deletes the ones that an earlier run left behind (a kill, a lost network) when they are a day old. The
 //! workflow of the forge runs one command: it builds AzCI from that branch and runs `azci job <file> <job> --native` with the
 //! same options. The files the job collects and the report of the job are uploaded and come back into `--collect` and `--json-to`.
@@ -59,6 +61,8 @@ pub struct Offer<'a> {
     pub assume: &'a [(String, PathBuf)],
     pub collect: Option<&'a Path>,
     pub json_to: Option<&'a Path>,
+    /// `--allow-public`: the branch may go to a repository that everybody can read.
+    pub allow_public: bool,
 }
 
 /// The git of the checkout.
@@ -67,6 +71,8 @@ pub trait Repo {
     fn commit(&self, extras: &[Extra], message: &str) -> Result<String, String>;
     /// Makes the branch of the remote hold the commit.
     fn push(&self, commit: &str, branch: &str) -> Result<(), String>;
+    /// The tracked files whose content on disk differs from HEAD: the commit holds them as they are on disk.
+    fn changes(&self) -> Result<Vec<String>, String>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -110,6 +116,59 @@ pub fn refusal(secrets: &BTreeSet<String>, publishers: &[String], reusable: bool
         return Some("the job calls another workflow; offload the jobs of that workflow".to_string());
     }
     None
+}
+
+/// Whether the name of a file is the name of a key or of the environment of a machine: `.env` and `.env.*`, `.netrc`, `*.pem`, `*.key`,
+/// `*.p12`, `*.pfx` and `id_*` (a name ending in `.pub`, `.example`, `.sample` or `.template` is a public part or a form).
+pub fn secret_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if [".pub", ".example", ".sample", ".template"].iter().any(|end| name.ends_with(end)) {
+        return false;
+    }
+    name == ".env"
+        || name.starts_with(".env.")
+        || name == ".netrc"
+        || [".pem", ".key", ".p12", ".pfx"].iter().any(|end| name.ends_with(end))
+        || name.starts_with("id_")
+}
+
+/// The files that the branch holds besides the history of the checkout: the tracked files that differ from HEAD, then the files of
+/// `--assume`.
+fn leaving_of(changed: &[String], extras: &[Extra]) -> Vec<String> {
+    changed.iter().cloned().chain(extras.iter().map(|extra| extra.path.clone())).collect()
+}
+
+/// The line that says which files go to GitHub with the branch: the first eight names and the count of the rest.
+pub fn leaving_line(paths: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let names = paths.iter().take(SHOWN).map(String::as_str).collect::<Vec<_>>().join(", ");
+    let more = if paths.len() > SHOWN { format!(" and {} more", paths.len() - SHOWN) } else { String::new() };
+    format!("files that go to GitHub with the branch, besides the history of this checkout ({}): {names}{more}", paths.len())
+}
+
+/// Why the files that leave with the branch stay here, or `Ok`: a name that looks like a key or like the environment of a machine is
+/// refused whatever the repository, and a repository that everybody can read takes the files only with `--allow-public`. When GitHub
+/// leaves the visibility out of its answer, the files stay here as well.
+pub fn leak_refusal(leaving: &[String], forge: &dyn Forge, allow_public: bool) -> Result<(), String> {
+    if leaving.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = leaving.iter().filter(|path| secret_name(path)).cloned().collect();
+    if !named.is_empty() {
+        return Err(format!(
+            "{} look{} like a key or like the environment of a machine and would go to GitHub with the branch: take {} out of the checkout or of the assumed folders, or commit {} when {} belong in its history",
+            named.join(", "),
+            if named.len() == 1 { "s" } else { "" },
+            if named.len() == 1 { "it" } else { "them" },
+            if named.len() == 1 { "it" } else { "them" },
+            if named.len() == 1 { "it belongs" } else { "they belong" },
+        ));
+    }
+    if !allow_public && forge.is_public()? {
+        let line = leaving_line(leaving);
+        return Err(format!("the repository of the forge is public: {line}; use a private repository for the forge node, or add --allow-public"));
+    }
+    Ok(())
 }
 
 /// The label of the runner for a job, when it names one.
@@ -226,13 +285,25 @@ pub struct GitRepo {
     pub index: PathBuf,
 }
 
-/// The name of the remote whose address is the repository, from the lines of `git remote -v`.
+/// The host and the path of the address of a remote: `https://[user@]host[:port]/path` and `[user@]host:path`.
+fn address_of(url: &str) -> Option<(String, String)> {
+    let (authority, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => url.split_once(':')?,
+    };
+    let host = authority.rsplit('@').next()?;
+    let host = if url.contains("://") { host.split(':').next()? } else { host };
+    Some((host.to_ascii_lowercase(), path.trim_end_matches('/').trim_end_matches(".git").to_string()))
+}
+
+/// The name of the remote whose address is the repository on github.com, from the lines of `git remote -v`: the host is github.com
+/// itself and the path is the repository.
 pub fn remote_of(listing: &str, repo: &str) -> Option<String> {
     listing.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         let (name, url) = (parts.next()?, parts.next()?);
-        let url = url.trim_end_matches(".git");
-        (url.ends_with(&format!("github.com/{repo}")) || url.ends_with(&format!("github.com:{repo}"))).then(|| name.to_string())
+        let (host, path) = address_of(url)?;
+        (host == "github.com" && path.eq_ignore_ascii_case(repo)).then(|| name.to_string())
     })
 }
 
@@ -292,25 +363,56 @@ impl Repo for GitRepo {
     fn push(&self, commit: &str, branch: &str) -> Result<(), String> {
         git_in(&self.root, &["push", "--quiet", &self.remote, &format!("{commit}:refs/heads/{branch}")], &[], None).map(|_| ())
     }
+
+    fn changes(&self) -> Result<Vec<String>, String> {
+        let said = git_in(&self.root, &["diff", "--name-only", "-z", "HEAD"], &[], None)?;
+        Ok(said.split('\0').filter(|name| !name.is_empty()).map(str::to_string).collect())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // the job
 
+/// The files that come back from a run: this many files and this many bytes, with the names of the files in the answer.
+const MOST_BACK_FILES: usize = 20_000;
+const MOST_BACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 /// Copies the files of a folder into another, below it: the files of a run come back where the caller asked.
 fn copy_tree(from: &Path, to: &Path) -> Result<usize, String> {
-    let mut count = 0;
-    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            count += copy_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-            count += 1;
+    copy_capped(from, to, MOST_BACK_FILES, MOST_BACK_BYTES)
+}
+
+/// [`copy_tree`] with the largest count and the largest sum of bytes named; a folder that holds more is an error that names the
+/// limit and the first file past it.
+fn copy_capped(from: &Path, to: &Path, most_files: usize, most_bytes: u64) -> Result<usize, String> {
+    fn walk(from: &Path, to: &Path, count: &mut usize, bytes: &mut u64, most: (usize, u64)) -> Result<(), String> {
+        fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        let mut entries: Vec<_> = fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let kind = entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            let target = to.join(entry.file_name());
+            if kind.is_dir() {
+                walk(&entry.path(), &target, count, bytes, most)?;
+            } else if kind.is_file() {
+                let size = entry.metadata().map_err(|e| format!("{}: {e}", entry.path().display()))?.len();
+                *count += 1;
+                *bytes = bytes.saturating_add(size);
+                if *count > most.0 || *bytes > most.1 {
+                    return Err(format!(
+                        "the files that came back are more than {} files or {} bytes (at {}): the rest stays in the download of the run",
+                        most.0,
+                        most.1,
+                        entry.path().display()
+                    ));
+                }
+                fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            }
         }
+        Ok(())
     }
+    let (mut count, mut bytes) = (0, 0);
+    walk(from, to, &mut count, &mut bytes, (most_files, most_bytes))?;
     Ok(count)
 }
 
@@ -361,9 +463,14 @@ fn through(forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Resul
     Ok(if outcome.passed { 0 } else { 1 })
 }
 
-/// The job on the forge: the old branches of AzCI are deleted, the branch is made and pushed, the job runs, the branch is deleted
-/// whatever came of it.
+/// The job on the forge: the files that leave with the branch are judged and listed, the old branches of AzCI are deleted, the branch
+/// is made and pushed, the job runs, the branch is deleted whatever came of it.
 pub fn run(forge: &dyn Forge, repo: &dyn Repo, offer: &Offer, extras: &[Extra], keep: &Path, now: u64) -> Result<u8, String> {
+    let leaving = leaving_of(&repo.changes()?, extras);
+    leak_refusal(&leaving, forge, offer.allow_public)?;
+    if !leaving.is_empty() {
+        crate::say(&leaving_line(&leaving));
+    }
     match forge.refs(REF_PREFIX) {
         Ok(refs) => {
             for old in stale(&refs, now) {

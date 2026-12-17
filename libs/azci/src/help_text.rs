@@ -405,6 +405,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--collect", "DIR", "where the files and the report of the job come to"),
             ("--native", "", "run on a CI runner, in this folder"),
             ("--forge", "NODE", "run the whole job on the runner of a forge node, natively, as GitHub would run it"),
+            ("--allow-public", "", "let --forge push its branch to a repository that everybody can read"),
             JSON,
             ("--keep-going", "", "run the later steps after a step failed"),
             ("--cell", "VALUE", "the cell of the matrix to run"),
