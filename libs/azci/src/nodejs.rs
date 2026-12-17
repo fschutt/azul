@@ -22,9 +22,9 @@ use crate::{private, runtime};
 /// The folder of the unpacked archive, below the store.
 pub const FOLDER: &str = "node22";
 /// The file of that folder that holds the digest of the archive that was unpacked. It is written last.
-const DIGEST_FILE: &str = "archive.sha256";
+pub(crate) const DIGEST_FILE: &str = "archive.sha256";
 /// The file of that folder that holds the digest of the unpacked tree. It is written ahead of the digest of the archive.
-const TREE_FILE: &str = "tree.sha256";
+pub(crate) const TREE_FILE: &str = "tree.sha256";
 /// The archive of 22.24.0 has about 30 MiB; a larger one is cut.
 const MOST_ARCHIVE_BYTES: u64 = 128 << 20;
 /// The download of the archive takes at most this long.

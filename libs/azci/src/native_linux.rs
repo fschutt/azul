@@ -57,8 +57,12 @@ static REFUSED: [&str; 31] = [
     "sh", "bash", "dash", "ash", "zsh", "fish", "ksh", "csh", "tcsh", "env", "xargs", "busybox", "python*", "perl*", "ruby*", "node*", "lua*", "php*",
     "awk", "gawk", "mawk", "nawk", "sed", "find", "sudo", "su", "doas", "ssh", "nsenter", "chroot", "unshare",
 ];
-/// More refused names, kept apart from the table above.
-static REFUSED_MORE: [&str; 1] = ["setpriv"];
+/// More refused names, kept apart from the table above. The package programs of Node start the scripts of packages.
+static REFUSED_MORE: [&str; 4] = ["setpriv", "npm", "npx", "corepack"];
+
+/// The one program of the table above that a list may hold, and only as the `node` of the folder `node22` of the store: see
+/// [`resolve_own_node`].
+pub const OWN_NODE: &str = "node";
 
 /// The audit file is moved to the old name at this size.
 pub const MOST_AUDIT: u64 = 1 << 20;
@@ -287,31 +291,45 @@ pub fn resolve(name: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String
         if refused(real_name) {
             return Err(refusal(name, real_name));
         }
-        let text = real.to_str().ok_or_else(|| format!("{}: the path is not text", real.display()))?;
-        if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(format!("{text}: the path has a space or a control character, and the list keeps one path in one word"));
-        }
-        let f = facts(&fs::metadata(&real).map_err(|e| format!("{text}: {e}"))?);
-        if !f.file {
-            return Err(format!("{text}: this is not a regular file"));
-        }
-        if f.mode & 0o6000 != 0 {
-            return Err(format!("{text}: the file has the setuid or the setgid bit, so it runs with the rights of its owner or group"));
-        }
-        if f.mode & 0o111 == 0 {
-            return Err(format!("{text}: the file cannot be run"));
-        }
-        if f.mode & 0o002 != 0 {
-            return Err(format!("{text}: every account can write in the file"));
-        }
-        if f.owner != 0 && f.owner != me {
-            return Err(format!("{text}: the file belongs to user id {}, who is neither root nor the user of azci", f.owner));
-        }
-        folders_above(&real, me)?;
-        return Ok(Entry { name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode });
+        return judge_file(name, real, me);
     }
     let places: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
     Err(format!("{name}: no such program in {}", places.join(", ")))
+}
+
+/// The entry for the program `name` at the resolved path `real`, when the file and every folder above it are fit for a native step.
+fn judge_file(name: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
+    let text = real.to_str().ok_or_else(|| format!("{}: the path is not text", real.display()))?;
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("{text}: the path has a space or a control character, and the list keeps one path in one word"));
+    }
+    let f = facts(&fs::metadata(&real).map_err(|e| format!("{text}: {e}"))?);
+    if !f.file {
+        return Err(format!("{text}: this is not a regular file"));
+    }
+    if f.mode & 0o6000 != 0 {
+        return Err(format!("{text}: the file has the setuid or the setgid bit, so it runs with the rights of its owner or group"));
+    }
+    if f.mode & 0o111 == 0 {
+        return Err(format!("{text}: the file cannot be run"));
+    }
+    if f.mode & 0o002 != 0 {
+        return Err(format!("{text}: every account can write in the file"));
+    }
+    if f.owner != 0 && f.owner != me {
+        return Err(format!("{text}: the file belongs to user id {}, who is neither root nor the user of azci", f.owner));
+    }
+    folders_above(&real, me)?;
+    Ok(Entry { name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode })
+}
+
+/// The entry for the `node` of the folder `node22` of the store at `root`: the one program that a list holds although the name is on
+/// the refused list. The path is the one that [`crate::nodejs::verified_program`] returns (the pinned archive, with the tree that was
+/// unpacked), and that one path alone counts: a `node` of the path of the node, of another folder or of a link stays refused.
+pub fn resolve_own_node(root: &Path, pin: &crate::nodejs::Pin, me: u32) -> Result<Entry, String> {
+    let program = crate::nodejs::verified_program(root, pin)?;
+    let real = program.canonicalize().map_err(|e| format!("{}: {e}", program.display()))?;
+    judge_file(OWN_NODE, real, me)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -525,6 +543,11 @@ impl Place {
 
     /// The entry of the list for the step, or the sentence that says what to do.
     pub fn admit(&self, step: &Step) -> Result<Entry, String> {
+        self.admit_with(step, crate::nodejs::pin_here(crate::runtime::MANIFEST))
+    }
+
+    /// [`Place::admit`] with the pin of Node 22 given: the answer of `pin_here` for this machine.
+    pub(crate) fn admit_with(&self, step: &Step, pin: Result<crate::nodejs::Pin, String>) -> Result<Entry, String> {
         if self.me == 0 {
             return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
         }
@@ -535,7 +558,15 @@ impl Place {
         };
         let real = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if refused(&entry.name) || refused(real) {
-            return Err(refusal(&entry.name, real));
+            // the one exception: the `node` of the folder node22 of this store, with the tree that was unpacked, read in full at every start
+            let own = match (&pin, entry.name == OWN_NODE) {
+                (Ok(pin), true) => pin.program(&self.root).canonicalize().is_ok_and(|path| path == entry.path).then_some(pin),
+                _ => None,
+            };
+            return match own {
+                Some(pin) => crate::nodejs::verified_program(&self.root, pin).map(|_| entry.clone()),
+                None => Err(refusal(&entry.name, real)),
+            };
         }
         Ok(entry.clone())
     }

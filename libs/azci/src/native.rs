@@ -76,6 +76,30 @@ fn allowed(store: &Store) -> Option<Allowed> {
     native_linux::read(&store.root).0.macos
 }
 
+/// The entry for the `node` of the folder node22 of the store: that folder is verified when it holds the pinned archive and filled from
+/// nodejs.org otherwise (the person at the node asked for it with `allow linux node`), and the program has to answer `--version` with the
+/// floor or above. The `node` of the path of the node stays refused.
+fn own_node(store: &Store, place: &native_linux::Place) -> Result<native_linux::Entry, String> {
+    use crate::nodejs;
+    let pin = nodejs::pin_here(crate::runtime::MANIFEST)?;
+    if nodejs::verified_program(&store.root, &pin).is_err() {
+        crate::say(&format!("Node {} is fetched from nodejs.org into the folder {} of this store", pin.version, nodejs::FOLDER));
+        nodejs::install(&store.root, &pin, &nodejs::Host::here(), &nodejs::fetch_archive)?;
+    }
+    let entry = native_linux::resolve_own_node(&store.root, &pin, place.me)?;
+    let answer = nodejs::answer_of(&entry.path).ok_or_else(|| format!("{}: the program fails to answer --version", entry.path.display()))?;
+    match nodejs::judge(&answer, pin.floor) {
+        nodejs::Seen::Ready(version) => crate::say(&format!("the node of the folder {} is {version}", nodejs::FOLDER)),
+        nodejs::Seen::Old(version) | nodejs::Seen::Unclear(version) => {
+            return Err(format!("{}: the program says {version}, and the floor is {}", entry.path.display(), pin.floor));
+        }
+    }
+    if let Some(found) = nodejs::system_answer() {
+        crate::say(&format!("the node of the path of this node ({found}) stays refused: a step starts the node of the folder {} only", nodejs::FOLDER));
+    }
+    Ok(entry)
+}
+
 /// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | setup --print [--user NAME]]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
@@ -93,7 +117,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             if place.me == 0 {
                 return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
             }
-            let entry = native_linux::resolve(name, &place.folders, place.me)?;
+            let entry = if *name == native_linux::OWN_NODE {
+                own_node(store, &place)?
+            } else {
+                native_linux::resolve(name, &place.folders, place.me)?
+            };
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {
                 return Err(format!("the list of this node is refused: {why}"));
