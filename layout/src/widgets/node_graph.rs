@@ -7768,11 +7768,8 @@ mod autotest_generated {
     }
 
     #[test]
-    fn connect_leaves_the_pending_port_armed_when_no_user_callback_is_installed() {
-        // BUG (characterised): `last_input_or_output_clicked` is only cleared inside the
-        // `Some(OnNodeConnected)` arm. A graph with no `on_node_connected` callback
-        // therefore keeps the *first* click armed after a successful wire, so the next
-        // port click re-uses the stale port and wires the wrong edge.
+    fn connect_clears_the_pending_port_when_no_user_callback_is_installed() {
+        // The armed port is cleared once the wire is made, whether or not the graph has an `on_node_connected` callback.
         let g = graph(); // no callbacks
         let gd = graph_dataset(&g);
 
@@ -7785,20 +7782,16 @@ mod autotest_generated {
 
         let wired = dataset_graph(&gd);
         assert_eq!(inputs_of(&wired, N3), vec![(0, vec![(N1.inner, 0)])]);
-        assert_eq!(
-            pending_click(&gd),
-            Some((N1.inner, (false, 0))),
-            "N1's output stays armed after the wire was already made",
-        );
+        assert_eq!(pending_click(&gd), None, "N1's output is no longer armed once the wire was made");
 
-        // ...and the very next input click silently wires a second edge from it.
+        // The next input click arms that input only: no second edge comes from the first port.
         let _ = fire(|info| {
             nodegraph_input_output_connect(io_dataset(&gd, N4, InputOrOutput::Input(0)), info)
         });
         assert_eq!(
             inputs_of(&dataset_graph(&gd), N4),
-            vec![(0, vec![(N1.inner, 0)])],
-            "the stale port produced an edge the user never armed",
+            inputs_of(&g, N4),
+            "no edge the user never armed",
         );
     }
 
