@@ -882,8 +882,8 @@ name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
  "azlin-storage",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
+ "azul-core",
+ "azul-css",
  "minisign-verify",
  "serde",
  "serde_json",
@@ -963,7 +963,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
- "azul-core 0.0.23",
+ "azul-core",
  "azul-dll",
  "base64 0.22.1",
  "chrono",
@@ -1304,7 +1304,7 @@ dependencies = [
  "azlin-metrics",
  "azlin-storage",
  "azlin-tls",
- "azul-core 0.0.23",
+ "azul-core",
  "dirs 6.0.0",
  "serde",
  "serde_json",
@@ -1491,7 +1491,7 @@ dependencies = [
 name = "azlin-icons-haiku"
 version = "0.1.0"
 dependencies = [
- "azul-core 0.0.23",
+ "azul-core",
  "azul-dll",
  "material-icons",
 ]
@@ -1599,7 +1599,7 @@ dependencies = [
  "azlin-storage",
  "azlin-tls",
  "azlin-workspace-core",
- "azul-core 0.0.23",
+ "azul-core",
  "base64 0.22.1",
  "chrono",
  "lettre",
@@ -1786,7 +1786,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "serde",
- "toml 0.8.23",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -1958,7 +1958,7 @@ name = "azlin-routing"
 version = "0.1.0"
 dependencies = [
  "azlin-tls",
- "azul-core 0.0.23",
+ "azul-core",
  "chrono",
  "flate2",
  "serde_json",
@@ -2167,8 +2167,8 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-cloud-kit",
  "azlin-storage",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
+ "azul-core",
+ "azul-css",
 ]
 
 [[package]]
@@ -2242,7 +2242,7 @@ name = "azlin-tls"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
- "azul-core 0.0.23",
+ "azul-core",
  "rustls",
  "rustls-rustcrypto-azul",
  "ureq",
@@ -2365,21 +2365,9 @@ dependencies = [
 
 [[package]]
 name = "azul-core"
-version = "0.0.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e698c75373243bc2cb4c329f197cf45667f4fa431cca1992cb8165c8c752d56"
-dependencies = [
- "azul-css 0.0.22",
- "gl-context-loader",
- "libm",
- "rust-fontconfig",
-]
-
-[[package]]
-name = "azul-core"
 version = "0.0.23"
 dependencies = [
- "azul-css 0.0.23",
+ "azul-css",
  "gl-context-loader",
  "libm",
  "proptest",
@@ -2392,16 +2380,6 @@ dependencies = [
  "serde_json",
  "url",
  "webpki-root-certs",
-]
-
-[[package]]
-name = "azul-css"
-version = "0.0.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04a8cf7a81dc46931631249a8850bd68daed746723ce78c7ac080cb97278d322"
-dependencies = [
- "azul-simplecss",
- "libm",
 ]
 
 [[package]]
@@ -2424,9 +2402,9 @@ dependencies = [
  "android-activity",
  "android_logger",
  "azlin-storage-sdk",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
- "azul-layout 0.0.23",
+ "azul-core",
+ "azul-css",
+ "azul-layout",
  "backtrace",
  "block2 0.6.2",
  "brotli",
@@ -2512,9 +2490,9 @@ dependencies = [
  "anyhow",
  "azlin-crypto",
  "azlin-tls",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
- "azul-layout 0.0.23",
+ "azul-core",
+ "azul-css",
+ "azul-layout",
  "base64 0.22.1",
  "brotli",
  "cargo-license",
@@ -2560,39 +2538,11 @@ dependencies = [
 name = "azul-examples"
 version = "0.0.1"
 dependencies = [
- "azul-css 0.0.23",
+ "azul-css",
  "azul-dll",
  "serde",
  "serde_derive",
  "serde_json",
-]
-
-[[package]]
-name = "azul-layout"
-version = "0.0.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26057fb0eba9035d4667d4142e34701d1b291cb69ebe46a577ea91ad798a16cb"
-dependencies = [
- "allsorts-azul",
- "azul-core 0.0.22",
- "azul-css 0.0.22",
- "base64 0.22.1",
- "brotli-decompressor",
- "hyphenation",
- "lru 0.18.5",
- "regex-lite",
- "roxmltree 0.21.2",
- "rust-fontconfig",
- "serde",
- "smallvec",
- "taffy",
- "thiserror 2.0.21",
- "tinyvec",
- "unicode-bidi",
- "unicode-normalization",
- "unicode-segmentation",
- "xmlparser",
- "xmlwriter",
 ]
 
 [[package]]
@@ -2604,8 +2554,8 @@ dependencies = [
  "agg-rust-azul",
  "allsorts-azul",
  "azlin-fonts-calmet",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
+ "azul-core",
+ "azul-css",
  "base64 0.22.1",
  "brotli",
  "brotli-decompressor",
@@ -13001,14 +12951,14 @@ dependencies = [
 
 [[package]]
 name = "printpdf"
-version = "0.13.2"
+version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b16dbac5d7798d9d93bba435424bf058181d69d5998386d968e49b4a42c9c0e"
+checksum = "16e13afcd5e2ca6360a482cad6a94a15e5b72e27b58691faecd789b5d9834148"
 dependencies = [
  "allsorts-azul",
- "azul-core 0.0.22",
- "azul-css 0.0.22",
- "azul-layout 0.0.22",
+ "azul-core",
+ "azul-css",
+ "azul-layout",
  "base64 0.23.1",
  "encoding_rs",
  "flate2",
@@ -18691,8 +18641,8 @@ name = "webrender"
 version = "0.62.0"
 dependencies = [
  "allocator-api2 0.4.0",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
+ "azul-core",
+ "azul-css",
  "bincode 2.0.1",
  "bitflags 2.13.2",
  "brotli",
@@ -18722,7 +18672,7 @@ name = "webrender_api"
 version = "0.62.0"
 dependencies = [
  "app_units",
- "azul-core 0.0.23",
+ "azul-core",
  "bitflags 2.13.2",
  "byteorder",
  "crossbeam-channel",
@@ -19335,9 +19285,9 @@ name = "wr_azul_glyph_rasterizer"
 version = "0.1.0"
 dependencies = [
  "agg-rust-azul",
- "azul-core 0.0.23",
- "azul-css 0.0.23",
- "azul-layout 0.0.23",
+ "azul-core",
+ "azul-css",
+ "azul-layout",
  "env_logger",
  "euclid",
  "fxhash",
