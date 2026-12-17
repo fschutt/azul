@@ -144,6 +144,10 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         None => why.to_string(),
     };
     let (lane, fix) = match (f.verdict, f.kind) {
+        (Verdict::Native, _) if f.linux.is_some() => {
+            let program = f.linux.as_deref().unwrap_or_default();
+            (Lane::Native, format!("a Linux node runs it after its person put {program} on its list: {}", crate::native_linux::allow_line(program)))
+        }
         (_, _) if f.reason.is_some() => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Native, _) => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Missing, Need::Runner) => (Lane::Native, "a node of that system runs it (azci node add): the WASM lane has Linux only".to_string()),

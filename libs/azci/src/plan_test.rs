@@ -1495,3 +1495,86 @@ fn bytes_and_memory_are_told_in_mebibytes_and_gibibytes() {
     assert_eq!(memory_text(15900), "16 GiB");
     assert_eq!(memory_text(0), "? GiB");
 }
+
+const LINUX_FLOW: &str = "jobs:
+  vm:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: '@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64'
+  plain:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: git status
+";
+
+const LINUX_NODES: &str = "[[node]]
+arch = \"x64\"
+name = \"plain\"
+cores = 8
+tools = [\"git\"]
+[[node]]
+arch = \"x64\"
+name = \"lists\"
+cores = 8
+native_linux = [\"qemu-system-x86_64\", \"qemu-img\"]
+tools = [\"git\"]
+";
+
+#[test]
+fn a_job_with_a_linux_step_goes_to_a_node_that_listed_its_program() {
+    let network = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap();
+    assert_eq!(network.nodes[0].native_linux.len(), 0);
+    assert_eq!(network.nodes[1].native_linux.iter().map(String::as_str).collect::<Vec<_>>(), ["qemu-img", "qemu-system-x86_64"]);
+    let plan = plan_of(LINUX_FLOW, KVM_COSTS, LINUX_NODES, &Model::default());
+    assert_eq!(plan.placed_count(), 2);
+    assert_eq!(node_of(&plan, "vm"), "lists");
+    let job = &plan.jobs[index(&plan, "vm")];
+    assert_eq!(job.linux.iter().map(String::as_str).collect::<Vec<_>>(), ["qemu-system-x86_64"]);
+    assert!(!job.native && !job.kvm, "a step of the list is no Mac step and no guest of the node");
+    assert!(plan.jobs[index(&plan, "plain")].linux.is_empty());
+}
+
+#[test]
+fn when_every_node_lacks_the_program_the_job_is_unrunnable_and_the_plan_says_which_line_to_type() {
+    let nodes = "[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\ntools = [\"git\"]\n";
+    let plan = plan_of(LINUX_FLOW, KVM_COSTS, nodes, &Model::default());
+    assert_eq!(plan.unrunnable.len(), 1);
+    assert_eq!(plan.jobs[plan.unrunnable[0].0].name, "vm");
+    assert_eq!(plan.unrunnable[0].1, [crate::native_linux::split_note("qemu-system-x86_64")]);
+    assert!(plan.unrunnable[0].1[0].ends_with("azci native allow linux qemu-system-x86_64"), "{:?}", plan.unrunnable);
+    // a node that listed another program says why it was passed over
+    let scheduler_nodes = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap().nodes;
+    let job = plan.jobs[index(&plan, "vm")].clone();
+    let model = Model::default();
+    let costs = Costs::default();
+    let scheduler = Scheduler { nodes: &scheduler_nodes, model: &model, costs: &costs, state: Vec::new(), pools: BTreeMap::new(), groups: BTreeMap::new() };
+    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[0]), Some(crate::native_linux::plan_note("qemu-system-x86_64")));
+    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[1]), None);
+}
+
+#[test]
+fn a_node_says_in_its_facts_which_programs_it_listed() {
+    let base = "cores=4\nmemory_mb=8192\nos=linux\narch=x64\ntools=git\n";
+    let listed = |text: &str| parse_facts("n", &format!("{base}{text}")).unwrap().native_linux.into_iter().collect::<Vec<_>>();
+    assert_eq!(listed("native_linux=qemu-img,qemu-system-x86_64\n"), ["qemu-img", "qemu-system-x86_64"]);
+    assert_eq!(listed("kvm=yes\nnative_linux=\n"), Vec::<String>::new());
+    // a node of an older build sends other lines, so its list is empty; refused and malformed names are left out
+    assert_eq!(listed(""), Vec::<String>::new());
+    assert_eq!(listed("native_linux=sh,qemu-img,a b,-x\n"), ["qemu-img"]);
+    // what this machine prints has the line, and reads back as the list of this user
+    let text = facts_text();
+    assert!(text.lines().any(|l| l.starts_with("native_linux=")), "{text}");
+    assert_eq!(parse_facts("here", &text).unwrap().native_linux, crate::native_linux::names_here());
+}
+
+#[test]
+fn a_command_with_a_linux_step_is_planned_on_a_node_that_listed_its_program_only() {
+    let costs = Costs::parse(COSTS, "c.toml").unwrap();
+    let options = Arguments { seconds: Some(60), ..Arguments::default() };
+    let command = "@linux --timeout 60 qemu-img info disk.img";
+    let with = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap();
+    assert_eq!(plan_command(&options, command, &catalogue(), &costs, &with).unwrap(), 0);
+    let without = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\n", "n.toml").unwrap();
+    assert_eq!(plan_command(&options, command, &catalogue(), &costs, &without).unwrap(), 3);
+    assert_eq!(plan_command(&options, "@linux qemu-nbd -c x", &catalogue(), &costs, &with).unwrap(), 3);
+}
