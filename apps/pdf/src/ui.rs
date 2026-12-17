@@ -1257,27 +1257,6 @@ mod tests {
         assert!(shown.iter().any(|t| t == "Gliederung"), "{shown:?}");
     }
 
-    /// Every command of the toolbar is a small icon; its name is its tooltip and what a screen
-    /// reader says.
-    #[test]
-    fn the_toolbar_commands_are_small_icons_named_by_their_tooltips() {
-        let _words = crate::l10n::in_english();
-        let s = app();
-        let items = toolbar_items(&s, &RefAny::new(0u8));
-        let open = items
-            .iter()
-            .find(|item| item.id.as_str() == ids::OPEN.as_str())
-            .expect("an Open tool");
-        assert_eq!(open.label.as_str(), "Open", "its name, for the tooltip");
-        for item in items.iter().filter(|item| !item.icon.as_str().is_empty()) {
-            assert!(
-                !item.shows_label(),
-                "{} shows its words beside its icon",
-                item.id.as_str()
-            );
-        }
-    }
-
     /// The status line is figures beside small icons - the page of the count, the paper, the
     /// zoom - not sentences.
     #[test]

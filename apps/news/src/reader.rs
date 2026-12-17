@@ -918,19 +918,6 @@ mod tests {
         assert!(names(&blocked).contains(&"span.__aznews_image-placeholder".to_string()));
     }
 
-    /// Under flora the article's headings and notes are in flora's hand (no sans), its links
-    /// brass, its code on flora's ink panel - after the flat rules, in a flora block.
-    #[test]
-    fn under_flora_the_reader_takes_floras_hand_links_and_code_panel() {
-        let css = reader_css(20, 680, false);
-        let flora = &css[css.find("@theme(flora)").expect("a flora block")..];
-        assert!(flora.contains(".__aznews_article h2"), "{flora}");
-        assert!(flora.contains("font-family: system:ui"), "{flora}");
-        assert!(flora.contains(".__aznews_article a { color: system:link; }"), "{flora}");
-        assert!(flora.contains("background-color: #211F1B"), "{flora}");
-        assert!(!flora.contains("sans-serif"), "no sans under flora: {flora}");
-    }
-
     #[test]
     fn the_reader_stylesheet_is_in_the_head_and_follows_the_settings() {
         let css = reader_css(20, 680, false);

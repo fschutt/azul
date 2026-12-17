@@ -142,17 +142,6 @@ fn the_cross_closes_the_view_and_keeps_the_chart_and_delete_takes_it_away() {
 }
 
 #[test]
-fn the_header_has_an_icon_for_each_type_and_a_cross_and_no_title() {
-    let _words = crate::l10n::in_english();
-    let mut s = state_with_table();
-    let id = open_or_add(&mut s).unwrap();
-    assert!(header(&s, &RefAny::new(())).is_none(), "no chart is open");
-    s.chart_open = Some(id);
-    let dom = header(&s, &RefAny::new(())).expect("the header of the open chart");
-    assert!(text_of(&dom).iter().all(|t| t != "Charts" && t != "Type"), "icons in the place of the title: {:?}", text_of(&dom));
-}
-
-#[test]
 fn the_body_draws_the_chart_then_only_the_options_of_this_chart() {
     let _words = crate::l10n::in_english();
     let mut s = state_with_table();

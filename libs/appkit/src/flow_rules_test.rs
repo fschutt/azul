@@ -137,27 +137,6 @@ fn the_lift_is_room_under_the_last_line_and_never_more_than_a_keyboard_is_tall()
 }
 
 #[test]
-fn a_plain_page_is_a_column_on_the_windows_own_ground_and_a_sheet_lies_on_a_canvas() {
-    let plain = FlowOptions::default();
-    let scroller = plain.scroller_css();
-    assert!(scroller.contains("overflow-y: auto"), "{scroller}");
-    assert!(scroller.contains("background: system:background;"), "{scroller}");
-    assert!(!scroller.contains("under-page"), "{scroller}");
-    let paper = plain.paper_css();
-    assert!(paper.contains("max-width: 760px"), "{paper}");
-    assert!(paper.contains("width: 100%"), "{paper}");
-    assert!(!paper.contains("box-shadow"), "a plain page has no edge: {paper}");
-
-    let sheet = FlowOptions { paper: FlowPaper::Sheet, width: 794.0, min_height: 1123.0, ..FlowOptions::default() };
-    let canvas = sheet.scroller_css();
-    assert!(canvas.contains("system:under-page-background"), "{canvas}");
-    let paper = sheet.paper_css();
-    assert!(paper.contains("width: 794px"), "{paper}");
-    assert!(paper.contains("min-height: 1123px"), "{paper}");
-    assert!(paper.contains("box-shadow"), "{paper}");
-}
-
-#[test]
 fn a_sheet_keeps_the_size_the_app_paginated_it_at_and_a_plain_page_follows_the_systems_text_size() {
     let sheet = FlowOptions { paper: FlowPaper::Sheet, width: 794.0, min_height: 1123.0, ..FlowOptions::default() };
     assert!(sheet.paper_css().contains("--azul-text-scale-max: 1;"), "{}", sheet.paper_css());

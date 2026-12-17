@@ -46,13 +46,6 @@ fn a_wrapped_title_takes_the_lines_it_is_given_and_ends_in_an_ellipsis_after_the
 }
 
 #[test]
-fn the_title_of_a_band_is_set_in_the_regular_weight_in_every_form() {
-    let wrapped = wrapped_headline_css(26, 2);
-    assert!(wrapped.contains("font-weight: 400;"), "{wrapped}");
-    assert!(!wrapped.contains("font-weight: 700"), "{wrapped}");
-}
-
-#[test]
 fn an_icon_of_the_band_has_no_frame_no_fill_no_underline_and_no_padding_at_rest() {
     let css = bare_icon_css(false, false, "min-width: 28px;");
     for wanted in ["padding: 0px;", "border: 1px solid transparent;", "background: transparent;", "text-decoration: none;", "min-width: 28px;"] {

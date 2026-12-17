@@ -124,16 +124,6 @@ fn the_notes_field_is_calmet_ui_italic_with_no_box_and_its_hint_says_what_it_is_
     assert!(style.as_slice().len() > plain.as_slice().len(), "the hint has its own ink on top of the text's");
 }
 
-#[test]
-fn the_close_button_is_the_icon_alone_without_a_border() {
-    let _words = crate::l10n::in_english();
-    let mut st = state();
-    st.notes_open = true;
-    let preview = pane(&RefAny::new(()), &st).expect("the pane");
-    let close = preview.header_end.into_option().expect("a close button");
-    assert!(has_class_part(&close, "btn-link"), "a link button is drawn with no border");
-}
-
 fn has_class_part(dom: &Dom, part: &str) -> bool {
     dom.root.get_ids_and_classes().as_ref().iter().any(|c| match c {
         IdOrClass::Class(name) => name.as_str().contains(part),

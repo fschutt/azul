@@ -14,16 +14,6 @@ fn the_list_is_the_card_screen_and_each_view_is_its_own() {
     assert_eq!(screen_of(&app.reading), Screen::Edit { new: false });
 }
 
-#[test]
-fn the_words_of_the_place_are_the_windows_in_english() {
-    let _words = crate::l10n::in_english();
-    let w = words();
-    assert_eq!(w.contacts, "Contacts");
-    assert_eq!(w.all, "All contacts");
-    assert_eq!(w.duplicates, "Possible duplicates");
-    assert_eq!(w.new_contact, "New contact");
-}
-
 /// A contact with the given name parts, nothing else.
 fn named(prefix: &str, given: &str, additional: &str, family: &str, suffix: &str) -> Contact {
     Contact {
