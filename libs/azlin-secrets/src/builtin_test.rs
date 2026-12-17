@@ -188,3 +188,26 @@ fn a_server_that_is_gone_gives_an_error_that_names_a_cause() {
     let why = Builtin.http(&request).err().expect("an error");
     assert!(!why.is_empty(), "{why}");
 }
+
+#[cfg(unix)]
+#[path = "../../storage/src/umask_child.rs"]
+mod umask_child;
+
+#[cfg(unix)]
+#[test]
+fn the_database_and_its_log_are_0600_under_umask_002() {
+    use umask_child::{assert_private_tree, entry_names, under_umask_002};
+
+    under_umask_002(module_path!(), "the_database_and_its_log_are_0600_under_umask_002", |base| {
+        let folder = base.join("secrets");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let db = folder.join("secrets.sqlite.db");
+        run(&db, &["CREATE TABLE IF NOT EXISTS t (a TEXT)", "INSERT INTO t (a) VALUES ('x')"]).unwrap();
+        assert_eq!(entry_names(&folder), ["secrets.sqlite.db", "secrets.sqlite.db-wal"]);
+        assert_private_tree(&folder);
+        run(&db, &["INSERT INTO t (a) VALUES ('y')"]).unwrap();
+        assert_eq!(entry_names(&folder), ["secrets.sqlite.db", "secrets.sqlite.db-wal"]);
+        assert_private_tree(&folder);
+    });
+}
