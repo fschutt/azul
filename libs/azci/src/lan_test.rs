@@ -331,8 +331,8 @@ fn the_text_of_the_hint_is_labelled_model_output_and_joins_nothing() {
     let text = hint_text(&suggest(&devices, &[], run_s, here_s).unwrap(), &ahead);
     assert!(text.contains("4 jobs run ahead of this one: about 10 min here, about 2 min on box (192.168.1.20, 8 cores, 16 GiB)"), "{text}");
     assert!(text.contains("model output: the median of 3 earlier passed runs of this command; box is assumed idle and as fast as this machine; nothing was sent there"), "{text}");
-    assert!(text.contains("azci node add <user>@box --lan --host-key SHA256:... --key <file>"), "{text}");
-    assert!(text.contains("azci node discover"), "{text}");
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(!text.contains("azci node"), "{text}");
     assert!(!text.contains("--binary"), "{text}");
     let two = estimate(2, 1, Some(10.0));
     let (run_s, here_s) = here_seconds(&two).unwrap();
