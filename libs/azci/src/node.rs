@@ -210,6 +210,17 @@ pub(crate) fn receive_args(spec: &Spec, secret_bytes: usize, variable_bytes: usi
     args
 }
 
+/// The error of a send that the node ended with a failure. A job with variables names `--var-bytes`, the argument of `__receive` that
+/// protocol 3 added: a node that reports a lower protocol fails on it.
+pub(crate) fn start_failure(node: &str, ended: &dyn std::fmt::Display, variable_bytes: usize) -> String {
+    let base = format!("node {node} did not start the job: azci on the node ended with {ended}");
+    if variable_bytes > 0 {
+        format!("{base}; the job has variables, which go to the node with --var-bytes (protocol 3)")
+    } else {
+        base
+    }
+}
+
 /// Sends `files` of the folder `from` to the node as a tar stream and starts a job with
 /// them. `secrets` are the job's, packed, and its variables go the same way: both go over ssh's
 /// stdin, in front of the files, so that the command line of the node stays clear of every value. The result is the job's
@@ -258,7 +269,7 @@ pub fn send(
     let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
     let named = naming.join().is_ok_and(|written| written.is_ok());
     if !out.status.success() {
-        return Err(format!("node {} did not start the job: azci on the node ended with {}", node.name, out.status));
+        return Err(start_failure(&node.name, &out.status, variables.len()));
     }
     if !named || sent.is_err() || !packed.success() {
         let part = if !named {
