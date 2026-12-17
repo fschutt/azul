@@ -163,8 +163,7 @@ fn request(url: &str, part: Option<(u64, u64)>, held: Option<&str>) -> Result<An
 /// often is waited for.
 fn ask(url: &str, part: Option<(u64, u64)>, held: Option<&str>) -> Result<Answer, String> {
     // http:// only to this machine
-    let allowed = ["https://", "http://127.0.0.1:", "http://localhost:"];
-    if !allowed.iter().any(|start| url.starts_with(start)) {
+    if !crate::loopback::reachable(url) {
         return Err("the address of a web store starts with https://".to_string());
     }
     let wanted = if part.is_some() { 206 } else { 200 };

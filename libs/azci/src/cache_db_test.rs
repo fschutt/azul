@@ -61,6 +61,22 @@ fn the_address_is_https_or_a_port_on_this_machine() {
 }
 
 #[test]
+fn another_host_with_the_start_of_this_machine_is_no_database() {
+    for bad in [
+        "http://127.0.0.1:80@evil.example/",
+        "http://localhost:80@evil.example",
+        "http://localhost.evil.example:80",
+        "http://127.0.0.1:80x",
+        "http://127.0.0.10:80",
+    ] {
+        assert!(server_of(bad).unwrap_err().contains("not https"), "{bad}");
+        assert!(Db::new(bad, "token").is_err(), "{bad}");
+    }
+    assert_eq!(server_of("http://localhost:8080/").unwrap(), "http://localhost:8080");
+    assert_eq!(server_of("http://[::1]:8080").unwrap(), "http://[::1]:8080");
+}
+
+#[test]
 fn a_statement_goes_out_with_typed_parameters_and_the_rows_come_back() {
     let answer = json!({ "results": [
         { "type": "ok", "response": { "type": "execute", "result": {
