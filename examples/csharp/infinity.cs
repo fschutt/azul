@@ -3,29 +3,24 @@ using System.Linq;
 using Azul;
 
 const int RowHeight = 22;
-const int VisibleRows = 60;
+const int VisibleRows = 48;
 const int ColWidth = 92;
 const int RowHeadWidth = 52;
-const int PageRows = 25;
+const int SheetWidth = RowHeadWidth + 12 * ColWidth;
 
 const string HeaderStyle =
     "display:flex;flex-direction:row;" +
     "background:#dfe3ea;border-bottom:1px solid #9aa2ae;";
-const string PagerStyle =
-    "padding:2px 10px;margin-right:6px;" +
-    "background:#ffffff;color:#33404f;" +
-    "border:1px solid #b6bcc6;font-size:11px;cursor:pointer;";
 const string TitleStyle =
     "padding:8px 12px;background:#217346;" +
     "color:white;font-size:13px;font-weight:bold;";
-const string ViewportStyle =
-    "flex-grow:1;overflow-y:auto;" +
+const string ViewStyle =
+    "display:flex;flex-grow:1;overflow-y:auto;" +
     "overflow-x:hidden;background:#ffffff;";
 const string StatusStyle =
-    "display:flex;flex-direction:row;" +
-    "align-items:center;padding:4px 12px;" +
-    "background:#f1f3f6;border-top:1px solid #c9ced6;" +
-    "color:#55606e;font-size:11px;";
+    "padding:4px 12px;background:#f1f3f6;" +
+    "border-top:1px solid #c9ced6;color:#55606e;" +
+    "font-size:11px;";
 const string PageStyle =
     "display:flex;flex-direction:column;" +
     "height:100%;margin:0;padding:0;" +
@@ -33,20 +28,23 @@ const string PageStyle =
 
 var state = new SheetState();
 using var app = App.Create(state, AppConfig.Create());
-app.Run(WindowCreateOptions.Create<SheetState>(Layout));
-
-static AzEventFilter Scroll() =>
-    EventFilterHelpers.Hover(HoverEventFilter.Scroll);
-
-static AzEventFilter MouseUp() =>
-    EventFilterHelpers.Hover(HoverEventFilter.MouseUp);
+var window = WindowCreateOptions.Create<SheetState>(Layout);
+var windowState = window.WindowState;
+windowState.Title = "Infinity - 1M row spreadsheet";
+var size = windowState.Size;
+size.dimensions.width = SheetWidth + 18;
+size.dimensions.height = 620;
+windowState.Size = size;
+app.Run(window);
 
 static string CornerStyle(int width) =>
+    "box-sizing:border-box;" +
     $"width:{width}px;min-width:{width}px;" +
     "height:24px;line-height:24px;" +
     "border-right:1px solid #9aa2ae;background:#d3d8e0;";
 
 static string TitleCellStyle(int width) =>
+    "box-sizing:border-box;" +
     $"width:{width}px;min-width:{width}px;" +
     "height:24px;line-height:24px;padding-left:6px;" +
     "font-size:11px;font-weight:bold;color:#33404f;" +
@@ -57,6 +55,7 @@ static string RowStyle(int height, string band) =>
     $"height:{height}px;background:{band};";
 
 static string RowHeadStyle(int width, int height) =>
+    "box-sizing:border-box;" +
     $"width:{width}px;min-width:{width}px;" +
     $"height:{height}px;line-height:{height}px;" +
     "text-align:center;font-size:11px;color:#444444;" +
@@ -67,6 +66,7 @@ static string DataCellStyle(
     int width,
     int height,
     string align) =>
+    "box-sizing:border-box;" +
     $"width:{width}px;min-width:{width}px;" +
     $"height:{height}px;line-height:{height}px;" +
     "padding-left:6px;padding-right:6px;" +
@@ -110,94 +110,68 @@ static Dom SheetRow(int index)
     return row;
 }
 
-static Dom SheetRows(SheetState data)
-{
-    var grid = Dom.CreateDiv();
-    var last = data.FirstRow + VisibleRows;
-    var end = Math.Min(last, data.TotalRows);
-    for (var index = data.FirstRow; index < end; index++)
-    {
-        grid.AddChild(SheetRow(index));
-    }
-    return grid;
-}
+static LogicalRect Rect(
+    float x,
+    float y,
+    float width,
+    float height) =>
+    LogicalRect.Create(
+        LogicalPosition.Create(x, y),
+        LogicalSize.Create(width, height));
 
-static Update ScrollBy(SheetState data, int rows)
-{
-    var last = data.TotalRows - VisibleRows;
-    var target = data.FirstRow + rows;
-    var first = Math.Max(0, Math.Min(last, target));
-    if (first == data.FirstRow)
-    {
-        return Update.DoNothing;
-    }
-    data.FirstRow = first;
-    return Update.RefreshDom;
-}
-
-static Update OnScroll(SheetState data, CallbackInfo info)
-{
-    var delta = info.GetScrollDelta(
-        default(AzDomId),
-        NodeId.Create(UIntPtr.Zero));
-    if (delta is null)
-    {
-        return Update.DoNothing;
-    }
-    var rows = delta.Value.y > 0 ? -PageRows : PageRows;
-    return ScrollBy(data, rows);
-}
-
-static Update OnPageDown(SheetState data, CallbackInfo info) =>
-    ScrollBy(data, PageRows);
-
-static Update OnPageUp(SheetState data, CallbackInfo info) =>
-    ScrollBy(data, -PageRows);
-
-static Dom PagerButton(
-    string text,
+static VirtualViewReturn RenderRows(
     SheetState data,
-    HostInvoker.CallbackWithData<SheetState> callback) =>
-    Dom.CreateDiv()
-        .WithCss(PagerStyle)
-        .WithChild(Dom.CreatePWithText(text))
-        .WithCallback(MouseUp(), data, callback);
+    VirtualViewCallbackInfo info)
+{
+    var total = data.TotalRows;
+    var scrollY = Math.Max(info.ScrollOffset.y, 0f);
+    var first = Math.Min((int)(scrollY / RowHeight), total - 1);
+    var count = Math.Min(VisibleRows, total - first);
+
+    var container = Dom.CreateDiv();
+    for (var index = first; index < first + count; index++)
+    {
+        container.AddChild(SheetRow(index));
+    }
+
+    var materialized = Rect(
+        0,
+        first * RowHeight,
+        SheetWidth,
+        count * RowHeight);
+    var virtualRect = Rect(0, 0, SheetWidth, total * RowHeight);
+    return VirtualViewReturn.WithDom(
+        container,
+        materialized,
+        virtualRect);
+}
 
 static Dom Layout(SheetState data, LayoutCallbackInfo info)
 {
     var caption =
         $"Sheet1  -  {data.TotalRows} rows x " +
         $"{Sheet.ColLabels.Length} columns";
-    var title = Dom.CreateDiv()
-        .WithCss(TitleStyle)
-        .WithChild(Dom.CreatePWithText(caption));
+    var title = Cell(caption, TitleStyle);
 
-    var viewport = Dom.CreateDiv()
-        .WithCss(ViewportStyle)
-        .WithCallback(Scroll(), data, OnScroll)
-        .WithChild(SheetRows(data));
+    var view = Dom.CreateVirtualView(data, RenderRows)
+        .WithCss(ViewStyle);
 
-    var visible =
-        $"rows {data.FirstRow + 1} - " +
-        $"{data.FirstRow + VisibleRows} of {data.TotalRows}";
-    var status = Dom.CreateDiv()
-        .WithCss(StatusStyle)
-        .WithChild(PagerButton("Prev", data, OnPageUp))
-        .WithChild(PagerButton("Next", data, OnPageDown))
-        .WithChild(Dom.CreatePWithText(visible));
+    var status = Cell(
+        "Ready   -   only the visible band of cells " +
+        "exists in the DOM",
+        StatusStyle);
 
     return Dom.CreateBody()
         .WithCss(PageStyle)
         .WithChild(title)
         .WithChild(ColumnHeader())
-        .WithChild(viewport)
+        .WithChild(view)
         .WithChild(status);
 }
 
 class SheetState
 {
     public int TotalRows = 1000000;
-    public int FirstRow;
 }
 
 static class Sheet

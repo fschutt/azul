@@ -9,6 +9,12 @@ import qualified Azul.CheckBoxState as CheckBoxState
 import qualified Azul.ColorInput as ColorInput
 import qualified Azul.ColorU as ColorU
 import qualified Azul.Dom as Dom
+import qualified Azul.DomVec as DomVec
+import qualified Azul.FullWindowState as FullWindowState
+import qualified Azul.ListView as ListView
+import qualified Azul.ListViewRow as ListViewRow
+import qualified Azul.ListViewRowVec as ListViewRowVec
+import qualified Azul.LogicalSize as LogicalSize
 import qualified Azul.NumberInput as NumberInput
 import qualified Azul.ProgressBar as ProgressBar
 import qualified Azul.Ribbon as Ribbon
@@ -20,16 +26,49 @@ import qualified Azul.RibbonItem as RibbonItem
 import qualified Azul.RibbonRow as RibbonRow
 import qualified Azul.RibbonTab as RibbonTab
 import qualified Azul.RibbonTabVec as RibbonTabVec
+import qualified Azul.StringVec as StringVec
 import qualified Azul.TextInput as TextInput
+import qualified Azul.TreeView as TreeView
+import qualified Azul.TreeViewNode as TreeViewNode
 import qualified Azul.WindowCreateOptions
   as WindowCreateOptions
+import qualified Azul.WindowSize as WindowSize
 import Control.Monad (foldM)
+import Data.Bits (bit, complement, testBit, xor, (.&.), (.|.))
+import Data.List (sortOn)
+import Data.Word (Word32)
+import Foreign.C.Types (CFloat, CSize)
 
 data WidgetShowcase = WidgetShowcase
   { activeTab :: Int
   , progress :: Float
   , checkboxChecked :: Bool
+  , selectedRow :: Int
+  , expandedNodes :: Word32
+  , selectedNode :: Int
+  , sortColumn :: Int
   }
+
+files :: [[String]]
+files =
+  [ ["report.pdf", "120 KB", "PDF"]
+  , ["photo.png", "2.4 MB", "Image"]
+  , ["notes.txt", "4 KB", "Text"]
+  , ["archive.zip", "88 MB", "Archive"]
+  , ["slides.key", "12 MB", "Slides"]
+  , ["budget.numbers", "340 KB", "Sheet"]
+  , ["logo.svg", "18 KB", "Vector"]
+  , ["readme.md", "2 KB", "Text"]
+  ]
+
+columns :: [String]
+columns = ["Name", "Size", "Type"]
+
+treeLabels :: [String]
+treeLabels =
+  [ "Home", "Documents", "report.pdf", "photo.png"
+  , "notes.txt", "Downloads", "azul-0.2.0.tar.gz"
+  ]
 
 small, menu :: String -> String -> IO RibbonItem
 small icon label =
@@ -45,8 +84,10 @@ large icon label arrow =
     >>= RibbonButton.withArrow arrow
     >>= RibbonItem.largeButton
 
-stack
-  :: (RibbonItem -> a -> IO a) -> [IO RibbonItem] -> a -> IO a
+big :: String -> String -> IO RibbonItem
+big icon label = large icon label RibbonArrow_None
+
+stack :: (i -> a -> IO a) -> [IO i] -> a -> IO a
 stack add items container = do
   built <- sequence items
   foldM (flip add) container built
@@ -124,14 +165,104 @@ homeTab = do
     >>= RibbonTab.withGroup paragraph
     >>= RibbonTab.withGroup editing
 
+insertTab :: IO RibbonTab
+insertTab = do
+  tables <- group "Tables"
+    [large "grid_on" "Table" RibbonArrow_Menu]
+  illustrations <- group "Illustrations"
+    [ big "image" "Pictures"
+    , big "insert_chart" "Chart"
+    , large "category" "Shapes" RibbonArrow_Menu
+    ]
+  RibbonTab.create "INSERT"
+    >>= RibbonTab.withGroup tables
+    >>= RibbonTab.withGroup illustrations
+
+viewTab :: IO RibbonTab
+viewTab = do
+  views <- group "Views"
+    [ big "article" "Read Mode"
+    , big "description" "Print Layout"
+    , big "public" "Web Layout"
+    ]
+  zoom <- group "Zoom"
+    [big "zoom_in" "Zoom", big "fit_screen" "One Page"]
+  RibbonTab.create "VIEW"
+    >>= RibbonTab.withGroup views
+    >>= RibbonTab.withGroup zoom
+
 ribbon :: WidgetShowcase -> IO Dom
 ribbon model = do
-  tabs <- homeTab >>= \tab -> RibbonTabVec.fromList [tab]
+  tabs <- sequence [homeTab, insertTab, viewTab]
+    >>= RibbonTabVec.fromList
   fileButton <- RibbonAppButton.create "FILE"
   Ribbon.create tabs
     >>= Ribbon.withAppButton fileButton
     >>= Ribbon.withActiveTab (fromIntegral (activeTab model))
+    >>= Ribbon.onTabClick onTabClick
     >>= Ribbon.dom
+
+onTabClick
+  :: WidgetShowcase
+  -> CallbackInfo
+  -> CSize
+  -> (WidgetShowcase, Update)
+onTabClick model _ index =
+  (model { activeTab = fromIntegral index }, Update_RefreshDom)
+
+onListRowClick
+  :: WidgetShowcase
+  -> CallbackInfo
+  -> ListViewState
+  -> CSize
+  -> (WidgetShowcase, Update)
+onListRowClick model _ _ clicked =
+  ( model { selectedRow = fromIntegral clicked }
+  , Update_RefreshDom
+  )
+
+onListColumnClick
+  :: WidgetShowcase
+  -> CallbackInfo
+  -> ListViewState
+  -> CSize
+  -> (WidgetShowcase, Update)
+onListColumnClick model _ _ clicked =
+  ( model { sortColumn = fromIntegral clicked }
+  , Update_RefreshDom
+  )
+
+onTreeNodeClick
+  :: WidgetShowcase
+  -> CallbackInfo
+  -> CSize
+  -> (WidgetShowcase, Update)
+onTreeNodeClick model _ node =
+  ( model
+    { selectedNode = index
+    , expandedNodes = expandedNodes model `xor` bit index
+    }
+  , Update_RefreshDom
+  )
+  where
+    index = fromIntegral node
+
+onTreeNodeToggle
+  :: WidgetShowcase
+  -> CallbackInfo
+  -> CSize
+  -> Bool
+  -> (WidgetShowcase, Update)
+onTreeNodeToggle model _ node expand
+  | node >= 32 = (model, Update_DoNothing)
+  | otherwise =
+    (model { expandedNodes = toggled }, Update_RefreshDom)
+  where
+    index = fromIntegral node
+    open = expandedNodes model
+    toggled
+      | expand = open .|. bit index
+      | otherwise = open .&. complement (bit index)
 
 onButtonClick
   :: WidgetShowcase -> CallbackInfo -> (WidgetShowcase, Update)
@@ -152,6 +283,66 @@ onCheckboxToggle model _ state = do
 
 spaced :: Dom -> IO Dom
 spaced = Dom.withCss "margin-bottom:10px;"
+
+listRow :: [String] -> IO ListViewRow
+listRow texts = do
+  cells <- mapM Dom.createSpanWithText texts
+    >>= DomVec.fromList
+  ListViewRow.create cells Nothing
+
+fileList :: WidgetShowcase -> IO Dom
+fileList model = do
+  rows <- mapM listRow (sortOn (!! key) files)
+    >>= ListViewRowVec.fromList
+  StringVec.fromList columns
+    >>= ListView.create
+    >>= ListView.withRows rows
+    >>= ListView.withSortedBy (Just (fromIntegral key))
+    >>= ListView.onRowClick onListRowClick
+    >>= ListView.onColumnClick onListColumnClick
+    >>= ListView.dom
+    >>= Dom.withCss "flex-grow: 1; overflow-y: auto;"
+  where
+    key = sortColumn model
+
+treeNode :: WidgetShowcase -> Int -> IO TreeViewNode
+treeNode model index =
+  TreeViewNode.create (treeLabels !! index)
+    >>= TreeViewNode.withExpanded
+      (testBit (expandedNodes model) index)
+    >>= TreeViewNode.withSelected (index == selectedNode model)
+
+branch
+  :: WidgetShowcase
+  -> Int
+  -> [IO TreeViewNode]
+  -> IO TreeViewNode
+branch model index children =
+  treeNode model index >>= stack TreeViewNode.withChild children
+
+fileTree :: WidgetShowcase -> IO Dom
+fileTree model = do
+  let node = treeNode model
+  root <- branch model 0
+    [ branch model 1 [node 2, node 3, node 4]
+    , branch model 5 [node 6]
+    ]
+  TreeView.create root
+    >>= TreeView.onNodeClick onTreeNodeClick
+    >>= TreeView.onNodeToggle onTreeNodeToggle
+    >>= TreeView.dom
+    >>= Dom.withCss "width: 200px; margin-right: 10px;"
+
+browser :: WidgetShowcase -> IO Dom
+browser model = do
+  tree <- fileTree model
+  list <- fileList model
+  Dom.createDiv
+    >>= Dom.withCss
+      ("display: flex; flex-direction: row; "
+        ++ "height: 150px; margin-bottom: 10px;")
+    >>= Dom.withChild tree
+    >>= Dom.withChild list
 
 layout :: WidgetShowcase -> LayoutCallbackInfo -> IO Dom
 layout model _ = do
@@ -185,6 +376,7 @@ layout model _ = do
     >>= NumberInput.dom
     >>= spaced
   header <- ribbon model
+  explorer <- browser model
   content <- Dom.createDiv
     >>= Dom.withCss
       "flex-grow:1;overflow:auto;padding:20px;background:white;"
@@ -194,6 +386,7 @@ layout model _ = do
     >>= Dom.withChild textInput
     >>= Dom.withChild colorInput
     >>= Dom.withChild numberInput
+    >>= Dom.withChild explorer
   Dom.createBody
     >>= Dom.withCss
       ("display:flex;flex-direction:column;height:100%;"
@@ -201,9 +394,21 @@ layout model _ = do
     >>= Dom.withChild header
     >>= Dom.withChild content
 
+titled
+  :: String -> CFloat -> CFloat -> WindowCreateOptions -> IO ()
+titled title width height window = do
+  state <- WindowCreateOptions.getWindowState window
+  FullWindowState.setTitle title state
+  size <- FullWindowState.getSize state
+  dimensions <- LogicalSize.create width height
+  WindowSize.setDimensions dimensions size
+  FullWindowState.setSize size state
+  WindowCreateOptions.setWindowState state window
+
 main :: IO ()
 main = do
   window <- WindowCreateOptions.create layout
+  titled "Azul Widgets" 900 620 window
   AppConfig.create
-    >>= App.create (WidgetShowcase 0 25 False)
+    >>= App.create (WidgetShowcase 0 25 False 0 3 2 0)
     >>= App.run window
