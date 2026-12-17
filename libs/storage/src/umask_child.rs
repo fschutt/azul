@@ -118,8 +118,13 @@ pub fn under_umask_002(module: &str, name: &str, body: impl FnOnce(&Path)) {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let top =
-        Top(std::env::temp_dir().join(format!("azul-umask-002-{}-{nanos:x}", std::process::id())));
+    // The folder of the test is below the target folder of the workspace (the crates that compile this file by path sit in `libs/<name>`),
+    // as the folders of the other tests are: the system's temp folder is read in `scratch.rs` only.
+    let top = Top(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("azul-umask-002-{}-{nanos:x}", std::process::id())),
+    );
     std::fs::create_dir_all(&top.0).expect("the folder of the test");
     let crate_relative = module.split_once("::").map_or(module, |(_, rest)| rest);
     let test = format!("{crate_relative}::{name}");
