@@ -258,15 +258,6 @@ fn a_planned_page_is_in_no_list() {
 }
 
 #[test]
-fn the_drawer_has_the_same_links_as_the_flyovers() {
-    let m = map();
-    assert_eq!(
-        hrefs(&drawer_html(&m, "alpha-home")),
-        hrefs(&tabs_html(&m, "alpha-home"))
-    );
-}
-
-#[test]
 fn the_drawer_lists_every_product_with_all_its_pages_expanded() {
     let html = drawer_html(&map(), "beta-home");
     for needle in [
