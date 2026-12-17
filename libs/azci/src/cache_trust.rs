@@ -529,6 +529,29 @@ fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The highest serial seen, from `epoch_file`: 0 when the file is missing. A file that fails to read or holds more than a serial
+/// is an error that names it, since a list with a lower serial than the one seen must stay refused.
+fn read_epoch(epoch_file: &Path) -> Result<u64, String> {
+    match fs::read_to_string(epoch_file) {
+        Ok(text) => text.trim().parse::<u64>().map_err(|_| format!("{}: the highest serial seen is damaged ({:?})", epoch_file.display(), text.trim())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("{}: {e}", epoch_file.display())),
+    }
+}
+
+/// Keeps `epoch` as the highest serial seen: a file of its own that is renamed over `epoch_file`. A list whose serial fails to be kept
+/// is refused, so a lower one stays refused at the next call.
+fn keep_epoch(epoch_file: &Path, epoch: u64) -> Result<(), String> {
+    let part = epoch_file.with_file_name(format!("{}.{}.part", epoch_file.file_name().map_or_else(|| "epoch".to_string(), |n| n.to_string_lossy().into_owned()), std::process::id()));
+    let kept = (|| -> std::io::Result<()> {
+        let mut file = crate::private::create(&part)?;
+        std::io::Write::write_all(&mut file, epoch.to_string().as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&part, epoch_file)
+    })();
+    kept.map_err(|e| format!("{}: writing the serial {epoch} of the pool list failed ({e}): the list is refused", epoch_file.display()))
+}
+
 /// The pool list in `path` and `<path>.sig`, verified with `release`; the highest serial seen is kept in `epoch_file` and a lower
 /// one is refused afterwards, as is a serial under the lowest one of this build.
 pub fn pool_from_files(path: &Path, epoch_file: &Path, release: &VerifyKeys) -> Result<Pool, String> {
@@ -540,10 +563,10 @@ pub fn pool_from_files(path: &Path, epoch_file: &Path, release: &VerifyKeys) -> 
 fn pool_from_files_over(path: &Path, epoch_file: &Path, release: &VerifyKeys, built_in: u64) -> Result<Pool, String> {
     let text = read_capped(path, MOST_POOL_LIST_BYTES).map_err(|why| format!("pool list {why}"))?;
     let signature = read_capped(&signature_path(path), MOST_SIG_BYTES).map_err(|why| format!("pool list signature {why}"))?;
-    let seen = fs::read_to_string(epoch_file).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+    let seen = read_epoch(epoch_file)?;
     let pool = verify_pool_list(&text, &signature, release, seen.max(built_in))?;
     if pool.epoch > seen {
-        fs::write(epoch_file, pool.epoch.to_string()).map_err(|e| format!("{}: the serial {} of the pool list could not be kept: {e}", epoch_file.display(), pool.epoch))?;
+        keep_epoch(epoch_file, pool.epoch)?;
     }
     Ok(pool)
 }
