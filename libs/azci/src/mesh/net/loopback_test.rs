@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     net::SocketAddr,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -61,10 +62,36 @@ impl ShellExecutor {
     }
 }
 
+/// The shell of a job. It leads a process group of its own, and the group ends with the last holder of the shell, so that the
+/// programs of a job (a `sleep`, say) stay below the test that started them.
+struct Guest(Child);
+
+impl Deref for Guest {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Guest {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        crate::system::kill_own_group(self.0.id());
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[derive(Clone)]
 struct Shell {
     code: String,
-    child: Arc<Mutex<Child>>,
+    child: Arc<Mutex<Guest>>,
     cancelled: Arc<AtomicBool>,
     work: PathBuf,
     log: PathBuf,
@@ -81,14 +108,11 @@ impl Executor for ShellExecutor {
         let log = dir.join("log.txt");
         let file = fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = file.try_clone().map_err(|e| e.to_string())?;
-        let child = Command::new("sh")
-            .arg("-c")
-            .arg(&spec.command)
-            .current_dir(&work)
-            .stdout(Stdio::from(file))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(&spec.command).current_dir(&work).stdout(Stdio::from(file)).stderr(Stdio::from(err));
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let child = Guest(command.spawn().map_err(|e| e.to_string())?);
         let shell = Shell { code: format!("job-{number}"), child: Arc::new(Mutex::new(child)), cancelled: Arc::new(AtomicBool::new(false)), work, log, began: Instant::now() };
         self.jobs.lock().unwrap().insert(shell.code.clone(), shell.clone());
         Ok(Box::new(shell))
@@ -138,6 +162,7 @@ impl Running for Shell {
     fn cancel(&mut self) {
         self.cancelled.store(true, Ordering::SeqCst);
         let mut child = self.child.lock().unwrap();
+        crate::system::kill_own_group(child.id());
         let _ = child.kill();
         let _ = child.wait();
     }
