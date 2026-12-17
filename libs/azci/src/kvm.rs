@@ -87,6 +87,16 @@ pub fn needs(command: &shell::Command) -> Vec<Found> {
     found
 }
 
+/// Whether a step line starts a guest: only a runner with `/dev/kvm` can take it.
+pub fn wants_device(line: &str) -> bool {
+    needs_in_script(line, 0).iter().any(|found| found.want == Want::Kvm)
+}
+
+/// Whether the answer of `azci __facts` says `kvm=yes`.
+pub fn yes_in_facts(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "kvm=yes")
+}
+
 /// The same for a script text: the commands that stand in it, `bash -c` read `depth` levels in.
 pub fn needs_in_script(script: &str, depth: usize) -> Vec<Found> {
     let mut found = Vec::new();

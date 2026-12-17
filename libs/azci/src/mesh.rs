@@ -158,7 +158,8 @@ pub trait Runner: Sync {
     fn why(&self, _gone: &Gone) -> Option<String> {
         None
     }
-    /// Whether the runner can take this step. A `@linux` step goes to a runner whose list holds its program.
+    /// Whether the runner can take this step. A `@linux` step goes to a runner whose list holds its program, and a step
+    /// that starts a guest goes to a runner with `/dev/kvm`.
     fn takes(&self, _line: &str) -> bool {
         true
     }
@@ -167,6 +168,11 @@ pub trait Runner: Sync {
 /// Whether a step line is a `@linux` step whose program is off `listed`; the node would refuse it.
 fn unlisted(listed: &BTreeSet<String>, line: &str) -> bool {
     native_linux::program_of(&profile::parse(line).command).is_some_and(|program| !listed.contains(&program))
+}
+
+/// Whether a step line starts a guest while the runner has no `/dev/kvm`; the step would stop at the device.
+fn lacks_device(has: bool, line: &str) -> bool {
+    !has && crate::kvm::wants_device(&profile::parse(line).command)
 }
 
 impl Runner for Box<dyn Runner + '_> {
@@ -253,14 +259,25 @@ pub fn spread<R: Runner>(
         .collect()
 }
 
-/// The ending of a step that ran nowhere: every runner is gone, or every runner leaves the program of a `@linux` step off its list.
+/// The ending of a step that ran nowhere: every runner is gone, or every runner leaves the program of a `@linux` step off
+/// its list, or no runner has the device that a guest needs.
 fn untaken<R: Runner>(runners: &[R], line: &str) -> String {
-    let program = native_linux::program_of(&profile::parse(line).command);
-    match program {
-        Some(program) if runners.iter().all(|runner| !runner.takes(line)) => native_linux::split_note(&program),
-        _ => "no node left".to_string(),
+    let command = profile::parse(line).command;
+    if runners.iter().any(|runner| runner.takes(line)) {
+        return "no node left".to_string();
     }
+    let mut notes = Vec::new();
+    if crate::kvm::wants_device(&command) {
+        notes.push(KVM_NOTE.to_string());
+    }
+    if let Some(program) = native_linux::program_of(&command) {
+        notes.push(native_linux::split_note(&program));
+    }
+    if notes.is_empty() { "no node left".to_string() } else { notes.join("; ") }
 }
+
+/// What a split says about a step that starts a guest when no runner has `/dev/kvm`.
+static KVM_NOTE: &str = "no runner has /dev/kvm: the step starts a guest, and only a node with kvm = true takes it (azci kvm test shows what a node answers)";
 
 /// One slot of a runner: takes steps until none is left or the runner is gone.
 fn serve<'a, R: Runner>(
@@ -345,6 +362,8 @@ pub struct OverSsh<'a> {
     pub has: Mutex<Vec<String>>,
     /// The programs on the list of the node, as its `__facts` say.
     pub native_linux: BTreeSet<String>,
+    /// The node has `/dev/kvm`, as its `__facts` say.
+    pub kvm: bool,
     /// Where the numbers of the steps go.
     pub watch: Option<Watch<'a>>,
 }
@@ -355,7 +374,7 @@ impl Runner for OverSsh<'_> {
     }
 
     fn takes(&self, line: &str) -> bool {
-        !unlisted(&self.native_linux, line)
+        !unlisted(&self.native_linux, line) && !lacks_device(self.kvm, line)
     }
 
     fn run(&self, index: usize, line: &str) -> Result<Outcome, Gone> {
@@ -434,6 +453,8 @@ pub struct Here<'a> {
     pub results: &'a Path,
     /// The programs on the list of this machine.
     pub native_linux: BTreeSet<String>,
+    /// This machine has `/dev/kvm`: its probe says it is usable.
+    pub kvm: bool,
     /// Where the numbers of the steps go.
     pub watch: Option<Watch<'a>>,
 }
@@ -444,7 +465,7 @@ impl Runner for Here<'_> {
     }
 
     fn takes(&self, line: &str) -> bool {
-        !unlisted(&self.native_linux, line)
+        !unlisted(&self.native_linux, line) && !lacks_device(self.kvm, line)
     }
 
     fn run(&self, index: usize, line: &str) -> Result<Outcome, Gone> {

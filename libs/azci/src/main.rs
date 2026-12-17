@@ -1020,6 +1020,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
         native::parse_step(&command).is_some() && !native_linux::is_step(&command)
     };
     let has_linux = steps.iter().any(|step| native_linux::is_step(&profile::parse(step).command));
+    let has_guest = steps.iter().any(|step| kvm::wants_device(&profile::parse(step).command));
     let wasm: Vec<String> = steps.iter().filter(|s| !is_native(s)).cloned().collect();
     let mut nodes: Vec<node::Node> = Vec::new();
     for name in &names {
@@ -1071,13 +1072,16 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
             checkout: &checkout,
             results: &results,
             native_linux: native_linux::names(&store.root),
+            kvm: kvm::probe().usable,
             watch: watch(),
         }));
     }
     for node in nodes {
         let secrets = packs.next().ok_or("no secrets for a node")?;
-        // what the node lists is asked once, for a file that has a `@linux` step
-        let listed = if has_linux { node::facts(&node).map(|text| native_linux::names_in_facts(&text)).unwrap_or_default() } else { Default::default() };
+        // what the node lists and whether it has /dev/kvm is asked once, for a file that has a `@linux` step or a guest
+        let facts = if has_linux || has_guest { node::facts(&node) } else { None };
+        let listed = facts.as_deref().map(native_linux::names_in_facts).unwrap_or_default();
+        let kvm = facts.as_deref().is_some_and(kvm::yes_in_facts);
         runners.push(Box::new(mesh::OverSsh {
             store,
             node,
@@ -1089,6 +1093,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
             before: OnceLock::new(),
             has: std::sync::Mutex::new(Vec::new()),
             native_linux: listed,
+            kvm,
             watch: watch(),
         }));
     }

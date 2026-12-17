@@ -85,11 +85,16 @@ fn with_no_runner_left_the_rest_fails() {
 struct Listing {
     name: &'static str,
     list: BTreeSet<String>,
+    kvm: bool,
     ran: Mutex<Vec<String>>,
 }
 
 fn listing(name: &'static str, programs: &[&str]) -> Listing {
-    Listing { name, list: programs.iter().map(|p| p.to_string()).collect(), ran: Mutex::new(Vec::new()) }
+    Listing { name, list: programs.iter().map(|p| p.to_string()).collect(), kvm: false, ran: Mutex::new(Vec::new()) }
+}
+
+fn with_kvm(name: &'static str, programs: &[&str]) -> Listing {
+    Listing { kvm: true, ..listing(name, programs) }
 }
 
 impl Runner for Listing {
@@ -104,7 +109,7 @@ impl Runner for Listing {
     }
 
     fn takes(&self, line: &str) -> bool {
-        !unlisted(&self.list, line)
+        !unlisted(&self.list, line) && !lacks_device(self.kvm, line)
     }
 }
 
@@ -144,3 +149,35 @@ fn a_step_counts_as_unlisted_when_it_is_a_linux_step_of_a_program_off_the_list()
     assert!(!unlisted(&list, "@linux $PROGRAM x"));
     assert!(unlisted(&BTreeSet::new(), "@linux qemu-img info x"));
 }
+
+#[test]
+fn a_step_that_starts_a_guest_runs_on_the_runner_with_the_device_and_the_other_steps_run_anywhere() {
+    let runners = [listing("vps", &["qemu-system-x86_64"]), with_kvm("box", &["qemu-system-x86_64"])];
+    let steps: Vec<String> = ["echo 1", "@linux qemu-system-x86_64 -cdrom azci.iso -m 1G", "echo 2", "echo 3"].iter().map(|s| s.to_string()).collect();
+    let outcomes = spread(&runners, 2, &steps, |_| {});
+    assert!(outcomes.iter().all(|o| o.passed), "{outcomes:?}");
+    assert!(runners[0].ran.lock().unwrap().iter().all(|s| !s.contains("-cdrom")), "the vps took the guest");
+    assert_eq!(runners[1].ran.lock().unwrap().iter().filter(|s| s.contains("-cdrom")).count(), 1);
+}
+
+#[test]
+fn a_guest_step_that_no_runner_can_take_ends_with_the_device_and_the_line_to_type() {
+    let runners = [listing("vps1", &["qemu-system-x86_64"]), listing("vps2", &[])];
+    let steps: Vec<String> = ["@linux qemu-system-x86_64 -cdrom azci.iso", "echo 1"].iter().map(|s| s.to_string()).collect();
+    let outcomes = spread(&runners, 1, &steps, |_| {});
+    assert_eq!(outcomes.iter().map(|o| o.passed).collect::<Vec<_>>(), [false, true]);
+    let ending = &outcomes[0].ending;
+    assert!(ending.starts_with("no runner has /dev/kvm"), "{ending}");
+    assert!(ending.contains("azci kvm test"), "{ending}");
+    assert!(ending.ends_with("azci native allow linux qemu-system-x86_64"), "{ending}");
+}
+
+#[test]
+fn a_runner_lacks_the_device_for_a_line_that_starts_a_guest_only() {
+    assert!(lacks_device(false, "qemu-system-x86_64 -enable-kvm -m 1G disk.img"));
+    assert!(lacks_device(false, "@linux qemu-system-x86_64 -cdrom azci.iso"));
+    assert!(!lacks_device(true, "@linux qemu-system-x86_64 -cdrom azci.iso"));
+    assert!(!lacks_device(false, "@linux qemu-img info a"));
+    assert!(!lacks_device(false, "cargo test"));
+}
+

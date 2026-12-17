@@ -724,3 +724,15 @@ fn this_file_starts_one_program_and_never_a_command_with_privileges() {
     // the accelerator is a word of the code: the only call that starts the guest passes the one of the test
     assert_eq!(code.matches("\"kvm\", limit, keep").count(), 1);
 }
+
+#[test]
+fn a_step_line_that_starts_a_guest_wants_the_device_and_the_facts_say_yes_or_no() {
+    assert!(wants_device("@linux qemu-system-x86_64 -cdrom azci.iso"));
+    assert!(wants_device("qemu-system-x86_64 -enable-kvm disk.img"));
+    assert!(!wants_device("@linux qemu-img info disk.img"));
+    assert!(!wants_device("echo hello"));
+    assert!(yes_in_facts("cores=8\nkvm=yes\nkvm_why=/dev/kvm opens\n"));
+    assert!(!yes_in_facts("cores=8\nkvm=no\nkvm_why=there is no /dev/kvm\n"));
+    assert!(!yes_in_facts("cores=8\n"));
+}
+
