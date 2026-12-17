@@ -42,6 +42,21 @@ fn the_sites_of_a_folder_are_found_by_the_folder_whichever_way_it_is_written() {
 }
 
 #[test]
+fn the_sites_of_a_network_are_found_by_its_name_sorted_by_host() {
+    let (dir, home) = bench();
+    let site = dir.path().join("site");
+    write(&home, &binding("b.test", "main", &site, Staging::New)).unwrap();
+    write(&home, &binding("a.test", "main", &site, Staging::Staged)).unwrap();
+    write(&home, &binding("c.test", "apps", &site, Staging::Auto)).unwrap();
+    let found = of_network(&home, "main").unwrap();
+    assert_eq!(found.iter().map(|one| one.host.as_str()).collect::<Vec<_>>(), ["a.test", "b.test"]);
+    assert_eq!(of_network(&home, "apps").unwrap().len(), 1);
+    assert!(of_network(&home, "other").unwrap().is_empty());
+    let (_other, empty) = bench();
+    assert!(of_network(&empty, "main").unwrap().is_empty(), "a computer that remembers no site finds none");
+}
+
+#[test]
 fn a_file_that_is_not_what_is_written_is_a_config_failure_and_does_not_stop_the_search_for_a_folder() {
     let (dir, home) = bench();
     let site = dir.path().join("site");

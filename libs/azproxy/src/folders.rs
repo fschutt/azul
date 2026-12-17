@@ -123,31 +123,37 @@ pub fn forget(home: &Home, host: &str) -> Result<(), Failure> {
     }
 }
 
-/// The sites whose remembered folder is `folder`, sorted by host. A file that cannot be read is left out (the person is not
-/// stopped from deploying by a file of another site).
-///
-/// # Errors
-///
-/// An IO failure (74) when the folder of the files cannot be read.
-pub fn of_folder(home: &Home, folder: &Path) -> Result<Vec<Binding>, Failure> {
+/// Every remembered site, sorted by host, at most [`MOST`]. A file that cannot be read is left out (the person is not stopped from
+/// deploying by a file of another site).
+fn all(home: &Home) -> Result<Vec<Binding>, Failure> {
     let dir = home.folder_file("x");
     let Some(dir) = dir.parent() else { return Ok(Vec::new()) };
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
-    let wanted = normal(folder);
     let mut hosts: Vec<String> = std::fs::read_dir(dir).map_err(|error| Failure::io(&dir.display().to_string(), &error))?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter_map(|name| name.strip_suffix(".txt").map(str::to_string)).filter(|host| crate::store::valid_site_name(host)).collect();
     hosts.sort();
     hosts.truncate(MOST);
-    let mut found = Vec::new();
-    for host in hosts {
-        if let Ok(Some(binding)) = read(home, &host) {
-            if normal(&binding.folder) == wanted {
-                found.push(binding);
-            }
-        }
-    }
-    Ok(found)
+    Ok(hosts.iter().filter_map(|host| read(home, host).ok().flatten()).collect())
+}
+
+/// The sites whose remembered folder is `folder`, sorted by host. A file that cannot be read is left out.
+///
+/// # Errors
+///
+/// An IO failure (74) when the folder of the files cannot be read.
+pub fn of_folder(home: &Home, folder: &Path) -> Result<Vec<Binding>, Failure> {
+    let wanted = normal(folder);
+    Ok(all(home)?.into_iter().filter(|binding| normal(&binding.folder) == wanted).collect())
+}
+
+/// The sites that were deployed to the network `network`, sorted by host. A file that cannot be read is left out.
+///
+/// # Errors
+///
+/// An IO failure (74) when the folder of the files cannot be read.
+pub fn of_network(home: &Home, network: &str) -> Result<Vec<Binding>, Failure> {
+    Ok(all(home)?.into_iter().filter(|binding| binding.network == network).collect())
 }
 
 #[cfg(test)]

@@ -707,6 +707,12 @@ impl Listing {
     /// The text of `azproxy status`: one line for each server, then one sentence about how it stands. The last line is `Next:`.
     #[must_use]
     pub fn status_text(&self, network: Option<&str>, scope: &str) -> String {
+        self.status_text_with(network, scope, "")
+    }
+
+    /// [`Listing::status_text`] with `extra` (whole lines: the places of the servers of a network) after the line of each server.
+    #[must_use]
+    pub fn status_text_with(&self, network: Option<&str>, scope: &str, extra: &str) -> String {
         let hosts = self.hosts();
         let total = self.proxies.len();
         let (_, failed) = self.answered();
@@ -725,6 +731,7 @@ impl Listing {
             };
             text.push_str(&format!("  {:<width$}   {:<address_width$}   {state:<7}  {what}\n", proxy.proxy, proxy.address));
         }
+        text.push_str(extra);
         let disagree: Vec<&String> = hosts.iter().filter(|host| !self.agrees(host)).collect();
         let hurt: Vec<&str> = self.proxies.iter().filter(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(needs_a_look))).map(|proxy| proxy.proxy.as_str()).collect();
         let mut closing: Vec<String> = Vec::new();

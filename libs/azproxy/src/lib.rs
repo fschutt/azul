@@ -58,6 +58,7 @@ pub mod link_sim;
 pub mod folders;
 pub mod localserve;
 pub mod machines;
+pub mod mesh;
 pub mod migrate;
 pub mod networks;
 pub mod orderer;

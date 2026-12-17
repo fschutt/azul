@@ -14,7 +14,7 @@ const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: 
 
 const INSTANCE_HELP: &str = "an instance name: from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
 
-static INSTALL_FLAGS: [Flag; 18] = [
+static INSTALL_FLAGS: [Flag; 21] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (this or --server)" },
     Flag { name: "server", value: Some("NAME"), help: "a server of the list that AzWorkspace keeps in the folder of azproxy (servers/NAME): the login, the ssh port, the host key and the key come from it, and the proxy is called after it; a flag you give wins" },
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (default: the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)" },
@@ -31,6 +31,9 @@ static INSTALL_FLAGS: [Flag; 18] = [
     Flag { name: "proxy-from", value: Some("LIST"), help: "the addresses of the balancers in front of the proxy, ADDRESS or ADDRESS/PREFIX separated by commas (none takes the line out): a connection from one of them starts with a PROXY protocol v2 header that names the visitor; rewrites the settings" },
     Flag { name: "runner", value: None, help: "put the app runner (azrun) on the server too: the service that starts the apps of the sites of the kind wasix, under Wasmer. A proxy with a runner takes such a site; see azproxy help install" },
     Flag { name: "runner-files", value: Some("DIR"), help: "the folder with azrun-<triple> and wasmer-<triple> for the server and a folder tools with the packages of the tools store that the sites name (default: the folder of this program)" },
+    Flag { name: "network", value: Some("NAME"), help: "after the install, put the server in this network (made when there is none): the pages of the network go to it, and the picture of status --network and the order of the certificates take it in. Run again on a server that is a member and it stays one" },
+    Flag { name: "location", value: Some("LAT,LON"), help: "where the server is, in decimal degrees (37.77,-122.42; the latitude is from -90 to 90, the longitude from -180 to 180). status --network shows the places and the nearest servers of each server" },
+    Flag { name: "label", value: Some("TEXT"), help: "with --location: a name for the place, for people (\"San Francisco\"; at most 64 characters)" },
     Flag { name: "host-key", value: Some("SHA256:..."), help: "the fingerprint of the server's host key as your provider shows it; asked on the terminal when it is not given" },
     Flag { name: "lan", value: None, help: "the server is a machine on your local network (a name or an address of 10.x, 172.16-31, 192.168 or 169.254): a name that only the machine announces is found by azproxy discover; a public address is refused. For debugging. Any machine of the network can announce a name, so the host key is shown and must be confirmed like any other, and --host-key makes the check exact" },
 ];

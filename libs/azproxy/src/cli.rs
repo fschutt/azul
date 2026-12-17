@@ -1019,6 +1019,7 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
 #[cfg(feature = "install")]
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
+    let mesh_request = crate::mesh::Request::read(parsed, &home)?;
     let server = parsed.value("server").map(|name| home.server(name)).transpose()?;
     let ssh_target = match (parsed.value("ssh"), &server) {
         (Some(_), Some(_)) => return Err(Failure::usage("install: give --ssh USER@HOST or --server NAME, not both")),
@@ -1074,7 +1075,12 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     }
     let label = args.ssh.clone();
     let ssh = CliSsh::default();
-    crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, out, err)?;
+    let mut report = Vec::new();
+    let installed = crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, &mut report, err)?;
+    let text = String::from_utf8_lossy(&report).into_owned();
+    // The network says what comes next, so the line of the install itself is left out.
+    say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
+    crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
     Ok(exit::OK)
 }
 
@@ -1961,7 +1967,18 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
     let ssh = CliSsh::default();
     let listing = sitelist::listing(&ssh, &home, &scope, parsed.value("site"), env.now)?;
     let (flags, shared) = sitelist::scope_words(&home, &scope, &listing);
-    say(out, &if parsed.has("json") { json_text(&with_network(listing.to_json(), shared.as_deref())) } else { listing.status_text(shared.as_deref(), &flags) })?;
+    let mesh = network.map(|name| crate::mesh::Mesh::new(&home, name, &listing));
+    if parsed.has("json") {
+        let mut value = with_network(listing.to_json(), shared.as_deref());
+        if let Some(mesh) = &mesh {
+            let picture = mesh.to_json();
+            value["members"] = picture["members"].clone();
+            value["orders"] = picture["orders"].clone();
+        }
+        say(out, &json_text(&value))?;
+    } else {
+        say(out, &listing.status_text_with(shared.as_deref(), &flags, &mesh.map_or_else(String::new, |mesh| mesh.lines())))?;
+    }
     Ok(if listing.proxies.iter().any(|proxy| proxy.sites.is_err()) { exit::TRY_LATER } else { exit::OK })
 }
 

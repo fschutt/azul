@@ -1,0 +1,244 @@
+//! The mesh of a network on the computer of the owner: what `azproxy install --network NAME --location LAT,LON --label TEXT` does after the
+//! program is on the server (the server joins the network, its place is kept), and the picture of the places that `azproxy status
+//! --network NAME` shows (and `--json` carries) beside the servers: where each server is, which servers are nearest to it, and which
+//! server orders the certificate of each site ([`crate::orderer`]).
+//!
+//! No new verb: the flags belong to `install`, the picture to `status`.
+
+use std::io::Write;
+
+use azdrive_cli::tools::exit::{self, Failure};
+use azlin_sdt::network::{Network, MAX_MEMBERS};
+use serde_json::{json, Value};
+
+use crate::{
+    args::Parsed,
+    folders,
+    home::{proxy_failure, valid_name, Home},
+    orderer,
+    position::Position,
+    sitelist::Listing,
+};
+
+/// The most servers named as the nearest ones of a server.
+pub const NEAREST_MOST: usize = 3;
+/// The most sites that `install --network` names when it says which sites to put on the new server.
+pub const SITES_NAMED: usize = 5;
+
+/// What `install` was asked besides the install itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    /// The network the server joins (made when there is none of that name).
+    pub network: Option<String>,
+    /// Where the server is declared to be.
+    pub place: Option<Position>,
+}
+
+impl Request {
+    /// Reads `--network`, `--location` and `--label`; no file or server is changed yet, and a refusal comes before the server is touched.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that cannot be a network, a place that is none (the range is named), a label without a place;
+    /// a failure (78) for a network file that is damaged; a refusal (2) for a network that is full when the server is named with
+    /// `--name` and is no member of it.
+    pub fn read(parsed: &Parsed, home: &Home) -> Result<Request, Failure> {
+        let network = parsed.value("network").map(str::to_string);
+        if let Some(name) = &network {
+            if !valid_name(name) {
+                return Err(Failure::usage(format!("install: {name:?} cannot name a network: use letters, digits, . _ - (at most {})", crate::home::NAME_MAX)));
+            }
+        }
+        let place = match (parsed.value("location"), parsed.value("label")) {
+            (Some(location), label) => Some(Position::parse(location, label)?),
+            (None, Some(_)) => return Err(Failure::usage("install: --label goes with --location LAT,LON, for example --location 37.77,-122.42 --label \"San Francisco\"")),
+            (None, None) => None,
+        };
+        if let Some(name) = &network {
+            if home.network_names().iter().any(|known| known == name) {
+                let members = home.network(name)?;
+                let named = parsed.value("name");
+                if members.members.len() >= MAX_MEMBERS && named.is_some_and(|proxy| !members.members.iter().any(|member| member == proxy)) {
+                    return Err(Failure::new(exit::REFUSED, "sdt-network-full", format!("the network {name} has {MAX_MEMBERS} servers, the most there can be. Take one out first (azproxy remove NAME), or start a second network: --network OTHER")));
+                }
+            }
+        }
+        Ok(Request { network, place })
+    }
+
+    /// Whether `install` was asked for anything besides the install.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.network.is_none() && self.place.is_none()
+    }
+}
+
+/// A number of kilometres with a comma between the thousands: `8,600 km`.
+#[must_use]
+pub fn km_text(km: u32) -> String {
+    let digits = km.to_string();
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    format!("{text} km")
+}
+
+/// The text of an install without its last line when that line is `Next: ...` (the text is returned as it is otherwise).
+#[must_use]
+pub fn without_next(text: &str) -> &str {
+    let last = text.trim_end().rfind('\n').map_or(0, |at| at + 1);
+    if text[last..].starts_with("Next: ") {
+        &text[..last]
+    } else {
+        text
+    }
+}
+
+/// What is done after the program is on the server `proxy`: its place is kept, it joins the network (made when there is none), and the
+/// lines say what happened and what to type next. A server that is a member already stays one (a second run brings it into line).
+///
+/// # Errors
+///
+/// A failure that says the server is installed but did not join, and that the same command run again finishes it.
+pub fn after_install(home: &Home, request: &Request, proxy: &str, out: &mut dyn Write) -> Result<(), Failure> {
+    let fail = |why: &Failure| {
+        Failure::new(why.exit, "mesh-not-joined", format!("{proxy} is installed, but the rest did not finish: {}. Run the same install command again: it brings the server into line as it is", why.message))
+    };
+    let say = |out: &mut dyn Write, text: String| out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error));
+    if let Some(place) = &request.place {
+        home.save_place(proxy, place).map_err(|why| fail(&why))?;
+        say(out, format!("place of {proxy}: {}\n", place.words()))?;
+    }
+    let Some(name) = &request.network else { return Ok(()) };
+    let existing = home.network_names().iter().any(|known| known == name);
+    let mut network = if existing { home.network(name).map_err(|why| fail(&why))? } else { Network::new(name).map_err(|error| fail(&proxy_failure(&error)))? };
+    let added = network.add(proxy).map_err(|error| fail(&proxy_failure(&error)))?;
+    if added || !existing {
+        home.save_network(&network).map_err(|why| fail(&why))?;
+    }
+    let count = network.members.len();
+    let servers = format!("{count} server{}", if count == 1 { "" } else { "s" });
+    say(
+        out,
+        match (existing, added) {
+            (false, _) => format!("network {name}: made now, {proxy} is its first server\n"),
+            (true, true) => format!("network {name}: {proxy} joined, the network has {servers}\n"),
+            (true, false) => format!("network {name}: {proxy} is a member already, the network has {servers}\n"),
+        },
+    )?;
+    let sites = folders::of_network(home, name).unwrap_or_default();
+    match sites.first() {
+        Some(first) => {
+            let shown: Vec<&str> = sites.iter().take(SITES_NAMED).map(|binding| binding.host.as_str()).collect();
+            let more = if sites.len() > SITES_NAMED { format!(" and {} more", sites.len() - SITES_NAMED) } else { String::new() };
+            say(out, format!("sites of this network on this computer: {}{more}. Deploy each once more and the new server takes it, the others keep what they have\n", shown.join(", ")))?;
+            say(out, format!("Next: azproxy deploy {} --site {} --network {name}\n", first.folder.display(), first.host))
+        }
+        None => say(out, format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n")),
+    }
+}
+
+/// One server of the network picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub name: String,
+    pub place: Option<Position>,
+    /// Why the place file of the server cannot be read, when it cannot.
+    pub place_problem: Option<String>,
+    /// The nearest other servers with a place, nearest first, at most [`NEAREST_MOST`], with the distance in kilometres.
+    pub nearest: Vec<(String, u32)>,
+}
+
+/// The picture of the places of a network and of who orders the certificates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mesh {
+    pub network: String,
+    pub members: Vec<Member>,
+    /// For each site its host and the server that orders its certificate (only for a network of two servers or more).
+    pub orders: Vec<(String, String)>,
+}
+
+impl Mesh {
+    /// The picture of the servers of `listing`, which are the servers of the network `network` (or the ones of it that were asked).
+    #[must_use]
+    pub fn new(home: &Home, network: &str, listing: &Listing) -> Mesh {
+        let names: Vec<String> = listing.proxies.iter().map(|proxy| proxy.proxy.clone()).collect();
+        let mut members: Vec<Member> = names
+            .iter()
+            .map(|name| {
+                let (place, place_problem) = match home.place(name) {
+                    Ok(place) => (place, None),
+                    Err(failure) => (None, Some(failure.message)),
+                };
+                Member { name: name.clone(), place, place_problem, nearest: Vec::new() }
+            })
+            .collect();
+        let placed: Vec<(String, Position)> = members.iter().filter_map(|member| member.place.clone().map(|place| (member.name.clone(), place))).collect();
+        for member in &mut members {
+            let Some(own) = &member.place else { continue };
+            let mut others: Vec<(String, u32)> = placed.iter().filter(|(name, _)| *name != member.name).map(|(name, place)| (name.clone(), own.distance_km(place))).collect();
+            others.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+            others.truncate(NEAREST_MOST);
+            member.nearest = others;
+        }
+        // Only a site that is served over HTTPS has a certificate to order.
+        let secure = |host: &String| listing.proxies.iter().any(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|info| info.host == *host && info.certificate.is_some())));
+        let orders = if names.len() >= 2 { listing.hosts().into_iter().filter(secure).filter_map(|host| orderer::orderer(&names, &host).map(|who| (host.clone(), who.to_string()))).collect() } else { Vec::new() };
+        Mesh { network: network.to_string(), members, orders }
+    }
+
+    /// The lines of `azproxy status --network`: each server with a place, its nearest servers, then who orders each certificate. Empty
+    /// when no server has a place and the network has no site.
+    #[must_use]
+    pub fn lines(&self) -> String {
+        let mut text = String::new();
+        let width = self.members.iter().map(|member| member.name.chars().count()).max().unwrap_or(0).min(32);
+        if self.members.iter().any(|member| member.place.is_some() || member.place_problem.is_some()) {
+            for member in &self.members {
+                let what = match (&member.place, &member.place_problem) {
+                    (Some(place), _) => {
+                        let nearest: Vec<String> = member.nearest.iter().map(|(name, km)| format!("{name} {}", km_text(*km))).collect();
+                        if nearest.is_empty() { place.words() } else { format!("{}; nearest: {}", place.words(), nearest.join(", ")) }
+                    }
+                    (None, Some(problem)) => format!("the place file cannot be read ({problem})"),
+                    (None, None) => format!("no place given: azproxy install --ssh USER@HOST --name {} --location LAT,LON", member.name),
+                };
+                text.push_str(&format!("  {:<width$}   {what}\n", member.name));
+            }
+        }
+        if !self.orders.is_empty() {
+            let each: Vec<String> = self.orders.iter().map(|(host, who)| format!("{host} by {who}")).collect();
+            text.push_str(&format!("Certificates are ordered: {}\n", each.join("; ")));
+        }
+        text
+    }
+
+    /// The picture as JSON: `members` (name, label, location, nearest) and `orders` (host to server).
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let members: Vec<Value> = self
+            .members
+            .iter()
+            .map(|member| {
+                let location = member.place.as_ref().map(|place| json!({ "lat": f64::from(place.lat) / 1e6, "lon": f64::from(place.lon) / 1e6, "text": place.coordinates() }));
+                json!({
+                    "name": member.name,
+                    "label": member.place.as_ref().and_then(|place| place.label.clone()),
+                    "location": location,
+                    "place_error": member.place_problem,
+                    "nearest": member.nearest.iter().map(|(name, km)| json!({ "name": name, "km": km })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let orders: serde_json::Map<String, Value> = self.orders.iter().map(|(host, who)| (host.clone(), json!(who))).collect();
+        json!({ "network": self.network, "members": members, "orders": orders })
+    }
+}
+
+#[cfg(test)]
+#[path = "mesh_test.rs"]
+mod tests;
