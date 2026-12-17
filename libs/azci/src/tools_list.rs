@@ -122,7 +122,7 @@ impl List {
         let mut out = format!("{FIRST_LINE}\nnamespace {NAMESPACE}\nserial {}\nissued {}\n", self.serial, self.issued_s);
         let mut tools: BTreeSet<String> = BTreeSet::new();
         for t in &self.tools {
-            let variables = if t.variables.is_empty() { "-".to_string() } else { t.variables.join(",") };
+            let variables = t.variables.join(",");
             let line = [written(&t.name)?, written(&t.version)?, written(&t.target)?, written(&t.digest)?, written(&variables)?].join(" ");
             if !tools.insert(line.clone()) {
                 return Err(format!("the tool line `{line}` stands twice"));
