@@ -102,3 +102,18 @@ fn a_group_is_signalled_only_when_its_pid_leads_it_and_is_not_one_of_azci() {
     assert!(!status.success(), "{status}");
     assert!(!kill_group(leader.id()), "a group that is gone is left alone");
 }
+
+#[cfg(windows)]
+#[test]
+fn a_command_over_its_limit_ends_with_the_exit_code_of_the_limit_on_windows() {
+    use std::{process::Command, time::{Duration, Instant}};
+    let began = Instant::now();
+    let mut command = Command::new("ping");
+    command.args(["-n", "30", "127.0.0.1"]);
+    let code = run_limited(&mut command, Duration::from_secs(1), Duration::from_secs(1)).unwrap();
+    assert_eq!(code, Some(LIMIT_EXIT));
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    let mut quick = Command::new("cmd");
+    quick.args(["/C", "exit 7"]);
+    assert_eq!(run_limited(&mut quick, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), Some(7));
+}
