@@ -396,15 +396,13 @@ pub fn hint_text(suggestion: &Suggestion, estimate: &Estimate) -> String {
     let memory = (device.announced.memory_mb + 512) >> 10;
     format!(
         "AzCI: {ahead}about {} here, about {} on {} ({}, {} cores, {memory} GiB), which runs AzCI on this network.\n\
-         AzCI: model output: {}; {} is assumed idle and as fast as this machine; nothing was sent there.\n\
-         AzCI: to use it, once: azci node add <user>@{} --lan --host-key SHA256:... --key <file>   (the key of its sshd: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub, run there). All of them: azci node discover",
+         AzCI: model output: {}; {} is assumed idle and as fast as this machine; nothing was sent there.",
         duration_text(suggestion.here_s),
         duration_text(suggestion.there_s),
         device.name(),
         device.address,
         device.announced.cores,
         estimate.basis,
-        device.name(),
         device.name(),
     )
 }
