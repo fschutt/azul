@@ -265,3 +265,22 @@ fn the_pen_keeps_at_most_forty_characters_and_says_when_it_cut() {
     let (kept, cut) = capped_goto(&umlauts);
     assert!(cut && kept.chars().count() == MAX_GOTO_CHARS);
 }
+
+#[test]
+fn the_first_line_of_the_band_holds_the_shown_day_as_year_month_day() {
+    assert_eq!(jump_text(day(2026, 12, 17)), "2026-12-17");
+    assert_eq!(jump_text(day(2026, 1, 5)), "2026-01-05");
+    // the text it holds is a text it takes back
+    assert_eq!(jump_of(&jump_text(day(2026, 3, 9)), day(2026, 12, 17), day(2026, 12, 17)), Jump::To(day(2026, 3, 9)));
+}
+
+#[test]
+fn a_text_typed_into_the_first_line_goes_to_a_day_stays_or_says_it_is_no_day() {
+    let (today, shown) = (day(2026, 12, 17), day(2026, 12, 20));
+    assert_eq!(jump_of("24 Dec", today, shown), Jump::To(day(2026, 12, 24)));
+    assert_eq!(jump_of("+1w", today, shown), Jump::To(day(2026, 12, 27)));
+    assert_eq!(jump_of("today", today, shown), Jump::To(today));
+    assert_eq!(jump_of("", today, shown), Jump::Stay);
+    assert_eq!(jump_of("   ", today, shown), Jump::Stay);
+    assert_eq!(jump_of("the day after the rain", today, shown), Jump::NotADate);
+}

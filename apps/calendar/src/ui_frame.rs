@@ -177,6 +177,7 @@ pub(crate) fn take_back_step(s: &mut CalState, step: BackStep) {
         BackStep::GoTo => {
             s.goto_editing = false;
             s.goto_text.clear();
+            s.jump_draft = None;
         }
         BackStep::Selection => s.selected = None,
     }

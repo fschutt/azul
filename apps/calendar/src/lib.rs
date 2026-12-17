@@ -303,6 +303,8 @@ pub(crate) struct CalState {
     /// The pen of the location is a field now, and what it holds.
     pub(crate) goto_editing: bool,
     pub(crate) goto_text: String,
+    /// What the first line of the Home band holds while the person types in it (`None`: the shown day).
+    pub(crate) jump_draft: Option<String>,
     /// The event the last delete took (or the series before an occurrence was skipped): Undo puts
     /// it back.
     pub(crate) undo: Option<Event>,
@@ -1623,6 +1625,7 @@ pub fn start() {
         sheet: None,
         goto_editing: false,
         goto_text: String::new(),
+        jump_draft: None,
         undo: None,
         language,
         // File, the location, is the first tab and the one the window starts on

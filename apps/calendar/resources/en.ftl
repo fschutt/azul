@@ -305,6 +305,7 @@ azcalendar-add-a-calendar = Add a calendar
 azcalendar-status-links-label = Meeting links
 azcalendar-goto-placeholder = Go to a date: 24 Dec, 2026-12-24, +1w, today
 azcalendar-goto-not-a-date = Not a valid date. Try 24 Dec, 2026-12-24, +1w, or today.
+azcalendar-jump-field = Go to a date
 azcalendar-select-event = Select an event
 azcalendar-select-event-detail = Its time, place and calendar show here.
 azcalendar-preview-title = Event
