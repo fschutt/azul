@@ -184,3 +184,28 @@ fn a_record_is_valid_for_thirty_days_unless_the_setting_says_otherwise() {
     }
     assert_eq!(limits.record_days, 1, "a refused value changes nothing");
 }
+
+#[test]
+fn a_wait_is_spread_over_80_to_120_percent_and_is_never_less_than_a_second() {
+    for seconds in [1u64, 5, 60, 900, 86_400] {
+        let all: Vec<u64> = (0..500).map(|seed| spread(seconds, seed)).collect();
+        let (low, high) = ((seconds * 80 / 100).max(1), seconds * 120 / 100);
+        assert!(all.iter().all(|wait| (low..=high.max(1)).contains(wait)), "{seconds}: {:?}", (all.iter().min(), all.iter().max()));
+        assert!(all.iter().all(|wait| *wait >= 1));
+    }
+    let sixty: std::collections::HashSet<u64> = (0..500).map(|seed| spread(60, seed)).collect();
+    assert!(sixty.len() >= 20, "the 41 steps of a percent make about 25 different waits of 60 s: {}", sixty.len());
+    assert_eq!(spread(60, 7), spread(60, 7), "one seed, one wait");
+    assert_eq!(spread(0, 3), 1);
+    let mean = (0..2000u64).map(|seed| spread(1000, seed)).sum::<u64>() / 2000;
+    assert!((960..=1040).contains(&mean), "the spread does not move the middle: {mean}");
+}
+
+#[test]
+fn the_seed_of_a_look_differs_by_folder_and_by_the_count_of_looks() {
+    use std::path::Path;
+    let (a, b) = (Path::new("/var/lib/azproxy"), Path::new("/var/lib/azproxy-two"));
+    assert_ne!(seed_of(a, 0), seed_of(b, 0));
+    assert_ne!(seed_of(a, 0), seed_of(a, 1));
+    assert_eq!(seed_of(a, 5), seed_of(a, 5));
+}

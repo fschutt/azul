@@ -228,3 +228,13 @@ fn the_sentence_for_an_expired_version_names_the_end_and_how_long_ago() {
     assert!(note.starts_with("version 4 is live and its signed end passed 3 d ago ("), "{note}");
     assert!(note.contains("1970") && note.ends_with("the last look: the place has no new file"), "{note}");
 }
+
+#[test]
+fn the_look_waits_80_to_120_percent_of_the_poll_time_and_not_the_same_for_every_proxy() {
+    let setup = setup();
+    let waits: Vec<u64> = (0..200).map(|round| setup.limits.wait_spread(0, round)).collect();
+    assert!(waits.iter().all(|wait| (48..=72).contains(wait)), "{waits:?}");
+    assert!(waits.iter().min() < waits.iter().max(), "the waits differ");
+    let by_proxy: std::collections::HashSet<u64> = (0..20).map(|n| setup.limits.wait_spread(0, crate::limits::seed_of(&setup.dir.path().join(format!("proxy-{n}")), 0))).collect();
+    assert!(by_proxy.len() > 3, "proxies that started together do not look in step: {by_proxy:?}");
+}

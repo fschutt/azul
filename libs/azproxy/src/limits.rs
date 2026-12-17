@@ -92,6 +92,27 @@ pub static SETTINGS: [Setting; 17] = [
 /// files is some hundreds of KiB.)
 pub const MIN_SITE_MEMORY_BYTES: u64 = 1024 * 1024;
 
+
+/// `seconds` made 80 to 120 percent of itself, by `seed`, and at least 1 second.
+#[must_use]
+pub fn spread(seconds: u64, seed: u64) -> u64 {
+    let mut mixed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^= mixed >> 31;
+    (seconds.saturating_mul(80 + mixed % 41) / 100).max(1)
+}
+
+/// A seed for [`spread`]: the bytes of a path (the folder of a proxy or of a site, which differs from one proxy to the next) and a count
+/// of the looks made so far.
+#[must_use]
+pub fn seed_of(path: &std::path::Path, round: u64) -> u64 {
+    let mut seed = 0xCBF2_9CE4_8422_2325u64;
+    for byte in path.as_os_str().as_encoded_bytes() {
+        seed = (seed ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    seed ^ round.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
 impl Limits {
     /// Sets one cap by its name from text. The names of azproxy are [`SETTINGS`]; every other name is the
     /// file's (`container-bytes`, `entries`, `path-bytes`, `entry-bytes`, `unpacked-bytes`, `ratio`, `meta-bytes`), which
@@ -154,6 +175,13 @@ impl Limits {
         }
         let longest = self.backoff_seconds.max(self.poll_seconds);
         self.poll_seconds.saturating_mul(1u64 << (failures - 1).min(20)).min(longest)
+    }
+
+    /// [`Limits::wait_seconds`], spread by up to 20 percent either way by `seed` (see [`spread`]): proxies of one network that started
+    /// together do not look at their place on the same second, and do not all reach a new version at the same moment.
+    #[must_use]
+    pub fn wait_spread(&self, failures: u32, seed: u64) -> u64 {
+        spread(self.wait_seconds(failures), seed)
     }
 
     /// The memory one site may hold, in bytes: the total divided by the most sites there can be, so that the shares

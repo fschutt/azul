@@ -341,7 +341,9 @@ impl Puller<'_> {
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, restart: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let mut last: Option<(PullState, String)> = None;
         let mut failures = 0u32;
+        let mut round = 0u64;
         while !stop.load(Ordering::SeqCst) {
+            round = round.wrapping_add(1);
             let wait = match self.look(clock()) {
                 None => 1,
                 Some(looked) => {
@@ -359,7 +361,7 @@ impl Puller<'_> {
                         return;
                     }
                     failures = if looked.pull.state == PullState::Down { failures.saturating_add(1) } else { 0 };
-                    self.limits.wait_seconds(failures)
+                    self.limits.wait_spread(failures, crate::limits::seed_of(self.store.root(), round))
                 }
             };
             for _ in 0..wait.saturating_mul(10) {

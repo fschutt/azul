@@ -141,6 +141,7 @@ impl Runner<'_> {
         let mut last: Option<(State, u64, String)> = None;
         let mut last_plan: Option<String> = None;
         let mut failures = 0u32;
+        let mut round = 0u64;
         // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
         // answers 503 with Retry-After until its version is loaded, and the others answer as before.
         if self.shared.get().is_none() {
@@ -170,7 +171,8 @@ impl Runner<'_> {
             }
             failures = if pass.status.state == State::Down { failures.saturating_add(1) } else { 0 };
             let named = self.stamp();
-            for tick in 0..self.wait_seconds(failures).saturating_mul(10) {
+            round = round.wrapping_add(1);
+            for tick in 0..self.limits.wait_spread(failures, crate::limits::seed_of(self.store.root(), round)).saturating_mul(10) {
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
