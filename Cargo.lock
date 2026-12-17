@@ -14415,9 +14415,9 @@ dependencies = [
 
 [[package]]
 name = "rust-fontconfig"
-version = "5.3.1"
+version = "5.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "432d509ae34e36ae1f5a8fc231908a9c6fba9dcc0fed0e1b012277beb019cd25"
+checksum = "c14ad77d3c3d3942d24449ae72887e8f5f02b4685149dc5e19c63b964f563654"
 dependencies = [
  "allsorts-azul",
  "bincode 1.3.3",

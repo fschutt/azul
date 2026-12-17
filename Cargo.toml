@@ -164,19 +164,22 @@ azul-layout = { path = "layout" }
 # (dll/ pins printpdf 0.13.4.)
 # rust-fontconfig: use crates.io (the vendored copy was a labelled REVERT; its
 # only functional delta was a web_lift-only hashbrown workaround). core/,
-# layout/, dll/ and doc/ all require `5.3` (5.0 = the tiered FontFallbackChain —
+# layout/, dll/ and doc/ all require `5.4` (5.0 = the tiered FontFallbackChain —
 # css groups with per-script faces, script groups, last_resort — plus the
 # FcFallbackConfig generic-family model that absorbs the system fonts.conf
 # aliases; azul's own alias parsing went away with it; 5.2 = the variable-font
 # instances of `FcFontCache::variable_instance`, which azul-layout draws every
 # variable face through; 5.3 = the faster scan: sparse table reads, shared cmap
-# coverage, manifest version 4, `scan_stats`).
+# coverage, manifest version 4, `scan_stats`; 5.4 = the default font
+# folders are scanned without a fonts.conf, so `FcFontCache::build()` finds the
+# fonts and the generic families on a machine without the fontconfig package,
+# plus `FcFontCache::build_from_dirs`).
 #
 # THE SINGLE-COPY RULE still applies: every dependent's range must intersect
 # on ONE version or cargo resolves TWO rust-fontconfigs into one binary — two
 # independent FcFontCaches, i.e. layout resolving a font the renderer cannot
 # find. printpdf 0.12.8+ declares `>=5.0, <6`, which intersects this
-# workspace's `5.3` (that is `>=5.3, <6`) — one copy. printpdf 0.12.7 and older
+# workspace's `5.4` (that is `>=5.4, <6`) — one copy. printpdf 0.12.7 and older
 # declare `<5` and CANNOT share a graph with this tree: the rust-fontconfig 5
 # migration, the azul-* 0.0.16 bump and dll's printpdf 0.12.8 pin land as
 # ONE atomic pair (see the 0.0.14 history: bump alone = two azul_layouts).

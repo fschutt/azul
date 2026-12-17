@@ -6634,8 +6634,7 @@
                 "recommends": [
                     "libx11-6",
                     "libegl1",
-                    "libxkbcommon0",
-                    "libfontconfig1"
+                    "libxkbcommon0"
                 ],
                 "suggests": [
                     "libgtk-3-0",
