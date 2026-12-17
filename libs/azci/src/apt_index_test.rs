@@ -232,15 +232,19 @@ fn a_path_is_classed_by_where_it_is_and_what_it_is_called() {
     }
 }
 
-fn deep<'a>(index: &'a Index, catalogue: &'a Catalogue, table: &'a Table) -> Deep<'a> {
-    let all: BTreeSet<String> = index.packages.keys().cloned().collect();
-    Deep { index, files: read_contents(CONTENTS.as_bytes(), &all), catalogue, table, recommends: false }
+fn summary() -> BTreeMap<String, Files> {
+    read_contents_summary(CONTENTS.as_bytes()).unwrap()
+}
+
+fn deep<'a>(index: &'a Index, files: &'a BTreeMap<String, Files>, catalogue: &'a Catalogue, table: &'a Table) -> Deep<'a> {
+    Deep { index, files, catalogue, table, recommends: false }
 }
 
 #[test]
 fn a_package_is_what_its_files_and_the_store_say() {
     let (index, catalogue, table) = (index(), catalogue(), Table::builtin());
-    let deep = deep(&index, &catalogue, &table);
+    let files = summary();
+    let deep = deep(&index, &files, &catalogue, &table);
     let role = |name: &str| deep.look(name).role;
     // git has a tool in the sample; the program of nativeapp has none
     assert_eq!(role("git"), Role::Store);
@@ -264,7 +268,8 @@ fn a_package_is_what_its_files_and_the_store_say() {
 #[test]
 fn a_metapackage_stands_for_what_it_depends_on() {
     let (index, catalogue, table) = (index(), catalogue(), Table::builtin());
-    let deep = deep(&index, &catalogue, &table);
+    let files = summary();
+    let deep = deep(&index, &files, &catalogue, &table);
     let meta = deep.look("build-essential");
     assert_eq!(meta.leaves, vec!["gcc".to_string(), "make".to_string()]);
 }
@@ -283,7 +288,8 @@ fn used(job: &str, package: &str) -> PackageUse {
 #[test]
 fn jobs_are_sorted_by_what_their_packages_hold() {
     let (index, catalogue, table) = (index(), catalogue(), Table::builtin());
-    let deep = deep(&index, &catalogue, &table);
+    let files = summary();
+    let deep = deep(&index, &files, &catalogue, &table);
     let mut uses = vec![
         used("a", "git"),
         used("a", "fonts-dejavu-core"),
@@ -350,58 +356,45 @@ fn the_arm_images_have_the_same_releases_with_the_packages_of_arm64() {
     assert_eq!(arm.mirror(), "https://ports.ubuntu.com/ubuntu-ports");
 }
 
-/// A mirror in a folder that has the indexes of `arch` only, as `Release` lists them.
-fn folder_mirror(name: &str, arch: &str) -> (PathBuf, PathBuf) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!("azci-mirror-{name}-{}", std::process::id()));
-    let mirror = root.join("mirror");
-    for dist in ["jammy", "jammy-updates"] {
-        let folder = mirror.join("dists").join(dist);
-        let mut lines = String::from("Origin: Ubuntu\nSHA256:\n");
-        let mut files: Vec<String> = ["main", "universe"].iter().map(|a| format!("{a}/binary-{arch}/Packages")).collect();
-        files.push(format!("Contents-{arch}"));
-        for file in files {
-            let plain = folder.join(&file);
-            fs::create_dir_all(plain.parent().unwrap()).unwrap();
-            fs::write(&plain, format!("Package: from-{dist}-{arch}\nVersion: 1\n\n")).unwrap();
-            assert!(Command::new("gzip").args(["-nf"]).arg(&plain).status().unwrap().success());
-            let packed = folder.join(format!("{file}.gz"));
-            let digest = crate::runtime::sha256(&packed).unwrap();
-            lines.push_str(&format!(" {digest} {} {file}.gz\n", fs::metadata(&packed).unwrap().len()));
-        }
-        fs::write(folder.join("Release"), lines).unwrap();
+#[test]
+fn the_summary_of_a_contents_file_equals_the_classed_paths_of_the_same_packages() {
+    let summary = summary();
+    let wanted: BTreeSet<String> = summary.keys().cloned().collect();
+    assert!(wanted.len() >= 10, "{wanted:?}");
+    let paths = read_contents(CONTENTS.as_bytes(), &wanted);
+    assert_eq!(paths.len(), summary.len());
+    for (package, list) in &paths {
+        assert_eq!(&summary[package], &Files::of(list), "{package}");
     }
-    (root, mirror)
+    assert_eq!(summary["curl"].programs, vec!["curl".to_string()]);
+    assert_eq!(summary["libx11-dev"].headers, 1);
 }
 
 #[test]
-fn an_arm_image_reads_the_indexes_of_arm64_and_an_amd64_one_does_not_find_them() {
-    let (root, mirror) = folder_mirror("arm", "arm64");
-    let base = format!("file://{}", mirror.display());
-    let mut said = Vec::new();
-    let arm = image_of("ubuntu-22.04-arm").unwrap();
-    let found = load_mirror_from(&base, arm, &root.join("cache-arm"), &mut |l| said.push(l)).unwrap();
-    assert_eq!((found.packages.len(), found.contents.len()), (4, 2));
-    assert!(said.contains(&"jammy: main/binary-arm64/Packages.gz".to_string()), "{said:?}");
-    assert!(said.contains(&"jammy-updates: Contents-arm64.gz".to_string()), "{said:?}");
-    assert!(!said.iter().any(|l| l.contains("amd64")), "{said:?}");
-    let index = read_packages(&found.packages).unwrap();
-    assert!(index.packages.contains_key("from-jammy-updates-arm64"));
-    // the same mirror read as an amd64 image: its Release files do not list any index of amd64
-    let mut said = Vec::new();
-    let x64 = image_of("ubuntu-22.04").unwrap();
-    let why = load_mirror_from(&base, x64, &root.join("cache-x64"), &mut |l| said.push(l)).err().unwrap();
-    assert_eq!(why, "ubuntu-22.04: no package index");
-    assert!(said.iter().all(|l| l.contains("does not list")), "{said:?}");
-    assert!(said.iter().any(|l| l.contains("main/binary-amd64/Packages.gz")), "{said:?}");
+fn every_line_is_read_with_either_line_break_and_an_error_of_the_reader_is_the_answer() {
+    let mut seen = Vec::new();
+    each_line(&b"one\r\ntwo\nthree\xff\n\nlast"[..], |line| seen.push(line.to_string())).unwrap();
+    assert_eq!(seen, vec!["one", "two", "three\u{fffd}", "", "last"]);
+    struct Cut(bool);
+    impl io::Read for Cut {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0 {
+                return Err(io::Error::other("cut"));
+            }
+            self.0 = true;
+            buf[..4].copy_from_slice(b"a: b");
+            Ok(4)
+        }
+    }
+    let why = Index::default().try_read(std::io::BufReader::new(Cut(false))).unwrap_err();
+    assert_eq!(why.to_string(), "cut");
 }
 
 #[test]
 fn a_download_takes_https_only_and_stops_at_the_size_limit() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-download-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    let args = download_arguments("https://archive.example/ubuntu/dists/x/Release");
+    let args = download_arguments("https://archive.example/ubuntu/dists/x/Release", MOST_DOWNLOAD_SECONDS);
     assert_eq!(args[0], "-q", "{args:?}");
     let pair = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
     assert!(pair("--proto", "=https") && pair("--proto-redir", "=https"), "{args:?}");
@@ -410,7 +403,7 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
     // an address that is neither https nor a folder is refused with the address named, before any program starts
     for url in ["http://archive.example/Release", "ftp://archive.example/Release", "gopher://archive.example/x"] {
         let to = folder.join("refused");
-        let why = download_with("false", url, &to, 1024).unwrap_err();
+        let why = download_with("false", url, &to, 1024, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains(url) && why.contains("only https:// and file://"), "{why}");
         assert!(!to.exists() && !to.with_extension("part").exists());
     }
@@ -423,7 +416,7 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         fs::set_permissions(&endless, fs::Permissions::from_mode(0o755)).unwrap();
         let to = folder.join("endless.gz");
         let began = std::time::Instant::now();
-        let why = download_with(endless.to_str().unwrap(), "https://archive.example/big.gz", &to, 100_000).unwrap_err();
+        let why = download_with(endless.to_str().unwrap(), "https://archive.example/big.gz", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains("longer than 100000 bytes"), "{why}");
         assert!(!to.exists() && !to.with_extension("part").exists());
         assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
@@ -431,39 +424,36 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         let fails = folder.join("fails.sh");
         fs::write(&fails, "#!/bin/sh\necho 'curl: (35) the handshake failed' >&2\nexit 35\n").unwrap();
         fs::set_permissions(&fails, fs::Permissions::from_mode(0o755)).unwrap();
-        let why = download_with(fails.to_str().unwrap(), "https://archive.example/x", &to, 100_000).unwrap_err();
+        let why = download_with(fails.to_str().unwrap(), "https://archive.example/x", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains("the handshake failed"), "{why}");
         assert!(!to.exists() && !to.with_extension("part").exists());
         // a body within the limit arrives whole
         let fine = folder.join("fine.sh");
         fs::write(&fine, "#!/bin/sh\nprintf 'index body'\n").unwrap();
         fs::set_permissions(&fine, fs::Permissions::from_mode(0o755)).unwrap();
-        download_with(fine.to_str().unwrap(), "https://archive.example/x", &to, 100_000).unwrap();
+        download_with(fine.to_str().unwrap(), "https://archive.example/x", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "index body");
     }
     // a folder mirror is copied
     let source = folder.join("source.txt");
     fs::write(&source, "from a folder").unwrap();
     let to = folder.join("copied.txt");
-    download_with("false", &format!("file://{}", source.display()), &to, 1024).unwrap();
+    download_with("false", &format!("file://{}", source.display()), &to, 1024, MOST_DOWNLOAD_SECONDS).unwrap();
     assert_eq!(fs::read_to_string(&to).unwrap(), "from a folder");
-    let _ = fs::remove_dir_all(&folder);
-}
-
-#[test]
-fn an_index_file_of_two_gzip_members_is_read_whole_without_a_program() {
-    use std::io::Write;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-gzip-{}", std::process::id()));
-    fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("two.gz");
-    let mut bytes = Vec::new();
-    for part in ["Package: one\nVersion: 1\n\n", "Package: two\nVersion: 2\n\n"] {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(part.as_bytes()).unwrap();
-        bytes.extend(encoder.finish().unwrap());
+    // the apt step has seconds left: curl ends the transfer with its code 28, and the line names the limit
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let late = folder.join("late.sh");
+        fs::write(&late, "#!/bin/sh\nexit 28\n").unwrap();
+        fs::set_permissions(&late, fs::Permissions::from_mode(0o755)).unwrap();
+        let to = folder.join("late.gz");
+        let why = download_with(late.to_str().unwrap(), "https://archive.example/x", &to, 100_000, 7).unwrap_err();
+        assert!(why.contains(DOWNLOAD_TOO_LONG) && why.contains("the 7 s"), "{why}");
+        assert!(!to.exists() && !to.with_extension("part").exists());
     }
-    fs::write(&file, bytes).unwrap();
-    let index = read_packages(&[file]).unwrap();
-    assert!(index.packages.contains_key("one") && index.packages.contains_key("two"));
-    assert!(lines_of(&folder.join("missing.gz")).is_err());
+    let args = download_arguments("https://archive.example/x", 40);
+    let pair = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+    assert!(pair("--max-time", "40") && pair("--retry-max-time", "40"), "{args:?}");
+    let _ = fs::remove_dir_all(&folder);
 }

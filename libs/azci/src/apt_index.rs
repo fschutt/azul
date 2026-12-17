@@ -12,12 +12,12 @@
 //! the strict client of the program refuses to connect to them): https only for the address and for each
 //! redirect, no `.curlrc`, a time limit and a size limit, and read through the gzip decoder of the
 //! program, as the digests of the `Release` file say, and kept by digest in a folder next to the
-//! tool cache.
+//! tool cache. `apt_library` reads each index once for a call and keeps the parsed form of it.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -96,7 +96,7 @@ pub struct PackageInfo {
     pub provides: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
     pub packages: BTreeMap<String, PackageInfo>,
     /// A virtual name, and the packages that provide it.
@@ -123,18 +123,37 @@ pub fn relations(text: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Every line of `reader` to `on`, with the line break taken off. A byte outside UTF-8 is replaced, and an error of the reader (a gzip
+/// stream that is cut, a limit of time) ends the reading as an error.
+pub fn each_line(mut reader: impl BufRead, mut on: impl FnMut(&str)) -> io::Result<()> {
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if reader.read_until(b'\n', &mut raw)? == 0 {
+            return Ok(());
+        }
+        if raw.last() == Some(&b'\n') {
+            raw.pop();
+            if raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
+        }
+        on(&String::from_utf8_lossy(&raw));
+    }
+}
+
 impl Index {
     /// Adds the packages of a `Packages` file. A package that is in the index already is replaced:
-    /// read the release before its updates.
-    pub fn read(&mut self, reader: impl BufRead) {
+    /// read the release before its updates. An error of the reader is the answer.
+    pub fn try_read(&mut self, reader: impl BufRead) -> io::Result<()> {
         let mut stanza: BTreeMap<String, String> = BTreeMap::new();
-        for line in reader.lines().map_while(Result::ok) {
+        each_line(reader, |line| {
             if line.is_empty() {
                 self.add(&mut stanza);
-                continue;
+                return;
             }
             if line.starts_with(' ') || line.starts_with('\t') {
-                continue;
+                return;
             }
             if let Some((key, value)) = line.split_once(':') {
                 if matches!(
@@ -144,8 +163,15 @@ impl Index {
                     stanza.insert(key.to_string(), value.trim().to_string());
                 }
             }
-        }
+        })?;
         self.add(&mut stanza);
+        Ok(())
+    }
+
+    /// [`Index::try_read`] of a text that is in memory.
+    #[cfg(test)]
+    pub fn read(&mut self, reader: impl BufRead) {
+        self.try_read(reader).expect("a text in memory is read whole");
     }
 
     fn add(&mut self, stanza: &mut BTreeMap<String, String>) {
@@ -263,6 +289,7 @@ fn contents_line(line: &str) -> Option<(&str, Vec<&str>)> {
 }
 
 /// The files of the packages in `wanted`, from a `Contents` file.
+#[cfg(test)]
 pub fn read_contents(reader: impl BufRead, wanted: &BTreeSet<String>) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for line in reader.lines().map_while(Result::ok) {
@@ -277,6 +304,34 @@ pub fn read_contents(reader: impl BufRead, wanted: &BTreeSet<String>) -> BTreeMa
         }
     }
     out
+}
+
+/// What the files of every package of a `Contents` file are: each path is classed on the way and only the counts and the names of
+/// the programs are kept, so that one read answers for every package and the answer is small.
+pub fn read_contents_summary(reader: impl BufRead) -> io::Result<BTreeMap<String, Files>> {
+    let mut out: BTreeMap<String, (Files, usize)> = BTreeMap::new();
+    each_line(reader, |line| {
+        let Some((path, packages)) = contents_line(line) else { return };
+        let class = file_class(path);
+        for package in packages {
+            if !out.contains_key(package) {
+                out.insert(package.to_string(), (Files::default(), 0));
+            }
+            if let Some((files, seen)) = out.get_mut(package) {
+                if *seen < MOST_PATHS {
+                    files.add_class(class, path);
+                    *seen += 1;
+                }
+            }
+        }
+    })?;
+    Ok(out
+        .into_iter()
+        .map(|(package, (mut files, _))| {
+            files.finish();
+            (package, files)
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,23 +398,34 @@ pub struct Files {
 }
 
 impl Files {
+    #[cfg(test)]
     pub fn of(paths: &[String]) -> Files {
         let mut out = Files::default();
         for path in paths {
-            match file_class(path) {
-                FileClass::Program => out.programs.push(path.rsplit('/').next().unwrap_or(path).to_string()),
-                FileClass::SharedLibrary => out.shared += 1,
-                FileClass::StaticLibrary => out.static_libs += 1,
-                FileClass::LinkLibrary => out.link_libs += 1,
-                FileClass::Header => out.headers += 1,
-                FileClass::Data => out.data += 1,
-                FileClass::Docs => out.docs += 1,
-                FileClass::Other => out.other += 1,
-            }
+            out.add_class(file_class(path), path);
         }
-        out.programs.sort();
-        out.programs.dedup();
+        out.finish();
         out
+    }
+
+    /// Counts one path of the class `class`.
+    pub fn add_class(&mut self, class: FileClass, path: &str) {
+        match class {
+            FileClass::Program => self.programs.push(path.rsplit('/').next().unwrap_or(path).to_string()),
+            FileClass::SharedLibrary => self.shared += 1,
+            FileClass::StaticLibrary => self.static_libs += 1,
+            FileClass::LinkLibrary => self.link_libs += 1,
+            FileClass::Header => self.headers += 1,
+            FileClass::Data => self.data += 1,
+            FileClass::Docs => self.docs += 1,
+            FileClass::Other => self.other += 1,
+        }
+    }
+
+    /// The names of the programs, sorted and once each: call it when the last path is counted.
+    pub fn finish(&mut self) {
+        self.programs.sort();
+        self.programs.dedup();
     }
 
     pub fn total(&self) -> usize {
@@ -422,28 +488,21 @@ pub struct Looked {
     pub closure: usize,
 }
 
-/// The index, the files of the packages that were asked for, and the answer of the store.
+/// The index, the files of every package, and the answer of the store.
 pub struct Deep<'a> {
     pub index: &'a Index,
-    pub files: BTreeMap<String, Vec<String>>,
+    pub files: &'a BTreeMap<String, Files>,
     pub catalogue: &'a Catalogue,
     pub table: &'a Table,
     pub recommends: bool,
 }
 
 impl Deep<'_> {
-    /// The packages of the closure of `roots`: the files of all of them are what the contents index
-    /// has to give.
-    pub fn wanted(index: &Index, roots: &BTreeSet<String>, recommends: bool) -> BTreeSet<String> {
-        let list: Vec<String> = roots.iter().cloned().collect();
-        index.closure(&list, recommends).packages
-    }
-
     fn role_of(&self, name: &str) -> (Role, Files, Vec<String>, usize) {
         let Some(info) = self.index.resolve(name) else {
             return (Role::Unknown, Files::default(), Vec::new(), 0);
         };
-        let files = Files::of(self.files.get(&info.name).map(Vec::as_slice).unwrap_or(&[]));
+        let files = self.files.get(&info.name).cloned().unwrap_or_default();
         if !files.programs.is_empty() {
             let mut missing = Vec::new();
             let mut in_store = 0;
@@ -703,30 +762,38 @@ const MOST_INDEX_BYTES: u64 = 256 << 20;
 /// A download takes at most this long.
 const MOST_DOWNLOAD_SECONDS: u64 = 900;
 
-/// The arguments of the program that downloads `url`: no `.curlrc` (`-q` comes first), only https for the address and for every
-/// redirect, a time and a size limit, and the body on the standard output.
-fn download_arguments(url: &str) -> Vec<String> {
+/// The exit code of curl when a transfer passes its time.
+const CURL_TIMED_OUT: i32 = 28;
+/// The words of the line of a download that passed its time: the library of the call reads them as the limit of the apt step.
+pub const DOWNLOAD_TOO_LONG: &str = "the download took longer than";
+
+/// The arguments of the program that downloads `url` in at most `seconds` seconds (and never over `MOST_DOWNLOAD_SECONDS`): no
+/// `.curlrc` (`-q` comes first), only https for the address and for every redirect, a time and a size limit, and the body on the
+/// standard output.
+fn download_arguments(url: &str, seconds: u64) -> Vec<String> {
+    let seconds = seconds.min(MOST_DOWNLOAD_SECONDS).to_string();
     let mut arguments: Vec<String> = ["-q", "-fsSL", "--retry", "3", "--proto", "=https", "--proto-redir", "=https", "--max-time"].map(str::to_string).to_vec();
-    arguments.push(MOST_DOWNLOAD_SECONDS.to_string());
+    arguments.push(seconds.clone());
+    arguments.extend(["--retry-max-time".to_string(), seconds]);
     arguments.extend(["--max-filesize".to_string(), MOST_INDEX_BYTES.to_string(), "-o".to_string(), "-".to_string(), url.to_string()]);
     arguments
 }
 
-/// Downloads `url` into `to`. An address is https or a `file://` folder (a mirror of a test). The body is written to a `.part` file next
-/// to `to`, at most `most` bytes of it: a longer body ends the download and the `.part` file is removed.
-fn download(url: &str, to: &Path) -> Result<(), String> {
-    download_with("curl", url, to, MOST_INDEX_BYTES)
+/// Downloads `url` into `to` in at most `seconds` seconds. An address is https or a `file://` folder (a mirror of a test). The body is
+/// written to a `.part` file next to `to`, at most `most` bytes of it: a longer body ends the download and the `.part` file is removed.
+fn download(url: &str, to: &Path, seconds: u64) -> Result<(), String> {
+    download_with("curl", url, to, MOST_INDEX_BYTES, seconds)
 }
 
 /// [`download`] with the program that fetches an https address and the longest body named.
-fn download_with(program: &str, url: &str, to: &Path, most: u64) -> Result<(), String> {
+fn download_with(program: &str, url: &str, to: &Path, most: u64, seconds: u64) -> Result<(), String> {
     let partial = to.with_extension("part");
     let failed = |e: std::io::Error| format!("{}: {e}", partial.display());
     if let Some(path) = url.strip_prefix("file://") {
         fs::copy(path, &partial).map_err(|e| format!("{url}: {e}"))?;
     } else if url.starts_with("https://") {
         let mut file = crate::private::create(&partial).map_err(failed)?;
-        let spawned = Command::new(program).args(download_arguments(url)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let spawned = Command::new(program).args(download_arguments(url, seconds)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = spawned.map_err(|e| {
             let _ = fs::remove_file(&partial);
             format!("{program}: {e}")
@@ -752,7 +819,12 @@ fn download_with(program: &str, url: &str, to: &Path, most: u64) -> Result<(), S
             let _ = fs::remove_file(&partial);
             return Err(e);
         }
-        if !status?.success() {
+        let status = status?;
+        if status.code() == Some(CURL_TIMED_OUT) {
+            let _ = fs::remove_file(&partial);
+            return Err(format!("{url}: {DOWNLOAD_TOO_LONG} the {seconds} s that the apt step has left"));
+        }
+        if !status.success() {
             let _ = fs::remove_file(&partial);
             return Err(format!("{url}: {program} failed: {}", said.trim()));
         }
@@ -762,48 +834,88 @@ fn download_with(program: &str, url: &str, to: &Path, most: u64) -> Result<(), S
     fs::rename(&partial, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
-/// One index file of the mirror, kept in `folder` under its digest. A file with the wrong digest is
-/// never used.
-fn fetch_index(base: &str, path: &str, digest: &str, folder: &Path) -> Result<PathBuf, String> {
-    let file = folder.join(format!("{digest}.gz"));
-    if file.is_file() && crate::runtime::sha256(&file).is_ok_and(|found| found == digest) {
+/// One index file of a release: where it is, and the digest that the `Release` file gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexRef {
+    /// `jammy` or `jammy-updates`.
+    pub dist: String,
+    /// The address of the release, with the path of the file left off.
+    pub base: String,
+    /// `main/binary-amd64/Packages.gz` or `Contents-amd64.gz`.
+    pub path: String,
+    pub digest: String,
+}
+
+impl IndexRef {
+    /// The name a person reads: `Contents-amd64.gz of jammy-updates`.
+    pub fn name(&self) -> String {
+        format!("{} of {}", self.path, self.dist)
+    }
+
+    /// The first digits of the digest: the name of a file.
+    pub fn short(&self) -> String {
+        self.digest.chars().take(12).collect()
+    }
+}
+
+/// The words of the error line of a file that has another digest than its `Release` file lists.
+const WRONG_DIGEST: &str = "the digest is";
+
+/// The address under which the mirror keeps the file under the name of its digest. A mirror that serves the `Release` file of
+/// a newer state than its index files still serves this copy.
+fn by_hash_url(index: &IndexRef) -> String {
+    let folder = index.path.rsplit_once('/').map(|(folder, _)| format!("{folder}/")).unwrap_or_default();
+    format!("{}/{folder}by-hash/SHA256/{}", index.base, index.digest)
+}
+
+/// `url` to `file`, kept only when its SHA-256 is the digest of `index`.
+fn fetch_checked(url: &str, file: &Path, index: &IndexRef, seconds: u64) -> Result<(), String> {
+    download(url, file, seconds)?;
+    let found = crate::runtime::sha256(file)?;
+    if found != index.digest {
+        let _ = fs::write(file, b"");
+        return Err(format!("{url}: {WRONG_DIGEST} {found}, the Release file says {}", index.digest));
+    }
+    Ok(())
+}
+
+/// One index file of the mirror, kept in `folder` under its digest. Only a file with the digest of the `Release` file is used. A
+/// file with another digest at its address makes the copy under the name of its digest the next try, with a line in `say`.
+pub fn fetch_index(index: &IndexRef, folder: &Path, seconds: u64, say: &mut dyn FnMut(String)) -> Result<PathBuf, String> {
+    let file = folder.join(format!("{}.gz", index.digest));
+    if file.is_file() && crate::runtime::sha256(&file).is_ok_and(|found| found == index.digest) {
         return Ok(file);
     }
-    download(&format!("{base}/{path}"), &file)?;
-    let found = crate::runtime::sha256(&file)?;
-    if found != digest {
-        let _ = fs::write(&file, b"");
-        return Err(format!("{path}: the digest is {found}, the Release file says {digest}"));
+    let first = match fetch_checked(&format!("{}/{}", index.base, index.path), &file, index, seconds) {
+        Ok(()) => return Ok(file),
+        Err(first) => first,
+    };
+    if !first.contains(WRONG_DIGEST) {
+        return Err(first);
     }
-    Ok(file)
+    say(format!("{}: the mirror serves another file than its Release file lists: the copy under the name of the digest is read", index.name()));
+    fetch_checked(&by_hash_url(index), &file, index, seconds).map(|()| file).map_err(|second| format!("{first}; {second}"))
 }
 
-fn lines_of(file: &Path) -> Result<BufReader<flate2::read::MultiGzDecoder<fs::File>>, String> {
-    let open = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(open)))
-}
-
-/// The files of a mirror for one image.
-pub struct Mirror {
-    pub packages: Vec<PathBuf>,
-    pub contents: Vec<PathBuf>,
+/// What the `Release` files of an image say: the index files, in the order that later ones win.
+pub struct Plan {
+    pub packages: Vec<IndexRef>,
+    pub contents: Vec<IndexRef>,
     /// The SHA-256 of the `Release` files, joined: what the answer was made from.
     pub release: String,
+    /// How many `Release` files were downloaded for it.
+    pub releases: usize,
 }
 
-/// Downloads (or finds in `folder`) the package and contents indexes of the image, by digest.
-pub fn load_mirror(image: Image, folder: &Path, say: &mut dyn FnMut(String)) -> Result<Mirror, String> {
-    load_mirror_from(image.mirror(), image, folder, say)
-}
-
-/// [`load_mirror`] from the mirror at `mirror`: a web address, or a `file://` folder.
-fn load_mirror_from(mirror: &str, image: Image, folder: &Path, say: &mut dyn FnMut(String)) -> Result<Mirror, String> {
-    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+/// Downloads the `Release` files of the image from `mirror` (a web address, or a `file://` folder) in at most `seconds` seconds
+/// each, and names the package and contents indexes they list.
+pub fn plan_mirror(mirror: &str, image: Image, folder: &Path, seconds: u64, say: &mut dyn FnMut(String)) -> Result<Plan, String> {
+    crate::private::make_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let (mut packages, mut contents, mut releases) = (Vec::new(), Vec::new(), Vec::new());
     for pocket in POCKETS {
         let dist = format!("{}{pocket}", image.codename);
         let release_file = folder.join(format!("Release-{dist}-{}", image.arch));
-        download(&format!("{mirror}/dists/{dist}/Release"), &release_file)?;
+        download(&format!("{mirror}/dists/{dist}/Release"), &release_file, seconds)?;
         let text = fs::read_to_string(&release_file).map_err(|e| format!("{}: {e}", release_file.display()))?;
         releases.push(crate::runtime::sha256(&release_file)?);
         let digests = release_digests(&text);
@@ -816,38 +928,18 @@ fn load_mirror_from(mirror: &str, image: Image, folder: &Path, say: &mut dyn FnM
                 say(format!("{dist}: the Release file does not list {path}"));
                 continue;
             };
-            say(format!("{dist}: {path}"));
-            let file = fetch_index(&base, &path, digest, folder)?;
+            let index = IndexRef { dist: dist.clone(), base: base.clone(), path, digest: digest.clone() };
             if is_contents {
-                contents.push(file);
+                contents.push(index);
             } else {
-                packages.push(file);
+                packages.push(index);
             }
         }
     }
     if packages.is_empty() {
         return Err(format!("{}: no package index", image.name));
     }
-    Ok(Mirror { packages, contents, release: releases.join("+") })
-}
-
-pub fn read_packages(files: &[PathBuf]) -> Result<Index, String> {
-    let mut index = Index::default();
-    for file in files {
-        index.read(lines_of(file)?);
-    }
-    Ok(index)
-}
-
-pub fn read_contents_files(files: &[PathBuf], wanted: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for file in files {
-        for (package, paths) in read_contents(lines_of(file)?, wanted) {
-            // a later file (the updates) replaces what an earlier one has said
-            out.insert(package, paths);
-        }
-    }
-    Ok(out)
+    Ok(Plan { packages, contents, release: releases.join("+"), releases: releases.len() })
 }
 
 #[cfg(test)]
