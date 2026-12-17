@@ -1,0 +1,58 @@
+#!/bin/bash
+# build.sh: perl for WASIX from the folder of the perl source with perl-cross unpacked over it (the folder this script runs in), configured and built with wasixcc.
+#
+# perl-cross runs the compiler for the target and no target code (it reads the sizes of the types from the symbol table of an object file: readelf-wasm in this folder does that for wasm objects): miniperl comes from the compiler of the host (cc), perl itself from wasixcc. Extensions are linked in (no dlopen).
+# Controls: CC (default wasixcc), AZCI_JOBS (jobs, default 2), AZCI_CONFIGURE_ONLY=1 (stop after configure), AZCI_STAGE (the folder of the install, required), AZCI_PREFIX (the path of the tree inside the guest, default /perl);
+# WASIXCC_* settings of the caller are kept. The defaults WASIXCC_WASM_EXCEPTIONS=no (the sysroot declares fork() when exceptions are off) and
+# WASIXCC_WASM_OPT_FLAGS=--fpcast-emu (perl calls functions through pointers of another type) are set as in libs/azci-tools/bash-wasix/build.sh.
+set -euo pipefail
+export WASIXCC_WASM_EXCEPTIONS="${WASIXCC_WASM_EXCEPTIONS:-no}"
+export WASIXCC_WASM_OPT_FLAGS="${WASIXCC_WASM_OPT_FLAGS:---fpcast-emu}"
+CC="${CC:-wasixcc}"
+JOBS="${AZCI_JOBS:-2}"
+PREFIX="${AZCI_PREFIX:-/perl}"
+STAGE="${AZCI_STAGE:?AZCI_STAGE names the folder of the install}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -f configure ] && [ -f cnf/configure ] && [ -f perl.c ] || { echo "build.sh: run it in the perl source folder with perl-cross unpacked over it" >&2; exit 2; }
+# perl-cross reads cnf/hints/<osname>; its option --hint names the file "hint" in version 1.6.5, so the osname is set instead
+cp "$HERE/hints-wasi" cnf/hints/wasi
+# The link of perl names its export option -Wl,-E; wasixcc passes it to wasm-ld as the separate word -E, which takes the next word, perlmain.o, as its value.
+# The long name has the same meaning and one word.
+sed -i.orig 's/^perl\$x: LDFLAGS += -Wl,-E$/perl$x: LDFLAGS += -Wl,--export-dynamic/' Makefile
+grep -q '^perl\$x: LDFLAGS += -Wl,--export-dynamic$' Makefile || { echo "build.sh: the Makefile of perl-cross has no line for the export option of the perl link" >&2; exit 2; }
+# The extension re is linked into perl, and its copy of regcomp.c needs a private name for every function that regcomp.c holds: re_top.h lists the older
+# ones, and the linker reports the seven that perl 5.44.0 added since (duplicate symbol, libperl.a(regcomp.o) and re.a(re_comp.o)).
+chmod u+w ext/re/re_top.h # the file of the release archive is read-only
+cat >> ext/re/re_top.h <<'H'
+
+#define Perl_reg_add_data                         my_reg_add_data
+#define Perl_release_RExC_state                   my_release_RExC_state
+#define Perl_populate_anyof_bitmap_from_invlist   my_populate_anyof_bitmap_from_invlist
+#define Perl_set_ANYOF_arg                        my_set_ANYOF_arg
+#define Perl_add_above_Latin1_folds               my_add_above_Latin1_folds
+#define Perl_get_ANYOFM_contents                  my_get_ANYOFM_contents
+#define Perl_get_ANYOFHbbm_contents               my_get_ANYOFHbbm_contents
+H
+t0=$(date +%s)
+# the compile and link tests of configure run the compiler a thousand times; the link step of wasixcc skips wasm-opt for them
+READELF="$HERE/readelf-wasm" OBJDUMP="$(command -v objdump)" WASIXCC_RUN_WASM_OPT=no ./configure --target=wasm32-unknown-wasi --targetarch=wasm32-unknown-wasi --prefix="$PREFIX" \
+  --cc="$CC" --ar=wasixar --ranlib=wasixranlib -Dosname=wasi --no-dynaloader -Duse64bitint \
+  "-Dccflags=-D_GNU_SOURCE -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_ENV_ARRAY_IN_MAIN -DNO_LOCALE -include $HERE/azci-wasi.h" -Doptimize=-O2 "-Dcccdlflags=-Wno-unused-function" > configure.out 2>&1 || { tail -n 40 configure.out >&2; echo "build.sh: configure failed" >&2; exit 3; }
+echo "build.sh: configured in $(( $(date +%s) - t0 )) s"
+[ -z "${AZCI_CONFIGURE_ONLY:-}" ] || { echo "build.sh: AZCI_CONFIGURE_ONLY set, stop after configure"; exit 0; }
+t0=$(date +%s)
+# MakeMaker ends a run with "Please rerun the make command" when it has made a new Makefile of an extension (Time::HiRes does after its own tests); build.sh follows that line at most twice.
+for round in 1 2 3; do
+  if make -j"$JOBS" > "make$round.out" 2>&1; then break; fi
+  grep -q 'Please rerun the make command' "make$round.out" && [ "$round" -lt 3 ] && { echo "build.sh: make asked for a rerun (round $round)"; continue; }
+  tail -n 60 "make$round.out" >&2; echo "build.sh: make failed" >&2; exit 4
+done
+echo "build.sh: made in $(( $(date +%s) - t0 )) s"
+t0=$(date +%s)
+[ -z "$(ls -A "$STAGE" 2>/dev/null)" ] || { echo "build.sh: $STAGE holds files, name an empty folder" >&2; exit 2; }
+mkdir -p "$STAGE"
+make DESTDIR="$STAGE" install > install.out 2>&1 || { tail -n 40 install.out >&2; echo "build.sh: install failed" >&2; exit 5; }
+echo "build.sh: installed in $(( $(date +%s) - t0 )) s"
+OUT="$(find "$STAGE" -type f -name 'perl*' -path '*/bin/*' | sort | head -n 1)"
+[ -n "$OUT" ] && [ -s "$OUT" ] || { echo "build.sh: the install holds no perl program under bin/" >&2; exit 6; }
+echo "build.sh: output $OUT"

@@ -524,6 +524,47 @@
     },
 
     {
+      "name": "perl",
+      "version": "5.44.0",
+      "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev",
+      "get": "build",
+      "perl_tree": {"build": "perl-wasix/build.sh", "pack": "perl-wasix/pack.py"},
+      "license": {
+        "spdx": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+        "files": "the files Copying and Artistic of the pinned perl archive",
+        "sha256": {"Copying": "d77d235e41d54594865151f4751e835c5a82322b0e87ace266567c3391a4b912", "Artistic": "8e6beb9ca0ffbc4b9c6550d56f622ecd33d5635ee8af9a8f269fd81f40fb6801"}
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/perl\"",
+        "version = \"5.44.0\"",
+        "description = \"perl 5.44.0 as WebAssembly (WASIX), built from the release of cpan.org with perl-cross, with the script cpanm\"",
+        "",
+        "[fs]",
+        "\"/perl\" = \"perl\"",
+        "",
+        "[[module]]",
+        "name = \"perl\"",
+        "source = \"perl/bin/perl\"",
+        "",
+        "[[command]]",
+        "name = \"perl\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"cpanm\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/perl/bin/cpanm\"]"
+      ],
+      "commands": ["perl", "cpanm"],
+      "smoke": {"entrypoint": "perl", "args": ["-e", "print 6*7"], "expect": "42"}
+    },
+
+    {
       "name": "php",
       "version": "8.3.2102",
       "needed_by": "PHP projects such as WordPress (W3 list of 14 Dec 2026; experiments/e1-wordpress.py)",

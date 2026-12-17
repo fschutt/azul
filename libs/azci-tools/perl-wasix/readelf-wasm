@@ -1,0 +1,12 @@
+#!/bin/bash
+# readelf for wasm objects, as far as perl-cross needs it: `readelf --syms FILE` prints one line per symbol with its size, in the layout of readelf
+# (number, value, size, type, bind, visibility, section, name), taken from the symbol table with `wasixnm -S`.
+[ "${1:-}" = "--syms" ] && [ $# -eq 2 ] || { echo "readelf-wasm: only 'readelf --syms FILE' is supported" >&2; exit 2; }
+i=0
+echo "Symbol table '.symtab' contains entries:"
+echo "   Num:    Value  Size Type    Bind   Vis      Ndx Name"
+wasixnm -S "$2" | while read -r value size _ name; do
+  [ -n "$name" ] || continue
+  i=$((i + 1))
+  printf '%6d: %s %5d OBJECT  GLOBAL DEFAULT    3 %s\n' "$i" "$value" "$((16#$size))" "$name"
+done

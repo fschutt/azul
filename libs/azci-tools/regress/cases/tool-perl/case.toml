@@ -1,0 +1,21 @@
+id = "tool-perl"
+title = "the smoke test of tools.json for perl 5.44.0 still gives what it expects"
+guards = ["perl"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["perl"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PERL\" --entrypoint perl -- -e 'print 6*7'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["42"]
+
+[stock]
+result = "unknown"

@@ -66,7 +66,7 @@ fi
 needs() { python3 -c 'import json,sys; k, n = sys.argv[2], sys.argv[3:]
 sys.exit(not any(t["get"]=="build" and k in t and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
-if needs crate "$@" || needs source "$@" || needs cargo "$@"; then
+if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@"; then
   export AZCI_WORK="${AZCI_WORK:-/work}"
   [ -w "$AZCI_WORK" ] || { sudo mkdir -p "$AZCI_WORK" && sudo chown "$(id -u)" "$AZCI_WORK"; }
 fi
@@ -98,7 +98,7 @@ fi
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
 # smoke test compiles a reproduction with it (on a machine that has a wasixcc pin: Linux x86_64, Linux aarch64, macOS arm64).
 need_cc=0
-{ needs source "$@" || needs cargo "$@" || needs wasix_program "$@"; } && need_cc=2 # the build of a tool needs it
+{ needs source "$@" || needs cargo "$@" || needs wasix_program "$@" || needs perl_tree "$@"; } && need_cc=2 # the build of a tool needs it
 [ "$need_cc" = 0 ] && azci_has_pin wasixcc && needs wasixcc "$@" && need_cc=1 # only its own smoke test
 if [ "$need_cc" != 0 ]; then
   if ! azci_has_pin wasixcc; then
@@ -227,10 +227,13 @@ def provenance(t):
         git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
         commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
+    elif "perl_tree" in t:  # the perl release, with perl-cross unpacked over it
+        pins = spec["perl_build"]
+        base = {"repo": pins["perl_url"], "ref": pins["perl_version"], "commit": None, "overlay": {"repo": pins["cross_url"], "ref": pins["cross_version"], "commit": pins["cross_commit"]}}
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
     patches = t.get("patches", [])
-    if patches and not ("base" in t or "source" in t):
+    if patches and not ("base" in t or "source" in t or "perl_tree" in t):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
     # a file of ours that goes into a package built from an archive is recorded as a patch that has no upstream
     patches = patches + [{"file": a["file"], "sha384": a["sha384"], "upstream": None, "why": a["why"]} for a in t.get("added", [])]
@@ -424,6 +427,65 @@ def build_webc(t):
     return path
 
 
+def build_perl_tree(t):
+    """perl for WASIX: the perl release with perl-cross unpacked over it (both pinned in "perl_build"), built by perl-wasix/build.sh with wasixcc and
+    installed into a folder, then packed by perl-wasix/pack.py (the same bytes on every run: two packs must give one sha256), and the packed tree with our
+    wasmer.toml ("manifest") made into a package. The pin "cpanm_*" of "perl_build" adds the script cpanm to the tree as bin/cpanm."""
+    pins = spec["perl_build"]
+    work = pathlib.Path(os.environ["AZCI_WORK"]) / "perl"
+    work.mkdir(parents=True, exist_ok=True)
+    perl = download(pins["perl_url"], work / "perl.tar.gz", pins["perl_sha256"])
+    cross = download(pins["cross_url"], work / "perl-cross.tar.gz", pins["cross_sha256"])
+    src = work / ("perl-" + pins["perl_version"])
+    with tarfile.open(perl) as tar:
+        tar.extractall(work, filter="data")
+    with tarfile.open(cross) as tar:  # the folder of the archive is named after the commit: its content goes over the perl folder
+        for member in tar.getmembers():
+            member.name = member.name.split("/", 1)[1] if "/" in member.name else ""
+            if member.name:
+                tar.extract(member, src, filter="data")
+    adds = []
+    if "cpanm_url" in pins:
+        cpanm = download(pins["cpanm_url"], work / "cpanm.tar.gz", pins["cpanm_sha256"])
+        with tarfile.open(cpanm) as tar:
+            tar.extractall(work / "cpanm", filter="data")
+        adds = ["--add", f"{work / 'cpanm' / ('App-cpanminus-' + pins['cpanm_version']) / 'bin' / 'cpanm'}=bin/cpanm"]
+    stage = work / "stage"
+    env = dict(os.environ, AZCI_STAGE=str(stage), AZCI_JOBS=str(os.cpu_count() or 2))
+    p = subprocess.run(["bash", str(HERE / "perl-wasix" / "build.sh")], cwd=src, env=env, capture_output=True, timeout=5400)
+    text = (p.stdout + p.stderr).decode("utf-8", "replace")
+    if p.returncode:
+        print("\n".join([l for l in text.splitlines() if re.search(r"error|undefined", l)][:90]) + "\n----\n" + text[-2500:], flush=True)
+        raise RuntimeError("perl build failed")
+    wasm = next(l.split(" ", 2)[2] for l in reversed(text.splitlines()) if l.startswith("build.sh: output "))
+    tree = pathlib.Path(wasm).parent.parent
+    archives = []
+    for i in (1, 2):
+        out = work / f"perl-tree-{i}.tar.gz"
+        r = subprocess.run(["python3", "-I", str(HERE / "perl-wasix" / "pack.py"), "--tree", str(tree), "--top", "perl", "--out", str(out), *adds],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(f"pack.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
+        archives.append(out)
+        print(f"  {r.stdout.strip()}", flush=True)
+    if sha256(archives[0]) != sha256(archives[1]):
+        raise RuntimeError(f"two packs of one tree differ: {sha256(archives[0])} {sha256(archives[1])}")
+    package = work / "package"
+    if package.exists():
+        shutil.rmtree(package)
+    package.mkdir()
+    with tarfile.open(archives[0]) as tar:
+        tar.extractall(package, filter="data")
+    (package / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
+    fix_times(package)
+    path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
+    ok, out = run([WASMER, "package", "build", "--out", str(path), str(package)])
+    if not ok:
+        raise RuntimeError(f"wasmer package build failed: {out[-1500:]}")
+    shutil.copyfile(archives[0], OUT / "files" / f"{t['name']}-{t['version']}-tree.tar.gz")
+    return path
+
+
 def build_c(t):
     """A C program from its pinned source release, built with wasixcc. The shell lines of
     "build" run in its source folder; "deps" are unpacked next to it."""
@@ -547,6 +609,8 @@ for t in spec["tools"]:
             make, smoke = build_wasix_program, smoke_file
         elif "base" in t:
             make, smoke = build_native, smoke_native
+        elif "perl_tree" in t:
+            make, smoke = build_perl_tree, smoke_file
         elif "manifest" in t:
             make, smoke = build_webc, smoke_file
         elif "crate" in t:

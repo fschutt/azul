@@ -1,0 +1,14 @@
+# Hints of perl-cross for WASIX (wasixcc 0.4.7, sysroot with exceptions off): values that the compile and link tests of configure leave open.
+d_voidsig='define'
+d_nanosleep='define'
+d_clock_gettime='define'
+d_clock_getres='define'
+d_clock='define'
+d_procselfexe='undef'
+libswanted='m'
+st_ino_sign=1
+st_ino_size=8
+# the sysroot defines F_RDLCK and F_WRLCK and has no F_SETLK, so perl is built without fcntl locking
+d_fcntl_can_lock='undef'
+# 64-bit integers (-Duse64bitint) on a little-endian target; the byte order is set here
+byteorder='12345678'
