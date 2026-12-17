@@ -97,3 +97,16 @@ fn the_jobs_table_names_how_many_failed_jobs_keep_their_folder_and_the_size_of_a
     assert_eq!((bad.jobs_keep_failed, bad.jobs_max_mb), (None, None));
     assert_eq!(parse("[jobs]\nmax_mb = \"big\"\n", "ci.toml").jobs_max_mb, None);
 }
+
+#[test]
+fn the_tools_table_names_where_the_modules_come_from_and_how_long_a_list_serves() {
+    let settings = parse("[tools]\ncompiled_modules = \"local\"\nlist_days = 7\n", "ci.toml");
+    assert_eq!((settings.tools_modules, settings.tools_list_days), (Some(ModuleSource::Local), Some(7)));
+    assert_eq!(parse("[tools]\ncompiled_modules = \"signed\"\n", "ci.toml").tools_modules, Some(ModuleSource::Signed));
+    let odd = parse("[tools]\ncompiled_modules = \"remote\"\nlist_days = 0\n", "ci.toml");
+    assert_eq!((odd.tools_modules, odd.tools_list_days), (None, None));
+    assert_eq!(parse("[tools]\nlist_days = 366\n", "ci.toml").tools_list_days, None);
+    assert_eq!(parse("[tools]\nlist_days = 365\n", "ci.toml").tools_list_days, Some(365));
+    assert_eq!(parse("[tools]\ncompiled_modules = 3\n", "ci.toml").tools_modules, None);
+    assert_eq!(Settings::default().tools_modules, None);
+}

@@ -12,6 +12,9 @@
 //! [jobs]
 //! keep_failed = 3         # the work folders of this many failed, cancelled or lost jobs stay (0 to 100)
 //! max_mb = 8192           # the work folders of finished jobs together stay under this size, the oldest go first
+//! [tools]
+//! compiled_modules = "signed"  # "signed": a compiled module of the store is placed when the signed list names it; "local": every module is compiled here
+//! list_days = 30          # the modules of a signed list are used for this many days after its issue (1 to 365)
 //! ```
 //!
 //! The disk maximum stays the environment variable `AZCI_CACHE_MAX_MB` first (`cache::default_limit` asks it before
@@ -55,6 +58,19 @@ pub struct Settings {
     pub jobs_keep_failed: Option<u64>,
     /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
     pub jobs_max_mb: Option<u64>,
+    /// `[tools] compiled_modules`: `signed` or `local` (see `tools_list`).
+    pub tools_modules: Option<ModuleSource>,
+    /// `[tools] list_days`: how many days after its issue the modules of a signed list are used.
+    pub tools_list_days: Option<u64>,
+}
+
+/// Where the compiled modules of a job come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleSource {
+    /// A module of the tool store is placed when the signed list names it.
+    Signed,
+    /// Every module is compiled on this machine.
+    Local,
 }
 
 /// The file: `ci.toml` in the AzCI folder.
@@ -88,6 +104,19 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match jobs.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.jobs_max_mb = Some(mb as u64),
             Some(_) => eprintln!("AzCI: {name}: [jobs] max_mb must be a whole number of MiB above 0, ignored"),
+            None => {}
+        }
+    }
+    if let Some(tools) = table.get("tools").and_then(toml::Value::as_table) {
+        match tools.get("compiled_modules").map(toml::Value::as_str) {
+            Some(Some("signed")) => settings.tools_modules = Some(ModuleSource::Signed),
+            Some(Some("local")) => settings.tools_modules = Some(ModuleSource::Local),
+            Some(_) => eprintln!("AzCI: {name}: [tools] compiled_modules is \"signed\" or \"local\", ignored"),
+            None => {}
+        }
+        match tools.get("list_days").map(toml::Value::as_integer) {
+            Some(Some(days)) if (1..=crate::tools_list::MOST_LIST_DAYS as i64).contains(&days) => settings.tools_list_days = Some(days as u64),
+            Some(_) => eprintln!("AzCI: {name}: [tools] list_days must be a whole number from 1 to {}, ignored", crate::tools_list::MOST_LIST_DAYS),
             None => {}
         }
     }
