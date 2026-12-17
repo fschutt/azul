@@ -417,7 +417,7 @@ fn a_file_of_an_account_besides_root_and_the_user_is_refused() {
 fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_name_is_refused() {
     let base = folder("hand-edit");
     let root = sub(&base, "store");
-    let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid() };
+    let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
     let line = Entry { name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1 };
     write(&root, &List { macos: None, linux: vec![line] }).unwrap();
     let why = place.admit(&Step::parse("@linux sh -c x").unwrap()).unwrap_err();
@@ -427,7 +427,7 @@ fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_na
 #[test]
 fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
     let base = folder("not-listed");
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: current_uid() };
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
     let why = place.admit(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap()).unwrap_err();
     assert!(why.contains("qemu-system-x86_64 is not on the list of native programs of this node"), "{why}");
     assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64"), "{why}");
@@ -441,7 +441,7 @@ fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
 #[test]
 fn a_node_that_runs_as_root_refuses_a_native_step() {
     let base = folder("root");
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0 };
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0, cgroup: None };
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
     let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap()).unwrap_err();
     assert!(why.contains("does not start as root"), "{why}");
@@ -485,7 +485,7 @@ struct Scene {
 #[cfg(target_os = "linux")]
 fn scene(name: &str) -> Scene {
     let base = folder(name);
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid() };
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid(), cgroup: None };
     let (work, home, log) = (sub(&base, "work"), sub(&base, "home"), base.join("log"));
     fs::write(&log, "").unwrap();
     Scene { place, work, home, log }
@@ -661,7 +661,7 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     let base = folder("changed");
     let bin = sub(&base, "bin");
     copy_of("true", &bin.join("true"));
-    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid() };
+    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid(), cgroup: None };
     let found = resolve("true", &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
     let log = base.join("log");
@@ -686,6 +686,70 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     let why = ask(&place).unwrap_err();
     assert!(why.contains("changed since it was allowed"), "{why}");
     assert_eq!(scene_log(&log), "", "the step left the log empty");
+}
+
+/// The cgroups of a node as folders of the build: the cgroup of azci hands down all three controllers.
+#[cfg(target_os = "linux")]
+fn cgroups_of(base: &Path) -> cgroup::Source {
+    let mount = sub(base, "cgroups");
+    let own_folder = mount.join("own.service");
+    fs::create_dir_all(&own_folder).unwrap();
+    fs::write(own_folder.join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
+    let own = base.join("proc-self-cgroup");
+    fs::write(&own, "0::/own.service\n").unwrap();
+    cgroup::Source { mount, own, memory_mb: 8192, cores: 4 }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_runs_inside_the_folder_of_its_cgroup_and_the_log_names_the_limits() {
+    let mut scene = scene("cgroup-limits");
+    scene.allow("true");
+    let source = cgroups_of(scene.work.parent().unwrap());
+    scene.place.cgroup = Some(source.clone());
+    let done = scene.go("@linux true");
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    let log = scene.log();
+    assert!(log.contains("azci: cgroup limits of the step: memory.max 6144 MiB, pids.max 4096, cpu.max 300 percent ("), "{log}");
+    let step = source.mount.join("own.service/azci-step-abc-defg-hij");
+    assert_eq!(fs::read_to_string(step.join("memory.max")).unwrap(), (6144u64 << 20).to_string());
+    assert_eq!(fs::read_to_string(step.join("cpu.max")).unwrap(), "300000 100000");
+    // the program wrote its own number into the file of the folder before it started
+    assert_eq!(fs::read_to_string(step.join("cgroup.procs")).unwrap(), "0");
+    assert!(log.contains("stays"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_log_names_the_reason_of_a_missing_cgroup_and_the_step_runs() {
+    let mut scene = scene("cgroup-missing");
+    scene.allow("true");
+    let mut source = cgroups_of(scene.work.parent().unwrap());
+    source.own = source.mount.join("missing-file");
+    scene.place.cgroup = Some(source);
+    let done = scene.go("@linux true");
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    let log = scene.log();
+    assert!(log.contains("azci: no cgroup limit: ") && log.contains("missing-file"), "{log}");
+    assert!(!log.contains("cgroup limits of the step"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_that_fails_to_start_inside_its_folder_starts_on_the_limits_of_the_node_and_the_log_says_so() {
+    let mut scene = scene("cgroup-enter");
+    scene.allow("true");
+    let source = cgroups_of(scene.work.parent().unwrap());
+    // the file that takes the number of the new process refuses every write
+    let step = source.mount.join("own.service/azci-step-abc-defg-hij");
+    fs::create_dir_all(&step).unwrap();
+    std::os::unix::fs::symlink("/dev/full", step.join("cgroup.procs")).unwrap();
+    scene.place.cgroup = Some(source);
+    let done = scene.go("@linux true");
+    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    let log = scene.log();
+    assert!(log.contains("azci: no cgroup limit: the step could not start inside "), "{log}");
+    assert!(log.contains("it runs on the node's own limits"), "{log}");
 }
 
 #[cfg(target_os = "linux")]
@@ -776,7 +840,7 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
     // a file that the kernel refuses to execute
     fs::write(bin.join("broken"), [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
     set_mode(&bin.join("broken"), 0o755);
-    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid() };
+    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None };
     let found = resolve("broken", &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
     let log = base.join("log");

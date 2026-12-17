@@ -10,6 +10,7 @@ mod advise;
 mod apt;
 mod agent;
 mod agentcfg;
+mod cgroup;
 mod jobhook;
 mod kvm;
 mod mcp;
