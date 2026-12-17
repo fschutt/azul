@@ -149,29 +149,59 @@ impl Budget {
         self.recent(now).len() as u32
     }
 
-    /// Whether one more call may be made now.
+    /// Whether one more call fits in the hour. The answer is for a look: `spend_if_room` is the check that counts.
     pub fn room(&self, now: u64) -> Result<(), String> {
         let recent = self.recent(now);
         if (recent.len() as u32) < self.limit {
             return Ok(());
         }
+        Err(self.full(&recent, now))
+    }
+
+    fn full(&self, recent: &[u64], now: u64) -> String {
         let oldest = recent.iter().min().copied().unwrap_or(now);
-        Err(format!(
-            "AzCI made {} calls to GitHub for this node in the last hour and the limit is {} (calls_per_hour; the login has 5000 an hour, shared with every program that uses it). The oldest call leaves the hour in {} s",
+        format!(
+            "AzCI made {} calls to GitHub for this node in the last hour and the limit is {} (calls_per_hour; the login has 5000 an hour, shared with every program that uses it). The oldest call leaves the hour in {} s.",
             recent.len(),
             self.limit,
             (oldest + HOUR_S).saturating_sub(now)
-        ))
+        )
     }
 
-    pub fn spend(&self, now: u64, calls: u32) -> Result<(), String> {
+    /// Takes `calls` calls from the hour when one more call fits: the check and the write happen under one lock, so that two processes that
+    /// look at the same moment leave the last call to one of them. It runs ahead of the call that it counts.
+    pub fn spend_if_room(&self, now: u64, calls: u32) -> Result<(), String> {
         crate::fsio::locked(&self.file, || {
             let mut lines = self.recent(now);
-            lines.extend(std::iter::repeat(now).take(calls as usize));
-            let text: String = lines.iter().map(|t| format!("{t}\n")).collect();
-            crate::fsio::write_whole(&self.file, &text)
+            if (lines.len() as u32) >= self.limit {
+                return Err(self.full(&lines, now));
+            }
+            lines.extend(std::iter::repeat_n(now, calls as usize));
+            write_counter(&self.file, &lines.iter().map(|t| format!("{t}\n")).collect::<String>())
         })
     }
+
+    /// Gives back `calls` calls that `spend_if_room` took at the second given: an answer that is read from the cache is free.
+    pub fn refund(&self, now: u64, calls: u32) -> Result<(), String> {
+        crate::fsio::locked(&self.file, || {
+            let mut lines = self.recent(now);
+            for _ in 0..calls {
+                match lines.iter().position(|t| *t == now) {
+                    Some(at) => {
+                        lines.remove(at);
+                    }
+                    None => break,
+                }
+            }
+            write_counter(&self.file, &lines.iter().map(|t| format!("{t}\n")).collect::<String>())
+        })
+    }
+}
+
+/// Writes a counter file whole and makes its data durable, so that a power loss leaves the old counter or the new one in full.
+fn write_counter(file: &Path, text: &str) -> Result<(), String> {
+    crate::fsio::write_whole(file, text)?;
+    fs::File::open(file).and_then(|opened| opened.sync_all()).map_err(|e| crate::fsio::io_error(file, &e))
 }
 
 /// The runs this node started and has not seen end: `<run id> <second it began>`.
@@ -206,20 +236,44 @@ impl Running {
         if count < self.most {
             return Ok(());
         }
-        Err(format!("{count} runs of this node are in flight and `parallel` is {}: wait for one (azci forge wait) first", self.most))
+        Err(self.full(count))
+    }
+
+    fn full(&self, count: u32) -> String {
+        format!("{count} runs of this node are in flight and `parallel` is {}: wait for one (azci forge wait) first", self.most)
     }
 
     fn write(&self, entries: &[(u64, u64)]) -> Result<(), String> {
         let text: String = entries.iter().map(|(id, began)| format!("{id} {began}\n")).collect();
-        crate::fsio::write_whole(&self.file, &text)
+        write_counter(&self.file, &text)
     }
 
-    pub fn add(&self, id: u64, now: u64) -> Result<(), String> {
+    /// Takes a place for a run that is about to start: the count and the write happen under one lock, so that two processes that look at the
+    /// same moment leave the last place to one of them. `held` stands for the run until `settle` puts its id there.
+    pub fn hold(&self, held: u64, now: u64) -> Result<(), String> {
         crate::fsio::locked(&self.file, || {
             let mut entries = self.entries(now);
+            entries.retain(|(id, _)| *id != held);
+            if entries.len() as u32 >= self.most {
+                return Err(self.full(entries.len() as u32));
+            }
+            entries.push((held, now));
+            self.write(&entries)
+        })
+    }
+
+    /// Puts the id of a run in the list, in the place that `hold` took for it.
+    pub fn settle(&self, held: Option<u64>, id: u64, now: u64) -> Result<(), String> {
+        crate::fsio::locked(&self.file, || {
+            let mut entries = self.entries(now);
+            entries.retain(|(there, _)| *there != id && Some(*there) != held);
             entries.push((id, now));
             self.write(&entries)
         })
+    }
+
+    pub fn add(&self, id: u64, now: u64) -> Result<(), String> {
+        self.settle(None, id, now)
     }
 
     pub fn remove(&self, id: u64, now: u64) {
@@ -595,7 +649,7 @@ impl<'a> Github<'a> {
     /// A GET with the ETag of the last answer. A 304 is read from the cache and costs nothing; every other answer is counted.
     fn cond_get(&self, endpoint: &str) -> Result<String, String> {
         let now = (self.clock)();
-        self.budget.room(now)?;
+        self.budget.spend_if_room(now, 1)?;
         let key = cache_key(endpoint);
         let etag_file = self.cache.join(format!("{key}.etag"));
         let body_file = self.cache.join(format!("{key}.body"));
@@ -606,9 +660,9 @@ impl<'a> Github<'a> {
         };
         let reply = self.gh.get(endpoint, etag.as_deref())?;
         if reply.status == 304 {
+            self.budget.refund(now, 1)?;
             return fs::read_to_string(&body_file).map_err(|e| format!("{}: {e}", body_file.display()));
         }
-        self.budget.spend(now, 1)?;
         match (reply.status, &reply.etag) {
             (200, Some(etag)) => {
                 fs::create_dir_all(&self.cache).map_err(|e| format!("{}: {e}", self.cache.display()))?;
@@ -649,8 +703,12 @@ impl Forge for Github<'_> {
     fn dispatch(&self, request: &Request) -> Result<Handle, String> {
         check_request(request)?;
         let now = (self.clock)();
-        self.running.room(now)?;
-        self.budget.room(now)?;
+        let held = u64::MAX - u64::from(std::process::id());
+        self.running.hold(held, now)?;
+        if let Err(why) = self.budget.spend_if_room(now, 1) {
+            self.running.remove(held, now);
+            return Err(why);
+        }
         let tag = format!("r{now}{}", std::process::id());
         let mut inputs = vec![
             ("ref".to_string(), request.reference.clone()),
@@ -665,8 +723,10 @@ impl Forge for Github<'_> {
         if !request.lineage.is_empty() {
             inputs.push(("lineage".to_string(), request.lineage.clone()));
         }
-        self.gh.dispatch(&self.node.repo, &self.node.workflow, &self.node.branch, &inputs)?;
-        self.budget.spend(now, 1)?;
+        if let Err(why) = self.gh.dispatch(&self.node.repo, &self.node.workflow, &self.node.branch, &inputs) {
+            self.running.remove(held, now);
+            return Err(why);
+        }
         let endpoint = format!("repos/{}/actions/workflows/{}/runs?per_page=30", self.node.repo, self.node.workflow);
         let mut failed = 0;
         for attempt in 0..TRIES_TO_FIND {
@@ -676,7 +736,7 @@ impl Forge for Github<'_> {
             match self.cond_get(&endpoint) {
                 Ok(body) => {
                     if let Some(id) = find_by_tag(&body, &tag) {
-                        self.running.add(id, now)?;
+                        self.running.settle(Some(held), id, now)?;
                         return Ok(Handle { id, url: format!("https://github.com/{}/actions/runs/{id}", self.node.repo) });
                     }
                 }
@@ -730,17 +790,15 @@ impl Forge for Github<'_> {
         let body = self.cond_get(&format!("repos/{}/actions/runs/{}/jobs", self.node.repo, handle.id))?;
         let job = job_id(&body).ok_or_else(|| format!("run {} has no job yet", handle.id))?;
         let now = (self.clock)();
-        self.budget.room(now)?;
-        self.budget.spend(now, 2)?;
+        self.budget.spend_if_room(now, 2)?;
         let raw = self.gh.logs(&format!("repos/{}/actions/jobs/{job}/logs", self.node.repo))?;
         Ok(clean_log(&raw, lines))
     }
 
     fn fetch(&self, handle: &Handle, dir: &Path) -> Result<(), String> {
         let now = (self.clock)();
-        self.budget.room(now)?;
         // the list of the artifacts and one download for each
-        self.budget.spend(now, 3)?;
+        self.budget.spend_if_room(now, 3)?;
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.gh.download(&self.node.repo, handle.id, dir)
     }
@@ -752,8 +810,7 @@ impl Forge for Github<'_> {
             Target::Run(id) => format!("repos/{}/actions/runs/{id}", self.node.repo),
         };
         let now = (self.clock)();
-        self.budget.room(now)?;
-        self.budget.spend(now, 1)?;
+        self.budget.spend_if_room(now, 1)?;
         self.gh.delete(&endpoint)?;
         if let Target::Run(id) = target {
             self.running.remove(*id, now);

@@ -36,6 +36,8 @@ struct FakeGh {
     deleted: RefCell<Vec<String>>,
     downloaded: RefCell<Vec<(String, u64)>>,
     logs: String,
+    /// The reason that a dispatch fails with, when it fails.
+    dispatch_fails: RefCell<Option<String>>,
 }
 
 impl FakeGh {
@@ -63,7 +65,10 @@ impl Gh for FakeGh {
 
     fn dispatch(&self, repo: &str, workflow: &str, branch: &str, inputs: &[(String, String)]) -> Result<(), String> {
         self.dispatched.borrow_mut().push((repo.to_string(), workflow.to_string(), branch.to_string(), inputs.to_vec()));
-        Ok(())
+        match self.dispatch_fails.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
     }
 
     fn download(&self, repo: &str, run: u64, _dir: &Path) -> Result<(), String> {
@@ -155,8 +160,8 @@ fn calls_are_counted_for_an_hour_and_the_limit_refuses_the_next() {
     let budget = Budget::of(&store, &node);
     assert_eq!(budget.used(1000), 0);
     budget.room(1000).unwrap();
-    budget.spend(1000, 2).unwrap();
-    budget.spend(1100, 1).unwrap();
+    budget.spend_if_room(1000, 2).unwrap();
+    budget.spend_if_room(1100, 1).unwrap();
     assert_eq!(budget.used(1200), 3);
     let why = budget.room(1200).unwrap_err();
     assert!(why.contains("3 calls") && why.contains("limit is 3") && why.contains("calls_per_hour"), "{why}");
@@ -180,7 +185,7 @@ fn two_threads_that_spend_calls_and_add_runs_at_once_lose_none_of_them() {
                 let budget = Budget::of(store, node);
                 let running = Running::of(store, node);
                 for call in 0..150u64 {
-                    budget.spend(1000, 1).unwrap();
+                    budget.spend_if_room(1000, 1).unwrap();
                     running.add(turn * 1000 + call, 1000).unwrap();
                 }
             });
@@ -191,6 +196,50 @@ fn two_threads_that_spend_calls_and_add_runs_at_once_lose_none_of_them() {
     let folder = dir_of(&store, &node.name);
     let names: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
+}
+
+#[test]
+fn two_threads_that_look_at_the_last_calls_at_once_take_each_call_once() {
+    let dir = scratch("budget-last");
+    let store = Store { root: dir };
+    let mut node = node();
+    node.calls_per_hour = 5;
+    node.parallel = 3;
+    let taken = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4u64)
+            .map(|turn| {
+                let (store, node) = (&store, &node);
+                scope.spawn(move || {
+                    let (budget, running) = (Budget::of(store, node), Running::of(store, node));
+                    let calls = (0..10).filter(|_| budget.spend_if_room(1000, 1).is_ok()).count();
+                    let places = (0..10u64).filter(|n| running.hold(turn * 100 + n, 1000).is_ok()).count();
+                    (calls, places)
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1))
+    });
+    assert_eq!(taken, (5, 3), "the hour holds five calls and the node three runs, whoever asks");
+    assert_eq!(Budget::of(&store, &node).used(1001), 5);
+    assert_eq!(Running::of(&store, &node).count(1001), 3);
+}
+
+#[test]
+fn a_held_place_becomes_the_run_and_a_dispatch_that_fails_gives_it_back() {
+    let dir = scratch("held-place");
+    let mut node = node();
+    node.parallel = 1;
+    let gh = FakeGh::default();
+    let github = github(&dir, &node, &gh);
+    github.running.hold(9, fixed_clock()).unwrap();
+    assert!(github.running.hold(10, fixed_clock()).unwrap_err().contains("`parallel` is 1"));
+    github.running.settle(Some(9), 77, fixed_clock()).unwrap();
+    assert_eq!(github.running.count(fixed_clock()), 1);
+    github.running.remove(77, fixed_clock());
+    *gh.dispatch_fails.borrow_mut() = Some("GitHub answered 422".to_string());
+    assert_eq!(github.dispatch(&request()).unwrap_err(), "GitHub answered 422");
+    assert_eq!(github.running.count(fixed_clock()), 0, "the place of the failed dispatch is free");
+    assert_eq!(github.budget.used(fixed_clock()), 1, "the call that GitHub answered counts");
 }
 
 #[test]
@@ -340,7 +389,7 @@ fn a_dispatch_over_the_hourly_limit_makes_no_call() {
     node.calls_per_hour = 2;
     let gh = FakeGh::default();
     let github = github(&dir, &node, &gh);
-    github.budget.spend(fixed_clock() - 10, 2).unwrap();
+    github.budget.spend_if_room(fixed_clock() - 10, 2).unwrap();
     let why = github.dispatch(&request()).unwrap_err();
     assert!(why.contains("calls_per_hour"), "{why}");
     assert!(gh.dispatched.borrow().is_empty());
