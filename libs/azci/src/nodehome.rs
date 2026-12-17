@@ -16,11 +16,18 @@ pub fn node_dir_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Stri
     if let Some(home) = var("AZCI_HOME") {
         return Ok(absolute(home, "AZCI_HOME")?.join("node"));
     }
-    let home = var("HOME");
-    #[cfg(windows)]
-    let home = home.or_else(|| var("USERPROFILE"));
-    let home = home.ok_or("HOME is not set: set AZCI_HOME")?;
-    Ok(PathBuf::from(home).join(".azlin").join("ci"))
+    let home = home_folder_in(get).ok_or("HOME is not set: set AZCI_HOME")?;
+    Ok(home.join(".azlin").join("ci"))
+}
+
+/// The home folder of the person, from a way to read the variables: `HOME`, else `USERPROFILE`.
+pub fn home_folder_in(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"].iter().find_map(|name| get(name).filter(|v| !v.is_empty())).map(PathBuf::from)
+}
+
+/// [`home_folder_in`] for this process.
+pub fn home_folder() -> Option<PathBuf> {
+    home_folder_in(&|name| std::env::var(name).ok())
 }
 
 /// The node folder of this process.

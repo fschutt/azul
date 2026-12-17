@@ -352,7 +352,7 @@ enum Where {
 
 /// The key of the person in the folder of ssh, as the program looks for it.
 fn default_key() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).ok_or("the folder of the person is unknown; name the key with --key FILE")?;
+    let home = crate::nodehome::home_folder().ok_or("the folder of the person is unknown; name the key with --key FILE")?;
     ["id_ed25519", "id_ecdsa", "id_rsa"]
         .iter()
         .map(|name| home.join(".ssh").join(name))

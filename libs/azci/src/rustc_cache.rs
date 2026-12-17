@@ -598,10 +598,8 @@ fn run_text(program: &str, args: &[&str]) -> Result<String, String> {
 
 fn cargo_home(env: &[(String, String)]) -> String {
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-    let home = get("HOME");
-    #[cfg(windows)]
-    let home = home.or_else(|| get("USERPROFILE"));
-    get("CARGO_HOME").or_else(|| home.map(|h| format!("{h}/.cargo"))).unwrap_or_default()
+    let home = crate::nodehome::home_folder_in(&get);
+    get("CARGO_HOME").or_else(|| home.map(|h| format!("{}/.cargo", h.display()))).unwrap_or_default()
 }
 
 /// The folder of the build, `<target>/<profile>`, from the out folder of a unit: that is `deps` in it, or, in the layout of

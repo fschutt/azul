@@ -234,7 +234,7 @@ pub fn status_line(manager: Manager, unit: &Unit, state: &State) -> String {
 // this machine, for real
 
 fn user_home() -> Result<PathBuf, String> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| "no home folder".to_string())
+    crate::nodehome::home_folder().ok_or_else(|| "no home folder".to_string())
 }
 
 fn user_name() -> Option<String> {

@@ -678,10 +678,7 @@ impl Effects for Real {
         let base = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
             Some(dir) => PathBuf::from(dir),
             None => {
-                let home = std::env::var_os("HOME");
-                #[cfg(windows)]
-                let home = home.or_else(|| std::env::var_os("USERPROFILE"));
-                PathBuf::from(home?).join(".claude")
+                crate::nodehome::home_folder()?.join(".claude")
             }
         };
         let mut latest: Option<u64> = None;

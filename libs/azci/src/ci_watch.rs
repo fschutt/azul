@@ -985,7 +985,7 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
 }
 
 fn home_dir() -> Result<PathBuf, String> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| "no home folder".to_string())
+    crate::nodehome::home_folder().ok_or_else(|| "no home folder".to_string())
 }
 
 /// The one line that says what was installed, which port it opens (none) and how to take it away.

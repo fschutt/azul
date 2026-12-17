@@ -348,7 +348,7 @@ impl Store {
                 return Ok(data.join("AzCI"));
             }
         }
-        let home = var("HOME").ok_or("HOME is not set: set AZCI_HOME")?;
+        let home = crate::nodehome::home_folder().ok_or("HOME is not set: set AZCI_HOME")?;
         let root = if cfg!(target_os = "macos") {
             home.join("Library/Application Support/AzCI")
         } else {

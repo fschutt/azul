@@ -121,3 +121,17 @@ fn a_node_folder_that_a_variable_names_leaves_the_folder_above_it_to_its_owner()
     assert_eq!(default_parent_in(&env(&[("AZCI_NODE_HOME", "/n/azci"), ("HOME", "/users/me")])), None);
     assert_eq!(default_parent_in(&env(&[("AZCI_HOME", ""), ("HOME", "/users/me")])), Some(Path::new("/users/me").join(".azlin")));
 }
+
+#[test]
+fn the_home_folder_is_home_and_then_userprofile() {
+    assert_eq!(home_folder_in(&env(&[("HOME", "/users/me")])), Some(std::path::PathBuf::from("/users/me")));
+    assert_eq!(home_folder_in(&env(&[("USERPROFILE", "/users/you")])), Some(std::path::PathBuf::from("/users/you")));
+    assert_eq!(home_folder_in(&env(&[("HOME", "/users/me"), ("USERPROFILE", "/users/you")])), Some(std::path::PathBuf::from("/users/me")));
+}
+
+#[test]
+fn an_empty_home_variable_is_skipped_and_an_absent_one_answers_none() {
+    assert_eq!(home_folder_in(&env(&[("HOME", ""), ("USERPROFILE", "/users/you")])), Some(std::path::PathBuf::from("/users/you")));
+    assert_eq!(home_folder_in(&env(&[("HOME", "")])), None);
+    assert_eq!(home_folder_in(&env(&[])), None);
+}
