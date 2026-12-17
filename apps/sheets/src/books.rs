@@ -19,7 +19,7 @@ use std::{
 use azul::widgets::CellGridView;
 use azul_appkit::docs::{self, DocRow, DocSync};
 
-use crate::{worker::EngineMsg, AppState, DocInfo, Pending, ViewCache};
+use crate::{chart_history::History, charts::ChartSpec, page_layout::ViewMode, worker::EngineMsg, AppState, DocInfo, Pending, ViewCache};
 
 /// The most renames (Save As) kept for the replies that are still on their way under an old id.
 const MAX_RENAMES: usize = 32;
@@ -63,6 +63,18 @@ pub struct Book {
     pub blank: bool,
     /// The number of the last message that changed it (a save covers the changes sent before it, not the ones after).
     pub last_change: u64,
+    /// Its charts (saved in its sidecar).
+    pub charts: Vec<ChartSpec>,
+    /// The steps of Undo and Redo that concern its charts.
+    pub chart_log: History,
+    /// The chart whose view is open.
+    pub chart_open: Option<u32>,
+    /// What is typed in the data range of the open chart's view.
+    pub chart_range: Option<String>,
+    /// The worksheet whose quick actions are open.
+    pub sheet_menu: Option<u32>,
+    /// How it is shown: the flow or the pages.
+    pub view_mode: ViewMode,
 }
 
 impl Book {
@@ -92,6 +104,12 @@ impl Book {
             saving: 0,
             blank: true,
             last_change: 0,
+            charts: Vec::new(),
+            chart_log: History::default(),
+            chart_open: None,
+            chart_range: None,
+            sheet_menu: None,
+            view_mode: ViewMode::Flow,
         }
     }
 }
@@ -116,6 +134,12 @@ impl AppState {
         std::mem::swap(&mut self.saving, &mut other.saving);
         std::mem::swap(&mut self.blank, &mut other.blank);
         std::mem::swap(&mut self.last_change, &mut other.last_change);
+        std::mem::swap(&mut self.charts, &mut other.charts);
+        std::mem::swap(&mut self.chart_log, &mut other.chart_log);
+        std::mem::swap(&mut self.chart_open, &mut other.chart_open);
+        std::mem::swap(&mut self.chart_range, &mut other.chart_range);
+        std::mem::swap(&mut self.sheet_menu, &mut other.sheet_menu);
+        std::mem::swap(&mut self.view_mode, &mut other.view_mode);
     }
 
     /// The workbook `id` is open (on screen or parked).

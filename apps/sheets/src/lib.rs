@@ -34,6 +34,7 @@
 pub mod args;
 pub mod books;
 pub mod chart_data;
+pub mod chart_history;
 pub mod charts;
 pub mod conditional_panel;
 pub mod csv_tsv;
@@ -52,6 +53,7 @@ mod l10n;
 mod l10n_tests;
 pub mod model;
 pub mod ops;
+pub mod page_layout;
 pub mod refs;
 pub mod sample;
 pub mod storage;
@@ -59,6 +61,7 @@ mod ui_chart;
 mod ui_commands;
 mod ui_frame;
 mod ui_location;
+mod ui_pages;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
@@ -86,7 +89,7 @@ use azul::{
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
     dialog::{FileDialog, FileOpenResult},
-    dom::{AttributeType, LifecycleEvent, VirtualKeyCode},
+    dom::{AccessibilityInfo, AccessibilityRole, AttributeType, LifecycleEvent, VirtualKeyCode},
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
     pdf::Pdf,
     prelude::*,
@@ -150,7 +153,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 /// The keys AzSheets answers, as the settings page lists them (`Mod` = Cmd
 /// on macOS, Ctrl elsewhere). The window's and the grid's handlers are the
 /// ones that act; this table is what they do.
-pub const SHORTCUTS: [Shortcut; 24] = [
+pub const SHORTCUTS: [Shortcut; 25] = [
     Shortcut::new("azsheets-shortcuts-file", "Mod+S", "azsheets-shortcut-save"),
     Shortcut::new("azsheets-shortcuts-file", "Mod+O", "azsheets-open-workbook"),
     Shortcut::new("azsheets-shortcuts-file", "Mod+N", "azsheets-shortcut-new"),
@@ -173,6 +176,7 @@ pub const SHORTCUTS: [Shortcut; 24] = [
     Shortcut::new("azsheets-shortcuts-move", "PageUp / PageDown", "azsheets-shortcut-screen"),
     Shortcut::new("azsheets-shortcuts-select", "Mod+A", "azsheets-shortcut-select-sheet"),
     Shortcut::new("azsheets-shortcuts-sheets", "Mod+PageDown / Mod+PageUp", "azsheets-shortcut-next-sheet"),
+    Shortcut::new("azsheets-shortcuts-sheets", "Shift+F10", "azsheets-shortcut-sheet-menu"),
     Shortcut::new("azsheets-shortcuts-select", "Shift+Space / Ctrl+Space", "azsheets-shortcut-select-row-column"),
     Shortcut::new("azsheets-shortcuts-formulas", "F9", "azsheets-shortcut-calculate"),
 ];
@@ -237,6 +241,8 @@ pub enum Pending {
     Exported,
     /// `Reply::saved` is the workbook as a file for the person to save where they choose, under this name.
     Copy(String),
+    /// The command makes a sheet that is shown as soon as it is there: when the engine refuses it, the sheet shown is this one again.
+    Show(u32),
 }
 
 /// The workbook on screen.
@@ -418,8 +424,18 @@ pub struct AppState {
     pub renamed: Vec<(String, String)>,
     /// The size the person dragged the pane to (0: the default).
     pub pane_size: f32,
-    /// What the person chose in the chart pane.
-    pub chart: ui_chart::ChartDraft,
+    /// The charts anchored in the workbook (saved in its sidecar).
+    pub charts: Vec<charts::ChartSpec>,
+    /// The steps of Undo and Redo that concern the charts ([`chart_history`]).
+    pub chart_log: chart_history::History,
+    /// The charts as they were when the pointer took a chart up, while it is moved or sized (one step of the history for the whole drag).
+    pub chart_drag: Option<Vec<charts::ChartSpec>>,
+    /// The chart whose view is open: in the sidebar of a desktop, in the drawer of a phone.
+    pub chart_open: Option<u32>,
+    /// What is typed in the data range of the open chart's view, while it is edited.
+    pub chart_range: Option<String>,
+    /// How the workbook is shown: the flow (the grid, the default) or the pages of the report side by side.
+    pub view_mode: page_layout::ViewMode,
 }
 
 /// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
@@ -509,7 +525,61 @@ impl AppState {
             sheet_menu: None,
             renamed: Vec::new(),
             pane_size: 0.0,
-            chart: ui_chart::ChartDraft::default(),
+            charts: Vec::new(),
+            chart_log: chart_history::History::default(),
+            chart_drag: None,
+            chart_open: None,
+            chart_range: None,
+            view_mode: page_layout::ViewMode::Flow,
+        }
+    }
+
+    /// Runs `change` on the charts. A change that left them different is a step of the history of the charts (Undo takes it back) and
+    /// the workbook has unwritten changes.
+    pub(crate) fn edit_charts<R>(&mut self, change: impl FnOnce(&mut Vec<charts::ChartSpec>) -> R) -> R {
+        let before = self.charts.clone();
+        let result = change(&mut self.charts);
+        if self.charts != before {
+            self.doc.dirty = true;
+            self.blank = false;
+            self.chart_log.charts_step(before, self.charts.clone());
+        }
+        result
+    }
+
+    /// An Undo or a Redo is about to be sent: the history of the charts takes its step, which puts the charts back (or forward) when
+    /// the step moved them. `false` when the step was one of the charts alone and the engine is not to be asked. Any other command: `true`.
+    pub(crate) fn chart_turn(&mut self, command: &Command) -> bool {
+        let turn = match command {
+            Command::Undo => self.chart_log.undo(),
+            Command::Redo => self.chart_log.redo(),
+            _ => return true,
+        };
+        if let Some(charts) = turn.charts {
+            set_charts(self, charts);
+        }
+        turn.engine
+    }
+
+    /// The message `self.seq` is on its way and makes `steps` steps of the engine's undo stack; when it moves the charts (`edit`) they
+    /// follow now, and the history keeps the charts as they were.
+    pub(crate) fn charts_follow(&mut self, steps: usize, edit: Option<charts::Edit>) {
+        if steps == 0 {
+            return;
+        }
+        let before = self.charts.clone();
+        if let Some(edit) = edit {
+            charts::shift_all(&mut self.charts, edit);
+            forget_closed_chart(self);
+        }
+        self.chart_log.engine_steps(self.seq, steps, &before, &self.charts);
+    }
+
+    /// The engine refused message `seq`: the charts it moved come back, when no other change touched them since.
+    pub(crate) fn charts_refused(&mut self, seq: u64) {
+        if let Some(back) = self.chart_log.rejected(seq, &self.charts) {
+            self.charts = back;
+            forget_closed_chart(self);
         }
     }
 
@@ -574,6 +644,13 @@ impl AppState {
             snap.frozen,
             snap.extent,
         );
+        if self.view_mode == page_layout::ViewMode::Pages {
+            // the pages show the whole sheet (to the limits of the page view), not the window of a grid
+            row_spans.push((1, snap.extent.0.clamp(1, page_layout::FETCH_ROWS)));
+            column_spans.push((1, snap.extent.1.clamp(1, page_layout::FETCH_COLUMNS)));
+            row_spans = model::merge(row_spans);
+            column_spans = model::merge(column_spans);
+        }
         ViewRequest {
             sheet: self.sheet,
             rows: row_spans,
@@ -896,6 +973,13 @@ fn send(
         s.message = t("azsheets-engine-not-running");
         return;
     };
+    // Undo and Redo ask the history of the charts first: a step of the charts alone is taken back here and the engine is not asked
+    if !s.chart_turn(&command) {
+        return;
+    }
+    // what the engine's steps and the charts have to know of this command once it is on its way
+    let steps = engine_steps(&command);
+    let edit = chart_edit(&command, s.cache.snapshot.sheets.len());
     s.seq += 1;
     // a save or an export takes a while on the engine's thread, and so may an edit of a heavy workbook (every edit calculates the whole
     // of it): the message bar says so until the message is answered, an edit only when it takes longer than a second
@@ -924,6 +1008,9 @@ fn send(
     }
     s.in_flight += 1;
     s.pending.insert(s.seq, pending);
+    // The charts are anchored to cells: rows and columns inserted or deleted, a sheet deleted, moved or copied move them with it. The
+    // message is in order with the ones before it, so the charts follow at once; a reply that refuses it puts them back.
+    s.charts_follow(steps, edit);
     info.add_thread(
         ThreadId::unique(),
         Thread::create(
@@ -940,32 +1027,80 @@ fn send(
 
 /// `send` for a command with no extras and no post step.
 fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command) {
+    run_with(info, app, s, command, Pending::Other);
+}
+
+/// `run` for a command whose reply is for something (`pending`).
+fn run_with(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command, pending: Pending) {
     // what is typed or pasted into a cell is held to the limits, and the message bar says so
     let (command, cut) = limits::capped(command);
     if let Some(cut) = cut {
         s.message = t_args(cut.key(), &[("max", Arg::from(cut.max()))]);
     }
-    // the charts are anchored to cells: rows and columns inserted or deleted move them with their cells
-    if let Some(edit) = chart_edit(&command) {
-        charts::shift_all(&mut s.charts, edit);
-    }
     let changes = !matches!(command, Command::Fetch | Command::Save | Command::ExportCsv { .. });
     if changes {
-        send_changing(info, app, s, command, Pending::Other, Post::None);
+        send_changing(info, app, s, command, pending, Post::None);
     } else {
-        send(info, app, s, command, Pending::Other, Post::None);
+        send(info, app, s, command, pending, Post::None);
     }
 }
 
-/// What the charts have to follow in `command`: rows or columns inserted or deleted.
-fn chart_edit(command: &Command) -> Option<charts::Edit> {
+/// What the charts have to follow in `command`: rows or columns inserted or deleted, a sheet deleted, moved or copied (`sheets` sheets
+/// are in the workbook now, so a copy is the one at that number).
+fn chart_edit(command: &Command, sheets: usize) -> Option<charts::Edit> {
     Some(match *command {
         Command::InsertRows { sheet, row, count } => charts::Edit::InsertRows { sheet, at: row, count },
         Command::DeleteRows { sheet, row, count } => charts::Edit::DeleteRows { sheet, at: row, count },
         Command::InsertColumns { sheet, column, count } => charts::Edit::InsertColumns { sheet, at: column, count },
         Command::DeleteColumns { sheet, column, count } => charts::Edit::DeleteColumns { sheet, at: column, count },
+        Command::DeleteSheet { sheet } => charts::Edit::SheetDeleted { sheet },
+        Command::MoveSheet { sheet, to } => charts::Edit::SheetMoved { from: sheet, to },
+        Command::DuplicateSheet { sheet } => charts::Edit::SheetCopied { from: sheet, to: u32::try_from(sheets).unwrap_or(u32::MAX) },
         _ => return None,
     })
+}
+
+/// How many steps of its own undo stack the engine makes for `command`: none for what changes no cell and for the commands that start
+/// the workbook over, one for a change, and one for each area of a command that works on areas one by one.
+fn engine_steps(command: &Command) -> usize {
+    match command {
+        Command::Fetch
+        | Command::Save
+        | Command::ExportCsv { .. }
+        | Command::Find { .. }
+        | Command::SumRange { .. }
+        | Command::Evaluate
+        | Command::Undo
+        | Command::Redo
+        | Command::New { .. }
+        | Command::Load { .. }
+        | Command::Sample => 0,
+        Command::Clear { areas } | Command::ClearFormats { areas } | Command::Styles { areas, .. } => areas.len(),
+        _ => 1,
+    }
+}
+
+/// The charts are these now (Undo or Redo put them back): the workbook has unwritten changes, and the view of a chart that is gone closes.
+fn set_charts(s: &mut AppState, charts: Vec<charts::ChartSpec>) {
+    s.charts = charts;
+    s.doc.dirty = true;
+    s.blank = false;
+    forget_closed_chart(s);
+}
+
+/// The chart view closes when its chart is not there any more.
+fn forget_closed_chart(s: &mut AppState) {
+    let Some(id) = s.chart_open else {
+        return;
+    };
+    if charts::find(&s.charts, id).is_some() {
+        return;
+    }
+    s.chart_open = None;
+    s.chart_range = None;
+    if s.panel == Panel::Chart {
+        s.panel = Panel::None;
+    }
 }
 
 /// Whether a workbook still has unwritten changes after the save whose message was number `save_seq` was written: the save covers the
@@ -1053,7 +1188,11 @@ fn apply_reply(
     );
     match &reply.result {
         Ok(()) => {}
-        Err(e) => s.message = t_text(&engine::error_text(e)),
+        Err(e) => {
+            s.message = t_text(&engine::error_text(e));
+            // a command the engine refused moved no cell: the charts it moved on its way come back
+            s.charts_refused(reply.seq);
+        }
     }
     match io {
         Some(Ok(text)) => match pending {
@@ -1164,8 +1303,9 @@ fn apply_reply(
             Some(bytes) => azul_appkit::share::save_copy(name, XLSX_MIME, bytes, app.clone(), on_copy_saved),
             None => s.message = t("azsheets-copy-failed"),
         },
-        Pending::Other | Pending::Saved | Pending::Exported => {}
+        Pending::Other | Pending::Saved | Pending::Exported | Pending::Show(_) => {}
     }
+    let refused = reply.result.is_err();
     // The answer to a load is the finished workbook: it is shown although the views asked for while it loaded (the first picture) carry
     // higher numbers.
     let loaded = matches!(pending, Pending::Opened { .. });
@@ -1181,6 +1321,11 @@ fn apply_reply(
         }
         s.cache = Arc::new(ViewCache::of(snapshot));
         announce(s);
+    }
+    if let (Pending::Show(back), true) = (&pending, refused) {
+        // the sheet that was to be shown is not there: the one that was shown stays
+        s.sheet = *back;
+        s.view = CellGridView::create();
     }
     fetch_if_needed(info, app, s);
 }
@@ -1608,8 +1753,11 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     s.charts = sidecar.charts.clone();
     s.charts.truncate(charts::MAX_CHARTS);
+    s.chart_log.clear();
     s.chart_open = None;
     s.chart_range = None;
+    s.sheet_menu = None;
+    s.view_mode = page_layout::ViewMode::Flow;
     s.screen = Screen::Workbook;
     let active = to_cell(CellAddr::new(sidecar.sheet, sidecar.active.0.max(1), sidecar.active.1.max(1)));
     go_to(s, sidecar.sheet, CellGridRange { first: active, last: active });
@@ -1913,6 +2061,8 @@ pub enum Action {
     MergeCenter,
     /// The Conditional Formatting panel.
     Conditional,
+    /// Shows the workbook as the flow (the grid) or as the pages of the report.
+    SetViewMode(page_layout::ViewMode),
     Undo,
     Redo,
     Paste,
@@ -2265,6 +2415,13 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
                 ])],
             ),
             group(
+                "azsheets-group-views",
+                [page_layout::ViewMode::Flow, page_layout::ViewMode::Pages]
+                    .into_iter()
+                    .map(|mode| large_toggle(app, mode.icon(), mode.key(), Action::SetViewMode(mode), s.view_mode == mode))
+                    .collect(),
+            ),
+            group(
                 "azsheets-window",
                 vec![
                     large(app, "view_compact", "azsheets-freeze-panes", Action::FreezePanes),
@@ -2487,7 +2644,10 @@ fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
     document.add_child(
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
-            .with_child(grid(s, app)),
+            .with_child(match s.view_mode {
+                page_layout::ViewMode::Flow => grid(s, app),
+                page_layout::ViewMode::Pages => ui_pages::strip(s, app),
+            }),
     );
     if let Some(d) = &s.format {
         document.add_child(format_dialog::dialog(d, app));
@@ -2543,10 +2703,19 @@ fn action_ref(app: &RefAny, action: Action) -> RefAny {
 /// message.
 fn message_bar(s: &AppState, app: &RefAny) -> Dom {
     let mut segments = job_ui::segments(&s.board, Some(job_hooks(app)));
+    let mut spoken = s.board.line().map(|line| job_ui::text(&line)).unwrap_or_default();
     if !s.message.is_empty() {
         segments.push(StatusBarSegment::create(AzString::from(s.message.as_str())));
+        if !spoken.is_empty() {
+            spoken.push_str(". ");
+        }
+        spoken.push_str(&s.message);
     }
-    StatusBar::create(segments).dom()
+    // a live region: a screen reader hears that a calculation or a save runs, and every message, as the bar shows it
+    StatusBar::create(segments).dom().with_accessibility_info(AccessibilityInfo {
+        is_live_region: true,
+        ..AccessibilityInfo::named(AzString::from(spoken), AccessibilityRole::StatusBar)
+    })
 }
 
 /// Whether the thin bar at the foot has something to say.
@@ -3290,16 +3459,19 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             },
         ),
         Action::InsertSheet => {
+            // the new sheet is asked for with the command; when the engine refuses it, the reply puts the sheet shown back
             let next = u32::try_from(s.cache.snapshot.sheets.len()).unwrap_or(0);
-            run(info, app, s, Command::AddSheet);
+            let back = s.sheet;
             s.sheet = next;
             s.view = CellGridView::create();
+            run_with(info, app, s, Command::AddSheet, Pending::Show(back));
         }
         Action::DuplicateSheet => {
             let next = u32::try_from(s.cache.snapshot.sheets.len()).unwrap_or(0);
-            run(info, app, s, Command::DuplicateSheet { sheet });
+            let back = s.sheet;
             s.sheet = next;
             s.view = CellGridView::create();
+            run_with(info, app, s, Command::DuplicateSheet { sheet }, Pending::Show(back));
         }
         Action::ToggleCollab => {
             let on = s.toggle_collab();
@@ -3468,6 +3640,10 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             run(info, app, s, Command::GridLines { sheet, show });
         }
         Action::Headings => s.show_headers = !s.show_headers,
+        Action::SetViewMode(mode) => {
+            s.view_mode = mode;
+            fetch_if_needed(info, app, s);
+        }
         Action::ZoomIn | Action::ZoomOut | Action::Zoom100 => {
             s.zoom = match action {
                 Action::ZoomIn => (s.zoom + 10).min(ZOOM_MAX),
@@ -3648,15 +3824,14 @@ fn set_chart_range(s: &mut AppState, text: &str) {
     let sheets = s.cache.snapshot.sheets.clone();
     let on = charts::find(&s.charts, id).map_or(s.sheet, |c| c.sheet);
     match parse_reference(text, &sheets, on) {
-        Some((sheet, range)) if sheet == on => {
-            if let Some(spec) = charts::find_mut(&mut s.charts, id) {
+        Some((sheet, range)) if sheet == on => s.edit_charts(|charts| {
+            if let Some(spec) = charts::find_mut(charts, id) {
                 spec.first_row = range.first.row.min(range.last.row) as i32 + 1;
                 spec.first_column = range.first.column.min(range.last.column) as i32 + 1;
                 spec.last_row = range.first.row.max(range.last.row) as i32 + 1;
                 spec.last_column = range.first.column.max(range.last.column) as i32 + 1;
-                s.doc.dirty = true;
             }
-        }
+        }),
         _ => s.message = t_args("azsheets-not-a-reference", &[("text", Arg::from(text))]),
     }
 }
@@ -3999,6 +4174,12 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     };
     s.sheet = 0;
     s.view = CellGridView::create();
+    s.charts.clear();
+    s.chart_log.clear();
+    s.chart_open = None;
+    s.chart_range = None;
+    s.sheet_menu = None;
+    s.view_mode = page_layout::ViewMode::Flow;
     s.screen = Screen::Workbook;
     s.panel = Panel::None;
     let command = if sample {
@@ -4130,6 +4311,12 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
                 }
             })
         }
+        // The menu of the sheet on screen (rename, duplicate, move, colour, delete): the key for what the pen of a sheet in the sidebar
+        // opens with the pointer.
+        Some(VirtualKeyCode::F10) if modifiers.shift => with_app(&mut data, &mut info, |info, app, s| {
+            let sheet = s.sheet;
+            ui_worksheet::open(info, app, s, sheet);
+        }),
         // F4 while a formula is being edited: the reference at the caret
         // cycles through $A$1, A$1, $A1, A1 (Excel).
         Some(VirtualKeyCode::F4) => with_app(&mut data, &mut info, |_, _, s| {

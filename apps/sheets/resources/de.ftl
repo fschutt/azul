@@ -368,3 +368,7 @@ azsheets-book-title = Mappe{ $n }
 azsheets-not-editing = Keine Zelle wird bearbeitet
 azsheets-search-name = Im Blatt suchen
 azsheets-quick-function = Funktion einfügen
+azsheets-page-caption = Seite { $n } von { $count }
+azsheets-group-views = Ansichten
+azsheets-flow-layout = Fließtext
+azsheets-page-layout = Seitenlayout

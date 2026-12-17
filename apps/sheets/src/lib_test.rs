@@ -157,3 +157,175 @@ fn a_save_is_a_job_that_leaves_the_board_when_its_message_is_answered() {
     assert_eq!(state.board.running(), 0);
     assert!(state.engine_jobs.is_empty());
 }
+
+#[test]
+fn the_grid_has_the_room_the_window_leaves_and_a_cell_far_down_is_in_view_and_selected() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    // a desktop window: the chrome above the grid is 136 px (measured); the grid reaches down to the lower edge of the window
+    s.window = (1280.0, 800.0);
+    assert!(s.grid_viewport_height() >= 800.0 - 136.0, "the viewport is never smaller than the room the grid has");
+    let (rows, _) = s.window_cells();
+    assert!(rows >= 34, "the rows of a 664 px grid at 20 px each: {rows}");
+    // a phone window has more chrome than the floor, so its viewport is larger than its grid
+    s.window = (412.0, 915.0);
+    assert!(s.grid_viewport_height() >= 915.0 - 200.0);
+    // scroll to row 200 and select a cell there
+    s.window = (1280.0, 800.0);
+    go_to(&mut s, 0, CellGridRange { first: cell(199, 2), last: cell(199, 2) });
+    assert_eq!(s.view.active, cell(199, 2), "the cell of row 200 is the active one");
+    assert_eq!(a1(s.active()), "C200");
+    assert!(
+        s.view.top_row <= 199 && 199 < s.view.top_row + u32::try_from(rows).unwrap_or(0),
+        "row 200 is in the window in view (top row {})",
+        s.view.top_row
+    );
+    assert!(
+        s.view_request().rows.iter().any(|(first, last)| *first <= 200 && 200 <= *last),
+        "the engine is asked for row 200"
+    );
+}
+
+#[test]
+fn the_page_view_asks_for_the_whole_sheet_and_the_flow_for_the_window_in_view() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    s.window = (1280.0, 800.0);
+    let snapshot = worker::Snapshot { extent: (4000, 12), ..worker::Snapshot::default() };
+    s.cache = Arc::new(ViewCache::of(snapshot));
+    let covers = |s: &AppState, row: i32| s.view_request().rows.iter().any(|(first, last)| *first <= row && row <= *last);
+    assert!(!covers(&s, 300), "the flow fetches the window and its overscan, not row 300 of a big sheet");
+    s.view_mode = page_layout::ViewMode::Pages;
+    assert!(covers(&s, 300), "the pages show every row of the sheet up to the limit of the page view");
+    assert!(s.view_request().columns.iter().any(|(first, last)| *first <= 12 && 12 <= *last));
+}
+
+fn state_with_chart_at(row: i32) -> AppState {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    charts::add(&mut s.charts, 0, (row, 2), (1, 1, 6, 3)).expect("room for a chart");
+    s
+}
+
+/// What `send` does for `command` once the engine has the message `seq`.
+fn on_its_way(s: &mut AppState, command: &Command, seq: u64) {
+    s.seq = seq;
+    s.charts_follow(engine_steps(command), chart_edit(command, 3));
+}
+
+#[test]
+fn rows_inserted_above_a_chart_move_it_and_undo_puts_it_back_and_redo_moves_it_again() {
+    let mut s = state_with_chart_at(8);
+    let insert = Command::InsertRows { sheet: 0, row: 2, count: 3 };
+    on_its_way(&mut s, &insert, 7);
+    assert_eq!(s.charts[0].row, 11, "the chart follows its cell");
+    assert!(s.chart_turn(&Command::Undo), "the engine takes its own step back");
+    assert_eq!(s.charts[0].row, 8, "and the chart is where it was");
+    assert!(s.chart_turn(&Command::Redo));
+    assert_eq!(s.charts[0].row, 11);
+}
+
+#[test]
+fn a_command_the_engine_refuses_leaves_the_charts_where_they_were() {
+    let mut s = state_with_chart_at(8);
+    let insert = Command::InsertRows { sheet: 0, row: 2, count: 3 };
+    on_its_way(&mut s, &insert, 7);
+    s.charts_refused(7);
+    assert_eq!(s.charts[0].row, 8);
+    s.charts_refused(7);
+    assert_eq!(s.charts[0].row, 8, "a second refusal of the same message leaves the chart where it is");
+    assert_eq!(s.chart_log.depth(), (0, 0));
+}
+
+#[test]
+fn a_refusal_leaves_charts_the_person_changed_since() {
+    let mut s = state_with_chart_at(8);
+    let insert = Command::InsertRows { sheet: 0, row: 2, count: 3 };
+    on_its_way(&mut s, &insert, 7);
+    s.edit_charts(|charts| charts[0].legend = false);
+    s.charts_refused(7);
+    assert_eq!(s.charts[0].row, 11, "the chart stays where the later change found it");
+}
+
+#[test]
+fn a_deleted_chart_comes_back_with_undo_and_the_engine_is_not_asked() {
+    let mut s = state_with_chart_at(8);
+    let id = s.charts[0].id;
+    s.edit_charts(|charts| charts::remove(charts, id));
+    assert!(s.charts.is_empty());
+    assert!(s.doc.dirty, "a chart taken away is a change of the workbook");
+    assert!(!s.chart_turn(&Command::Undo), "no step of the engine belongs to it");
+    assert_eq!(s.charts.len(), 1);
+    assert!(!s.chart_turn(&Command::Redo));
+    assert!(s.charts.is_empty());
+}
+
+#[test]
+fn undo_goes_back_through_the_steps_in_the_order_they_were_made() {
+    let mut s = state_with_chart_at(8);
+    on_its_way(&mut s, &Command::SetInput { at: CellAddr::new(0, 1, 1), input: String::from("x") }, 1);
+    s.edit_charts(|charts| charts[0].legend = false);
+    on_its_way(&mut s, &Command::InsertRows { sheet: 0, row: 1, count: 1 }, 3);
+    let steps: Vec<bool> = (0..3).map(|_| s.chart_turn(&Command::Undo)).collect();
+    assert_eq!(steps, vec![true, false, true], "the engine, the chart alone, the engine");
+    assert_eq!(s.charts[0].row, 8);
+    assert!(s.charts[0].legend);
+}
+
+#[test]
+fn the_view_of_a_chart_closes_when_undo_takes_the_chart_away() {
+    let mut s = state_with_chart_at(8);
+    s.charts.clear();
+    let id = s.edit_charts(|charts| charts::add(charts, 0, (2, 2), (1, 1, 3, 3))).expect("room for a chart");
+    s.chart_open = Some(id);
+    s.panel = Panel::Chart;
+    assert!(!s.chart_turn(&Command::Undo), "a new chart is no step of the engine");
+    assert!(s.charts.is_empty());
+    assert_eq!(s.chart_open, None);
+    assert!(s.panel != Panel::Chart, "the drawer of the chart is closed");
+}
+
+#[test]
+fn deleting_moving_and_copying_a_sheet_are_what_the_charts_follow() {
+    assert_eq!(chart_edit(&Command::DeleteSheet { sheet: 2 }, 4), Some(charts::Edit::SheetDeleted { sheet: 2 }));
+    assert_eq!(chart_edit(&Command::MoveSheet { sheet: 1, to: 3 }, 4), Some(charts::Edit::SheetMoved { from: 1, to: 3 }));
+    assert_eq!(
+        chart_edit(&Command::DuplicateSheet { sheet: 1 }, 4),
+        Some(charts::Edit::SheetCopied { from: 1, to: 4 }),
+        "the copy is the sheet after the last one"
+    );
+    assert_eq!(chart_edit(&Command::AddSheet, 4), None);
+    let mut s = state_with_chart_at(3);
+    s.charts[0].sheet = 2;
+    on_its_way(&mut s, &Command::DeleteSheet { sheet: 0 }, 2);
+    assert_eq!(s.charts[0].sheet, 1, "the sheets after the deleted one are one nearer the start");
+    on_its_way(&mut s, &Command::DeleteSheet { sheet: 1 }, 3);
+    assert!(s.charts.is_empty(), "the chart goes with its sheet");
+    assert!(s.chart_turn(&Command::Undo));
+    assert_eq!(s.charts.len(), 1, "and comes back with it");
+}
+
+#[test]
+fn the_engine_makes_one_step_for_a_change_none_for_a_view_and_one_for_each_area() {
+    let area = CellArea::spanning(0, 1, 1, 2, 2);
+    assert_eq!(engine_steps(&Command::Fetch), 0);
+    assert_eq!(engine_steps(&Command::Undo), 0);
+    assert_eq!(engine_steps(&Command::Redo), 0);
+    assert_eq!(engine_steps(&Command::Save), 0);
+    assert_eq!(engine_steps(&Command::AddSheet), 1);
+    assert_eq!(engine_steps(&Command::Clear { areas: vec![area, area, area] }), 3);
+    assert_eq!(engine_steps(&Command::ClearFormats { areas: vec![area] }), 1);
+}
+
+#[test]
+fn the_menu_of_the_sheet_has_a_key_and_the_key_is_listed_with_words_in_both_languages() {
+    let listed: Vec<&Shortcut> = SHORTCUTS.iter().filter(|s| s.keys == "Shift+F10").collect();
+    assert_eq!(listed.len(), 1, "one entry for the key of the sheet's menu");
+    for ftl in [include_str!("../resources/en.ftl"), include_str!("../resources/de.ftl")] {
+        for entry in &SHORTCUTS {
+            for key in [entry.group, entry.action] {
+                assert!(ftl.lines().any(|line| line.starts_with(&format!("{key} ="))), "{key}: the words of the shortcut");
+            }
+        }
+    }
+}

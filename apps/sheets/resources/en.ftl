@@ -368,3 +368,7 @@ azsheets-book-title = Book{ $n }
 azsheets-not-editing = No cell selected for editing
 azsheets-search-name = Search the sheet
 azsheets-quick-function = Insert function
+azsheets-page-caption = Page { $n } of { $count }
+azsheets-group-views = Views
+azsheets-flow-layout = Flow
+azsheets-page-layout = Page layout

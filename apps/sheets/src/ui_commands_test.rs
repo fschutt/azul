@@ -29,5 +29,7 @@ fn a_name_finds_the_command() {
     assert_eq!(run("new sheet"), Some(Action::InsertSheet));
     assert_eq!(run("chart"), Some(Action::Chart));
     assert_eq!(run("collaboration"), Some(Action::ToggleCollab));
+    assert_eq!(run("flow"), Some(Action::SetViewMode(ViewMode::Flow)));
+    assert_eq!(run("page layout"), Some(Action::SetViewMode(ViewMode::Pages)));
     assert_eq!(run("unknown"), None);
 }

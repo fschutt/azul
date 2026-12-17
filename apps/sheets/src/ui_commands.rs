@@ -4,7 +4,7 @@
 use azul::callbacks::{CallbackInfo, RefAny};
 use azul_appkit::command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus};
 
-use crate::{ops, send, Action, AppState, Command, Pending, Post, START_TAB};
+use crate::{ops, page_layout::ViewMode, send, Action, AppState, Command, Pending, Post, START_TAB};
 
 /// The registered commands, in the order a prefix offers them. A command's action is its position in [`ACTIONS`].
 pub(crate) static COMMANDS: [BarCommand; 28] = [
@@ -34,6 +34,8 @@ pub(crate) static COMMANDS: [BarCommand; 28] = [
     BarCommand::new("new sheet", 23),
     BarCommand::new("collaboration", 24).aliases(&["share"]).keywords(&["together"]),
     BarCommand::new("conditional formatting", 25).aliases(&["rules"]).keywords(&["highlight"]),
+    BarCommand::new("flow", 26).aliases(&["grid"]),
+    BarCommand::new("page layout", 27).aliases(&["pages"]).keywords(&["print", "report"]),
 ];
 
 /// What each command runs, by tag.
@@ -64,6 +66,8 @@ pub(crate) static ACTIONS: [Action; 28] = [
     Action::InsertSheet,
     Action::ToggleCollab,
     Action::Conditional,
+    Action::SetViewMode(ViewMode::Flow),
+    Action::SetViewMode(ViewMode::Pages),
 ];
 
 /// The action a command's tag runs.

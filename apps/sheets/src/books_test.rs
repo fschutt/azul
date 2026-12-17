@@ -41,7 +41,31 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
         saving: tag as usize + 1,
         blank: false,
         last_change: u64::from(tag) * 10,
+        charts: charts_of(tag),
+        chart_log: log_of(tag),
+        chart_open: Some(tag + 1),
+        chart_range: Some(format!("A1:B{tag}")),
+        sheet_menu: Some(tag),
+        view_mode: if tag % 2 == 1 { ViewMode::Pages } else { ViewMode::Flow },
     }
+}
+
+/// The charts of workbook `tag`: as many as its number, on the sheet of that number.
+fn charts_of(tag: u32) -> Vec<ChartSpec> {
+    let mut charts = Vec::new();
+    for _ in 0..tag {
+        crate::charts::add(&mut charts, tag, (3, 2), (1, 1, 4, 2)).expect("room for a chart");
+    }
+    charts
+}
+
+/// A history with `tag` steps of the engine in it.
+fn log_of(tag: u32) -> History {
+    let mut log = History::default();
+    for n in 0..tag {
+        log.engine_steps(u64::from(n) + 1, 1, &[], &[]);
+    }
+    log
 }
 
 fn same(a: &Book, b: &Book) -> bool {
@@ -61,6 +85,12 @@ fn same(a: &Book, b: &Book) -> bool {
         && a.saving == b.saving
         && a.blank == b.blank
         && a.last_change == b.last_change
+        && a.charts == b.charts
+        && a.chart_log == b.chart_log
+        && a.chart_open == b.chart_open
+        && a.chart_range == b.chart_range
+        && a.sheet_menu == b.sheet_menu
+        && a.view_mode == b.view_mode
 }
 
 /// What the state holds on screen, as a book (to compare with the parked ones).
@@ -86,6 +116,12 @@ fn on_screen(s: &mut AppState) -> Book {
         saving: holder.saving,
         blank: holder.blank,
         last_change: holder.last_change,
+        charts: holder.charts.clone(),
+        chart_log: holder.chart_log.clone(),
+        chart_open: holder.chart_open,
+        chart_range: holder.chart_range.clone(),
+        sheet_menu: holder.sheet_menu,
+        view_mode: holder.view_mode,
     };
     s.swap_book(&mut holder);
     copy
@@ -114,6 +150,27 @@ fn swapping_the_screen_with_a_parked_workbook_exchanges_every_field_both_ways() 
     s.swap_book(&mut second);
     assert!(same(&on_screen(&mut s), &book(1, &cache1)), "swapping back restores the first");
     assert!(same(&second, &book(2, &cache2)));
+}
+
+#[test]
+fn each_workbook_keeps_its_own_charts_and_the_state_of_their_view() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    open(&mut s, "a", "A");
+    crate::charts::add(&mut s.charts, 0, (2, 2), (1, 1, 3, 3)).expect("room for a chart");
+    s.chart_open = Some(1);
+    s.view_mode = ViewMode::Pages;
+    open(&mut s, "b", "B");
+    assert!(s.charts.is_empty(), "the workbook opened beside it starts without charts");
+    assert_eq!((s.chart_open, s.view_mode), (None, ViewMode::Flow));
+    crate::charts::add(&mut s.charts, 0, (9, 9), (1, 1, 1, 1)).expect("room for a chart");
+    assert!(s.show_book("a"));
+    assert_eq!(s.charts.len(), 1);
+    assert_eq!((s.charts[0].row, s.charts[0].column), (2, 2), "a shows its chart, not the one of b");
+    assert_eq!((s.chart_open, s.view_mode), (Some(1), ViewMode::Pages));
+    let seen = s.with_book("b", |b| (b.charts.len(), b.charts[0].row)).expect("b is open");
+    assert_eq!(seen, (1, 9), "a reply for b works on the charts of b");
+    assert_eq!(s.charts[0].row, 2, "and a has its own back afterwards");
 }
 
 #[test]
