@@ -20,7 +20,7 @@ use anyhow::Result;
 
 use super::{
     super::{
-        c_layout::{mono_layout, type_layout, union_payload_layout, AbiLayout},
+        c_layout::{mono_layout, sse_eightbytes, type_layout, union_payload_layout, AbiLayout},
         config::CodegenConfig,
         generator::CodeBuilder,
         ir::{
@@ -214,7 +214,8 @@ fn emit_type_alias(builder: &mut CodeBuilder, ta: &TypeAliasDef, ir: &CodegenIR)
             ffi,
             format_c_struct_name(&ta.name)
         ));
-        emit_byte_blob_fields(builder, &ffi, size, align);
+        let sse = sse_eightbytes(&ta.name, ir);
+        emit_byte_blob_fields(builder, &ffi, size, align, &sse);
         builder.line(&format!("let () = seal {}", ffi));
         return;
     }
@@ -461,7 +462,8 @@ fn emit_tagged_union_fields(builder: &mut CodeBuilder, e: &EnumDef, ir: &Codegen
     // The shared C layout (`c_layout::type_layout`), which every tagged
     // union has (`bug_classes::c_layout_sizes_every_tagged_union_like_rust`).
     let AbiLayout { size, align } = type_layout(&e.name, ir).unwrap_or(AbiLayout { size: 8, align: 8 });
-    emit_byte_blob_fields(builder, &ffi, size, align);
+    let sse = sse_eightbytes(&e.name, ir);
+    emit_byte_blob_fields(builder, &ffi, size, align, &sse);
     builder.line(&format!("let () = seal {}", ffi));
 
     // AzOption / AzResult tag-byte helpers. The variant tag is at
@@ -660,7 +662,17 @@ pub(super) fn is_value_union(ir: &CodegenIR, name: &str) -> bool {
     })
 }
 
-fn emit_byte_blob_fields(builder: &mut CodeBuilder, ffi: &str, size: usize, align: usize) {
+/// The words of an opaque union as ctypes fields. A word in an eightbyte the
+/// C ABI classifies SSE (`sse[eightbyte]`, see `c_layout::sse_eightbytes`)
+/// is a float word: libffi reads and writes it through the `xmm` registers
+/// the way C does, where an integer word would take it from `rdx`.
+fn emit_byte_blob_fields(
+    builder: &mut CodeBuilder,
+    ffi: &str,
+    size: usize,
+    align: usize,
+    sse: &[bool],
+) {
     let align = align.max(1);
     let unit_size = match align {
         a if a >= 8 => 8,
@@ -677,8 +689,14 @@ fn emit_byte_blob_fields(builder: &mut CodeBuilder, ffi: &str, size: usize, alig
     let mut remaining = size;
     let mut idx = 0;
     while remaining >= unit_size {
+        let float_word = unit_size >= 4 && sse.get(idx * unit_size / 8) == Some(&true);
+        let word_typ = match (float_word, unit_size) {
+            (true, 8) => "double",
+            (true, _) => "float",
+            _ => unit_typ,
+        };
         builder.line(&format!(
-            "let _{ffi}_blob_{idx} = field {ffi} \"blob_{idx}\" {unit_typ}"
+            "let _{ffi}_blob_{idx} = field {ffi} \"blob_{idx}\" {word_typ}"
         ));
         remaining -= unit_size;
         idx += 1;

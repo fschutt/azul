@@ -39,7 +39,10 @@ use super::super::ir::{
     ArgRefKind, CallbackTypedefDef, CodegenIR, ConstantDef, EnumDef, EnumVariantKind, FieldDef,
     FieldRefKind, MonomorphizedKind, MonomorphizedTypeDef, StructDef, TypeAliasDef, TypeCategory,
 };
-use super::layout::{blob_field_decl, mono_layout, type_layout};
+use super::{
+    super::c_layout::sse_eightbytes,
+    layout::{blob_field_decl, blob_field_decls, mono_layout, type_layout},
+};
 use super::{
     ffi_type_name, map_type_to_fortran, sanitize_comment_line, sanitize_identifier,
     truncate_identifier,
@@ -586,7 +589,11 @@ fn emit_tagged_union(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
     builder.line(&format!("type, bind(C) :: {}", truncate_identifier(&ffi)));
     builder.indent();
     match type_layout(&e.name, ir) {
-        Some(l) => builder.line(&blob_field_decl(l)),
+        Some(l) => {
+            for decl in blob_field_decls(l, &sse_eightbytes(&e.name, ir)) {
+                builder.line(&decl);
+            }
+        }
         None => {
             // Layout not computable (should not happen for non-generic
             // unions) — keep the legacy shape so the module still
@@ -829,7 +836,11 @@ fn emit_monomorphized_alias(
             builder.line(&format!("type, bind(C) :: {}", ffi));
             builder.indent();
             match mono_layout(mono, ir, 0) {
-                Some(l) => builder.line(&blob_field_decl(l)),
+                Some(l) => {
+                    for decl in blob_field_decls(l, &sse_eightbytes(&ta.name, ir)) {
+                        builder.line(&decl);
+                    }
+                }
                 None => {
                     builder.line("! WARNING: union layout not computable; legacy tag+ptr shape");
                     builder.line("integer(c_int) :: tag");

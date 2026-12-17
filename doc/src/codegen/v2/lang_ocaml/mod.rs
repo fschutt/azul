@@ -1175,3 +1175,7 @@ mod split_tests;
 #[cfg(test)]
 #[path = "field_access_test.rs"]
 mod field_access_tests;
+
+#[cfg(test)]
+#[path = "blob_test.rs"]
+mod blob_tests;

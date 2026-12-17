@@ -975,6 +975,10 @@ pub fn sanitize_comment_line(s: &str) -> String {
 mod example_test;
 
 #[cfg(test)]
+#[path = "blob_test.rs"]
+mod blob_tests;
+
+#[cfg(test)]
 mod split_tests {
     use super::super::config::CodegenConfig;
     use super::super::module_plan::test_fixture_ir;

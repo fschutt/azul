@@ -265,6 +265,183 @@ pub(crate) fn variant_payload_padding(union_name: &str, variant: &str, ir: &Code
     union_payload_layout(union_name, ir).map_or(0, |u| u.padding(variant))
 }
 
+/// One scalar of a type, as the System V x86-64 classification sees it:
+/// where it sits, how many bytes it takes and whether it is a float.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scalar {
+    offset: usize,
+    size: usize,
+    float: bool,
+}
+
+/// For a tagged union that travels in registers (at most 16 bytes), which of
+/// its eightbytes the C ABI classifies SSE: every scalar any variant puts in
+/// that eightbyte is a float, so the callee returns it in an `xmm` register
+/// and the caller passes it in one. A binding that spells the union as
+/// opaque integer words (OCaml's ctypes blob) must give an SSE eightbyte a
+/// float word, or libffi reads it from the integer register: an
+/// `Option<LogicalPosition>` (`tag`, `x` at 4, `y` at 8) came back with `y`
+/// read from `rdx` while the callee wrote it to `xmm0`.
+///
+/// Empty for a union larger than 16 bytes (memory class: no register
+/// decides anything), a union whose layout is unknown, and a union with a
+/// member this model cannot flatten (an array).
+pub(crate) fn sse_eightbytes(name: &str, ir: &CodegenIR) -> Vec<bool> {
+    let name = name.trim();
+    let shape = if let Some(e) = ir.find_enum(name) {
+        if !e.is_union || !e.generic_params.is_empty() {
+            return Vec::new();
+        }
+        enum_union_shape(e)
+    } else {
+        match ir
+            .find_type_alias(name)
+            .and_then(|a| a.monomorphized_def.as_ref())
+            .map(|m| &m.kind)
+        {
+            Some(MonomorphizedKind::TaggedUnion { repr, variants }) => {
+                mono_union_shape(repr.as_deref(), variants)
+            }
+            _ => return Vec::new(),
+        }
+    };
+    let Some(layout) = union_layout(&shape, ir, 0) else {
+        return Vec::new();
+    };
+    if layout.abi.size > 16 {
+        return Vec::new();
+    }
+    let mut scalars = Vec::new();
+    if union_scalars(&shape, ir, 0, 0, &mut scalars).is_none() {
+        return Vec::new();
+    }
+    (0..layout.abi.size.div_ceil(8))
+        .map(|eightbyte| {
+            let (lo, hi) = (eightbyte * 8, eightbyte * 8 + 8);
+            let inside: Vec<&Scalar> = scalars
+                .iter()
+                .filter(|sc| sc.offset < hi && sc.offset + sc.size > lo)
+                .collect();
+            !inside.is_empty() && inside.iter().all(|sc| sc.float)
+        })
+        .collect()
+}
+
+/// The scalars of a tagged union at `base`: its tag, then every variant's
+/// payload members from the shared payload offset.
+fn union_scalars(
+    shape: &UnionShape<'_>,
+    ir: &CodegenIR,
+    depth: usize,
+    base: usize,
+    out: &mut Vec<Scalar>,
+) -> Option<()> {
+    let layout = union_layout(shape, ir, depth)?;
+    out.push(Scalar {
+        offset: base,
+        size: layout.tag.size,
+        float: false,
+    });
+    for (_, members) in &shape.variants {
+        let mut off = layout.payload_offset;
+        for (type_name, ref_kind) in members {
+            let l = member_layout(type_name, *ref_kind, ir, depth)?;
+            off = align_to(off, l.align);
+            member_scalars(type_name, *ref_kind, ir, depth, base + off, out)?;
+            off += l.size;
+        }
+    }
+    Some(())
+}
+
+/// The scalars of one member of the type `type_name` sitting at `base`.
+fn member_scalars(
+    type_name: &str,
+    ref_kind: FieldRefKind,
+    ir: &CodegenIR,
+    depth: usize,
+    base: usize,
+    out: &mut Vec<Scalar>,
+) -> Option<()> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let pointer = |out: &mut Vec<Scalar>| {
+        out.push(Scalar {
+            offset: base,
+            size: 8,
+            float: false,
+        });
+        Some(())
+    };
+    if !matches!(ref_kind, FieldRefKind::Owned) {
+        return pointer(out);
+    }
+    let t = type_name.trim();
+    if t.starts_with('*') || t.starts_with('&') || ir.is_callback_typedef(t) {
+        return pointer(out);
+    }
+    if let Some(l) = primitive_layout(t) {
+        let float = matches!(t, "f32" | "GLfloat" | "GLclampf" | "f64" | "GLdouble" | "GLclampd");
+        out.push(Scalar {
+            offset: base,
+            size: l.size,
+            float,
+        });
+        return Some(());
+    }
+    if let Some(e) = ir.find_enum(t) {
+        if !e.generic_params.is_empty() {
+            return None;
+        }
+        if !e.is_union {
+            out.push(Scalar {
+                offset: base,
+                size: 4,
+                float: false,
+            });
+            return Some(());
+        }
+        return union_scalars(&enum_union_shape(e), ir, depth + 1, base, out);
+    }
+    if let Some(s) = ir.find_struct(t) {
+        if !s.generic_params.is_empty() {
+            return None;
+        }
+        return fields_scalars(&s.fields, ir, depth, base, out);
+    }
+    let alias = ir.find_type_alias(t)?;
+    match alias.monomorphized_def.as_ref().map(|m| &m.kind) {
+        Some(MonomorphizedKind::SimpleEnum { .. }) => {
+            out.push(Scalar {
+                offset: base,
+                size: 4,
+                float: false,
+            });
+            Some(())
+        }
+        Some(MonomorphizedKind::Struct { fields }) => fields_scalars(fields, ir, depth, base, out),
+        Some(MonomorphizedKind::TaggedUnion { repr, variants }) => {
+            union_scalars(&mono_union_shape(repr.as_deref(), variants), ir, depth + 1, base, out)
+        }
+        None => member_scalars(&alias.target, FieldRefKind::Owned, ir, depth + 1, base, out),
+    }
+}
+
+fn fields_scalars(
+    fields: &[FieldDef],
+    ir: &CodegenIR,
+    depth: usize,
+    base: usize,
+    out: &mut Vec<Scalar>,
+) -> Option<()> {
+    let layouts = field_layouts(fields, ir)?;
+    for (f, (off, _)) in fields.iter().zip(layouts) {
+        member_scalars(&f.type_name, f.ref_kind, ir, depth + 1, base + off, out)?;
+    }
+    Some(())
+}
+
 /// A tagged union as its layout sees it: the tag, and per variant its name
 /// and payload members `(api type, ref kind)` in declaration order (empty
 /// for a unit variant). Regular enums and monomorphized aliases both reduce
@@ -552,3 +729,7 @@ mod tests {
         assert_eq!((u.abi.size, u.abi.align), (8, 4));
     }
 }
+
+#[cfg(test)]
+#[path = "c_layout_sse_test.rs"]
+mod sse_tests;
