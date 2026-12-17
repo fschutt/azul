@@ -128,8 +128,9 @@ pub fn gemini_config(settings: &TaskSettings, wiring: &Wiring) -> Result<GeminiC
         limits: wiring.limits.clone(),
     };
     if let Some(dir) = &config.scratch {
-        // an empty folder of the app's own: a failure to make it is no failure of the call
-        let _ = std::fs::create_dir_all(dir);
+        // an empty folder of the app's own, for this user alone; the call goes on when making it
+        // fails
+        let _ = azul_storage::durable::create_private_dirs(dir);
     }
     Ok(config)
 }
