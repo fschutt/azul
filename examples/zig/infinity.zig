@@ -184,7 +184,7 @@ fn renderRows(
     const scroll_y = @max(info.getScrollOffset().getY(), 0.0);
     const offset: usize = @intFromFloat(scroll_y / row_height);
     const first = @min(offset, total - 1);
-    const count = @min(visible_rows, total - first);
+    const count: usize = @min(visible_rows, total - first);
 
     const page = std.heap.page_allocator;
     var arena = std.heap.ArenaAllocator.init(page);
