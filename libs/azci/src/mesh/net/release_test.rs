@@ -68,6 +68,26 @@ fn versions_compare_by_their_numbers() {
 }
 
 #[test]
+fn a_prerelease_sorts_below_its_release_and_above_the_release_before() {
+    assert!(newer("0.1.1", "0.1.1-night"));
+    assert!(!newer("0.1.1-night", "0.1.1"));
+    assert!(newer("0.1.1-night", "0.1.0"));
+    assert!(!newer("0.1.0", "0.1.1-night"));
+    assert!(!newer("0.1.1-night", "0.1.1-night"), "the same version is not newer");
+    assert!(newer("0.1.1-night+g1234abcd", "0.1.0+gunknown"), "what --version says of a night build");
+}
+
+#[test]
+fn a_hyphen_in_the_build_part_makes_no_prerelease() {
+    assert!(!newer("0.1.1", "0.1.1+g1234-dirty"), "the build is ignored: the same version");
+    assert!(!newer("0.1.1+g1234-dirty", "0.1.1"));
+    assert!(!newer("0.1.1+g1234-dirty", "0.1.1+g5678"));
+    assert!(newer("0.1.2+g1234-dirty", "0.1.1"));
+    assert!(newer("0.1.1+g1234-dirty", "0.1.1-night"), "a dirty build of the release is the release");
+    assert!(!newer("0.1.1-night+g1234", "0.1.1+g5678-dirty"));
+}
+
+#[test]
 fn the_build_part_is_not_part_of_the_version() {
     assert_eq!(base_version("0.1.0+gunknown"), "0.1.0");
     assert_eq!(base_version("0.1.0"), "0.1.0");

@@ -130,9 +130,11 @@ pub fn newest_first<T>(mut offers: Vec<(Release, T)>) -> Vec<(Release, T)> {
 }
 
 /// Whether version `candidate` is newer than `than`: the numbers before the first `-` or `+` compare one by one (missing ones are 0),
-/// and a version with a `-` suffix is older than the same numbers without it.
+/// and a version with a `-` suffix (a prerelease) is older than the same numbers without it. What follows a `+` (the build) is ignored,
+/// a `-` inside it included.
 pub fn newer(candidate: &str, than: &str) -> bool {
     let numbers = |v: &str| -> Vec<u64> { v.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect() };
+    let prerelease = |v: &str| v.split('+').next().unwrap_or("").contains('-');
     let (a, b) = (numbers(candidate), numbers(than));
     for at in 0..a.len().max(b.len()) {
         let (x, y) = (a.get(at).copied().unwrap_or(0), b.get(at).copied().unwrap_or(0));
@@ -140,7 +142,7 @@ pub fn newer(candidate: &str, than: &str) -> bool {
             return x > y;
         }
     }
-    !candidate.contains('-') && than.contains('-')
+    !prerelease(candidate) && prerelease(than)
 }
 
 impl Release {
