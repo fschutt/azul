@@ -15,6 +15,9 @@
 //! The signing key of a machine is its mesh key, the file `node.key` (see `mesh/net/keys.rs`). It is read when an entry
 //! is signed and never made at the start of a program. The release key is the public key the install scripts carry; a
 //! build holds it from `AZCI_RELEASE_PUBLIC_KEY` at compile time, and a build without it refuses every pool list.
+//! The same build holds the lowest serial of a pool list that it takes (`AZCI_POOL_LEAST_SERIAL`, the serial of the list that was
+//! current when the release was made), so a machine with a fresh cache folder still refuses an older signed list that names a
+//! signer who was removed.
 //!
 //! The release key never signs here: it signs the pool list outside of this program. A pool list is a plain text file (the first
 //! line is its label, `azci-cache-pool-list 1 suite 3`) with a detached signature next to it (`<file>.sig`), made by the helper
@@ -71,6 +74,22 @@ const MOST_KEY_FILE_BYTES: usize = 16 << 10;
 const MOST_SIG_BYTES: usize = 32 << 10;
 /// The public key of the release, as the install scripts carry it, fixed when this program is built.
 static RELEASE_KEY: Option<&str> = option_env!("AZCI_RELEASE_PUBLIC_KEY");
+/// The lowest serial of a pool list that this build takes, as the release scripts carry it. The default is 0, which takes every
+/// serial (the epoch file keeps the highest serial seen).
+static LEAST_SERIAL: Option<&str> = option_env!("AZCI_POOL_LEAST_SERIAL");
+/// A pool list issued longer ago than this many days is shown with its age.
+pub const OLD_POOL_DAYS: u64 = 30;
+
+/// The number in `text` (`AZCI_POOL_LEAST_SERIAL`); an absent or odd text gives 0.
+fn least_serial_from(text: Option<&str>) -> u64 {
+    text.and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0)
+}
+
+/// The serial under which a pool list is refused: the highest serial seen on this machine, or the lowest serial of this build when
+/// that is higher.
+pub fn serial_floor(seen: u64) -> u64 {
+    seen.max(least_serial_from(LEAST_SERIAL))
+}
 
 fn label(what: &str, suite: u16) -> String {
     format!("{what} {TEXT_VERSION} suite {suite}\n")
@@ -330,6 +349,12 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// How old the list is, when it was issued more than [`OLD_POOL_DAYS`] days before `now_s`.
+    pub fn age_note(&self, now_s: u64) -> Option<String> {
+        let days = now_s.saturating_sub(self.issued_s) / 86_400;
+        (self.issued_s > 0 && days > OLD_POOL_DAYS).then(|| format!("the list is {days} days old"))
+    }
+
     #[cfg(test)]
     pub fn new(epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Pool {
         Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect() }
@@ -426,7 +451,7 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     let serial = pool_number(pool_line_of(&mut lines, "serial")?, "serial")?;
     let issued_s = pool_number(pool_line_of(&mut lines, "issued")?, "issued")?;
     if serial < least_serial {
-        return Err(format!("the pool list has serial {serial}, an older one than the {least_serial} seen before"));
+        return Err(format!("the pool list has serial {serial}, an older one than the {least_serial} that this machine has seen or this build requires"));
     }
     let mut signers = BTreeMap::new();
     for line in lines {
@@ -504,14 +529,20 @@ fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
 }
 
 /// The pool list in `path` and `<path>.sig`, verified with `release`; the highest serial seen is kept in `epoch_file` and a lower
-/// one is refused afterwards.
+/// one is refused afterwards, as is a serial under the lowest one of this build.
 pub fn pool_from_files(path: &Path, epoch_file: &Path, release: &VerifyKeys) -> Result<Pool, String> {
+    pool_from_files_over(path, epoch_file, release, serial_floor(0))
+}
+
+/// [`pool_from_files`] with the lowest serial of the build given (a test names its own). A serial that fails to be written to
+/// `epoch_file` is an error, so that every list that is taken is also remembered and an older list is refused after it.
+fn pool_from_files_over(path: &Path, epoch_file: &Path, release: &VerifyKeys, built_in: u64) -> Result<Pool, String> {
     let text = read_capped(path, MOST_POOL_LIST_BYTES).map_err(|why| format!("pool list {why}"))?;
     let signature = read_capped(&signature_path(path), MOST_SIG_BYTES).map_err(|why| format!("pool list signature {why}"))?;
     let seen = fs::read_to_string(epoch_file).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-    let pool = verify_pool_list(&text, &signature, release, seen)?;
+    let pool = verify_pool_list(&text, &signature, release, seen.max(built_in))?;
     if pool.epoch > seen {
-        let _ = fs::write(epoch_file, pool.epoch.to_string());
+        fs::write(epoch_file, pool.epoch.to_string()).map_err(|e| format!("{}: the serial {} of the pool list could not be kept: {e}", epoch_file.display(), pool.epoch))?;
     }
     Ok(pool)
 }

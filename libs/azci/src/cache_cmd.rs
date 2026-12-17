@@ -414,9 +414,10 @@ fn pool_line(config: &Config) -> String {
     let trust = cache_trust::Trust::from_get(&get, &config.dir);
     match trust.pool() {
         Ok(pool) => format!(
-            "pool list: epoch {} (issued at {}), {} signers, {} of them must agree: {}",
+            "pool list: epoch {} (issued at {}{}), {} signers, {} of them must agree: {}",
             pool.epoch,
             pool.issued_s,
+            pool.age_note(cache::now_s()).map_or_else(String::new, |note| format!(", {note}")),
             pool.ids().len(),
             trust.quorum(),
             pool.ids().join(" ")
