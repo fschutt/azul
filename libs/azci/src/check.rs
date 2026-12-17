@@ -682,6 +682,27 @@ impl Checker<'_> {
         }
     }
 
+    /// What the inputs of `ruby/setup-ruby` ask of the tool ruby: a version or a flavour other than the tool, and a bundler cache.
+    fn ruby_inputs(&self, with: &BTreeMap<String, String>) -> Vec<(Verdict, String)> {
+        let have = self.catalogue.get("ruby").map(|entry| entry.version.clone()).unwrap_or_default();
+        let mut found = Vec::new();
+        if have.is_empty() {
+            return found;
+        }
+        if let Some(asked) = with.get("ruby-version").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            let number = asked.strip_prefix("ruby-").unwrap_or(asked);
+            if asked.contains("${{") {
+                found.push((Verdict::Unsure, format!("ruby-version {asked} is known when the job runs; the tool ruby is {have}")));
+            } else if number != have && !have.starts_with(&format!("{number}.")) {
+                found.push((Verdict::Missing, format!("ruby-version {asked} is asked; the tool ruby is MRI {have}")));
+            }
+        }
+        if with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
+            found.push((Verdict::Missing, "bundler-cache: true needs bundle; the tool ruby holds ruby and gem".to_string()));
+        }
+        found
+    }
+
     fn program_verdict(&self, name: &str) -> (Verdict, String) {
         let name = base(name);
         if let Some((_, note)) = NATIVE.iter().find(|(program, _)| *program == name) {
@@ -1115,7 +1136,10 @@ impl Checker<'_> {
         let (verdict, note) = match rule.map(|(_, rule)| rule) {
             Some(Rule::Builtin(note)) => (Verdict::Ok, format!("built in: {note}")),
             Some(Rule::Tools(tools)) => {
-                let answers: Vec<(Verdict, String)> = tools.iter().map(|t| self.tool(t)).collect();
+                let mut answers: Vec<(Verdict, String)> = tools.iter().map(|t| self.tool(t)).collect();
+                if matches!(rule.map(|(name, _)| *name), Some("ruby/setup-ruby" | "actions/setup-ruby")) {
+                    answers.extend(self.ruby_inputs(with));
+                }
                 let worst = answers.iter().map(|(v, _)| *v).max().unwrap_or(Verdict::Ok);
                 let notes: Vec<String> = answers.into_iter().map(|(_, n)| n).collect();
                 (worst, notes.join(", "))

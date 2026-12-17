@@ -378,6 +378,39 @@ fn the_json_says_which_job_each_blocker_is_in() {
 }
 
 #[test]
+fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ruby_gets_a_blocker() {
+    let step = |inputs: &str| format!("      - uses: ruby/setup-ruby@v1\n        with:\n{inputs}");
+    let steps = [
+        String::from("      - uses: ruby/setup-ruby@v1\n"),
+        step("          ruby-version: \"4.0\"\n"),
+        step("          ruby-version: 4\n"),
+        step("          ruby-version: ruby-4.0.0\n"),
+        step("          ruby-version: \"3.3\"\n"),
+        step("          ruby-version: jruby\n"),
+        step("          ruby-version: truffleruby\n"),
+        step("          ruby-version: head\n"),
+        step("          ruby-version: \"4.0\"\n          bundler-cache: true\n"),
+        step("          ruby-version: ${{ matrix.ruby }}\n"),
+    ]
+    .concat();
+    let report = of(&steps);
+    let found: Vec<(Verdict, &str)> = report.findings.iter().filter(|f| f.what == "ruby/setup-ruby").map(|f| (f.verdict, f.note.as_str())).collect();
+    assert_eq!(found.len(), 10, "{found:?}");
+    for ok in &found[..4] {
+        assert_eq!(ok.0, Verdict::Ok, "{found:?}");
+        assert!(ok.1.starts_with("ruby 4.0.0"), "{found:?}");
+    }
+    for (index, asked) in [(4, "3.3"), (5, "jruby"), (6, "truffleruby"), (7, "head")] {
+        assert_eq!(found[index].0, Verdict::Missing, "{found:?}");
+        assert!(found[index].1.contains(&format!("ruby-version {asked} is asked; the tool ruby is MRI 4.0.0")), "{found:?}");
+    }
+    assert_eq!(found[8].0, Verdict::Missing, "{found:?}");
+    assert!(found[8].1.contains("bundler-cache: true needs bundle; the tool ruby holds ruby and gem"), "{found:?}");
+    assert_eq!(found[9].0, Verdict::Unsure, "{found:?}");
+    assert!(found[9].1.contains("known when the job runs"), "{found:?}");
+}
+
+#[test]
 fn without_a_tool_list_nothing_is_ok() {
     let workflow = workflow::read(
         "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - uses: actions/checkout@v4\n",
@@ -405,8 +438,8 @@ fn the_workflow_of_master_comes_out() {
     let rows = report.wanted();
     let steps = |what: &str| rows.iter().find(|r| r.what == what).map_or(0, |r| r.steps);
     // the steps of the flow note, less those that no cell of their job runs
-    // ruby/setup-ruby is a tool of the store, so the wanted rows hold zero steps of it
-    assert_eq!(steps("ruby/setup-ruby"), 0);
+    // four steps of the workflow ask Ruby 3.3 and the tool ruby is 4.0.0, so the wanted rows hold them
+    assert!((1..=4).contains(&steps("ruby/setup-ruby")));
     assert!((1..=4).contains(&steps("actions/setup-java")));
     assert!((1..=3).contains(&steps("browser-actions/setup-chrome")));
     assert!(steps("apt-get") > 10);
