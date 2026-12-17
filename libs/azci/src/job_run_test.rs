@@ -923,7 +923,7 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
     .iter()
     .map(|name| var(name))
     .collect();
-    let (kept, left) = step_environment(vars.clone(), None);
+    let (kept, left) = step_environment(vars.clone(), None, None);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path"]);
     assert_eq!(
@@ -931,7 +931,7 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
         ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_TOKEN", "NPM_AUTH", "SSH_AUTH_SOCK"]
     );
     // this machine names more variables: the case of a name is free, and a name that looks like a secret may be named too
-    let (kept, left) = step_environment(vars, Some("ssh_auth_sock, AZCI_TURSO_TOKEN,,"));
+    let (kept, left) = step_environment(vars, Some("ssh_auth_sock, AZCI_TURSO_TOKEN,,"), None);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
     assert!(names.contains(&"SSH_AUTH_SOCK") && names.contains(&"AZCI_TURSO_TOKEN"), "{names:?}");
     assert_eq!(left.len(), 6);
@@ -939,6 +939,39 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
     let text = left_out_text(&vec!["A".to_string(); 3]);
     assert!(text.contains("left out: A, A, A.") && text.contains(KEEP_VARIABLE), "{text}");
     assert!(left_out_text(&vec!["B".to_string(); 10]).contains("left out: B, B, B, B, B, B, B, B and 2 more."));
+}
+
+#[test]
+fn a_native_step_gets_the_rustc_wrapper_that_names_this_program() {
+    let own = std::env::current_exe().unwrap();
+    let wrapper = |value: &str| vec![("RUSTC_WRAPPER".to_string(), value.to_string())];
+    let (kept, left) = step_environment(wrapper(own.to_str().unwrap()), None, Some(own.as_path()));
+    assert_eq!(kept.len(), 1, "{left:?}");
+    assert!(left.is_empty(), "{left:?}");
+    // another wrapper, a name that leads to a missing file, and an empty value stay out of the step
+    for value in ["/usr/bin/sccache", "azci-missing-wrapper", ""] {
+        let (kept, left) = step_environment(wrapper(value), None, Some(own.as_path()));
+        assert!(kept.is_empty(), "{value}");
+        assert_eq!(left, ["RUSTC_WRAPPER"], "{value}");
+    }
+    // the running program is unknown: the wrapper stays out
+    let (kept, left) = step_environment(wrapper(own.to_str().unwrap()), None, None);
+    assert!(kept.is_empty());
+    assert_eq!(left, ["RUSTC_WRAPPER"]);
+    // a secret that holds the path of this program is judged by the list as before
+    let (kept, _) = step_environment(vec![("GITHUB_TOKEN".to_string(), own.to_str().unwrap().to_string())], None, Some(own.as_path()));
+    assert!(kept.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_step_gets_the_rustc_wrapper_through_a_link_to_this_program() {
+    let own = std::env::current_exe().unwrap();
+    let work = scratch("native-wrapper-link");
+    let link = work.join("wrapper");
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    let (kept, left) = step_environment(vec![("RUSTC_WRAPPER".to_string(), link.to_str().unwrap().to_string())], None, Some(own.as_path()));
+    assert_eq!(kept.len(), 1, "{left:?}");
 }
 
 #[cfg(unix)]

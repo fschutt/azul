@@ -518,9 +518,25 @@ pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
     !withheld(name) && (STEP_NAMES.contains(&upper.as_str()) || STEP_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)))
 }
 
-/// The environment of a native step out of the variables of this process: the ones that reach the step, and the names that were left out.
-pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>) -> (Vec<(String, String)>, Vec<String>) {
-    let (kept, left): (Vec<_>, Vec<_>) = vars.into_iter().partition(|(name, _)| step_gets(name, keep));
+/// The variable that names the wrapper of rustc. The compile cache of azci is such a wrapper (`RUSTC_WRAPPER=azci`), so the steps of a job that
+/// builds with the cache need it.
+static WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
+
+/// Whether the value of RUSTC_WRAPPER leads to the program that runs this job, `own`: that program is the compile cache of azci, a program that
+/// this machine already runs.
+fn names_this_program(value: &str, own: Option<&Path>) -> bool {
+    let Some(own) = own else { return false };
+    match (fs::canonicalize(value), fs::canonicalize(own)) {
+        (Ok(given), Ok(mine)) => given == mine,
+        _ => false,
+    }
+}
+
+/// The environment of a native step out of the variables of this process: the ones that reach the step (those of the list, those that this
+/// machine keeps, and RUSTC_WRAPPER when it names `own`), and the names that were left out.
+pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, own: Option<&Path>) -> (Vec<(String, String)>, Vec<String>) {
+    let (kept, left): (Vec<_>, Vec<_>) =
+        vars.into_iter().partition(|(name, value)| step_gets(name, keep) || (name == WRAPPER_VARIABLE && names_this_program(value, own)));
     let mut left: Vec<String> = left.into_iter().map(|(name, _)| name).collect();
     left.sort();
     (kept, left)
@@ -549,7 +565,8 @@ impl Exec for NativeExec {
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
-        let (kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref());
+        let own = std::env::current_exe().ok();
+        let (kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
         if !self.told && !left.is_empty() {
             eprintln!("{}", left_out_text(&left));
         }
