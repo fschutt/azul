@@ -165,6 +165,21 @@ fn a_local_store_and_a_server_list_the_same() {
 }
 
 #[test]
+fn another_host_with_the_start_of_this_machine_gets_no_request() {
+    // the fake asserts its address: a request that went out would stop the test
+    for bad in [
+        "http://127.0.0.1:80@evil.example",
+        "http://localhost.evil.example",
+        "http://localhost:80@evil.example/",
+        "http://127.0.0.1x",
+    ] {
+        let server = Database::Server { url: bad.to_string(), token: Zeroizing::new("token".to_string()) };
+        let why = list(&server, &Fake { column: true }).unwrap_err();
+        assert!(why.contains("starts with libsql:// or https://"), "{bad}: {why}");
+    }
+}
+
+#[test]
 fn a_store_without_the_column_has_nothing_recorded() {
     let file = Database::File(PathBuf::from("tools.db"));
     let tools = list(&file, &Fake { column: false }).unwrap();

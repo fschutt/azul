@@ -67,6 +67,7 @@ mod ci_watch;
 mod https;
 mod keychain;
 mod location;
+mod loopback;
 mod lost;
 mod retention;
 mod mesh;
