@@ -113,7 +113,8 @@ fn an_option_keeps_its_index_when_the_list_is_cut() {
     assert_eq!(combo.combo_state.items.as_ref().len(), 5_000);
     let words = engine_words_of("azul-combobox-more-options");
     assert!(words.0.starts_with("The list is longer"));
-    assert!(words.1.contains("Sie"), "German is formal");
+    // the German word has no pronoun (a label needs none: the rule of engine_words_test), so no `Sie` is looked for in it
+    assert!(words.1.starts_with("Die Liste ist l\u{00E4}nger"), "{}", words.1);
 }
 
 /// The engine's English and German word of `key`.
