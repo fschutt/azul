@@ -97,8 +97,7 @@ impl Database {
         };
         let url = url.replacen("libsql://", "https://", 1);
         let url = url.trim_end_matches('/');
-        let here = ["http://127.0.0.1", "http://localhost"];
-        if !url.starts_with("https://") && !here.iter().any(|h| url.starts_with(h)) {
+        if !crate::loopback::reachable(url) {
             return Err("a tool store's address starts with libsql:// or https://".to_string());
         }
         let body = json!({

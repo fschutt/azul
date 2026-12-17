@@ -110,8 +110,7 @@ impl std::fmt::Debug for Db {
 pub fn server_of(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
     let url = url.strip_prefix("libsql://").map_or_else(|| url.to_string(), |rest| format!("https://{rest}"));
-    let local = url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
-    if !url.starts_with("https://") && !local {
+    if !crate::loopback::reachable(&url) {
         return Err("the address of the database is not https (a database on this machine is http://127.0.0.1:PORT)".to_string());
     }
     if url.len() > 512 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {

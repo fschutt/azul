@@ -56,6 +56,18 @@ fn a_store_that_does_not_answer_is_named_without_its_address() {
     assert_eq!(why, "the address of a web store starts with https://");
 }
 
+#[test]
+fn another_host_with_the_start_of_this_machine_is_no_web_store() {
+    for bad in [
+        "http://127.0.0.1:80@evil.example/v1/index.json",
+        "http://localhost:80@evil.example/v1/index.json",
+        "http://localhost.evil.example/v1/index.json",
+        "http://127.0.0.1:80x/v1/index.json",
+    ] {
+        assert_eq!(fetch(bad, None).unwrap_err(), "the address of a web store starts with https://", "{bad}");
+    }
+}
+
 /// One request of the server below: its path, the `If-None-Match` it held and the status it got.
 type Seen = (String, Option<String>, u16);
 
