@@ -3,7 +3,7 @@ program OpenGl;
 {$mode delphi}
 
 uses
-  SysUtils, Classes, Math, Azul;
+  SysUtils, Classes, Math, ctypes, Azul;
 
 const
   BodyCss =
