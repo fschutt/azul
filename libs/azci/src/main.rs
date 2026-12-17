@@ -1313,3 +1313,7 @@ fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     Ok(u8::from(outcomes.iter().any(|o| !o.passed)))
 }
+
+#[cfg(test)]
+#[path = "programs_test.rs"]
+mod programs_tests;
