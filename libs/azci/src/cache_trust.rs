@@ -91,7 +91,8 @@ fn field(out: &mut Vec<u8>, name: &str, value: &str) {
 }
 
 /// The text a signature covers: the label, then every field that says what the entry is, each with its length (so no
-/// value can run into the next). Not covered: the counts of runs (`verified`) and `bad`, which change after the signing.
+/// value can run into the next). Outside the signature: the counts of runs (`verified`) and `bad`, which change after the
+/// signing. An entry that comes from a store that is judged ([`Trust::judge`]) is used with both set to their start values.
 pub fn entry_text(entry: &Entry, key: &str, suite: u16, key_id: &str) -> Vec<u8> {
     let other = entry.ecosystem != cache::RUST;
     let mut out = if other { label_of_version(LABEL_ENTRY, TEXT_VERSION_ECOSYSTEMS, suite) } else { label(LABEL_ENTRY, suite) }.into_bytes();
@@ -653,7 +654,12 @@ impl Trust {
             let detail = format!("{} of {} signers agree, which is not enough", signers.len(), self.quorum);
             return Judgement::Refused(Self::refusal("quorum", &ids.join(" and "), &detail));
         }
-        Judgement::Use(first.clone())
+        // the marks outside the signature were written by whoever kept the document; a judged store gives them their start values,
+        // so an edit of the stored text leaves a good entry good and a new entry unverified
+        let mut used = first.clone();
+        used.bad = false;
+        used.verified = 0;
+        Judgement::Use(used)
     }
 
     /// The key id of the signer when the entry is signed for `key` by a key of the pool; the line of the refusal otherwise.
