@@ -1074,3 +1074,16 @@ fn a_script_in_one_line_a_heredoc_a_builtin_and_a_made_text_keep_their_lines_who
 ");
     assert!(report.findings.iter().all(|f| !(f.kind == Need::Script && f.verdict == Verdict::Missing)), "{:?}", report.findings);
 }
+
+#[test]
+fn the_e2e_json_build_job_of_rust_yml_keeps_every_argument_of_its_programs_in_one_line() {
+    let file = checkout().join(".github/workflows/rust.yml");
+    let options = Options { root: Some(checkout()), ..Options::default() };
+    let workflow = workflow::read_file(&file, &options).unwrap();
+    let report = check(&workflow, &sample(), Some(&checkout()));
+    let job = |f: &&Finding| f.cell == "test_lib_e2e_build";
+    // the step that reads the output of cargo is in the job, and its python3 gets a file
+    assert!(report.findings.iter().filter(job).any(|f| f.what == "python3" && f.kind == Need::Program), "the python3 step of the job was not read");
+    let broken: Vec<&Finding> = report.findings.iter().filter(job).filter(|f| f.kind == Need::Script && f.verdict == Verdict::Missing).collect();
+    assert!(broken.is_empty(), "{broken:?}");
+}
