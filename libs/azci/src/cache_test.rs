@@ -171,6 +171,53 @@ fn a_damaged_blob_is_no_answer_and_is_removed() {
 }
 
 #[test]
+fn many_small_writes_reach_the_count_of_the_folder_in_one_write() {
+    let dir = folder("count-batch");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let mut total = 0;
+    for i in 0..200u8 {
+        let data = vec![i; 100 + usize::from(i)];
+        let (entry, blobs) = entry_of(&format!("n{i}"), &data);
+        store.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+        store.put_entry(&key_of(&format!("count {i}")), &entry).unwrap();
+        total += blobs[0].len() as u64 + entry.to_json().len() as u64;
+    }
+    assert!(!store.written_path().exists(), "the count is written when the store ends, a put leaves the file alone");
+    let written = store.written_path();
+    drop(store);
+    assert_eq!(fs::read_to_string(&written).unwrap().trim().parse::<u64>().unwrap(), total);
+}
+
+#[test]
+fn a_store_adds_to_the_count_that_another_process_left() {
+    let dir = folder("count-add");
+    let first = LocalStore::open(&dir, 1 << 30).unwrap();
+    fs::write(first.written_path(), "700").unwrap();
+    let (entry, blobs) = entry_of("add", b"twelve bytes");
+    first.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    let written = first.written_path();
+    drop(first);
+    assert_eq!(fs::read_to_string(&written).unwrap().trim(), "712");
+    // a store that wrote zero bytes leaves the file as it is
+    drop(LocalStore::open(&dir, 1 << 30).unwrap());
+    assert_eq!(fs::read_to_string(&written).unwrap().trim(), "712");
+}
+
+#[test]
+fn a_store_with_a_small_limit_counts_each_put_as_it_is_made() {
+    let dir = folder("count-small");
+    // a 200th of 100 KB is 500 bytes: a blob of 5 KB is counted at once
+    let store = LocalStore::open(&dir, 100_000).unwrap();
+    let (entry, blobs) = entry_of("small", &vec![7u8; 4_000]);
+    store.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    assert_eq!(fs::read_to_string(store.written_path()).unwrap().trim(), "4000");
+    let (more, more_blobs) = entry_of("more", &vec![8u8; 2_000]);
+    store.put_blob(&more.outputs[0].blob, &more_blobs[0]).unwrap();
+    // 6000 is over a 20th of the limit (5000): the folder was looked at again and the count starts over
+    assert_eq!(fs::read_to_string(store.written_path()).unwrap().trim(), "0");
+}
+
+#[test]
 fn the_oldest_entries_go_first_when_the_folder_is_over_its_limit() {
     let dir = folder("limit");
     // 100 KB limit, written in 5 KB blobs
