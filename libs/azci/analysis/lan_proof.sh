@@ -19,6 +19,10 @@ now() { date +%s; }
 cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
 note() { echo "LANPROOF $*"; }
 note "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc --version)"
+# the AzCI that runs `node add` in the smoke holds the public half of a test release key made for this run
+TEST_KEY="$W/release-key-$$"
+bash libs/azci/release-record.sh key "$TEST_KEY" > "$OUT/release-key.txt" 2>&1 || { note "test release key exit $?"; cat "$OUT/release-key.txt"; exit 1; }
+export AZCI_TEST_RELEASE_KEY="$TEST_KEY"
 export CARGO_TERM_COLOR=never
 PROFILE=e2e-dll
 COMMON="-p azlin-azci --no-default-features"
@@ -37,6 +41,8 @@ build plain metrics-db || exit 1
 cp target/$PROFILE/azci "$W/azci-plain"
 build lan metrics-db,lan || exit 1
 cp target/$PROFILE/azci "$W/azci-lan"
+( export AZCI_RELEASE_PUBLIC_KEY="$(cat "$TEST_KEY/release.pub")"; build lan-test metrics-db,lan ) || exit 1
+cp target/$PROFILE/azci "$W/azci-lan-test"
 note "binary plain $(wc -c < "$W/azci-plain") bytes, with lan $(wc -c < "$W/azci-lan") bytes"
 
 # the packages the feature adds to the build of AzCI, and whether cargo-vet has them
@@ -104,15 +110,15 @@ if [ "$LINUX" = 1 ]; then
   note "fleet plans exit $?"
   grep '^FLEET' "$OUT/fleet.txt" | grep -e ' summary' -e 'makespan' > "$OUT/fleet-summary.txt" 2>/dev/null
   if [ "$code" = 0 ]; then
-    cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan" "$W/azci-plain" "$W/azci-musl" > "$OUT/smoke.txt" 2>&1
+    cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan-test" "$W/azci-plain" "$W/azci-musl" > "$OUT/smoke.txt" 2>&1
   else
-    cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan" "$W/azci-plain" > "$OUT/smoke.txt" 2>&1
+    cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan-test" "$W/azci-plain" > "$OUT/smoke.txt" 2>&1
   fi
 else
   # the program for a Mac that submits and plans: headless, with the feature
   cp "$W/azci-lan" "$BIN/azci-aarch64-apple-darwin-lan"
   file "$W/azci-lan" | sed 's/^/LANPROOF file: /'
-  cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan" "$W/azci-plain" > "$OUT/smoke.txt" 2>&1
+  cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan-test" "$W/azci-plain" > "$OUT/smoke.txt" 2>&1
 fi
 note "smoke exit $? (124 means: it did not end in 25 minutes)"
 # if the smoke was killed, its own copy at the end did not run: take the files of its folder here

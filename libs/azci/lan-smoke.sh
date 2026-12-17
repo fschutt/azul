@@ -3,6 +3,8 @@
 # Several AzCI processes with their own AZCI_HOME announce on the runner's own network; nothing else is on it, so this proves the
 # program against the multicast of one machine, not against a real LAN.
 #   bash libs/azci/lan-smoke.sh <AzCI with the feature lan> <AzCI without it> [<static AzCI with the feature lan, for node add on Linux>]
+# With the static AzCI, the node takes the program with the record that the release key signed. AZCI_TEST_RELEASE_KEY names the folder of the
+# test key of this run (`bash libs/azci/release-record.sh key DIR`), and <AzCI with the feature lan> was built with AZCI_RELEASE_PUBLIC_KEY="$(cat DIR/release.pub)".
 # One LAN line for each check: LAN <what> ok | LAN <what> FAIL <why>. The exit code is the number of failed checks.
 set -u
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
@@ -15,6 +17,13 @@ os=$(uname -s)
 root="$PWD"
 base="$root/target/azci-lan-smoke-$$"
 mkdir -p "$base/nomaster" "$base/checkout"
+if [ -n "$static" ]; then
+  # a copy of the static program gets the record of the test key; node add sends the copy
+  test -f "${AZCI_TEST_RELEASE_KEY:-}/release.secret" || { echo "AZCI_TEST_RELEASE_KEY names the folder of a test release key: bash libs/azci/release-record.sh key DIR"; exit 1; }
+  cp "$static" "$base/azci-node"
+  bash "$(dir_of "$0")/release-record.sh" sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-node" || { echo "the record of the static program failed"; exit 1; }
+  static="$base/azci-node"
+fi
 echo '{"format":1,"tools":[],"tables":{}}' > "$base/nomaster/index.json"
 export AZCI_MASTER_URL="$base/nomaster"
 failed=0
