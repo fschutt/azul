@@ -2,6 +2,9 @@
 //! 002, as it is for a user of Ubuntu or Linux Mint. Plain `std` only, so that a crate that lacks
 //! the dependency on azlin-storage compiles this file by path.
 
+// Each crate that compiles this file by path takes the helpers that its tests call.
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 
 /// The permission bits (`rwxrwxrwx`) of `path`, a link followed: what a test of a creator compares
