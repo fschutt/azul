@@ -808,3 +808,61 @@ fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_aga
     drop(second);
     running.finish();
 }
+
+const OLD_ASSET: &str = "/app.3f9c1e2a.js";
+const NEW_ASSET: &str = "/app.7d41b9c0.js";
+
+fn get(running: &Running, path: &str) -> String {
+    talk(running.addr, format!("GET {path} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes())
+}
+
+#[test]
+fn a_hashed_file_that_the_live_version_has_not_is_answered_from_the_version_before() {
+    let dir = TempDir::new("azproxy-server");
+    let first = decoded(&dir, "v1", 1, &[("index.html", b"<h1>one</h1>"), ("app.3f9c1e2a.js", b"old code"), ("legacy.txt", b"only in one")]);
+    let shared = Arc::new(Shared::new(Some(first)));
+    shared.set(decoded(&dir, "v2", 2, &[("index.html", b"<h1>two</h1>"), ("app.7d41b9c0.js", b"new code")]));
+    let running = Running::start(Arc::clone(&shared), Limits::default());
+    let old = get(&running, OLD_ASSET);
+    assert!(old.starts_with("HTTP/1.1 200 ") && old.ends_with("old code") && old.contains("immutable"), "a page of the version before names this file: {old}");
+    let new = get(&running, NEW_ASSET);
+    assert!(new.starts_with("HTTP/1.1 200 ") && new.ends_with("new code"), "{new}");
+    assert!(get(&running, "/index.html").ends_with("<h1>two</h1>"), "a name that is not hashed is the live version's, always");
+    let plain = get(&running, "/legacy.txt");
+    assert!(plain.starts_with("HTTP/1.1 404 "), "a file without a hash in its name is not looked for in the version before: {plain}");
+    let nowhere = get(&running, "/app.0a1b2c3d4e.js");
+    assert!(nowhere.starts_with("HTTP/1.1 404 "), "{nowhere}");
+    let head = talk(running.addr, format!("HEAD {OLD_ASSET} HTTP/1.1\r\n\r\n").as_bytes());
+    assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("Content-Length: 8"), "{head}");
+    let tag = old.lines().find_map(|line| line.strip_prefix("ETag: ")).expect("an ETag").to_string();
+    let again = talk(running.addr, format!("GET {OLD_ASSET} HTTP/1.1\r\nIf-None-Match: {tag}\r\n\r\n").as_bytes());
+    assert!(again.starts_with("HTTP/1.1 304 "), "{again}");
+    // One version more: the first one is two versions back and is not looked in.
+    shared.set(decoded(&dir, "v3", 3, &[("index.html", b"<h1>three</h1>")]));
+    assert!(get(&running, OLD_ASSET).starts_with("HTTP/1.1 404 "));
+    assert!(get(&running, NEW_ASSET).ends_with("new code"), "the version before is now the second");
+    running.finish();
+}
+
+#[test]
+fn the_version_before_is_kept_when_another_one_takes_over_and_dropped_when_a_rollout_begins() {
+    let dir = TempDir::new("azproxy-server");
+    let (one, two) = (Arc::new(decoded(&dir, "v1", 1, &small_site())), Arc::new(decoded(&dir, "v2", 2, &[("index.html", b"<h1>two</h1>")])));
+    let shared = Shared::new(None);
+    assert!(shared.older(None).is_empty());
+    shared.set_arc(Arc::clone(&one));
+    assert!(shared.older(Some(&one)).is_empty(), "the first version has none before it");
+    shared.set_arc(Arc::clone(&one));
+    assert!(shared.older(Some(&one)).is_empty(), "the same version again is not a version before");
+    shared.set_arc(Arc::clone(&two));
+    let before = shared.older(Some(&two));
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].root, one.root);
+    assert!(shared.older(Some(&one)).iter().all(|site| site.root != one.root), "the live version is never its own older one");
+    shared.set_picture(Picture { complete: true, host: "example.test".to_string(), split: Some(crate::rollout::Split { new: Arc::clone(&one), old: Arc::clone(&two), percent: 10 }), ..Picture::default() });
+    let rolling = shared.older(Some(&two));
+    assert_eq!(rolling.len(), 1, "the other version of the rollout: {}", rolling.len());
+    assert_eq!(rolling[0].root, one.root);
+    shared.set_picture(Picture::default());
+    assert!(shared.older(Some(&two)).is_empty(), "a rollout drops the version before, so that three versions are never held: it is not back when the rollout ends");
+}

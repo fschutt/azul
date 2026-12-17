@@ -49,13 +49,16 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 #[derive(Debug, Default)]
 pub struct Shared {
     site: RwLock<Option<Arc<Site>>>,
+    /// The version that was live before this one, loaded still: a page that a visitor got from a proxy that was behind names hashed
+    /// files of that version, and the visitor's next requests may reach a proxy that has moved on ([`Shared::older`]).
+    previous: RwLock<Option<Arc<Site>>>,
     picture: RwLock<Arc<Picture>>,
 }
 
 impl Shared {
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
-        Shared { site: RwLock::new(site.map(Arc::new)), picture: RwLock::new(Arc::new(Picture::default())) }
+        Shared { site: RwLock::new(site.map(Arc::new)), previous: RwLock::new(None), picture: RwLock::new(Arc::new(Picture::default())) }
     }
 
     #[must_use]
@@ -67,9 +70,29 @@ impl Shared {
         self.set_arc(Arc::new(site));
     }
 
-    /// Makes a version that is loaded already the live one.
+    /// Makes a version that is loaded already the live one. The one that was live (when it is another version) is kept as the previous one.
     pub fn set_arc(&self, site: Arc<Site>) {
-        *self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(site);
+        let was = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner).replace(Arc::clone(&site));
+        if let Some(was) = was.filter(|was| was.root != site.root) {
+            *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(was);
+        }
+    }
+
+    /// The versions that may still have a file of a hashed name that the live version does not have, the most recent first: the
+    /// two of a rollout in progress (the one that is not `live`), and else the version that was live before.
+    #[must_use]
+    pub fn older(&self, live: Option<&Site>) -> Vec<Arc<Site>> {
+        let picture = self.picture();
+        let mut found: Vec<Arc<Site>> = Vec::new();
+        if let Some(split) = &picture.split {
+            found.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
+        }
+        if let Some(previous) = self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+            found.push(previous);
+        }
+        found.retain(|site| live.is_none_or(|live| live.root != site.root));
+        found.dedup_by(|later, earlier| later.root == earlier.root);
+        found
     }
 
     /// The picture of the plan: the share of a rollout and the previews, with their versions loaded.
@@ -79,6 +102,10 @@ impl Shared {
     }
 
     pub fn set_picture(&self, picture: Picture) {
+        if picture.split.is_some() {
+            // The two versions of a rollout are loaded, and a third would not fit the memory of the site: the rollout is the older version.
+            *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         *self.picture.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(picture);
     }
 }
@@ -389,11 +416,29 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
 
 /// The answer of a site to a request, and the version it was taken from. The version is the one the rollout picks for this
 /// visitor ([`crate::rollout`]); a request keeps the one it was given to its end.
+/// The answer of an older version for a file of a hashed name that the version in use does not have. The name carries the hash of the
+/// file, so a file of that name is the same file in any version, and a page that names it was made by a version that had it: a visitor
+/// who got the page from a proxy that was behind is not sent a 404 for its files by one that has moved on. `None` for a request that
+/// is no such miss, or when no older version has the file.
+fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, response: &http::Response, now: u64) -> Option<(http::Response, Arc<Site>)> {
+    if response.status != 404 || !matches!(request.method, http::Method::Get | http::Method::Head) || !azlin_sdt::hashed::is_hashed_name(&request.path) {
+        return None;
+    }
+    shared.older(site).into_iter().find_map(|older| {
+        let answer = http::respond(Some(&older), request, now);
+        matches!(answer.status, 200 | 206 | 304).then_some((answer, older))
+    })
+}
+
 fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
             let mut response = if site.is_none() && unreleased && request.method != http::Method::Options { http::no_release(request, now) } else { http::respond(site.as_deref(), request, now) };
+            let mut site = site;
+            if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
+                (response, site) = (older, Some(from));
+            }
             if between {
                 http::make_private(&mut response);
             }
