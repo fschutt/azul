@@ -1,11 +1,6 @@
 t-175d37c8eb = Download
-t-3b68978599 = Si fida di TLS e dell’host che serve lo script e il programma.
 t-3cb20b3450 = Workspace
 t-74cb3d66f6 = Documentazione
 t-9db6b6933a = Storage Server
-t-a69fcff923 = Su qualsiasi altro sistema lo segnala e si ferma.
-t-b51bab5a5f = Copre Linux x86-64, Linux arm64 e macOS Apple Silicon.
 t-d3386a2ef4 = Scarica
-t-d4ad53de0c = Non usa mai sudo, non avvia alcun servizio e lascia intatto il profilo della shell.
-t-fa65507cbf = Mostra la build scelta, dove si trova il file e come impostare PATH.
 t-fd6e8e774e = Sync SDK

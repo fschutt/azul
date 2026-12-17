@@ -92,17 +92,16 @@ The command is `azci`. A job starts in the background and prints its code:
 ```bash
 azci run -- 'cargo test'
 azci wait CODE
-azci logs CODE --tail 50
+azci logs CODE
 ```
 
-`azci wait` ends with the exit code of the job. `azci logs` prints the output of a job, or its last lines. To see whether a workflow can run at all, type:
+`azci wait` ends when the job ends. `azci logs` prints the output of a job. To see whether a workflow can run at all, type:
 
 ```bash
 azci check .github/workflows/rust.yml
-echo $?
 ```
 
-The exit code is 0, or 3 when a job cannot run. To run the workflow files that a push starts, as jobs that start together, type:
+To run the workflow files that a push starts, as jobs that start together, type:
 
 ```bash
 azci run ci:push
@@ -120,17 +119,7 @@ Azlin CI is the command line of [WASM CI](/ci). That page shows how a run spread
 
 [[tool.feature]]
 name = "Install with one command"
-text = "The first command installs azci on this machine. To read the script first, type the three commands under it."
-items = [
-  "It picks the build for the CPU of this machine.",
-  "A wrong size or sha384 stops it, and the old version stays.",
-  "It never uses sudo, starts no service and leaves the shell profile alone.",
-  "The file goes to $HOME/.local/bin/azci. The old one stays as azci.prev.",
-  "It prints the chosen build, where the file is, and how to set PATH.",
-  "It covers Linux x86-64, Linux arm64 and macOS Apple Silicon.",
-  "On any other system it says so and stops.",
-  "It trusts TLS and the host, which serves the script and the program.",
-]
+text = "The first command installs azci on this machine. It picks the build for your system and checks the file before it replaces your old version. To read the script first, type the three commands under it."
 terminal = [
   "$ curl -fsSL ci.azlin.io/install.sh | bash",
   "$ irm ci.azlin.io/install.sh | iex",
@@ -153,17 +142,7 @@ docs = "/pages/proxy/docs"
 
 [[tool.feature]]
 name = "Install it locally"
-text = "One command installs azproxy on this computer. To read the script first, type the three commands under it."
-items = [
-  "It is the script that installs azci. The program name is its argument.",
-  "It picks the build for the CPU of this computer.",
-  "A wrong size or sha384 stops it, and the old version stays.",
-  "It never uses sudo, starts no service and leaves the shell profile alone.",
-  "It prints the chosen build, where the file is, and how to set PATH.",
-  "It covers Linux x86-64, Linux arm64 and macOS Apple Silicon.",
-  "On any other system it says so and stops.",
-  "It trusts TLS and the host, which serves the script and the program.",
-]
+text = "One command installs azproxy on this computer. It picks the build for your system and checks the file before it replaces your old version. To read the script first, type the three commands under it."
 terminal = [
   "$ curl -fsSL proxy.azlin.io/install.sh | bash",
   "$ irm proxy.azlin.io/install.sh | iex",

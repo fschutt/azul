@@ -332,7 +332,7 @@ const COMMAND_CHARS: usize = 58;
 
 /// The blocks of /ci whose session is an example: the command is real, the result is the one of a made-up project. The page
 /// marks no difference: an example is an example. The other sessions are the real outputs of the program.
-const MADE_UP_BLOCKS: [&str; 2] = ["Run a command", "Coding agents"];
+static MADE_UP_BLOCKS: [&str; 2] = ["Run a command", "Coding agents"];
 
 #[test]
 fn every_line_of_a_made_up_session_of_wasm_ci_fits_the_code_column_and_a_real_one_fits_the_limit_of_a_line() {
@@ -638,7 +638,7 @@ fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
 /// The boxes of /ci in the order of the flows a person goes through, each with the start of the command that its session shows. The
 /// other commands (checking a file, plans, the cache, the watcher, the workflow of one job, export, trace, bench) are in the
 /// documentation only.
-const CI_SECTIONS: [(&str, &str); 5] = [
+static CI_SECTIONS: [(&str, &str); 5] = [
     ("Run a command", "azci run -- "),
     ("Many steps at once", "azci split "),
     ("Your CI files", "azci run ci:push"),
@@ -718,11 +718,11 @@ fn wasm_ci_has_the_flows_in_order_each_with_its_command_then_the_drive_block() {
 }
 
 /// The pages of the products that are written as flow text.
-const FLOW_TEXT_PAGES: [&str; 2] = ["ci", "pages"];
+static FLOW_TEXT_PAGES: [&str; 2] = ["ci", "pages"];
 
 /// The lines a program prints for a person (a hint, a next step) and the details of a command line that a flow text leaves to the
 /// documentation. A transcript on a product page shows what a person types and the result line.
-const HINT_LINES: [&str; 5] = ["follow it with", "Next:", "next step", "AzCI:", "try:"];
+static HINT_LINES: [&str; 5] = ["follow it with", "Next:", "next step", "AzCI:", "try:"];
 
 #[test]
 fn the_product_pages_are_flow_text_with_no_list_flag_hint_line_or_detail_of_a_command() {
@@ -745,10 +745,38 @@ fn the_product_pages_are_flow_text_with_no_list_flag_hint_line_or_detail_of_a_co
             for hint in HINT_LINES {
                 assert!(!line.contains(hint), "{}: the transcript line `{line}` is a hint of the program", page.product);
             }
+            // the sample shows the plain command: a flag or a file ending is for the documentation
+            for detail in [" -j ", "--name", "--key", ".txt"] {
+                assert!(!line.contains(detail), "{}: the transcript line `{line}` shows `{detail}`, a detail of the command", page.product);
+            }
         }
     }
     // /ci in particular: at most six blocks
     assert!(data_of("ci").features.len() <= 6);
+}
+
+#[test]
+fn the_blocks_of_the_tool_pages_are_flow_text_like_the_product_pages() {
+    let tools = crate::docgen::tool_pages::embedded();
+    assert!(tools.iter().any(|t| !t.features.is_empty()), "the pages of the tools have blocks of their own");
+    for tool in tools {
+        for f in &tool.features {
+            assert!(f.items.is_empty() && f.flag.is_none() && f.definitions.is_empty(), "{}: `{}` is flow text, no list and no flag", tool.path, f.name);
+            let sentences: Vec<&str> = f.text.split(". ").collect();
+            assert!(sentences.len() <= FEATURE_SENTENCES_MAX, "{}: `{}` has more than {FEATURE_SENTENCES_MAX} sentences", tool.path, f.name);
+            for sentence in sentences {
+                assert!(sentence.split_whitespace().count() <= 25, "{}: `{sentence}` is a long sentence", tool.path);
+            }
+            // a block says what the tool does: a sentence that says what it never does is for the documentation
+            let lower = format!(" {} ", f.text.to_lowercase());
+            for negation in [" never ", " not ", "n't ", " no ", " without "] {
+                assert!(!lower.contains(negation), "{}: `{}` has a sentence of denial (`{}`)", tool.path, f.name, negation.trim());
+            }
+            for detail in ["--", "exit code", "$HOME", "sha384", "sha256", "sudo", "TLS", "PATH"] {
+                assert!(!f.text.contains(detail), "{}: `{}` says `{detail}`, which is for the documentation", tool.path, f.name);
+            }
+        }
+    }
 }
 
 #[test]
