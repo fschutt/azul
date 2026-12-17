@@ -320,13 +320,15 @@ fn boxes_meet(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     a.0.max(b.0) < a.2.min(b.2) && a.1.max(b.1) < a.3.min(b.3)
 }
 
-/// An item that has bounds and paints nothing (`compositor::paints_nothing`, the same three).
+/// An item that has bounds and paints nothing (`compositor::paints_nothing`, the same items).
 const fn paints_nothing(item: &DisplayListItem) -> bool {
     matches!(
         item,
         DisplayListItem::HitTestArea { .. }
             | DisplayListItem::TextLayout { .. }
             | DisplayListItem::WebView { .. }
+            | DisplayListItem::Hyperlink { .. }
+            | DisplayListItem::LinkTarget { .. }
     )
 }
 

@@ -1591,3 +1591,5 @@ mod the_ellipsis_does_not_lie_over_the_letter_it_follows;
 mod a_commit_of_text_into_a_field_is_cut_at_the_limit;
 #[path = "on_a_screen_the_optical_size_is_drawn_at_the_nearest_step.rs"]
 mod on_a_screen_the_optical_size_is_drawn_at_the_nearest_step;
+#[path = "a_link_is_an_area_of_the_page_its_text_is_on.rs"]
+mod a_link_is_an_area_of_the_page_its_text_is_on;

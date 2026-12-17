@@ -1950,6 +1950,10 @@ pub fn translate_displaylist_with_zoom_frame(
             // Native `<webview>` is composited by the platform shell; WebRender emits no primitives.
             DisplayListItem::WebView { .. } => {}
 
+            // The areas of links and their targets: paged lists only (a PDF writer reads them),
+            // no primitives.
+            DisplayListItem::Hyperlink { .. } | DisplayListItem::LinkTarget { .. } => {}
+
             DisplayListItem::TextLayout { .. } => {
                 // TextLayout items are handled elsewhere (via PushCachedTextRuns)
                 log_trace!(
