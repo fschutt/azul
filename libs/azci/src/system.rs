@@ -189,15 +189,28 @@ pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Du
     }
 }
 
-/// Runs `command` to its end: a limit is kept on Unix.
+/// `run_limited`, telling how the command ended: its exit code, the limit, or the signal. The tree of the command ends with
+/// `taskkill /T /F` at the limit: Windows has no `SIGTERM` for a tree, so `grace` is unused.
 #[cfg(not(unix))]
-pub fn run_limited_how(command: &mut std::process::Command, _limit: std::time::Duration, _grace: std::time::Duration) -> std::io::Result<Ended> {
-    let status = command.status()?;
-    Ok(match (status.code(), signal_of(&status)) {
-        (Some(code), _) => Ended::Code(code),
-        (None, Some(signal)) => Ended::Signal(signal),
-        (None, None) => Ended::Unknown,
-    })
+pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Duration, _grace: std::time::Duration) -> std::io::Result<Ended> {
+    let mut child = command.spawn()?;
+    let began = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(match (status.code(), signal_of(&status)) {
+                (Some(code), _) => Ended::Code(code),
+                (None, Some(signal)) => Ended::Signal(signal),
+                (None, None) => Ended::Unknown,
+            });
+        }
+        if began.elapsed() >= limit {
+            kill_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(Ended::Limit);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[cfg(test)]
