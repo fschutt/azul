@@ -392,6 +392,7 @@
     {
       "name": "luajit-syntax",
       "version": "0.1.0",
+      "license": "MPL-2.0",
       "needed_by": "luajit -bl FILE, the Lua syntax check of scripts/check.sh and of the snippet checkers of doc/ (azci check, item 12 of 17 Dec 2026); the program parses the file as LuaJIT source with full_moon 3.2.0",
       "get": "build",
       "program": {"crate": "libs/azci-tools/luajit-syntax", "bin": "luajit-syntax"},
@@ -400,6 +401,7 @@
     {
       "name": "gpg-sign",
       "version": "0.1.0",
+      "license": "LGPL-2.0-or-later",
       "needed_by": "gpg --import, --detach-sign, --clearsign and --export: the signing of the apt Release file in rust.yml and of the rpm repodata (scripts/build_registry_mirrors.sh); sequoia-openpgp 2.6.0 (LGPL-2.0-or-later), the help names the source",
       "get": "build",
       "program": {"crate": "libs/azci-tools/gpg-sign", "bin": "gpg"},
@@ -408,6 +410,7 @@
     {
       "name": "createrepo-c",
       "version": "0.1.0",
+      "license": "MPL-2.0",
       "needed_by": "createrepo_c DIR: the rpm repodata of the registry mirror job (scripts/build_registry_mirrors.sh); rpmrepo_metadata 0.9.1 with zstd and xz compression; built with the WASIX toolchain because the compression crates compile C",
       "get": "build",
       "wasix_program": {"crate": "libs/azci-tools/createrepo", "bin": "createrepo_c"},
@@ -416,6 +419,7 @@
     {
       "name": "wasix-bash",
       "version": "1.0.25",
+      "license": "GPL-3.0-or-later",
       "needed_by": "every run: step, as the shell built with the current wasix-libc, whose exec passes an argument with a line break whole (the registry bash 1.0.25 cuts it); GPL-3.0-or-later, source: github.com/wasix-org/bash commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh",
       "get": "build",
       "source": {"url": "https://codeload.github.com/wasix-org/bash/tar.gz/fc8096485478055f4fcf31402004fdd8ff6b72b7", "sha256": "8dc67f0d1dd04fed7f0e2a976b24ca4e915c2ea8216e1742705546780f03db41"},

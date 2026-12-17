@@ -129,6 +129,14 @@ for t in tools["tools"]:
         if one in seen:
             fail(f"tools.json: the row {one} is there twice")
         seen.add(one)
+# the rows of the programs that this repository builds from its own crates name the license of the crate, as its Cargo.toml has it
+own = [t for t in tools["tools"] if "program" in t or "wasix_program" in t]
+for t in own:
+    crate = (t.get("program") or t["wasix_program"])["crate"]
+    cargo = tomllib.loads((repo / crate / "Cargo.toml").read_text())
+    if t.get("license") != cargo["package"].get("license"):
+        fail(f"tools.json {t['name']}: license is {t.get('license')!r}, and {crate}/Cargo.toml has {cargo['package'].get('license')!r}")
+print(f"tools.json: {len(own)} programs of own crates: the license of the row is the license of the crate")
 # The packages of third parties. A row with "publisher" says who published the package and where, which license it has, and which upstream it comes from. upload.py
 # holds the rules of the block (publisher_refusal) and the store applies them again: they are read from there. The rest needs no network: the URL is the file that the
 # sha256 pins, the registry address is the one of the package and its version, the release is older than the floor of scripts/supply-chain (a younger one needs
