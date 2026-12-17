@@ -340,3 +340,34 @@ fn an_app_that_does_not_fit_its_files_or_its_words_is_refused() {
     assert_eq!(change(&|m| m.declared.requires.retain(|word| word != "opfs")), (15, "sdt-reject-requires"));
     assert_eq!(change(&|m| m.declared.app.as_mut().unwrap().persist = crate::app::Persist::None), (15, "sdt-reject-member"), "no state, and a quota of 512 megabytes");
 }
+
+#[test]
+fn an_index_name_with_a_control_character_is_refused() {
+    // S12 of the scan of 2026-12-17: a tab or a newline in an index name wrote extra lines into the index file of the proxy.
+    for bad in ["a\\tb", "a\\nb"] {
+        assert_eq!(code(&edited("\"index\":[\"index.html\"]", &format!("\"index\":[\"{bad}\"]"))), "sdt-reject-path-segment", "{bad:?}");
+    }
+}
+
+#[test]
+fn rows_that_name_one_body_are_added_up_at_full_size() {
+    // S1 of the scan of 2026-12-17: 2,000 rows naming one 64 MiB body are 128 GB of files in a container of a few KiB.
+    let body = vec![0u8; 8];
+    let mut manifest = sample();
+    manifest.files.clear();
+    for number in 0..2000 {
+        let mut one = row(&format!("/f{number}.bin"), &body, 0, 0);
+        one.bodies[0].length = 64 * B;
+        one.bodies[0].block = 0;
+        manifest.files.push(one);
+    }
+    manifest.files.push(row("/index.html", b"hello", 0, 0));
+    manifest.block_count = 64;
+    let text = text_of(&manifest);
+    let error = read_text(&text, &context_for(&manifest), &Limits::default()).unwrap_err();
+    assert_eq!((error.kind, error.code), (crate::error::Kind::TooLarge, "sdt-too-large"), "{error}");
+    assert!(error.detail.contains("unpacked-bytes") && error.detail.contains("--limit unpacked-bytes="), "{error}");
+    let roomy = Limits { unpacked_bytes: 200 * 1024 * 1024 * 1024, entry_bytes: 128 * B, ..Limits::default() };
+    let read = read_text(&text, &context_for(&manifest), &roomy);
+    assert!(read.is_ok(), "a raised cap reads the same manifest: {:?}", read.err());
+}

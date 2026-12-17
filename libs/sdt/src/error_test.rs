@@ -21,3 +21,14 @@ fn an_error_without_a_rule_prints_code_and_sentence() {
     let e = SdtError::input("sdt-input-empty", "the name is empty");
     assert_eq!(e.to_string(), "sdt-input-empty: the name is empty");
 }
+
+#[test]
+fn a_cap_of_the_zip_form_names_the_setting_and_the_value_to_raise_it_to() {
+    let e = SdtError::cap("entry-bytes", "files/data/big.bin unpacks to more than 128 MiB", Some("200m".into()), "");
+    assert_eq!(e.kind, Kind::TooLarge);
+    assert_eq!(e.detail, "files/data/big.bin unpacks to more than 128 MiB, the limit of entry-bytes: raise it with --limit entry-bytes=200m");
+    let e = SdtError::cap("ratio", "files/db/dump.sql packs 340 to 1", Some("400".into()), "store the file as it is");
+    assert!(e.detail.ends_with("--limit ratio=400, or store the file as it is"), "{e}");
+    let e = SdtError::cap("path-bytes", "the path /a is 2051 bytes", None, "shorten the folder names");
+    assert!(e.detail.ends_with("which is the most the format allows: shorten the folder names"), "{e}");
+}

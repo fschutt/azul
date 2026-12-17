@@ -9,6 +9,30 @@ fn the_defaults_are_inside_the_hard_limits() {
     assert!(now.path_bytes <= hard.path_bytes);
     assert!(now.entry_bytes <= hard.entry_bytes);
     assert!(now.manifest_bytes <= hard.manifest_bytes);
+    assert!(now.unpacked_bytes <= hard.unpacked_bytes);
+    assert!(now.ratio <= hard.ratio);
+    assert!(now.meta_bytes <= hard.meta_bytes);
+}
+
+#[test]
+fn the_caps_of_the_zip_form_have_their_numbers_and_their_settings() {
+    let mut limits = Limits::default();
+    assert_eq!((limits.unpacked_bytes, limits.ratio, limits.meta_bytes), (2 * 1024 * MIB, 100, 16 * 1024 * 1024));
+    limits.set("unpacked-bytes", "4g").unwrap();
+    limits.set("ratio", "400").unwrap();
+    limits.set("meta-bytes", "32m").unwrap();
+    assert_eq!((limits.unpacked_bytes, limits.ratio, limits.meta_bytes), (4 * 1024 * MIB, 400, 32 * 1024 * 1024));
+    assert_eq!(limits.set("ratio", "10001").unwrap_err().code, "sdt-setting-hard");
+    assert_eq!(limits.set("meta-bytes", "65m").unwrap_err().code, "sdt-setting-hard");
+    assert_eq!(limits.set("unpacked-bytes", "2t").unwrap_err().code, "sdt-setting-value");
+}
+
+#[test]
+fn the_manifest_of_the_old_container_is_no_setting() {
+    let mut limits = Limits::default();
+    let e = limits.set("manifest-bytes", "64k").unwrap_err();
+    assert_eq!(e.code, "sdt-setting-unknown");
+    assert!(e.detail.contains("meta-bytes"), "{e}");
 }
 
 #[test]
@@ -49,4 +73,24 @@ fn the_help_lines_name_every_setting_once() {
         assert_eq!(text.matches(setting.name).count(), 1, "{}", setting.name);
     }
     assert!(text.contains("512") || text.contains("536870912"));
+}
+
+#[test]
+fn a_size_is_written_in_the_unit_a_person_reads() {
+    assert_eq!(bytes_text(128 * MIB), "128 MiB");
+    assert_eq!(bytes_text(2 * 1024 * MIB), "2 GiB");
+    assert_eq!(bytes_text(MIB + MIB / 2), "1.5 MiB");
+    assert_eq!(bytes_text(700), "700 bytes");
+    assert_eq!(bytes_text(2048), "2 KiB");
+}
+
+#[test]
+fn the_value_to_raise_a_cap_to_holds_the_need_and_stays_under_the_hard_limit() {
+    let hard = Limits::hard();
+    assert_eq!(raise_text(100_000, 100_001, hard.entries as u64, false).as_deref(), Some("150000"));
+    assert_eq!(raise_text(128 * MIB, 128 * MIB + 1, hard.entry_bytes, true).as_deref(), Some("200m"));
+    assert_eq!(raise_text(128 * MIB, 3 * 1024 * MIB, hard.entry_bytes, true).as_deref(), Some("3100m"));
+    assert_eq!(raise_text(100, 340, hard.ratio, false).as_deref(), Some("340"));
+    assert_eq!(raise_text(1_000_000, 5_000_000, hard.entries as u64, false).as_deref(), Some("1048576"));
+    assert_eq!(raise_text(hard.entries as u64, 2_000_000, hard.entries as u64, false), None);
 }

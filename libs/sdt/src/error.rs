@@ -59,6 +59,25 @@ impl SdtError {
         }
     }
 
+    /// A `.sdt` file in the zip form that is refused (section 2.2 of the design): the whole file, or one entry of it. `detail` names the entry.
+    pub fn zip(code: &'static str, detail: impl Into<String>) -> SdtError {
+        SdtError { kind: Kind::Rejected, code, rule: 0, detail: detail.into() }
+    }
+
+    /// An input over one of the caps of the zip form. `head` says what is over and how far (`files/big.bin unpacks to more than 128 MiB`);
+    /// `setting` is the limit that raises it and `raise` the value to give it (`200m`), `None` when the cap is at its hard limit. `hint`
+    /// is a second way out, in words (`store the file as it is`), or empty.
+    pub fn cap(setting: &'static str, head: impl Into<String>, raise: Option<String>, hint: &str) -> SdtError {
+        let head = head.into();
+        let detail = match (raise, hint.is_empty()) {
+            (Some(value), true) => format!("{head}, the limit of {setting}: raise it with --limit {setting}={value}"),
+            (Some(value), false) => format!("{head}, the limit of {setting}: raise it with --limit {setting}={value}, or {hint}"),
+            (None, true) => format!("{head}, the limit of {setting}, which is the most the format allows"),
+            (None, false) => format!("{head}, the limit of {setting}, which is the most the format allows: {hint}"),
+        };
+        SdtError { kind: Kind::TooLarge, code: "sdt-too-large", rule: 0, detail }
+    }
+
     /// A key problem.
     pub fn key(code: &'static str, detail: impl Into<String>) -> SdtError {
         SdtError { kind: Kind::Key, code, rule: 0, detail: detail.into() }

@@ -23,9 +23,29 @@ pub struct Limits {
     pub path_bytes: usize,
     /// The size of one entry, in bytes. Default 128 MiB, at most the size of a container.
     pub entry_bytes: u64,
-    /// The size of the manifest, in bytes of JSON. Default and at most 1 MiB (page 0 of META).
+    /// The size of the manifest of the old sealed container, in bytes of JSON. Default and at most 1 MiB (page 0 of META). It is no
+    /// setting: the zip form has `meta_bytes`.
     pub manifest_bytes: usize,
+    /// All files of one container unpacked together, in bytes. Default 2 GiB, at most 1 TiB.
+    pub unpacked_bytes: u64,
+    /// Unpacked to packed, for each entry and for the file. Default 100, at most 10,000. An entry under 1 MiB unpacked is exempt.
+    pub ratio: u64,
+    /// The size of `sdt.toml`, in bytes. Default 16 MiB, at most 64 MiB; 16 MiB holds the digests of about 70,000 files.
+    pub meta_bytes: usize,
 }
+
+/// The default of `unpacked_bytes`: 2 GiB.
+pub const DEFAULT_UNPACKED_BYTES: u64 = 2 * 1024 * MIB;
+/// The default of `ratio`.
+pub const DEFAULT_RATIO: u64 = 100;
+/// The hard limit of `ratio`.
+pub const HARD_RATIO: u64 = 10_000;
+/// An entry under this many bytes unpacked is exempt from the ratio.
+pub const RATIO_EXEMPT_BYTES: u64 = MIB;
+/// The default of `meta_bytes`: 16 MiB.
+pub const DEFAULT_META_BYTES: usize = 16 * 1024 * 1024;
+/// The hard limit of `meta_bytes`: 64 MiB.
+pub const HARD_META_BYTES: usize = 64 * 1024 * 1024;
 
 /// The hard limit on entries (section 2.11).
 pub const HARD_ENTRIES: usize = 1_048_576;
@@ -41,17 +61,28 @@ pub struct Setting {
 }
 
 /// The settings that raise or lower a cap, in the order the help text prints them.
-pub static SETTINGS: [Setting; 5] = [
-    Setting { name: "container-bytes", what: "the size of one container" },
-    Setting { name: "entries", what: "the number of files in one container" },
+pub static SETTINGS: [Setting; 7] = [
+    Setting { name: "container-bytes", what: "the size of one .sdt file" },
+    Setting { name: "entries", what: "the number of files in one .sdt file" },
     Setting { name: "path-bytes", what: "the length of one path" },
-    Setting { name: "entry-bytes", what: "the size of one file" },
-    Setting { name: "manifest-bytes", what: "the size of the manifest" },
+    Setting { name: "entry-bytes", what: "the size of one file unpacked" },
+    Setting { name: "unpacked-bytes", what: "the size of all files unpacked together" },
+    Setting { name: "ratio", what: "unpacked to packed, for one file and for all (a file under 1 MiB is exempt)" },
+    Setting { name: "meta-bytes", what: "the size of sdt.toml" },
 ];
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { container_bytes: 512 * MIB, entries: 100_000, path_bytes: HARD_PATH_BYTES, entry_bytes: 128 * MIB, manifest_bytes: HARD_MANIFEST_BYTES }
+        Limits {
+            container_bytes: 512 * MIB,
+            entries: 100_000,
+            path_bytes: HARD_PATH_BYTES,
+            entry_bytes: 128 * MIB,
+            manifest_bytes: HARD_MANIFEST_BYTES,
+            unpacked_bytes: DEFAULT_UNPACKED_BYTES,
+            ratio: DEFAULT_RATIO,
+            meta_bytes: DEFAULT_META_BYTES,
+        }
     }
 }
 
@@ -59,7 +90,16 @@ impl Limits {
     /// The most a setting may raise each cap to: the hard limits of version 1.
     #[must_use]
     pub fn hard() -> Limits {
-        Limits { container_bytes: TIB, entries: HARD_ENTRIES, path_bytes: HARD_PATH_BYTES, entry_bytes: TIB, manifest_bytes: HARD_MANIFEST_BYTES }
+        Limits {
+            container_bytes: TIB,
+            entries: HARD_ENTRIES,
+            path_bytes: HARD_PATH_BYTES,
+            entry_bytes: TIB,
+            manifest_bytes: HARD_MANIFEST_BYTES,
+            unpacked_bytes: TIB,
+            ratio: HARD_RATIO,
+            meta_bytes: HARD_META_BYTES,
+        }
     }
 
     /// Sets one cap by its name (`entries`, `container-bytes`, ...) from text (`250000`). A number is
@@ -96,9 +136,17 @@ impl Limits {
                 check("entry-bytes", number, hard.entry_bytes)?;
                 self.entry_bytes = number;
             }
-            "manifest-bytes" => {
-                check("manifest-bytes", number, hard.manifest_bytes as u64)?;
-                self.manifest_bytes = usize::try_from(number).map_err(|_| SdtError::input("sdt-setting-hard", "manifest-bytes is too large for this computer"))?;
+            "unpacked-bytes" => {
+                check("unpacked-bytes", number, hard.unpacked_bytes)?;
+                self.unpacked_bytes = number;
+            }
+            "ratio" => {
+                check("ratio", number, hard.ratio)?;
+                self.ratio = number;
+            }
+            "meta-bytes" => {
+                check("meta-bytes", number, hard.meta_bytes as u64)?;
+                self.meta_bytes = usize::try_from(number).map_err(|_| SdtError::input("sdt-setting-hard", "meta-bytes is too large for this computer"))?;
             }
             other => return Err(SdtError::input("sdt-setting-unknown", format!("{other:?} is no limit; the limits are {}", names()))),
         }
@@ -115,7 +163,9 @@ impl Limits {
             ("entries", self.entries as u64, hard.entries as u64),
             ("path-bytes", self.path_bytes as u64, hard.path_bytes as u64),
             ("entry-bytes", self.entry_bytes, hard.entry_bytes),
-            ("manifest-bytes", self.manifest_bytes as u64, hard.manifest_bytes as u64),
+            ("unpacked-bytes", self.unpacked_bytes, hard.unpacked_bytes),
+            ("ratio", self.ratio, hard.ratio),
+            ("meta-bytes", self.meta_bytes as u64, hard.meta_bytes as u64),
         ];
         let mut out = String::new();
         for (setting, (name, now, most)) in SETTINGS.iter().zip(numbers) {
@@ -123,6 +173,54 @@ impl Limits {
         }
         out
     }
+}
+
+/// A size for a sentence: `128 MiB`, `2 GiB`, `1.5 MiB`, `700 bytes`.
+#[must_use]
+pub fn bytes_text(bytes: u64) -> String {
+    const UNITS: [(&str, u64); 4] = [("TiB", TIB), ("GiB", 1024 * MIB), ("MiB", MIB), ("KiB", 1024)];
+    for (name, unit) in UNITS {
+        if bytes >= unit {
+            return if bytes.is_multiple_of(unit) {
+                format!("{} {name}", bytes / unit)
+            } else {
+                let tenths = (bytes * 10).div_ceil(unit);
+                format!("{}.{} {name}", tenths / 10, tenths % 10)
+            };
+        }
+    }
+    format!("{bytes} bytes")
+}
+
+/// `n` rounded up to two significant digits: 100,001 is 110,000 and 192 is 200.
+fn round_up_two_digits(n: u64) -> u64 {
+    let mut unit = 1u64;
+    while n / unit >= 100 {
+        unit *= 10;
+    }
+    n.div_ceil(unit) * unit
+}
+
+/// The value to write after `--limit NAME=` so that a cap of `now` holds `needed`: 1.5 times the cap or the need, whichever is more,
+/// rounded up to two digits, and never above `hard`. `bytes` writes it with `k`, `m` or `g`. `None` when the cap is at its hard limit already.
+#[must_use]
+pub fn raise_text(now: u64, needed: u64, hard: u64, bytes: bool) -> Option<String> {
+    if now >= hard {
+        return None;
+    }
+    let target = needed.max(now.saturating_add(now / 2)).min(hard);
+    if !bytes {
+        return Some(round_up_two_digits(target).min(hard).to_string());
+    }
+    let mib = round_up_two_digits(target.div_ceil(MIB));
+    let rounded = mib.saturating_mul(MIB).min(hard);
+    Some(if rounded.is_multiple_of(1024 * MIB) {
+        format!("{}g", rounded / (1024 * MIB))
+    } else if rounded.is_multiple_of(MIB) {
+        format!("{}m", rounded / MIB)
+    } else {
+        format!("{}k", rounded.div_ceil(1024))
+    })
 }
 
 fn names() -> String {

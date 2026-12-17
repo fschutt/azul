@@ -16,7 +16,7 @@ use crate::{
     app::{self, Declared},
     error::{Result, SdtError},
     json::{Json, MAX_INT},
-    limits::Limits,
+    limits::{bytes_text, raise_text, Limits},
     path::{check_path, fold, inside_scope, scope_of},
     text::{base64url, hex, unhex},
 };
@@ -283,7 +283,7 @@ pub fn from_json(json: &Json, context: &Context, limits: &Limits) -> Result<Mani
             let items = list.as_arr().filter(|items| items.len() <= MAX_INDEX_NAMES).ok_or_else(|| SdtError::reject(15, "sdt-reject-member", "index must be a list of at most 8 names"))?;
             let mut names = Vec::new();
             for item in items {
-                let word = item.as_str().filter(|w| !w.is_empty() && w.len() <= 255 && !w.contains(['/', '\\']) && *w != "." && *w != "..").ok_or_else(|| SdtError::reject(9, "sdt-reject-path-segment", "an index name is not a plain file name"))?;
+                let word = item.as_str().filter(|w| !w.is_empty() && w.len() <= 255 && !w.contains(['/', '\\']) && !w.chars().any(char::is_control) && *w != "." && *w != "..").ok_or_else(|| SdtError::reject(9, "sdt-reject-path-segment", "an index name is not a plain file name"))?;
                 names.push(word.to_string());
             }
             names
@@ -371,6 +371,7 @@ fn read_rows(rows: &[Json], scope: &str, context: &Context, limits: &Limits) -> 
     let mut files = Vec::with_capacity(rows.len());
     let mut seen: HashSet<&str> = HashSet::with_capacity(rows.len());
     let mut folded: HashMap<String, &str> = HashMap::with_capacity(rows.len());
+    let mut total = 0u64;
     for row in rows {
         let path = text(row, "path", "a file row")?;
         check_path(path, limits.path_bytes)?;
@@ -411,6 +412,17 @@ fn read_rows(rows: &[Json], scope: &str, context: &Context, limits: &Limits) -> 
             }
         };
         let bodies = read_bodies(row, path, context, limits)?;
+        for body in &bodies {
+            total = total.saturating_add(body.length);
+        }
+        if total > limits.unpacked_bytes {
+            return Err(SdtError::cap(
+                "unpacked-bytes",
+                format!("the files unpack to more than {} (the rows up to {path} add up to {})", bytes_text(limits.unpacked_bytes), bytes_text(total)),
+                raise_text(limits.unpacked_bytes, total, Limits::hard().unpacked_bytes, true),
+                "",
+            ));
+        }
         let row_value = FileRow { path: path.to_string(), content_type: content_type.to_string(), bodies, etag: String::new(), hot: flag("hot")?, immutable: flag("immutable")? };
         let identity = row_value.identity().ok_or_else(|| SdtError::not_in_cut("sdt-not-in-cut", format!("the row of {path} has no identity body (an entry stored only compressed; CUT.md)")))?;
         let etag = FileRow::etag_of(&identity.sha256);

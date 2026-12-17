@@ -39,7 +39,7 @@ fn the_help_text_names_every_setting_once_with_its_range() {
     for setting in &SETTINGS {
         assert_eq!(text.matches(setting.name).count(), 1, "{}", setting.name);
     }
-    for name in ["container-bytes", "entries", "path-bytes", "entry-bytes", "manifest-bytes"] {
+    for name in ["container-bytes", "entries", "path-bytes", "entry-bytes", "unpacked-bytes", "ratio", "meta-bytes"] {
         assert!(text.contains(name), "{name}");
     }
     assert!(text.contains("8192") && text.contains("536870912"), "{text}");
@@ -112,10 +112,19 @@ fn the_value_of_every_setting_and_cap_is_found_by_its_name_and_a_name_that_is_no
     for (setting, now) in SETTINGS.iter().zip(limits.values()) {
         assert_eq!(limits.value_of(setting.name), Some(now), "{}", setting.name);
     }
-    limits.set_all(&["poll-seconds=30", "container-bytes=8m", "entries=77", "path-bytes=300", "entry-bytes=2k", "manifest-bytes=64k", "refuse-older=0"]).unwrap();
+    limits.set_all(&["poll-seconds=30", "container-bytes=8m", "entries=77", "path-bytes=300", "entry-bytes=2k", "unpacked-bytes=4g", "ratio=200", "meta-bytes=64k", "refuse-older=0"]).unwrap();
     assert_eq!(
-        ["poll-seconds", "container-bytes", "entries", "path-bytes", "entry-bytes", "manifest-bytes", "refuse-older"].map(|name| limits.value_of(name)),
-        [Some(30), Some(8 * 1024 * 1024), Some(77), Some(300), Some(2048), Some(64 * 1024), Some(0)]
+        ["poll-seconds", "container-bytes", "entries", "path-bytes", "entry-bytes", "unpacked-bytes", "ratio", "meta-bytes", "refuse-older"].map(|name| limits.value_of(name)),
+        [Some(30), Some(8 * 1024 * 1024), Some(77), Some(300), Some(2048), Some(4 * 1024 * 1024 * 1024), Some(200), Some(64 * 1024), Some(0)]
     );
+    assert_eq!(limits.value_of("manifest-bytes"), None, "the manifest of the old container is no setting of the zip form");
     assert_eq!(limits.value_of("nonsense"), None);
+}
+
+#[test]
+fn the_cap_of_the_old_manifest_is_no_setting_any_more() {
+    let mut limits = Limits::default();
+    let error = limits.set("manifest-bytes", "64k").unwrap_err();
+    assert_eq!(error.exit, 64);
+    assert!(error.message.contains("--limit manifest-bytes=64k"), "{}", error.message);
 }
