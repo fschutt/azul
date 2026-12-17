@@ -404,15 +404,16 @@ impl Site<'_> {
         }
         let version = self.version;
         let mut out = format!(
-            "            <nav class=\"api-pager\" aria-label=\"Pages of {}\" data-i18n-code><span \
-             class=\"api-part\">pages</span>",
-            module.name
+            "            <nav class=\"api-pager\" aria-label=\"{}\"><span class=\"api-part\">{}</span>",
+            crate::l10n::attr("api-pager-label", &[("module", module.name.as_str())]),
+            crate::l10n::en("api-pager-pages"),
         );
         for &n in &module.pages {
             let page = &self.plan.pages[n];
+            // the names of the first and the last class of the page: the words between them are a key, a name alone is one
             let range = match (page.classes.first(), page.classes.last()) {
-                (Some(a), Some(b)) if a != b => format!("{a} to {b}"),
-                (Some(a), _) => a.clone(),
+                (Some(a), Some(b)) if a != b => crate::l10n::attr("api-pager-range", &[("from", a.as_str()), ("to", b.as_str())]),
+                (Some(a), _) => crate::l10n::attr("api-pager-name", &[("name", a.as_str())]),
                 _ => String::new(),
             };
             let here = if n == current {
