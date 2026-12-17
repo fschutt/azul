@@ -9,6 +9,11 @@ fn name_of(file: &Path, fallback: &str) -> String {
     file.file_name().map_or_else(|| fallback.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// The value of the first line of `text` that reads `key=value`, as it stands after the `=`.
+pub fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+}
+
 /// The text of an error of a file call, with the path in front: `/a/b: No such file or directory (os error 2)`.
 pub fn io_error(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())

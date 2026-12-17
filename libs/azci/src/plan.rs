@@ -621,7 +621,7 @@ pub fn facts_text() -> String {
 
 /// The report of a node from its `__facts`, `None` when the answer is not one.
 pub fn parse_facts(name: &str, text: &str) -> Option<NodeReport> {
-    let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(str::trim);
+    let value = |key: &str| crate::fsio::field(text, key).map(str::trim);
     let cores: u32 = value("cores")?.parse().ok()?;
     let mut report = NodeReport::new(
         name,

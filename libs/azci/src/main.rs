@@ -87,6 +87,7 @@ mod native_linux;
 mod native_setup;
 mod node;
 mod environment;
+mod args;
 mod fsio;
 mod textfmt;
 #[cfg(test)]

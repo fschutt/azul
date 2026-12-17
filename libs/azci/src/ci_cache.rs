@@ -20,6 +20,7 @@ use std::{
 use crate::{
     ci_run::{slug, Done, Entry, Final},
     dircache::{self, Hit},
+    fsio::field,
     job::Code,
 };
 
@@ -316,10 +317,6 @@ impl Files {
             let _ = fs::remove_file(path);
         }
     }
-}
-
-fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
 }
 
 impl Memory for Files {

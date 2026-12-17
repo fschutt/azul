@@ -11,6 +11,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
+    args::take_flag,
     clock::now_s,
     job::Store,
     mesh::{firewall, listener, settings},
@@ -19,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    cli::{runtime, take_flag, take_value},
+    cli::{runtime, take_value},
     client::{self, Announced, Direct, JoinWant},
     devices::{self, clean_name},
     endpoint::{self, Lan},

@@ -130,10 +130,7 @@ impl Node {
     }
 
     pub fn parse(name: &str, text: &str) -> Option<Node> {
-        let value = |key: &str| {
-            text.lines()
-                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-        };
+        let value = |key: &str| crate::fsio::field(text, key);
         // the file of a node is read as `node add` wrote it: a login that `node add` would refuse (a leading `-` is an option
         // for ssh, such as -oProxyCommand=...) makes the file damaged
         let (login, _) = parse_target(value("login")?).ok()?;

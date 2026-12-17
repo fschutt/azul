@@ -189,3 +189,13 @@ fn a_read_of_bytes_stops_one_byte_past_the_limit_and_names_the_file() {
     assert!(read_capped(&missing, 9).unwrap_err().starts_with(&missing.display().to_string()));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_field_is_the_text_after_the_equals_sign_of_the_first_line_that_names_the_key() {
+    let text = "boot=abc\nbootx=1\nfree= 42 \nboot=second\n";
+    assert_eq!(field(text, "boot"), Some("abc"));
+    assert_eq!(field(text, "free"), Some(" 42 "));
+    assert_eq!(field(text, "oom"), None);
+    assert_eq!(field(text, "bo"), None);
+    assert_eq!(field("", "boot"), None);
+}

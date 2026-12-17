@@ -354,7 +354,7 @@ impl Quota {
 
     fn read(&self) -> Option<(u64, u64)> {
         let text = fs::read_to_string(&self.file).ok()?;
-        let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse::<u64>().ok());
+        let value = |key: &str| crate::fsio::field(&text, key)?.parse::<u64>().ok();
         Some((value("remaining")?, value("until")?))
     }
 

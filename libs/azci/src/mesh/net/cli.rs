@@ -23,6 +23,7 @@ use std::{io::BufRead, sync::Arc, time::Duration};
 use serde_json::{json, Value};
 
 use crate::{
+    args::take_flag,
     clock::now_s,
     job::Store,
     mesh::{firewall, listener, settings},
@@ -109,13 +110,6 @@ pub(super) fn take_value(args: &mut Vec<String>, flag: &str) -> Result<Option<St
     let value = args.remove(at + 1);
     args.remove(at);
     Ok(Some(value))
-}
-
-/// Whether `flag` is among the arguments, and the arguments without it.
-pub(super) fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
-    let before = args.len();
-    args.retain(|a| a != flag);
-    args.len() != before
 }
 
 // ---------------------------------------------------------------------------------------------------------------

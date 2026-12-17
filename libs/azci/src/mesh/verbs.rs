@@ -9,6 +9,7 @@
 use serde_json::{json, Value};
 
 use crate::{
+    args::take_flag,
     job::Store,
     node::{self, Node},
 };
@@ -20,13 +21,6 @@ pub fn hint(args: &[String]) -> Option<&'static str> {
         Some("ls") => Some("also: azci list"),
         _ => None,
     }
-}
-
-/// Takes `flag` out of the arguments; whether it was there.
-fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
-    let before = args.len();
-    args.retain(|a| a != flag);
-    args.len() != before
 }
 
 /// What a command that was asked for JSON says when it fails.

@@ -57,10 +57,7 @@ impl Allowed {
         if lines.next()? != MACOS {
             return None;
         }
-        let value = |key: &str| {
-            text.lines()
-                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-        };
+        let value = |key: &str| crate::fsio::field(text, key);
         Some(Allowed {
             busy_load: value("busy-load")
                 .and_then(|v| v.parse().ok())

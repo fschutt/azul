@@ -134,25 +134,20 @@ fn word(text: &str) -> String {
 }
 
 pub fn parse_reported(text: &str) -> Reported {
-    let value = |key: &str| {
-        text.lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-            .map(word)
-            .unwrap_or_default()
-    };
-    let digest = text.lines().find_map(|l| l.strip_prefix("sha384=")).map(digest_word).unwrap_or_default();
+    let value = |key: &str| crate::fsio::field(text, key).map(word).unwrap_or_default();
+    let digest = crate::fsio::field(text, "sha384").map(digest_word).unwrap_or_default();
     Reported { azci: value("azci"), cpu: value("cpu"), target: value("target"), proto: value("proto").parse().unwrap_or(0), sha384: digest }
 }
 
 /// The processor of a node's report, as the names of an ELF header: `x86_64` or `aarch64`.
 fn arch_in(facts: &str) -> Option<&'static str> {
-    let arch = facts.lines().find_map(|l| l.strip_prefix("arch=")?.split_whitespace().next())?;
+    let arch = crate::fsio::field(facts, "arch")?.split_whitespace().next()?;
     arch_word(arch)
 }
 
 /// The system of a node's report: `linux` or `macos`.
 fn os_in(facts: &str) -> Option<&'static str> {
-    match facts.lines().find_map(|l| l.strip_prefix("os=")?.split_whitespace().next())? {
+    match crate::fsio::field(facts, "os")?.split_whitespace().next()? {
         "linux" => Some("linux"),
         "macos" | "darwin" => Some("macos"),
         _ => None,

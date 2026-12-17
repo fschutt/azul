@@ -85,7 +85,7 @@ impl ForgeNode {
     }
 
     pub fn parse(name: &str, text: &str) -> Option<ForgeNode> {
-        let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='));
+        let value = |key: &str| crate::fsio::field(text, key);
         if value("kind")? != "github" {
             return None;
         }

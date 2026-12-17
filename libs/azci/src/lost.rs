@@ -58,11 +58,7 @@ pub const ASK: &str = "echo boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/nu
 
 impl Health {
     pub fn parse(text: &str) -> Health {
-        let value = |key: &str| {
-            text.lines()
-                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-                .map(str::trim)
-        };
+        let value = |key: &str| crate::fsio::field(text, key).map(str::trim);
         Health {
             boot: value("boot").unwrap_or_default().to_string(),
             oom_kills: value("oom").and_then(|v| v.parse().ok()),
