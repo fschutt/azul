@@ -13,7 +13,10 @@ use std::{
     time::Duration,
 };
 
-use iroh::{endpoint::Connection, Endpoint, EndpointId};
+use iroh::{
+    endpoint::{Connection, RecvStream},
+    Endpoint, EndpointId,
+};
 use n0_future::StreamExt;
 use serde_json::{json, Value};
 
@@ -617,12 +620,27 @@ pub async fn start_detached(conn: &Connection, identity: &Identity, target: &str
     result
 }
 
+/// The next frame of the box, within `limit`: a box that stays silent for longer has stopped, and the submitter says so
+/// instead of waiting on it (and keeping the lock of its follower).
+async fn frame_within(recv: &mut RecvStream, limit: Duration) -> Result<Frame, String> {
+    match tokio::time::timeout(limit, recv_frame(recv)).await {
+        Ok(frame) => frame,
+        Err(_) => Err(format!("the box was silent for {} seconds", limit.as_secs())),
+    }
+}
+
 async fn start_on(conn: &Connection, envelope: &Value) -> Result<String, SubmitError> {
+    start_on_within(conn, envelope, Duration::from_secs(FRAME_WAIT_S), Duration::from_secs(START_WAIT_S)).await
+}
+
+/// `answer` is the wait for the first words of the box; once it accepted the job it pulls the files and starts the command,
+/// which takes the longer wait `work` between two frames.
+pub(crate) async fn start_on_within(conn: &Connection, envelope: &Value, answer: Duration, work: Duration) -> Result<String, SubmitError> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| SubmitError { why: e.to_string(), ran: false })?;
     send_json(&mut send, &json!({"t": "job", "job": envelope})).await.map_err(|why| SubmitError { why, ran: false })?;
     let mut accepted = false;
     loop {
-        match recv_frame(&mut recv).await {
+        match frame_within(&mut recv, if accepted { work } else { answer }).await {
             Err(why) => return Err(SubmitError { why: format!("the connection to the box broke: {why}"), ran: accepted }),
             Ok(Frame::Log(_)) => {}
             Ok(Frame::Json(message)) => match text(&message, "t").unwrap_or("") {

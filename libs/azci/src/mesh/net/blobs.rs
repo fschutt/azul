@@ -11,7 +11,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::SystemTime,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use azul_crypto::hash::{HashAlg, HashRole, Hasher};
@@ -80,7 +80,33 @@ pub struct BlobStore {
 impl BlobStore {
     pub fn open(dir: PathBuf) -> Result<BlobStore, String> {
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(BlobStore { dir })
+        let store = BlobStore { dir };
+        store.sweep_parts(SystemTime::now());
+        Ok(store)
+    }
+
+    /// A fresh name for a file of `id` that is being written: the process and eight random bytes are in it, so two
+    /// writes of one id (two fetches, two threads) have a part each.
+    fn part_path(&self, id: &str) -> PathBuf {
+        let random = super::pair::nonce().map_or_else(
+            |_| format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())),
+            |bytes| hex(&bytes[..8]),
+        );
+        self.dir.join(format!("{}.{}.{random}.part", id.replace(':', "-"), std::process::id()))
+    }
+
+    /// Takes away the part files that were left alone for `PART_STALE_S` seconds as of `at`: what a cut transfer or a
+    /// crash of azci left. How many it took away.
+    pub fn sweep_parts(&self, at: SystemTime) -> usize {
+        let mut taken = 0;
+        let Ok(entries) = fs::read_dir(&self.dir) else { return 0 };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_file() && entry.file_name().to_string_lossy().ends_with(".part") && is_stale(&meta, at) && fs::remove_file(entry.path()).is_ok() {
+                taken += 1;
+            }
+        }
+        taken
     }
 
     pub fn path(&self, id: &str) -> PathBuf {
@@ -96,9 +122,10 @@ impl BlobStore {
         let id = id_of_bytes(bytes)?;
         let path = self.path(&id);
         if !path.is_file() {
-            let part = self.dir.join(format!("{}.{}.part", id.replace(':', "-"), std::process::id()));
-            fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
-            fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut part = Part::new(self.part_path(&id));
+            fs::write(part.path(), bytes).map_err(|e| format!("{}: {e}", part.path().display()))?;
+            fs::rename(part.path(), &path).map_err(|e| format!("{}: {e}", path.display()))?;
+            part.release();
         }
         Ok(id)
     }
@@ -129,23 +156,33 @@ impl BlobStore {
         total
     }
 
-    /// Deletes the oldest files, but none of `keep`, until the store holds at most `limit` bytes. What it freed.
+    /// Deletes the part files that were left alone (all of them), then the oldest files (the files of `keep` stay), until the
+    /// store holds at most `limit` bytes. A part file with a recent write is a transfer in flight and stays. What it
+    /// freed.
     pub fn trim(&self, limit: u64, keep: &HashSet<String>) -> u64 {
         let mut files: Vec<(SystemTime, u64, PathBuf, String)> = Vec::new();
         let mut total = 0u64;
+        let mut freed = 0;
+        let at = SystemTime::now();
         if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
                 let name = entry.file_name().to_string_lossy().to_string();
-                if !meta.is_file() || name.ends_with(".part") {
+                if !meta.is_file() {
                     continue;
                 }
                 total += meta.len();
+                if name.ends_with(".part") {
+                    if is_stale(&meta, at) && fs::remove_file(entry.path()).is_ok() {
+                        total -= meta.len();
+                        freed += meta.len();
+                    }
+                    continue;
+                }
                 files.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), entry.path(), name.replacen('-', ":", 1)));
             }
         }
         files.sort_by_key(|f| f.0);
-        let mut freed = 0;
         for (_, size, path, id) in files {
             if total <= limit {
                 break;
@@ -159,6 +196,41 @@ impl BlobStore {
             }
         }
         freed
+    }
+}
+
+/// Whether the part file of `meta` was left alone for `PART_STALE_S` seconds as of `at`.
+fn is_stale(meta: &fs::Metadata, at: SystemTime) -> bool {
+    let written = meta.modified().unwrap_or(UNIX_EPOCH);
+    at.duration_since(written).map_or(false, |age| age.as_secs() >= PART_STALE_S)
+}
+
+/// A part file that is taken away when it goes out of scope unless it was released: every way out of a write that fails
+/// leaves the store as it was.
+struct Part {
+    path: Option<PathBuf>,
+}
+
+impl Part {
+    fn new(path: PathBuf) -> Part {
+        Part { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    /// The file became the file of its name: it stays.
+    fn release(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -438,8 +510,9 @@ struct Item {
 struct Writer {
     id: String,
     size: u64,
-    part: PathBuf,
+    // the file is closed ahead of the removal of its part (Windows keeps an open file from being removed)
     file: fs::File,
+    part: Part,
     hasher: Hasher,
     written: u64,
 }
@@ -554,9 +627,9 @@ async fn fetch_once(
                 return Err(format!("the peer sent {} bytes of a range of {} bytes of {}", chunk.len(), item.n, item.id));
             }
             if item.off == 0 {
-                let part = store.dir.join(format!("{}.{}.part", item.id.replace(':', "-"), std::process::id()));
-                let file = fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-                writer = Some(Writer { id: item.id.clone(), size: item.size, part, file, hasher: Hasher::for_role(HashRole::Content), written: 0 });
+                let part = Part::new(store.part_path(&item.id));
+                let file = fs::File::create(part.path()).map_err(|e| format!("{}: {e}", part.path().display()))?;
+                writer = Some(Writer { id: item.id.clone(), size: item.size, file, part, hasher: Hasher::for_role(HashRole::Content), written: 0 });
             }
             let Some(w) = writer.as_mut() else {
                 return Err(format!("a range of {} arrived before its start", item.id));
@@ -564,20 +637,20 @@ async fn fetch_once(
             if w.id != item.id || w.written != item.off {
                 return Err(format!("a range of {} arrived out of order", item.id));
             }
-            w.file.write_all(&chunk).map_err(|e| format!("{}: {e}", w.part.display()))?;
+            w.file.write_all(&chunk).map_err(|e| format!("{}: {e}", w.part.path().display()))?;
             w.hasher.update(&chunk);
             w.written += chunk.len() as u64;
             *done += chunk.len() as u64;
             if w.written == w.size {
                 let Some(finished) = writer.take() else { continue };
-                let Writer { id, part, file, hasher, .. } = finished;
+                let Writer { id, file, mut part, hasher, .. } = finished;
                 drop(file);
                 if id_of_hasher(hasher) != id {
-                    let _ = fs::remove_file(&part);
                     return Err(format!("what arrived of {id} does not have its hash"));
                 }
                 let target = store.path(&id);
-                fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+                fs::rename(part.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+                part.release();
                 progress(*done, total);
             }
         }
