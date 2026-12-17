@@ -51,6 +51,16 @@ fn the_build_is_the_version_and_twelve_characters_of_the_commit() {
 }
 
 #[test]
+fn a_build_in_a_git_checkout_names_its_commit() {
+    let git = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(env!("CARGO_MANIFEST_DIR")).output();
+    let commit = git.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let set = std::env::var("AZCI_COMMIT").unwrap_or_default();
+    if let (Some(commit), true) = (commit, set.trim().is_empty()) {
+        assert!(build().ends_with(&format!("+g{}", &commit[..12])), "{} for the commit {commit}", build());
+    }
+}
+
+#[test]
 fn the_report_of_this_machine_has_five_keys_and_reads_back() {
     let text = facts_lines();
     let read = parse_reported(&text);
