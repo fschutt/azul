@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use azul_appkit::{
-    l10n::{named, named_key, set_locale, t},
+    l10n::{named, named_key, set_locale},
     l10n_check::check,
 };
 

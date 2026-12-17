@@ -5,10 +5,7 @@
 
 use std::path::Path;
 
-use azul_appkit::{
-    l10n::{set_locale, t},
-    l10n_check::check,
-};
+use azul_appkit::l10n_check::check;
 
 use crate::l10n::{sources, DE, EN};
 
@@ -33,4 +30,3 @@ fn the_engine_gets_azcontacts_words_and_appkits_in_english_and_german() {
         }
     }
 }
-

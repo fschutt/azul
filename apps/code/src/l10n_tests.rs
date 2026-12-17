@@ -4,10 +4,7 @@
 
 use std::path::Path;
 
-use azul_appkit::{
-    l10n::{set_locale, t},
-    l10n_check::check,
-};
+use azul_appkit::{l10n::set_locale, l10n_check::check};
 
 use crate::l10n::{sources, DE, EN};
 

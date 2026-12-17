@@ -5,12 +5,7 @@
 
 use std::path::Path;
 
-use azul_appkit::{
-    args::LanguagePref,
-    l10n::{set_locale, t},
-    l10n_check::check,
-    settings::AppSettings,
-};
+use azul_appkit::{args::LanguagePref, l10n_check::check, settings::AppSettings};
 
 use crate::{
     appearance,

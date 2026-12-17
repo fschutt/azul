@@ -10,7 +10,6 @@ use azul_forge::{
 };
 
 use super::*;
-use crate::l10n::in_english;
 
 fn now() -> i64 {
     parse_iso8601_ms("2026-12-09T12:00:00Z").unwrap_or(0)

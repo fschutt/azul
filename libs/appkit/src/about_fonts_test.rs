@@ -44,4 +44,3 @@ fn the_fonts_an_app_ships_are_one_row_after_the_icons() {
         ))
     );
 }
-
