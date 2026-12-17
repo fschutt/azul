@@ -16,6 +16,7 @@ mod kvm;
 mod mcp;
 mod bench;
 mod apt_index;
+mod apt_library;
 mod cache;
 mod cache_cmd;
 mod cache_db;
