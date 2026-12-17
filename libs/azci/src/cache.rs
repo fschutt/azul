@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 use crate::{
     cache_trust::{Judgement, Trust},
     node::Node,
+    private,
 };
 
 /// The format of entries and of the folder layout. Another number is another folder. Format 2 entries name their key,
@@ -451,7 +452,7 @@ fn io_error(path: &Path, e: &io::Error) -> String {
 /// Writes a file whole, in a folder that is made when it is missing.
 fn write_whole(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
-    fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+    private::make_folder(parent).map_err(|e| io_error(parent, &e))?;
     crate::fsio::write_whole(path, data)
 }
 
@@ -489,7 +490,7 @@ impl LocalStore {
     pub fn open(dir: &Path, limit_bytes: u64) -> Result<LocalStore, String> {
         let root = dir.join(format!("v{FORMAT}"));
         for sub in ["entries", "blobs"] {
-            fs::create_dir_all(root.join(sub)).map_err(|e| io_error(&root.join(sub), &e))?;
+            private::make_folder(&root.join(sub)).map_err(|e| io_error(&root.join(sub), &e))?;
         }
         Ok(LocalStore { root, limit_bytes, pending: AtomicU64::new(0) })
     }

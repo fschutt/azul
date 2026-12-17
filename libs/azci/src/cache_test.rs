@@ -22,6 +22,26 @@ fn producer() -> Producer {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn the_folders_and_files_of_the_local_cache_are_private_when_the_umask_is_002() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("private");
+    let mode = |path: &str| fs::metadata(base.join(path)).unwrap().permissions().mode() & 0o7777;
+    // SAFETY: umask sets the mask of this process; the old mask is put back below.
+    let saved = unsafe { libc::umask(0o002) };
+    let opened = LocalStore::open(&base.join("store"), 1 << 20);
+    let wrote = write_whole(&base.join("up/down/file"), b"data");
+    // SAFETY: as above.
+    unsafe { libc::umask(saved) };
+    opened.unwrap();
+    wrote.unwrap();
+    for path in [format!("store/v{FORMAT}"), format!("store/v{FORMAT}/entries"), format!("store/v{FORMAT}/blobs"), "up".to_string(), "up/down".to_string()] {
+        assert_eq!(mode(&path), 0o700, "{path}");
+    }
+    assert_eq!(mode("up/down/file"), 0o600);
+}
+
 /// An entry with one file, and the bytes of the file.
 fn entry_of(crate_name: &str, data: &[u8]) -> (Entry, Vec<Vec<u8>>) {
     let entry = Entry {
