@@ -118,7 +118,7 @@ pub fn run(
     let api_data = crate::load_api_json(&project_root.join("api.json"))?;
     let pages = write_site(&project_root, &site, &api_data, settings)?;
     if options.with_docs {
-        let written = write_docs_pages(&site, &api_data)?;
+        let written = write_docs_pages(&site, &api_data, settings)?;
         println!("[marketing] {written} page(s) of the documentation written under /ui (--with-docs)");
     }
     // The keys of the generators become English text and the elements get their markers.
@@ -153,9 +153,9 @@ pub fn run(
 }
 
 /// The pages of the documentation under `/ui` that the build writes without the library: the landing, the guide, the reference of the
-/// API, the releases index and the donation page. The widgets page and the pages of the releases need the build of the library
-/// and are left to the full run. Gives how many pages were written.
-fn write_docs_pages(site: &Path, api_data: &api::ApiData) -> anyhow::Result<usize> {
+/// API, the widgets page, the releases index and the donation page. The pages of the releases need the build of the library and
+/// are left to the full run. Gives how many pages were written.
+fn write_docs_pages(site: &Path, api_data: &api::ApiData, settings: &settings::ToolSettings) -> anyhow::Result<usize> {
     let output_dir = site.join("ui");
     let image_path = output_dir.join("images");
     fs::create_dir_all(&image_path)?;
@@ -173,6 +173,31 @@ fn write_docs_pages(site: &Path, api_data: &api::ApiData) -> anyhow::Result<usiz
             }
             fs::write(target, html)?;
         }
+    }
+    // the widgets page: drawn with the real widgets, so a machine that cannot draw them leaves it out and says so
+    match docgen::widgets::build(api_data, settings) {
+        Ok(widgets) => {
+            for (path, html) in widgets.docs {
+                if path.ends_with(".html") {
+                    crate::write_page_with_clean_twin(&output_dir, &path, &crate::strip_html_links(&html))?;
+                    count += 1;
+                } else {
+                    let target = output_dir.join(&path);
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::write(target, html)?;
+                }
+            }
+            for (path, bytes) in widgets.images {
+                let target = output_dir.join(path);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(target, bytes)?;
+            }
+        }
+        Err(why) => println!("[marketing] the widgets page is left out: {why}"),
     }
     let versions = api_data.get_sorted_versions();
     let index = crate::strip_html_links(&dllgen::deploy::generate_releases_index(&versions));

@@ -533,14 +533,14 @@ fn no_file_of_the_site_links_the_reader_and_its_pages_are_still_written() {
     let front = fs::read_to_string(dir.path().join("index.html")).unwrap();
     assert!(!front.contains("<span class=\"fl-plain\">Reader</span>"), "no menu names the Reader");
     assert_eq!(front.matches("<li><a href=\"/apps/passwords\">Passwords</a></li>").count(), 2, "the flyover and the drawer");
-    assert!(front.contains("<li><a href=\"/apps/player\">Player</a></li>"));
+    assert!(front.contains("<li><a href=\"/apps/builder\">Builder</a></li>"));
     // the sitemap of the deploy is the pages found below /apps without the hidden addresses
     let found = docgen::site_map::pages_in(&dir.path().join("apps"), "/apps");
-    assert!(found.contains(&"/apps/reader".to_string()) && found.contains(&"/apps/player".to_string()), "{found:?}");
+    assert!(found.contains(&"/apps/reader".to_string()) && found.contains(&"/apps/builder".to_string()), "{found:?}");
     let hidden = docgen::apps::hidden_paths();
     let listed: Vec<String> = found.into_iter().filter(|path| !docgen::apps::is_hidden_path(&hidden, path)).collect();
     let xml = docgen::apps::site_map().sitemap_xml(&listed);
-    assert!(!xml.contains("/apps/reader") && xml.contains("/apps/player</loc>") && xml.contains("/apps/passwords</loc>"), "{xml}");
+    assert!(!xml.contains("/apps/reader") && xml.contains("/apps/builder</loc>") && xml.contains("/apps/passwords</loc>"), "{xml}");
 }
 
 // ---- the blocks of the front page ----------------------------------------------------------------------------------
