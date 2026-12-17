@@ -1673,6 +1673,10 @@ platform = "desktop"
 name = "Processes"
 key = "processes"
 alt = "System processes, CPU usage and memory readings in AzMonitor."
+# The scene starts from a data folder whose settings pause the readings (update_ms 0, the app's own "Paused" speed). A monitor that
+# reads once a second keeps the main thread of the headless shell busy for the whole run (CPU seconds equal wall seconds: 256 s for
+# this scene on the sample machine, 9 s paused), and the status bar shows "Paused" in the picture.
+data = "scripts/site_screens/samples/monitor-paused"
 steps = [
   { op = "wait", ms = 1500, real = true },
 ]
