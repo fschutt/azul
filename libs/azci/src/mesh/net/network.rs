@@ -532,7 +532,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let network = names::check(asked)?;
     if let Some(id) = &typed_id {
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("--id takes the short id that the other machine shows, for example a1b2c3; {id:?} is none"));
+            return Err(format!("--id takes the short id that the other machine shows, for example a1b2c3d4e5f6; {id:?} is none"));
         }
     }
     if usize::from(lan) + usize::from(ssh.is_some()) + usize::from(at.is_some()) > 1 {

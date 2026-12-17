@@ -46,6 +46,16 @@ pub const JOIN_PER_MINUTE: usize = 30;
 pub const JOIN_PER_ADDRESS: usize = 6;
 /// Connections at once from machines that are not members (they may ask to join and do nothing else).
 pub const MAX_STRANGERS: usize = 4;
+/// Connections that are on their way up (the handshake is still going): one place each.
+pub const MAX_HANDSHAKES: usize = 64;
+/// How long (seconds) a connection may take to come up.
+pub const HANDSHAKE_S: u64 = 10;
+/// How long (seconds) a stranger connection may sit idle with every stream closed.
+pub const STRANGER_IDLE_S: u64 = 30;
+/// How long (seconds) a submitter waits for the first answer of a box.
+pub const FRAME_WAIT_S: u64 = 120;
+/// How long (seconds) a submitter waits between two frames of a box that took the job and pulls its files.
+pub const START_WAIT_S: u64 = 3600;
 /// The longest text a machine may say about itself (its system, its architecture, its version).
 pub const MAX_ABOUT: usize = 32;
 /// A job is valid for this long when it is signed.
@@ -56,6 +66,10 @@ pub const JOB_MAX_VALID_S: u64 = 600;
 pub const SKEW_S: u64 = 60;
 /// Nonces the box remembers.
 pub const MAX_NONCES: usize = 100_000;
+/// Nonces of one machine the box remembers: a machine that sends jobs in a loop leaves room for the others.
+pub const MAX_NONCES_PER_MEMBER: usize = 25_000;
+/// A part file of a transfer that was left alone for this long (seconds) is what a cut transfer or a crash left.
+pub const PART_STALE_S: u64 = 600;
 /// The longest code of a job that a box names in a message.
 pub const MAX_JOB_CODE: usize = 64;
 /// Jobs of which a box remembers the machine that sent them: the others may not follow or stop a job.
