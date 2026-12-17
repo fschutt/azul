@@ -83,7 +83,7 @@ pub fn listener_status(store: &Store, quiet_if_absent: bool) -> Option<String> {
 }
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     path::Path,
     sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
@@ -96,6 +96,7 @@ use crate::{
     lost::{self, Health},
     metrics::Kind,
     metrics_flow::{Recorder, LOCAL},
+    native_linux,
     node::{self, Node},
     profile, runner,
     split::Outcome,
@@ -157,6 +158,15 @@ pub trait Runner: Sync {
     fn why(&self, _gone: &Gone) -> Option<String> {
         None
     }
+    /// Whether the runner can take this step. A `@linux` step goes to a runner whose list holds its program.
+    fn takes(&self, _line: &str) -> bool {
+        true
+    }
+}
+
+/// Whether a step line is a `@linux` step whose program is off `listed`; the node would refuse it.
+fn unlisted(listed: &BTreeSet<String>, line: &str) -> bool {
+    native_linux::program_of(&profile::parse(line).command).is_some_and(|program| !listed.contains(&program))
 }
 
 impl Runner for Box<dyn Runner + '_> {
@@ -170,6 +180,10 @@ impl Runner for Box<dyn Runner + '_> {
 
     fn why(&self, gone: &Gone) -> Option<String> {
         (**self).why(gone)
+    }
+
+    fn takes(&self, line: &str) -> bool {
+        (**self).takes(line)
     }
 }
 
@@ -227,15 +241,25 @@ pub fn spread<R: Runner>(
     });
     outcomes
         .into_iter()
-        .map(|outcome| {
+        .enumerate()
+        .map(|(step, outcome)| {
             outcome.unwrap_or_else(|| Outcome {
                 job: None,
                 passed: false,
                 millis: 0,
-                ending: "no node left".to_string(),
+                ending: untaken(runners, &steps[step]),
             })
         })
         .collect()
+}
+
+/// The ending of a step that ran nowhere: every runner is gone, or every runner leaves the program of a `@linux` step off its list.
+fn untaken<R: Runner>(runners: &[R], line: &str) -> String {
+    let program = native_linux::program_of(&profile::parse(line).command);
+    match program {
+        Some(program) if runners.iter().all(|runner| !runner.takes(line)) => native_linux::split_note(&program),
+        _ => "no node left".to_string(),
+    }
 }
 
 /// One slot of a runner: takes steps until none is left or the runner is gone.
@@ -250,13 +274,16 @@ fn serve<'a, R: Runner>(
         let step = {
             let mut now = lock(work);
             // a step that runs elsewhere may still come back
-            while now.waiting.is_empty() && now.running > 0 && !now.gone.contains(&place) {
+            while !now.gone.contains(&place) && now.running > 0 && !now.waiting.iter().any(|step| runner.takes(&steps[*step])) {
                 now = changed.wait(now).unwrap_or_else(PoisonError::into_inner);
             }
             if now.gone.contains(&place) {
                 return;
             }
-            let Some(step) = now.waiting.pop_front() else {
+            let Some(at) = now.waiting.iter().position(|step| runner.takes(&steps[*step])) else {
+                return;
+            };
+            let Some(step) = now.waiting.remove(at) else {
                 return;
             };
             now.running += 1;
@@ -316,6 +343,8 @@ pub struct OverSsh<'a> {
     /// The digests of the tool files that the node has, once it said so or was given them: the base of a job is the same for
     /// every step, so the node is not asked for it again.
     pub has: Mutex<Vec<String>>,
+    /// The programs on the list of the node, as its `__facts` say.
+    pub native_linux: BTreeSet<String>,
     /// Where the numbers of the steps go.
     pub watch: Option<Watch<'a>>,
 }
@@ -323,6 +352,10 @@ pub struct OverSsh<'a> {
 impl Runner for OverSsh<'_> {
     fn name(&self) -> &str {
         &self.node.name
+    }
+
+    fn takes(&self, line: &str) -> bool {
+        !unlisted(&self.native_linux, line)
     }
 
     fn run(&self, index: usize, line: &str) -> Result<Outcome, Gone> {
@@ -399,6 +432,8 @@ pub struct Here<'a> {
     pub secrets: Zeroizing<Vec<u8>>,
     pub checkout: &'a Path,
     pub results: &'a Path,
+    /// The programs on the list of this machine.
+    pub native_linux: BTreeSet<String>,
     /// Where the numbers of the steps go.
     pub watch: Option<Watch<'a>>,
 }
@@ -406,6 +441,10 @@ pub struct Here<'a> {
 impl Runner for Here<'_> {
     fn name(&self) -> &str {
         "this machine"
+    }
+
+    fn takes(&self, line: &str) -> bool {
+        !unlisted(&self.native_linux, line)
     }
 
     fn run(&self, index: usize, line: &str) -> Result<Outcome, Gone> {
@@ -416,7 +455,7 @@ impl Runner for Here<'_> {
             ..self.like.clone()
         };
         // this machine does not drop out: what goes wrong fails the step
-        let started = runner::start(self.store, &spec, &self.secrets, |work| {
+        let started = runner::start_from(self.store, &spec, &self.secrets, "local", |work| {
             runner::copy_checkout(self.checkout, work)
         });
         let job = match started {

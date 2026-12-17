@@ -11,6 +11,7 @@
 //! job is cancelled. Every start has a line in the job log and in the file `native-audit` of the store.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
@@ -772,6 +773,74 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> (Status, Option
             (Status::Failed, Some(127), None)
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// what a node says about its list, and what the plan and the check say about a step
+
+/// The words of a note of the check that a program of a `@linux` step is on a node's list: `reason_of` reads them (lower case).
+pub static NOTE_MARK: &str = "runs natively only on a node that listed it";
+
+/// The names on the list of the store at `root`; a list that is refused counts as empty.
+pub fn names(root: &Path) -> BTreeSet<String> {
+    read(root).0.linux.into_iter().map(|entry| entry.name).collect()
+}
+
+/// The names on the list of the store of this user.
+pub fn names_here() -> BTreeSet<String> {
+    Store::default_root().map(|root| names(&root)).unwrap_or_default()
+}
+
+/// The line `azci __facts` adds: the names only, in order, a comma between them.
+pub fn facts_line(names: &BTreeSet<String>) -> String {
+    format!("native_linux={}\n", names.iter().map(String::as_str).collect::<Vec<_>>().join(","))
+}
+
+/// The names in the value of the line `native_linux=` of a node; a word that is malformed or refused is left out.
+pub fn names_of_facts(value: &str) -> BTreeSet<String> {
+    value.split(',').map(str::trim).filter(|name| valid_name(name).is_ok() && !refused(name)).map(String::from).collect()
+}
+
+/// The names in the answer of `azci __facts`: its line `native_linux=...`.
+pub fn names_in_facts(text: &str) -> BTreeSet<String> {
+    text.lines().find_map(|line| line.strip_prefix("native_linux=")).map(names_of_facts).unwrap_or_default()
+}
+
+/// The program that the words after `@linux` name: the first word after the flags of the step.
+pub fn program_in(words: &[String]) -> Option<String> {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--until-line" | "--timeout" => {
+                words.next();
+            }
+            _ => return valid_name(word).ok().map(|()| word.clone()),
+        }
+    }
+    None
+}
+
+/// The program a step command names, for a command that is a native step.
+pub fn program_of(command: &str) -> Option<String> {
+    if !is_step(command) {
+        return None;
+    }
+    Step::parse(command).ok().map(|step| step.program)
+}
+
+/// The note of the check for a program of a `@linux` step.
+pub fn check_note(program: &str) -> String {
+    format!("linux program {program}: {NOTE_MARK}: {}", allow_line(program))
+}
+
+/// What the plan says about a node whose list lacks the program of the job.
+pub fn plan_note(program: &str) -> String {
+    format!("a step runs {MARK} {program}: only a node that listed {program} takes the job ({})", allow_line(program))
+}
+
+/// What a split says about a step whose program every node left off its list.
+pub fn split_note(program: &str) -> String {
+    format!("no node listed {program}: on a node, run {}", allow_line(program))
 }
 
 /// The text of `azci native list`.

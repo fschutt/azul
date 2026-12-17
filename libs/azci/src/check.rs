@@ -26,6 +26,7 @@ use crate::{
     expr::Tri,
     kvm,
     lanes::Reason,
+    native_linux,
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
@@ -134,6 +135,8 @@ pub struct Finding {
     pub via: Option<String>,
     /// The step needs `/dev/kvm`: only a node with `kvm = true` can take the job.
     pub kvm: bool,
+    /// The step is `@linux PROGRAM ...`: only a node that put PROGRAM on its list can take the job.
+    pub linux: Option<String>,
 }
 
 /// Whether a step can run in WASM, from what was found in it.
@@ -467,7 +470,7 @@ pub fn reason_of(verdict: Verdict, what: &str, note: &str) -> Option<Reason> {
     let text = format!("{what} {note}").to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     match verdict {
-        Verdict::Native if has(&[kvm::MARK]) => Some(Reason::Kernel),
+        Verdict::Native if has(&[kvm::MARK, native_linux::NOTE_MARK]) => Some(Reason::Kernel),
         Verdict::Native if has(&GRAPHICS_WORDS) => Some(Reason::Graphics),
         Verdict::Native => Some(Reason::OsSdk),
         Verdict::Missing if has(&OS_SDK_NOTES) => Some(Reason::OsSdk),
@@ -639,6 +642,11 @@ fn is_script_path(program: &str) -> bool {
 
 impl Checker<'_> {
     fn add(&mut self, site: &Site, kind: Need, what: &str, verdict: Verdict, note: String) {
+        self.add_linux(site, kind, what, verdict, note, None);
+    }
+
+    /// [`Checker::add`] for a finding that may be a program of a `@linux` step.
+    fn add_linux(&mut self, site: &Site, kind: Need, what: &str, verdict: Verdict, note: String, linux: Option<String>) {
         if self.findings.len() >= MOST_FINDINGS {
             return;
         }
@@ -651,6 +659,7 @@ impl Checker<'_> {
             verdict,
             reason: reason_of(verdict, what, &note),
             kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
+            linux,
             note,
             via: site.via.clone(),
         });
@@ -961,6 +970,17 @@ impl Checker<'_> {
                 }
                 if is_script_path(name) {
                     self.script(site, name, depth, seen);
+                    return;
+                }
+                if name == native_linux::MARK {
+                    // `@linux PROGRAM ...` runs the program of the list of the node that takes the job
+                    match native_linux::program_in(&command.args) {
+                        Some(program) => {
+                            let note = native_linux::check_note(&program);
+                            self.add_linux(site, Need::Program, &program, Verdict::Native, note, Some(program.clone()));
+                        }
+                        None => self.add(site, Need::Program, name, Verdict::Unsure, "the program of the step is made up when the script runs".to_string()),
+                    }
                     return;
                 }
                 let name = base(name);
