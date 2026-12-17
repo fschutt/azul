@@ -108,12 +108,12 @@ fn a_job_that_may_not_be_left_out_has_no_print_and_neither_has_a_job_that_needs_
 }
 
 #[test]
-fn a_job_that_only_calls_another_file_does_not_stop_the_jobs_after_it_from_having_a_print() {
-    let mut calls = entry("call", &[]);
-    calls.fate = Fate::Calls("it calls x.yml".to_string());
-    let entries = vec![calls, entry("after", &["call"])];
+fn the_print_of_a_job_after_an_unread_call_is_absent() {
+    let mut call = entry("call", &[]);
+    call.fate = Fate::Block("it calls x.yml, whose jobs are not in this run: that file is not read".to_string());
+    let entries = vec![call, entry("after", &["call"])];
     let out = prints(&entries, &tree(), Path::new("/r"), "e");
-    assert!(out[0].is_none() && out[1].is_some());
+    assert!(out[0].is_none() && out[1].is_none());
 }
 
 #[test]

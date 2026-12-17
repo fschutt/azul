@@ -179,7 +179,6 @@ pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str) -> Vec<
             let mut ready = true;
             for need in &entry.needs {
                 match entries.iter().position(|e| e.id == *need) {
-                    Some(i) if matches!(fates[i], crate::ci_run::Fate::Calls(_)) => needs.push_str(&format!("{need}=calls;")),
                     Some(i) => match &out[i] {
                         Some(print) => needs.push_str(&format!("{need}={print};")),
                         None => ready = false,
@@ -395,17 +394,26 @@ impl Memory for Files {
 // ---------------------------------------------------------------------------------------------------------------
 // what a job line says of the caches
 
+const TOOLS_USED: &str = "tools: this run uses ";
+const TOOLS_COPIED: &str = "tools: copied ";
+const MODULE_CACHED: &str = "the cache of Wasmer has it";
+const MODULE_FROM_STORE: &str = "is in the cache of Wasmer";
+const MODULE_COMPILED: &str = "it is compiled here";
+
+/// The lines of a job's log that [`cache_note`] counts.
+pub static LOG_NEEDLES: [&str; 5] = [TOOLS_USED, TOOLS_COPIED, MODULE_CACHED, MODULE_FROM_STORE, MODULE_COMPILED];
+
 /// The caches of a job in one phrase: the tools of the store and the compiled modules from the log of the job, and the directory
 /// caches from its report.
 pub fn cache_note(log: &str, report: &serde_json::Value) -> String {
     let mut parts: Vec<String> = Vec::new();
     let count = |needle: &str| log.lines().filter(|l| l.contains(needle)).count();
-    let tools = count("tools: this run uses ");
-    let fetched = count("tools: copied ");
+    let tools = count(TOOLS_USED);
+    let fetched = count(TOOLS_COPIED);
     if tools > 0 || fetched > 0 {
         parts.push(format!("tools {tools}, {fetched} fetched"));
     }
-    let (hit, from_store, compiled) = (count("the cache of Wasmer has it"), count("is in the cache of Wasmer"), count("it is compiled here"));
+    let (hit, from_store, compiled) = (count(MODULE_CACHED), count(MODULE_FROM_STORE), count(MODULE_COMPILED));
     if hit + from_store + compiled > 0 {
         parts.push(format!("modules {hit} cached, {from_store} from the store, {compiled} compiled"));
     }

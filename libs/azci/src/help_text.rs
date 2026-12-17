@@ -185,7 +185,7 @@ pub static COMMANDS: &[Cmd] = &[
             "another system is skipped, and the summary at the end says why. A job that passed on the node with the same workflow, the same files,",
             "tools and engine starts once: the line says unchanged since run CODE. A job that publishes or deploys always runs.",
             "A job goes to the node that holds a directory cache for it, else to the one that ran it last, else to any free node.",
-            "Exit 0 when every job passed, 1 when a job failed, 3 when a job was left out as unrunnable.",
+            "Exit 0 when every job passed, 1 when a job failed, 3 when a job is left unrun: only GitHub runs it, or it calls a workflow whose jobs are missing from the run.",
             #[cfg(feature = "lan")]
             "When a machine of this network that runs azci would finish sooner than this machine, a line names it before the job starts (it is what node announce told this one; model output). A machine joins when you say so.",
             "--node goes with the command form: the jobs of ci:EVENT and of a workflow file start on this machine.",
