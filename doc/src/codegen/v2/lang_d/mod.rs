@@ -633,6 +633,7 @@ pub fn is_d_keyword(s: &str) -> bool {
             | "debug"
             | "default"
             | "delegate"
+            | "delete"
             | "deprecated"
             | "do"
             | "double"
@@ -764,6 +765,10 @@ mod arguments_test;
 #[cfg(test)]
 #[path = "plain_values_test.rs"]
 mod plain_values_test;
+
+#[cfg(test)]
+#[path = "keywords_test.rs"]
+mod keywords_test;
 
 #[cfg(test)]
 mod tests {
