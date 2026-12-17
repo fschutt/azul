@@ -36,6 +36,11 @@ publisher. The version is one more than the highest build of the host in `builds
 the file the way the proxy does, sends it, and says who sees it. A folder is packaged first, in the folder of azproxy
 (`builds/HOST.sdt`). The share of visitors that get the new version is `--percent N` (100 by default, or the `percent` of the
 `[deploy]` table of `sdt.toml`); `[deploy] first = "staged"` keeps the first version on the servers until a deploy names a share.
+`deploy` also takes a public link (`azproxy deploy 'https://...#pk=...' --proxy NAME`): the proxy follows it as `follow` does (A public link, below).
+
+`package --valid-days N` (from 1 to 366) writes an end into the signed `sdt.toml` (`[build] until`). A proxy refuses the file after that end,
+keeps the floor of the versions it has seen, and `azproxy status` shows a live version whose end has passed as expired. Only a proxy of this
+version reads the end.
 
 `package OLD.sdt NEW.sdt --site HOST` writes a file that the first form of azproxy made (a sealed container) again as the zip
 form. It opens with the owner key, keeps the site id and the publisher, and takes the version above the old one and above every
@@ -82,7 +87,9 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
 * Visitors: the proxy answers at most `connections` requests at the same moment (1024 by default; the unit lets it open 65536
   files). One address (an IPv6 address by its /64) has no cap of its own by default, because offices and mobile carriers share one
-  address; a lower `per-address` caps each address. The 503 for one request more names the setting. A response has
+  address; a lower `per-address` caps each address. The 503 for one request more names the setting. Behind a balancer, the setting
+  `proxy-from` (`install --proxy-from LIST`) lists its addresses: a connection from one of them starts with a PROXY protocol v2 header that
+  names the visitor, and the caps and the share of a version use that address. A response has
   `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few
   bytes at a time is cut off at that time, and its place is free again. `azproxy status` shows the connections that are open and
   the address with the most, counted every five seconds.
