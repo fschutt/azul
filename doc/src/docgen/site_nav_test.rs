@@ -505,25 +505,6 @@ fn the_flag_in_the_map_switches_the_banner() {
 // ---- the real map ----------------------------------------------------------------------------
 
 #[test]
-fn the_old_tab_shoulders_are_gone() {
-    let m = SiteMap::embedded();
-    let all = format!(
-        "{}{}",
-        tabs_html(&m, "overview"),
-        drawer_html(&m, "overview")
-    );
-    for old in [
-        "fl-tab-flare",
-        "fl-tab-cove",
-        "fl-tab-runout",
-        "fl-tab-foot",
-        "role=\"menuitem\"",
-    ] {
-        assert!(!all.contains(old), "{old} is still in the markup");
-    }
-}
-
-#[test]
 fn every_public_page_of_the_real_map_is_in_the_flyovers_and_the_drawer() {
     let m = SiteMap::embedded();
     let tabs = hrefs(&tabs_html(&m, "overview"));

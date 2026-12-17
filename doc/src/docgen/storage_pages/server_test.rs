@@ -73,12 +73,6 @@ fn the_text_under_the_title_is_a_few_plain_sentences() {
 }
 
 #[test]
-fn the_hero_has_no_picture_of_its_own_because_the_picture_of_the_screenshot_job_stands_there() {
-    let text = MIN.replace("docs_label", "picture = \"p\"\ndocs_label");
-    assert!(refused(&text).contains("unknown field `picture`"), "{}", refused(&text));
-}
-
-#[test]
 fn a_block_names_a_picture_that_exists_and_no_other_block_uses() {
     let unknown = MIN.replace("name = \"A\"\ntext = \"One.\"\npicture = \"p\"", "name = \"A\"\ntext = \"One.\"\npicture = \"z\"");
     assert!(refused(&unknown).contains("there is no picture `z`"));

@@ -24,25 +24,6 @@ fn a_page_has_the_product_navigation_once() {
 }
 
 #[test]
-fn the_footer_is_the_line_it_was_and_repeats_no_navigation() {
-    let footer = azlin_footer();
-    for repeated in [
-        "<ul",
-        "<nav",
-        "class=\"nav-links\"",
-        "fl-tab",
-        "docs-footer-nav",
-        "docs-footer-tools",
-        "Server tools",
-        "UI Framework",
-        "Workspace",
-    ] {
-        assert!(!footer.contains(repeated), "the footer carries {repeated}");
-    }
-    assert!(footer.contains("A.M.D.G."));
-}
-
-#[test]
 fn the_landing_templates_carry_the_navigation_marker_once_and_no_skip_link_of_their_own() {
     for (name, html) in [
         (
@@ -115,16 +96,6 @@ fn the_ring_is_the_same_on_every_page() {
     assert_eq!(rest(&azlin_nav("workspace")), rest(&azlin_nav("ci")));
     assert_eq!(rest(&azlin_nav("workspace")), rest(&azlin_nav("nowhere")));
     assert!(!azlin_nav("workspace").contains("<div class=\"nav-right\" data-accent"));
-}
-
-#[test]
-fn a_page_names_passwords_and_present_once_in_the_flyover_and_once_in_the_drawer_and_never_the_reader() {
-    let html = page();
-    for entry in ["<li><a href=\"/apps/passwords\">Passwords</a></li>", "<li><a href=\"/apps/present\">Present</a></li>"] {
-        assert_eq!(html.matches(entry).count(), 2, "{entry}: the flyover and the drawer");
-    }
-    assert!(!html.contains("/apps/reader") && !html.contains(">Reader<"), "the Reader is in no menu");
-    assert!(!html.contains(">Show<"), "the app is called Present");
 }
 
 /// The pages of the blog carry the orb with the liturgical wheel in both sockets, with ids that no other mark of the

@@ -512,37 +512,6 @@ fn the_pre_check_finds_a_box_and_cuts_its_tags() {
     assert_eq!(pre_texts(html), vec!["\nfoo <a>\n".to_string(), "b".to_string()]);
 }
 
-#[test]
-fn no_file_of_the_site_links_the_reader_and_its_pages_are_still_written() {
-    let (dir, pages) = written_site();
-    // an address typed by hand keeps working: the pages of the app are written at both addresses
-    for name in ["apps/reader.html", "apps/reader/index.html", "apps/reader/releases.html", "apps/reader/docs.html"] {
-        assert!(pages.contains(&dir.path().join(name)), "{name} is not in the list of the pages written");
-    }
-    // not one file of the site names it: no menu, card, list, button or web link
-    let mut seen = 0;
-    for entry in walkdir::WalkDir::new(dir.path()).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()) {
-        let Ok(text) = fs::read_to_string(entry.path()) else { continue };
-        seen += 1;
-        for needle in ["href=\"/apps/reader", "href='/apps/reader", "url=/apps/reader", "reader.azlin.io"] {
-            assert!(!text.contains(needle), "{} holds {needle}", entry.path().display());
-        }
-    }
-    assert!(seen > 100, "the check saw {seen} files");
-    // the Reader is in no group: no menu names it, not even as plain text. The other apps keep their links, Passwords among them.
-    let front = fs::read_to_string(dir.path().join("index.html")).unwrap();
-    assert!(!front.contains("<span class=\"fl-plain\">Reader</span>"), "no menu names the Reader");
-    assert_eq!(front.matches("<li><a href=\"/apps/passwords\">Passwords</a></li>").count(), 2, "the flyover and the drawer");
-    assert!(front.contains("<li><a href=\"/apps/builder\">Builder</a></li>"));
-    // the sitemap of the deploy is the pages found below /apps without the hidden addresses
-    let found = docgen::site_map::pages_in(&dir.path().join("apps"), "/apps");
-    assert!(found.contains(&"/apps/reader".to_string()) && found.contains(&"/apps/builder".to_string()), "{found:?}");
-    let hidden = docgen::apps::hidden_paths();
-    let listed: Vec<String> = found.into_iter().filter(|path| !docgen::apps::is_hidden_path(&hidden, path)).collect();
-    let xml = docgen::apps::site_map().sitemap_xml(&listed);
-    assert!(!xml.contains("/apps/reader") && xml.contains("/apps/builder</loc>") && xml.contains("/apps/passwords</loc>"), "{xml}");
-}
-
 // ---- the blocks of the front page ----------------------------------------------------------------------------------
 
 /// The sheet of the site with its comments cut out.

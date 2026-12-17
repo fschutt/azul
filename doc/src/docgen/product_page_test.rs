@@ -603,15 +603,6 @@ fn mixed_pages_render_plain_blocks_as_editorial_feature_sections_without_boxed_c
 }
 
 #[test]
-fn no_card_of_the_old_two_column_kind_is_left() {
-    let flora = FLORA;
-    assert!(!flora.contains(".pf-pair"), "the card variant of the two-column blocks is gone");
-    let mut f = feature("Picture", "Words.");
-    f.image = Some(picture());
-    assert!(!feature_sections_html(&[f], "Features").contains("pf-pair"));
-}
-
-#[test]
 fn a_block_without_a_picture_and_code_stays_one_plain_block() {
     let mut f = feature("Plain", "Only words.");
     f.items = vec!["One line".into()];

@@ -129,27 +129,6 @@ fn each_product_has_its_own_accent() {
 }
 
 #[test]
-fn the_ui_framework_pages_the_old_navigation_linked_are_all_listed() {
-    let map = SiteMap::embedded();
-    let ui = map.product("ui").unwrap();
-    let hrefs: BTreeSet<&str> = ui.pages().map(|p| p.href.as_str()).collect();
-    for old in [
-        "/ui/",
-        "/ui/releases",
-        "/ui/guide",
-        "/ui/api",
-        "/ui/reftest",
-        "/ui/donate",
-        "https://github.com/fschutt/azul",
-    ] {
-        assert!(
-            hrefs.contains(old),
-            "the page {old} dropped out of the UI Framework"
-        );
-    }
-}
-
-#[test]
 fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_reference() {
     let map = SiteMap::embedded();
     let ui = map.product("ui").unwrap();

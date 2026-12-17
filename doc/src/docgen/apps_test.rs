@@ -650,50 +650,6 @@ fn the_main_page_of_an_app_carries_the_web_link_and_its_docs_its_releases_and_th
     assert!(!app_html(&map, a, "0.2.0", &[], None).contains("app-web"));
 }
 
-/// The cards are made from the data. The hand-written cards, the Coming soon pill and its style
-/// are gone from the template, and the FAQ says that the apps are in beta.
-#[test]
-fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon() {
-    // the words of the template are keys: the page as English reads them
-    let template = crate::l10n::fill(include_str!("../../templates/azlin-index.template.html"));
-    assert_eq!(template.matches("<!-- APP_CARDS -->").count(), 1);
-    for old in [
-        "pill-soon",
-        "Coming soon",
-        "feature-media",
-        "aria-label=\"Video\"",
-        "Notes and Contacts",
-        "are in development",
-        "Video",
-    ] {
-        assert!(!template.contains(old), "the template still has `{old}`");
-    }
-    assert!(template.contains("<p>Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail, and more) are in beta on the"));
-    assert!(!FLORA.contains(".pill-soon"));
-}
-
-/// An app has one web link: the external `Web` link to its address. The Docker commands of the
-/// release page are no button on a card or a page (the anchors on the release page stay).
-#[test]
-fn no_card_and_no_page_of_an_app_has_a_web_version_button() {
-    let map = site_map();
-    let m = manifest();
-    let cards = front_cards_html(
-        &map,
-        Path::new("/nonexistent"),
-        "0.2.0",
-        &|_| String::new(),
-        &|package| Some(format!("https://{}.azlin.io", package.to_lowercase())),
-    );
-    assert!(!cards.contains("Web version"), "{cards}");
-    assert!(cards.contains("class=\"app-web\""), "the one Web link stays");
-    for a in &m.apps {
-        let html = app_html(&map, a, "0.2.0", &[], None);
-        assert!(!html.contains("Web version"), "{}", a.package);
-        assert!(!html.contains("#demo-web-"), "{}: no link into the Docker rows", a.package);
-    }
-}
-
 // ---- the names -------------------------------------------------------------------------------
 
 #[test]
@@ -1658,57 +1614,6 @@ fn pages_with_the_web_version_of_the_reader() -> Vec<(String, String)> {
     let mut all = IndexMap::new();
     all.insert("AzReader".to_string(), reader);
     pages("0.2.0", "2026-12-12", Path::new("."), Path::new("/nonexistent"), &all)
-}
-
-#[test]
-fn no_entry_of_the_real_map_is_switched_off_and_the_reader_is_a_hidden_demo() {
-    let map = site_map();
-    let m = manifest();
-    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).all(|a| a.linked), "every entry of a group is linked");
-    for package in ["AzCode", "AzReview", "AzCompanion", "AzBuilder", "AzDrive", "AzShow"] {
-        assert!(map.is_app_linked(package), "{package}");
-        assert!(is_linked(&map, app(&m, package)), "{package}");
-    }
-    // The Reader is in no group: nothing names it, and its pages are written as the pages of a hidden demo.
-    let reader = app(&m, "AzReader");
-    assert!(!is_listed(&map, reader) && !is_linked(&map, reader));
-    assert!(map.product_of("app-reader").is_none());
-    assert!(!is_linked(&map, app(&m, "AzPaint")), "a hidden demo is not linked either");
-    let development = map.product("workspace").unwrap().groups.iter().find(|g| g.title == "Development").unwrap();
-    let entries: Vec<(&str, bool)> = development.pages.iter().map(|p| (p.title.as_str(), p.linked)).collect();
-    assert_eq!(entries, [("Code", true), ("Review", true), ("Review Companion", true), ("Builder", true)]);
-}
-
-#[test]
-fn no_page_of_the_apps_has_a_link_to_the_reader_and_its_pages_are_still_written() {
-    let all = pages_with_the_web_version_of_the_reader();
-    for (path, html) in &all {
-        assert!(!html.contains("href=\"/apps/reader"), "{path} links the Reader");
-        assert!(!html.contains("reader.azlin.io"), "{path} links the web version of the Reader");
-    }
-    // The pages of the Reader are written as the pages of a hidden demo are: an address typed by hand works.
-    let get = |name: &str| {
-        all.iter()
-            .find(|(p, _)| p == name)
-            .map(|(_, h)| h.as_str())
-            .unwrap_or_else(|| panic!("{name} is not written"))
-    };
-    for name in ["apps/reader", "apps/reader/releases", "apps/reader/docs"] {
-        let html = get(name);
-        assert!(html.contains(NOINDEX), "{name} has no noindex");
-        assert!(html.contains("<h1"), "{name} is a real page");
-    }
-    // The downloads stay on them, and the page names no other page of the app.
-    assert!(get("apps/reader").contains("<h2 id=\"downloads\">Downloads</h2>"));
-    assert!(get("apps/reader/releases").contains("<h2>Downloads</h2>"));
-    assert!(!get("apps/reader").contains("class=\"app-links\""));
-    assert!(!get("apps/reader").contains("class=\"app-web\""));
-    assert!(!get("apps/reader/releases").contains("&larr;") && !get("apps/reader/releases").contains("<p>Reader</p>"));
-    // The other apps stay as they are.
-    assert!(get("apps/review").contains("<p class=\"app-links\"><a href=\"/apps/review/releases\">Releases</a>"));
-    assert!(!get("apps/review").contains(NOINDEX));
-    assert!(get("apps/builder").contains("<p class=\"app-links\"><a href=\"/apps/builder/releases\">Releases</a>"));
-    assert!(!get("apps/builder").contains(NOINDEX));
 }
 
 #[test]

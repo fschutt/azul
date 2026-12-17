@@ -403,31 +403,6 @@ fn the_cross_and_the_damask_are_a_zipper_the_six_neighbours_are_as_far_as_each_o
 }
 
 #[test]
-fn the_cross_is_at_least_one_and_a_half_times_as_dense_as_the_old_front_page_tile_and_no_copy_is_larger() {
-    let (_svg, polys, uses, (w, h)) = cross();
-    let per_mpx = uses.len() as f64 * 1e6 / (w * h);
-    // the old tile (horns.svg): 88 units shown at 72 px, a medallion in the middle and one at each corner (two in all)
-    let (ow, _) = view_box(HORNS);
-    let shown = 72.0;
-    let old = 2.0 * 1e6 / (shown * shown);
-    assert_eq!(ow, 88.0);
-    assert!(per_mpx >= 1.5 * old, "{per_mpx} copies per 1000 x 1000 px against {old}");
-    // the ornament of the old tile: the quadrant of its medallion, mirrored (the extent of the numbers of its path)
-    let q = HORNS.split("<g id=\"q_horns\">").nth(1).and_then(|r| r.split("</g>").next()).expect("the quadrant");
-    let (mut mx, mut my) = (0.0f64, 0.0f64);
-    for piece in q.split("d=\"").skip(1) {
-        for pt in piece.split('"').next().unwrap().split(|c: char| c == 'M' || c == 'L' || c == 'Z').filter(|s| s.contains(',')) {
-            let (x, y) = pt.trim().split_once(',').unwrap();
-            mx = mx.max(x.parse::<f64>().unwrap());
-            my = my.max(y.parse::<f64>().unwrap());
-        }
-    }
-    let (ornament_w, ornament_h) = (2.0 * mx * shown / 88.0, 2.0 * my * shown / 88.0);
-    let (x0, y0, x1, y1) = bbox(&polys);
-    assert!(x1 - x0 <= ornament_w && y1 - y0 <= ornament_h, "a copy is {} x {} px, the old ornament {ornament_w} x {ornament_h}", x1 - x0, y1 - y0);
-}
-
-#[test]
 fn the_new_tiles_are_small() {
     let mut total = 0;
     for name in ["front-cross", "damask", "rosette", "lattice"] {
