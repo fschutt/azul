@@ -524,6 +524,9 @@ static VERBS: &[(&str, &[&str])] = &[
 #[test]
 fn the_help_of_each_command_with_verbs_names_every_verb_as_azci_command_verb() {
     for (command, verbs) in VERBS {
+        if MESH_WORDS.contains(command) && !cfg!(feature = "mesh") {
+            continue;
+        }
         let text = asked(&format!("{command} --help")).expect("an answer of the help").expect("a text of the help");
         for verb in verbs.iter() {
             assert!(text.contains(&format!("azci {command} {verb}")), "the help of {command} lacks the line of {verb}");
@@ -590,7 +593,9 @@ fn every_usage_line_of_the_code_is_one_line_and_a_help_that_it_names_exists() {
                     Some(stop) => {
                         named += 1;
                         let command: Vec<&str> = words[..stop].split(' ').collect();
-                        if find(&command).is_none() {
+                        // the words of the mesh have a help in a build with the mesh only; the source of the mesh is read in every build
+                        let mesh_word_of_another_build = !cfg!(feature = "mesh") && MESH_WORDS.contains(&command[0]);
+                        if find(&command).is_none() && !mesh_word_of_another_build {
                             wrong.push(format!("{place}: {command:?} names a help that is missing"));
                         }
                     }
