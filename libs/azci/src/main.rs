@@ -24,6 +24,7 @@ mod cache_help;
 mod cache_hits;
 mod cache_http;
 mod cache_meta;
+mod cache_pull;
 mod cache_step;
 mod cache_store;
 mod cache_trust;

@@ -1,0 +1,729 @@
+//! `azci cache pull`: copies the entries of the shared cache that this machine lacks into its cache folder, so that the first build
+//! on the machine finds them here instead of asking the shared cache.
+//!
+//! * The keys come from the list of the host (`/v2/index`: pages of rows with the key, the signer, the crate, the version, the stored
+//!   bytes and the compile time). A key whose signers are all outside the pool list is left out; a key that is kept here is skipped.
+//! * Each entry goes through the judgement of a lookup (`ChainStore::find`: signature, signer in the pool list, quorum, the digest of
+//!   every file), so a pull believes an entry by the rules a build does. The files are written first and the entry last, so a pull that
+//!   stops leaves whole entries behind, and the next call goes on from what is kept here.
+//! * Requests ride the pooled connections of the helper, at most [`PER_SECOND`] a second for the whole pull, and [`WORKERS`] entries
+//!   are fetched at a time. An answer of 429 ends the pull with a line; the next call goes on.
+//! * The pull stops before the folder passes 90 percent of its limit, before the disk has less free space than `--keep-free-mb`, and
+//!   when `--max-mb` stored megabytes were fetched. The entries of the largest compile time come first.
+//! * At the end the entries of this folder whose signer left the pool list are removed (the entries of this machine's own key stay),
+//!   and the digest of the active toolchain is made once, so that the first build starts at once.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+use crate::{
+    cache::{self, CacheStore, ChainStore, Entry, LocalStore, POOL_SCOPE},
+    cache_helper,
+    cache_http::{self, Direct, HttpStore, Remote, Sender},
+    cache_trust::{self, Trust},
+    https::{self, Call, Reply},
+    rustc_toolchain,
+};
+
+/// The most requests that start in one second, for the whole pull. The host allows 2400 a minute for one address.
+pub const PER_SECOND: u32 = 25;
+/// Entries fetched at a time.
+pub const WORKERS: usize = 3;
+/// Rows in a page of the list.
+const PAGE_ROWS: usize = 500;
+/// The most pages and rows read from the list.
+const MOST_PAGES: usize = 1000;
+const MOST_ROWS: usize = 200_000;
+/// The pull stops before the folder holds more than this percent of its limit.
+const FOLDER_PERCENT: u64 = 90;
+/// Free space that stays on the disk, in megabytes, unless `--keep-free-mb` says another number.
+pub const DEFAULT_KEEP_FREE_MB: u64 = 6144;
+/// Requests in a row that fail before the pull gives up.
+const MOST_FAILED_IN_A_ROW: usize = 3;
+/// What the document of an entry takes on the disk, about.
+const ENTRY_FILE_BYTES: u64 = 2048;
+/// A line of progress for this many entries.
+const PROGRESS_EVERY: usize = 50;
+/// Lines of refused entries that are printed.
+const MOST_REFUSAL_LINES: usize = 5;
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The list of the host
+
+/// One row of the list: an entry as one signer made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexRow {
+    pub key: String,
+    pub signer: String,
+    pub crate_name: String,
+    pub version: String,
+    /// The bytes the host stores for the entry.
+    pub bytes: u64,
+    pub compile_ms: u64,
+    pub added: u64,
+}
+
+/// A page of the list and the cursor of the page after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexPage {
+    pub rows: Vec<IndexRow>,
+    pub next: Option<String>,
+}
+
+/// The text of a page, as the host sends it.
+pub fn parse_page(body: &[u8]) -> Result<IndexPage, String> {
+    let doc: Value = serde_json::from_slice(body).map_err(|e| format!("a page of the list is no JSON: {e}"))?;
+    if doc["format"].as_u64() != Some(1) {
+        return Err("a page of the list is of another format than 1".to_string());
+    }
+    let rows = doc["entries"].as_array().ok_or("a page of the list has no entries")?;
+    let mut page = IndexPage { rows: Vec::new(), next: doc["next"].as_str().map(str::to_string) };
+    for row in rows.iter().take(1000) {
+        let text = |name: &str| row[name].as_str().unwrap_or_default().to_string();
+        let (key, signer) = (text("key"), text("signer"));
+        if !cache::valid_id(&key) || signer.is_empty() || signer.len() > 256 {
+            continue;
+        }
+        page.rows.push(IndexRow {
+            key,
+            signer,
+            crate_name: text("crate"),
+            version: text("version"),
+            bytes: row["bytes"].as_u64().unwrap_or(0),
+            compile_ms: row["compile_ms"].as_u64().unwrap_or(0),
+            added: row["added"].as_u64().unwrap_or(0),
+        });
+    }
+    Ok(page)
+}
+
+/// Where the pages come from.
+pub trait IndexSource {
+    /// The page after the cursor `after` (the first page for `None`).
+    fn page(&self, after: Option<&str>) -> Result<IndexPage, String>;
+}
+
+/// The list of the host, read over the store of the pull.
+pub struct HttpIndex<'a> {
+    pub store: &'a HttpStore,
+    /// Set by the sender when the host answers 429.
+    pub limited: &'a AtomicBool,
+}
+
+impl IndexSource for HttpIndex<'_> {
+    fn page(&self, after: Option<&str>) -> Result<IndexPage, String> {
+        match self.store.index_text(after, PAGE_ROWS)? {
+            Some(body) => parse_page(&body),
+            None if self.limited.load(Ordering::SeqCst) => Err("the shared cache answered 429 (too many requests) for the list of its entries: call pull again in a minute".to_string()),
+            None => Err("the shared cache sent no list of its entries (no /v2/index route, or a 429 in the last 30 seconds)".to_string()),
+        }
+    }
+}
+
+/// Every row of the list, page after page.
+pub fn read_index(source: &dyn IndexSource) -> Result<Vec<IndexRow>, String> {
+    let mut rows = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..MOST_PAGES {
+        let page = source.page(after.as_deref())?;
+        rows.extend(page.rows);
+        if rows.len() > MOST_ROWS {
+            return Err(format!("the list holds more than {MOST_ROWS} rows"));
+        }
+        match page.next {
+            None => return Ok(rows),
+            Some(next) if Some(&next) == after.as_ref() => return Err("the list repeats a page".to_string()),
+            Some(next) => after = Some(next),
+        }
+    }
+    Err(format!("the list has more than {MOST_PAGES} pages"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// What is wanted
+
+/// The crate name as rustc spells it (`-` is `_`).
+fn crate_key(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+/// Which entries are copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    All,
+    /// The (crate, version) pairs of lock files or of a dependency graph.
+    Pairs(BTreeSet<(String, String)>),
+}
+
+impl Wanted {
+    fn takes(&self, row: &IndexRow) -> bool {
+        match self {
+            Wanted::All => true,
+            Wanted::Pairs(pairs) => pairs.contains(&(crate_key(&row.crate_name), row.version.clone())),
+        }
+    }
+}
+
+/// The (crate, version) pairs of a `Cargo.lock`.
+pub fn pairs_of_lock(text: &str) -> Result<BTreeSet<(String, String)>, String> {
+    let table: toml::Table = toml::from_str(text).map_err(|e| format!("the lock file is no TOML: {e}"))?;
+    let packages = table.get("package").and_then(toml::Value::as_array).ok_or("the lock file lists no package")?;
+    let mut pairs = BTreeSet::new();
+    for package in packages.iter().filter_map(toml::Value::as_table) {
+        let (name, version) = (package.get("name").and_then(toml::Value::as_str), package.get("version").and_then(toml::Value::as_str));
+        if let (Some(name), Some(version)) = (name, version) {
+            pairs.insert((crate_key(name), version.to_string()));
+        }
+    }
+    Ok(pairs)
+}
+
+/// The (crate, version) pairs that `cargo metadata` lists for `package` and what it depends on.
+pub fn pairs_of_metadata(text: &str, package: &str) -> Result<BTreeSet<(String, String)>, String> {
+    let doc: Value = serde_json::from_str(text).map_err(|e| format!("the answer of cargo metadata is no JSON: {e}"))?;
+    let mut named: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for p in doc["packages"].as_array().ok_or("cargo metadata lists no packages")? {
+        if let (Some(id), Some(name), Some(version)) = (p["id"].as_str(), p["name"].as_str(), p["version"].as_str()) {
+            named.insert(id.to_string(), (name.to_string(), version.to_string()));
+        }
+    }
+    let start = named.iter().find(|(_, (name, _))| name == package).map(|(id, _)| id.clone()).ok_or_else(|| format!("{package}: cargo metadata lists no such package"))?;
+    let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for node in doc["resolve"]["nodes"].as_array().ok_or("cargo metadata lists no resolve graph")? {
+        if let Some(id) = node["id"].as_str() {
+            edges.insert(id, node["deps"].as_array().map(|d| d.iter().filter_map(|dep| dep["pkg"].as_str()).collect()).unwrap_or_default());
+        }
+    }
+    let (mut seen, mut queue) = (BTreeSet::new(), vec![start]);
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        queue.extend(edges.get(id.as_str()).into_iter().flatten().map(|d| d.to_string()));
+    }
+    Ok(seen.iter().filter_map(|id| named.get(id)).map(|(name, version)| (crate_key(name), version.clone())).collect())
+}
+
+/// One entry to copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub key: String,
+    pub crate_name: String,
+    pub version: String,
+    /// The bytes the host stores for it.
+    pub bytes: u64,
+    pub compile_ms: u64,
+}
+
+/// What a list comes to for this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// To copy, the largest compile time first.
+    pub fetch: Vec<Item>,
+    /// Keys that are kept here already.
+    pub here: usize,
+    /// Keys none of whose signers is in the pool list.
+    pub left_out: usize,
+    /// Keys of other crates than the lock files or the graph name.
+    pub not_wanted: usize,
+}
+
+pub fn plan(rows: &[IndexRow], pool: &BTreeSet<String>, wanted: &Wanted, holds: &dyn Fn(&str) -> bool) -> Plan {
+    let mut by_key: BTreeMap<&str, Vec<&IndexRow>> = BTreeMap::new();
+    for row in rows {
+        by_key.entry(row.key.as_str()).or_default().push(row);
+    }
+    let mut plan = Plan::default();
+    for (key, group) in by_key {
+        if !group.iter().any(|r| pool.contains(&r.signer)) {
+            plan.left_out += 1;
+        } else if !group.iter().any(|r| wanted.takes(r)) {
+            plan.not_wanted += 1;
+        } else if holds(key) {
+            plan.here += 1;
+        } else {
+            let first = group.iter().find(|r| pool.contains(&r.signer)).copied().unwrap_or(group[0]);
+            plan.fetch.push(Item { key: key.to_string(), crate_name: first.crate_name.clone(), version: first.version.clone(), bytes: first.bytes, compile_ms: first.compile_ms });
+        }
+    }
+    plan.fetch.sort_by(|a, b| b.compile_ms.cmp(&a.compile_ms).then_with(|| a.key.cmp(&b.key)));
+    plan
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The pace
+
+/// A request rate: at most one request starts in each gap.
+pub struct Pace {
+    gap: Duration,
+    next: Mutex<Duration>,
+}
+
+impl Pace {
+    pub fn new(per_second: u32) -> Pace {
+        Pace { gap: Duration::from_micros(1_000_000 / u64::from(per_second.max(1))), next: Mutex::new(Duration::ZERO) }
+    }
+
+    /// How long a request that is ready at `now` (the time since the pull began) waits before it goes. The slot is taken.
+    pub fn slot(&self, now: Duration) -> Duration {
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let at = (*next).max(now);
+        *next = at + self.gap;
+        at - now
+    }
+}
+
+/// The sender of a store of the pull: it keeps the pace, counts the requests, and notes an answer of 429.
+pub struct Paced {
+    inner: Box<dyn Sender>,
+    pace: Arc<Pace>,
+    started: Instant,
+    limited: Arc<AtomicBool>,
+    requests: Arc<AtomicU64>,
+}
+
+impl Paced {
+    pub fn new(inner: Box<dyn Sender>, pace: Arc<Pace>, started: Instant, limited: Arc<AtomicBool>, requests: Arc<AtomicU64>) -> Paced {
+        Paced { inner, pace, started, limited, requests }
+    }
+}
+
+impl Sender for Paced {
+    fn send(&self, call: &Call) -> Result<Reply, String> {
+        let wait = self.pace.slot(self.started.elapsed());
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        let reply = self.inner.send(call);
+        if reply.as_ref().is_ok_and(|r| r.status == 429) {
+            self.limited.store(true, Ordering::SeqCst);
+        }
+        reply
+    }
+
+    fn back_off_s(&self) -> Option<u64> {
+        self.inner.back_off_s()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The pull
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub wanted: Wanted,
+    /// The most stored bytes to download.
+    pub max_stored: Option<u64>,
+    /// Free bytes that stay on the disk.
+    pub keep_free: u64,
+    /// The limit of the cache folder in bytes.
+    pub folder_limit: u64,
+    pub dry: bool,
+    pub workers: usize,
+}
+
+/// What the machine is: who is in the pool, which key is its own, how much disk is free, and where a line goes.
+pub struct Machine<'a> {
+    pub pool: BTreeSet<String>,
+    /// The key id of the node key of this machine.
+    pub own: Option<String>,
+    pub free_bytes: &'a (dyn Fn() -> Option<u64> + Sync),
+    /// Set when the host answers 429.
+    pub limited: &'a AtomicBool,
+    pub say: &'a (dyn Fn(&str) + Sync),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub rows: usize,
+    pub fetched: usize,
+    pub here: usize,
+    pub left_out: usize,
+    pub not_wanted: usize,
+    /// The host dropped the entry since the list was read.
+    pub missing: usize,
+    pub refused: usize,
+    pub refusals: Vec<String>,
+    pub failed: usize,
+    pub stored_bytes: u64,
+    pub plain_bytes: u64,
+    pub removed: usize,
+    pub would_fetch: usize,
+    pub would_fetch_bytes: u64,
+    pub would_remove: usize,
+    /// Why the pull ended before every entry was copied.
+    pub stopped: Option<String>,
+    pub seconds: u64,
+}
+
+#[derive(Default)]
+struct Shared {
+    next: AtomicUsize,
+    fetched: AtomicUsize,
+    missing: AtomicUsize,
+    refused: AtomicUsize,
+    failed: AtomicUsize,
+    failed_in_a_row: AtomicUsize,
+    stored: AtomicU64,
+    plain: AtomicU64,
+    written: AtomicU64,
+    stop: Mutex<Option<String>>,
+    refusals: Mutex<Vec<String>>,
+}
+
+impl Shared {
+    fn stop(&self, why: String) {
+        self.stop.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+/// Whether a local entry is of a signer that left the pool: it has a signature of a key that is neither in the list nor this machine's own.
+fn left(machine: &Machine, entry: &Entry) -> bool {
+    entry.signer.as_ref().is_some_and(|s| !machine.pool.contains(&s.key_id) && machine.own.as_deref() != Some(s.key_id.as_str()))
+}
+
+fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1 << 20)
+}
+
+/// Copies the entries of the list that this folder lacks. `make_chain` makes the stores of one worker (this folder, then the shared cache
+/// in the mode of the pull); a worker makes its own.
+pub fn pull(
+    settings: &Settings,
+    machine: &Machine,
+    index: &dyn IndexSource,
+    local: &LocalStore,
+    make_chain: &(dyn Fn() -> Result<ChainStore, String> + Sync),
+) -> Result<Report, String> {
+    let started = Instant::now();
+    let rows = read_index(index)?;
+    let plan = plan(&rows, &machine.pool, &settings.wanted, &|key| local.holds(key));
+    let mut report = Report { rows: rows.len(), here: plan.here, left_out: plan.left_out, not_wanted: plan.not_wanted, ..Report::default() };
+    if settings.dry {
+        report.would_fetch = plan.fetch.len();
+        report.would_fetch_bytes = plan.fetch.iter().map(|i| i.bytes).sum();
+        report.would_remove = local.read_entries().iter().filter(|e| left(machine, e)).count();
+        report.seconds = started.elapsed().as_secs();
+        return Ok(report);
+    }
+    let shared = Shared::default();
+    let folder_start = local.usage().bytes;
+    let workers = settings.workers.max(1).min(plan.fetch.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| work(settings, machine, &plan, &shared, folder_start, started, make_chain));
+        }
+    });
+    report.fetched = shared.fetched.load(Ordering::SeqCst);
+    report.missing = shared.missing.load(Ordering::SeqCst);
+    report.refused = shared.refused.load(Ordering::SeqCst);
+    report.failed = shared.failed.load(Ordering::SeqCst);
+    report.stored_bytes = shared.stored.load(Ordering::SeqCst);
+    report.plain_bytes = shared.plain.load(Ordering::SeqCst);
+    report.refusals = shared.refusals.into_inner().unwrap_or_else(|e| e.into_inner());
+    report.stopped = shared.stop.into_inner().unwrap_or_else(|e| e.into_inner());
+    report.removed = local.remove_where(&|entry| left(machine, entry));
+    report.seconds = started.elapsed().as_secs();
+    Ok(report)
+}
+
+/// One worker: takes the next entry of the plan until the plan is done or a reason to stop shows.
+fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, folder_start: u64, started: Instant, make_chain: &(dyn Fn() -> Result<ChainStore, String> + Sync)) {
+    let chain = match make_chain() {
+        Ok(chain) => chain,
+        Err(why) => {
+            shared.stop(format!("the stores could not be opened: {why}"));
+            return;
+        }
+    };
+    loop {
+        if shared.stopped() {
+            return;
+        }
+        if machine.limited.load(Ordering::SeqCst) {
+            shared.stop("the shared cache answered 429 (too many requests): call pull again in a minute and it goes on from here".to_string());
+            return;
+        }
+        if shared.failed_in_a_row.load(Ordering::SeqCst) >= MOST_FAILED_IN_A_ROW {
+            shared.stop("the shared cache gave no answer three times in a row: call pull again when it is reachable".to_string());
+            return;
+        }
+        if let Some(most) = settings.max_stored {
+            if shared.stored.load(Ordering::SeqCst) >= most {
+                shared.stop(format!("--max-mb: {} MB of stored bytes were fetched", megabytes(most)));
+                return;
+            }
+        }
+        if let Some(free) = (machine.free_bytes)() {
+            if free < settings.keep_free {
+                shared.stop(format!("the disk has {} MB free and --keep-free-mb keeps {} MB", free >> 20, settings.keep_free >> 20));
+                return;
+            }
+        }
+        let used = folder_start + shared.written.load(Ordering::SeqCst);
+        if used >= settings.folder_limit / 100 * FOLDER_PERCENT {
+            shared.stop(format!(
+                "the cache folder would pass {FOLDER_PERCENT} percent of its limit ({} MB used of {} MB); AZCI_CACHE_MAX_MB raises the limit",
+                used >> 20,
+                settings.folder_limit >> 20
+            ));
+            return;
+        }
+        let at = shared.next.fetch_add(1, Ordering::SeqCst);
+        let Some(item) = plan.fetch.get(at) else { return };
+        match chain.find(&item.key, POOL_SCOPE) {
+            Ok(Some(found)) => {
+                let plain: u64 = if found.entry.bad { 0 } else { found.entry.outputs.iter().map(|o| o.size).sum() };
+                shared.written.fetch_add(plain + ENTRY_FILE_BYTES, Ordering::SeqCst);
+                shared.plain.fetch_add(plain, Ordering::SeqCst);
+                shared.stored.fetch_add(item.bytes, Ordering::SeqCst);
+                shared.failed_in_a_row.store(0, Ordering::SeqCst);
+                let done = shared.fetched.fetch_add(1, Ordering::SeqCst) + 1;
+                if done % PROGRESS_EVERY == 0 {
+                    (machine.say)(&format!(
+                        "pull: {done} of {} entries, {} MB stored, {} s",
+                        plan.fetch.len(),
+                        megabytes(shared.stored.load(Ordering::SeqCst)),
+                        started.elapsed().as_secs()
+                    ));
+                }
+            }
+            Ok(None) => {
+                if !machine.limited.load(Ordering::SeqCst) {
+                    shared.missing.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Err(why) if why.contains("entry refused") => {
+                shared.refused.fetch_add(1, Ordering::SeqCst);
+                let mut lines = shared.refusals.lock().unwrap_or_else(|e| e.into_inner());
+                if lines.len() < MOST_REFUSAL_LINES {
+                    lines.push(format!("{} {}: {why}", item.crate_name, item.version));
+                }
+            }
+            Err(why) => {
+                shared.failed.fetch_add(1, Ordering::SeqCst);
+                if shared.failed_in_a_row.fetch_add(1, Ordering::SeqCst) + 1 >= MOST_FAILED_IN_A_ROW {
+                    shared.stop(format!("the shared cache gave no answer three times in a row ({why}): call pull again when it is reachable"));
+                }
+            }
+        }
+    }
+}
+
+/// The lines that end a pull.
+pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, free_bytes: Option<u64>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if settings.dry {
+        lines.push(format!(
+            "pull (dry): {} entries to copy ({} MB stored), {} here already, {} left out (signer not in the pool list), {} not asked for; {} entries of signers that left the pool would be removed",
+            report.would_fetch,
+            megabytes(report.would_fetch_bytes),
+            report.here,
+            report.left_out,
+            report.not_wanted,
+            report.would_remove
+        ));
+        return lines;
+    }
+    for refusal in &report.refusals {
+        lines.push(format!("pull: refused: {refusal}"));
+    }
+    let free = free_bytes.map_or(String::new(), |f| format!(", {:.1} GiB free", f as f64 / (1u64 << 30) as f64));
+    lines.push(format!(
+        "pull: {} entries in {} s: {} new, {} here already, {} left out (signer not in the pool list), {} refused, {} gone from the host, {} failed; {:.2} GB downloaded; removed {} entries of signers that left the pool; folder {} MB of {} MB{free}",
+        report.fetched + report.here,
+        report.seconds,
+        report.fetched,
+        report.here,
+        report.left_out,
+        report.refused,
+        report.missing,
+        report.failed,
+        report.stored_bytes as f64 / 1e9,
+        report.removed,
+        megabytes(folder_bytes),
+        megabytes(settings.folder_limit)
+    ));
+    if let Some(why) = &report.stopped {
+        lines.push(format!("pull: stopped: {why}"));
+    }
+    lines
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The command
+
+/// The values of `--name VALUE` (a flag may repeat) and the arguments without them.
+fn take_values(args: &[String], name: &str) -> (Vec<String>, Vec<String>) {
+    let (mut values, mut rest, mut at) = (Vec::new(), Vec::new(), 0);
+    while at < args.len() {
+        if args[at] == name && at + 1 < args.len() {
+            values.push(args[at + 1].clone());
+            at += 2;
+        } else {
+            rest.push(args[at].clone());
+            at += 1;
+        }
+    }
+    (values, rest)
+}
+
+fn number(text: &str, flag: &str) -> Result<u64, String> {
+    text.parse::<u64>().map_err(|_| format!("{flag} {text:?} is no number of megabytes"))
+}
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub all: bool,
+    pub locks: Vec<String>,
+    pub graph: Option<String>,
+    pub max_mb: Option<u64>,
+    pub keep_free_mb: u64,
+    pub dry: bool,
+}
+
+/// The arguments after `pull`, once `--dir` is taken out.
+pub fn parse_args(args: &[String]) -> Result<Asked, String> {
+    let (locks, rest) = take_values(args, "--lock");
+    let (graphs, rest) = take_values(&rest, "--graph");
+    let (max, rest) = take_values(&rest, "--max-mb");
+    let (keep, rest) = take_values(&rest, "--keep-free-mb");
+    let all = rest.iter().any(|a| a == "--all");
+    let dry = rest.iter().any(|a| a == "--dry");
+    if let Some(other) = rest.iter().find(|a| !matches!(a.as_str(), "--all" | "--dry")) {
+        return Err(format!("{other}: not an argument of azci cache pull"));
+    }
+    let sources = usize::from(all) + usize::from(!locks.is_empty()) + usize::from(!graphs.is_empty());
+    if sources != 1 {
+        return Err("azci cache pull: say what to copy with one of --all, --lock FILE or --graph PACKAGE".to_string());
+    }
+    if graphs.len() > 1 {
+        return Err("azci cache pull: one --graph PACKAGE".to_string());
+    }
+    Ok(Asked {
+        all,
+        locks,
+        graph: graphs.into_iter().next(),
+        max_mb: max.last().map(|t| number(t, "--max-mb")).transpose()?,
+        keep_free_mb: keep.last().map(|t| number(t, "--keep-free-mb")).transpose()?.unwrap_or(DEFAULT_KEEP_FREE_MB),
+        dry,
+    })
+}
+
+fn wanted_of(asked: &Asked) -> Result<Wanted, String> {
+    if asked.all {
+        return Ok(Wanted::All);
+    }
+    let mut pairs = BTreeSet::new();
+    for lock in &asked.locks {
+        let text = std::fs::read_to_string(lock).map_err(|e| format!("{lock}: {e}"))?;
+        pairs.extend(pairs_of_lock(&text).map_err(|why| format!("{lock}: {why}"))?);
+    }
+    if let Some(package) = &asked.graph {
+        let out = Command::new("cargo").args(["metadata", "--offline", "--format-version", "1"]).output().map_err(|e| format!("cargo metadata: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("cargo metadata: {}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("failed").trim()));
+        }
+        pairs.extend(pairs_of_metadata(&String::from_utf8_lossy(&out.stdout), package)?);
+    }
+    Ok(Wanted::Pairs(pairs))
+}
+
+/// Makes the digest of the active toolchain, which a first build would make: the line to print.
+fn toolchain_line(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> String {
+    let program = get("RUSTC").filter(|p| !p.is_empty()).unwrap_or_else(|| "rustc".to_string());
+    let text = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new(&program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!("{program} {}: failed", args.join(" ")))
+        }
+    };
+    let started = Instant::now();
+    let made = (|| {
+        let version = text(&["-vV"])?;
+        let sysroot = text(&["--print", "sysroot"])?;
+        let host = version.lines().find_map(|l| l.strip_prefix("host: ")).unwrap_or("").trim().to_string();
+        rustc_toolchain::digest(dir, Path::new(sysroot.trim()), &[host.as_str(), ""]).map(|_| version.lines().next().unwrap_or("rustc").to_string())
+    })();
+    match made {
+        Ok(name) => format!("pull: the digest of {name} is kept for the first build ({} ms)", started.elapsed().as_millis()),
+        Err(why) => format!("pull: the digest of the toolchain was not made ({why}); the first build makes it"),
+    }
+}
+
+/// `azci cache pull ...`, after the arguments were checked against the help table.
+pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[String]) -> Result<u8, String> {
+    let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let (_, args) = take_values(args, "--dir");
+    let asked = parse_args(&args)?;
+    let wanted = wanted_of(&asked)?;
+    let release = cache_trust::release_key().ok();
+    let Some(remote) = cache_http::remote_from(&get, release.is_some()) else {
+        return Err("the shared cache is off: AZCI_CACHE_REMOTE names the address that pull copies from".to_string());
+    };
+    let local = LocalStore::open(dir, limit_bytes)?;
+    let (pace, limited, requests, started) = (Arc::new(Pace::new(PER_SECOND)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Instant::now());
+    let paced = |remote: &Remote| -> Box<dyn Sender> {
+        let inner: Box<dyn Sender> = match cache_helper::sender_for(&get, dir, remote) {
+            Some(via) => Box::new(via),
+            None => Box::new(Direct::new(https::Client::new(0).logged(dir.join("http.log")))),
+        };
+        Box::new(Paced::new(inner, pace.clone(), started, limited.clone(), requests.clone()))
+    };
+    // the list, and the pool list that the entries are judged by
+    let own_list = get("AZCI_CACHE_POOL_LIST").is_some_and(|v| !v.is_empty());
+    let lister = HttpStore::new(remote.clone(), dir, true, release.clone(), !own_list).for_pull().with_sender(paced(&remote));
+    lister.pool_ready();
+    let pool = Trust::from_get(&get, dir).pool().map_err(|why| format!("no pool list to judge the entries by: {why}"))?;
+    let own = cache_trust::node_key_path(&get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.key_id().to_string());
+    let free_bytes = || crate::system::disk_kb(dir).map(|(_, free)| free.saturating_mul(1024));
+    let print_line = |line: &str| println!("{line}");
+    let machine = Machine { pool: pool.ids().into_iter().collect(), own, free_bytes: &free_bytes, limited: &limited, say: &print_line };
+    let settings = Settings {
+        wanted,
+        max_stored: asked.max_mb.map(|mb| mb.saturating_mul(1 << 20)),
+        keep_free: asked.keep_free_mb.saturating_mul(1 << 20),
+        folder_limit: limit_bytes,
+        dry: asked.dry,
+        workers: WORKERS,
+    };
+    let make_chain = || -> Result<ChainStore, String> {
+        let chain_local = LocalStore::open(dir, limit_bytes)?;
+        let http = HttpStore::new(remote.clone(), dir, true, release.clone(), false).for_pull().with_sender(paced(&remote));
+        let peers: Vec<Box<dyn CacheStore>> = vec![Box::new(http)];
+        Ok(ChainStore::new(chain_local, peers, true).with_trust(Trust::from_get(&get, dir)))
+    };
+    let index = HttpIndex { store: &lister, limited: &limited };
+    let report = pull(&settings, &machine, &index, &local, &make_chain)?;
+    let usage = local.usage().bytes;
+    for line in summary_lines(&report, &settings, usage, (machine.free_bytes)()) {
+        println!("{line}");
+    }
+    if !settings.dry && report.fetched + report.here > 0 {
+        println!("{}", toolchain_line(&get, dir));
+    }
+    println!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed));
+    Ok(0)
+}
+
+#[cfg(test)]
+#[path = "cache_pull_test.rs"]
+mod tests;

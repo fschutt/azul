@@ -52,7 +52,7 @@ pub static RETIRED: [(&str, &str); 11] = [
 ];
 
 /// In the order of use; `azci cache --help` prints them in this order.
-pub static COMMANDS: [Command; 18] = [
+pub static COMMANDS: [Command; 19] = [
     Command {
         name: "stats",
         sentence: "Shows what the cache folder of this machine holds, its hits and misses and the slowest crates.",
@@ -200,6 +200,28 @@ pub static COMMANDS: [Command; 18] = [
         examples: &[("Copy the entries that one side has and the other lacks, both ways.", "azci cache sync build-1"), ("Only fetch.", "azci cache sync build-1 --pull")],
     },
     Command {
+        name: "pull",
+        sentence: "Copies the entries of the shared cache that this folder lacks, so that the first build on this machine finds them here.",
+        usages: &["--all", "--all --dry", "--lock FILE", "--graph PACKAGE", "--all --max-mb N --keep-free-mb N"],
+        positional: (0, 0),
+        remote: false,
+        flags: &[
+            flag("--all", "", "every entry of the pool"),
+            flag("--lock", "FILE", "the crates a Cargo.lock names; repeat the flag for more files"),
+            flag("--graph", "PACKAGE", "the crates a package of the workspace here depends on, read by cargo metadata"),
+            flag("--max-mb", "N", "stop after N megabytes were fetched (stored size)"),
+            flag("--keep-free-mb", "N", "stop before the disk has less than N megabytes free (default 6144)"),
+            DRY,
+            flag("--dir", "DIR", "the cache folder"),
+        ],
+        examples: &[
+            ("Copy every entry of the pool that this folder lacks.", "azci cache pull --all"),
+            ("List what would be copied and what would be removed.", "azci cache pull --all --dry"),
+            ("Copy what the lock file of a project names.", "azci cache pull --lock Cargo.lock"),
+            ("Copy what one package of the workspace needs, up to two gigabytes.", "azci cache pull --graph azlin-azci --max-mb 2048"),
+        ],
+    },
+    Command {
         name: "gc",
         sentence: "Deletes the oldest entries of the cache folder until it is at 90 percent of its limit.",
         usages: &["", "--dir DIR"],
@@ -272,7 +294,7 @@ pub static GROUPS: [(&str, &[&str], &str, &str); 5] = [
         "azci cache store --url libsql://NAME.turso.io --token - --from DIR --dry",
         "Example: list what would be sent.",
     ),
-    ("The cache folder of this machine:", &["suggest", "sync", "gc", "purge", "helper"], "azci cache gc", "Example: delete the oldest entries."),
+    ("The cache folder of this machine:", &["suggest", "sync", "pull", "gc", "purge", "helper"], "azci cache gc", "Example: delete the oldest entries."),
     ("Steps of a workflow that keep their files:", &["step"], "azci cache step list", "Example: the entries of this machine."),
 ];
 

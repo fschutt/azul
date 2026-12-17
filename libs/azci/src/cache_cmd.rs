@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_helper, cache_help, cache_http, cache_meta, cache_step, cache_store, cache_trust,
+    cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_step, cache_store, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -529,6 +529,11 @@ fn helper_command(args: &[String]) -> Result<u8, String> {
     cache_helper::run(&get, &config.dir, idle, cache_trust::release_key().is_ok())
 }
 
+fn pull_command(args: &[String]) -> Result<u8, String> {
+    let config = config_of(args)?;
+    cache_pull::command(&config.dir, config.limit_bytes, &config.env, args)
+}
+
 fn step_command(args: &[String]) -> Result<u8, String> {
     let config = config_of(args)?;
     cache_step::command(&config.dir, &config.env, args)
@@ -660,6 +665,7 @@ fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
         "sync" => sync(store, rest),
         "helper" => helper_command(rest),
         "step" => step_command(rest),
+        "pull" => pull_command(rest),
         "gc" => {
             let config = config_of(rest)?;
             let local = LocalStore::open(&config.dir, config.limit_bytes)?;
