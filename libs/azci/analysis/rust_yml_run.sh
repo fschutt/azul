@@ -7,12 +7,17 @@
 # hits and misses. A second part, `py`, runs the python steps of two jobs through AzCI in WASM on two ssh nodes of this runner
 # with the numbers of the run on, and prints the report.
 #   bash libs/azci/analysis/rust_yml_run.sh <role> <AzCI> <jobs, space separated> [py]
+# With py, the nodes take the program with the record that the release key signed: AZCI_TEST_RELEASE_KEY names the folder of the test key of
+# this run (`bash libs/azci/release-record.sh key DIR`), and <AzCI> was built with AZCI_RELEASE_PUBLIC_KEY="$(cat DIR/release.pub)".
 # The role names the machine in the lines. Needs GNU time (/usr/bin/time), CI runners only.
 set -u
 ROLE=$1
 AZCI=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 JOBS=$3
 PY=${4:-}
+if [ "$PY" = py ]; then
+  test -f "${AZCI_TEST_RELEASE_KEY:-}/release.secret" || { echo "E6 refuses: AZCI_TEST_RELEASE_KEY names the folder of a test release key: bash libs/azci/release-record.sh key DIR"; exit 1; }
+fi
 FILE=.github/workflows/rust.yml
 W="${RUNNER_TEMP:-$HOME}/azci-e6-$ROLE"
 mkdir -p "$W" target/out
@@ -80,8 +85,11 @@ if [ "$PY" = py ]; then
   chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
   sudo systemctl start ssh
   sudo /usr/sbin/sshd -p 2222
-  "$AZCI" node add "$(id -un)@127.0.0.1" --key "$base/key" --name one --binary "$AZCI" > "$base/node-one.log" 2>&1
-  "$AZCI" node add "$(id -un)@127.0.0.1:2222" --key "$base/key" --name two --binary "$AZCI" > "$base/node-two.log" 2>&1
+  # a copy of the program gets the record of the test key; the nodes take the copy
+  cp "$AZCI" "$base/azci-node"
+  bash libs/azci/release-record.sh sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-node" > "$base/release-record.txt" 2>&1 || { echo "E6 refuses: the record of the node program failed"; cat "$base/release-record.txt"; exit 1; }
+  "$AZCI" node add "$(id -un)@127.0.0.1" --key "$base/key" --name one --binary "$base/azci-node" > "$base/node-one.log" 2>&1
+  "$AZCI" node add "$(id -un)@127.0.0.1:2222" --key "$base/key" --name two --binary "$base/azci-node" > "$base/node-two.log" 2>&1
   tail -n 2 "$base/node-one.log" "$base/node-two.log" | sed 's/^/E6 py node: /'
   # steps of the jobs given as the fourth word of PYJOBS: one line for each python step script
   : > "$base/steps.txt"
