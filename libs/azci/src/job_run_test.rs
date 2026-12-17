@@ -55,7 +55,7 @@ fn of(text: &str) -> Workflow {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-job-run-{name}"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-job-run-{name}-{}", std::process::id()));
     let _ = fs::create_dir_all(&path);
     path
 }
@@ -697,7 +697,7 @@ jobs:
 ";
 
 fn cache_scratch(name: &str) -> PathBuf {
-    let path = scratch(&format!("{name}-{}", std::process::id()));
+    let path = scratch(name);
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
