@@ -173,3 +173,80 @@ fn a_callback_argument_with_a_deep_copy_reaches_the_callable_as_an_owned_clone()
     let data = "unwrapped_args << Azul::RefAny.unwrap(ptr_args[0])";
     assert!(mount.contains(data), "the data argument is still the Ruby value:\n{mount}");
 }
+
+/// The `attach_function` lines of `Native`, one per entry.
+fn attach_lines() -> impl Iterator<Item = &'static str> {
+    azul_rb()
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("attach_function :"))
+}
+
+#[test]
+fn a_scroll_delta_comes_back_through_the_byref_twin_into_a_struct_ruby_allocated() {
+    let out = azul_rb();
+    let twin = "attach_function :az_callback_info_get_scroll_delta_byref, \
+                :AzCallbackInfo_getScrollDeltaByref, \
+                [:pointer, :pointer, :pointer, :pointer], :void, blocking: true";
+    assert!(out.contains(twin), "the twin takes the out-pointer, self, DomId, NodeId");
+    let head = "def self.az_callback_info_get_scroll_delta(a0, a1, a2)\n";
+    let i = out.find(head).expect("the shim keeps the original name and arity");
+    let shim = &out[i..out[i..].find("\n    end\n").map_or(out.len(), |e| i + e)];
+    assert!(shim.contains("out = AzOptionLogicalPosition.new"), "{shim}");
+    assert!(
+        shim.contains("az_callback_info_get_scroll_delta_byref(out, a0, a1, a2)"),
+        "{shim}"
+    );
+    assert!(
+        !attach_lines().any(|l| l.contains(":AzCallbackInfo_getScrollDelta,")),
+        "the by-value symbol is no longer attached"
+    );
+}
+
+#[test]
+fn no_function_returns_a_struct_or_tagged_union_by_value() {
+    let ir = super::super::bug_classes::ir();
+    let direct: Vec<&str> = attach_lines()
+        .filter(|l| l.ends_with(".by_value, blocking: true"))
+        // bound by the managed prelude (managed.rs), not by the attach emitter
+        .filter(|l| !l.contains(":AzRefAny_newHostHandle,"))
+        .collect();
+    let aggregates = ir
+        .functions
+        .iter()
+        .filter(|f| f.return_type.as_deref().is_some_and(|r| ir.is_value_aggregate(r)))
+        .count();
+    assert!(aggregates > 1000, "only {aggregates} aggregate returns in the IR");
+    let twins = attach_lines().filter(|l| l.contains("Byref, [:pointer")).count();
+    assert!(twins > 1000, "only {twins} twins bound");
+    let shown: Vec<&&str> = direct.iter().take(20).collect();
+    assert!(
+        direct.is_empty(),
+        "{} aggregate return(s) still bound by value (first {}):\n  {}",
+        direct.len(),
+        shown.len(),
+        shown.iter().map(|l| **l).collect::<Vec<_>>().join("\n  ")
+    );
+}
+
+#[test]
+fn an_owned_aggregate_argument_of_a_twinned_function_is_passed_by_pointer() {
+    let ir = super::super::bug_classes::ir();
+    let f = ir
+        .functions
+        .iter()
+        .find(|f| {
+            f.return_type.as_deref().is_some_and(|r| ir.is_value_aggregate(r))
+                && f.args.iter().any(|a| {
+                    matches!(a.ref_kind, super::super::ir::ArgRefKind::Owned)
+                        && ir.is_value_aggregate(&a.type_name)
+                })
+        })
+        .expect("an aggregate function with an owned aggregate argument exists");
+    let symbol = super::super::managed_host_invoker::managed_c_symbol(f);
+    let name = functions::ruby_attach_name(&symbol);
+    let line = attach_lines()
+        .find(|l| l.starts_with(&format!("attach_function :{name}_byref, ")))
+        .unwrap_or_else(|| panic!("{name} has no twin attach"));
+    assert!(!line.contains(".by_value"), "every aggregate is a pointer:\n{line}");
+}

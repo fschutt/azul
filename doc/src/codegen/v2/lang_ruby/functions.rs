@@ -10,6 +10,14 @@
 //! to the actual C symbol (`AzApp_create`); higher-level wrappers in
 //! `wrappers.rs` then call `Native.az_app_create(...)`.
 //!
+//! A function that returns a struct or tagged union by value is bound to its
+//! exported `<symbol>Byref` twin instead: the twin takes the owned
+//! aggregates by pointer and writes the result through a leading
+//! out-pointer, because ruby-ffi hands a small aggregate that holds a union
+//! back with wrong bytes. A `def self.az_...` shim with the original name
+//! and arity allocates the result struct, calls the twin and returns the
+//! struct, so the wrappers call it like every other function.
+//!
 //! Type translation lives in `types.rs` (`type_with_ref_to_ruby`,
 //! `primitive_to_ffi_symbol`); we re-use it here to keep the two emitters
 //! consistent.
@@ -165,6 +173,42 @@ fn emit_attach_function(
         arg_types
     };
 
+    // A function that returns a struct or tagged union by value is bound
+    // to its `<symbol>Byref` twin: ruby-ffi hands a small aggregate back
+    // wrong when it holds a union (a 12-byte `OptionLogicalPosition` came
+    // back with `y` about -2.8e30 where the twin gave -120.0), so the
+    // result travels through an out-pointer the shim below allocates.
+    if let Some(class) = aggregate_return_class(func, &ret, ir) {
+        let twin_args: Vec<String> = std::iter::once(":pointer".to_string())
+            .chain(func.args.iter().zip(&arg_types).map(|(a, t)| {
+                if matches!(a.ref_kind, ArgRefKind::Owned) && ir.is_value_aggregate(&a.type_name)
+                {
+                    ":pointer".to_string()
+                } else {
+                    t.clone()
+                }
+            }))
+            .collect();
+        let params: Vec<String> = (0..func.args.len()).map(|i| format!("a{}", i)).collect();
+        builder.line(&format!(
+            "attach_function :{}_byref, :{}Byref, [{}], :void, blocking: true",
+            ruby_name,
+            c_name,
+            twin_args.join(", ")
+        ));
+        builder.line(&format!("def self.{}({})", ruby_name, params.join(", ")));
+        builder.indent();
+        builder.line(&format!("out = {}.new", class));
+        let forwarded: Vec<&str> = std::iter::once("out")
+            .chain(params.iter().map(String::as_str))
+            .collect();
+        builder.line(&format!("{}_byref({})", ruby_name, forwarded.join(", ")));
+        builder.line("out");
+        builder.dedent();
+        builder.line("end");
+        return;
+    }
+
     // `blocking: true` releases the GVL for the duration of the native
     // call (see the module docs: required for callbacks arriving on a
     // libazul worker thread while the main thread sits in `AzApp_run`).
@@ -175,6 +219,19 @@ fn emit_attach_function(
         arg_types.join(", "),
         ret
     ));
+}
+
+/// The Ruby struct class (`AzOptionLogicalPosition`) of a function's
+/// by-value aggregate return, or `None` when the function returns no value,
+/// a scalar, a pointer or an enum. The predicate is the one the exported
+/// `<symbol>Byref` twins are cut by (`CodegenIR::is_value_aggregate`), so a
+/// function is routed exactly when its twin exists.
+fn aggregate_return_class(func: &FunctionDef, ret: &str, ir: &CodegenIR) -> Option<String> {
+    let t = func.return_type.as_deref()?;
+    if !ir.is_value_aggregate(t) {
+        return None;
+    }
+    ret.strip_suffix(".by_value").map(str::to_string)
 }
 
 // ============================================================================
