@@ -29,10 +29,10 @@ pub const FREE_TEXT_SIZE: f32 = 32.0;
 
 /// What the whole import counts.
 #[derive(Debug, Default)]
-struct Stats {
-    plain: usize,
+pub(crate) struct Stats {
+    pub(crate) plain: usize,
     ignored: usize,
-    text_cut: usize,
+    pub(crate) text_cut: usize,
     refused: usize,
     remote: usize,
     tally: Tally,
@@ -862,7 +862,7 @@ fn read_block(piece: &Piece, stats: &mut Stats, index: usize) -> SlideDoc {
 // ==== building the deck ====
 
 /// The placeholder of `role` on slide `index`, made when the layout has none.
-fn ensure_placeholder(deck: &mut Deck, index: usize, role: PlaceholderRole) -> usize {
+pub(crate) fn ensure_placeholder(deck: &mut Deck, index: usize, role: PlaceholderRole) -> usize {
     if let Some(at) = deck.slides[index]
         .elements
         .iter()
@@ -893,7 +893,7 @@ fn ensure_placeholder(deck: &mut Deck, index: usize, role: PlaceholderRole) -> u
 }
 
 /// The spec of `role` for a slide of `layout`: what the layout says of its alignment.
-fn align_of_role(layout: LayoutKind, size: crate::model::SlideSize, role: PlaceholderRole) -> Align {
+pub(crate) fn align_of_role(layout: LayoutKind, size: crate::model::SlideSize, role: PlaceholderRole) -> Align {
     layout
         .placeholders(size)
         .into_iter()
@@ -901,7 +901,7 @@ fn align_of_role(layout: LayoutKind, size: crate::model::SlideSize, role: Placeh
         .map_or(Align::Left, |s| s.align)
 }
 
-fn mint_all(deck: &mut Deck, element: &mut Element) {
+pub(crate) fn mint_all(deck: &mut Deck, element: &mut Element) {
     element.id = deck.mint();
     if let ElementKind::Group { children } = &mut element.kind {
         for child in children {
@@ -911,7 +911,7 @@ fn mint_all(deck: &mut Deck, element: &mut Element) {
 }
 
 /// Gives the slide the text of `paras` in the placeholder of `role`.
-fn fill(deck: &mut Deck, index: usize, role: PlaceholderRole, paras: Vec<Para>, stats: &mut Stats) {
+pub(crate) fn fill(deck: &mut Deck, index: usize, role: PlaceholderRole, paras: Vec<Para>, stats: &mut Stats) {
     if paras.is_empty() {
         return;
     }
@@ -953,28 +953,21 @@ fn fill(deck: &mut Deck, index: usize, role: PlaceholderRole, paras: Vec<Para>, 
     }
 }
 
-/// Builds the slide a document shows and returns its index.
-fn build_slide(deck: &mut Deck, doc: SlideDoc, first: bool, stats: &mut Stats) -> usize {
-    let hints = hints_of(&doc, first);
-    let layout = doc.layout.unwrap_or_else(|| infer_layout(&hints));
-    let at = deck.slides.len();
-    deck.add_slide(at, layout);
-    {
-        let slide = &mut deck.slides[at];
-        slide.section = doc.section;
-        slide.hidden = doc.hidden;
-        if let Some(transition) = doc.transition {
-            slide.transition = transition;
-        }
-        slide.background = doc.background;
-        slide.background_image = doc.background_image.map(|(media, fit)| crate::model::BackgroundImage { media, fit });
-        slide.notes = doc.notes;
-    }
-    let size = deck.size;
-    let has_role = |role: PlaceholderRole| layout.placeholders(size).iter().any(|s| s.role == role);
-    fill(deck, at, PlaceholderRole::Title, doc.title, stats);
+/// Gives slide `at`, which has `layout`, the text of a document: the title, then for each column its
+/// heading and its body. Returns the objects of the columns, each with its anchor set.
+pub(crate) fn fill_doc(
+    deck: &mut Deck,
+    at: usize,
+    layout: LayoutKind,
+    title: Vec<Para>,
+    columns: Vec<Vec<Flow>>,
+    stats: &mut Stats,
+) -> Vec<Element> {
+    let specs = deck.layout_specs(layout);
+    let has_role = |role: PlaceholderRole| specs.iter().any(|s| s.role == role);
+    fill(deck, at, PlaceholderRole::Title, title, stats);
     let mut objects: Vec<Element> = Vec::new();
-    for (c, flow) in doc.columns.into_iter().enumerate() {
+    for (c, flow) in columns.into_iter().enumerate() {
         let body_role = if c == 0 { main_role(layout) } else { PlaceholderRole::Body2 };
         let heading_role = if c == 0 { PlaceholderRole::Heading } else { PlaceholderRole::Heading2 };
         let mut heading: Vec<Para> = Vec::new();
@@ -999,6 +992,27 @@ fn build_slide(deck: &mut Deck, doc: SlideDoc, first: bool, stats: &mut Stats) -
         fill(deck, at, heading_role, heading, stats);
         fill(deck, at, body_role, body, stats);
     }
+    objects
+}
+
+/// Builds the slide a document shows and returns its index.
+fn build_slide(deck: &mut Deck, doc: SlideDoc, first: bool, stats: &mut Stats) -> usize {
+    let hints = hints_of(&doc, first);
+    let layout = doc.layout.unwrap_or_else(|| infer_layout(&hints));
+    let at = deck.slides.len();
+    deck.add_slide(at, layout);
+    {
+        let slide = &mut deck.slides[at];
+        slide.section = doc.section;
+        slide.hidden = doc.hidden;
+        if let Some(transition) = doc.transition {
+            slide.transition = transition;
+        }
+        slide.background = doc.background;
+        slide.background_image = doc.background_image.map(|(media, fit)| crate::model::BackgroundImage { media, fit });
+        slide.notes = doc.notes;
+    }
+    let objects = fill_doc(deck, at, layout, doc.title, doc.columns, stats);
     for mut element in objects.into_iter().chain(doc.free) {
         mint_all(deck, &mut element);
         deck.slides[at].elements.push(element);

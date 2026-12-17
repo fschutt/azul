@@ -35,6 +35,7 @@ pub mod commands;
 pub mod editor;
 pub mod find;
 mod find_ui;
+pub mod flow;
 pub mod ids;
 mod l10n;
 #[cfg(test)]

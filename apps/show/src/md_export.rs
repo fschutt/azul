@@ -456,9 +456,11 @@ fn write_flow(flow: &[Flow], writer: &mut Writer, chunks: &mut Vec<String>) {
     flush(&mut list, chunks);
 }
 
-fn directive_lines(doc: &SlideDoc, writer: &mut Writer) -> Vec<String> {
+/// The directives of a slide as `(key, value)`: what the block's comment lines and the flow view's
+/// directive lines say.
+fn directive_pairs(doc: &SlideDoc, writer: &mut Writer) -> Vec<(String, String)> {
     let mut lines = Vec::new();
-    let mut line = |key: &str, value: String| lines.push(format!("<!-- {key}: {value} -->"));
+    let mut line = |key: &str, value: String| lines.push((key.to_string(), value));
     if let Some(layout) = doc.layout {
         line("layout", layout_name(layout).to_string());
     }
@@ -485,6 +487,20 @@ fn directive_lines(doc: &SlideDoc, writer: &mut Writer) -> Vec<String> {
         line("background", format!("{} {}", media.replace(' ', "%20"), fit_name(*fit)));
     }
     lines
+}
+
+fn directive_lines(doc: &SlideDoc, writer: &mut Writer) -> Vec<String> {
+    directive_pairs(doc, writer).into_iter().map(|(key, value)| format!("<!-- {key}: {value} -->")).collect()
+}
+
+/// The slide `index` as the document the Markdown file and the flow view show.
+pub(crate) fn slide_doc_of(deck: &Deck, index: usize) -> SlideDoc {
+    doc_of_slide(deck, index, &mut Writer::default())
+}
+
+/// The directives of a slide document as `(key, value)`.
+pub(crate) fn directives_of(doc: &SlideDoc) -> Vec<(String, String)> {
+    directive_pairs(doc, &mut Writer::default())
 }
 
 fn notes_chunk(notes: &str) -> Option<String> {
