@@ -1,8 +1,7 @@
-//! Small things every part of the mesh uses: the folder of its files, hex, the clock, reads of a file with a cap. No global state: the folder is a value that the commands pass down.
+//! Small things every part of the mesh uses: the folder of its files, hex, the clock. The folder is a value that the commands pass down.
 
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -146,17 +145,6 @@ pub fn check_private(path: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-/// The bytes of a file of at most `max` bytes.
-pub fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut bytes = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() > max {
-        return Err(format!("{} is larger than {max} bytes", path.display()));
-    }
-    Ok(bytes)
 }
 
 /// Whether a path of a tree is a plain relative path: no root, no `..`, no empty part, no NUL, not too long.

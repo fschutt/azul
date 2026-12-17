@@ -118,3 +118,40 @@ fn a_write_that_fails_leaves_the_folder_as_it_was_and_names_the_file() {
     let names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["taken"]);
 }
+
+#[test]
+fn a_file_that_holds_exactly_the_limit_is_read_and_one_byte_more_is_refused() {
+    let dir = folder("exact");
+    let file = dir.join("c.toml");
+    fs::write(&file, vec![b'#'; 1000]).unwrap();
+    assert_eq!(read_text_capped(&file, 1000).unwrap().len(), 1000);
+    assert!(read_text_capped(&file, 999).unwrap_err().contains("larger than"));
+    fs::write(&file, [0xff, 0xfe]).unwrap();
+    assert!(read_text_capped(&file, 1000).unwrap_err().contains("not text"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_errors_of_a_text_read_carry_the_name_that_the_caller_gives() {
+    let dir = folder("named");
+    let why = read_text_capped_as(&dir.join("missing.yml"), "ci/x.yml", 100).unwrap_err();
+    assert!(why.starts_with("ci/x.yml: "), "{why}");
+    let big = dir.join("big.yml");
+    fs::write(&big, vec![b'a'; 3 << 20]).unwrap();
+    assert_eq!(read_text_capped_as(&big, "ci/big.yml", 2 << 20).unwrap_err(), "ci/big.yml: larger than 2 MiB");
+    assert_eq!(read_text_capped(&big, 2 << 20).unwrap_err(), format!("{}: larger than 2 MiB", big.display()));
+    assert!(read_text_capped(&dir, 100).unwrap_err().contains("not a regular file"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_of_bytes_stops_one_byte_past_the_limit_and_names_the_file() {
+    let dir = folder("bytes");
+    let file = dir.join("k");
+    fs::write(&file, b"0123456789").unwrap();
+    assert_eq!(read_capped(&file, 10).unwrap(), b"0123456789");
+    assert_eq!(read_capped(&file, 9).unwrap_err(), format!("{} is larger than 9 bytes", file.display()));
+    let missing = dir.join("gone");
+    assert!(read_capped(&missing, 9).unwrap_err().starts_with(&missing.display().to_string()));
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -611,13 +611,9 @@ impl Reader<'_> {
         }
         let mut found = None;
         for name in ["action.yml", "action.yaml"] {
-            let file = root.join(relative).join(name);
-            let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX);
-            if size <= LARGEST_FILE {
-                if let Ok(text) = fs::read_to_string(&file) {
-                    found = Some(text);
-                    break;
-                }
+            if let Ok(text) = crate::fsio::read_text_capped(&root.join(relative).join(name), LARGEST_FILE) {
+                found = Some(text);
+                break;
             }
         }
         let Some(text) = found else { return };
@@ -1003,11 +999,7 @@ pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
 
 fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, String> {
     let name = path.display().to_string();
-    let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
-    if size > LARGEST_FILE {
-        return Err(format!("{name}: larger than {} MiB", LARGEST_FILE >> 20));
-    }
-    let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+    let text = crate::fsio::read_text_capped_as(path, &name, LARGEST_FILE)?;
     let short = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
     read_inner(&text, &short, options, top)
 }

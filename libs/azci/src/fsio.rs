@@ -1,6 +1,6 @@
 //! Files that more than one process reads and writes: a lock that processes take turns on, and a write that a reader sees whole.
 
-use std::{fs, io::Write, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 /// The most seconds a process waits for a lock.
 const MOST_LOCK_WAIT_S: u64 = 10;
@@ -12,6 +12,42 @@ fn name_of(file: &Path, fallback: &str) -> String {
 /// The text of an error of a file call, with the path in front: `/a/b: No such file or directory (os error 2)`.
 pub fn io_error(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())
+}
+
+/// The text of a file that holds at most `most` bytes. Only a regular file is read (a pipe or a device that reports a size of zero is
+/// refused up front), and the read stops one byte past the limit, so a file that grows while it is read is stopped too.
+pub fn read_text_capped(path: &Path, most: u64) -> Result<String, String> {
+    read_text_capped_as(path, &path.display().to_string(), most)
+}
+
+/// [`read_text_capped`] with the name that its errors carry given: a path shown relative to a folder, for example.
+pub fn read_text_capped_as(path: &Path, name: &str, most: u64) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{name}: not a regular file"));
+    }
+    let too_large = || format!("{name}: larger than {} MiB", most >> 20);
+    if meta.len() > most {
+        return Err(too_large());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
+    if bytes.len() as u64 > most {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{name}: not text (UTF-8)"))
+}
+
+/// The bytes of a file of at most `most` bytes.
+pub fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| io_error(path, &e))?;
+    let mut bytes = Vec::new();
+    file.take(most as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_error(path, &e))?;
+    if bytes.len() > most {
+        return Err(format!("{} is larger than {most} bytes", path.display()));
+    }
+    Ok(bytes)
 }
 
 /// Runs `work` while this process holds the lock `<file>.lock`. Processes of one node that read a counter, change it and write it

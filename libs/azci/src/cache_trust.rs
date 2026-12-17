@@ -525,15 +525,6 @@ pub fn default_pool_path(dir: &Path) -> PathBuf {
     dir.join("pool-list")
 }
 
-/// Reads at most `most` bytes of a file; a larger file is an error.
-fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if meta.len() > most as u64 {
-        return Err(format!("{}: {} bytes (at most {most})", path.display(), meta.len()));
-    }
-    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// The highest serial seen, from `epoch_file`: 0 when the file is missing. A file that fails to read or holds more than a serial
 /// is an error that names it, since a list with a lower serial than the one seen must stay refused.
 fn read_epoch(epoch_file: &Path) -> Result<u64, String> {
@@ -560,8 +551,8 @@ pub fn pool_from_files(path: &Path, epoch_file: &Path, release: &VerifyKeys) -> 
 /// [`pool_from_files`] with the lowest serial of the build given (a test names its own). A serial that fails to be written to
 /// `epoch_file` is an error, so that every list that is taken is also remembered and an older list is refused after it.
 fn pool_from_files_over(path: &Path, epoch_file: &Path, release: &VerifyKeys, built_in: u64) -> Result<Pool, String> {
-    let text = read_capped(path, MOST_POOL_LIST_BYTES).map_err(|why| format!("pool list {why}"))?;
-    let signature = read_capped(&signature_path(path), MOST_SIG_BYTES).map_err(|why| format!("pool list signature {why}"))?;
+    let text = crate::fsio::read_capped(path, MOST_POOL_LIST_BYTES).map_err(|why| format!("pool list {why}"))?;
+    let signature = crate::fsio::read_capped(&signature_path(path), MOST_SIG_BYTES).map_err(|why| format!("pool list signature {why}"))?;
     let seen = read_epoch(epoch_file)?;
     let pool = verify_pool_list(&text, &signature, release, seen.max(built_in))?;
     if pool.epoch > seen {

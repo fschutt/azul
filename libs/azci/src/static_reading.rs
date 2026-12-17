@@ -4,7 +4,7 @@
 //! gives sets of paths), so that a hint about steps that could run together can use it with earlier timings and no run.
 //! `trace static` sets it against the trace of the same steps.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use crate::shell::{self, Command, Kind, Shell};
 
@@ -97,10 +97,7 @@ fn read_script(script: &str, kind: Shell, root: &Path, depth: usize) -> Effects 
 }
 
 fn script_text(root: &Path, path: &str) -> Option<String> {
-    let file = root.join(path);
-    let meta = fs::metadata(&file).ok().filter(|m| m.is_file() && m.len() <= LARGEST)?;
-    let _ = meta;
-    fs::read_to_string(file).ok()
+    crate::fsio::read_text_capped(&root.join(path), LARGEST).ok()
 }
 
 fn one(command: &Command, root: &Path, depth: usize, fx: &mut Effects) {

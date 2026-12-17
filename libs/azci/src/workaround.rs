@@ -519,11 +519,7 @@ impl Set {
         files.sort();
         for file in files {
             let label = file.display().to_string();
-            let size = fs::metadata(&file).map_err(|e| format!("{label}: {e}"))?.len();
-            if size > LARGEST_FILE {
-                return Err(format!("{label}: larger than {} MiB", LARGEST_FILE >> 20));
-            }
-            let more = Set::parse(&fs::read_to_string(&file).map_err(|e| format!("{label}: {e}"))?, &label)?;
+            let more = Set::parse(&crate::fsio::read_text_capped_as(&file, &label, LARGEST_FILE)?, &label)?;
             for entry in more.entries {
                 match set.entries.iter().position(|e| e.id == entry.id) {
                     Some(at) => set.entries[at] = entry,
@@ -648,11 +644,7 @@ impl Facts {
         self.manifest
             .get_or_init(|| {
                 let file = self.root.as_ref()?.join("Cargo.toml");
-                match fs::metadata(&file) {
-                    Ok(m) if m.len() <= LARGEST_MANIFEST => {}
-                    _ => return None,
-                }
-                fs::read_to_string(&file).ok()?.parse::<toml::Table>().ok()
+                crate::fsio::read_text_capped(&file, LARGEST_MANIFEST).ok()?.parse::<toml::Table>().ok()
             })
             .as_ref()
     }

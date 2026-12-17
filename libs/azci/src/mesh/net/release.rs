@@ -24,13 +24,13 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::artifact;
+use crate::{artifact, fsio::read_capped};
 
 use super::{
     blobs,
     keys::{self, Owner, DOMAIN_RELEASE},
     limits::*,
-    util::{hex, now_s, read_capped, unhex, Home},
+    util::{hex, now_s, unhex, Home},
 };
 
 /// What a record says.

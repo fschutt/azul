@@ -17,7 +17,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    io::Read,
     path::Path,
     thread,
 };
@@ -46,26 +45,6 @@ fn seconds_of(n: i64) -> Option<u64> {
     u64::try_from(n).ok().map(|seconds| seconds.min(MOST_SECONDS))
 }
 
-/// The text of a file that holds at most `most` bytes. Only a regular file is read (a pipe or a device that reports a size of zero is
-/// refused up front), and the read stops one byte past the limit, so a file that grows while it is read is stopped too.
-pub fn read_limited(path: &Path, most: u64) -> Result<String, String> {
-    let name = path.display().to_string();
-    let meta = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{name}: not a regular file"));
-    }
-    let too_large = || format!("{name}: larger than {} MiB", most >> 20);
-    if meta.len() > most {
-        return Err(too_large());
-    }
-    let file = fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
-    let mut bytes = Vec::new();
-    file.take(most + 1).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
-    if bytes.len() as u64 > most {
-        return Err(too_large());
-    }
-    String::from_utf8(bytes).map_err(|_| format!("{name}: not text (UTF-8)"))
-}
 /// More nodes than this are not read.
 const MOST_NODES: usize = 1_000;
 /// Busy spans of a fake network, all pools together.
@@ -487,7 +466,7 @@ impl FakeNetwork {
 
     pub fn read(path: &Path) -> Result<FakeNetwork, String> {
         let name = path.display().to_string();
-        let text = read_limited(path, LARGEST_FILE)?;
+        let text = crate::fsio::read_text_capped(path, LARGEST_FILE)?;
         let label = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
         FakeNetwork::parse(&text, &label)
     }
@@ -826,7 +805,7 @@ impl Costs {
 
     pub fn read(path: &Path) -> Result<Costs, String> {
         let name = path.display().to_string();
-        let text = read_limited(path, LARGEST_FILE)?;
+        let text = crate::fsio::read_text_capped(path, LARGEST_FILE)?;
         let label = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
         Costs::parse(&text, &label)
     }

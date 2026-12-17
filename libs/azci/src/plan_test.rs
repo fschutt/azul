@@ -155,18 +155,6 @@ fn a_file_over_the_limit_is_refused_by_every_reader_of_files() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_file_that_holds_exactly_the_limit_is_read_and_one_byte_more_is_refused() {
-    let dir = scratch_folder("exact");
-    let file = dir.join("c.toml");
-    fs::write(&file, vec![b'#'; 1000]).unwrap();
-    assert_eq!(read_limited(&file, 1000).unwrap().len(), 1000);
-    assert!(read_limited(&file, 999).unwrap_err().contains("larger than"));
-    fs::write(&file, [0xff, 0xfe]).unwrap();
-    assert!(read_limited(&file, 1000).unwrap_err().contains("not text"));
-    let _ = fs::remove_dir_all(&dir);
-}
-
 #[cfg(unix)]
 #[test]
 fn a_pipe_and_a_device_are_refused_at_once() {

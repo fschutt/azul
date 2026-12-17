@@ -534,11 +534,7 @@ fn checkout_text(root: Option<&Path>, path: &str) -> Option<String> {
     if outside || path.is_empty() {
         return None;
     }
-    let file = root.join(path);
-    if fs::metadata(&file).ok()?.len() > LARGEST_SCRIPT {
-        return None;
-    }
-    fs::read_to_string(&file).ok()
+    crate::fsio::read_text_capped(&root.join(path), LARGEST_SCRIPT).ok()
 }
 
 fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
@@ -806,12 +802,7 @@ impl Checker<'_> {
         if outside {
             return None;
         }
-        let file = root.join(path);
-        let size = fs::metadata(&file).ok()?.len();
-        if size > LARGEST_SCRIPT {
-            return None;
-        }
-        let text = fs::read_to_string(&file).ok()?;
+        let text = crate::fsio::read_text_capped(&root.join(path), LARGEST_SCRIPT).ok()?;
         let first = text.lines().next().unwrap_or("");
         let shell = if first.starts_with("#!") && first.contains("python") {
             Shell::Interpreter("python")

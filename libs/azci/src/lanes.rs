@@ -257,7 +257,7 @@ impl LaneModel {
 
     pub fn read(path: &Path) -> Result<LaneModel, String> {
         let name = path.display().to_string();
-        let text = crate::plan::read_limited(path, LARGEST_FILE)?;
+        let text = crate::fsio::read_text_capped(path, LARGEST_FILE)?;
         let label = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
         LaneModel::parse(&text, &label)
     }

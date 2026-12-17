@@ -27,7 +27,9 @@ use azul_crypto::{
 };
 use iroh::{EndpointId, SecretKey};
 
-use super::util::{check_private, hex, now_s, read_capped, s, unhex, unhex32, Home};
+use crate::fsio::read_capped;
+
+use super::util::{check_private, hex, now_s, s, unhex, unhex32, Home};
 
 /// The domain of the signature of a job. A signature of one domain never verifies in another.
 pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";

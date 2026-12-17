@@ -34,7 +34,9 @@ use std::{
 
 use serde_json::{json, Value};
 
-use super::net::util::{read_capped, Home};
+use crate::fsio::read_capped;
+
+use super::net::util::Home;
 
 /// The tag of the rule, the name of the firewalld service and of the rule of Windows Defender.
 pub const TAG: &str = "azci-listener";

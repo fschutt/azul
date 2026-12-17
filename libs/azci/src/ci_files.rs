@@ -66,11 +66,7 @@ pub fn select(root: &Path, event: &str, branch: Option<&str>) -> Result<Selectio
     let mut selection = Selection { event: event.to_string(), ..Selection::default() };
     for file in found {
         let shown = file.strip_prefix(root).unwrap_or(&file).display().to_string();
-        let size = fs::metadata(&file).map_err(|e| format!("{shown}: {e}"))?.len();
-        if size > LARGEST_FILE {
-            return Err(format!("{shown}: larger than {} MiB", LARGEST_FILE >> 20));
-        }
-        let text = fs::read_to_string(&file).map_err(|e| format!("{shown}: {e}"))?;
+        let text = crate::fsio::read_text_capped_as(&file, &shown, LARGEST_FILE)?;
         let yaml: Yaml = crate::yaml_read::read(&text).map_err(|e| format!("{shown}: {e}"))?;
         match starts(&yaml, event, branch) {
             Start::No(why) => selection.notes.push(format!("{shown}: not started by {event} ({why})")),

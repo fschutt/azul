@@ -131,7 +131,7 @@ impl BlobStore {
     }
 
     pub fn read(&self, id: &str, max: usize) -> Result<Vec<u8>, String> {
-        super::util::read_capped(&self.path(id), max)
+        crate::fsio::read_capped(&self.path(id), max)
     }
 
     /// Says that `id` was used now, so that the cleaning keeps it longest.

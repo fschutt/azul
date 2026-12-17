@@ -296,7 +296,7 @@ fn open_requests(home: &Home) -> Vec<Value> {
             if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(bytes) = super::util::read_capped(&entry.path(), 64 << 10) else { continue };
+            let Ok(bytes) = crate::fsio::read_capped(&entry.path(), 64 << 10) else { continue };
             let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { continue };
             if value.get("expires").and_then(Value::as_u64).is_some_and(|at| at > now) {
                 all.push(value);
@@ -337,7 +337,7 @@ pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
 pub fn take_result(handle: &str) -> Option<(bool, String)> {
     let home = Home::open().ok()?;
     let path = home.requests_dir().join(format!("{handle}.result"));
-    let bytes = super::util::read_capped(&path, 16 << 10).ok()?;
+    let bytes = crate::fsio::read_capped(&path, 16 << 10).ok()?;
     let _ = std::fs::remove_file(&path);
     let answer = String::from_utf8_lossy(&bytes).to_string();
     Some(match answer.split_once(": ") {
@@ -430,7 +430,7 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     serve::write_decision(&home, &handle, verb, "cli")?;
     let mut waited = Duration::ZERO;
     let answer = loop {
-        if let Ok(bytes) = super::util::read_capped(&result, 16 << 10) {
+        if let Ok(bytes) = crate::fsio::read_capped(&result, 16 << 10) {
             let _ = std::fs::remove_file(&result);
             break String::from_utf8_lossy(&bytes).to_string();
         }
