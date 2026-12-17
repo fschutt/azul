@@ -420,3 +420,20 @@ fn the_store_the_node_folder_the_list_and_the_audit_file_are_private_when_the_um
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success() && text.contains("1 passed"), "{text}");
 }
+
+#[test]
+fn icacls_is_asked_to_leave_a_folder_to_one_user() {
+    let args = icacls_arguments(Path::new("C:\\Users\\me\\.azlin"), "HOST\\me");
+    assert_eq!(args, ["C:\\Users\\me\\.azlin", "/inheritance:r", "/grant:r", "HOST\\me:(OI)(CI)F"]);
+}
+
+#[test]
+fn the_folder_that_is_restricted_is_the_top_of_what_is_new() {
+    let base = folder("topmost");
+    fs::create_dir_all(&base).unwrap();
+    assert_eq!(topmost_missing(&base.join("a/b/c")), Some(base.join("a")));
+    assert_eq!(topmost_missing(&base.join("a")), Some(base.join("a")));
+    assert_eq!(topmost_missing(&base), None);
+    fs::create_dir_all(base.join("a")).unwrap();
+    assert_eq!(topmost_missing(&base.join("a/b/c")), Some(base.join("a/b")));
+}

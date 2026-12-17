@@ -96,3 +96,18 @@ fn a_file_that_is_not_named_by_a_sha384_is_refused() {
     assert_eq!(digest_of_name(Path::new("/s/blobs/sha384-ab")), None);
     assert_eq!(digest_of_name(Path::new(&format!("/s/blobs/sha384-{}", "ab".repeat(48)))), Some(format!("sha384:{}", "ab".repeat(48))));
 }
+
+#[test]
+fn two_files_with_the_same_bytes_are_the_same_module_and_files_that_differ_are_two() {
+    let dir = folder("same-bytes");
+    let (one, two, other, longer) = (dir.join("one"), dir.join("two"), dir.join("other"), dir.join("longer"));
+    fs::write(&one, b"compiled module").unwrap();
+    fs::write(&two, b"compiled module").unwrap();
+    fs::write(&other, b"compiled modulf").unwrap();
+    fs::write(&longer, b"compiled module and more").unwrap();
+    assert!(same_bytes(&one, &two));
+    assert!(!same_bytes(&one, &other));
+    assert!(!same_bytes(&one, &longer));
+    assert!(!same_bytes(&one, &dir.join("missing")));
+    assert!(!same_bytes(&dir.join("missing"), &one));
+}
