@@ -1116,6 +1116,10 @@ pub fn private_database_files(path: &Path) -> io::Result<()> {
     let mut log = path.as_os_str().to_os_string();
     log.push("-wal");
     for file in [path.to_path_buf(), PathBuf::from(log)] {
+        // A file that is there stays as it is: the staged copy below is for a missing file only.
+        if std::fs::symlink_metadata(&file).is_ok() {
+            continue;
+        }
         let (dir, name) = parent_of(&file, true)?;
         let o = Publish {
             expect: Expect::Absent,
