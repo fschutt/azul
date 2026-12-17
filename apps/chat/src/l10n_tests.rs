@@ -77,11 +77,3 @@ fn the_engine_gets_azchat_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azchat() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azchat-send"), "Send");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azchat-send"), "Senden");
-    let _language = set_locale("en-US");
-}

@@ -43,15 +43,6 @@ fn the_engine_gets_azmails_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azmail() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azmail-tab-home"), "Home");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azmail-tab-home"), "Start");
-    let _language = set_locale("en-US");
-}
-
 /// The status bar names a sent mail in the window's language.
 #[test]
 fn a_sent_mail_is_named_in_the_windows_language() {

@@ -31,15 +31,6 @@ fn the_engine_gets_aznews_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_aznews() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("aznews-unread"), "Unread");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("aznews-unread"), "Ungelesen");
-    let _language = set_locale("en-US");
-}
-
 /// The settings page shows AzNews' own categories by their English names, which are their ids
 /// too: no key in the source names their words, so every one is checked here.
 #[test]

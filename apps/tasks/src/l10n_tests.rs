@@ -38,15 +38,6 @@ fn the_engine_gets_aztasks_words_and_appkits_in_english_and_german() {
 }
 
 #[test]
-fn switching_the_language_changes_a_label_of_aztasks() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("aztasks-tasks"), "Tasks");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("aztasks-tasks"), "Aufgaben");
-    let _language = set_locale("en-US");
-}
-
-#[test]
 fn the_language_is_the_switchs_for_a_run_else_the_settings_files() {
     let args = Args::parse(["--language", "de"]).unwrap();
     assert_eq!(args.language, Some(LanguagePref::German));

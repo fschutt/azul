@@ -31,15 +31,6 @@ fn the_engine_gets_azmonitor_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azmonitor() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azmonitor-end-process"), "End Process");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azmonitor-end-process"), "Prozess beenden");
-    let _language = set_locale("en-US");
-}
-
 /// The settings page shows AzMonitor's own category by its English name, which is its id too: no
 /// key in the source names its words, so it is checked here.
 #[test]

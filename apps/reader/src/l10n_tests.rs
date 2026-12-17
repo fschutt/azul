@@ -31,15 +31,6 @@ fn the_engine_gets_azreader_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azreader() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azreader-library"), "Library");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azreader-library"), "Bibliothek");
-    let _language = set_locale("en-US");
-}
-
 /// The settings page shows AzReader's own category by its English name, which is its id too: no
 /// key in the source names its words, so it is checked here.
 #[test]

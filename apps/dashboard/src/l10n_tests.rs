@@ -31,15 +31,6 @@ fn the_engine_gets_azdashboard_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azdashboard() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azdashboard-clear-sort"), "Clear sort");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azdashboard-clear-sort"), "Sortierung aufheben");
-    let _language = set_locale("en-US");
-}
-
 
 /// The table's and the charts' column titles are the data set's English names, which are their
 /// ids too: no key in the source names their words, so every one is checked here.

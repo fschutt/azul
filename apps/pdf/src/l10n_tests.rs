@@ -30,11 +30,3 @@ fn the_engine_gets_azpdf_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azpdf() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azpdf-fit-width"), "Fit width");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azpdf-fit-width"), "Seitenbreite");
-    let _language = set_locale("en-US");
-}

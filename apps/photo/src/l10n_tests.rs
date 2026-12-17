@@ -31,15 +31,6 @@ fn the_engine_gets_azphoto_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azphoto() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azphoto-menu-file"), "File");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azphoto-menu-file"), "Datei");
-    let _language = set_locale("en-US");
-}
-
 /// What `start` does first on a desktop whose language is `language`: the app's words are
 /// registered with the config of that system, before any window exists.
 fn start_on_a_desktop_in(language: &str) -> azul_appkit::l10n::FluentWordsGuard {

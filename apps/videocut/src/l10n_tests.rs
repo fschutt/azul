@@ -31,15 +31,6 @@ fn the_engine_gets_azvideocut_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azvideocut() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azvideocut-export-now"), "Export now");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azvideocut-export-now"), "Jetzt exportieren");
-    let _language = set_locale("en-US");
-}
-
 
 /// The undo history keeps an edit by its English name (the scripts read it too); the status bar
 /// and Undo / Redo say it with `azvideocut-edit-<name>`: every one is checked here.

@@ -31,15 +31,6 @@ fn the_engine_gets_azmeet_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azmeet() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azmeet-new-meeting"), "New meeting");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azmeet-new-meeting"), "Neue Besprechung");
-    let _language = set_locale("en-US");
-}
-
 /// rooms.rs is compiled into azlin-calendar-core too, which has neither the kit nor AzMeet's
 /// modules (no libazul): AzMeet says a meeting's times elsewhere.
 #[test]

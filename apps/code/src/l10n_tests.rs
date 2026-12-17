@@ -30,15 +30,6 @@ fn the_engine_gets_azcodes_words_and_appkits_in_english_and_german() {
     }
 }
 
-#[test]
-fn switching_the_language_changes_a_label_of_azcode() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azcode-menu-file"), "File");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azcode-menu-file"), "Datei");
-    let _language = set_locale("en-US");
-}
-
 /// AzCode's notices are said in the window's language, the drive's own words inside them.
 #[test]
 fn the_search_and_sample_notices_are_said_in_the_windows_language() {

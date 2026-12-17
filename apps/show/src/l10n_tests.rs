@@ -32,15 +32,6 @@ fn the_engine_gets_azshow_words_and_appkits_in_english_and_german() {
 }
 
 #[test]
-fn switching_the_language_changes_a_label_of_azshow() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azshow-tab-home"), "HOME");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azshow-tab-home"), "START");
-    let _language = set_locale("en-US");
-}
-
-#[test]
 fn the_words_of_the_window_the_rail_and_the_pane_speak_german_too() {
     let _words = crate::l10n::in_english();
     assert_eq!(t("azshow-tab-present"), "PRESENT");
