@@ -52,6 +52,9 @@ struct FakeGit {
     login: RefCell<Option<String>>,
     /// The refs that were asked for their author, in order.
     asked: RefCell<Vec<String>>,
+    /// The refs whose private ref was removed, in order, and the refs whose removal fails.
+    forgotten: RefCell<Vec<String>>,
+    refused_forget: RefCell<BTreeSet<String>>,
 }
 
 impl FakeGit {
@@ -89,6 +92,14 @@ impl Git for FakeGit {
             return Ok(other.clone());
         }
         self.refs.borrow().get(reference).cloned().ok_or_else(|| "no such ref".to_string())
+    }
+
+    fn forget(&self, reference: &str) -> Result<(), String> {
+        if self.refused_forget.borrow().contains(reference) {
+            return Err("fatal: the ref is locked".to_string());
+        }
+        self.forgotten.borrow_mut().push(reference.to_string());
+        Ok(())
     }
 
     fn author(&self, _remote: &str, reference: &str) -> Result<Author, String> {
@@ -244,6 +255,22 @@ fn a_branch_that_is_gone_stops_its_run() {
     git.refs.borrow_mut().remove("refs/heads/topic");
     let lines = look(&w, &mut state).unwrap();
     assert_eq!(lines, [format!("refs/heads/topic: gone from origin, run {} stopped", c(1))]);
+    assert!(!state.seen.as_ref().unwrap().contains_key("refs/heads/topic"));
+    assert_eq!(git.forgotten.borrow().as_slice(), ["refs/heads/topic"], "the ref of the watcher goes with the branch");
+}
+
+#[test]
+fn a_branch_that_is_gone_is_said_when_its_ref_of_the_watcher_stays() {
+    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    git.set("refs/heads/main", sha(1));
+    git.set("refs/heads/topic", sha(2));
+    git.refused_forget.borrow_mut().insert("refs/heads/topic".to_string());
+    let mut state = State::default();
+    let w = watch(&git, &runs, "ci:push");
+    look(&w, &mut state).unwrap();
+    git.refs.borrow_mut().remove("refs/heads/topic");
+    let lines = look(&w, &mut state).unwrap();
+    assert_eq!(lines, ["refs/heads/topic: the ref of the watcher stays in the repository: fatal: the ref is locked"]);
     assert!(!state.seen.as_ref().unwrap().contains_key("refs/heads/topic"));
 }
 
@@ -403,12 +430,48 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     assert!(look(&w, &mut state).unwrap().is_empty(), "the same commit is not run again");
     assert_eq!(runs.started.borrow().len(), 1);
     // the commit is kept in a ref of the watcher: what it names is independent of FETCH_HEAD
-    assert_eq!(private_ref("refs/heads/main"), "refs/azci/watch/heads/main");
-    assert_eq!(private_ref("refs/pull/5/head"), "refs/azci/watch/pull/5/head");
+    assert_eq!(private_ref("refs/heads/main"), "refs/azci/watch/heads%2Fmain");
+    assert_eq!(private_ref("refs/pull/5/head"), "refs/azci/watch/pull%2F5%2Fhead");
+    assert_eq!(private_ref("refs/heads/100%/x"), "refs/azci/watch/heads%2F100%25%2Fx");
     assert_eq!(git(&work, &["rev-parse", &private_ref("refs/heads/main")]), head);
     git(&work, &["push", "--quiet", "origin", "HEAD~1:refs/heads/side"]);
     git(&work, &["fetch", "--quiet", "origin", "refs/heads/side"]);
     assert_eq!(real.fetch("origin", "refs/heads/main").unwrap(), head, "a fetch of the user in between leaves the ref as it is");
+}
+
+#[test]
+fn the_branches_topic_and_topic_part_each_keep_a_ref_of_the_watcher_until_they_are_gone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-refs-{}", std::process::id()));
+    let (bare, work) = (root.join("origin.git"), root.join("work"));
+    fs::create_dir_all(&bare).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    git(&bare, &["init", "--bare", "--quiet"]);
+    git(&work, &["init", "--quiet"]);
+    git(&work, &["remote", "add", "origin", &bare.display().to_string()]);
+    fs::write(work.join("a.txt"), "one").unwrap();
+    git(&work, &["add", "a.txt"]);
+    git(&work, &["commit", "--quiet", "-m", "one"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    for name in ["refs/heads/topic", "refs/heads/topic/part", "refs/heads/100%/x.y", "refs/pull/5/head"] {
+        git(&work, &["push", "--quiet", "origin", &format!("HEAD:{name}")]);
+        git(&work, &["check-ref-format", &private_ref(name)]);
+    }
+    let real = RealGit::new(work.clone(), root.join("scratch"));
+    for name in ["refs/heads/topic", "refs/heads/topic/part", "refs/heads/100%/x.y", "refs/pull/5/head"] {
+        assert_eq!(real.fetch("origin", name).unwrap(), head, "{name}");
+        assert_eq!(git(&work, &["rev-parse", &private_ref(name)]), head, "{name}");
+    }
+    real.forget("refs/heads/topic/part").unwrap();
+    let left = git(&work, &["for-each-ref", "--format=%(refname)", "refs/azci/watch/"]);
+    assert!(!left.contains("topic%2Fpart"), "{left}");
+    assert!(left.lines().any(|l| l == "refs/azci/watch/heads%2Ftopic"), "{left}");
+    assert_eq!(left.lines().count(), 3, "{left}");
+    // forgetting a ref that was only listed succeeds quietly, and the form with folders is cleaned up
+    real.forget("refs/heads/other").unwrap();
+    git(&work, &["update-ref", "refs/azci/watch/heads/legacy", &head]);
+    real.forget("refs/heads/legacy").unwrap();
+    assert_eq!(git(&work, &["for-each-ref", "--format=%(refname)", "refs/azci/watch/heads/"]), "");
+    fs::remove_dir_all(&root).unwrap();
 }
 
 fn pull(n: usize) -> String {

@@ -196,6 +196,8 @@ pub trait Git {
     fn ls_remote(&self, remote: &str, pull_requests: bool) -> Result<String, String>;
     /// Brings the commit of the ref to a ref of this repository that only the watcher uses, and says which commit it is.
     fn fetch(&self, remote: &str, reference: &str) -> Result<String, String>;
+    /// Removes the ref of the watcher that `fetch` made for the ref, once the remote has dropped it.
+    fn forget(&self, reference: &str) -> Result<(), String>;
     /// The account that opened the pull request of a ref `refs/pull/N/head`, and the owner of its head repository.
     fn author(&self, remote: &str, reference: &str) -> Result<Author, String>;
     /// The account that owns the repository of the remote, as GitHub says it.
@@ -498,8 +500,11 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             named(&paused)
         ));
     }
-    // a ref that is gone has no run to follow
+    // a ref that is gone has no run to follow, and the ref of the watcher that held its commit goes too
     for reference in before.keys().filter(|r| !current.contains_key(*r)).cloned().collect::<Vec<_>>() {
+        if let Err(why) = watch.git.forget(&reference) {
+            lines.push(format!("{reference}: the ref of the watcher stays in the repository: {why}"));
+        }
         if let Some(active) = state.active.remove(&reference) {
             if watch.runs.going(active.run) {
                 watch.runs.stop(active.run);
@@ -592,6 +597,15 @@ impl Git for RealGit {
         self.git(&["rev-parse", "--verify", &format!("{own}^{{commit}}")])
     }
 
+    fn forget(&self, reference: &str) -> Result<(), String> {
+        // the form with folders (`refs/azci/watch/heads/main`) goes as well, so a repository that holds it is cleaned up as its refs go
+        let folders = format!("refs/azci/watch/{}", reference.strip_prefix("refs/").unwrap_or(reference));
+        for own in [private_ref(reference), folders] {
+            self.git(&["update-ref", "-d", &own])?;
+        }
+        Ok(())
+    }
+
     fn author(&self, remote: &str, reference: &str) -> Result<Author, String> {
         let number = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).ok_or_else(|| format!("{reference} is not a pull request"))?;
         let repository = self.repository(remote)?;
@@ -631,9 +645,11 @@ impl Git for RealGit {
     }
 }
 
-/// The ref of the watcher that holds what a ref of the remote names: `refs/pull/5/head` is kept as `refs/azci/watch/pull/5/head`.
+/// The ref of the watcher that holds what a ref of the remote names: `refs/pull/5/head` is kept as `refs/azci/watch/pull%2F5%2Fhead`.
+/// The name is one component, so the branches `topic` and `topic/part` live side by side (git keeps a ref and a folder of one name apart).
 pub fn private_ref(reference: &str) -> String {
-    format!("refs/azci/watch/{}", reference.strip_prefix("refs/").unwrap_or(reference))
+    let rest = reference.strip_prefix("refs/").unwrap_or(reference);
+    format!("refs/azci/watch/{}", rest.replace('%', "%25").replace('/', "%2F"))
 }
 
 /// An account from the two words that `gh` prints for it: the id and the login.
