@@ -43,16 +43,7 @@ impl Options {
 /// `90s`, `30m`, `2h`, `1d`, or seconds, in milliseconds.
 pub fn parse_since(text: &str) -> Result<u64, String> {
     let bad = || format!("--since {text:?} is not a time: write 90s, 30m, 2h or 1d");
-    let (digits, unit) = match text.chars().last() {
-        Some(c) if c.is_ascii_digit() => (text, 1u64),
-        Some('s') => (&text[..text.len() - 1], 1),
-        Some('m') => (&text[..text.len() - 1], 60),
-        Some('h') => (&text[..text.len() - 1], 3600),
-        Some('d') => (&text[..text.len() - 1], 86_400),
-        _ => return Err(bad()),
-    };
-    let count: u64 = digits.parse().map_err(|_| bad())?;
-    Ok(count.saturating_mul(unit).saturating_mul(1000))
+    Ok(crate::clock::parse_span(text, true).ok_or_else(bad)?.saturating_mul(1000))
 }
 
 /// The code and the options of `azci logs`.

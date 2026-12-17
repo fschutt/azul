@@ -45,6 +45,20 @@ pub fn iso_time(ms: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
+/// A span of time as `90s`, `30m`, `2h`, `1d` (the days only when `days`) or a bare number of seconds, in seconds; a count that is too
+/// big stops at `u64::MAX`. The text of anything else gives `None`, and the caller words the error and sets its own range.
+pub fn parse_span(text: &str, days: bool) -> Option<u64> {
+    let (digits, unit) = match text.chars().last()? {
+        c if c.is_ascii_digit() => (text, 1u64),
+        's' => (&text[..text.len() - 1], 1),
+        'm' => (&text[..text.len() - 1], 60),
+        'h' => (&text[..text.len() - 1], 3600),
+        'd' if days => (&text[..text.len() - 1], 86_400),
+        _ => return None,
+    };
+    Some(digits.parse::<u64>().ok()?.saturating_mul(unit))
+}
+
 #[cfg(test)]
 #[path = "clock_test.rs"]
 mod tests;

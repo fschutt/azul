@@ -20,6 +20,21 @@ fn a_day_count_is_a_date_and_the_leap_days_are_right() {
 }
 
 #[test]
+fn a_span_is_read_from_seconds_minutes_hours_and_on_request_days() {
+    assert_eq!(parse_span("45", false), Some(45));
+    assert_eq!(parse_span("90s", false), Some(90));
+    assert_eq!(parse_span("30m", false), Some(1_800));
+    assert_eq!(parse_span("2h", false), Some(7_200));
+    assert_eq!(parse_span("0m", false), Some(0));
+    assert_eq!(parse_span("1d", true), Some(86_400));
+    assert_eq!(parse_span("1d", false), None);
+    for bad in ["", "m", "-5", "1.5h", "soon", "10 m", "99999999999999999999h"] {
+        assert_eq!(parse_span(bad, true), None, "{bad:?}");
+    }
+    assert_eq!(parse_span("18446744073709551615h", false), Some(u64::MAX));
+}
+
+#[test]
 fn the_three_readings_of_the_clock_are_one_moment() {
     let before = now_ns();
     let (s, ms) = (now_s(), now_ms());

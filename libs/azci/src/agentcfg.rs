@@ -178,15 +178,7 @@ impl Default for Config {
 /// `90s`, `30m`, `2h` or a number of seconds. 0 stays 0 (off); another value is brought into `least..=most` and the change is said.
 pub fn time_value(what: &str, text: &str, least: u64, most: u64) -> Result<(u64, Option<String>), String> {
     let bad = || format!("{what}: {text:?} is not a time: write 90s, 30m or 2h, or a number of seconds");
-    let (digits, unit) = match text.chars().last() {
-        Some(c) if c.is_ascii_digit() => (text, 1u64),
-        Some('s') => (&text[..text.len() - 1], 1),
-        Some('m') => (&text[..text.len() - 1], 60),
-        Some('h') => (&text[..text.len() - 1], 3600),
-        _ => return Err(bad()),
-    };
-    let count: u64 = digits.parse().map_err(|_| bad())?;
-    let wanted = count.saturating_mul(unit);
+    let wanted = crate::clock::parse_span(text, false).ok_or_else(bad)?;
     if wanted == 0 {
         return Ok((0, None));
     }

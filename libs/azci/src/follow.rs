@@ -132,15 +132,7 @@ pub fn append_step(job: &Job, line: &StepLine) -> std::io::Result<()> {
 /// `30m`, `90s`, `2h` or a number of seconds. The second value says what was changed: a day at most, a second at least.
 pub fn parse_timeout(text: &str) -> Result<(Duration, Option<String>), String> {
     let bad = || format!("{text:?} is not a time: write 90s, 30m or 2h");
-    let (digits, unit) = match text.chars().last() {
-        Some(c) if c.is_ascii_digit() => (text, 1u64),
-        Some('s') => (&text[..text.len() - 1], 1),
-        Some('m') => (&text[..text.len() - 1], 60),
-        Some('h') => (&text[..text.len() - 1], 3600),
-        _ => return Err(bad()),
-    };
-    let count: u64 = digits.parse().map_err(|_| bad())?;
-    let wanted = count.saturating_mul(unit);
+    let wanted = crate::clock::parse_span(text, false).ok_or_else(bad)?;
     let used = wanted.clamp(1, LONGEST_S);
     let note = (used != wanted).then(|| format!("--timeout {text} is taken as {used} s: a wait is a second at least and 24 hours at most"));
     Ok((Duration::from_secs(used), note))
