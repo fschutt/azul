@@ -307,3 +307,37 @@ fn a_network_is_written_under_the_lock_too() {
     home.save_network(&network).unwrap();
     assert_eq!(home.network_names(), ["main"]);
 }
+
+#[test]
+fn the_place_of_a_proxy_is_kept_beside_its_record_and_goes_with_it_when_it_is_taken_out() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path().join("home"));
+    home.save_record(&record()).unwrap();
+    assert_eq!(home.place("web").unwrap(), None, "a proxy that was given no place has none");
+    let place = Position::parse("37.77,-122.42", Some("San Francisco")).unwrap();
+    home.save_place("web", &place).unwrap();
+    assert_eq!(home.place("web").unwrap(), Some(place.clone()));
+    let moved = Position::parse("50.11,8.68", None).unwrap();
+    home.save_place("web", &moved).unwrap();
+    assert_eq!(home.place("web").unwrap(), Some(moved), "a second place replaces the first");
+    assert_eq!(home.save_place("bad name", &place).unwrap_err().exit, 64);
+    assert_eq!(home.place("../web").unwrap(), None);
+    home.retire_record("web", 7).unwrap();
+    assert_eq!(home.place("web").unwrap(), None);
+    assert!(dir.path().join("home/removed-proxies/web-7.place").is_file(), "the place is kept with the record that was taken out");
+}
+
+#[test]
+fn a_damaged_place_file_is_a_config_failure_and_a_write_waits_for_the_lock() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path()).with_program("azproxy test").with_lock_wait(Duration::from_millis(100));
+    let place = Position::parse("1,2", None).unwrap();
+    home.save_place("web", &place).unwrap();
+    std::fs::write(dir.path().join("places/web"), "azproxy-place 1\nlocation 95,2\n").unwrap();
+    assert_eq!(home.place("web").unwrap_err().exit, 78);
+    let held = Home::new(dir.path()).with_program("AzWorkspace 0.1.0").lock().unwrap();
+    assert_eq!(home.save_place("web", &place).unwrap_err().code, "home-in-use");
+    drop(held);
+    home.save_place("web", &place).unwrap();
+    assert_eq!(home.place("web").unwrap(), Some(place));
+}

@@ -11,6 +11,7 @@
 //!                         through this library; the `/deploy` of AzDrive does not read it, it puts a page on one proxy)
 //! <home>/network-sites/<name>@<host>
 //!                         the id of the site of that host in that network
+//! <home>/places/<name>  where a proxy is declared to be: latitude, longitude and a label (`position`; `install --location`)
 //! <home>/builds/<host>.txt, <host>.sdt
 //!                         the builds of a site that this computer made (`builds`), and the newest file of `deploy`
 //! <home>/folders/<host>.txt
@@ -43,6 +44,7 @@ use azlin_sdt::{
 use crate::{
     keychain::{Held, Keychain},
     lock::{self, HomeLock},
+    position::Position,
     servers::ServerEntry,
     strict::Lines,
     unit::Instance,
@@ -403,7 +405,47 @@ impl Home {
         perm::make_private_dir(&dir)?;
         let to = dir.join(format!("{name}-{now}"));
         fs::rename(&from, &to).map_err(|error| Failure::io(&to.display().to_string(), &error))?;
+        let place = self.places_dir().join(name);
+        if place.is_file() {
+            let kept = dir.join(format!("{name}-{now}.place"));
+            fs::rename(&place, &kept).map_err(|error| Failure::io(&kept.display().to_string(), &error))?;
+        }
         Ok(to)
+    }
+
+    /// The folder of the places that proxies are declared to be at ([`crate::position`]), one file for each.
+    #[must_use]
+    pub fn places_dir(&self) -> PathBuf {
+        self.dir.join("places")
+    }
+
+    /// Writes (or replaces) the place of the proxy `name`.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that cannot be a proxy, an IO failure (74).
+    pub fn save_place(&self, name: &str, place: &Position) -> Result<(), Failure> {
+        if !valid_name(name) {
+            return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})")));
+        }
+        let _lock = self.lock()?;
+        perm::make_private_dir(&self.places_dir())?;
+        perm::write_file(&self.places_dir().join(name), place.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// The place of the proxy `name`; `None` for a proxy that was given none.
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is damaged.
+    pub fn place(&self, name: &str) -> Result<Option<Position>, Failure> {
+        let path = self.places_dir().join(name);
+        if !valid_name(name) || !path.is_file() {
+            return Ok(None);
+        }
+        let bytes = perm::read_capped(&path, crate::strict::MAX_BYTES as u64)?;
+        let text = String::from_utf8(bytes).map_err(|_| Failure::config("place-bad", format!("{} is not text", path.display())))?;
+        Position::from_text(&text).map(Some)
     }
 
     /// The folder of the servers, one file for each ([`crate::servers`]).

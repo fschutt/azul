@@ -65,6 +65,7 @@ pub mod packager;
 pub mod pages;
 pub mod plan;
 pub mod place;
+pub mod position;
 pub mod proxy_protocol;
 pub mod pull;
 pub mod push;
