@@ -1349,6 +1349,43 @@
         "expect": "Wild 0.11.0 0d47817b995e520e15be98486731089770bf6623-modified"
       },
       "measured": "2026-12-17 on the box with the test engine of the nine non-napi patch files (the store engine of the row wasmer with fd-chmod.patch is not built yet): a static glibc hello linked in a bash step has the mode -rwxr-xr-x and the sha256 92b363cc9142fdd00e8aaae7da5db664e2fd019e5707a1b165d5d7f0c751ebf3 in two runs, and runs natively with no chmod after the link (control without the feature: -rw-rw-r--). The Rust std program of the public rustc-cross.wasm (musl static-pie, 4945904 bytes, sha256 8b92f7b002b8057ea2f4af99bf0a391506a23608e2c8bafeda0264bc1c600829 in two runs) links in 0.3 s warm."
+    },
+    {
+      "name": "rustc-cross",
+      "version": "1.98.1",
+      "needed_by": "rustc as a WASIX module that writes x86-64 Linux programs (musl, static): Rust programs for the ELF toolchain without a native compiler (draft of 17 Dec 2026)",
+      "get": "fork",
+      "fork": {
+        "repo": "https://github.com/fschutt/yukibana-cloud",
+        "branch": "ci-wip/rustc-cross-pr104",
+        "tag": "azlin-rustc-cross-1.98.1-pr104-1",
+        "commit": "3dff598ca12cdfedc005566279824d4944aaa095",
+        "base": "https://github.com/tothambrus11/yukibana-cloud, pull request 104 (the commit is the head of that pull request)"
+      },
+      "fork_commits": [
+        "3dff598ca12cdfedc005566279824d4944aaa095: Move the Linux emulator into a pack of its own, for any language (head of upstream pull request 104; no commit of ours on top). Its recipe light/packs/rust/toolchains/compilers/toolchain.sh builds rustc and LLVM 22.1.8 from the Rust 1.98.1 source tarball with the patch files of its patches folder (homescoop's patches for a WASI-hosted rustc)"
+      ],
+      "recipe_patch": {
+        "file": "libs/azci-tools/rustc-cross/cross-only.patch",
+        "sha384": "29d3e19545e6e2d7514bfab6c4c7532b8881355f3c8b4f629617e30870d1b10c5cddd2fbe68b4e2e754f209d25a0b9ee",
+        "why": "builds rustc-cross.wasm alone: make instead of ninja (the box has no ninja), x.py -j6, no rustc.wasm, no miri.wasm, no compression; applies on the commit above with git apply"
+      },
+      "inputs": [
+        "https://static.rust-lang.org/dist/rustc-1.98.1-src.tar.xz sha256 be1816e7f6c40abb90245ad6e024bed2a7e88d7dda4561e4d5470207df616b9f",
+        "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz sha256 b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+      ],
+      "license": "rustc: MIT OR Apache-2.0; LLVM and lld: Apache-2.0 WITH LLVM-exception; the patches of the recipe: Apache-2.0 (light/packs/rust/LICENSES.txt of the fork)",
+      "build": [
+        "git clone --branch azlin-rustc-cross-1.98.1-pr104-1 https://github.com/fschutt/yukibana-cloud",
+        "git -C yukibana-cloud apply libs/azci-tools/rustc-cross/cross-only.patch",
+        "cd yukibana-cloud/light/packs/rust/toolchains/compilers && PACK_CACHE=<downloads> TMPDIR=<work, about 25 GB> OUT=<out> bash toolchain.sh"
+      ],
+      "build_needs": "cmake, make, gcc, g++, python3, xz, curl, git; the box ran it in 9 pieces of at most 18 minutes (rc-piece.sh), each piece continues where the last stopped, 16:49 to 20:49 box time on 8 cores",
+      "module_sha256": "5a028a7b4d04c1acb66b464f9d17439f4089e5a03764f2bb15b02702c70ffcb9",
+      "module_size": 147170147,
+      "engine": "the Wasmer of the row wasmer; no patch beyond the ten of the store engine is needed",
+      "sysroot": "the std of the musl target (rust-std, the crt files, libc.a) is not built from the fork yet: the tests use the public sysroots unit (yk/sysroot-x86) as /sysroot",
+      "measured": "2026-12-17 on the box with the ten-patch engine, one command line with --enable-threads, RUSTC_BOOTSTRAP=1, RUSTC_SYSROOT=/sysroot: rustc --version cold 55.7 s, warm 2.2 s; --emit=obj of a hello with a HashMap and a thread 3.5 s; with the lld inside rustc 2.9 s, output 4957968 bytes sha256 56e8888ed9624b2b1d61cfa5289533b731f1c94809ea8cc272fa56e544d1928a, runs natively; the link line of rustc through wild.wasm 0.3 to 0.5 s, output 4945904 bytes sha256 8b92f7b002b8057ea2f4af99bf0a391506a23608e2c8bafeda0264bc1c600829 in two runs, runs natively. The public module (sha256 8cfe1f2aa455dd070f9d2725c64051554ce1542c4218ed57f9e9a0be22b23410) has the same size, 6066539 bytes differ, and gives the same two outputs."
     }
   ]
 }

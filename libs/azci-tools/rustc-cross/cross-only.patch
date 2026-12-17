@@ -1,0 +1,49 @@
+--- a/light/packs/rust/toolchains/compilers/toolchain.sh
++++ b/light/packs/rust/toolchains/compilers/toolchain.sh
+@@ -113,7 +113,7 @@
+ 
+ [llvm]
+ static-libstdcpp = true
+-ninja = true
++ninja = false
+ download-ci-llvm = false
+ link-shared = false
+ # One LLVM for both compilers: rustc.wasm links only its WebAssembly code
+@@ -153,7 +153,7 @@
+ export RUSTFLAGS_NOT_BOOTSTRAP=""
+ export CFLAGS_wasm32_wasip1_threads="--target=wasm32-wasip1-threads" CXXFLAGS_wasm32_wasip1_threads="--target=wasm32-wasip1-threads"
+ unset RUSTFLAGS CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS RUSTC_LLVM_ONLY_TARGETS || true
+-X() { (cd "$SRC" && ./x.py "$@" --config config.yukibana.toml); }
++X() { (cd "$SRC" && ./x.py -j6 "$@" --config config.yukibana.toml); }
+ STAGE2="$SRC/build/wasm32-wasip1-threads/stage2/bin"
+ 
+ # The standard library is not built for the browser's targets: Rust's own
+@@ -162,23 +162,13 @@
+ X build --stage 2 compiler/rustc
+ cp "$STAGE2/rustc.wasm" "$WORK/rustc-cross.wasm"
+ 
+-# Miri needs no code generator at all; it is linked with the smaller LLVM.
+-# `miri`, not src/tools/miri: bootstrap takes a path for every step whose
+-# path starts with it, and src/tools/miri/cargo-miri, which needs serde's
+-# OsString of a Unix or Windows host, has no use in a browser.
+-step "rustc.wasm and miri.wasm (WebAssembly only)"
+-RUSTC_LLVM_ONLY_TARGETS=webassembly X build --stage 2 compiler/rustc miri
+-cp "$STAGE2/rustc.wasm" "$WORK/rustc.wasm"
+-cp "$STAGE2/miri.wasm" "$WORK/miri.wasm"
+-
+-# Without the name section a crash of the compiler has no function names in
+-# its trap, but rustc prints its own message before it aborts, and the
+-# files are a third smaller.
+-step "strip and compress"
+-for c in rustc rustc-cross miri; do "$SDK/bin/llvm-strip" --strip-all -o "$OUT/$c.wasm" "$WORK/$c.wasm"; done
+-node "$PACK/scripts/compress.mjs" "$OUT/rustc.wasm" "$OUT/rustc-cross.wasm" "$OUT/miri.wasm" >&2
++step "strip (rustc-cross.wasm only)"
++mkdir -p "$OUT"
++"$SDK/bin/llvm-strip" --strip-all -o "$OUT/rustc-cross.wasm" "$WORK/rustc-cross.wasm"
+ cp "$HERE/patches/LICENSE-homescoop.txt" "$OUT/LICENSE-homescoop.txt"
+ mkdir -p "$OUT/build-only"
+ cp "$HERE/pins.sh" "$OUT/build-only/pins.sh"
+ printf '{"rust":"%s","llvm":"%s","wasi-sdk":"%s"}\n' "$RUST_VERSION" "$(sed -n 's/^ *set(LLVM_VERSION_\(MAJOR\|MINOR\|PATCH\) \([0-9]*\))$/\2/p' "$SRC/src/llvm-project/cmake/Modules/LLVMVersion.cmake" | paste -sd.)" "$WASI_SDK_VERSION" > "$OUT/versions-compilers.json"
+ cat "$OUT/versions-compilers.json" >&2
++sha256sum "$OUT/rustc-cross.wasm" >&2
++echo "BUILD-COMPLETE" >&2
