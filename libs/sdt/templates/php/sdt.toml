@@ -20,7 +20,8 @@ workdir = "/app"
 network = "loopback"
 
 [run.limits]
-memory_mb = 256
+# The memory of the whole engine process counts, and PHP in the engine holds about 450 MiB before the app runs a line.
+memory_mb = 768
 request_seconds = 30
 
 [[run.mount]]

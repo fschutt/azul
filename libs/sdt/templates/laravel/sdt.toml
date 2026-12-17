@@ -36,7 +36,8 @@ DB_CONNECTION = "sqlite"
 DB_DATABASE = "/data/db/database.sqlite"
 
 [run.limits]
-memory_mb = 512
+# The memory of the whole engine process counts, and PHP in the engine holds about 450 MiB before the app runs a line.
+memory_mb = 1024
 request_seconds = 60
 
 [[run.mount]]
