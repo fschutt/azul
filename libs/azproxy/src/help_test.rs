@@ -35,7 +35,7 @@ fn a_flag_is_named_once_for_each_command_and_every_usage_line_names_the_flags_th
 fn the_first_screen_shows_the_first_run_and_seven_verbs_and_help_all_lists_every_verb() {
     let text = overview();
     for (command, does) in &FIRST_RUN {
-        assert!(text.contains(&format!("  {command:<54} {does}\n")), "{command}");
+        assert!(text.contains(&format!("  {command:<FIRST_RUN_WIDTH$} {does}\n")), "{command}");
     }
     let shown: Vec<&str> = text.lines().skip_while(|line| *line != "The seven verbs:").skip(1).take_while(|line| !line.is_empty()).map(|line| line.split_whitespace().next().unwrap()).collect();
     assert_eq!(shown, MAIN_VERBS);

@@ -233,6 +233,77 @@ fn a_place_file_that_cannot_be_read_is_said_in_the_picture_and_does_not_stop_it(
     assert!(mesh.to_json()["members"][0]["place_error"].is_string());
 }
 
+fn fake(host: &str) -> Vec<IpAddr> {
+    match host {
+        "pages.example.org" => vec!["192.0.2.10".parse().unwrap(), "2001:db8::1".parse().unwrap()],
+        "elsewhere.example.org" => vec!["198.51.100.7".parse().unwrap()],
+        "web2.example.org" => vec!["192.0.2.20".parse().unwrap()],
+        _ => Vec::new(),
+    }
+}
+
+fn pointing_of(home: &Home, host: &str, members: &[&str]) -> Pointing {
+    let names: Vec<String> = members.iter().map(|name| (*name).to_string()).collect();
+    Pointing::read(home, host, &names, fake).unwrap()
+}
+
+#[test]
+fn a_name_points_at_the_servers_when_it_has_an_address_of_one_of_them() {
+    let (_dir, home) = home_with(&["web1", "web2"]);
+    // The login of a record is deploy@NAME.example.org: web1 is not known to the look-up, web2 is.
+    let found = pointing_of(&home, "web2.example.org", &["web1", "web2"]);
+    assert_eq!(found.servers[0], ("web1".to_string(), Vec::new()));
+    assert_eq!(found.servers[1].1, ["192.0.2.20".parse::<IpAddr>().unwrap()]);
+    assert!(found.points(), "the name of a server has its own address");
+    assert!(!pointing_of(&home, "elsewhere.example.org", &["web1", "web2"]).points());
+    assert!(!pointing_of(&home, "gone.example.org", &["web1", "web2"]).points(), "a name that has no address points nowhere");
+    assert_eq!(Pointing::read(&home, "x.example.org", &["nope".to_string()], fake).unwrap_err().exit, 2);
+}
+
+#[test]
+fn a_login_that_is_an_address_is_not_looked_up() {
+    let (_dir, home) = home_with(&[]);
+    home.save_record(&ProxyRecord { name: "direct".to_string(), login: "root@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    let found = pointing_of(&home, "pages.example.org", &["direct"]);
+    assert!(found.points());
+    assert_eq!(found.servers, [("direct".to_string(), vec!["192.0.2.10".parse::<IpAddr>().unwrap()])]);
+}
+
+#[test]
+fn the_words_for_a_name_that_points_nowhere_say_what_it_is_and_what_the_servers_are() {
+    let (_dir, home) = home_with(&["web1", "web2"]);
+    let words = pointing_of(&home, "elsewhere.example.org", &["web1", "web2"]).words("elsewhere.example.org");
+    assert_eq!(words, "elsewhere.example.org is 198.51.100.7, and the servers are web1 (address not found); web2 192.0.2.20. Point the name at one of them (an A record, or an AAAA record for an IPv6 address)");
+    let none = pointing_of(&home, "gone.example.org", &["web2"]).words("gone.example.org");
+    assert!(none.starts_with("gone.example.org has no address, and the servers are web2 192.0.2.20."), "{none}");
+}
+
+fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
+    SiteInfo { certificate: certificate.map(|(state, ended)| CertificateInfo { state: state.to_string(), days_left: 60, ended, renewal: None, failing: false }), ..site("pages.example.org") }
+}
+
+#[test]
+fn the_deploy_orders_the_certificate_only_when_the_name_points_at_a_server_and_none_is_in_place() {
+    let (_dir, home) = home_with(&["web2"]);
+    let points = pointing_of(&home, "web2.example.org", &["web2"]);
+    let away = pointing_of(&home, "elsewhere.example.org", &["web2"]);
+    for held in [None, Some(row(None)), Some(row(Some(("none", false)))), Some(row(Some(("serving", true))))] {
+        assert_eq!(certificate_step(held.as_ref(), &points, "web2.example.org"), CertificateStep::Order, "{held:?}");
+    }
+    match certificate_step(Some(&row(Some(("serving", false)))), &points, "web2.example.org") {
+        CertificateStep::InPlace(words) => assert_eq!(words, "certificate 60 days"),
+        other => panic!("{other:?}"),
+    }
+    match certificate_step(Some(&row(Some(("serving", false)))), &away, "elsewhere.example.org") {
+        CertificateStep::InPlace(_) => {}
+        other => panic!("a certificate that is in place is kept whatever the name points at: {other:?}"),
+    }
+    match certificate_step(None, &away, "elsewhere.example.org") {
+        CertificateStep::NotPointing(words) => assert!(words.starts_with("elsewhere.example.org is 198.51.100.7, and the servers are web2 192.0.2.20."), "{words}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn the_last_line_of_an_install_is_left_out_only_when_it_is_the_next_command() {
     assert_eq!(without_next("one\ntwo\nNext: azproxy status\n"), "one\ntwo\n");

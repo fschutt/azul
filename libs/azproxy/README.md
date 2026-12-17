@@ -197,6 +197,27 @@ azproxy status --network main
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
   that says what to do (see `libs/sdt/CUT.md`).
 
+### A new server in one command
+
+`azproxy install --ssh root@IP --key FILE --public --network main --location 37.77,-122.42 --label "San Francisco"` puts the
+program on the server and then puts the server in the network `main` (the network is made when there is none) and keeps its
+place. The flags are read before the server is touched: a place out of range (the latitude is from -90 to 90, the longitude
+from -180 to 180, at most 6 digits after the point), a label of more than 64 characters or a full network named with `--name`
+stops the command first. Run it again on a server that is a member and it stays one; a step that fails after the install says
+so and the same command finishes it.
+
+* The place is a file beside the record of the proxy (`places/NAME` in the folder of azproxy). It is kept without `--network`
+  too, and goes with the record into `removed-proxies/` when the proxy is taken out.
+* `azproxy status --network main` shows, beside the line of each server, its place and the nearest servers with the great-circle
+  distance between the places in kilometres, and for each site served over HTTPS the server of the network that orders its
+  certificate (`orderer.rs`). `--json` carries the same as `members` (name, label, location, nearest) and `orders`.
+* The line that ends `install --network` names the sites that this computer deployed to the network: `deploy` of the same
+  version again puts it on the new server and leaves the servers that have it as they are.
+* `azproxy deploy FOLDER --network main --acme --accept-terms` asks Let's Encrypt for the certificate once the file is on the
+  servers, as `cert HOST --acme --network main` does. It is asked for when the name of the site has an address of one of the
+  servers and no certificate is in place. A name with no such address gets a line that names the addresses of the servers and
+  the `cert` command to type after the record is made. `--staging`, `--email` and `--new-account` are the ones of `cert`.
+
 ## A public link
 
 ```text

@@ -5,7 +5,10 @@
 //!
 //! No new verb: the flags belong to `install`, the picture to `status`.
 
-use std::io::Write;
+use std::{
+    io::Write,
+    net::{IpAddr, ToSocketAddrs},
+};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::network::{Network, MAX_MEMBERS};
@@ -17,7 +20,7 @@ use crate::{
     home::{proxy_failure, valid_name, Home},
     orderer,
     position::Position,
-    sitelist::Listing,
+    sitelist::{Listing, SiteInfo},
 };
 
 /// The most servers named as the nearest ones of a server.
@@ -236,6 +239,84 @@ impl Mesh {
             .collect();
         let orders: serde_json::Map<String, Value> = self.orders.iter().map(|(host, who)| (host.clone(), json!(who))).collect();
         json!({ "network": self.network, "members": members, "orders": orders })
+    }
+}
+
+/// How the name of a site is looked up: the addresses it has, none when it has none.
+pub type Resolve = fn(&str) -> Vec<IpAddr>;
+
+/// The look-up of this computer.
+#[must_use]
+pub fn system_resolve(host: &str) -> Vec<IpAddr> {
+    let mut found: Vec<IpAddr> = (host, 443).to_socket_addrs().map(|addresses| addresses.map(|address| address.ip()).collect()).unwrap_or_default();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The addresses of a site name and of the servers that were asked to serve it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pointing {
+    pub host: Vec<IpAddr>,
+    /// Each server with its addresses (the host of its login, looked up when it is a name).
+    pub servers: Vec<(String, Vec<IpAddr>)>,
+}
+
+impl Pointing {
+    /// Looks up `host` and the servers `members`.
+    ///
+    /// # Errors
+    ///
+    /// A refusal (2) for a server that this computer has no record of.
+    pub fn read(home: &Home, host: &str, members: &[String], resolve: Resolve) -> Result<Pointing, Failure> {
+        let mut servers = Vec::with_capacity(members.len());
+        for name in members {
+            let record = home.record(name)?;
+            let (_, login_host) = crate::home::split_login(&record.login)?;
+            let addresses = login_host.parse::<IpAddr>().map_or_else(|_| resolve(login_host), |address| vec![address]);
+            servers.push((name.clone(), addresses));
+        }
+        Ok(Pointing { host: resolve(host), servers })
+    }
+
+    /// Whether the name has an address of one of the servers.
+    #[must_use]
+    pub fn points(&self) -> bool {
+        self.host.iter().any(|address| self.servers.iter().any(|(_, held)| held.contains(address)))
+    }
+
+    /// The words for a name that does not point at the servers: what it is now, what the servers are, and what to do.
+    #[must_use]
+    pub fn words(&self, host: &str) -> String {
+        let now = if self.host.is_empty() { "has no address".to_string() } else { format!("is {}", self.host.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")) };
+        let servers: Vec<String> = self.servers.iter().map(|(name, addresses)| format!("{name} {}", if addresses.is_empty() { "(address not found)".to_string() } else { addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ") })).collect();
+        format!("{host} {now}, and the servers are {}. Point the name at one of them (an A record, or an AAAA record for an IPv6 address)", servers.join("; "))
+    }
+}
+
+/// What the deploy does about the certificate of a site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CertificateStep {
+    /// Ask the authority: the name points at a server and no certificate is in place.
+    Order,
+    /// A certificate is in place (these words say how long it lasts).
+    InPlace(String),
+    /// The name does not point at a server yet: the words say what to do.
+    NotPointing(String),
+}
+
+/// The step for the site `host`: `held` is what the servers said about it before the file was sent.
+#[must_use]
+pub fn certificate_step(held: Option<&SiteInfo>, pointing: &Pointing, host: &str) -> CertificateStep {
+    if let Some(certificate) = held.and_then(|row| row.certificate.as_ref()) {
+        if certificate.state != "none" && !certificate.ended {
+            return CertificateStep::InPlace(certificate.words());
+        }
+    }
+    if pointing.points() {
+        CertificateStep::Order
+    } else {
+        CertificateStep::NotPointing(pointing.words(host))
     }
 }
 

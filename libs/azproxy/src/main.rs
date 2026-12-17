@@ -37,6 +37,7 @@ fn main() {
         ssh_dir: variable("HOME").or_else(|| variable("USERPROFILE")).map(|home| std::path::PathBuf::from(home).join(".ssh")),
         host_name: variable("HOSTNAME").or_else(|| variable("COMPUTERNAME")).or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|name| name.trim().to_string())).filter(|name| !name.is_empty()),
         vars: Vars::new(std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect()),
+        resolve: None,
         now: clock::now(),
     };
     let (mut out, mut err) = standard_streams();

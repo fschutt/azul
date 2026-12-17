@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), now: 1_800_000_000 }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000 }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -555,7 +555,7 @@ fn the_help_of_the_new_commands_is_there() {
     assert!(go(&env, "help deploy").1.starts_with("azproxy deploy [FOLDER | FILE.sdt | LINK]"));
     assert!(go(&env, "accept --help").1.starts_with("azproxy accept FILE"));
     let overview = go(&env, "help").1;
-    assert!(overview.contains("azproxy deploy my-site.sdt --proxy NAME --site HOST"), "{overview}");
+    assert!(overview.contains("azproxy deploy my-site.sdt --proxy NAME --acme --accept-terms"), "{overview}");
     assert!(go(&env, "help follow").1.contains("See also: azproxy deploy LINK --proxy NAME does the same"));
     assert!(go(&env, "help deploy").1.contains("LINK is the whole link of a public page"));
 }
@@ -1794,4 +1794,35 @@ fn install_from_the_list_of_servers_says_what_is_wrong_before_it_connects() {
     assert_eq!(code, 64);
     assert!(err.contains("key store"), "{err}");
     assert_eq!(go(&env, "install --ssh root@example.org --key store:x").0, 64);
+}
+
+#[test]
+fn the_flags_of_the_certificate_on_a_deploy_are_checked_before_anything_is_built_or_sent() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    for flag in ["--accept-terms", "--staging", "--new-account", "--email me@example.org"] {
+        let (code, out, err) = go(&env, &format!("deploy x.sdt --proxy web {flag}"));
+        assert_eq!(code, 64, "{flag}: {err}");
+        assert!(out.is_empty() && err.contains("goes with --acme"), "{flag}: {err}");
+    }
+    let (code, out, err) = go(&env, "deploy x.sdt --proxy web --acme");
+    assert_eq!(code, 64);
+    assert!(out.is_empty() && err.contains("add --accept-terms") && err.contains("No file was put on a server"), "{err}");
+    let (code, out, err) = go(&env, "deploy x.sdt --root /var/lib/azproxy --acme --accept-terms");
+    assert_eq!(code, 64);
+    assert!(out.is_empty() && err.contains("--network NAME or --proxy NAME"), "{err}");
+}
+
+#[test]
+fn the_help_of_deploy_names_the_certificate_flags_and_the_first_run_orders_the_certificate_with_the_deploy() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, text, _) = go(&env, "help deploy");
+    assert_eq!(code, 0);
+    for word in ["--acme", "--accept-terms", "--staging", "--new-account", "--email ADDRESS", "an address of one of the servers"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    let (_, first, _) = go(&env, "help");
+    assert!(first.contains("azproxy deploy my-site.sdt --proxy NAME --acme --accept-terms"), "{first}");
+    assert!(!first.contains("azproxy cert HOST --acme"), "the order of the certificate is a part of the deploy now: {first}");
 }

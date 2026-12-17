@@ -62,6 +62,8 @@ pub struct Env {
     pub host_name: Option<String>,
     /// The variables of the environment of this computer, for the command that `--dns-hook` starts (it gets the ones `--dns-hook-env` names).
     pub vars: Vars,
+    /// How a name is looked up (`deploy --acme` asks whether the name of the site points at a server); the look-up of this computer when none.
+    pub resolve: Option<crate::mesh::Resolve>,
     /// Seconds since 1970 now.
     pub now: u64,
 }
@@ -381,6 +383,25 @@ fn hosts_of(parsed: &Parsed, hosts: &[String], path: &str) -> Result<Vec<String>
     Err(Failure::usage(format!("deploy: {site} is not one of the hosts of {path} ({}): the hosts are written in sdt.toml, [site] hosts", hosts.join(", "))))
 }
 
+/// The flags of the certificate on a deploy: they go with `--acme`, which needs `--accept-terms` and a network or a server.
+fn check_acme_flags(parsed: &Parsed) -> Result<(), Failure> {
+    if !parsed.has("acme") {
+        for flag in ["accept-terms", "email", "staging", "new-account"] {
+            if parsed.has(flag) {
+                return Err(Failure::usage(format!("deploy: --{flag} goes with --acme")));
+            }
+        }
+        return Ok(());
+    }
+    if parsed.has("root") {
+        return Err(Failure::usage("deploy: --acme orders the certificate for servers that this computer installed: --network NAME or --proxy NAME (for a proxy that runs here: azproxy cert HOST --acme --root DIR)"));
+    }
+    if !parsed.has("accept-terms") {
+        return Err(Failure::usage("deploy --acme: the authority asks you to agree to its terms of service: add --accept-terms (azproxy cert HOST --acme shows the address of the terms first). No file was put on a server"));
+    }
+    Ok(())
+}
+
 /// What the sites of one file share.
 struct Job<'a> {
     parsed: &'a Parsed,
@@ -406,6 +427,7 @@ fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
 
 /// `deploy FOLDER` and `deploy FILE.sdt`: package when it is a folder, put the file on the servers, and sign the share.
 fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    check_acme_flags(parsed)?;
     let home = home_of(env)?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
@@ -594,7 +616,49 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         }
     }
     remember(job, target, standing, err);
+    if result == exit::OK && job.parsed.has("acme") {
+        return order_certificate(job, target, out, err);
+    }
     Ok(result)
+}
+
+/// `deploy --acme`: when the name of the site points at a server and no certificate is in place, the certificate is ordered as
+/// `cert HOST --acme` orders it (one server of a network orders, the others take it); else the line says what is left to do.
+fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let host = target.host.as_str();
+    let scoped = &target.scoped;
+    let scope = scope_words(scoped);
+    let (acme_scope, members) = match (scoped.value("network"), scoped.value("proxy")) {
+        (Some(network), _) => (acme_owner::Scope::Network(network), networks::members_of(job.home, network)?.members),
+        (None, Some(proxy)) => (acme_owner::Scope::Proxy(proxy), vec![proxy.to_string()]),
+        (None, None) => return Ok(exit::OK),
+    };
+    let pointing = crate::mesh::Pointing::read(job.home, host, &members, job.env.resolve.unwrap_or(crate::mesh::system_resolve))?;
+    let again = format!("azproxy cert {host} --acme{scope} --accept-terms");
+    match crate::mesh::certificate_step(target.held.as_ref(), &pointing, host) {
+        crate::mesh::CertificateStep::InPlace(words) => {
+            say(out, &format!("{host}: a certificate is in place already ({words})\n"))?;
+            Ok(exit::OK)
+        }
+        crate::mesh::CertificateStep::NotPointing(words) => {
+            say(out, &format!("{host}: the certificate is not ordered yet. {words}, then run it again\n"))?;
+            next_line(out, &again)?;
+            Ok(exit::OK)
+        }
+        crate::mesh::CertificateStep::Order => {
+            let ask = acme_ask(job.parsed, job.env, host)?;
+            let connect = acme_connect(job.home, job.env.now);
+            let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
+            match cert_acme_remote(job.home, acme_scope, &ask, &connect, &sleep, out, err) {
+                Ok(status) => Ok(status),
+                Err(failure) => {
+                    let _ = writeln!(err, "azproxy: {host}: version {} is on the servers and the certificate was not ordered: {}", job.version, failure.message);
+                    next_line(out, &again)?;
+                    Ok(failure.exit)
+                }
+            }
+        }
+    }
 }
 
 /// Remembers the folder, the site and the network, so that the next deploy in that folder needs neither flag.
@@ -670,6 +734,21 @@ fn acme_connect(home: &Home, now: u64) -> impl Fn(&str) -> Result<Box<dyn azul_s
     move |directory: &str| crate::acme_serve::connect_real(directory, now, roots.as_deref())
 }
 
+/// What the flags of `cert --acme` and of `deploy --acme` ask of the authority for the site `host`.
+fn acme_ask<'a>(parsed: &'a Parsed, env: &Env, host: &'a str) -> Result<acme_owner::Ask<'a>, Failure> {
+    Ok(acme_owner::Ask {
+        host,
+        staging: parsed.has("staging"),
+        directory: parsed.value("acme-directory"),
+        accept_terms: parsed.has("accept-terms"),
+        email: parsed.value("email"),
+        new_account: parsed.has("new-account"),
+        renew: parsed.has("renew"),
+        wait_seconds: wait_of(parsed, "wait", acme_owner::WAIT_DEFAULT, 1, acme_owner::WAIT_MAX)?,
+        now: env.now,
+    })
+}
+
 fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     if parsed.has("cert") || parsed.has("key") {
         return Err(Failure::usage("cert: give --acme, or --cert (and --key): not both"));
@@ -685,17 +764,7 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
         }
     }
     let home = home_of(env)?;
-    let ask = acme_owner::Ask {
-        host,
-        staging: parsed.has("staging"),
-        directory: parsed.value("acme-directory"),
-        accept_terms: parsed.has("accept-terms"),
-        email: parsed.value("email"),
-        new_account: parsed.has("new-account"),
-        renew: parsed.has("renew"),
-        wait_seconds: wait_of(parsed, "wait", acme_owner::WAIT_DEFAULT, 1, acme_owner::WAIT_MAX)?,
-        now: env.now,
-    };
+    let ask = acme_ask(parsed, env, host)?;
     let connect = acme_connect(&home, env.now);
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let mut rng = azul_crypto::rng::OsRng;
