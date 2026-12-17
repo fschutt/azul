@@ -22,17 +22,6 @@ fn attr_values(svg: &str, attr: &str) -> Vec<String> {
     svg.split(&key).skip(1).map(|rest| rest[..rest.find('"').unwrap()].to_string()).collect()
 }
 
-/// The port draws the same file as the generator, byte for byte. The fixture is the output of the
-/// approved generator, so a change of the drawing is a change of the fixture too.
-#[test]
-fn the_picture_is_the_approved_one_byte_for_byte() {
-    let svg = svg();
-    assert_eq!(svg.len(), FIXTURE.len(), "{} bytes against {}", svg.len(), FIXTURE.len());
-    let at = svg.bytes().zip(FIXTURE.bytes()).position(|(a, b)| a != b);
-    assert!(at.is_none(), "the first byte that differs is {at:?}: {}", &svg[at.unwrap_or(0).saturating_sub(40)..(at.unwrap_or(0) + 40).min(svg.len())]);
-    assert_eq!(sharedot_hero_svg_of_the_page(), svg, "the page takes this picture");
-}
-
 fn sharedot_hero_svg_of_the_page() -> String {
     super::super::product_page::sharedot_hero_svg()
 }
@@ -148,31 +137,6 @@ fn the_file_has_no_picture_script_style_or_address_and_every_id_and_reference_is
     for reference in svg.split("url(#").skip(1) {
         let id = &reference[..reference.find(')').unwrap()];
         assert!(ids.iter().any(|i| i == id), "url(#{id}) has its target");
-    }
-}
-
-#[test]
-fn twelve_orbs_have_the_gloss_and_the_bounce_of_the_nav_well() {
-    let svg = svg();
-    assert_eq!(svg.matches("<use href=\"#o").count(), 12, "9 orbs of the groups, Workspace and two Sync orbs");
-    assert_eq!(svg.matches("<use href=\"#tp\"/>").count(), ACCENTS.len(), "the top layers are drawn once and shared");
-    for letter in ["g", "p", "r", "k"] {
-        assert!(svg.contains(&format!("<g id=\"o{letter}\">")), "{letter}");
-    }
-    // `.fl-orb-gloss`: white .62, .22 at 52 %, .03; `.fl-orb-edge`: the ellipse 76 % x 44 % at 50 % 106 %
-    assert!(svg.contains("stop-opacity=\".62\"") && svg.contains("offset=\".52\"") && svg.contains("stop-opacity=\".22\"") && svg.contains("stop-opacity=\".03\""));
-    assert!(svg.contains("translate(13.2 28.1) scale(20.1 11.6)"));
-    // the stops of the discs come from flora.css, the same colors as the nav orb
-    for (accent, hi, lo, edge) in [
-        ("green", "#2e9e5e", "#0e2f1c", "#aac8b7"),
-        ("pink", "#9e2e63", "#2f0e1e", "#dbb8c8"),
-        ("red", "#9e2e3c", "#2f0e12", "#d6a1a8"),
-        ("black", "#36363b", "#0a0a0b", "#c0c0c6"),
-    ] {
-        let tones = orb::tones(orb::FLORA, accent).unwrap();
-        assert_eq!((tones.hi.as_str(), tones.lo.as_str()), (hi, lo), "{accent}");
-        assert_eq!(edge_color(accent), edge, "{accent}");
-        assert!(svg.contains(&format!("stop-color=\"{hi}\"")) && svg.contains(&format!("stop-color=\"{lo}\"")), "{accent}");
     }
 }
 

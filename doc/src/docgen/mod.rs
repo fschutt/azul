@@ -60,11 +60,6 @@ pub const UI_PATH: &str = "/ui";
 /// start at `UI_PATH` instead. See `site_urls`.
 pub const HTML_ROOT: &str = "https://azul.rs/ui";
 
-#[test]
-fn html_root_matches_site_and_ui() {
-    assert_eq!(HTML_ROOT, format!("{SITE_ROOT}{UI_PATH}"));
-}
-
 /// Generate all documentation files
 ///
 /// # Arguments

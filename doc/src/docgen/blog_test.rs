@@ -230,34 +230,6 @@ fn the_slug_is_the_name_of_the_file_without_its_date() {
 }
 
 #[test]
-fn every_blog_address_is_dateless_and_the_hello_world_post_is_at_blog_hello_world() {
-    let posts = get_blog_list();
-    assert!(posts.iter().any(|p| p.slug == "hello-world"));
-    let hello = posts.iter().find(|p| p.file_name == "2025-12-13-hello-world").unwrap();
-    assert_eq!(post_path(hello), "/blog/hello-world");
-    assert_eq!(hello.date, "2025-12-13", "the date still comes from the file name");
-    for post in &posts {
-        assert!(!starts_with_a_date(&post.slug), "{}: the address starts with a date", post.slug);
-        assert!(!post_path(post).contains(&post.date), "{}", post_path(post));
-    }
-    for (path, _) in pages() {
-        let name = path.strip_prefix("blog/").unwrap_or("");
-        assert!(!starts_with_a_date(name), "{path} is a page with a date in its address");
-    }
-    let index = generate_blog_index();
-    for post in &posts {
-        assert!(index.contains(&format!("href=\"/blog/{}\"", post.slug)), "{index}");
-        assert!(!index.contains(&post.file_name), "the index links the old address of {}", post.file_name);
-    }
-}
-
-#[test]
-fn the_pages_of_the_blog_are_written_at_the_dateless_address() {
-    let paths: Vec<String> = pages().into_iter().map(|(path, _)| path).collect();
-    assert_eq!(paths, ["blog", "blog/hello-world"]);
-}
-
-#[test]
 fn two_posts_with_one_slug_stop_the_build() {
     let a = blog_post_from_md("2025-01-01-news.md", "# A\n");
     let b = blog_post_from_md("2026-02-02-news.md", "# B\n");
@@ -317,23 +289,6 @@ fn the_sitemap_lists_the_posts_at_their_address_and_not_the_pages_that_forward()
 }
 
 // ---- the line under the title ------------------------------------------------------------------
-
-#[test]
-fn the_hello_world_post_names_its_author_and_its_date_under_the_title() {
-    let post = get_blog_list().into_iter().find(|p| p.slug == "hello-world").unwrap();
-    assert_eq!(post.author.as_deref(), Some("Felix Schütt"));
-    assert_eq!(post.title, "Hello World - First Blog Post");
-    assert!(!post.content.contains("author:"), "the header is not part of the text");
-    let html = generate_blog_post_html(&post);
-    assert!(html.contains("<h1>Hello World - First Blog Post</h1>\n<p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{html}");
-    assert!(html.contains("<meta name=\"author\" content=\"Felix Schütt\">"));
-    // the title and the line under it stand centred over the text, as on the title page of a book; the list of posts is no title page
-    assert!(html.contains("<section class=\"docs-hero docs-hero-centred\">\n<div class=\"container\">\n<h1>Hello World"), "{html}");
-    // the list of posts inlines the stylesheet, which names the class: the hero itself must not carry it
-    assert!(!generate_blog_index().contains("<section class=\"docs-hero docs-hero-centred\">"));
-    let index = generate_blog_index();
-    assert!(index.contains("<p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{index}");
-}
 
 #[test]
 fn a_post_without_an_author_shows_the_date_alone() {

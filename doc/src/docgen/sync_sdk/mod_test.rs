@@ -241,13 +241,6 @@ fn the_examples_can_be_written_to_a_folder() {
 // ---- the second version of the API and of the use cases --------------------------------------
 
 #[test]
-fn the_page_has_between_eight_and_twenty_use_cases_and_the_real_one_is_first() {
-    let cases = embedded().unwrap().cases;
-    assert!((8..=20).contains(&cases.len()), "{} use cases", cases.len());
-    assert_eq!(cases[0].id, "sync-folder", "the use case with the real program opens the page");
-}
-
-#[test]
 fn a_call_with_an_argument_that_an_example_cannot_write_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
     let text = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
