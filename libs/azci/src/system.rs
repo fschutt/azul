@@ -92,13 +92,70 @@ pub fn kill_group(pid: u32) {
 pub fn kill_group(_pid: u32) {}
 
 /// The exit code of a command that its limit ended, as `timeout` says it.
-#[cfg(unix)]
 pub const LIMIT_EXIT: i32 = 124;
+
+/// How a command came to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The command gave this exit code.
+    Code(i32),
+    /// The limit ended the command (`SIGTERM`, and `SIGKILL` after the grace).
+    Limit,
+    /// A signal ended the command on its own.
+    Signal(i32),
+    /// The code and the signal are unknown.
+    Unknown,
+}
+
+/// The number of the signal that ended a process, where the system tells it.
+#[cfg(unix)]
+pub fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+/// The number of the signal that ended a process, where the system tells it.
+#[cfg(not(unix))]
+pub fn signal_of(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// The names of the signals that end a command, by number.
+static SIGNAL_NAMES: [(i32, &str); 12] = [
+    (1, "SIGHUP"),
+    (2, "SIGINT"),
+    (3, "SIGQUIT"),
+    (4, "SIGILL"),
+    (6, "SIGABRT"),
+    (7, "SIGBUS"),
+    (8, "SIGFPE"),
+    (9, "SIGKILL"),
+    (11, "SIGSEGV"),
+    (13, "SIGPIPE"),
+    (14, "SIGALRM"),
+    (15, "SIGTERM"),
+];
+
+/// A signal as its number and its name: `9 SIGKILL`; the number alone for a number that the table lacks.
+pub fn signal_text(number: i32) -> String {
+    match SIGNAL_NAMES.iter().find(|(n, _)| *n == number) {
+        Some((_, name)) => format!("{number} {name}"),
+        None => number.to_string(),
+    }
+}
 
 /// Runs `command` in a process group of its own, and ends the group when it takes longer than `limit`: `SIGTERM`, and `SIGKILL`
 /// after `grace`. The exit code; `LIMIT_EXIT` when the limit ended it, and `None` when a signal ended it on its own.
-#[cfg(unix)]
 pub fn run_limited(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration) -> std::io::Result<Option<i32>> {
+    Ok(match run_limited_how(command, limit, grace)? {
+        Ended::Code(code) => Some(code),
+        Ended::Limit => Some(LIMIT_EXIT),
+        Ended::Signal(_) | Ended::Unknown => None,
+    })
+}
+
+/// `run_limited`, telling how the command ended: its exit code, the limit, or the signal.
+#[cfg(unix)]
+pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration) -> std::io::Result<Ended> {
     use std::{os::unix::process::CommandExt, time::Instant};
     let mut child = command.process_group(0).spawn()?;
     let group = i32::try_from(child.id()).ok();
@@ -106,7 +163,12 @@ pub fn run_limited(command: &mut std::process::Command, limit: std::time::Durati
     let mut asked = None;
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(if asked.is_some() { Some(LIMIT_EXIT) } else { status.code() });
+            return Ok(match (asked, status.code(), signal_of(&status)) {
+                (Some(_), _, _) => Ended::Limit,
+                (None, Some(code), _) => Ended::Code(code),
+                (None, None, Some(signal)) => Ended::Signal(signal),
+                (None, None, None) => Ended::Unknown,
+            });
         }
         match asked {
             None if began.elapsed() >= limit => {
@@ -119,7 +181,7 @@ pub fn run_limited(command: &mut std::process::Command, limit: std::time::Durati
             Some(at) if at.elapsed() >= grace => {
                 kill_group(child.id());
                 let _ = child.wait();
-                return Ok(Some(LIMIT_EXIT));
+                return Ok(Ended::Limit);
             }
             _ => {}
         }
@@ -129,8 +191,13 @@ pub fn run_limited(command: &mut std::process::Command, limit: std::time::Durati
 
 /// Runs `command` to its end: a limit is kept on Unix.
 #[cfg(not(unix))]
-pub fn run_limited(command: &mut std::process::Command, _limit: std::time::Duration, _grace: std::time::Duration) -> std::io::Result<Option<i32>> {
-    Ok(command.status()?.code())
+pub fn run_limited_how(command: &mut std::process::Command, _limit: std::time::Duration, _grace: std::time::Duration) -> std::io::Result<Ended> {
+    let status = command.status()?;
+    Ok(match (status.code(), signal_of(&status)) {
+        (Some(code), _) => Ended::Code(code),
+        (None, Some(signal)) => Ended::Signal(signal),
+        (None, None) => Ended::Unknown,
+    })
 }
 
 #[cfg(test)]

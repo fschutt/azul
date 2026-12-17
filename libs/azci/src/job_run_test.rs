@@ -79,11 +79,13 @@ struct Fake {
     answers: Vec<(i32, Vec<String>)>,
     /// The steps it was told had ended: number and result.
     told: Vec<(usize, &'static str)>,
+    /// What ended a failing run that gives a signal or a limit instead of an exit code: its text.
+    stop: Option<String>,
 }
 
 impl Fake {
     fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
-        Fake { work: scratch(name), place, commands: Vec::new(), answers, told: Vec::new() }
+        Fake { work: scratch(name), place, commands: Vec::new(), answers, told: Vec::new(), stop: None }
     }
 }
 
@@ -99,7 +101,10 @@ impl Exec for Fake {
     fn run(&mut self, command: &str, _limit_s: u64) -> Result<Ran, String> {
         self.commands.push(command.to_string());
         let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
-        Ok(Ran { exit: Some(exit), ms: 1500, tail })
+        match (&self.stop, exit) {
+            (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped.clone()), ms: 1500, tail }),
+            _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail }),
+        }
     }
 
     fn progress(&mut self, report: &StepReport) {
@@ -596,7 +601,7 @@ fn plan_for_cache(root: &Path) -> (Workflow, Plan) {
 }
 
 fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, options: &Options) -> Report {
-    let mut exec = Fake { work: work.to_path_buf(), place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new() };
+    let mut exec = Fake { work: work.to_path_buf(), place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None };
     run(plan, job_of(workflow, job), &ready::uploads(workflow), &mut exec, options, &[])
 }
 
@@ -650,7 +655,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
-    let mut exec = Fake { work: work.clone(), place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new() };
+    let mut exec = Fake { work: work.clone(), place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None };
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].state, StepState::Failed);
@@ -724,4 +729,51 @@ jobs:
     assert_eq!(report.steps[0].state, StepState::Provided);
     assert_eq!(fs::read_to_string(&made).unwrap(), "from the cache");
     assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
+}
+
+#[test]
+fn a_step_that_a_signal_or_the_limit_ended_names_it_in_its_reason() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let make = scratch("stopped-assume");
+    fs::create_dir_all(make.join("tool-bin")).unwrap();
+    fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
+    let options = Options { assume: vec![("lint".to_string(), make)], ..Options::default() };
+    let tail = vec!["working".to_string()];
+    for stopped in ["signal 9 SIGKILL ended it", "the step limit of 600 s ended it", "the heartbeat of the job stopped for 15 s"] {
+        let mut exec = Fake::new("stopped-work", Place::Native, vec![(0, Vec::new()), (1, tail.clone())]);
+        exec.stop = Some(stopped.to_string());
+        let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
+        let blocker = report.blockers.last().unwrap();
+        assert_eq!(blocker.number, 4);
+        assert!(blocker.reason.starts_with(&format!("{stopped}: ")), "{}", blocker.reason);
+    }
+}
+
+#[test]
+fn the_end_of_a_guest_step_is_told_by_the_limit_the_signal_or_the_loss_of_the_job() {
+    let told = |status, exit, signal, limited| guest_stop(status, exit, signal, limited, 600);
+    assert_eq!(told(Status::Cancelled, None, None, true).as_deref(), Some("the step limit of 600 s ended it"));
+    assert_eq!(told(Status::Cancelled, None, None, false).as_deref(), Some("a request to cancel ended it"));
+    assert_eq!(told(Status::Lost, None, None, false).as_deref(), Some("the heartbeat of the job stopped for 15 s"));
+    assert_eq!(told(Status::Failed, None, Some(9), false).as_deref(), Some("signal 9 SIGKILL ended it"));
+    assert_eq!(told(Status::Failed, None, None, false).as_deref(), Some("the step ended and its exit code is unknown"));
+    assert_eq!(told(Status::Failed, Some(2), None, false), None);
+    assert_eq!(told(Status::Passed, Some(0), None, false), None);
+    assert_eq!(end_text(Some(124), Some("the step limit of 5 s ended it")), "the step limit of 5 s ended it (exit 124)");
+    assert_eq!(end_text(None, Some("signal 9 SIGKILL ended it")), "signal 9 SIGKILL ended it");
+    assert_eq!(end_text(Some(3), None), "exit 3");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
+    let work = scratch("native-stops");
+    fs::create_dir_all(work.join(WORK)).unwrap();
+    let mut exec = NativeExec::new(work);
+    let ran = exec.run("kill -9 $$", 60).unwrap();
+    assert_eq!((ran.exit, ran.stopped.as_deref()), (None, Some("signal 9 SIGKILL ended it")));
+    let ran = exec.run("exit 3", 60).unwrap();
+    assert_eq!((ran.exit, ran.stopped), (Some(3), None));
+    let ran = exec.run("sleep 30", 1).unwrap();
+    assert_eq!((ran.exit, ran.stopped.as_deref()), (Some(LIMIT_EXIT), Some("the step limit of 1 s ended it")));
 }

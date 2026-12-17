@@ -164,19 +164,22 @@ impl Status {
 pub struct State {
     pub status: Status,
     pub exit: Option<i32>,
+    /// The number of the signal that ended the command, when one did.
+    pub signal: Option<i32>,
     pub started_ms: u64,
     pub ended_ms: u64,
 }
 
 impl State {
     pub fn new(status: Status) -> State {
-        State { status, exit: None, started_ms: 0, ended_ms: 0 }
+        State { status, exit: None, signal: None, started_ms: 0, ended_ms: 0 }
     }
 
     pub fn to_text(&self) -> String {
         let exit = self.exit.map_or(String::new(), |e| e.to_string());
+        let signal = self.signal.map_or(String::new(), |s| s.to_string());
         format!(
-            "status={}\nexit={exit}\nstarted={}\nended={}\n",
+            "status={}\nexit={exit}\nsignal={signal}\nstarted={}\nended={}\n",
             self.status.name(),
             self.started_ms,
             self.ended_ms
@@ -190,6 +193,7 @@ impl State {
             match key {
                 "status" => status = Status::parse(value),
                 "exit" => state.exit = value.parse().ok(),
+                "signal" => state.signal = value.parse().ok(),
                 "started" => state.started_ms = value.parse().unwrap_or(0),
                 "ended" => state.ended_ms = value.parse().unwrap_or(0),
                 _ => {}
@@ -210,8 +214,9 @@ impl State {
 
     /// `failed (exit 2), 3.1 s`
     pub fn describe(&self) -> String {
-        let exit = match (self.status, self.exit) {
-            (Status::Failed, Some(code)) => format!(" (exit {code})"),
+        let exit = match (self.status, self.exit, self.signal) {
+            (Status::Failed, Some(code), _) => format!(" (exit {code})"),
+            (Status::Failed, None, Some(signal)) => format!(" (signal {})", crate::system::signal_text(signal)),
             _ => String::new(),
         };
         format!("{}{exit}, {}", self.status.name(), seconds(self.duration_ms()))

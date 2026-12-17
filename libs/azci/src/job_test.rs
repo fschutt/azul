@@ -10,9 +10,14 @@ fn store(name: &str) -> Store {
 
 #[test]
 fn state_survives_its_text() {
-    let state = State { status: Status::Failed, exit: Some(7), started_ms: 1000, ended_ms: 3500 };
+    let state = State { status: Status::Failed, exit: Some(7), signal: None, started_ms: 1000, ended_ms: 3500 };
     assert_eq!(State::parse(&state.to_text()), Some(state.clone()));
     assert_eq!(state.describe(), "failed (exit 7), 2.5 s");
+    let signalled = State { exit: None, signal: Some(9), ..state.clone() };
+    assert_eq!(State::parse(&signalled.to_text()), Some(signalled.clone()));
+    assert_eq!(signalled.describe(), "failed (signal 9 SIGKILL), 2.5 s");
+    // a state text with the keys status, exit and the two times reads with the signal empty
+    assert_eq!(State::parse("status=failed\nexit=7\nstarted=1000\nended=3500\n"), Some(state.clone()));
     assert_eq!(State::parse("nonsense"), None);
 }
 
@@ -145,7 +150,7 @@ fn the_log_has_the_time_it_was_seen() {
 #[test]
 fn a_silent_running_job_is_lost() {
     let job = store("lost").create(&Spec::default()).unwrap();
-    let running = State { status: Status::Running, exit: None, started_ms: 1, ended_ms: 0 };
+    let running = State { status: Status::Running, exit: None, signal: None, started_ms: 1, ended_ms: 0 };
     job.write_state(&running).unwrap();
     job.beat();
     assert_eq!(job.state().status, Status::Running);

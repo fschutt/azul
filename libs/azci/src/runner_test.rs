@@ -152,3 +152,40 @@ fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
     assert_eq!(base_folder(&store, &[other, pinned("coreutils")]).unwrap(), None);
     assert_eq!(base_folder(&store, &[]).unwrap(), None);
 }
+
+/// The time of the last beat of a job.
+fn last_beat(job: &Job) -> u64 {
+    fs::read_to_string(job.dir.join("alive")).unwrap().trim().parse().unwrap()
+}
+
+/// Waits until the beat of the job is newer than `than`, at most 10 s.
+fn beat_after(job: &Job, than: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if last_beat(job) > than {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn the_heartbeat_keeps_a_job_alive_while_the_supervisor_is_busy_and_ends_with_its_value() {
+    let job = store("heartbeat").create(&Spec::default()).unwrap();
+    job.write_state(&State::new(Status::Running)).unwrap();
+    // the last beat is older than a job may be silent
+    fs::write(job.dir.join("alive"), (now_ms() - crate::job::LOST_AFTER_MS - 1000).to_string()).unwrap();
+    assert_eq!(job.state().status, Status::Lost);
+
+    let heartbeat = Heartbeat::start(&job, Duration::from_millis(30));
+    assert!(beat_after(&job, now_ms() - 5000), "the first beat");
+    assert_eq!(job.state().status, Status::Running);
+    let seen = last_beat(&job);
+    assert!(beat_after(&job, seen), "the next beat");
+
+    drop(heartbeat);
+    let last = last_beat(&job);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(last_beat(&job), last, "the thread has ended");
+}
