@@ -13,7 +13,7 @@ static std::string document_path() {
     std::string path = __FILE__;
     size_t slash = path.find_last_of("/\\");
     std::string folder = path.substr(0, slash + 1);
-    return folder + "../assets/spreadsheet.xhtml";
+    return folder + "../../assets/spreadsheet.xhtml";
 }
 
 static Dom error_dom(String message) {

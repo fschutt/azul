@@ -16,7 +16,8 @@ static std::filesystem::path document_path() {
     std::filesystem::path source =
         std::source_location::current().file_name();
     return std::filesystem::absolute(source).parent_path()
-        / ".." / "assets" / "spreadsheet.xhtml";
+        / ".." / ".." / "assets"
+        / "spreadsheet.xhtml";
 }
 
 static Dom error_dom(String message) {

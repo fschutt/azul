@@ -16,7 +16,7 @@ app.Run(WindowCreateOptions.Create<Viewer>(Layout));
 
 static string DocPath([CallerFilePath] string path = "") =>
     Path.GetFullPath(
-        Path.Combine(path, "../assets/spreadsheet.xhtml"));
+        Path.Combine(path, "../../assets/spreadsheet.xhtml"));
 
 static Dom ErrorDom(string message)
 {

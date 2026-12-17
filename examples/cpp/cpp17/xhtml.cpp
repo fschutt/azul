@@ -12,7 +12,8 @@ struct NoState {};
 
 static std::filesystem::path document_path() {
     return std::filesystem::absolute(__FILE__).parent_path()
-        / ".." / "assets" / "spreadsheet.xhtml";
+        / ".." / ".." / "assets"
+        / "spreadsheet.xhtml";
 }
 
 static Dom error_dom(String message) {
