@@ -358,7 +358,10 @@ fn show() -> Result<(), String> {
     Ok(())
 }
 
-/// `azci tool …`
+/// The line that names the help of `azci tool`; the verbs are listed there.
+const USAGE: &str = "usage: azci tool VERB (`azci tool --help` lists the verbs)";
+
+/// `azci tool ...`
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("ls") if args.len() == 1 => show(),
@@ -367,8 +370,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("pack") => crate::pack::command(&args[1..]),
         Some("artifact") => replicate::artifact_command(&args[1..]),
         Some("list-text") => replicate::list_text_command(&args[1..]),
-        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> … | azci tool artifact … | azci tool list-text --serial N --out FILE"
-            .to_string()),
+        _ => Err(USAGE.to_string()),
     }
 }
 

@@ -83,6 +83,7 @@ mod nodehome;
 mod nodes;
 mod offload;
 mod pack;
+mod private;
 #[cfg(feature = "gui")]
 mod password_vault;
 mod profile;
@@ -147,6 +148,11 @@ fn main() -> ExitCode {
     if engine_embedded::is_run_call(std::env::args_os().nth(1).as_deref()) {
         return engine_embedded::run_hidden();
     }
+    // every file of AzCI is 0600 and every folder 0700, whatever the umask of the user; a program that does the work of the user gets
+    // the umask of the user back (an AzCI that started this one has told it in the variable)
+    let closed = private::close_umask();
+    let user = private::user_umask(std::env::var(private::UMASK_VARIABLE).ok().as_deref(), closed);
+    std::env::set_var(private::UMASK_VARIABLE, format!("{user:03o}"));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `RUSTC_WRAPPER=AzCI`: cargo starts `AzCI <rustc> <arguments>`. The cache is on unless `AZCI_RUSTC_CACHE=off`;
     // `AZCI_RUSTC_MEASURE=<file>` alone only measures
@@ -203,13 +209,47 @@ fn no_arguments(_: Store) -> u8 {
     0
 }
 
+/// The folders that azci keeps its files in: the store and the node folder (the keys, the tool database, the compiled modules of
+/// Wasmer), and the folder above the default node folder. The two are made when they are missing, and every refusal is told, one line
+/// for each folder.
+fn open_folders() -> Result<Store, String> {
+    let root = Store::default_root()?;
+    let node = nodehome::node_dir().ok();
+    let above = nodehome::default_parent();
+    let folders: Vec<&std::path::Path> = std::iter::once(root.as_path()).chain(node.as_deref()).collect();
+    let parents: Vec<&std::path::Path> = above.as_deref().into_iter().collect();
+    private::open_all(&folders, &parents)?;
+    Ok(Store { root })
+}
+
+/// `azci __store-check`: the same check as the start, for folders that are there, which it leaves as they are. A refusal is a line with its
+/// chmod command, and the exit code is 1.
+fn store_check() -> Result<u8, String> {
+    let root = Store::default_root()?;
+    let node = nodehome::node_dir().ok();
+    let above = nodehome::default_parent();
+    let folders: Vec<&std::path::Path> = std::iter::once(root.as_path()).chain(node.as_deref()).collect();
+    let parents: Vec<&std::path::Path> = above.as_deref().into_iter().collect();
+    match private::check_all(&folders, &parents) {
+        Ok(()) => Ok(0),
+        Err(lines) => {
+            say(&lines);
+            Ok(1)
+        }
+    }
+}
+
 fn command(args: &[String]) -> Result<u8, String> {
     // `azci help`, `azci help COMMAND`, `azci COMMAND --help`: the help comes before any folder is opened
     if let Some(answer) = help::requested(args) {
         say(&answer?);
         return Ok(0);
     }
-    let store = Store::open_default()?;
+    // a node that checks its folders for the program that is about to replace it: `azci.new __store-check`
+    if args.first().map(String::as_str) == Some("__store-check") {
+        return store_check();
+    }
+    let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
