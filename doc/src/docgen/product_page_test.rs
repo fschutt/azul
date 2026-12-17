@@ -1526,9 +1526,9 @@ fn can_it_run_at_all_names_the_four_answers_a_blocker_with_its_why_and_fix_and_t
         assert!(f.terminal.iter().any(|l| l.trim_start().starts_with(word)), "a blocker shows its `{word}` line");
     }
     let at = f.terminal.iter().position(|l| l == "$ echo $?").expect("the exit code is asked for");
-    assert_eq!(f.terminal[at + 1], "3", "a workflow with a job that cannot run exits with 3");
+    assert_eq!(f.terminal[at + 1], "3", "a workflow with a blocked job exits with 3");
     assert!(f.terminal.iter().any(|l| l.starts_with("$ azci check ")), "the session runs check");
-    assert!(f.items.iter().any(|i| i.contains("exits 0, or 3")), "the text says what the exit code means: {:?}", f.items);
+    assert!(f.items.iter().any(|i| i.contains("exits 0 for a ready file and 3 for a blocked job")), "the text says what the exit code means: {:?}", f.items);
 }
 
 #[test]
@@ -1554,8 +1554,8 @@ fn your_own_machines_say_what_a_node_gets_and_what_stays_on_it() {
 #[test]
 fn a_workflow_file_says_that_waited_for_jobs_are_assumed_and_a_publishing_step_never_runs() {
     let f = data_of("ci").features.into_iter().find(|f| f.name == "A workflow file").expect("the section");
-    assert!(f.text.contains("A step that publishes is never run"), "{}", f.text);
-    assert!(f.items.iter().any(|i| i == "The jobs it waits for are assumed, not run."), "{:?}", f.items);
+    assert!(f.text.contains("A step that publishes is skipped"), "{}", f.text);
+    assert!(f.items.iter().any(|i| i == "The jobs it waits for are assumed to have passed."), "{:?}", f.items);
     assert!(f.terminal.iter().any(|l| l.starts_with("$ azci inventory ")), "the only command of this block that has a real output");
     for command in ["inventory", "job"] {
         assert!(f.items.iter().any(|i| i.starts_with(command)), "{command} has its item: {:?}", f.items);

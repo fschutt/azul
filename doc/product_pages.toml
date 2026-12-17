@@ -105,7 +105,7 @@ name = "Run the CI files"
 text = "Run the workflow files that a push or a pull request starts, as jobs that start at the same time."
 items = [
   "A job starts when its needs passed, --parallel N at a time.",
-  "A job that passed with the same files is not run again.",
+  "A job that passed with the same files is skipped.",
   "--no-cache runs every job. A job that publishes or deploys always runs.",
   "--dry shows the node, the slot and the cache of each job first.",
 ]
@@ -137,7 +137,7 @@ text = "Check a workflow file, or the files that an event starts, before anythin
 items = [
   "ci:push and ci:pr name the files that a push or a pull request starts.",
   "Each blocker names its step, why it blocks, and what fixes it.",
-  "check exits 0, or 3 when a job cannot run.",
+  "check exits 0 for a ready file and 3 for a blocked job.",
 ]
 terminal = [
   "$ azci check .github/workflows/rust.yml",
@@ -214,9 +214,9 @@ terminal = [
 
 [[page.feature]]
 name = "A workflow file"
-text = "Run one job of a GitHub workflow file, or only look at it. A step that publishes is never run."
+text = "Run one job of a GitHub workflow file, or only look at it. A step that publishes is skipped."
 items = [
-  "The jobs it waits for are assumed, not run.",
+  "The jobs it waits for are assumed to have passed.",
   "inventory lists the jobs, the longest chain, the programs and the actions.",
   "job runs the steps of one job; --keep-going goes on after a failure.",
 ]
