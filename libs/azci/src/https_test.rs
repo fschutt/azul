@@ -80,9 +80,9 @@ fn an_answer_that_is_longer_than_the_most_is_refused_and_a_method_that_is_not_se
     assert_eq!(send(&call("TRACE", &url, &[], None)).err().unwrap(), "a TRACE request is not sent");
 }
 
-/// Needs the network: `cargo test ... -- --ignored the_strict_client_reaches_the_tool_store`.
+/// Needs the network: `cargo test -p azlin-azci --features real-network-tests the_strict_client`.
 #[test]
-#[ignore]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs the network: cargo test -p azlin-azci --features real-network-tests")]
 fn the_strict_client_reaches_the_tool_store() {
     let reply = send(&Call { method: "GET", url: "https://tools.azlin.io/v1/index.json", headers: &[], body: None, seconds: 30, most: 8 << 20, redirects: 0 }).unwrap();
     assert_eq!(reply.status, 200);
@@ -91,7 +91,7 @@ fn the_strict_client_reaches_the_tool_store() {
 
 /// Needs the network: a host with no hybrid group is refused, with its name and the groups it would need.
 #[test]
-#[ignore]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs the network: cargo test -p azlin-azci --features real-network-tests")]
 fn the_strict_client_refuses_a_host_that_has_no_hybrid_group() {
     let why = send(&Call { method: "GET", url: "https://archive.ubuntu.com/ubuntu/dists/noble/Release", headers: &[], body: None, seconds: 30, most: 1 << 20, redirects: 0 }).err().expect("refused");
     assert!(why.contains("archive.ubuntu.com"), "{why}");

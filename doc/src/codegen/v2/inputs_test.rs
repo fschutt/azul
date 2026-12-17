@@ -322,9 +322,8 @@ fn strace_is_installed() -> bool {
 }
 
 /// The child of the next test: runs the Rust group of the command in the project named by `AZ_CODEGEN_PROBE_PROJECT`, writes the list
-/// it recorded to `recorded.json` in that project, and ends. It does nothing when it is run on its own.
+/// it recorded to `recorded.json` in that project, and ends. It returns at once when `AZ_CODEGEN_PROBE_PROJECT` is not set, so it passes in a plain run of the suite.
 #[test]
-#[ignore = "started by the next test under strace"]
 fn probe_the_command_in_the_project_named_by_the_environment() {
     let Some(project) = std::env::var_os("AZ_CODEGEN_PROBE_PROJECT").map(PathBuf::from) else {
         return;
@@ -351,7 +350,6 @@ fn the_files_the_command_opens_for_reading_are_the_files_it_lists_as_inputs() {
         .arg(&log)
         .arg(std::env::current_exe().expect("the test binary"))
         .args([
-            "--ignored",
             "--exact",
             "codegen::v2::inputs::tests::probe_the_command_in_the_project_named_by_the_environment",
             "--test-threads=1",

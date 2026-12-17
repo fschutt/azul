@@ -30,6 +30,10 @@ lan = ["dep:swarm-discovery", "dep:tokio"]
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
 # source of azlin-crypto.
 mesh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azlin-crypto/os-rng"]
+# For tests: the tests that reach the internet (tools.azlin.io, archive.ubuntu.com) run instead of being ignored. Off by default.
+real-network-tests = []
+# For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
+real-node-tests = []
 # Wasmer inside this program (src/engine_embedded.rs): the engine of the tool store as a library, started as a process of its own
 # (`AZCI_ENGINE=embedded`). Off unless asked for. Wasmer ends a guest by unwinding, so it needs `panic = "unwind"`: build it with
 # `cargo build --profile azci-embedded`; the release profile aborts and the build says so. Cranelift is the only compiler in it.

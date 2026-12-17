@@ -1121,7 +1121,7 @@ fn worker_of(fake: &Fake, delay_ms: u64) -> WorkerProcess {
 }
 
 #[test]
-#[ignore = "needs node: cargo test -- --ignored the_real_worker"]
+#[cfg_attr(not(feature = "real-node-tests"), ignore = "needs node: cargo test -p azlin-azci --features real-node-tests the_real_worker")]
 fn the_real_worker_code_serves_what_cache_store_wrote_to_a_reader_that_judges_it() {
     use crate::{
         cache::ChainStore,
