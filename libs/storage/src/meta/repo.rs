@@ -45,7 +45,7 @@ use super::{
     MetaError,
 };
 use crate::{
-    local::write_atomically,
+    durable,
     restore::{baseline, judge, Clock, RestoreNotice, Seen, Standing},
     DriveError,
 };
@@ -204,10 +204,7 @@ fn read_cached(path: Option<&Path>) -> Option<Vec<u8>> {
 /// costs downloads later: the error is dropped.
 fn write_cached(path: Option<&Path>, bytes: &[u8]) {
     if let Some(path) = path {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = write_atomically(path, bytes);
+        let _ = durable::replace(path, bytes, durable::Mode::Private);
     }
 }
 

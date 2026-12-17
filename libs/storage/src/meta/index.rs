@@ -1405,8 +1405,7 @@ impl MetaIndexProvider {
             }
         }
         let id = crate::ids::new_uuid();
-        let _ = std::fs::create_dir_all(root);
-        let _ = crate::local::write_atomically(&file, id.as_bytes());
+        let _ = crate::durable::replace(&file, id.as_bytes(), crate::durable::Mode::Private);
         id
     }
 

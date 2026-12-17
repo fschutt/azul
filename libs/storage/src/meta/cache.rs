@@ -146,6 +146,7 @@ pub struct QueryCache {
 impl QueryCache {
     /// Opens (or makes) the cache in the file `path`.
     pub fn open(path: &Path) -> Result<QueryCache, MetaError> {
+        crate::durable::private_database_files(path).map_err(db_error)?;
         let name = path
             .to_str()
             .ok_or_else(|| db_error("the cache's path is not UTF-8"))?;
