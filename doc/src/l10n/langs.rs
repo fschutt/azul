@@ -113,6 +113,9 @@ impl Languages {
 struct OfferedFile {
     #[serde(default)]
     pages: Vec<String>,
+    /// An address and every page below it.
+    #[serde(default)]
+    below: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,11 +160,33 @@ pub fn parse_stale(text: &str) -> Result<std::collections::BTreeMap<String, BTre
     }
 }
 
-/// The pages that are offered, by address: `/`, `/storage`.
+/// The end of an entry of the offer that stands for every page below an address (`/ui/guide/*`).
+pub const BELOW: &str = "/*";
+
+/// Whether the page at `address` is offered: it is listed, or an address above it is listed with `below`.
+pub fn is_offered(offered: &BTreeSet<String>, address: &str) -> bool {
+    if offered.contains(address) {
+        return true;
+    }
+    offered.iter().any(|entry| {
+        entry
+            .strip_suffix(BELOW)
+            .is_some_and(|base| address == base || address.strip_prefix(base).is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
+/// The pages that are offered, by address: `/`, `/storage`; an address with `/*` is that page and all below it.
 pub fn parse_offered(text: &str) -> Result<BTreeSet<String>, Vec<String>> {
     let file: OfferedFile = toml::from_str(text).map_err(|e| vec![format!("offered.toml is not readable: {e}")])?;
     let mut problems = Vec::new();
     let mut pages = BTreeSet::new();
+    for below in file.below {
+        if !below.starts_with('/') || below.len() < 2 || below.ends_with('/') || below.ends_with(".html") {
+            problems.push(format!("`{below}` is not an address of the site (start with `/`, no end `/`, no `.html`)"));
+        } else if !pages.insert(format!("{below}{BELOW}")) {
+            problems.push(format!("`{below}` is listed twice"));
+        }
+    }
     for page in file.pages {
         if !page.starts_with('/') || (page.len() > 1 && page.ends_with('/')) || page.ends_with(".html") {
             problems.push(format!("`{page}` is not an address of the site (start with `/`, no end `/`, no `.html`)"));

@@ -68,6 +68,34 @@ fn main() {
     let out = generate(&root);
     let dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(dir.join("widget_dispatch.rs"), out).expect("write widget_dispatch.rs");
+    println!("cargo:rerun-if-changed=l10n/en");
+    write_en_files(&manifest, &dir);
+}
+
+/// `en_files.rs`: the English files of the catalog (every file of `l10n/en/`), each compiled in. `azul-doc l10n sync-pages` adds
+/// files there, and none is listed by hand.
+fn write_en_files(manifest: &std::path::Path, out_dir: &std::path::Path) {
+    let folder = manifest.join("l10n").join("en");
+    let mut names: Vec<String> = fs::read_dir(&folder)
+        .expect("read l10n/en")
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? == "ftl" {
+                Some(path.file_stem()?.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    let mut text = String::from("pub static EN_FILES: &[(&str, &str)] = &[\n");
+    for name in &names {
+        let path = folder.join(format!("{name}.ftl"));
+        text.push_str(&format!("    ({name:?}, include_str!({:?})),\n", path.to_string_lossy()));
+    }
+    text.push_str("];\n");
+    fs::write(out_dir.join("en_files.rs"), text).expect("write en_files.rs");
 }
 
 /// One class of api.json.

@@ -313,7 +313,43 @@ async function whole() {
   same(store['azlin-site-lang'], 'en', 'the choice is kept');
   same(api.lang(), 'en', 'the script says the language');
 }
-whole().then(
-  () => console.log('ok ' + checks),
-  (e) => fail(String(e && e.stack || e))
-);
+// ---- a language whose catalog is empty, or whose file is missing: every text stays English, no slot is empty ----
+function allText(el) {
+  return el.childNodes.map((k) => (k.nodeType === 3 ? k.nodeValue : allText(k))).join('');
+}
+async function noTranslation(code, answer) {
+  const root3 = page();
+  root3.childNodes[1].appendChild(h('p', { class: 'site-lang', hidden: '' }, h('a', { 'data-site-lang': code, title: code }, code)));
+  const doc3 = fakeDocument(root3);
+  const english = allText(root3);
+  const win = {
+    document: doc3,
+    location: { search: '?lang=' + code },
+    navigator: { languages: ['en'] },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    CustomEvent: function (type, init) {
+      this.type = type;
+      this.detail = init.detail;
+    },
+    fetch: () => Promise.resolve(answer),
+  };
+  win.fetch.bind = () => win.fetch;
+  doc3.defaultView = win;
+  await api.start(win);
+  same(api.lang(), code, 'the language is chosen: ' + code);
+  same(allText(root3).replace('[' + code + ']', code), english, 'a language with no words shows the English page: ' + code);
+  check(allText(root3).includes('Skip to main content') && allText(root3).includes('Reader text') && allText(root3).includes('Not translated'), 'no slot is empty: ' + code);
+  same(root3.querySelectorAll('[data-i18n]').filter((e) => e.getAttribute('lang') !== 'en').length, 0, 'an element with no word of the language says it is English: ' + code);
+}
+async function emptyCatalog() {
+  // the file of the language is there and holds no key
+  await noTranslation('fr', { ok: true, json: () => Promise.resolve({ _: { lang: 'fr' } }) });
+  // the file of the language is not there at all
+  await noTranslation('es', { ok: false, json: () => Promise.reject(new Error('no file')) });
+}
+whole()
+  .then(emptyCatalog)
+  .then(
+    () => console.log('ok ' + checks),
+    (e) => fail(String(e && e.stack || e))
+  );

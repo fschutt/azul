@@ -22,11 +22,14 @@
 //! The design is `briefs/site_l10n_design_2026-12-12.md`. A page is offered in the released languages only when every
 //! word of it is a key (`doc/l10n/offered.toml`); any other page is shown in English.
 
+pub mod autokey;
 pub mod catalog;
 pub mod cli;
+pub mod docs;
 pub mod json;
 pub mod langs;
 pub mod message;
+pub mod pages;
 pub mod pass;
 pub mod report;
 pub mod resolve;

@@ -60,3 +60,17 @@ fn the_stale_keys_are_listed_by_language() {
         assert!(parse_stale(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn an_address_with_below_offers_it_and_the_pages_under_it() {
+    let offered = parse_offered("pages = [\"/\", \"/storage\"]\nbelow = [\"/ui/guide\"]\n").unwrap();
+    assert!(is_offered(&offered, "/"));
+    assert!(is_offered(&offered, "/storage"));
+    assert!(!is_offered(&offered, "/storage/docs"), "a listed page offers itself only");
+    assert!(is_offered(&offered, "/ui/guide"));
+    assert!(is_offered(&offered, "/ui/guide/install"));
+    assert!(!is_offered(&offered, "/ui/guidebook"), "a prefix ends at a slash");
+    assert!(!is_offered(&offered, "/ui"));
+    let problems = parse_offered("below = [\"/\", \"/ui/\"]\n").unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}

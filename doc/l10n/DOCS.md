@@ -1,0 +1,39 @@
+# Long documents in other languages
+
+The short texts of the site (headings, buttons, labels, the sentences of a page) are keys in `doc/l10n/en/*.ftl`. A long
+document has no keys. Its English file is the source, and a translation is a file of its own next to it. A document with no
+translation is shown in English, never empty and never an error.
+
+## Where a translation lives
+
+- The guide: `doc/guide/en/<path>.md` has the translation `doc/guide/de/<path>.md`. The folder `en` is replaced by the code.
+- Any other document: `doc/ci_docs/docs.md` has the translation `doc/ci_docs/docs.de.md`. The code goes before `.md`.
+- The docs and the changelog of an app are written in `api.json`, and that stays so. Their English names for this purpose are
+  `doc/app_docs/<slug>/docs.md` and `doc/app_docs/<slug>/changelog.md`, and the translations are `docs.de.md` and
+  `changelog.de.md` in the same folder.
+- The reference of the API: the labels of its pages are keys, the prose of `api.json` stays English. A translation of the
+  description of a class would be `doc/api_docs/<Class>.de.md`, found by the same rule.
+- The blog has no translation.
+
+`azul-doc l10n docs` lists the documents of each group and how many have a translation in each released language.
+
+## How a reader switches
+
+A translated document is its own page at `/de/<address of the English page>`, written at build time from the translated file
+and only when the file exists. The English page names it as the alternative for German (`<link rel="alternate" hreflang="de">`),
+and the language line in the footer opens it when the reader picks `de`. The translated page has `lang="de"`, its menu and
+its buttons come from the dictionaries as on every page, and its text is the document. The code `en` on it opens the English
+address. A document is read without JavaScript. The script only keeps the choice of the reader.
+
+A page that has no translation keeps the footer line as it is: the language is chosen for the menu and the buttons, and the
+document under them stays English. Such a document sits in an element marked `data-i18n-en`, so the build does not count it as
+a text without a key.
+
+## What the code does today
+
+`doc/src/l10n/docs.rs` holds the lookup: from the path of an English document and a language it gives the path of the
+translation and says whether the file exists, and it reads the translation or, when there is none, the English text and the
+word `en` for the language that was used. The tests hold it: a missing file, an empty file and a language that is no
+language all give the English text. The pages for the translated documents (`/de/...`) are not written yet, because no
+document is translated; the lookup is the one place that the writers of the guide, of the product docs and of the app docs
+call when they are.

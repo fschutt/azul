@@ -172,3 +172,47 @@ fn a_language_that_is_a_draft_is_not_shipped_only_the_released_ones_are_in_the_s
     assert!(summary.lines.iter().all(|l| !l.contains("Francais") && !l.contains(" fr")), "{:?}", summary.lines);
     assert!(summary.lines.iter().any(|l| l.contains("1 language(s) released")), "{:?}", summary.lines);
 }
+
+#[test]
+fn a_text_that_no_generator_keyed_is_found_by_its_english_and_translated() {
+    let key = crate::l10n::autokey::key_of("Read the guide first.");
+    let english = format!("{EN_SHELL}{key} = Read the guide first.\n");
+    let german = format!("{DE_SHELL}{key} = Lesen Sie zuerst die Anleitung.\n");
+    let html = page("<p>Read the guide first.</p>");
+    let (_dir, l10n, site) = site(&html, &german);
+    run_with(&site, &l10n, false, &inputs(&["/"], &english)).unwrap();
+    let out = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(out.contains(&format!("<p data-i18n=\"{key}\">Read the guide first.</p>")), "{out}");
+    let dictionary = std::fs::read_to_string(site.join("i18n/de/shell.json")).unwrap();
+    assert!(dictionary.contains("Lesen Sie zuerst die Anleitung."), "{dictionary}");
+}
+
+#[test]
+fn a_text_with_no_key_in_the_catalog_refuses_the_offered_page_and_names_the_way() {
+    let html = page("<p>Read the guide first.</p>");
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    let error = run_with(&site, &l10n, false, &inputs(&["/"], EN_SHELL)).unwrap_err().to_string();
+    assert!(error.contains("offered, and not a key: Read the guide first."), "{error}");
+    assert!(error.contains("azul-doc l10n sync-pages --site"), "{error}");
+    // a page that is not offered keeps its English and raises no error
+    let (_dir2, l10n2, site2) = self::site(&html, DE_SHELL);
+    run_with(&site2, &l10n2, false, &inputs(&[], EN_SHELL)).unwrap();
+}
+
+#[test]
+fn a_prefix_in_the_offer_covers_the_pages_below_it_that_are_pages() {
+    let (_dir, l10n, site) = site(&page("<p>x</p>"), DE_SHELL);
+    std::fs::create_dir_all(site.join("docs/a")).unwrap();
+    std::fs::write(site.join("docs/a/index.html"), page("<p>1234</p>")).unwrap();
+    // a stub that forwards an old address has no footer: no page, no switcher to offer
+    std::fs::write(site.join("docs/old.html"), "<html><head><meta http-equiv=\"refresh\" content=\"0; url=/docs/a\"></head><body>Moved to a new address of the site</body></html>").unwrap();
+    // the blog is no part of the offer, whatever the prefix says
+    std::fs::create_dir_all(site.join("blog/post")).unwrap();
+    std::fs::write(site.join("blog/post/index.html"), page("<p>Words of a post in English.</p>")).unwrap();
+    let summary = run_with(&site, &l10n, false, &inputs(&["/docs/*", "/blog/*"], EN_SHELL)).unwrap();
+    assert!(summary.lines.iter().any(|l| l.contains("1 offered")), "{:?}", summary.lines);
+    let a = std::fs::read_to_string(site.join("docs/a/index.html")).unwrap();
+    assert!(a.contains("data-i18n-areas=\"shell\""), "{a}");
+    let post = std::fs::read_to_string(site.join("blog/post/index.html")).unwrap();
+    assert!(!post.contains("data-i18n-areas"), "{post}");
+}

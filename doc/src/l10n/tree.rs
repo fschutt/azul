@@ -26,13 +26,13 @@ pub fn page_address(rel: &str) -> String {
 }
 
 /// The elements whose text is code or is not read as the text of the page.
-static CODE_LIKE: [&str; 7] = ["script", "style", "code", "pre", "kbd", "samp", "noscript"];
+pub(super) static CODE_LIKE: [&str; 7] = ["script", "style", "code", "pre", "kbd", "samp", "noscript"];
 
 /// The attributes a reader or a screen reader takes as words.
-static WORD_ATTRS: [&str; 4] = ["alt", "title", "aria-label", "placeholder"];
+pub(super) static WORD_ATTRS: [&str; 4] = ["alt", "title", "aria-label", "placeholder"];
 
 /// The words of a text, without the references (`&amp;`).
-fn words_of(text: &str) -> Vec<String> {
+pub(super) fn words_of(text: &str) -> Vec<String> {
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -79,7 +79,7 @@ pub fn has_words(text: &str, brands: &BTreeSet<String>) -> bool {
 }
 
 /// Whether an element holds a command of a terminal panel (`<span class="command">`): what a person types is no text of the page.
-fn is_command(attrs: &[Attr]) -> bool {
+pub(super) fn is_command(attrs: &[Attr]) -> bool {
     attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == "command"))
 }
 
@@ -94,13 +94,27 @@ struct Frame {
     name: String,
 }
 
-fn shorten(text: &str) -> String {
+fn shorten(text: &str, short: bool) -> String {
     let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    one_line.chars().take(70).collect()
+    if short {
+        one_line.chars().take(70).collect()
+    } else {
+        one_line
+    }
 }
 
-/// The texts of a finished page that no marker covers. `brands` are the names of the files of the catalog.
+/// The texts of a finished page that no marker covers, each cut to a line. `brands` are the names of the files of the
+/// catalog.
 pub fn unmarked(html: &str, brands: &BTreeSet<String>) -> Vec<String> {
+    collect(html, brands, true)
+}
+
+/// [`unmarked`] with the whole of each text, for a count of words.
+pub fn unmarked_full(html: &str, brands: &BTreeSet<String>) -> Vec<String> {
+    collect(html, brands, false)
+}
+
+fn collect(html: &str, brands: &BTreeSet<String>, short: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     for event in scan(html) {
@@ -126,14 +140,22 @@ pub fn unmarked(html: &str, brands: &BTreeSet<String>) -> Vec<String> {
                     for word_attr in WORD_ATTRS {
                         if let Some(value) = attr(&attrs, word_attr) {
                             if !marked.contains(&word_attr) && has_words(value, brands) {
-                                out.push(format!("<{name} {word_attr}=\"{}\">", shorten(value)));
+                                out.push(if short {
+                                    format!("<{name} {word_attr}=\"{}\">", shorten(value, true))
+                                } else {
+                                    shorten(value, false)
+                                });
                             }
                         }
                     }
                     if name == "meta" && attr(&attrs, "name") == Some("description") {
                         if let Some(value) = attr(&attrs, "content") {
                             if !marked.contains(&"content") && has_words(value, brands) {
-                                out.push(format!("<meta description=\"{}\">", shorten(value)));
+                                out.push(if short {
+                                    format!("<meta description=\"{}\">", shorten(value, true))
+                                } else {
+                                    shorten(value, false)
+                                });
                             }
                         }
                     }
@@ -164,7 +186,7 @@ pub fn unmarked(html: &str, brands: &BTreeSet<String>) -> Vec<String> {
                     continue;
                 }
                 if has_words(text, brands) {
-                    out.push(shorten(text));
+                    out.push(shorten(text, short));
                 }
             }
             Ev::Raw { .. } | Ev::Skip { .. } => {}

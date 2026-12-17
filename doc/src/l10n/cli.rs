@@ -5,6 +5,9 @@
 //! azul-doc l10n report [--lang <code>]   what a language lacks, what it leaves as English, what is long, what is stale
 //! azul-doc l10n build --site <folder>    the dictionaries and i18n.js of the released languages
 //! azul-doc l10n sync-mirrors             writes doc/l10n/en/nav.ftl from the site map (the English stays in the map)
+//! azul-doc l10n sync-pages --site <folder> [--prune]   writes the English of the texts of a built site that have no key
+//! azul-doc l10n audit --site <folder> [--group <name> [--texts]]   the words of the pages that no key covers, by group of pages
+//! azul-doc l10n docs                     the long documents and how many have a translation
 //! ```
 
 use std::{
@@ -22,7 +25,7 @@ use super::{
     report,
 };
 
-const USAGE: &str = "usage: azul-doc l10n check | report [--lang <code>] | build --site <folder> | sync-mirrors";
+const USAGE: &str = "usage: azul-doc l10n check | report [--lang <code>] | build --site <folder> | sync-mirrors | sync-pages --site <folder> [--prune] | audit --site <folder> [--group <name> [--texts]] | docs";
 
 /// The catalogs of the checkout: English and every language that has a folder, with the languages file.
 fn load(project_root: &Path) -> anyhow::Result<(Languages, Catalog, Vec<Catalog>)> {
@@ -282,6 +285,17 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `l10n docs`: the long documents of the checkout and how many are translated, per language that is released or a draft.
+fn docs_cmd(project_root: &Path) -> anyhow::Result<()> {
+    let (languages, _, _) = load(project_root)?;
+    let codes: Vec<String> = languages.translated().iter().map(|l| l.code.clone()).collect();
+    for line in super::docs::report(project_root, &codes) {
+        println!("l10n docs: {line}");
+    }
+    println!("l10n docs: a document with no translation is shown in English (doc/l10n/DOCS.md)");
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "cli_test.rs"]
 mod cli_test;
@@ -294,6 +308,14 @@ pub fn run(args: &[&str], project_root: &Path) -> anyhow::Result<()> {
         ["report", "--lang", code] => report_cmd(project_root, Some(*code)),
         ["build", "--site", folder] => build(project_root, Path::new(folder)),
         ["sync-mirrors"] => sync_mirrors(project_root),
+        ["sync-pages", "--site", folder] => super::pages::sync_pages(project_root, Path::new(folder), false),
+        ["sync-pages", "--site", folder, "--prune"] => super::pages::sync_pages(project_root, Path::new(folder), true),
+        ["audit", "--site", folder] => super::pages::audit(project_root, Path::new(folder), None, false),
+        ["audit", "--site", folder, "--group", group] => super::pages::audit(project_root, Path::new(folder), Some(*group), false),
+        ["audit", "--site", folder, "--group", group, "--texts"] => {
+            super::pages::audit(project_root, Path::new(folder), Some(*group), true)
+        }
+        ["docs"] => docs_cmd(project_root),
         _ => anyhow::bail!("{USAGE}"),
     }
 }

@@ -19,7 +19,8 @@ use std::{
 use anyhow::Context;
 
 use super::{
-    catalog::{Catalog, MIRROR_AREAS},
+    autokey,
+    catalog::{is_generated_area, Catalog},
     json,
     langs::{self, Language, Languages},
     report,
@@ -125,6 +126,9 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
     }
 
     let brands = brand_words(english);
+    let hidden = crate::docgen::apps::hidden_paths();
+    let mut keyed_texts = 0usize;
+    let mut learned_total: BTreeSet<String> = BTreeSet::new();
     let mut used_keys: BTreeSet<String> = BTreeSet::new();
     let mut offered_seen: BTreeSet<String> = BTreeSet::new();
     let mut offered_areas: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -145,7 +149,10 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             .to_string_lossy()
             .replace('\\', "/");
         let address = tree::page_address(&rel);
-        let is_offered = !released.is_empty() && offered.contains(&address);
+        // an address below a listed one is offered when it is a page (it has a footer) and no page outside the offer
+        let is_offered = !released.is_empty()
+            && !super::pages::exempt(&address, &hidden)
+            && (offered.contains(&address) || (langs::is_offered(offered, &address) && text.contains("<footer")));
         let has_keys = text.contains(OPEN) || text.contains("data-i18n-dc=");
         if !has_keys && !is_offered {
             continue;
@@ -163,6 +170,21 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             if !is_offered {
                 let left = tree::unmarked(&html, &brands);
                 near.push((left.len(), rel.clone(), left.into_iter().take(16).collect()));
+            }
+        }
+        // the texts that no generator keyed get the key of their English (autokey.rs)
+        if is_offered {
+            let keyed = autokey::key_page(&html, english, &brands);
+            learned_total.extend(keyed.learned.keys().cloned());
+            if keyed.html != html {
+                let again = resolve_page(&keyed.html, english);
+                for problem in &again.problems {
+                    problems.push(format!("{rel}: {problem}"));
+                }
+                keyed_texts += again.used.keys.len();
+                page_use.keys.extend(again.used.keys);
+                page_use.mirrors.extend(again.used.mirrors);
+                html = again.html;
             }
         }
         // a mirrored key is a key of the catalog whose English is kept in another file
@@ -242,12 +264,12 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             }
         }
         for address in offered {
-            if !released.is_empty() && !offered_seen.contains(address) {
+            if !released.is_empty() && !address.ends_with(langs::BELOW) && !offered_seen.contains(address) {
                 problems.push(format!("offered.toml lists {address}, and the site has no such page"));
             }
         }
         for (key, message) in &english.messages {
-            if MIRROR_AREAS.contains(&message.area.as_str()) {
+            if is_generated_area(&message.area) {
                 continue;
             }
             if !used_keys.contains(key) && !languages.js_keys.contains(key) {
@@ -280,6 +302,15 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         lines.push(format!(
             "l10n: {missing_mirrors} name(s) of pages that are not offered have no line in doc/l10n/en/ (azul-doc l10n sync-mirrors)"
         ));
+    }
+    if !learned_total.is_empty() {
+        problems.push(format!(
+            "{} text(s) of offered pages have no key: `azul-doc l10n sync-pages --site <folder>` writes their English to doc/l10n/en/",
+            learned_total.len()
+        ));
+    }
+    if keyed_texts > 0 {
+        lines.push(format!("l10n: {keyed_texts} key(s) of texts that no generator keyed, found by their English"));
     }
     if !released.is_empty() {
         let mut sizes: BTreeMap<(String, String), usize> = BTreeMap::new();

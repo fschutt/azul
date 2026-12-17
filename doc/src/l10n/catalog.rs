@@ -15,25 +15,21 @@ use fluent_syntax::{ast::Entry, parser};
 
 use super::message::{literal_text, parse_pattern, Part, Terms};
 
-/// The files of the English catalog: the area and the compiled-in text. The folder is `doc/l10n/en/`.
-/// A new area is added here and in `doc/l10n/en/`.
-pub static EN_FILES: &[(&str, &str)] = &[
-    ("app-workspace", include_str!("../../l10n/en/app-workspace.ftl")),
-    ("appcards", include_str!("../../l10n/en/appcards.ftl")),
-    ("apps", include_str!("../../l10n/en/apps.ftl")),
-    ("brands", include_str!("../../l10n/en/brands.ftl")),
-    ("common", include_str!("../../l10n/en/common.ftl")),
-    ("front", include_str!("../../l10n/en/front.ftl")),
-    ("nav", include_str!("../../l10n/en/nav.ftl")),
-    ("products", include_str!("../../l10n/en/products.ftl")),
-    ("shell", include_str!("../../l10n/en/shell.ftl")),
-];
+/// The files of the English catalog: the area and the compiled-in text. Every file of `doc/l10n/en/` is in it (`build.rs`
+/// writes the list).
+include!(concat!(env!("OUT_DIR"), "/en_files.rs"));
 
 /// The areas whose keys are written by `azul-doc l10n sync-mirrors` from a file that owns the English (the site map, the
 /// copy of the apps in `api.json`, the scenes of the screenshots). A key of such an area that no page uses any more is a
 /// note, not an error: a page was renamed in its own file. The English of such an area is the text of that file, so it may
 /// hold a straight double quote, which a translation may not.
 pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace", "products"];
+
+/// Whether the keys of an area are written from a source and not by hand: the mirrors, and the texts of the pages that
+/// `azul-doc l10n sync-pages` keys by their English (`pages-<group>`).
+pub fn is_generated_area(area: &str) -> bool {
+    MIRROR_AREAS.contains(&area) || area.starts_with("pages-")
+}
 
 /// One message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,7 +169,7 @@ impl Catalog {
                         let mut used = BTreeSet::new();
                         match parse_pattern(pattern, &catalog.terms, &mut used) {
                             Ok(parts) => {
-                                let owned_elsewhere = lang == "en" && MIRROR_AREAS.contains(&area.as_str());
+                                let owned_elsewhere = lang == "en" && is_generated_area(area.as_str());
                                 if let Some(bad) = quote_in(&parts).filter(|_| !owned_elsewhere) {
                                     catalog.problems.push(format!(
                                         "{name}: {key}: the text has a straight double quote (`{bad}`): write the typographic one of the language"
