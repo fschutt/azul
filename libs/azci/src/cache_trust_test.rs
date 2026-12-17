@@ -420,6 +420,49 @@ fn the_pool_list_of_two_files_keeps_the_highest_serial_seen() {
 }
 
 #[test]
+fn a_damaged_file_of_the_highest_serial_is_an_error_that_names_it_and_a_folder_that_is_sealed_refuses_the_list() {
+    let w = world("pool-epoch-damaged", 1);
+    let dir = folder("pool-epoch-damaged");
+    let path = dir.join("pool-list");
+    let epoch = dir.join("pool-epoch");
+    let release = w.release.verify_keys();
+    let keys = vec![w.writers[0].verify_keys()];
+    let (text, sig) = make_pool_list(&w.release.keys, 5, 10, &keys).unwrap();
+    fs::write(&path, &text).unwrap();
+    fs::write(signature_path(&path), &sig).unwrap();
+    fs::write(&epoch, "abc").unwrap();
+    let why = pool_from_files(&path, &epoch, &release).unwrap_err();
+    assert!(why.contains("pool-epoch") && why.contains("damaged") && why.contains("abc"), "{why}");
+    assert_eq!(fs::read_to_string(&epoch).unwrap(), "abc", "a damaged file is left as it is");
+    // a missing file reads as the serial 0 and the file is made, with the file of the write gone
+    fs::remove_file(&epoch).unwrap();
+    assert_eq!(pool_from_files(&path, &epoch, &release).unwrap().epoch, 5);
+    assert_eq!(fs::read_to_string(&epoch).unwrap(), "5");
+    let names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
+    // a folder where the file belongs is an error that names it
+    let blocked = dir.join("blocked");
+    fs::create_dir_all(blocked.join("pool-epoch")).unwrap();
+    let why = pool_from_files(&path, &blocked.join("pool-epoch"), &release).unwrap_err();
+    assert!(why.contains("pool-epoch"), "{why}");
+    // a folder that is sealed against writes refuses the list with the file named
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sealed = dir.join("sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o500)).unwrap();
+        let sealed_for_us = fs::File::create(sealed.join("probe")).is_err();
+        let outcome = pool_from_files(&path, &sealed.join("pool-epoch"), &release);
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).unwrap();
+        if sealed_for_us {
+            let why = outcome.unwrap_err();
+            assert!(why.contains("pool-epoch") && why.contains("writing the serial") && why.contains("refused"), "{why}");
+        }
+    }
+}
+
+#[test]
 fn the_pool_list_of_a_file_is_read_with_the_release_key_and_a_build_without_one_says_so() {
     assert_eq!(release_key_from(None).unwrap_err(), "no release key in this build");
     assert_eq!(release_key_from(Some("  ")).unwrap_err(), "no release key in this build");
