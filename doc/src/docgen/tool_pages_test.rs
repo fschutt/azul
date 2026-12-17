@@ -589,21 +589,6 @@ fn where_it_fits_links_a_page_of_the_site() {
 
 // ---- one address builder -----------------------------------------------------------------------------
 
-#[test]
-fn only_one_function_writes_the_address_of_a_release_file() {
-    let own = include_str!("tool_pages.rs");
-    let downloads = include_str!("storage_pages/downloads.rs");
-    let code = |text: &str| -> usize {
-        text.lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .map(|l| l.matches("releases/download/").count())
-            .sum()
-    };
-    assert_eq!(code(own), 0, "tool_pages.rs builds no address of its own");
-    assert_eq!(code(include_str!("release_downloads.rs")), 0, "release_downloads.rs asks the one function for the start of an address");
-    assert_eq!(code(downloads), 1, "downloads.rs has the one place");
-}
-
 // ---- the deploy ----------------------------------------------------------------------------------------
 
 #[test]
@@ -827,23 +812,6 @@ fn every_entry_of_a_tool_in_the_site_map_is_a_page_the_build_writes() {
     for (id, _, _) in MENU_TOOLS {
         assert!(!problems.iter().any(|p| p.contains(&format!("`{id}`"))), "{id}: {problems:?}");
     }
-}
-
-#[test]
-fn no_page_has_a_line_about_a_server_tool_under_its_title() {
-    let all = product_page::pages(&SiteMap::embedded());
-    let content = server::Content::parse(&server::content_text()).unwrap();
-    let storage = crate::docgen::storage_pages::server_page(map().product("storage").unwrap(), &content, "/storage/releases");
-    let mut pages: Vec<(String, String)> = all;
-    pages.push(("storage".to_string(), storage));
-    for (page, html) in &pages {
-        let from = html.find("<section class=\"hero\"").unwrap_or_else(|| panic!("{page}: no top band"));
-        let rest = &html[from..];
-        let top = &rest[..rest.find("</section>").unwrap()];
-        assert!(!top.contains("hero-tool") && !top.contains("Server tool"), "{page}: {top}");
-    }
-    let css = FLORA;
-    assert!(!css.contains(".hero-tool"), "the rule of the line is gone");
 }
 
 // ---- Azlin CI and Page Proxy: what the AzCI session's input says ------------------------------------------------

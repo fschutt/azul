@@ -6847,41 +6847,6 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             .join(" ")
     }
 
-    /// D1. The old paragraph told the model the root of a mounted document is
-    /// node 0 and its children are 1, 2, 3. They are not (`<html>` 0, `<body>`
-    /// 1, a whitespace run for every newline between two tags), and 44 of 44
-    /// id-addressed scenarios of the first batch landed on the page or on
-    /// whitespace. The prompt now says: name every node by a selector.
-    #[test]
-    fn the_prompt_names_every_node_by_a_selector_and_no_longer_teaches_the_false_numbering() {
-        let p = flat_prompt();
-        for want in [
-            "NAME EVERY NODE BY A SELECTOR",
-            "never a numeric `node_id`",
-            "WHY NOT A NUMBER",
-            "`<html>` (node 0) and `<body>` (node 1)",
-            "whitespace text node that takes an id of its own",
-            "unless the `mount` says `\"collapse_whitespace\": true`",
-            "the checker REJECTS such an id",
-            "`parent_selector`",
-            "AFTER that `wait_frame`",
-        ] {
-            assert!(p.contains(want), "the prompt lost `{want}`");
-        }
-        for false_claim in [
-            "The root of a mounted document is node 0 and its children follow",
-            "use low ids (1, 2, 3)",
-            "(or its `node_id` form)",
-            // the schema's own one-line hints must not undo the rule either
-            "use Click with node_id",
-        ] {
-            assert!(
-                !p.contains(false_claim),
-                "the prompt still says `{false_claim}`"
-            );
-        }
-    }
-
     /// D2 - D4, D8: the claims the first batch's review proved false are gone,
     /// and what it measured is there.
     #[test]

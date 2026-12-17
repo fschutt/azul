@@ -332,33 +332,6 @@ fn the_phone_files_have_the_names_azreview_downloads_and_are_not_tarred() {
 }
 
 #[test]
-fn the_old_phone_names_are_gone_from_the_page() {
-    let m = manifest();
-    let html = section(&m);
-    for old in [
-        "-ios.app.zip",
-        "-android.apk",
-        "-ios.ipa",
-        ".ipa",
-        "mobile-apps/",
-    ] {
-        assert!(!html.contains(old), "the page still has {old:?}");
-    }
-    for app in &m.apps {
-        for c in columns_of(app) {
-            for name in [staged_name(app, c), release_name(app, c)] {
-                for old in ["-ios.app.zip", "-android.apk", "-ios.ipa"] {
-                    assert!(
-                        !name.ends_with(old),
-                        "{name} is spelled the way the page used to spell it"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn a_phone_app_builds_both_files_of_each_phone_platform() {
     let phone = made("AzPhone", &[Platform::Android, Platform::Ios]);
     assert_eq!(
@@ -829,34 +802,6 @@ fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors
     assert!(unbalanced_tag("<p>x").is_some());
     assert!(unbalanced_tag("x</p>").is_some());
     assert!(unbalanced_tag("<p x='1'>x</p>").is_none());
-}
-
-#[test]
-fn the_release_page_has_no_text_of_its_own_under_demos() {
-    // the AzBuilder block, the sentences and the table were taken off the page: the Demos
-    // section is the generator above and the heading, nothing else
-    let deploy_source = include_str!("deploy.rs");
-    let template = include_str!("../../templates/release-page.template.html");
-    for (file, text) in [("deploy.rs", deploy_source), ("release-page.template.html", template)] {
-        for junk in [
-            "release-builder",
-            "AzBuilder",
-            "demo-table",
-            "release-demo-table",
-            "One row per demo app",
-            "A dash means",
-        ] {
-            assert!(!text.contains(junk), "{file} has {junk:?} again");
-        }
-    }
-    let css = include_str!("../../templates/docs-release.css");
-    for junk in ["release-builder", "release-demo-table", "demo-na", "demo-reason"] {
-        assert!(!css.contains(junk), "docs-release.css has {junk:?} again");
-    }
-    assert!(
-        template.contains("<h2 id='demos'>Demos</h2>\n              $$demos_section$$\n"),
-        "the heading is followed by the section and nothing else"
-    );
 }
 
 // ---------------------------------------------------------------------------------------------

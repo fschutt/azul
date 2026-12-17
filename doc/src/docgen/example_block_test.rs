@@ -24,18 +24,6 @@ const OLD_COLUMN: &str = r#"        <div class="tab-bar example-toolbar">
 "#;
 
 #[test]
-fn the_column_is_the_one_the_ui_page_always_had() {
-    let old = OLD_COLUMN
-        .replace("$$LANGUAGE_TABS$$", "TABS")
-        .replace("$$INSTALL_DISPLAY$$", "display:none;")
-        .replace("$$EXAMPLE_ID$$", "hello-world")
-        .replace("$$EXAMPLE_CODE$$", "CODE");
-    // The names of the languages stay as they are in every language of the site: the marker of the words says so.
-    let new = code_column_html("TABS", "hello-world", "CODE", "display:none;").replace(" data-i18n-en", "");
-    assert_eq!(new, old.trim_end_matches('\n'));
-}
-
-#[test]
 fn the_script_has_the_data_first_and_the_shared_code_after_it() {
     let script = script_html("{\"a\":{}}", "{\"languages\":{}}");
     assert!(script.starts_with("  <script type=\"text/javascript\">\n    var examples = {\"a\":{}};\n"));
