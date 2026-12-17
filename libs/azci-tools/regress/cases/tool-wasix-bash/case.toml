@@ -1,0 +1,21 @@
+id = "tool-wasix-bash"
+title = "the smoke test of tools.json for wasix-bash 1.0.25 still gives what it expects"
+guards = ["wasix-bash"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasix-bash"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_BASH\" -- -c 'echo ok $((6 * 7))'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]
+
+[stock]
+result = "unknown"

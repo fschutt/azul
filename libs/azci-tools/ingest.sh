@@ -427,7 +427,7 @@ def build_c(t):
             tar.extractall(work, filter="data")
         folders.append(work / top.lstrip("./").split("/")[0])
     apply_patches(t, folders[0])
-    env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib")
+    env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE))
     for line in t["build"]:
         p = subprocess.run(["bash", "-ec", line], cwd=folders[0], env=env, capture_output=True, timeout=1500)
         if p.returncode:
