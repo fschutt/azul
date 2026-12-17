@@ -127,6 +127,13 @@ impl Store {
         &self.root
     }
 
+    /// The folder of the proxy itself (its key, its secrets, the socket of its runner): the same for the store of the proxy and for the
+    /// store of each of its sites, whose own folder is [`Store::root`].
+    #[must_use]
+    pub fn proxy_root(&self) -> &Path {
+        &self.keys
+    }
+
     #[must_use]
     pub fn bridge_key_file(&self) -> PathBuf {
         self.keys.join("bridge.key")

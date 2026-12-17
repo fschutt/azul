@@ -10,7 +10,8 @@
 //!   back on the same wire.
 //!
 //! The runner is a service of its own (`azrun`, unit written by `azproxy install --runner`). Its socket is where the names of the instance
-//! put it; a proxy with another state folder (a test, a trial) has it at `ROOT/azrun.sock`.
+//! put it; a proxy with another state folder (a test, a trial) has it at `ROOT/azrun.sock`. `ROOT` is always the folder of the proxy
+//! itself ([`Store::proxy_root`]), never the folder of one of its sites (`ROOT/sites/HOST`).
 
 use std::{
     cell::RefCell,
@@ -18,12 +19,13 @@ use std::{
     fs,
     io::{self, BufReader, Cursor, Read, Write},
     net::{IpAddr, Ipv4Addr},
-    os::unix::fs::{chown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{chown, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use azdrive_cli::tools::perm;
 use azlin_sdt::sitemeta::Source;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
@@ -62,14 +64,18 @@ pub fn socket_for(root: &Path) -> PathBuf {
     names_of(root).map_or_else(|| root.join("azrun.sock"), |names| PathBuf::from(names.socket()))
 }
 
-/// The sentence for a proxy that has no runner, `None` when it has one.
+/// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
+/// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
 #[must_use]
 pub fn missing_runner(root: &Path) -> Option<String> {
     let socket = socket_for(root);
-    if socket.exists() {
-        None
-    } else {
-        Some(format!("kind wasix needs the app runner, and this proxy has none (there is no socket at {}): put it on the server with azproxy install --runner (sdt-kind-wasix)", socket.display()))
+    match fs::metadata(&socket) {
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
+            Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
+        }
+        Err(_) => Some(format!("kind wasix needs the app runner, and this proxy has none (there is no socket at {}): put it on the server with azproxy install --runner (sdt-kind-wasix)", socket.display())),
     }
 }
 
@@ -105,29 +111,34 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     list
 }
 
-/// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600). A secret that has no
-/// file yet is made from the random source of the system and kept, so a site that names `WP_SECRET` has one from its first start.
+/// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
+/// that the runner cannot enter). A secret that has no file yet, or whose file is empty, is made from the random source of the system and
+/// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
 fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
+    perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
     let mut out = Vec::new();
     for name in names {
+        if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
+            return Err(format!("the secret {name:?} is no name of a file"));
+        }
         let file = folder.join(name);
-        let value = match fs::read_to_string(&file) {
+        let kept = match fs::read_to_string(&file) {
             Ok(text) => text.trim().to_string(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
-                match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file) {
-                    Ok(mut created) => created.write_all(fresh.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?,
-                    // Another look made it first: its value is the one.
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(format!("{}: {error}", file.display())),
-                }
-                fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?.trim().to_string()
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(format!("{}: {error}", file.display())),
         };
-        out.push((name.clone(), value));
+        if !kept.is_empty() {
+            out.push((name.clone(), kept));
+            continue;
+        }
+        // A file that is not there, or that a look that was cut short left empty: a new value is written whole under a temporary name and
+        // renamed in place, so no look sees half of it.
+        let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
+        perm::write_file(&file, fresh.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", file.display()))?;
+        out.push((name.clone(), fresh));
     }
     Ok(out)
 }
@@ -147,36 +158,61 @@ fn known(link: &Link, host: &str) -> Result<(Vec<(u64, String)>, Option<u64>), S
     Ok((versions, site["live"].as_u64()))
 }
 
-/// Lets the group of the runner enter the state folder and its `versions` folder (mode 0710: it enters, it does not list), which is the
-/// way to the files that the runner reads. A folder that is as wanted is left alone.
-fn open_the_way(root: &Path, group: u32) -> Result<(), String> {
-    for folder in [root.to_path_buf(), root.join("versions")] {
-        let meta = fs::metadata(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+/// Lets the group of the runner walk from the folder of the proxy down to the folder of the versions that holds `version_dir`: the folder
+/// of the proxy, `sites`, the folder of the site and its `versions` (mode 0710 in the group of the runner: it enters, it does not list).
+/// That is the way to the files that the runner reads; the folders of the other sites and the secrets stay closed (mode 0700). A folder
+/// that is as wanted is left alone, and the folder of the version itself is opened where its tree is laid out ([`bridge::materialize`]).
+fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Result<(), String> {
+    let mut way: Vec<PathBuf> = Vec::new();
+    let mut at = version_dir.parent();
+    while let Some(folder) = at {
+        way.push(folder.to_path_buf());
+        if folder == root {
+            break;
+        }
+        at = folder.parent();
+    }
+    if way.last().map(PathBuf::as_path) != Some(root) {
+        return Err(format!("{}: the folder of the version is not inside the folder of the proxy {}", version_dir.display(), root.display()));
+    }
+    for folder in way.iter().rev() {
+        let meta = fs::metadata(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         if meta.permissions().mode() & 0o777 == 0o710 && meta.gid() == group {
             continue;
         }
-        chown(&folder, None, Some(group)).map_err(|error| format!("{}: the group of the runner cannot be set: {error}", folder.display()))?;
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o710)).map_err(|error| format!("{}: {error}", folder.display()))?;
+        chown(folder, None, Some(group)).map_err(|error| format!("{}: the group of the runner cannot be set: {error}", folder.display()))?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o710)).map_err(|error| format!("{}: {error}", folder.display()))?;
     }
     Ok(())
 }
 
-fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(lines) };
+/// What one look at the apps of a site did: the lines for the log, and whether a version is still starting (the runner takes up to
+/// `start_seconds` for it), which the loop looks at again within a second.
+struct Done {
+    lines: Vec<String>,
+    starting: bool,
+}
+
+fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
+    let mut done = Done { lines: Vec::new(), starting: false };
+    let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
     let (running, live) = known(link, &host)?;
-    let group = names_of(store.root()).and_then(|names| bridge::group_id(&names.user()));
-    if let Some(group) = group {
-        open_the_way(store.root(), group)?;
+    let group = names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()));
+    if let (Some(group), Some((first, _))) = (group, wanted.first()) {
+        open_the_way(store.proxy_root(), first.dir(), group)?;
     }
     for (site, mode) in wanted {
         let version = site.version;
         match running.iter().find(|(number, _)| *number == version).map(|(_, state)| state.as_str()) {
-            Some("starting" | "draining" | "failed") => continue,
+            Some("starting") => {
+                done.starting = true;
+                continue;
+            }
+            Some("draining" | "failed") => continue,
             Some("ready") => {
                 if *mode == AppMode::Live && live != Some(version) {
                     link.switch(&host, version).map_err(|note| format!("app runner: {note}"))?;
-                    lines.push(format!("app: version {version} of {host} is live in the runner"));
+                    done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                 }
                 continue;
             }
@@ -184,40 +220,62 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<V
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = secrets_of(store.root(), &host, &names)?;
+        let secrets = secrets_of(store.proxy_root(), &host, &names)?;
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
-        lines.push(format!("app: version {version} of {host} announced to the runner as {}", mode.word()));
+        done.starting = true;
+        done.lines.push(format!("app: version {version} of {host} announced to the runner as {}", mode.word()));
     }
     let shown: BTreeSet<u64> = wanted.iter().map(|(site, _)| site.version).collect();
-    for (number, state) in &running {
+    stop_unshown(link, &host, &running, &shown, &mut done.lines)?;
+    Ok(done)
+}
+
+/// Stops the versions of `host` that the runner starts or runs and that no visitor is shown (`shown` holds the versions that are).
+fn stop_unshown(link: &Link, host: &str, running: &[(u64, String)], shown: &BTreeSet<u64>, lines: &mut Vec<String>) -> Result<(), String> {
+    for (number, state) in running {
         if !shown.contains(number) && matches!(state.as_str(), "starting" | "ready") {
-            link.stop(&host, *number).map_err(|note| format!("app runner: {note}"))?;
+            link.stop(host, *number).map_err(|note| format!("app runner: {note}"))?;
             lines.push(format!("app: version {number} of {host} is shown to no visitor and is stopped"));
         }
     }
-    Ok(lines)
+    Ok(())
+}
+
+/// A site whose live version has no app (it was one with an app before): the versions that the runner still has for it are stopped. A
+/// proxy that has no runner socket, or a site that was never there, has no work here.
+fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
+    let mut done = Done { lines: Vec::new(), starting: false };
+    let Some(host) = shared.get().and_then(|live| host_of(&live)) else { return Ok(done) };
+    let socket = socket_for(store.proxy_root());
+    if fs::metadata(&socket).is_err() {
+        return Ok(done);
+    }
+    let (running, _) = known(&Link::new(socket.clone()), &host)?;
+    stop_unshown(&Link::new(socket), &host, &running, &BTreeSet::new(), &mut done.lines)?;
+    Ok(done)
 }
 
 /// One look of the loop of a site at its apps: lays out, announces, switches and stops what the picture of the site asks for. A failure
-/// is said once (`last` holds the sentence that was said) and tried again at the next look; a proxy with no app has no work here.
-pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) {
+/// is said once (`last` holds the sentence that was said) and tried again at the next look. Returns whether a version is still starting,
+/// so that the loop looks again soon.
+pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) -> bool {
     let list = wanted(shared, now);
-    if list.is_empty() {
-        return;
-    }
-    match pass(store, &Link::new(socket_for(store.root())), &list) {
-        Ok(lines) => {
+    let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list) };
+    match result {
+        Ok(done) => {
             last.clear();
-            for line in lines {
+            for line in done.lines {
                 log(&line);
             }
+            done.starting
         }
         Err(note) => {
             if *last != note {
                 log(&note);
                 last.clone_from(&note);
             }
+            false
         }
     }
 }
@@ -225,6 +283,8 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
 /// A request that goes to an app.
 pub struct Claim {
     shared: Arc<Shared>,
+    /// The socket of the runner of this proxy.
+    socket: PathBuf,
     request: raw::Request,
     /// The same request as a `GET`, in the form the rollout and the files of the version read it.
     probe: http::Request,
@@ -268,7 +328,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
         FileRoute::File { .. } if file_method && meta.routes.statics.iter().any(|route| route.from == Source::Tree && probe.path.starts_with(&route.prefix)) => return None,
         _ => {}
     }
-    Some(Claim { shared, request, probe })
+    let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
+    Some(Claim { shared, socket, request, probe })
 }
 
 /// The wire seen from the two sides of the relay, one after the other: the reader and the writer both borrow it for the length of one call.
@@ -350,7 +411,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = WireWriter { wire: &cell };
-    let link = Link::new(socket_for(site.dir().parent().and_then(Path::parent).unwrap_or_else(|| Path::new(DEFAULT_ROOT))));
+    let link = Link::new(claim.socket.clone());
     let _ = bridge::relay(&link, &claim.request, &mut reader, &mut writer, &passed);
 }
 

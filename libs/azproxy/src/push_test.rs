@@ -165,6 +165,50 @@ fn a_file_of_the_kind_wasix_is_refused_with_the_reason() {
     assert!(failure.message.contains("kind wasix needs the app runner, and this proxy has none") && failure.message.contains("azproxy install --runner"), "{}", failure.message);
 }
 
+/// A file of the kind wasix for the site `HOST`, and the store of that site in the real layout (`state/sites/HOST`).
+fn wasix_in_a_site(setup: &Setup) -> (std::path::PathBuf, Store) {
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
+    let text = crate::fixtures::authored(run).replace("kind = \"static\"", "kind = \"wasix\"");
+    let (bytes, _) = crate::fixtures::container_with(&setup.keys, &text, SITE, 1, &small_site());
+    let path = setup.dir.path().join("app.sdt");
+    std::fs::write(&path, bytes).unwrap();
+    (path, setup.store.ensure_site(crate::fixtures::HOST).unwrap())
+}
+
+#[test]
+fn the_runner_of_a_site_is_looked_for_at_the_folder_of_the_proxy_and_not_at_the_folder_of_the_site() {
+    let setup = setup();
+    let (path, site) = wasix_in_a_site(&setup);
+    let refused = accept(&site, &setup.limits, 500, &path, false).unwrap_err();
+    let wanted = setup.store.root().join("azrun.sock");
+    assert!(refused.message.contains(&format!("there is no socket at {}", wanted.display())), "{}", refused.message);
+    std::fs::write(&wanted, b"").unwrap();
+    assert!(accept(&site, &setup.limits, 500, &path, false).is_ok(), "the socket of the proxy is the runner of its sites");
+}
+
+#[test]
+fn a_runner_that_this_user_cannot_reach_is_refused_with_the_group_to_join() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = setup();
+    let (path, site) = wasix_in_a_site(&setup);
+    // The socket is seen through a link into a folder that keeps this user out, as the folder of the runner keeps out a user that is not in
+    // its group (mode 0750, group azrun).
+    let closed = setup.dir.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join("azrun.sock"), b"").unwrap();
+    std::os::unix::fs::symlink(closed.join("azrun.sock"), setup.store.root().join("azrun.sock")).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = accept(&site, &setup.limits, 500, &path, false);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if result.is_ok() {
+        // A user that no folder keeps out (root) reaches it.
+        return;
+    }
+    let refused = result.unwrap_err();
+    assert_eq!(refused.exit, 2, "{}", refused.message);
+    assert!(refused.message.contains("the app runner is there") && refused.message.contains("cannot reach its socket") && refused.message.contains("group azrun"), "{}", refused.message);
+}
+
 #[test]
 fn a_staged_accept_keeps_the_first_file_and_shows_it_to_nobody() {
     let setup = setup();

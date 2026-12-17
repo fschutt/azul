@@ -81,7 +81,7 @@ impl Fleet {
             limits: limits.clone(),
             policy: config.https.as_ref().map(|https| https.policy),
             clock: Arc::clone(clock),
-            sites: Arc::new(Sites::new()),
+            sites: Arc::new(Sites::with_runner(crate::app::socket_for(proxy.proxy_root()))),
             certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
             runs: BTreeMap::new(),
             noted: BTreeSet::new(),

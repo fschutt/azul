@@ -222,7 +222,7 @@ impl Adopter<'_> {
             return self.refuse(seen, "the file has no tables of azproxy package (sdt-toml-missing)".to_string());
         };
         if file.meta.site.kind == SiteKind::Wasix {
-            if let Some(sentence) = crate::app::missing_runner(self.store.root()) {
+            if let Some(sentence) = crate::app::missing_runner(self.store.proxy_root()) {
                 return self.refuse(seen, sentence);
             }
         }

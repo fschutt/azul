@@ -15,6 +15,7 @@
 
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{Arc, RwLock, RwLockReadGuard},
 };
 
@@ -26,6 +27,8 @@ use crate::{limits::Limits, server::Shared, store::Store};
 #[derive(Debug, Default)]
 pub struct Sites {
     map: RwLock<BTreeMap<String, Arc<Shared>>>,
+    /// The socket of the app runner of this proxy: the same for all of its sites.
+    runner: Option<PathBuf>,
 }
 
 /// What the plain listener does with a request.
@@ -43,6 +46,18 @@ impl Sites {
     #[must_use]
     pub fn new() -> Sites {
         Sites::default()
+    }
+
+    /// The sites of a proxy whose app runner listens on `socket`.
+    #[must_use]
+    pub fn with_runner(socket: PathBuf) -> Sites {
+        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket) }
+    }
+
+    /// The socket of the app runner of this proxy, when it was told ([`Sites::with_runner`]).
+    #[must_use]
+    pub fn runner(&self) -> Option<&Path> {
+        self.runner.as_deref()
     }
 
     fn read(&self) -> RwLockReadGuard<'_, BTreeMap<String, Arc<Shared>>> {

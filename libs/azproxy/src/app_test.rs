@@ -24,12 +24,22 @@ fn wasix_text() -> String {
     )
 }
 
-/// A proxy state folder with one decoded version of a site that has an app: `root/versions/1-test`.
+/// The folder of the proxy `r`, as a server has it: the sites are in `r/sites/HOST`, never in `r` itself.
+fn proxy_of(dir: &TempDir) -> Store {
+    Store::new(dir.path().join("r"))
+}
+
+/// The store of the site `HOST` of that proxy, as the loop of the site has it (its root is `r/sites/HOST`, the folder of the proxy is `r`).
+fn store_of(dir: &TempDir) -> Store {
+    proxy_of(dir).ensure_site(HOST).unwrap()
+}
+
+/// A proxy with one decoded version of a site that has an app: `r/sites/HOST/versions/1-test`.
 fn version(dir: &TempDir, number: u64) -> Site {
     let keys = keyset();
     let files: [(&str, &[u8]); 3] = [("index.php", b"<?php echo 1;"), ("static/a.css", b"body{}"), ("wp-config.php", b"<?php")];
     let (bytes, _) = container_with(&keys, &wasix_text(), SITE, number, &files);
-    let folder = dir.path().join("r").join("versions").join(format!("{number}-test"));
+    let folder = store_of(dir).versions_dir().join(format!("{number}-test"));
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
     Site::load(&folder).unwrap()
 }
@@ -117,42 +127,105 @@ fn a_proxy_without_a_runner_says_what_to_install_and_one_with_a_socket_is_silent
 }
 
 #[test]
-fn a_secret_that_has_no_file_is_made_once_and_kept_for_the_owner_alone() {
+fn a_runner_whose_folder_keeps_this_user_out_is_named_as_there_with_no_access() {
     let dir = TempDir::new("app");
-    let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
-    let first = secrets_of(dir.path(), "blog.example.org", &names).unwrap();
-    assert_eq!(first.len(), 2);
-    assert!(first.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())), "{first:?}");
-    assert_ne!(first[0].1, first[1].1);
-    assert_eq!(secrets_of(dir.path(), "blog.example.org", &names).unwrap(), first, "the next look reads the same values");
-    let folder = dir.path().join("secrets").join("blog.example.org");
-    assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
-    assert_eq!(fs::metadata(folder.join("WP_SECRET")).unwrap().permissions().mode() & 0o777, 0o600);
-    fs::write(folder.join("OTHER"), "set-by-the-owner\n").unwrap();
-    assert_eq!(secrets_of(dir.path(), "blog.example.org", &names).unwrap()[1].1, "set-by-the-owner");
+    let closed = dir.path().join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("azrun.sock"), b"").unwrap();
+    // The socket of a proxy is looked at through a link, so that the folder that keeps the user out can be a folder of the test.
+    std::os::unix::fs::symlink(closed.join("azrun.sock"), dir.path().join("azrun.sock")).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let sentence = missing_runner(dir.path());
+    let reached = fs::metadata(closed.join("azrun.sock")).is_ok();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    if reached {
+        // The user that runs the test is not kept out by a folder (root).
+        return;
+    }
+    let sentence = sentence.unwrap();
+    assert!(sentence.contains("the app runner is there") && sentence.contains("cannot reach its socket") && sentence.contains("the group azrun") && !sentence.contains("has none"), "{sentence}");
 }
 
 #[test]
-fn the_group_of_the_runner_enters_the_state_folder_and_versions_and_cannot_list_them() {
+fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_alone() {
+    let dir = TempDir::new("app");
+    let store = store_of(&dir);
+    let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
+    let first = secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap();
+    assert_eq!(first.len(), 2);
+    assert!(first.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())), "{first:?}");
+    assert_ne!(first[0].1, first[1].1);
+    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap(), first, "the next look reads the same values");
+    let folder = proxy_of(&dir).root().join("secrets").join("blog.example.org");
+    assert!(!store.root().join("secrets").exists(), "the secrets are in the folder of the proxy and not in the folder of the site");
+    assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(folder.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(folder.join("WP_SECRET")).unwrap().permissions().mode() & 0o777, 0o600);
+    fs::write(folder.join("OTHER"), "set-by-the-owner\n").unwrap();
+    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap()[1].1, "set-by-the-owner");
+    let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
+    left.sort();
+    assert_eq!(left, vec!["OTHER".to_string(), "WP_SECRET".to_string()], "no temporary file is left");
+    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()]).unwrap_err().contains("no name of a file"));
+}
+
+#[test]
+fn an_empty_secret_file_counts_as_missing_and_is_replaced_whole_with_mode_0600() {
     let dir = TempDir::new("app");
     let root = dir.path().join("r");
-    fs::create_dir_all(root.join("versions")).unwrap();
-    let group = fs::metadata(&root).unwrap().gid();
-    open_the_way(&root, group).unwrap();
-    for folder in [root.clone(), root.join("versions")] {
-        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o710, "{}", folder.display());
+    let folder = root.join("secrets").join("blog.example.org");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("WP_SECRET"), "").unwrap();
+    fs::set_permissions(folder.join("WP_SECRET"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(folder.join("BLANK"), "  \n").unwrap();
+    let names = vec!["WP_SECRET".to_string(), "BLANK".to_string()];
+    let made = secrets_of(&root, "blog.example.org", &names).unwrap();
+    assert!(made.iter().all(|(_, value)| value.len() == 64), "{made:?}");
+    for name in &names {
+        assert_eq!(fs::metadata(folder.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
+        assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 64, "{name}");
     }
-    open_the_way(&root, group).unwrap();
-    assert!(open_the_way(&dir.path().join("none"), group).unwrap_err().contains("none"));
+    assert_eq!(secrets_of(&root, "blog.example.org", &names).unwrap(), made);
+}
+
+#[test]
+fn the_group_of_the_runner_walks_from_the_folder_of_the_proxy_down_to_the_versions_of_the_site_and_no_further() {
+    let dir = TempDir::new("app");
+    let proxy = proxy_of(&dir);
+    let site = proxy.ensure_site(HOST).unwrap();
+    let other = proxy.ensure_site("other.example.org").unwrap();
+    perm::make_private_dir(&proxy.root().join("secrets")).unwrap();
+    let version_dir = site.versions_dir().join("1-test");
+    fs::create_dir_all(&version_dir).unwrap();
+    let group = fs::metadata(proxy.root()).unwrap().gid();
+    open_the_way(proxy.root(), &version_dir, group).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for folder in [proxy.root().to_path_buf(), proxy.sites_dir(), site.root().to_path_buf(), site.versions_dir()] {
+        assert_eq!(mode(&folder), 0o710, "{}", folder.display());
+    }
+    for closed in [other.root().to_path_buf(), other.versions_dir(), site.state_dir(), site.incoming_dir(), proxy.root().join("secrets")] {
+        assert_eq!(mode(&closed), 0o700, "{} stays closed", closed.display());
+    }
+    open_the_way(proxy.root(), &version_dir, group).unwrap();
+    let outside = dir.path().join("elsewhere").join("1-test");
+    fs::create_dir_all(&outside).unwrap();
+    assert!(open_the_way(proxy.root(), &outside, group).unwrap_err().contains("not inside the folder of the proxy"));
+    // The folders of a proxy that has no `sites` level (the flat form of the older tests) are walked the same way.
+    let flat = dir.path().join("flat");
+    fs::create_dir_all(flat.join("versions").join("1-test")).unwrap();
+    open_the_way(&flat, &flat.join("versions").join("1-test"), group).unwrap();
+    assert_eq!((mode(&flat), mode(&flat.join("versions"))), (0o710, 0o710));
 }
 
 #[test]
 fn a_request_for_the_app_goes_to_the_runner_and_a_file_of_the_tree_is_answered_by_the_proxy() {
     let dir = TempDir::new("app");
     let site = version(&dir, 1);
-    let fake = fake_runner(&socket_for(&dir.path().join("r")));
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
     let shared = Arc::new(Shared::new(Some(site)));
-    let sites = Arc::new(Sites::new());
+    // The versions are in `r/sites/HOST/versions`; the socket is the one of the proxy (`r/azrun.sock`), as the table of the sites has it.
+    let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, shared);
     // With a second site a host that names none is no site (the proxy gives a lone site to any host).
     sites.add("static.example.org", Arc::new(Shared::new(None)));
@@ -189,26 +262,26 @@ fn a_request_for_the_app_goes_to_the_runner_and_a_file_of_the_tree_is_answered_b
 fn a_version_is_laid_out_announced_switched_and_stopped_as_the_picture_asks() {
     let dir = TempDir::new("app");
     let site = version(&dir, 1);
-    let root = dir.path().join("r");
-    let fake = fake_runner(&socket_for(&root));
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
     let shared = Shared::new(Some(site));
-    let store = Store::new(&root);
+    let store = store_of(&dir);
     let mut last = String::new();
     let mut said: Vec<String> = Vec::new();
 
-    sync(&store, &shared, 784_111_777, &mut last, &mut |line| said.push(line.to_string()));
+    assert!(sync(&store, &shared, 784_111_777, &mut last, &mut |line| said.push(line.to_string())), "a version that was announced is starting: the loop looks again soon");
     let seen = fake.seen();
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(seen[0].starts_with("GET /v1/state?site=site.example.org"), "{}", seen[0]);
     assert!(seen[1].starts_with("POST /v1/version {") && seen[1].contains("\"mode\":\"live\"") && seen[1].contains("\"version\":1") && seen[1].contains("\"WP_SECRET\":\""), "{}", seen[1]);
     assert!(said.iter().any(|line| line.contains("announced to the runner as live")), "{said:?}");
-    assert_eq!(fs::read(dir.path().join("r/versions/1-test/tree/index.php")).unwrap(), b"<?php echo 1;");
-    assert!(dir.path().join("r/secrets").join(HOST).join("WP_SECRET").exists());
+    assert_eq!(fs::read(dir.path().join("r/sites").join(HOST).join("versions/1-test/tree/index.php")).unwrap(), b"<?php echo 1;");
+    assert!(dir.path().join("r/secrets").join(HOST).join("WP_SECRET").exists(), "the secrets are in the folder of the proxy");
+    assert!(!dir.path().join("r/sites").join(HOST).join("secrets").exists());
 
     // The runner holds the version, ready and live: the next look needs only the call of the state.
     fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}},{{"version":7,"state":"ready"}}]}}}}}}"#));
     said.clear();
-    sync(&store, &shared, 784_111_777, &mut last, &mut |line| said.push(line.to_string()));
+    assert!(!sync(&store, &shared, 784_111_777, &mut last, &mut |line| said.push(line.to_string())), "a version that is ready is no reason to look again soon");
     let seen = fake.seen();
     assert!(seen[2].starts_with("GET /v1/state"), "{seen:?}");
     assert!(seen[3].starts_with("POST /v1/stop") && seen[3].contains("\"version\":7"), "a version that no visitor is shown is stopped: {seen:?}");
@@ -226,7 +299,7 @@ fn a_runner_that_cannot_be_reached_is_said_once_and_tried_again() {
     let dir = TempDir::new("app");
     let site = version(&dir, 1);
     let shared = Shared::new(Some(site));
-    let store = Store::new(dir.path().join("r"));
+    let store = store_of(&dir);
     let mut last = String::new();
     let mut said: Vec<String> = Vec::new();
     for _ in 0..3 {
@@ -238,14 +311,57 @@ fn a_runner_that_cannot_be_reached_is_said_once_and_tried_again() {
 }
 
 #[test]
-fn a_site_without_an_app_is_not_synced() {
+fn a_site_without_an_app_and_a_proxy_without_a_runner_are_silent() {
     let dir = TempDir::new("app");
+    let shared = static_shared(&dir);
+    let mut last = String::new();
+    assert!(!sync(&store_of(&dir), &shared, 784_111_777, &mut last, &mut |line| panic!("said {line}")));
+    assert!(last.is_empty());
+}
+
+fn static_shared(dir: &TempDir) -> Shared {
     let keys = keyset();
     let (bytes, _) = container_with(&keys, &crate::fixtures::authored(""), SITE, 1, &crate::fixtures::small_site());
-    let folder = dir.path().join("r").join("versions").join("1-test");
+    let folder = store_of(dir).versions_dir().join("1-test");
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
-    let shared = Shared::new(Some(Site::load(&folder).unwrap()));
+    Shared::new(Some(Site::load(&folder).unwrap()))
+}
+
+#[test]
+fn a_site_whose_live_version_has_no_app_stops_the_versions_that_the_runner_still_has() {
+    let dir = TempDir::new("app");
+    let shared = static_shared(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}},{{"version":2,"state":"starting"}},{{"version":3,"state":"failed"}}]}}}}}}"#));
+    let (mut last, mut said) = (String::new(), Vec::<String>::new());
+    assert!(!sync(&store_of(&dir), &shared, 784_111_777, &mut last, &mut |line| said.push(line.to_string())));
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen[0].starts_with("GET /v1/state?site=site.example.org"), "{seen:?}");
+    assert!(seen[1].starts_with("POST /v1/stop") && seen[1].contains("\"version\":1"), "{seen:?}");
+    assert!(seen[2].starts_with("POST /v1/stop") && seen[2].contains("\"version\":2"), "{seen:?}");
+    assert_eq!(said.len(), 2, "{said:?}");
+}
+
+#[test]
+fn a_site_that_is_still_loading_leaves_the_versions_of_the_runner_alone() {
+    let dir = TempDir::new("app");
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(store.proxy_root()));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
     let mut last = String::new();
-    sync(&Store::new(dir.path().join("r")), &shared, 784_111_777, &mut last, &mut |line| panic!("said {line}"));
-    assert!(last.is_empty());
+    sync(&store, &Shared::new(None), 784_111_777, &mut last, &mut |line| panic!("said {line}"));
+    assert!(fake.seen().is_empty(), "a proxy that has just started has no live version yet, and the runner keeps its own: {:?}", fake.seen());
+}
+
+#[test]
+fn a_version_that_is_starting_asks_for_a_look_within_a_second() {
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":0,"versions":[{{"version":1,"state":"starting"}}]}}}}}}"#));
+    let shared = Shared::new(Some(site));
+    let mut last = String::new();
+    assert!(sync(&store_of(&dir), &shared, 784_111_777, &mut last, &mut |line| panic!("said {line}")));
+    assert_eq!(fake.seen().len(), 1, "a version that is starting is only looked at: {:?}", fake.seen());
 }
