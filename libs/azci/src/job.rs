@@ -18,7 +18,7 @@
 use std::{
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -428,6 +428,23 @@ impl Store {
     }
 }
 
+/// The bytes of the files below `folder`; a link counts by its own size.
+fn folder_bytes(folder: &Path) -> u64 {
+    let mut total = 0;
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(at) = folders.pop() {
+        for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
+            if meta.is_dir() {
+                folders.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
 /// A file in a job's work folder.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -463,6 +480,31 @@ impl Job {
 
     pub fn work(&self) -> PathBuf {
         self.dir.join("work")
+    }
+
+    /// The size of the files of the work folder, in bytes. The folder of a finished job stays as it is, so the first answer is kept in
+    /// the file `work-bytes`; ask for a job that has ended.
+    pub fn work_bytes(&self) -> u64 {
+        let kept = self.dir.join("work-bytes");
+        if let Some(bytes) = fs::read_to_string(&kept).ok().and_then(|t| t.trim().parse().ok()) {
+            return bytes;
+        }
+        let bytes = folder_bytes(&self.work());
+        let _ = fs::write(kept, bytes.to_string());
+        bytes
+    }
+
+    /// Removes the work folder and says why in the file `work-removed`; the files `spec`, `state` and `log` stay, so that `status`
+    /// and `logs` still answer.
+    pub fn remove_work(&self, why: &str) -> io::Result<()> {
+        fs::remove_dir_all(self.work())?;
+        fs::write(self.dir.join("work-removed"), format!("{why}\n"))
+    }
+
+    /// Why the work folder is gone, when `remove_work` took it.
+    pub fn work_removed(&self) -> Option<String> {
+        let why = fs::read_to_string(self.dir.join("work-removed")).ok()?;
+        Some(why.trim().to_string())
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -595,7 +637,10 @@ impl Job {
     /// The host path of one file of the work folder. A job can write any symbolic link, so
     /// the path is resolved and must still be inside the work folder.
     pub fn file(&self, path: &str) -> Result<PathBuf, String> {
-        let missing = || format!("job {} has no file {path:?}", self.code);
+        let missing = || match self.work_removed() {
+            Some(why) => format!("job {} has no file {path:?}: its work folder was removed ({why})", self.code),
+            None => format!("job {} has no file {path:?}", self.code),
+        };
         let work = self.work().canonicalize().map_err(|_| missing())?;
         let relative = path.strip_prefix("/work/").unwrap_or(path);
         let full = work.join(relative).canonicalize().map_err(|_| missing())?;

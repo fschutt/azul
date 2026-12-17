@@ -39,6 +39,14 @@ pub struct StepRun {
     pub limited: bool,
 }
 
+/// A step or a run that passed has handed over its files, so the work folder of its job goes; the folder of a job that failed stays, and
+/// `retention::sweep` keeps the newest few of them.
+fn drop_work_of_passed(job: &Job, passed: bool, why: &str) {
+    if passed {
+        let _ = job.remove_work(why);
+    }
+}
+
 /// How many lines of the end of a log are kept, and how many bytes are read for them.
 const TAIL_LINES: usize = 40;
 const TAIL_BYTES: u64 = 16 * 1024;
@@ -81,6 +89,7 @@ impl Workspace {
         };
         state.ended_ms = now_ms();
         let _ = self.job.write_state(&state);
+        drop_work_of_passed(&self.job, passed, "the run passed; its files went to the step cache and the --collect folder");
     }
 
     /// Runs `command` in a guest on a copy of the workspace, and puts what it wrote into the workspace. A step that fails
@@ -140,6 +149,12 @@ impl Workspace {
         }
         let tail = tail_of(&job.log_path());
         let exit = state.exit;
+        let why = if carry { "the step passed; its files are in the workspace" } else { "the step passed; the files of a run apart are dropped" };
+        drop_work_of_passed(&job, state.status == Status::Passed, why);
         Ok(StepRun { code: job.code, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit, limited })
     }
 }
+
+#[cfg(test)]
+#[path = "stepwise_test.rs"]
+mod tests;

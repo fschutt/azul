@@ -82,3 +82,14 @@ fn the_listener_port_is_the_setting_or_the_fixed_default() {
     let written = with_value("[mesh]\nrelay = \"\"\n", "mesh", "port", "4000");
     assert_eq!(parse(&written, "ci.toml").port, Some(4000));
 }
+
+#[test]
+fn the_jobs_table_names_how_many_failed_jobs_keep_their_folder_and_the_size_of_all() {
+    let settings = parse("[jobs]\nkeep_failed = 5\nmax_mb = 2048\n", "ci.toml");
+    assert_eq!((settings.jobs_keep_failed, settings.jobs_max_mb), (Some(5), Some(2048)));
+    let zero = parse("[jobs]\nkeep_failed = 0\n", "ci.toml");
+    assert_eq!(zero.jobs_keep_failed, Some(0), "0 is a value: zero failed jobs keep a folder");
+    let bad = parse("[jobs]\nkeep_failed = -1\nmax_mb = 0\n", "ci.toml");
+    assert_eq!((bad.jobs_keep_failed, bad.jobs_max_mb), (None, None));
+    assert_eq!(parse("[jobs]\nmax_mb = \"big\"\n", "ci.toml").jobs_max_mb, None);
+}

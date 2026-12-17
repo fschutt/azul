@@ -9,6 +9,9 @@
 //! request_minutes = 10    # how long a request to join stays open (1 to 60)
 //! port = 7477             # the UDP port the listener service uses (1024 to 65535)
 //! notify = true           # the window tells the system when a machine wants to join (false: the panel only)
+//! [jobs]
+//! keep_failed = 3         # the work folders of this many failed, cancelled or lost jobs stay (0 to 100)
+//! max_mb = 8192           # the work folders of finished jobs together stay under this size, the oldest go first
 //! ```
 //!
 //! The disk maximum stays the environment variable `AZCI_CACHE_MAX_MB` first (`cache::default_limit` asks it before
@@ -48,6 +51,10 @@ pub struct Settings {
     pub notify: Option<bool>,
     /// `[mesh] port`: the UDP port of the listener service.
     pub port: Option<u16>,
+    /// `[jobs] keep_failed`: how many failed jobs keep their work folder.
+    pub jobs_keep_failed: Option<u64>,
+    /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
+    pub jobs_max_mb: Option<u64>,
 }
 
 /// The file: `ci.toml` in the AzCI folder.
@@ -69,6 +76,18 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match disk.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.disk_max_mb = Some(mb as u64),
             Some(_) => eprintln!("AzCI: {name}: [disk] max_mb must be a whole number of MB above 0, ignored"),
+            None => {}
+        }
+    }
+    if let Some(jobs) = table.get("jobs").and_then(toml::Value::as_table) {
+        match jobs.get("keep_failed").map(toml::Value::as_integer) {
+            Some(Some(n)) if n >= 0 => settings.jobs_keep_failed = Some(n as u64),
+            Some(_) => eprintln!("AzCI: {name}: [jobs] keep_failed must be a whole number from 0 to 100, ignored"),
+            None => {}
+        }
+        match jobs.get("max_mb").map(toml::Value::as_integer) {
+            Some(Some(mb)) if mb > 0 => settings.jobs_max_mb = Some(mb as u64),
+            Some(_) => eprintln!("AzCI: {name}: [jobs] max_mb must be a whole number of MB above 0, ignored"),
             None => {}
         }
     }

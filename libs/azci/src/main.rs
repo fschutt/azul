@@ -66,6 +66,7 @@ mod https;
 mod keychain;
 mod location;
 mod lost;
+mod retention;
 mod mesh;
 mod metrics;
 mod metrics_cmd;
@@ -211,6 +212,7 @@ fn command(args: &[String]) -> Result<u8, String> {
     // a job that ended while no azci was there to deliver its hook is delivered now, once
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
+        retention::sweep_at_start(&store);
     }
     let (via, args) = nodes::take_via(args)?;
     let (nodes, args) = take_nodes(&args)?;
@@ -288,13 +290,16 @@ fn command(args: &[String]) -> Result<u8, String> {
                 say(&text);
                 return Ok(follow::STILL_RUNNING);
             }
+            let folder = match job.work_removed() {
+                Some(why) => format!("removed ({why})"),
+                None => job.work().display().to_string(),
+            };
             say(&format!(
-                "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {}",
+                "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {folder}",
                 job.code,
                 job.state().describe(),
                 engine_label(&job),
-                job.spec().command,
-                job.work().display()
+                job.spec().command
             ));
             if let Some(total) = follow::read_total(&job) {
                 say(&format!("steps ended: {} of {total}", follow::read_steps(&job).len()));
