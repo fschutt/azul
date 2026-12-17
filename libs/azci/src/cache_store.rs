@@ -208,15 +208,22 @@ fn parse(verb: Verb, args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// The note that a token on the command line gets: the process list and the shell history show it, and `flag -` reads it from standard input.
+pub fn literal_token_note(flag: &str) -> String {
+    format!("AzCI: {flag} TOKEN on the command line is shown by the process list and kept by the shell history; {flag} - reads the token from standard input")
+}
+
 /// The token of a command: the text after `--token` as it is, or, when that is `-`, the next line of standard input. With `--token -` and
 /// `--hits-token -` both, the first line is the token of the cache database and the second the token of the counter database. A token
-/// that is read this way is in no process list and no shell history.
-fn resolve_tokens(o: &mut Options, next_line: &mut dyn FnMut() -> Option<String>) -> Result<(), String> {
+/// that is read this way stays out of the process list and the shell history. The notes returned name each flag that carried the token itself.
+fn resolve_tokens(o: &mut Options, next_line: &mut dyn FnMut() -> Option<String>) -> Result<Vec<String>, String> {
+    let mut notes = Vec::new();
     for (token, flag) in [(&mut o.token, "--token"), (&mut o.hits_token, "--hits-token")] {
         let Some(given) = token.as_ref() else { continue };
         let text = if given.as_str() == "-" {
             Zeroizing::new(next_line().ok_or_else(|| format!("{flag} - reads one line of standard input, and there is none"))?)
         } else {
+            notes.push(literal_token_note(flag));
             given.clone()
         };
         let text = Zeroizing::new(text.trim().to_string());
@@ -228,7 +235,7 @@ fn resolve_tokens(o: &mut Options, next_line: &mut dyn FnMut() -> Option<String>
         }
         *token = Some(text);
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// The statements of a schema text: comment lines out, split at the semicolons.
@@ -653,7 +660,9 @@ fn pool_at(path: &Path, release: Option<&VerifyKeys>) -> Option<Pool> {
 
 fn run(verb: Verb, args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release: Option<&VerifyKeys>, stdin: &mut dyn FnMut() -> Option<String>) -> Result<u8, String> {
     let mut o = parse(verb, args)?;
-    resolve_tokens(&mut o, stdin)?;
+    for note in resolve_tokens(&mut o, stdin)? {
+        eprintln!("{note}");
+    }
     let (url, token) = (o.url.clone(), o.token.clone());
     // a dry run of a command that writes needs no database: it says what it would do
     let writes_alone = matches!(verb, Verb::InitSchema | Verb::InitHits | Verb::SetCapacity | Verb::SetPoolList | Verb::Store);

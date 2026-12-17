@@ -38,11 +38,12 @@ pub const USAGE: &str = "\
   azci secret store                  the stores; * is the active one
   azci secret store use NAME
   azci secret store delete NAME      forget a store and its token; its secrets stay
-  azci secret set --store libsql <url> <token> [--name N]
-  azci secret set --store vault <addr> <token> [--name N]
+  azci secret set --store libsql <url> - [--name N]
+  azci secret set --store vault <addr> - [--name N]
   azci secret set --store azlin [<keyring-id> [<file>]] [--name N]
                                      connect a store and make it the active one;
-                                     `-` as <token> reads it from stdin
+                                     `-` reads the token from stdin, and a token
+                                     on the command line shows in the process list
   azci secret to-password-manager    copy the secrets into a new AzPasswordManager vault,
                                      its master password read from stdin
 SCOPE is --repo R, --env E or --runner R; without one, the organization.";
@@ -602,11 +603,17 @@ fn delete_store(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The note that a token on the command line gets: the process list shows it and the shell history keeps it.
+pub fn literal_token_note(command: &str) -> String {
+    format!("AzCI: the token of {command} is on the command line, where the process list shows it and the shell history keeps it; `-` in its place reads it from standard input")
+}
+
 fn token_from(argument: &str) -> Result<Zeroizing<String>, String> {
     if argument == "-" {
         let text = read_input("the token")?;
         Ok(Zeroizing::new(text.trim().to_string()))
     } else {
+        eprintln!("{}", literal_token_note("azci secret set --store"));
         Ok(Zeroizing::new(argument.to_string()))
     }
 }
