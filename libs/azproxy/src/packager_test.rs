@@ -1,6 +1,7 @@
 use azlin_sdt::{
     limits::Limits as SdtLimits,
-    sitemeta::{self, Mode, Options},
+    pack::Ledger,
+    sitemeta::{self, Mode, Options, SiteMeta},
 };
 use azul_storage::testing::TempDir;
 
@@ -50,7 +51,7 @@ fn the_number_of_a_migrated_file_is_above_the_old_file_and_above_every_build_of_
 fn the_ledger_keeps_one_id_for_a_host_and_counts_the_builds_of_the_host() {
     let dir = TempDir::new("azproxy-packager");
     let home = Home::new(dir.path().join("home"));
-    let mut ledger = HomeLedger { home: &home };
+    let mut ledger = LocalLedger { home: home.dir() };
     let first = ledger.site_id(&meta("a.test")).unwrap();
     assert_eq!(ledger.site_id(&meta("a.test")).unwrap(), first, "the id of a host stays");
     assert_ne!(ledger.site_id(&meta("b.test")).unwrap(), first, "each host has its own id");
@@ -69,7 +70,7 @@ fn a_list_of_builds_that_is_damaged_is_said_with_its_file_by_the_ledger() {
     let path = home.builds_file("a.test");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "not a list\n").unwrap();
-    let error = HomeLedger { home: &home }.highest_version(&meta("a.test")).unwrap_err();
+    let error = LocalLedger { home: home.dir() }.highest_version(&meta("a.test")).unwrap_err();
     assert_eq!(error.code, "sdt-builds-file");
     assert!(error.detail.contains("builds"), "{}", error.detail);
 }
@@ -97,4 +98,9 @@ fn init_leaves_a_link_that_is_in_the_way_as_it_is() {
     assert!(text.contains(&format!("kept {} (it is there already)", folder.join("index.html").display())), "{text}");
     assert_eq!(std::fs::read(&target).unwrap(), b"keep", "nothing was written through the link");
     assert!(folder.join("sdt.toml").is_file());
+}
+
+#[test]
+fn the_version_that_the_packager_checks_min_azproxy_against_is_the_one_of_this_program() {
+    assert_eq!(PROGRAM_VERSION, azlin_sdt::pack::AZPROXY_VERSION, "AzDrive packs with the constant of the file crate: the two move together");
 }

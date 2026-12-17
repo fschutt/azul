@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use azlin_sdt::{
+    builds,
     keys::public_text,
-    reader::{Container, OpenOptions},
+    sdtfile::{self, OpenOptions},
     suite::Suite,
-    BridgeKey, OwnerKeys,
+    BridgeKey, FileSource, OwnerKeys,
 };
 use azul_storage::{
     config::{DriveAuth, DriveLocation},
@@ -42,13 +43,18 @@ struct Bench {
     bridge: BridgeKey,
 }
 
-/// A folder `site` of a drive, a home folder of azproxy without a proxy, and the key of a proxy.
+/// The `sdt.toml` of the folder of the bench: the host of the page is in it.
+const SITE_TOML: &str = "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Site\"\nhosts = [\"site.test\"]\nkind = \"static\"\n";
+const HOST: &str = "site.test";
+
+/// A folder `site` of a drive with an `sdt.toml` and a front page, a home folder of azproxy without a proxy, and the key of a proxy.
 fn bench() -> Bench {
     let dir = TempDir::new("azdrive-page");
     let home = dir.path().join("home");
     let drive_root = dir.path().join("drive");
     fs::create_dir_all(drive_root.join("site")).unwrap();
     fs::write(drive_root.join("site/index.html"), b"<h1>front</h1>").unwrap();
+    fs::write(drive_root.join("site/sdt.toml"), SITE_TOML).unwrap();
     Bench { dir, home, drive_root, bridge: BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap() }
 }
 
@@ -95,7 +101,7 @@ fn install_in(bench: &Bench, name: &str, object: Option<&str>, drive: Option<&st
 }
 
 fn ask(bench: &Bench, deploy: bool) -> Ask {
-    Ask { home: bench.home.clone(), folder: bench.drive_root.join("site"), drive_root: bench.drive_root.clone(), drives: vec![bench_drive(bench)], deploy, proxy: None, site: None }
+    Ask { home: bench.home.clone(), folder: bench.drive_root.join("site"), drive_root: bench.drive_root.clone(), drives: vec![bench_drive(bench)], deploy, proxy: None }
 }
 
 fn keys_of(phrase: &Phrase) -> &str {
@@ -150,30 +156,86 @@ fn the_file_goes_next_to_the_folder_or_where_the_proxy_follows() {
 }
 
 #[test]
-fn a_page_is_made_for_the_proxy_signed_with_a_key_that_stays_in_the_keyring() {
+fn a_page_is_made_signed_with_a_key_that_stays_in_the_keyring_and_the_build_is_listed() {
     let _words = crate::l10n::in_english();
     let bench = bench();
     install(&bench, "web", Some("pages/site.sdt"));
     let keyring = MemoryKeyring::new();
     let planned = plan(&ask(&bench, true)).unwrap();
     let made = package(&planned, &keyring, 1_800_000_000, &mut OsRng).unwrap();
-    assert_eq!((made.packaged.files, made.packaged.version), (1, 1_800_000_000));
+    assert_eq!((made.packaged.files, made.packaged.version, made.packaged.hosts.as_slice()), (1, 1, [HOST.to_string()].as_slice()));
     let text = keyring.get(OWNER_ITEM).unwrap().expect("the key is in the keyring");
     let owner = OwnerKeys::from_text(&text).unwrap();
     assert_eq!(made.packaged.publisher, owner.publisher());
     assert!(!bench.home.join("owner.key").exists(), "no key file is made");
-    let bytes = fs::read(bench.drive_root.join("pages/site.sdt")).unwrap();
-    let opened = Container::open(bytes, &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
-    assert_eq!(opened.signed_by(), Some(owner.publisher()), "the proxy opens it and sees the owner's signature");
-    assert_eq!(opened.manifest().name, "site");
+    let source = FileSource::open(&bench.drive_root.join("pages/site.sdt")).unwrap();
+    let options = OpenOptions { limits: Limits::default(), program_version: AZPROXY_VERSION.to_string(), publisher: Some(owner.publisher()) };
+    let opened = sdtfile::open(&source, &options).unwrap();
+    assert_eq!(opened.sig.publisher, owner.publisher(), "the proxy opens it and sees the owner's signature");
+    assert_eq!((opened.meta.site.name.as_str(), opened.meta.site.hosts.as_slice()), ("Site", [HOST.to_string()].as_slice()));
+    assert_eq!(opened.build_id, made.packaged.build_id);
     let said = made.said();
     assert_eq!(keys_of(&said), "azdrive-page-made");
-    assert_eq!((arg(&said, "name"), arg(&said, "files"), arg(&said, "proxy")), ("site".into(), "1".into(), "web".into()));
+    assert_eq!((arg(&said, "name"), arg(&said, "files"), arg(&said, "proxy"), arg(&said, "version")), ("site".into(), "1".into(), "web".into(), "1".into()));
     assert_eq!(keys_of(&made.next()), "azdrive-page-next-place");
-    // The second page has the same key and the same id of the site.
+    assert!(made.notes().is_empty() && made.text().keys() == ["azdrive-page-made", "azdrive-page-next-place"], "{:?}", made.text());
+    let listed = builds::read(&bench.home, HOST).unwrap();
+    assert_eq!(listed, [builds::Build { version: 1, root: made.packaged.build_id, time: 1_800_000_000 }], "azproxy deploy finds the build by its number");
+    // The second page has the same key, the same id of the site and the next number.
     let again = package(&planned, &keyring, 1_800_000_100, &mut OsRng).unwrap();
-    assert_eq!((again.packaged.publisher, again.packaged.site_id), (made.packaged.publisher, made.packaged.site_id));
+    assert_eq!((again.packaged.publisher, again.packaged.site_id, again.packaged.version), (made.packaged.publisher, made.packaged.site_id, 2));
+    assert_eq!(builds::highest(&bench.home, HOST).unwrap(), Some(2));
     assert_eq!(keyring.names(), [OWNER_ITEM]);
+}
+
+#[test]
+fn the_page_has_the_id_and_the_next_number_that_the_command_line_would_give_it() {
+    let bench = bench();
+    install(&bench, "web", None);
+    // A build that the command line made earlier (its list and its id are in the folder of azproxy).
+    let id = azlin_sdt::proxy::host_site_id(&bench.home, HOST, &mut OsRng).unwrap();
+    for version in [3, 7] {
+        builds::record(&bench.home, HOST, builds::Build { version, root: [version as u8; 32], time: 1 }).unwrap();
+    }
+    let keyring = MemoryKeyring::new();
+    let made = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
+    assert_eq!((made.packaged.version, made.packaged.site_id), (8, id));
+    assert_eq!(builds::highest(&bench.home, HOST).unwrap(), Some(8));
+}
+
+#[test]
+fn a_list_of_builds_that_is_damaged_stops_the_page_and_one_that_cannot_be_written_is_said_after_it() {
+    let bench = bench();
+    install(&bench, "web", None);
+    let path = builds::file(&bench.home, HOST).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "azproxy-builds 1\nbuild x y z\n").unwrap();
+    let keyring = MemoryKeyring::new();
+    let said = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
+    assert_eq!(said.keys(), ["azdrive-page-err-other"], "the number of the version cannot be taken from a damaged list");
+    assert!(said.phrase("azdrive-page-err-other").is_some_and(|phrase| arg(phrase, "detail").contains("sdt-builds-file") || arg(phrase, "detail").contains("line 2")), "{said:?}");
+    assert!(!bench.drive_root.join("site.sdt").exists(), "no file is made");
+    // A folder where the list should be: it reads as no list, the page is made, and the list cannot be written.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let made = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
+    assert!(bench.drive_root.join("site.sdt").is_file(), "the page is made");
+    let text = made.text();
+    let last = text.parts.last().unwrap();
+    assert!(matches!(last, azul_appkit::l10n::Part::Phrase(phrase) if phrase.key == "azdrive-page-builds-not-kept" && arg(phrase, "host") == HOST), "{text:?}");
+}
+
+#[test]
+fn what_the_packager_noticed_is_said_after_the_next_step_the_first_three_and_how_many_more() {
+    let bench = bench();
+    install(&bench, "web", None);
+    let keyring = MemoryKeyring::new();
+    let mut made = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
+    made.packaged.warnings = (1..=5).map(|number| format!("note {number}")).collect();
+    let notes = made.notes();
+    assert_eq!(notes.iter().map(keys_of).collect::<Vec<_>>(), ["azdrive-page-warning", "azdrive-page-warning", "azdrive-page-warning", "azdrive-page-warnings-more"]);
+    assert_eq!((arg(&notes[0], "text"), arg(&notes[3], "count")), ("note 1".into(), "2".into()));
+    assert_eq!(made.text().keys().len(), 2 + 4);
 }
 
 #[test]
@@ -240,7 +302,24 @@ fn a_folder_the_packager_refuses_has_words_and_no_half_written_file() {
     let mut gone = ask(&bench, true);
     gone.folder = bench.drive_root.join("missing");
     let said = package(&plan(&gone).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
-    assert_eq!(said.keys(), ["azdrive-page-err-io"]);
+    assert_eq!(said.keys(), ["azdrive-page-err-toml"]);
+    assert!(said.phrase("azdrive-page-err-toml").is_some_and(|phrase| arg(phrase, "detail").contains("is not a folder that can be read")));
+}
+
+#[test]
+fn a_folder_without_an_sdt_toml_or_with_a_wrong_one_says_so_and_no_file_or_id_is_made() {
+    let bench = bench();
+    install(&bench, "web", Some("pages/site.sdt"));
+    let keyring = MemoryKeyring::new();
+    fs::remove_file(bench.drive_root.join("site/sdt.toml")).unwrap();
+    let said = package(&plan(&ask(&bench, true)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
+    assert_eq!(said.keys(), ["azdrive-page-err-toml"]);
+    assert!(said.phrase("azdrive-page-err-toml").is_some_and(|phrase| arg(phrase, "detail").contains("has no sdt.toml")));
+    fs::write(bench.drive_root.join("site/sdt.toml"), "format = 2\n[site]\nname = \"T\"\nkind = \"static\"\n").unwrap();
+    let said = package(&plan(&ask(&bench, true)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
+    assert_eq!(said.keys(), ["azdrive-page-err-toml"], "a site without a host");
+    assert!(!bench.drive_root.join("pages/site.sdt").exists());
+    assert!(!bench.home.join("sites").exists() && !bench.home.join("builds").exists(), "no id of a site and no list of builds was made");
 }
 
 #[test]
@@ -253,11 +332,10 @@ fn the_folder_of_a_page_is_the_selected_folder_else_the_open_one_and_never_a_who
 }
 
 #[test]
-fn the_words_after_deploy_are_the_proxy_and_the_site_and_no_more() {
-    assert_eq!(words_of("").unwrap(), (None, None));
-    assert_eq!(words_of("  web ").unwrap(), (Some(String::from("web")), None));
-    assert_eq!(words_of("web pages.example.org").unwrap(), (Some(String::from("web")), Some(String::from("pages.example.org"))));
-    assert_eq!(keys_of(&words_of("a b c").unwrap_err()), "azdrive-page-args-many");
+fn the_words_after_deploy_are_the_name_of_the_proxy_and_no_more() {
+    assert_eq!(words_of("").unwrap(), None);
+    assert_eq!(words_of("  web ").unwrap(), Some(String::from("web")));
+    assert_eq!(keys_of(&words_of("web pages.example.org").unwrap_err()), "azdrive-page-args-many");
     assert_eq!(keys_of(&words_of(&"x".repeat(ARGS_MAX + 1)).unwrap_err()), "azdrive-page-args-long");
 }
 
@@ -267,14 +345,39 @@ fn a_template_makes_its_folder_and_its_files_and_overwrites_nothing() {
     let drive = LocalDrive::new(dir.path().join("drive"));
     assert_eq!(make_template(&drive, 0, "My page/").unwrap(), "My page/");
     let index = fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap();
-    assert!(index.contains("<h1>"), "{index}");
-    assert!(dir.path().join("drive/My page/style.css").is_file());
+    assert!(index.contains("<h1>My page</h1>"), "{index}");
+    assert!(dir.path().join("drive/My page/assets/site.css").is_file(), "a file in a folder of the template");
+    let toml = fs::read_to_string(dir.path().join("drive/My page/sdt.toml")).unwrap();
+    assert!(toml.contains("name = \"My page\"") && toml.contains("hosts = [\"my-page.example.org\"]") && !toml.contains('@'), "{toml}");
     fs::write(dir.path().join("drive/My page/index.html"), "mine").unwrap();
     let again = make_template(&drive, 0, "My page/");
     assert!(again.is_err(), "a file that is there is not written over");
     assert_eq!(fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap(), "mine");
-    assert!(make_template(&drive, 99, "Nothing/").is_err(), "a template that is none makes no folder");
-    assert!(!dir.path().join("drive/Nothing").exists());
+    assert!(make_template(&drive, 99, "Missing/").is_err(), "a template that is none makes no folder");
+    assert!(!dir.path().join("drive/Missing").exists());
+    assert!(make_template(&drive, 1, "Inside/Deeper app/").is_ok(), "a folder in a folder is named by its last part");
+    let deeper = fs::read_to_string(dir.path().join("drive/Inside/Deeper app/sdt.toml")).unwrap();
+    assert!(deeper.contains("name = \"Deeper app\"") && deeper.contains("hosts = [\"deeper-app.example.org\"]"), "{deeper}");
+}
+
+#[test]
+fn a_folder_made_from_a_template_is_a_page_after_the_host_is_written_into_it() {
+    let bench = bench();
+    install(&bench, "web", None);
+    let drive = LocalDrive::new(bench.drive_root.clone());
+    make_template(&drive, 0, "Fresh/").unwrap();
+    let mut asked = ask(&bench, false);
+    asked.folder = bench.drive_root.join("Fresh");
+    let keyring = MemoryKeyring::new();
+    let made = package(&plan(&asked).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
+    assert_eq!(made.packaged.hosts, ["fresh.example.org"]);
+    let warned = made.notes();
+    assert!(warned.iter().any(|note| arg(note, "text").contains("fresh.example.org is the example host of the templates")), "the example host is said: {warned:?}");
+    let toml = fs::read_to_string(bench.drive_root.join("Fresh/sdt.toml")).unwrap().replace("fresh.example.org", "fresh.test");
+    fs::write(bench.drive_root.join("Fresh/sdt.toml"), toml).unwrap();
+    let written = package(&plan(&asked).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
+    assert_eq!((written.packaged.hosts.clone(), written.packaged.version), (vec!["fresh.test".to_string()], 1));
+    assert!(written.notes().iter().all(|note| !arg(note, "text").contains("example host")), "{:?}", written.notes());
 }
 
 #[test]

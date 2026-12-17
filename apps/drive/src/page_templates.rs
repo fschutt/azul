@@ -1,10 +1,16 @@
-//! The templates of "New folder from template": a table of folders with the files they start with. The first is
-//! `Blank`, a page of one heading and one style file. More templates are more rows of [`TEMPLATES`]; nothing else
-//! in the app changes (the menu lists the table).
+//! The templates of "New folder from template": the folders that `azproxy template init` makes, the same files from the same
+//! table ([`azlin_sdt::templates`]). A row of [`OFFERS`] names one of them and gives the two keys of the words the menu and
+//! the new folder need; the files, their text and what a folder is called are the table's.
 //!
-//! The table is data, not code. Its size is capped ([`MAX_TEMPLATES`], [`MAX_FILES`], [`MAX_FILE_BYTES`]) and a test
-//! reads every row against the caps and against the rules of a page's paths, so a row that is too large or has a path
-//! a page cannot hold does not build.
+//! The templates that the app runner of a proxy would run (PHP, WordPress, Laravel) are not offered: `azproxy deploy` takes no
+//! such site yet, so a folder made from one could not be put anywhere. A test compares [`OFFERS`] with the shared table, so a
+//! template that is added there is a row here (and its words in the resources) before the build passes.
+//!
+//! The table is data, not code. Its size is capped ([`MAX_TEMPLATES`], [`MAX_FILES`], [`MAX_FILE_BYTES`]) and a test reads every
+//! row against the caps and against the rules of a page's paths, so a row that is too large or has a path a page cannot hold
+//! does not build.
+
+use azlin_sdt::templates::{self, Template};
 
 /// The most templates the menu lists.
 pub(crate) const MAX_TEMPLATES: usize = 32;
@@ -13,40 +19,28 @@ pub(crate) const MAX_FILES: usize = 64;
 /// The most bytes of one file of a template.
 pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
 
-/// A file a template starts with.
-pub(crate) struct TemplateFile {
-    /// Its path below the new folder: plain names, `/` between them, no leading `/`.
-    pub(crate) path: &'static str,
-    pub(crate) text: &'static str,
-}
-
-/// A template: how the menu names it, what the new folder is called, the files.
-pub(crate) struct Template {
+/// A template as the menu offers it: which one, and the keys of its words.
+pub(crate) struct Offer {
+    /// The name of the template in [`azlin_sdt::templates::TEMPLATES`].
+    pub(crate) template: &'static str,
     /// The key of the words the menu shows for it.
     pub(crate) name_key: &'static str,
     /// The key of the words the new folder is named with.
     pub(crate) folder_key: &'static str,
-    pub(crate) files: &'static [TemplateFile],
 }
 
-/// A page of one heading: the front page and the style file it names.
-static BLANK_FILES: [TemplateFile; 2] = [
-    TemplateFile {
-        path: "index.html",
-        text: "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>My page</title>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n<h1>My page</h1>\n<p>Change this text, then package the folder as a page.</p>\n</body>\n</html>\n",
-    },
-    TemplateFile {
-        path: "style.css",
-        text: "body {\n  font-family: system-ui, sans-serif;\n  max-width: 40rem;\n  margin: 3rem auto;\n  padding: 0 1rem;\n  line-height: 1.5;\n}\n",
-    },
+/// The templates, in the order the menu lists them (the order of the shared table).
+pub(crate) static OFFERS: [Offer; 9] = [
+    Offer { template: "static", name_key: "azdrive-template-static", folder_key: "azdrive-template-static-folder" },
+    Offer { template: "spa", name_key: "azdrive-template-spa", folder_key: "azdrive-template-spa-folder" },
+    Offer { template: "astro", name_key: "azdrive-template-astro", folder_key: "azdrive-template-astro-folder" },
+    Offer { template: "svelte", name_key: "azdrive-template-svelte", folder_key: "azdrive-template-svelte-folder" },
+    Offer { template: "next", name_key: "azdrive-template-next", folder_key: "azdrive-template-next-folder" },
+    Offer { template: "remix", name_key: "azdrive-template-remix", folder_key: "azdrive-template-remix-folder" },
+    Offer { template: "gatsby", name_key: "azdrive-template-gatsby", folder_key: "azdrive-template-gatsby-folder" },
+    Offer { template: "angular", name_key: "azdrive-template-angular", folder_key: "azdrive-template-angular-folder" },
+    Offer { template: "az-app", name_key: "azdrive-template-az-app", folder_key: "azdrive-template-az-app-folder" },
 ];
-
-/// The templates, in the order the menu lists them.
-pub(crate) static TEMPLATES: [Template; 1] = [Template {
-    name_key: "azdrive-template-blank",
-    folder_key: "azdrive-template-blank-folder",
-    files: &BLANK_FILES,
-}];
 
 /// Why a template cannot be made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,22 +51,48 @@ pub(crate) enum Refused {
     Malformed(&'static str),
 }
 
+/// A template that was checked: its row and its entry of the shared table.
+pub(crate) struct Chosen {
+    pub(crate) offer: &'static Offer,
+    pub(crate) template: &'static Template,
+}
+
 /// The template number `index`.
 ///
 /// # Errors
 ///
-/// [`Refused::Unknown`] for a number that is none, [`Refused::Malformed`] for a row that is over a cap.
-pub(crate) fn template(index: usize) -> Result<&'static Template, Refused> {
-    let template = TEMPLATES.get(index).ok_or(Refused::Unknown(index))?;
-    check(template.files).map(|()| template)
+/// [`Refused::Unknown`] for a number that is none, [`Refused::Malformed`] for a row that names no template of the table or one that
+/// needs the app runner, or whose files are over a cap.
+pub(crate) fn template(index: usize) -> Result<Chosen, Refused> {
+    let offer = OFFERS.get(index).ok_or(Refused::Unknown(index))?;
+    let template = templates::find(offer.template).ok_or(Refused::Malformed("a template that the table does not have"))?;
+    if template.needs_runner {
+        return Err(Refused::Malformed("a template that needs the app runner of a proxy"));
+    }
+    let sizes: Vec<(&str, usize)> = template.files.iter().map(|file| (file.path, file.text.len())).collect();
+    check(&sizes)?;
+    Ok(Chosen { offer, template })
 }
 
-/// Whether the files of a row are within the caps and their paths are plain.
-fn check(files: &[TemplateFile]) -> Result<(), Refused> {
+/// The files of a template for a new folder called `folder_name`: the path of each and its text, with the title and the example
+/// host of the folder filled in.
+///
+/// # Errors
+///
+/// [`Refused::Malformed`] for a file that is over a cap or has a path a page cannot hold, after the text is filled in.
+pub(crate) fn files(chosen: &Chosen, folder_name: &str) -> Result<Vec<(String, String)>, Refused> {
+    let files = templates::render(chosen.template, folder_name);
+    let sizes: Vec<(&str, usize)> = files.iter().map(|(path, text)| (path.as_str(), text.len())).collect();
+    check(&sizes)?;
+    Ok(files)
+}
+
+/// Whether the files of a row, by their paths and sizes, are within the caps and have plain paths.
+fn check(files: &[(&str, usize)]) -> Result<(), Refused> {
     if files.len() > MAX_FILES {
         return Err(Refused::Malformed("more files than a template may have"));
     }
-    files.iter().try_for_each(|file| check_file(file.path, file.text.len()))
+    files.iter().try_for_each(|&(path, bytes)| check_file(path, bytes))
 }
 
 /// Whether one file of a row, by its path and its size, is within the caps and has a plain path.

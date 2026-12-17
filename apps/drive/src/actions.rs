@@ -105,7 +105,7 @@ pub(crate) enum Action {
     NewFromTemplate(usize),
     /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
     PackageAsPage,
-    /// `/deploy [proxy] [site]`: the same, and the file goes where the proxy follows.
+    /// `/deploy [proxy]`: the same, and the file goes where the proxy follows.
     Deploy(String),
     Download,
     Upload,
@@ -3314,12 +3314,12 @@ fn zip_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
 
 /// New folder from template: the files of template `index` in a new folder of the open folder, by the drive's own calls.
 fn new_from_template(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, index: usize) {
-    let Ok(template) = page_templates::template(index) else {
+    let Ok(chosen) = page_templates::template(index) else {
         s.error(Text::key("azdrive-page-template-failed"));
         return;
     };
     let taken: Vec<String> = s.entries.iter().map(|e| e.name.to_lowercase()).collect();
-    let name = fileops::new_name(&t(template.folder_key), &|n: &str| taken.contains(&n.to_lowercase()));
+    let name = fileops::new_name(&t(chosen.offer.folder_key), &|n: &str| taken.contains(&n.to_lowercase()));
     let key = format!("{}{name}/", s.prefix());
     let Some(drive) = open_current(s) else {
         return;
@@ -3346,8 +3346,8 @@ fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static str> {
 /// Package as page and `/deploy`: the folder as one `.sdt` file for a proxy of azproxy. With `deploy` the file goes where the
 /// proxy follows; else it stays next to the folder.
 fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, deploy: bool, args: &str) {
-    let (proxy, site) = match page_deploy::words_of(args) {
-        Ok(words) => words,
+    let proxy = match page_deploy::words_of(args) {
+        Ok(word) => word,
         Err(phrase) => {
             s.error(phrase);
             return;
@@ -3368,7 +3368,7 @@ fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, de
         .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.entry.azlin().is_some()))
         .collect();
     let name = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_string());
-    let ask = page_deploy::Ask { home, folder, drive_root, drives, deploy, proxy, site };
+    let ask = page_deploy::Ask { home, folder, drive_root, drives, deploy, proxy };
     // The plan reads the few small record files of azproxy; it is made here because the drive an upload goes into is opened here.
     let plan = match page_deploy::plan(&ask) {
         Ok(plan) => plan,
@@ -3696,11 +3696,11 @@ fn new_items(app: &RefAny) -> Vec<MenuItem> {
 
 /// "New folder from template": its entry lists the templates, one entry each (at most [`page_templates::MAX_TEMPLATES`]).
 fn template_menu(app: &RefAny) -> MenuItem {
-    let templates: Vec<MenuItem> = page_templates::TEMPLATES
+    let templates: Vec<MenuItem> = page_templates::OFFERS
         .iter()
         .take(page_templates::MAX_TEMPLATES)
         .enumerate()
-        .map(|(index, template)| menu_item(app, template.name_key, Action::NewFromTemplate(index), false))
+        .map(|(index, offer)| menu_item(app, offer.name_key, Action::NewFromTemplate(index), false))
         .collect();
     MenuItem::String(StringMenuItem::create(label("azdrive-menu-new-from-template")).with_children(templates))
 }
