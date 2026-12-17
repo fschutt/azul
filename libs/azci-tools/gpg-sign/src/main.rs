@@ -165,13 +165,50 @@ fn parse(args: &[String]) -> std::result::Result<Asked, String> {
     Ok(asked)
 }
 
+/// A limit on what the program reads into memory: the number of bytes and the kind of input it is.
+struct Cap {
+    bytes: u64,
+    what: &'static str,
+}
+
+/// A key as text or file (an armored RSA key with its subkeys needs about 10 KiB).
+static KEY_INPUT: Cap = Cap { bytes: 1 << 20, what: "a key" };
+/// The key file of the folder: the keys of one CI job.
+static KEY_FILE: Cap = Cap { bytes: 4 << 20, what: "the key file of the folder" };
+/// The data of a signature: a Release or repomd file is far below this.
+static SIGN_INPUT: Cap = Cap { bytes: 256 << 20, what: "data to sign" };
+
+/// The message about an input over its limit: `source`, the limit and the kind of input.
+fn too_long(cap: &Cap, source: &str) -> String {
+    format!("{source} is longer than {} bytes, the limit of this tool for {}", cap.bytes, cap.what)
+}
+
+/// The bytes of `reader` up to the limit; one more byte than the limit is an error that names the limit.
+fn read_capped(reader: &mut dyn Read, cap: &Cap, source: &str) -> std::result::Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    reader.take(cap.bytes + 1).read_to_end(&mut data).map_err(|e| format!("{source}: {e}"))?;
+    if data.len() as u64 > cap.bytes {
+        return Err(too_long(cap, source));
+    }
+    Ok(data)
+}
+
+/// The bytes of the file at `path` up to the limit; the length of the file is compared first, so a file over the limit is not read.
+fn read_file_capped(path: &Path, cap: &Cap, shown: &str) -> std::result::Result<Vec<u8>, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("cannot open {shown}: {e}"))?;
+    if file.metadata().is_ok_and(|m| m.len() > cap.bytes) {
+        return Err(too_long(cap, shown));
+    }
+    read_capped(&mut file, cap, shown)
+}
+
 /// The keys of the folder.
 fn read_keyring(home: &Path) -> Result<Vec<Cert>> {
     let path = home.join(KEYRING);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let bytes = fs::read(&path)?;
+    let bytes = read_file_capped(&path, &KEY_FILE, &path.display().to_string()).map_err(anyhow_message)?;
     let certs: Result<Vec<Cert>> = CertParser::from_bytes(&bytes)?.collect();
     certs
 }
@@ -348,14 +385,13 @@ fn write_output(path: &str, bytes: &[u8], yes: bool, place: &Place) -> std::resu
     fs::write(&opened, bytes).map_err(|e| format!("gpg: cannot write {path}: {e}"))
 }
 
-/// The input of a verb: the file (opened through `place`), or standard input for `-` and for no file.
-fn read_input(file: Option<&String>, stdin: &mut dyn Read, place: &Place) -> std::result::Result<Vec<u8>, String> {
-    let mut data = Vec::new();
+/// The input of a verb up to the limit `cap`: the file (opened through `place`), or standard input for `-` and for no file.
+fn read_input(file: Option<&String>, stdin: &mut dyn Read, place: &Place, cap: &Cap) -> std::result::Result<Vec<u8>, String> {
     match file.map(String::as_str) {
-        None | Some("-") => stdin.read_to_end(&mut data).map(|_| ()).map_err(|e| format!("gpg: standard input: {e}"))?,
-        Some(path) => data = fs::read(place.open_path(path)).map_err(|e| format!("gpg: cannot open {path}: {e}"))?,
+        None | Some("-") => read_capped(stdin, cap, "standard input"),
+        Some(path) => read_file_capped(&place.open_path(path), cap, path),
     }
-    Ok(data)
+    .map_err(|e| format!("gpg: {e}"))
 }
 
 /// What the program does in the surroundings of the process.
@@ -371,13 +407,13 @@ fn run_in(args: &[String], stdin: &mut dyn Read, place: &Place) -> std::result::
         Some("version") => Ok(version_line()),
         Some("help") | None => Ok(help()),
         Some("import") => {
-            let input = read_input(asked.files.first(), stdin, place)?;
+            let input = read_input(asked.files.first(), stdin, place, &KEY_INPUT)?;
             let lines = import(&place.home_of(&asked), &input).map_err(fail)?;
             Ok(format!("gpg: imported {}", lines.join("; ")))
         }
         Some(verb @ ("detach-sign" | "clearsign")) => {
             let file = asked.files.first();
-            let data = read_input(file, stdin, place)?;
+            let data = read_input(file, stdin, place, &SIGN_INPUT)?;
             let certs = read_keyring(&place.home_of(&asked)).map_err(fail)?;
             let user = asked.local_user.as_deref();
             let (bytes, suffix) = if verb == "clearsign" {

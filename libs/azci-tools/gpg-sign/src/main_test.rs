@@ -387,3 +387,30 @@ fn a_local_user_with_0x_names_the_key_and_a_user_that_matches_no_key_is_named() 
     let why = run(&args, &mut io::empty()).unwrap_err();
     assert!(why.contains("has no secret key for signing"), "{why}");
 }
+
+#[test]
+fn an_input_over_its_limit_is_named_with_the_limit_and_what_is_at_the_limit_is_read() {
+    let small = Cap { bytes: 4, what: "a test input" };
+    assert_eq!(read_capped(&mut "abcd".as_bytes(), &small, "standard input").unwrap(), b"abcd");
+    let why = read_capped(&mut "abcde".as_bytes(), &small, "standard input").unwrap_err();
+    assert!(why.contains("standard input is longer than 4 bytes") && why.contains("a test input"), "{why}");
+    // the limits of the three kinds of input
+    assert_eq!((KEY_INPUT.bytes, KEY_FILE.bytes, SIGN_INPUT.bytes), (1 << 20, 4 << 20, 256 << 20));
+    // a key on standard input over its limit stops the import before any parse
+    let home = folder("limits");
+    let keys = home.join("keys");
+    let args = strings(&["--import", "--homedir", keys.to_str().unwrap()]);
+    let why = run(&args, &mut io::repeat(b'a')).unwrap_err();
+    assert!(why.contains("longer than 1048576 bytes") && why.contains("a key"), "{why}");
+    assert!(!keys.join(KEYRING).exists());
+    // a file to sign and a key file over their limits: sparse files of one byte more
+    let release = home.join("Release");
+    fs::File::create(&release).unwrap().set_len(SIGN_INPUT.bytes + 1).unwrap();
+    let args = strings(&["--batch", "--detach-sign", "--homedir", keys.to_str().unwrap(), release.to_str().unwrap()]);
+    let why = run(&args, &mut io::empty()).unwrap_err();
+    assert!(why.contains("Release is longer than 268435456 bytes") && why.contains("data to sign"), "{why}");
+    fs::create_dir_all(&keys).unwrap();
+    fs::File::create(keys.join(KEYRING)).unwrap().set_len(KEY_FILE.bytes + 1).unwrap();
+    let why = run(&strings(&["--export", "--homedir", keys.to_str().unwrap()]), &mut io::empty()).unwrap_err();
+    assert!(why.contains("longer than 4194304 bytes") && why.contains("the key file of the folder"), "{why}");
+}
