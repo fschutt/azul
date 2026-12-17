@@ -172,10 +172,7 @@ fn area_file(cache: &Path, name: &str) -> PathBuf {
 /// The file cannot be written.
 pub fn pin(cache: &Path, area: &OfflineArea) -> Result<PathBuf, String> {
     let path = area_file(cache, &area.name);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(&path, area.to_json()).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::private_fs::write(&path, area.to_json().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 

@@ -219,7 +219,7 @@ impl ResponseCache {
     /// Writes the answer's file whole or not at all: into a temporary file, then renamed over
     /// the old one, so a reader never sees half an answer.
     fn write_file(dir: &Path, key: &str, entry: &Entry) {
-        if std::fs::create_dir_all(dir).is_err() {
+        if crate::private_fs::make_dirs(dir).is_err() {
             return;
         }
         let path = Self::file_of(dir, key);
@@ -230,7 +230,7 @@ impl ResponseCache {
         bytes.push(b'\n');
         bytes.extend_from_slice(&entry.body);
         let part = path.with_extension(format!("part{}", std::process::id()));
-        if std::fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &path).is_err() {
+        if crate::private_fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &path).is_err() {
             let _ = std::fs::remove_file(&part);
         }
     }
