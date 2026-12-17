@@ -375,9 +375,15 @@ pub fn hidden(values: &Values) -> Vec<String> {
 }
 
 pub fn mask(text: &[u8], hidden: &[String]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
+    mask_front(text, hidden, text.len()).0
+}
+
+/// Blanks the front of `text` and tells how far it got. A secret that starts before `upto` is blanked whole, also when it ends
+/// behind `upto`; the bytes from the returned position on wait for the next piece of the line.
+fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(upto);
     let mut at = 0;
-    while at < text.len() {
+    while at < upto {
         match hidden.iter().find(|h| text[at..].starts_with(h.as_bytes())) {
             Some(found) => {
                 out.extend_from_slice(b"***");
@@ -389,7 +395,7 @@ pub fn mask(text: &[u8], hidden: &[String]) -> Vec<u8> {
             }
         }
     }
-    out
+    (out, at)
 }
 
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
@@ -404,14 +410,18 @@ pub fn relay(
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         let (mut written, mut cut) = (0u64, false);
-        // a line without end is cut at 1 MB
-        while (&mut from)
-            .take(1 << 20)
-            .read_until(b'\n', &mut line)
-            .is_ok_and(|n| n > 0)
-        {
-            if !cut {
-                let masked = mask(&line, &hidden);
+        // A line that runs on is read in pieces of 1 MiB. The last bytes of a piece (one less than the longest secret) stay in
+        // `line` and are masked together with the next piece, so that a secret across the cut is blanked whole.
+        let held = hidden.iter().map(String::len).max().unwrap_or(1).saturating_sub(1);
+        loop {
+            let got = (&mut from).take(1 << 20).read_until(b'\n', &mut line).unwrap_or(0);
+            let whole = got == 0 || line.ends_with(b"\n");
+            if cut {
+                line.clear();
+            } else {
+                let upto = if whole { line.len() } else { line.len().saturating_sub(held) };
+                let (masked, done) = mask_front(&line, &hidden, upto);
+                line.drain(..done);
                 match cap {
                     Some((most, trace_cut)) if written + masked.len() as u64 > most => {
                         cut = true;
@@ -423,7 +433,9 @@ pub fn relay(
                     }
                 }
             }
-            line.clear();
+            if got == 0 {
+                break;
+            }
         }
     })
 }
