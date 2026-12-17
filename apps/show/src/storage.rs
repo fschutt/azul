@@ -400,6 +400,11 @@ pub fn media_of(deck: &Deck) -> Vec<String> {
     }
     let mut out = Vec::new();
     for slide in &deck.slides {
+        if let Some(background) = &slide.background_image {
+            if !background.media.is_empty() && !out.contains(&background.media) {
+                out.push(background.media.clone());
+            }
+        }
         for e in &slide.elements {
             walk(e, &mut out);
         }

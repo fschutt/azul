@@ -193,7 +193,8 @@ impl Out<'_> {
             ElementKind::Table { rows, header } => Some(at(p::ShapeKind::Table { rows: rows.clone(), header: *header })),
             // a chart has no engine in the app yet: its title is what the file keeps
             ElementKind::Chart { title, .. } => Some(at(p::ShapeKind::Text(self.text(&TextBody::plain(title, 36.0), false)))),
-            ElementKind::Video { .. } => None,
+            // a video and a block of another document have no place in a PowerPoint file
+            ElementKind::Video { .. } | ElementKind::Embed { .. } => None,
             ElementKind::Group { children } => {
                 let kids = children.iter().filter_map(|c| self.shape(c, roles)).collect();
                 Some(at(p::ShapeKind::Group(kids)))
@@ -315,6 +316,7 @@ pub fn from_office(deck_in: &p::Deck, id: &str, mint_name: &mut dyn FnMut() -> S
             layout,
             elements,
             background: slide_in.background.map(|c| Background::Solid { color: unrgb(c) }).filter(|b| *b != Background::Solid { color: deck.theme.colors.background }),
+            background_image: None,
             notes: slide_in.notes.chars().take(limits::MAX_NOTES_CHARS).collect(),
             transition,
             hidden: slide_in.hidden,

@@ -578,6 +578,13 @@ fn element_posed(deck: &Deck, slide: &Slide, element: &Element, opts: &RenderOpt
                 (96.0 * scale).max(6.0)
             ))
             .with_child(Dom::create_icon("play_circle")),
+        ElementKind::Embed { .. } => node
+            .with_css(format!(
+                "{css} background: #f4f4f4; border: 2px dashed #9a9a9a; display: flex; align-items: center; \
+                 justify-content: center; color: #5a5a5a; font-size: {:.1}px;",
+                (96.0 * scale).max(6.0)
+            ))
+            .with_child(Dom::create_icon("description")),
         ElementKind::Group { children } => {
             // The members keep their own frames in slide units: inside the
             // group's box they are drawn relative to its corner.

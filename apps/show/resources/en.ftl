@@ -283,6 +283,7 @@ azshow-undo = Undo
 azshow-ungroup = Ungroup
 azshow-variants = Variants
 azshow-video = Video
+azshow-embed = Document
 azshow-window = Window
 azshow-zoom = Zoom
 azshow-zoom-in = Zoom In

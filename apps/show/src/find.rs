@@ -142,7 +142,7 @@ fn texts_of(e: &Element, out: &mut Vec<String>) {
                 texts_of(c, out);
             }
         }
-        ElementKind::Image { .. } | ElementKind::Video { .. } => {}
+        ElementKind::Image { .. } | ElementKind::Video { .. } | ElementKind::Embed { .. } => {}
     }
 }
 
@@ -181,7 +181,7 @@ fn replace_texts(e: &mut Element, needle: &str, replacement: &str, how: TextMatc
                 changed |= replace_texts(c, needle, replacement, how);
             }
         }
-        ElementKind::Image { .. } | ElementKind::Video { .. } => {}
+        ElementKind::Image { .. } | ElementKind::Video { .. } | ElementKind::Embed { .. } => {}
     }
     changed
 }

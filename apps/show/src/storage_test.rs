@@ -377,3 +377,17 @@ fn the_showcase_file_is_a_deck_the_model_keeps_whole() {
     let kept_json = serde_json::to_value(&deck).expect("the model's JSON");
     assert_eq!(kept(&file_json, &kept_json), Ok(()));
 }
+
+#[test]
+fn the_media_of_a_deck_lists_the_background_picture_once() {
+    let mut deck = deck_with_pictures("d", &["media/a.png"]);
+    deck.slides[0].background_image = Some(crate::model::BackgroundImage {
+        media: String::from("media/a.png"),
+        fit: ImageFit::Cover,
+    });
+    deck.slides[1].background_image = Some(crate::model::BackgroundImage {
+        media: String::from("media/bg.png"),
+        fit: ImageFit::Cover,
+    });
+    assert_eq!(media_of(&deck), vec![String::from("media/a.png"), String::from("media/bg.png")]);
+}

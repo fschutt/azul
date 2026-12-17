@@ -15,8 +15,12 @@ use serde::{Deserialize, Serialize};
 
 /// The `format` of a deck file.
 pub const DECK_FORMAT: &str = "azshow.deck";
-/// The newest `version` of a deck file this app reads and writes.
-pub const DECK_VERSION: u32 = 1;
+/// The newest `version` of a deck file this app reads.
+pub const DECK_VERSION: u32 = 2;
+/// The `version` of a deck that holds nothing only version 2 has (what [`Deck::new`] makes). A deck
+/// is written as version 2 as soon as it holds an anchor, a pinned element, an embedded block or
+/// a background picture ([`Deck::required_version`]); an older app then says why it does not open it.
+pub const DECK_BASE_VERSION: u32 = 1;
 /// Every slide is this tall, in slide units; the width follows the size.
 pub const SLIDE_HEIGHT: f32 = 1080.0;
 
@@ -625,8 +629,76 @@ pub enum ElementKind {
     Chart { chart: ChartKind, title: String },
     /// A video placeholder: `media` is its key under the deck's folder.
     Video { media: String },
+    /// A block of another Az document (a Writer document by its id): `app` names the app
+    /// (`writer`), `key` the document in that app's data folder. Version 2 of the file.
+    Embed { app: String, key: String },
     /// A group: its children keep their own frames, in slide units.
     Group { children: Vec<Element> },
+}
+
+/// The kinds of thing that stand anchored in the text of a slide (the bubbles of the flow view): a
+/// picture, a chart, a table, a video, a block of another document. A bubble's options card has
+/// one switch for it ([`Element::switch_kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectKind {
+    Image,
+    Chart,
+    Table,
+    Video,
+    Embed,
+}
+
+impl ObjectKind {
+    pub const ALL: [ObjectKind; 5] = [Self::Image, Self::Chart, Self::Table, Self::Video, Self::Embed];
+
+    /// The payload of a new element of this kind: empty, with the values a new one gets.
+    #[must_use]
+    pub fn empty(self) -> ElementKind {
+        match self {
+            Self::Image => ElementKind::Image {
+                media: String::new(),
+                fit: ImageFit::default(),
+            },
+            Self::Chart => ElementKind::Chart {
+                chart: ChartKind::Bar,
+                title: String::new(),
+            },
+            Self::Table => ElementKind::Table {
+                rows: vec![vec![String::new(); 2]; 2],
+                header: true,
+            },
+            Self::Video => ElementKind::Video { media: String::new() },
+            Self::Embed => ElementKind::Embed {
+                app: String::from("writer"),
+                key: String::new(),
+            },
+        }
+    }
+}
+
+/// Where an element stands in the text of its slide: after `after_paragraph` paragraphs of the
+/// text placeholder with `role` (0 = before the first paragraph, a number past the last = at the
+/// end). An anchored element's frame comes from the layout and the anchor, until it is pinned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Anchor {
+    pub role: PlaceholderRole,
+    pub after_paragraph: usize,
+}
+
+/// A picture behind a slide's colour or gradient: `media` is its key under the deck's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundImage {
+    pub media: String,
+    #[serde(default = "BackgroundImage::default_fit")]
+    pub fit: ImageFit,
+}
+
+impl BackgroundImage {
+    /// A background picture covers the slide.
+    const fn default_fit() -> ImageFit {
+        ImageFit::Cover
+    }
 }
 
 /// An animation effect: entrance, emphasis or exit.
@@ -709,6 +781,15 @@ pub struct Element {
     pub placeholder: Option<PlaceholderRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<Animation>,
+    /// Where the element stands in the slide's text; `None` = a free element (a drawn shape, a
+    /// text box, everything read from a PowerPoint file). Version 2 of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+    /// An anchored element's frame is made from the layout and the anchor and made again when the
+    /// template or the layout changes; a pinned one was placed by hand and keeps its frame. A free
+    /// element is always where its frame says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 impl Element {
@@ -720,7 +801,59 @@ impl Element {
             kind,
             placeholder: None,
             animation: None,
+            anchor: None,
+            pinned: false,
         }
+    }
+
+    /// What kind of anchored thing the element is: `None` for text, shapes and groups.
+    #[must_use]
+    pub const fn object_kind(&self) -> Option<ObjectKind> {
+        match self.kind {
+            ElementKind::Image { .. } => Some(ObjectKind::Image),
+            ElementKind::Chart { .. } => Some(ObjectKind::Chart),
+            ElementKind::Table { .. } => Some(ObjectKind::Table),
+            ElementKind::Video { .. } => Some(ObjectKind::Video),
+            ElementKind::Embed { .. } => Some(ObjectKind::Embed),
+            ElementKind::Text { .. } | ElementKind::Shape { .. } | ElementKind::Group { .. } => None,
+        }
+    }
+
+    /// Makes the element another kind of object and keeps its id, anchor, pin, frame and
+    /// animation: the picture of an image becomes the video's file and back, everything else
+    /// starts empty (the options card of the new kind then asks for it). Returns whether it
+    /// changed: text, shapes and groups are no objects, and the kind it has already is no change.
+    pub fn switch_kind(&mut self, to: ObjectKind) -> bool {
+        let Some(from) = self.object_kind() else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let media = match &self.kind {
+            ElementKind::Image { media, .. } | ElementKind::Video { media } => media.clone(),
+            _ => String::new(),
+        };
+        self.kind = match to {
+            ObjectKind::Image if !media.is_empty() => ElementKind::Image {
+                media,
+                fit: ImageFit::default(),
+            },
+            ObjectKind::Video if !media.is_empty() => ElementKind::Video { media },
+            other => other.empty(),
+        };
+        true
+    }
+
+    /// Whether the element holds something only version 2 of the file has.
+    fn needs_version_2(&self) -> bool {
+        self.anchor.is_some()
+            || self.pinned
+            || match &self.kind {
+                ElementKind::Embed { .. } => true,
+                ElementKind::Group { children } => children.iter().any(Element::needs_version_2),
+                _ => false,
+            }
     }
 
     /// The text body, for a text box or a shape.
@@ -800,6 +933,7 @@ impl Element {
             ElementKind::Table { .. } => t("azshow-table"),
             ElementKind::Chart { .. } => t("azshow-name-chart"),
             ElementKind::Video { .. } => t("azshow-video"),
+            ElementKind::Embed { .. } => t("azshow-embed"),
             ElementKind::Group { children } => t_args("azshow-name-group", &[("count", Arg::from(children.len()))]),
         }
     }
@@ -1016,6 +1150,9 @@ pub struct Slide {
     pub elements: Vec<Element>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+    /// A picture over the slide's ground (Marp, Slidev and reveal.js write one). Version 2 of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image: Option<BackgroundImage>,
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
@@ -1051,6 +1188,7 @@ impl Slide {
             layout,
             elements,
             background: None,
+            background_image: None,
             notes: String::new(),
             transition: Transition::default(),
             hidden: false,
@@ -1243,6 +1381,7 @@ fn morph_signature(e: &Element) -> String {
         }
         ElementKind::Chart { chart, title } => format!("chart:{chart:?}:{title}"),
         ElementKind::Video { media } => format!("video:{media}"),
+        ElementKind::Embed { app, key } => format!("embed:{app}:{key}"),
         ElementKind::Group { children } => format!(
             "group:{}",
             children.iter().map(morph_signature).collect::<Vec<_>>().join("|")
@@ -1303,7 +1442,7 @@ impl Deck {
     pub fn new(id: &str, title: &str, theme: Theme, size: SlideSize) -> Self {
         let mut deck = Self {
             format: DECK_FORMAT.to_string(),
-            version: DECK_VERSION,
+            version: DECK_BASE_VERSION,
             id: id.to_string(),
             title: title.to_string(),
             size,
@@ -1526,24 +1665,52 @@ impl Deck {
             .find_map(|s| s.section.as_deref())
     }
 
-    /// `deck.json`.
+    /// The `version` the deck is written as: [`DECK_BASE_VERSION`] while it holds nothing only
+    /// version 2 has (an anchor, a pinned element, an embedded block, a background picture), else 2.
     #[must_use]
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default()
+    pub fn required_version(&self) -> u32 {
+        let uses_2 = self
+            .slides
+            .iter()
+            .any(|s| s.background_image.is_some() || s.elements.iter().any(Element::needs_version_2));
+        if uses_2 {
+            DECK_VERSION
+        } else {
+            DECK_BASE_VERSION
+        }
     }
 
-    /// Reads `deck.json`; a file of another format or a newer version is refused.
+    /// `deck.json`, as the version the deck's content needs (never an older one than the deck was
+    /// read as).
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let version = self.version.max(self.required_version());
+        match serde_json::to_value(self) {
+            Ok(mut value) => {
+                value["version"] = serde_json::Value::from(version);
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            }
+            Err(_) => String::new(),
+        }
+    }
+
+    /// Reads `deck.json`; a file of another format or a newer version is refused (before its
+    /// content is read, so an element this app does not know never hides the reason).
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let deck: Deck = serde_json::from_str(text).map_err(|e| format!("deck.json: {e}"))?;
-        if deck.format != DECK_FORMAT {
-            return Err(format!("not a deck file (format {:?})", deck.format));
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("deck.json: {e}"))?;
+        if let Some(format) = value.get("format").and_then(serde_json::Value::as_str) {
+            if format != DECK_FORMAT {
+                return Err(format!("not a deck file (format {format:?})"));
+            }
         }
-        if deck.version > DECK_VERSION {
-            return Err(format!(
-                "deck.json version {} is newer than this app reads ({DECK_VERSION})",
-                deck.version
-            ));
+        if let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) {
+            if version > u64::from(DECK_VERSION) {
+                return Err(format!(
+                    "deck.json version {version} is newer than this app reads ({DECK_VERSION})"
+                ));
+            }
         }
+        let deck: Deck = serde_json::from_value(value).map_err(|e| format!("deck.json: {e}"))?;
         // a file is what a stranger wrote: a deck with no slide has nothing to show (the editor
         // indexes the current slide), one with more than the cap is more than a person made
         if deck.slides.is_empty() {
