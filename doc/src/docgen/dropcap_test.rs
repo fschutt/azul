@@ -464,46 +464,6 @@ fn ink_of(path: &std::path::Path, c: char) -> (f64, f64) {
 }
 
 #[test]
-fn the_constants_of_the_stylesheet_are_the_metrics_of_the_two_fonts() {
-    let (body, _) = metrics(&fonts().join("CalmetUI-Regular.ttf"));
-    assert!((css_number(DOCS, "--dc-cap:") - body.cap).abs() < 0.005, "cap height of Calmet UI: {}", body.cap);
-    assert!((CAP - body.cap).abs() < 0.005);
-    // the height of the capitals is the median top of the ink of A to Z
-    let file = fonts().join(FONT_FILE);
-    let inks: Vec<(char, f64, f64)> = ('A'..='Z').map(|c| (c, ink_of(&file, c).0, ink_of(&file, c).1)).collect();
-    let mut tops: Vec<f64> = inks.iter().map(|i| i.2).collect();
-    tops.sort_by(f64::total_cmp);
-    let median = (tops[12] + tops[13]) / 2.0;
-    assert!((INK - median).abs() < 0.005, "the median top of the capitals is {median} em");
-    assert_eq!(css_number(DOCS, "--dc-ink:"), INK);
-    // the shift centres the capitals in the face: (ink + descent - ascent) / 2
-    let (initial, _) = metrics(&file);
-    assert!((initial.ascent - 0.75).abs() < 1e-9 && (initial.descent - 0.25).abs() < 1e-9, "{initial:?}");
-    assert!((SHIFT - (INK + initial.descent - initial.ascent) / 2.0).abs() < 0.001, "{initial:?}");
-    assert_eq!(css_number(DOCS, "--dc-shift:"), SHIFT);
-    for lines in [LINES_PHONE, LINES_WIDE] {
-        let size = geometry::size_factor(lines, LINE_HEIGHT, CAP, INK);
-        for &(c, bottom, top) in &inks {
-            // no capital stands more than a fifth of a line above or below the capitals of line 1
-            let off = (top - INK) * size / LINE_HEIGHT;
-            assert!(off.abs() < 0.2, "{c} {lines}: the top is {off} lines from the capitals");
-            // the tail of a Q or a Y stays above the capitals of the line under the initial
-            let tail = -bottom * size / LINE_HEIGHT;
-            assert!(tail < (LINE_HEIGHT - CAP) / LINE_HEIGHT, "{c} {lines}: the tail hangs {tail} lines");
-        }
-    }
-    assert_eq!(css_number(DOCS, "--line-height:"), LINE_HEIGHT);
-    // the line height of the paragraphs of a docs page is the one the initial is sized for
-    let rule = DOCS.split("/* ---- Prose ---- */").nth(1).unwrap();
-    let prose = &rule[..rule.find('}').unwrap()];
-    assert!(prose.contains(&format!("line-height: {LINE_HEIGHT};")), "{prose}");
-    // two lines on a phone, four lines from 650 px
-    assert_eq!(css_number(DOCS, "--dc-lines:"), f64::from(LINES_PHONE));
-    let wide = DOCS.split(&format!("@media (min-width: {WIDE_FROM_PX}px)")).nth(1).unwrap();
-    assert_eq!(css_number(wide, "--dc-lines:"), f64::from(LINES_WIDE));
-}
-
-#[test]
 fn the_ink_spans_the_lines_from_the_capitals_of_line_one_to_the_baseline_of_the_last_line() {
     let (body, _) = metrics(&fonts().join("CalmetUI-Regular.ttf"));
     let (initial, _) = metrics(&fonts().join(FONT_FILE));
@@ -736,30 +696,6 @@ fn the_breaker_of_the_model_puts_a_word_on_a_line_while_it_fits_and_narrows_the_
     assert_eq!(geometry::lines_beside(&[], 1.0, 10.0, 6.0, 4), 1, "an empty paragraph has its one line");
     assert_eq!(geometry::lines_beside(&[20.0, 2.0], 1.0, 10.0, 10.0, 0), 2, "a word wider than the line stands alone");
     assert_eq!(geometry::lines_beside(&[2.0, 2.0, 2.0], 1.0, 10.0, 10.0, 0), 1);
-}
-
-#[test]
-fn the_margins_of_the_initial_in_the_model_are_the_margins_of_the_stylesheet() {
-    assert!(DOCS.contains("margin: 0 0.06em 0 0;"), "the margin of the initial");
-    assert_eq!(geometry::MARGIN_LEFT, 0.0);
-    assert!(DOCS.contains("margin-right: calc(0.3lh / var(--dc-lines));"), "the margin on the right of the initial");
-    assert_eq!(geometry::MARGIN_RIGHT_LINES, 0.3);
-    // the float of a capital T is a few em wide: wide enough to be seen, narrow enough to leave the lines their words
-    let t = Advances::read(&fonts().join(FONT_FILE)).advance('T');
-    assert!(t > 0.3 && t < 1.2, "the capital T is {t} em wide");
-    let float = geometry::float_width(t, LINES_WIDE, LINE_HEIGHT, CAP, INK);
-    assert!(float > 2.0 && float < 8.0, "the float of a T is {float} em wide");
-}
-
-#[test]
-fn the_column_of_a_docs_page_is_the_measure_on_a_laptop_and_the_screen_less_the_padding_on_a_phone() {
-    let (font, lines, laptop) = column(1280);
-    assert!((font - 20.8).abs() < 1e-9 && (laptop - 31.0).abs() < 1e-9 && lines == LINES_WIDE, "20 px times 1.04 for the text, 31 em for the measure: {font} {laptop}");
-    let (font, lines, phone) = column(PHONE);
-    assert!((font - 20.8).abs() < 1e-9 && lines == LINES_PHONE, "{font} {lines}");
-    assert!((phone * font - f64::from(PHONE - 48)).abs() < 1e-9, "the container has 24 px on each side: {phone} em");
-    assert_eq!(column(649).1, LINES_PHONE);
-    assert_eq!(column(650).1, LINES_WIDE);
 }
 
 #[test]

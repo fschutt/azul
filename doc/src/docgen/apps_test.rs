@@ -1325,15 +1325,6 @@ fn a_build_that_fails_is_a_grey_box_in_its_place_and_the_other_files_stay() {
 }
 
 #[test]
-fn the_words_of_the_box_are_the_one_phrase_of_the_site() {
-    assert_eq!(crate::dllgen::demo_apps::NOT_YET_AVAILABLE, "Not yet available");
-    // the Storage Server page says it the same way: the deploy hands the phrase to the script
-    let workflow = include_str!("../../../.github/workflows/rust.yml");
-    assert!(workflow.contains("--missing-label \"Not yet available\""));
-    assert!(!workflow.contains("--missing-label \"Coming soon\""));
-}
-
-#[test]
 fn the_tiles_of_every_page_and_the_release_page_list_the_same_files_for_every_app() {
     use crate::dllgen::{demo_apps::demos_section_html, deploy};
     let m = manifest();

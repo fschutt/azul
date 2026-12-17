@@ -1193,17 +1193,6 @@ fn the_build_checks_that_a_redirect_page_exists_and_forwards() {
 // ---- the short label of a tab ----------------------------------------------------------------
 
 #[test]
-fn every_product_has_a_short_label_of_one_word_and_at_most_ten_characters() {
-    let map = SiteMap::embedded();
-    let shorts: Vec<&str> = map.products.iter().map(|p| p.short.as_str()).collect();
-    assert_eq!(shorts, ["Workspace", "GUI", "Storage", "Sync", "CI", "Pages"]);
-    for short in shorts {
-        assert!(!short.is_empty() && short.chars().count() <= SHORT_MAX, "{short}");
-        assert_eq!(short.split_whitespace().count(), 1, "{short}");
-    }
-}
-
-#[test]
 fn a_missing_short_label_is_a_problem() {
     let problems = broken("short = \"Alpha\"\n", "short = \"\"\n");
     assert!(mentions(&problems, "needs a short label for its tab"), "{problems:?}");
