@@ -45,7 +45,7 @@ fn unpack(packed: &[u8]) -> Vec<u8> {
 
 /// Registers Calmet UI's faces on the app's `config`, before the app runs:
 /// every window then draws a text whose stack names [`FAMILY`] in it.
-#[cfg(feature = "azul")]
+#[cfg(any(feature = "azul", feature = "azul-static"))]
 pub fn register(config: &mut azul::prelude::AppConfig) {
     for face in faces().iter().filter(|face| !face.is_empty()) {
         config.add_font(FAMILY, face.clone());
@@ -55,7 +55,7 @@ pub fn register(config: &mut azul::prelude::AppConfig) {
 /// Makes Calmet UI the typeface of the app: [`register`] its faces and set the theme's text, the words and the capitals of the
 /// widgets, in [`STACK`] (`AppConfig::set_theme_font`). Every Azlin app calls it once on its configuration; the framework keeps its own
 /// default.
-#[cfg(feature = "azul")]
+#[cfg(any(feature = "azul", feature = "azul-static"))]
 pub fn use_as_default(config: &mut azul::prelude::AppConfig) {
     register(config);
     config.set_theme_font(azul::str::String::from(STACK));

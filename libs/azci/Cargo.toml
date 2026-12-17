@@ -16,7 +16,7 @@ default = ["gui", "metrics-db"]
 # The window, and with it the system keyring. A headless build (--no-default-features) has
 # the command line only, without azul: it runs jobs and gets their secrets from the machine
 # that sends them.
-gui = ["dep:azul", "dep:azlin-start-mode", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
+gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
 # The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
@@ -81,6 +81,8 @@ azlin-password-core = { path = "../../libs/password-core", optional = true }
 # Both are the ones the other apps use. The window's build only: a node has no keyring.
 azlin-storage = { path = "../../libs/storage", optional = true }
 azlin-storage-azul = { path = "../../libs/storage-azul", optional = true }
+# Calmet UI, the typeface of every Azlin app, on the statically linked azul.
+azlin-fonts-calmet = { path = "../../libs/fonts-calmet", features = ["azul-static"], optional = true }
 # Linked statically: AzCI is one file to download.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "logging", "a11y", "link-static"], optional = true }
 

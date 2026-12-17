@@ -23,6 +23,8 @@ default = []
 # `register(&mut AppConfig)` for an app (AzDrive). Without it the crate is the bytes alone,
 # which the engine's own tests take (azul-layout's dev-dependency).
 azul = ["dep:azul", "azul/link-dynamic"]
+# The same on a program that links azul statically (AzCI: one file to download).
+azul-static = ["dep:azul", "azul/link-static"]
 
 [lib]
 name = "azul_fonts_calmet"

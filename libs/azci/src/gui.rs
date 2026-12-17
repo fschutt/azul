@@ -490,7 +490,9 @@ pub fn open(store: Store) {
         notify,
     };
     ui.refresh(true);
-    let app = App::create(RefAny::new(ui), AppConfig::create().with_theme("flora"));
+    let mut config = AppConfig::create().with_theme("flora");
+    azul_fonts_calmet::use_as_default(&mut config);
+    let app = App::create(RefAny::new(ui), config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "AzCI".into();
     window.window_state.size.dimensions = LogicalSize::create(1040.0, 700.0);

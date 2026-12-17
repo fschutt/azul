@@ -151,6 +151,7 @@ pub fn run_sim(args: Vec<String>) {
     root.sim = Some(extras);
     let mut data = RefAny::new(root);
     let mut config = AppConfig::create();
+    azul_fonts_calmet::use_as_default(&mut config);
     config.set_mode(azul::option::OptionDarkLightMode::Some(azul::css::DarkLightMode::Dark));
     let app = App::create(data.clone(), config);
     // the screen the window opens on: the phone is drawn as big as it has room for
