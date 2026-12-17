@@ -442,27 +442,31 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     Ok(Pool { epoch: serial, issued_s, signers })
 }
 
-/// Checks a pool list as the release check does (the bytes of the file, its detached signature, the release key, domain
-/// `azlin-install-manifest v1`, suite 3 and post-quantum) and then reads it. No field is read from an unverified file.
-pub fn verify_pool_list(text: &[u8], signature: &[u8], release: &VerifyKeys, least_serial: u64) -> Result<Pool, String> {
-    if text.len() > MOST_POOL_LIST_BYTES {
-        return Err(format!("the pool list is {} bytes (at most {MOST_POOL_LIST_BYTES})", text.len()));
+/// Checks a text of the release as the release check does (the bytes of the file, its detached signature, the release key, domain
+/// `azlin-install-manifest v1`, suite 3 and post-quantum). `what` names the text in the messages (`pool list`, `tools list`); the label
+/// in the first line of the text, which tells the kinds of text apart, is for the reader of the kind.
+pub fn verify_release_text(what: &str, text: &[u8], signature: &[u8], release: &VerifyKeys, most_text: usize) -> Result<(), String> {
+    if text.len() > most_text {
+        return Err(format!("the {what} is {} bytes (at most {most_text})", text.len()));
     }
     if signature.len() > MOST_SIG_BYTES {
-        return Err(format!("the signature of the pool list is {} bytes (at most {MOST_SIG_BYTES})", signature.len()));
+        return Err(format!("the signature of the {what} is {} bytes (at most {MOST_SIG_BYTES})", signature.len()));
     }
     let policy = Policy::strongest();
-    let set = SigSet::from_bytes(signature, &policy.limits).map_err(|e| format!("the signature of the pool list is malformed: {e}"))?;
+    let set = SigSet::from_bytes(signature, &policy.limits).map_err(|e| format!("the signature of the {what} is malformed: {e}"))?;
     if set.suite != SUITE {
-        return Err(format!("the signature of the pool list is under suite {}, the release key is suite {}", set.suite.0, SUITE.0));
+        return Err(format!("the signature of the {what} is under suite {}, the release key is suite {}", set.suite.0, SUITE.0));
     }
     match sig::verify(&policy, release, DOMAIN_POOL, text, &set) {
-        sig::Verdict::Verified(v) if v.suite == SUITE && v.post_quantum => {}
-        sig::Verdict::Verified(_) => return Err("the pool list verified, but not under the post-quantum suite 3".to_string()),
-        sig::Verdict::Unverified(failure) => {
-            return Err(format!("the pool list is not signed by the release key {} ({:?})", release.bundle_id().to_hex(), failure.reason));
-        }
+        sig::Verdict::Verified(v) if v.suite == SUITE && v.post_quantum => Ok(()),
+        sig::Verdict::Verified(_) => Err(format!("the {what} verified, but not under the post-quantum suite 3")),
+        sig::Verdict::Unverified(failure) => Err(format!("the {what} is not signed by the release key {} ({:?})", release.bundle_id().to_hex(), failure.reason)),
     }
+}
+
+/// Checks a pool list with [`verify_release_text`] and then reads it. Every field is read from a verified file.
+pub fn verify_pool_list(text: &[u8], signature: &[u8], release: &VerifyKeys, least_serial: u64) -> Result<Pool, String> {
+    verify_release_text("pool list", text, signature, release, MOST_POOL_LIST_BYTES)?;
     parse_pool_list_text(text, least_serial)
 }
 
