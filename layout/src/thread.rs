@@ -1076,12 +1076,18 @@ pub extern "C" fn create_thread_libstd(
     writeback_data: RefAny,
     callback: ThreadCallback,
 ) -> Thread {
-    build_thread(
-        thread_initialize_data,
-        writeback_data,
-        callback,
-        |job| Some(thread::spawn(job)),
-    )
+    // The OS thread carries the address of its callback in its name, so a diagnostic about a
+    // worker that did not stop (`StoppingWorkers::join_all_within`), a debugger and `ps` say which
+    // worker it is.
+    let name = alloc::format!("azul-worker-{:x}", callback.cb as usize);
+    build_thread(thread_initialize_data, writeback_data, callback, |job| {
+        Some(
+            thread::Builder::new()
+                .name(name)
+                .spawn(job)
+                .expect("the OS refused a thread for the worker"),
+        )
+    })
 }
 
 /// A job handed to [`build_thread`]'s spawner: the worker body, ready to run on
