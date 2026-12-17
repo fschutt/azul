@@ -960,3 +960,22 @@ fn watching_a_run_ends_with_the_exit_code_of_its_jobs() {
     assert!(watch_run(&store, &[c(61).to_string(), c(62).to_string()]).is_err());
     assert!(watch_run(&store, &[c(61).to_string(), "--hook".to_string(), "x".to_string()]).is_err());
 }
+
+#[test]
+fn a_job_with_step_cache_lines_is_run_and_the_store_is_asked_for_the_tools_of_its_other_steps() {
+    let entries = planned(
+        "jobs:
+  codegen:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: cg
+        run: azci cache step restore codegen --deps api.json --outputs target/codegen
+      - run: ls
+        if: steps.cg.outputs.hit != 'true'
+      - run: azci cache step save codegen
+",
+    );
+    assert_eq!(fate(&entries, "codegen"), &Fate::Run);
+    assert!(entries[0].tools.iter().all(|tool| tool != "azci"), "{:?}", entries[0].tools);
+}

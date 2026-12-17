@@ -155,8 +155,11 @@ pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
             scan(script, &mut found, 0);
             // a call of a function the script defines is part of the script, not a program of the machine
             let functions = defined_functions(script);
+            // a line of the step cache (`azci cache step restore ...`) is a step of AzCI itself, planned and run by the job
+            let step_cache = crate::cache_step::recognize(script).is_some();
             for command in &mut found {
-                if command.kind == Kind::Program && functions.contains(command.program.as_str()) {
+                let own = step_cache && command.program == "azci";
+                if command.kind == Kind::Program && (own || functions.contains(command.program.as_str())) {
                     command.kind = Kind::Builtin;
                 }
             }

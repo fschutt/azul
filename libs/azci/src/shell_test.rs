@@ -373,3 +373,11 @@ fn only_the_first_variable_after_timeout_is_its_duration() {
     assert_eq!(found[0].kind, Kind::Dynamic);
     assert_eq!(bash("timeout 5 cargo test")[0].program, "cargo");
 }
+
+#[test]
+fn the_lines_of_the_step_cache_are_steps_of_azci_itself() {
+    let restore = bash("azci cache step restore codegen --deps 'src/**' --outputs target/codegen");
+    assert_eq!((restore.len(), restore[0].kind), (1, Kind::Builtin));
+    assert_eq!(bash("azci cache step save codegen")[0].kind, Kind::Builtin);
+    assert_eq!(programs("azci run ci:push"), ["azci"]);
+}

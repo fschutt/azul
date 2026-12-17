@@ -871,3 +871,16 @@ fn bust_cache_names_the_step_caches_that_miss() {
     assert!(parse(&words("--bust-cache")).err().unwrap().contains("--bust-cache needs a value"));
     assert!(parse(&words("--bust-cache a/b")).err().unwrap().contains("step names separated by commas"));
 }
+
+#[test]
+fn the_step_cache_lines_are_steps_of_azci_itself_and_azci_in_another_line_is_a_program() {
+    let report = of("      - uses: actions/checkout@v4
+      - id: cg
+        run: azci cache step restore codegen --deps api.json --outputs target/codegen
+      - run: ls
+        if: steps.cg.outputs.hit != 'true'
+      - run: azci cache step save codegen
+");
+    assert!(report.findings.iter().all(|f| f.what != "azci"), "{:?}", report.findings);
+    assert_eq!(finding(&of("      - run: azci run ci:push\n"), "azci").what, "azci");
+}
