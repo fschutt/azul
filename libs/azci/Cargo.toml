@@ -68,6 +68,9 @@ azlin-readcode = { path = "../../libs/readcode" }
 # frames of zstd. The version of zstd is the one of azlin-compress, so that one crate is built. `tool pack` writes both.
 azlin-compress = { path = "../../libs/compress" }
 zstd = { version = "0.14.3", default-features = false }
+# The tar streams of a job's files (to a node) and of what a job wrote (back to the user), unpacked in the program (src/safe_tar.rs)
+# with every entry checked first: the version of Cargo.lock already, the extended attributes of the stream left out.
+tar = { version = "0.4", default-features = false }
 # The workflow files `inventory` and `check` read.
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.

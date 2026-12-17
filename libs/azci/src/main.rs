@@ -94,6 +94,7 @@ mod remote;
 mod replicate;
 mod runner;
 mod runtime;
+mod safe_tar;
 mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
@@ -318,8 +319,11 @@ fn command(args: &[String]) -> Result<u8, String> {
         "__receive" => {
             let run = parse_run(rest)?;
             let secrets = Zeroizing::new(runner::read_stdin_start(run.secret_bytes)?);
+            // the variables come over stdin as well: another account on this machine sees the command line in `ps`
+            let mut spec = run.spec.clone();
+            spec.variables.extend(node::unpack_variables(&runner::read_stdin_start(run.var_bytes)?)?);
             runner::find_wasmer(&store)?;
-            let job = runner::start(&store, &run.spec, &secrets, runner::unpack_stdin)?;
+            let job = runner::start(&store, &spec, &secrets, runner::unpack_stdin)?;
             say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller(), None),
@@ -449,6 +453,8 @@ struct Run {
     wanted: secrets::Wanted,
     /// `--secret-bytes N`, of `__receive` only: so much of stdin is the job's secrets.
     secret_bytes: usize,
+    /// `--var-bytes N`, of `__receive` only: so much of stdin, after the secrets, is the job's variables.
+    var_bytes: usize,
     /// `--json`: print the estimate as one JSON line, not the code.
     json: bool,
     /// `--and-wait`: wait for the job and print the answer of `wait`.
@@ -479,6 +485,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut tools = Vec::new();
     let mut wanted = secrets::Wanted::default();
     let mut secret_bytes = 0;
+    let mut var_bytes = 0;
     let (mut json, mut and_wait, mut attach, mut timeout, mut out) = (false, false, false, None, None);
     let mut flags = jobhook::Flags::default();
     let mut args = args.iter();
@@ -492,6 +499,9 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
                     .and_then(|n| n.parse().ok())
                     .filter(|n| *n <= secrets::LARGEST_PACK)
                     .ok_or(USAGE)?;
+            }
+            Some("--var-bytes") => {
+                var_bytes = args.next().and_then(|n| n.parse().ok()).filter(|n| *n <= secrets::LARGEST_PACK).ok_or(USAGE)?;
             }
             Some("--outputs") => spec.outputs = true,
             Some("--json") => json = true,
@@ -532,7 +542,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
         return Err(sentence);
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
+    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.

@@ -407,3 +407,44 @@ fn the_control_socket_of_a_node_is_short_and_fits_where_the_folder_is_deep() {
     let too_deep = transport_in(&format!("/{}/ssh", "x".repeat(100)), 22);
     assert_eq!(too_deep.control_path(), None);
 }
+
+#[cfg(unix)]
+fn child_of(script: &str) -> std::process::Child {
+    std::process::Command::new("sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_over_its_cap_is_refused_by_name_and_the_sender_is_ended() {
+    let error = answer_of(child_of("head -c 67108864 /dev/zero"), "far", 1 << 20).unwrap_err();
+    assert_eq!(error, "node far: an answer of more than 1048576 bytes is refused");
+    let small = answer_of(child_of("printf 'a hundred'"), "far", 1 << 20).unwrap();
+    assert_eq!(small, b"a hundred");
+    let exact = answer_of(child_of("head -c 1048576 /dev/zero"), "far", 1 << 20).unwrap();
+    assert_eq!(exact.len(), 1 << 20, "an answer of the cap itself is taken");
+    let failed = answer_of(child_of("echo one >&2; echo 'boom' >&2; exit 3"), "far", 1 << 20).unwrap_err();
+    assert_eq!(failed, "node far: boom");
+    // a node that fills its error output as well is read to the end and the call ends
+    let loud = answer_of(child_of("head -c 300000 /dev/zero >&2; exit 4"), "far", 1 << 20).unwrap_err();
+    assert!(loud.starts_with("node far: "), "{loud}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_planted_at_the_temporary_name_is_refused_and_the_target_stays() {
+    let dir = folder("write-whole");
+    let victim = dir.join("victim.txt");
+    fs::write(&victim, "the file of the owner").unwrap();
+    let temp = dir.join("entry.tmp1-planted");
+    std::os::unix::fs::symlink(&victim, &temp).unwrap();
+    let error = write_whole_at(&temp, &dir.join("entry.json"), b"data").unwrap_err();
+    assert!(error.contains("entry.tmp1-planted"), "{error}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "the file of the owner");
+    assert!(!dir.join("entry.json").exists());
+    // the names of two writes differ, and a write leaves the final file only
+    write_whole(&dir.join("a.json"), b"one").unwrap();
+    write_whole(&dir.join("a.json"), b"two").unwrap();
+    assert_eq!(fs::read_to_string(dir.join("a.json")).unwrap(), "two");
+    let left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".tmp") && !n.contains("planted")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
