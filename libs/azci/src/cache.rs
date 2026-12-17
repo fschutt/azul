@@ -391,6 +391,10 @@ pub trait CacheStore {
     fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String>;
     /// Writes the entry; one with the key is replaced.
     fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String>;
+    /// Asks the host for the entries of several keys at the same time, so that the lookups that follow one after the other find their answers
+    /// ready. A store on this machine and a node over ssh keep this default (they start zero requests); the shared cache on the internet starts one
+    /// request for each key, which turns three round trips in a row into one.
+    fn look_ahead(&self, _keys: &[&str]) {}
     /// What this store left out of its answers on purpose since the last call, one line each (an entry that is slower to fetch than
     /// to compile). The caller of the lookup logs them; none for a store that answers all it has.
     fn take_notes(&self) -> Vec<String> {
@@ -1033,6 +1037,17 @@ impl ChainStore {
     /// What the peers left out on purpose since the last call (see [`CacheStore::take_notes`]).
     pub fn take_notes(&self) -> Vec<String> {
         self.peers.iter().flat_map(|peer| peer.take_notes()).collect()
+    }
+
+    /// Before the keys of one crate are looked up one after the other: the peers that answer over a network ask for all of them at once. When this
+    /// machine holds one of the keys, the lookup ends here and the peers are left alone.
+    pub fn look_ahead(&self, keys: &[&str]) {
+        if keys.iter().any(|key| matches!(self.local.entry(key), Ok(Some(_)))) {
+            return;
+        }
+        for peer in &self.peers {
+            peer.look_ahead(keys);
+        }
     }
 
     /// The time the lookups since the last call spent in each part (this chain and its peers), in milliseconds.

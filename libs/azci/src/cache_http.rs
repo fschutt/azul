@@ -19,6 +19,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Mutex,
     },
+    thread,
     time::Instant,
 };
 
@@ -239,6 +240,8 @@ pub struct HttpStore {
     pull: bool,
     /// The ecosystem whose entries this store reads: `rust` goes by the old path of the pool, the others by their own.
     ecosystem: String,
+    /// The answers of requests that `look_ahead` sent at the same time, by path; a lookup takes its answer from here in place of a request.
+    ahead: RefCell<HashMap<String, Result<Reply, String>>>,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -265,6 +268,7 @@ impl HttpStore {
             decode_us: AtomicU64::new(0),
             pull: false,
             ecosystem: cache::RUST.to_string(),
+            ahead: RefCell::new(HashMap::new()),
         }
     }
 
@@ -420,7 +424,12 @@ impl HttpStore {
         }
         let url = format!("{}{path}", self.remote.url);
         let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: self.remote.seconds, most, redirects: 0 };
-        let reply = match self.sender.send(&call) {
+        let ready = self.ahead.borrow_mut().remove(path);
+        let sent = match ready {
+            Some(sent) => sent,
+            None => self.sender.send(&call),
+        };
+        let reply = match sent {
             Ok(reply) => reply,
             Err(why) => {
                 self.failed(&why);
@@ -492,6 +501,43 @@ impl HttpStore {
                 }
             }
             Err(why) => self.say_line(&format!("AzCI: {}: the pool list it sent is refused: {why}", host_of(&self.remote.url))),
+        }
+    }
+
+    /// The requests for the entries of all `keys`, sent at the same time on one thread each; the lookups that follow take the answers from
+    /// `ahead`. A host that is marked down or limited gets none, and the answers of an earlier call that stayed unused are dropped.
+    fn look_ahead_entries(&self, keys: &[&str]) {
+        self.ahead.borrow_mut().clear();
+        if keys.len() < 2 || self.marked_down() || self.marked_limited() {
+            return;
+        }
+        let route = if self.ecosystem == cache::RUST { "pool" } else { self.ecosystem.as_str() };
+        let flag = if self.pull { "?pull=1" } else { "" };
+        let paths: Vec<String> = keys.iter().filter(|key| cache::valid_id(key)).map(|key| format!("/v2/entries/{route}/{key}{flag}")).collect();
+        if paths.len() < 2 {
+            return;
+        }
+        // the pool list first, once: the requests for the entries follow the request for the list
+        self.ensure_pool_list();
+        let asked = Instant::now();
+        let urls: Vec<String> = paths.iter().map(|path| format!("{}{path}", self.remote.url)).collect();
+        let (sender, seconds) = (&*self.sender, self.remote.seconds);
+        let replies: Vec<Result<Reply, String>> = thread::scope(|scope| {
+            let running: Vec<_> = urls
+                .iter()
+                .map(|url| {
+                    scope.spawn(move || {
+                        let call = Call { method: "GET", url, headers: &[], body: None, seconds, most: MOST_ENTRIES_BYTES, redirects: 0 };
+                        sender.send(&call)
+                    })
+                })
+                .collect();
+            running.into_iter().map(|one| one.join().unwrap_or_else(|_| Err("a request ended in a panic".to_string()))).collect()
+        });
+        self.laps.add("entries_request", asked);
+        let mut ahead = self.ahead.borrow_mut();
+        for (path, reply) in paths.into_iter().zip(replies) {
+            ahead.insert(path, reply);
         }
     }
 
@@ -732,6 +778,10 @@ impl CacheStore for HttpStore {
 
     fn trusted(&self) -> bool {
         false
+    }
+
+    fn look_ahead(&self, keys: &[&str]) {
+        self.look_ahead_entries(keys);
     }
 
     fn entry(&self, key: &str) -> Result<Option<Entry>, String> {

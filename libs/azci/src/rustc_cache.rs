@@ -1314,7 +1314,10 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     // the key that found the entry is the key it is kept under
     let mut found_key = prepared.key.clone();
     let mut found = None;
-    for key in [&prepared.key, &prepared.cargo_key, &prepared.all_key] {
+    let keys = [&prepared.key, &prepared.cargo_key, &prepared.all_key];
+    // the three keys are asked for at the same time: a miss costs one round trip to the shared cache, where it cost three
+    chain.look_ahead(&keys.map(String::as_str));
+    for key in keys {
         asked += 1;
         match chain.find(key, &config.scope) {
             Ok(Some(entry)) => {

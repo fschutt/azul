@@ -58,6 +58,11 @@ struct Content {
     /// reads a count where it read a clock. A client that asks for fewer at a time ends the wait after a minute and the count shows it.
     part_gate: usize,
     gated: AtomicUsize,
+    /// The answers for entries wait until this many requests for entries have arrived (at most `entry_gate_wait`): the same count instead of a clock
+    /// for the lookup of the keys of one crate.
+    entry_gate: usize,
+    entry_gate_wait: Duration,
+    entry_gated: AtomicUsize,
     status: Option<u16>,
     /// The Worker's `x-azci-stored` header on the entries: the bytes stored for each entry.
     send_stored: bool,
@@ -136,6 +141,16 @@ fn serve(content: Content) -> Server {
                     return answer(&mut stream, 503, &headers, b"no\n");
                 }
                 if let Some(key) = path.strip_prefix("/v2/entries/pool/") {
+                    let now = content.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    content.most_in_flight.fetch_max(now, Ordering::SeqCst);
+                    if content.entry_gate > 0 {
+                        content.entry_gated.fetch_add(1, Ordering::SeqCst);
+                        let give_up = Instant::now() + content.entry_gate_wait;
+                        while content.entry_gated.load(Ordering::SeqCst) < content.entry_gate && Instant::now() < give_up {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    content.in_flight.fetch_sub(1, Ordering::SeqCst);
                     match content.entries.get(key) {
                         Some(docs) => {
                             if content.send_stored {
@@ -631,6 +646,55 @@ fn parts_are_fetched_side_by_side_but_never_more_than_eight_at_a_time() {
     // the server holds the parts 1 to 8 until all eight have arrived, so the count reaches eight; a ninth at a time would show too
     assert_eq!(server.content.most_in_flight.load(Ordering::SeqCst), 8);
     assert_eq!(server.requests.load(Ordering::SeqCst), 21);
+}
+
+#[test]
+fn the_three_keys_of_a_crate_are_asked_for_at_the_same_time_and_not_one_after_the_other() {
+    let w = world("look-ahead", 1000);
+    // three keys the host lacks: the lookup of a crate that a miss ends
+    let keys: Vec<String> = (0..3).map(|n| id_of(HashRole::Id, &[format!("a key of a miss {n}").as_bytes()])).collect();
+    let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+    // the host holds each answer for the entries until all three requests have arrived, so the count of requests in flight reads the overlap
+    let mut content = w.content();
+    content.entry_gate = 3;
+    content.entry_gate_wait = Duration::from_secs(60);
+    let server = serve(content);
+    let together = w.chain("look-ahead-b", store(&server.url, &folder("look-ahead-b"), 4));
+    together.look_ahead(&names);
+    for key in &names {
+        assert!(together.find(key, POOL_SCOPE).unwrap().is_none());
+    }
+    assert_eq!(server.content.most_in_flight.load(Ordering::SeqCst), 3);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 3, "one request for each key, the lookups took their answers from the look-ahead");
+    // the same lookups with the look-ahead left out come one at a time: the host ends its hold after a moment and the count shows one
+    let mut content = w.content();
+    content.entry_gate = 3;
+    content.entry_gate_wait = Duration::from_millis(200);
+    let in_a_row_server = serve(content);
+    let in_a_row = w.chain("look-ahead-a", store(&in_a_row_server.url, &folder("look-ahead-a"), 4));
+    for key in &names {
+        assert!(in_a_row.find(key, POOL_SCOPE).unwrap().is_none());
+    }
+    assert_eq!(in_a_row_server.content.most_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(in_a_row_server.requests.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn an_entry_that_one_of_the_keys_names_is_found_after_the_look_ahead_with_the_answers_of_the_others_dropped() {
+    let w = world("look-ahead-hit", 1000);
+    let server = serve(w.content());
+    let other: Vec<String> = (0..2).map(|n| id_of(HashRole::Id, &[format!("a key of a miss {n}").as_bytes()])).collect();
+    let names = [other[0].as_str(), w.key.as_str(), other[1].as_str()];
+    let chain = w.chain("look-ahead-hit", store(&server.url, &folder("look-ahead-hit"), 4));
+    chain.look_ahead(&names);
+    assert!(chain.find(names[0], POOL_SCOPE).unwrap().is_none());
+    let found = chain.find(names[1], POOL_SCOPE).unwrap().unwrap();
+    assert_eq!((found.class, found.blobs[0].clone()), ("pool", w.data.clone()));
+    // the key that this machine holds now ends the lookup: zero requests go out, for the look-ahead and for the lookup
+    let before = server.requests.load(Ordering::SeqCst);
+    chain.look_ahead(&names);
+    chain.find(names[1], POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(server.requests.load(Ordering::SeqCst), before, "a key held here makes zero requests");
 }
 
 #[test]
