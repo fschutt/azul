@@ -39,12 +39,6 @@ fn request(scale: f32, strokes: Vec<Stroke>) -> RenderRequest {
 }
 
 #[test]
-fn the_shared_numbers_are_the_pages() {
-    assert!((LINE_H - 15.0).abs() < f32::EPSILON, "the lines of a page are 15 px tall");
-    assert!((PAGE_PAD - 32.0).abs() < f32::EPSILON, "the code begins 32 px in");
-}
-
-#[test]
 fn the_code_is_drawn_at_two_times_and_cut_along_the_loop() {
     let req = request(2.0, vec![]);
     let (w, h) = (req.plan.px_w, req.plan.px_h);

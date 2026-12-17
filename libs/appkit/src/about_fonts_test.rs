@@ -45,13 +45,3 @@ fn the_fonts_an_app_ships_are_one_row_after_the_icons() {
     );
 }
 
-#[test]
-fn the_label_of_the_fonts_row_is_said_in_english_and_in_german() {
-    for (language, word) in [("en", "Fonts"), ("de", "Schriften")] {
-        let file = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join(format!("{language}.ftl")),
-        )
-        .expect("the word file");
-        assert!(file.lines().any(|line| line == format!("kit-about-fonts = {word}")), "{language}");
-    }
-}

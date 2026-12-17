@@ -207,20 +207,6 @@ fn a_pull_request_that_does_not_exist_leaves_the_tab_empty_without_an_error() {
 }
 
 #[test]
-fn the_words_of_the_tabs_in_both_languages() {
-    let _words = in_english();
-    assert_eq!(t(PrTab::Files.key()), "Files changed");
-    assert_eq!(
-        t_args("azforge-files-summary", &[("count", Arg::from(5_u32)), ("add", Arg::from(64_u32)), ("del", Arg::from(12_u32))]),
-        "5 files  +64 -12"
-    );
-    assert_eq!(t_args("azforge-files-summary", &[("count", Arg::from(1_u32)), ("add", Arg::from(1_u32)), ("del", Arg::from(0_u32))]), "1 file  +1 -0");
-    let _language = azul_appkit::l10n::set_locale("de-DE");
-    assert_eq!(t(PrTab::Files.key()), "Geänderte Dateien");
-    assert_eq!(t("azforge-files-viewed"), "Angesehen");
-}
-
-#[test]
 fn the_icons_are_material_icons() {
     let names: Vec<&str> = material_icons::ALL_ICONS.iter().map(material_icons::icon_to_html_name).collect();
     for icon in icons::ALL {

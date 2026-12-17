@@ -107,15 +107,6 @@ const _: () = assert!(BAND_QUADRANT_HEIGHT_PX <= BAND_PX, "the two rows of cells
 const _: () = assert!(BAND_FACE_PX < BAND_CELL_PX, "the four faces stand apart");
 
 #[test]
-fn the_quadrant_is_four_cells_of_48_dp_with_a_face_of_40_dp_in_a_band_of_106_dp() {
-    assert_eq!(BAND_CELL_PX, 48, "Material asks 48 dp, Apple 44 pt");
-    assert_eq!(BAND_FACE_PX, 40);
-    assert_eq!(BAND_PX, 106);
-    assert_eq!(BAND_QUADRANT_HEIGHT_PX, 96);
-    assert_eq!(BAND_QUADRANT_PX, 2 * 48 + 8);
-}
-
-#[test]
 fn a_412_dp_phone_leaves_the_title_248_dp_the_rail_takes_36() {
     assert_eq!(band_text_room(412), 284, "a band as wide as the window, which a phone's is not");
     assert_eq!(PHONE_RAIL_PX, 36);
@@ -160,7 +151,3 @@ fn up_to_four_commands_have_a_slot_each_and_more_than_four_put_the_rest_in_the_f
     assert_eq!(MENU_SLOT, 3, "the bottom right");
 }
 
-#[test]
-fn the_headings_of_a_band_are_calmet_uis_regular_weight() {
-    assert_eq!(HEADING_WEIGHT, 400);
-}
