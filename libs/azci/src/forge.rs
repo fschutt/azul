@@ -362,6 +362,8 @@ pub trait Forge {
     fn delete(&self, target: &Target) -> Result<(), String>;
     /// The branches whose names start with `prefix`.
     fn refs(&self, prefix: &str) -> Result<Vec<String>, String>;
+    /// Whether everybody can read the repository of the forge.
+    fn is_public(&self) -> Result<bool, String>;
     fn limits(&self) -> Limits;
 }
 
@@ -830,6 +832,15 @@ impl Forge for Github<'_> {
             .as_array()
             .map(|refs| refs.iter().filter_map(|r| r.get("ref")?.as_str()?.strip_prefix("refs/heads/").map(str::to_string)).collect::<Vec<String>>())
             .unwrap_or_default())
+    }
+
+    fn is_public(&self) -> Result<bool, String> {
+        let body = self.cond_get(&format!("repos/{}", self.node.repo))?;
+        let value: Value = serde_json::from_str(&body).map_err(|e| format!("the answer of GitHub fails to parse as json: {e}"))?;
+        match value.get("private").and_then(Value::as_bool) {
+            Some(private) => Ok(!private),
+            None => Err(format!("GitHub left the field `private` out of its answer for {}", self.node.repo)),
+        }
     }
 
     fn limits(&self) -> Limits {
