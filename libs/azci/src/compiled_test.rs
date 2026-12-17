@@ -459,7 +459,10 @@ fn a_module_that_the_signed_list_names_is_placed_from_the_master() {
     let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v3", &fixture.artifact_digest)], 200);
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
-    assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
+    // the artifact is copied from the master into the store of this machine, then placed
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("copied artifact "), "{said:?}");
+    assert_eq!(said[1], format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer"));
     assert_eq!(fs::read(fixture.file()).unwrap(), ARTIFACT);
 }
 
@@ -537,7 +540,9 @@ fn a_node_folder_that_holds_a_secrets_store_compiles_locally_until_a_list_verifi
     assert!(guard.modules_off().is_none());
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
-    assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("copied artifact "), "{said:?}");
+    assert_eq!(said[1], format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer"));
     assert_eq!(fs::read(fixture.file()).unwrap(), ARTIFACT);
 }
 
@@ -555,7 +560,7 @@ fn a_list_issued_over_the_days_ago_gives_its_modules_up() {
 
 #[test]
 fn a_store_of_the_users_own_is_believed_whatever_the_list_says() {
-    let fixture = Fixture::new("own", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let fixture = Fixture::new("own-believed", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
     let machine = Machine::new(X86, &flags(V3)).unwrap();
     let setup = fixture.setup(true);
     let guard = replicate::guard_of(&setup, 30);
