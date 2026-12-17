@@ -535,6 +535,47 @@ fn the_scripts_of_the_folder_of_azci_run_and_the_ones_of_a_repository_only_when_
     assert_eq!(fs::read_to_string(&seen).unwrap(), "home\nhome\nrepo\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_repository_script_runs_as_the_copy_of_the_bytes_that_were_checked() {
+    let store = store("swap");
+    let fake = Fake::default();
+    let seen = store.root.join("seen.txt");
+    fs::create_dir_all(&store.root).unwrap();
+    let repo = store.root.join("repo");
+    let repo_script = script(&repo.join(".azci/hooks"), "on-finish", &format!("echo \"trusted $AZCI_SCRIPT\" >> '{}'", seen.display()));
+    trust(&store, &repo_script).unwrap();
+    // the check and the copy are one step; the file changes after it, and the copy still holds the bytes that were checked
+    let dest = store.root.join("copies");
+    fs::create_dir_all(&dest).unwrap();
+    let copy = trusted_copy(&store, &repo_script, &dest).unwrap();
+    fs::write(&repo_script, format!("#!/bin/sh\necho swapped >> '{}'\n", seen.display())).unwrap();
+    assert!(Command::new(&copy).env("AZCI_SCRIPT", &repo_script).status().unwrap().success());
+    assert_eq!(fs::read_to_string(&seen).unwrap(), format!("trusted {}\n", repo_script.display()));
+    // a file that changed before the check is refused, and the refusal says so
+    let refused = trusted_copy(&store, &repo_script, &dest).unwrap_err();
+    assert!(refused.contains("not the one that was trusted"), "{refused}");
+    // a delivery runs the copy, says the script it ran, and leaves no copy in the folder of the job
+    script(&repo.join(".azci/hooks"), "on-finish", &format!("echo \"again $AZCI_SCRIPT\" >> '{}'", seen.display()));
+    trust(&store, &repo_script).unwrap();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    let intent = Intent { cwd: repo.clone(), ..Intent::default() };
+    write_intent(&store, &j, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    let text = fs::read_to_string(&seen).unwrap();
+    assert!(text.ends_with(&format!("again {}\n", repo_script.display())), "{text}");
+    let record = fs::read_to_string(delivered_path(&j)).unwrap();
+    assert!(record.contains(&format!("exec {}:", repo_script.display())), "{record}");
+    assert!(!hooks_dir(&j).join("run-on-finish").exists());
+    // a file that was changed after the trust is refused
+    fs::write(&repo_script, "#!/bin/sh\necho changed\n").unwrap();
+    let k = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &k, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &k, now_ms()), Delivery::Done);
+    assert!(!fs::read_to_string(&seen).unwrap().contains("changed"));
+    assert!(fs::read_to_string(delivered_path(&k)).unwrap().contains("a script of the repository, not run, it was not trusted"));
+}
+
 #[test]
 fn a_file_that_does_not_exist_cannot_be_trusted_and_a_pending_list_is_printed() {
     let store = store("trust");
