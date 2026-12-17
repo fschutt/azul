@@ -141,6 +141,18 @@ fn status_prints_what_is_known_and_no_secret() {
 }
 
 #[test]
+fn the_connections_that_are_open_are_shown_while_the_proxy_counts_them() {
+    let dir = TempDir::new("azproxy-commands");
+    let proxy = Store::new(dir.path());
+    let config = Config { root: dir.path().to_path_buf(), ..Config::default() };
+    assert!(!show(&proxy, &config, 1000, None).contains("connections"), "no count yet");
+    crate::status::Connections { checked: 990, open: 5, addresses: vec![("203.0.113.7".to_string(), 3), ("2001:db8::/64".to_string(), 2)] }.save(&proxy).unwrap();
+    let text = show(&proxy, &config, 1000, None);
+    assert!(text.contains("connections   5 open now (at most 64 for each listener, setting connections); the address with the most is 203.0.113.7 with 3 (at most 8 for one address, setting per-address)"), "{text}");
+    assert!(!show(&proxy, &config, 2000, None).contains("connections"), "the count of a proxy that stopped is not shown");
+}
+
+#[test]
 fn every_site_has_its_own_block_and_a_named_site_is_the_only_one_shown() {
     let dir = TempDir::new("azproxy-commands");
     let proxy = Store::new(dir.path());
@@ -149,7 +161,7 @@ fn every_site_has_its_own_block_and_a_named_site_is_the_only_one_shown() {
     Status { checked: 900, state: State::Serving, version: 1, root: Some([1; 32]), note: "first".to_string() }.save(&a).unwrap();
     Status { checked: 900, state: State::Refused, version: 7, root: Some([2; 32]), note: "second".to_string() }.save(&b).unwrap();
     let all = show(&proxy, &config, 1000, None);
-    assert!(all.contains("sites         2 (at most 16, setting sites); memory for the pages 256 MiB, 16384 KiB for each site at most"), "{all}");
+    assert!(all.contains("sites         2 (at most 16, setting sites); memory for the pages 2048 MiB, 131072 KiB for each site at most"), "{all}");
     let (first, second) = (all.find("site          a.test").unwrap(), all.find("site          b.test").unwrap());
     assert!(first < second && all[first..second].contains("note          first") && all[second..].contains("state         refused, version 7"), "{all}");
     let only = show(&proxy, &config, 1000, Some("b.test"));

@@ -1,13 +1,18 @@
 //! The HTTP the proxy speaks: one request, one response, then the connection is closed. A request is a
-//! `GET`, `HEAD` or `OPTIONS` for a path; there is no body, no range, no keep-alive, no upgrade and no
-//! proxying, so there is nothing to smuggle. The path is decoded and looked up in the index of the live
-//! version ([`Site::find`]); it is never joined to a folder.
+//! `GET`, `HEAD` or `OPTIONS` for a path; there is no request body, no keep-alive, no upgrade and no
+//! proxying, so there is nothing to smuggle. The path is decoded and looked up in the table of the live
+//! version ([`Site::route`]); it is never joined to a folder.
 //!
-//! Everything here is pure (text in, text out) except [`write_response`], which copies a file to a writer.
+//! A file answers with the copy that the browser asks for (`Accept-Encoding`: br, then gzip, else the file as it is), with
+//! a tag for each copy, so that `If-None-Match` is answered with a 304. A `Range` of one span is answered from the file
+//! as it is, with a 206.
+//!
+//! Everything here is pure (text in, text out) except [`write_response`], which copies the body to a writer.
 
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
-use crate::site::{Found, Site, SiteFile};
+use crate::site::{Encoding, Route, Site, SiteFile};
 
 /// What a request may use.
 pub static ALLOW: &str = "GET, HEAD, OPTIONS";
@@ -16,15 +21,16 @@ pub const MAX_HEADERS: usize = 100;
 /// The seconds a client is told to wait when no version is live yet.
 pub const RETRY_SECONDS: u64 = 30;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Method {
+    #[default]
     Get,
     Head,
     Options,
 }
 
 /// A request that was understood.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
     /// The decoded path, starting with `/`, without the query. `*` for `OPTIONS *`.
@@ -36,6 +42,12 @@ pub struct Request {
     /// The query as it was sent, when it holds only characters that are safe in an address; else `None`. It is used
     /// for the address of a redirect and for nothing else.
     pub query: Option<String>,
+    /// The `Accept-Encoding` header (more than one line is one list).
+    pub accept_encoding: Option<String>,
+    /// The `Range` header.
+    pub range: Option<String>,
+    /// Whether the request has an `If-Range` header: a range is then not answered, the whole file is.
+    pub if_range: bool,
 }
 
 /// A request that was not.
@@ -121,12 +133,19 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
         let (before_fragment, _) = target.split_once('#').unwrap_or((target, ""));
         let (raw, asked) = before_fragment.split_once('?').unwrap_or((before_fragment, ""));
         query = (!asked.is_empty() && asked.len() <= MAX_QUERY && asked.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=:@/?".contains(&b))).then(|| asked.to_string());
-        decode_path(raw).map_err(Refusal::Bad)?
+        // A path that starts with several slashes is one that starts with one: a `//host` that was put in a redirect would take the
+        // visitor to another host.
+        let decoded = decode_path(raw).map_err(Refusal::Bad)?;
+        format!("/{}", decoded.trim_start_matches('/'))
     } else {
         return Err(Refusal::Bad("the target is not a path that starts with /"));
     };
     let mut if_none_match = None;
     let mut host = None;
+    let mut seen_host = false;
+    let mut accept_encoding: Option<String> = None;
+    let mut range = None;
+    let mut if_range = false;
     let mut count = 0;
     for line in lines {
         count += 1;
@@ -139,11 +158,25 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
         }
         if name.eq_ignore_ascii_case("if-none-match") {
             if_none_match = Some(value.trim().to_string());
-        } else if name.eq_ignore_ascii_case("host") && host.is_none() {
-            host = clean_host(value);
+        } else if name.eq_ignore_ascii_case("host") {
+            if seen_host {
+                return Err(Refusal::Bad("more than one Host header"));
+            }
+            seen_host = true;
+            host = host_of(value)?;
+        } else if name.eq_ignore_ascii_case("accept-encoding") {
+            let joined = match accept_encoding.take() {
+                Some(before) => format!("{before}, {}", value.trim()),
+                None => value.trim().to_string(),
+            };
+            accept_encoding = Some(joined.chars().take(MAX_ENCODING_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("range") && range.is_none() {
+            range = Some(value.trim().chars().take(MAX_RANGE_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("if-range") {
+            if_range = true;
         }
     }
-    Ok(Request { method, path, if_none_match, host, query })
+    Ok(Request { method, path, if_none_match, host, query, accept_encoding, range, if_range })
 }
 
 /// The most characters of a `Cookie` header that are kept.
@@ -182,6 +215,27 @@ pub fn extras(head: &[u8]) -> Extras {
 
 /// The longest query that is kept for a redirect.
 pub const MAX_QUERY: usize = 2048;
+/// The most characters of an `Accept-Encoding` header that are kept.
+pub const MAX_ENCODING_CHARS: usize = 256;
+/// The most characters of a `Range` header that are kept.
+pub const MAX_RANGE_CHARS: usize = 128;
+
+/// The host of a `Host` header, or a refusal: a name (lower case, without the port), or an address in brackets (no site has
+/// that name, so the request is answered as one without a host). A header that is neither is a mistake that two readers could
+/// read two ways, so it is a 400.
+fn host_of(value: &str) -> Result<Option<String>, Refusal> {
+    if let Some(host) = clean_host(value) {
+        return Ok(Some(host));
+    }
+    let trimmed = value.trim();
+    let bracketed = trimmed.strip_prefix('[').and_then(|rest| rest.split_once(']')).is_some_and(|(address, after)| {
+        !address.is_empty() && address.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b':' || byte == b'.') && (after.is_empty() || after.strip_prefix(':').is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())))
+    });
+    if bracketed {
+        return Ok(None);
+    }
+    Err(Refusal::Bad("the Host header is not a host name"))
+}
 
 /// The host of a `Host` header: lower case, without the port, or `None` when it is not a plain name.
 fn clean_host(value: &str) -> Option<String> {
@@ -240,8 +294,29 @@ pub fn etag_matches(header: &str, etag: &str) -> bool {
 pub enum Body {
     None,
     Bytes(Vec<u8>),
-    /// A file of the live version.
-    File(SiteFile),
+    /// Bytes of the live version that are kept in memory: `len` of them from `start`.
+    Memory { bytes: Arc<[u8]>, start: usize, len: usize },
+    /// `len` bytes from `start` of a file of the live version (or of its br or gzip copy), read from the disk.
+    File { file: SiteFile, copy: Option<Encoding>, start: u64, len: u64 },
+}
+
+impl Body {
+    /// How many bytes the body is.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        match self {
+            Body::None => 0,
+            Body::Bytes(bytes) => bytes.len() as u64,
+            Body::Memory { len, .. } => *len as u64,
+            Body::File { len, .. } => *len,
+        }
+    }
+
+    /// Whether the body holds no bytes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// An answer.
@@ -249,6 +324,8 @@ pub enum Body {
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(&'static str, String)>,
+    /// The headers that the rules of the site add (`[[header]]`, the isolation of an app): their names are the site's.
+    pub extra: Vec<(String, String)>,
     pub body: Body,
     /// Whether the body is sent (it is not for `HEAD`, though its length is in the head).
     pub send_body: bool,
@@ -257,7 +334,7 @@ pub struct Response {
 impl Response {
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+        self.headers.iter().map(|(key, value)| (*key, value)).chain(self.extra.iter().map(|(key, value)| (key.as_str(), value))).find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }
 }
 
@@ -267,12 +344,17 @@ pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        206 => "Partial Content",
         301 => "Moved Permanently",
-        304 => "Not Modified",
         302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
         308 => "Permanent Redirect",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
+        416 => "Range Not Satisfiable",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
         421 => "Misdirected Request",
@@ -283,8 +365,8 @@ pub fn reason(status: u16) -> &'static str {
 }
 
 fn base(status: u16, now: u64) -> Response {
-    let headers = vec![("Date", http_date(now)), ("Server", "azproxy".to_string()), ("Connection", "close".to_string()), ("X-Content-Type-Options", "nosniff".to_string()), ("Accept-Ranges", "none".to_string())];
-    Response { status, headers, body: Body::None, send_body: true }
+    let headers = vec![("Date", http_date(now)), ("Server", "azproxy".to_string()), ("Connection", "close".to_string()), ("X-Content-Type-Options", "nosniff".to_string())];
+    Response { status, headers, extra: Vec::new(), body: Body::None, send_body: true }
 }
 
 /// A short plain-text answer.
@@ -363,7 +445,8 @@ pub fn preview_redirect(request: &Request, token: &str, until: u64, secure: bool
     let rest: Vec<&str> = request.query.as_deref().map_or_else(Vec::new, |query| query.split('&').filter(|part| !part.is_empty() && !part.starts_with("azp-preview=")).collect());
     let query = if rest.is_empty() { String::new() } else { format!("?{}", rest.join("&")) };
     let mut response = plain(302, "this browser sees the preview now", now);
-    response.headers.push(("Location", format!("{}{query}", encode_path(&request.path))));
+    // The path starts with one slash (`parse` makes it so); a `//` here would be another host.
+    response.headers.push(("Location", format!("/{}{query}", encode_path(request.path.trim_start_matches('/')))));
     response.headers.push(("Set-Cookie", format!("azp-preview={token}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax{}", until.saturating_sub(now), if secure { "; Secure" } else { "" })));
     response.send_body = request.method == Method::Get;
     response
@@ -378,8 +461,8 @@ pub fn make_private(response: &mut Response) {
         }
         let replaced = if let Some(rest) = value.strip_prefix("public, ") {
             Some(format!("private, {rest}"))
-        } else if value.as_str() == "no-cache" {
-            Some("private, no-cache".to_string())
+        } else if value.starts_with("no-cache") {
+            Some(format!("private, {value}"))
         } else {
             None
         };
@@ -390,10 +473,146 @@ pub fn make_private(response: &mut Response) {
     response.headers.push(("Vary", "Cookie".to_string()));
 }
 
-fn file_head(response: &mut Response, file: &SiteFile) {
-    response.headers.push(("ETag", format!("\"{}\"", file.etag)));
-    let policy = if file.immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
-    response.headers.push(("Cache-Control", policy.to_string()));
+/// What a `Range` header asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// The whole file: no range, one that is not understood, or several (a client that sends several is answered with the whole file).
+    Whole,
+    /// These bytes, first and last included.
+    Part(u64, u64),
+    /// A range that starts after the end of the file.
+    Outside,
+}
+
+/// Reads a `Range` header for a file of `size` bytes: one span of `bytes=A-B`, `bytes=A-` or `bytes=-N`.
+#[must_use]
+pub fn span_of(header: Option<&str>, size: u64) -> Span {
+    let Some(spec) = header.and_then(|text| text.trim().strip_prefix("bytes=")) else { return Span::Whole };
+    if spec.contains(',') {
+        return Span::Whole;
+    }
+    let Some((first, last)) = spec.trim().split_once('-') else { return Span::Whole };
+    let number = |text: &str| -> Option<u64> { (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())).then(|| text.parse().ok()).flatten() };
+    match (number(first), number(last)) {
+        (Some(from), Some(to)) if from <= to => {
+            if from >= size {
+                Span::Outside
+            } else {
+                Span::Part(from, to.min(size - 1))
+            }
+        }
+        (Some(from), None) if last.is_empty() => {
+            if from >= size {
+                Span::Outside
+            } else {
+                Span::Part(from, size - 1)
+            }
+        }
+        (None, Some(count)) if first.is_empty() && count > 0 => {
+            if size == 0 {
+                Span::Outside
+            } else {
+                Span::Part(size.saturating_sub(count), size - 1)
+            }
+        }
+        _ => Span::Whole,
+    }
+}
+
+/// The copy of a file that the browser asks for, if it asks for one that the version holds: the one it likes better by the
+/// `q` of its header, br when both are liked the same. `None` is the file as it is.
+#[must_use]
+pub fn copy_for(header: Option<&str>, file: &SiteFile) -> Option<Encoding> {
+    let header = header?;
+    // The quality of `name` in the header: its own `q`, else the one of `*`, else 0 (the browser did not ask for it).
+    let quality = |name: &str| -> f32 {
+        let mut star = None;
+        for item in header.split(',') {
+            let (token, rest) = item.split_once(';').map_or((item, ""), |(token, rest)| (token, rest));
+            let token = token.trim();
+            let value = rest.split(';').find_map(|part| part.trim().strip_prefix("q=").or_else(|| part.trim().strip_prefix("Q="))).and_then(|text| text.trim().parse::<f32>().ok()).unwrap_or(1.0);
+            if token.eq_ignore_ascii_case(name) {
+                return value;
+            }
+            if token == "*" {
+                star = Some(value);
+            }
+        }
+        star.unwrap_or(0.0)
+    };
+    let br = if file.br.is_some() { quality("br") } else { 0.0 };
+    let gzip = if file.gzip.is_some() { quality("gzip") } else { 0.0 };
+    if br > 0.0 && br >= gzip {
+        Some(Encoding::Br)
+    } else if gzip > 0.0 {
+        Some(Encoding::Gzip)
+    } else {
+        None
+    }
+}
+
+/// The answer with a file of the version: the status of the route, the copy and the span that were asked for, the tag, the
+/// `Cache-Control` and the other headers of the rules of the site.
+fn file_answer(site: &Site, request: &Request, file: &SiteFile, status: u16, now: u64) -> Response {
+    let dress = site.dress(file, &request.path);
+    let complete = status == 200;
+    let span = if complete && !request.if_range { span_of(request.range.as_deref(), file.size) } else { Span::Whole };
+    let copy = if span == Span::Whole { copy_for(request.accept_encoding.as_deref(), file) } else { None };
+    let (tag, size) = match copy {
+        Some(Encoding::Br) => (format!("{}-br", file.etag), file.br.unwrap_or(file.size)),
+        Some(Encoding::Gzip) => (format!("{}-gzip", file.etag), file.gzip.unwrap_or(file.size)),
+        None => (file.etag.clone(), file.size),
+    };
+    let varies = file.br.is_some() || file.gzip.is_some();
+    let mut response = base(status, now);
+    let stamp = |response: &mut Response| {
+        if complete {
+            response.headers.push(("ETag", format!("\"{tag}\"")));
+        }
+        response.headers.push(("Cache-Control", if complete { dress.cache_control.clone() } else { crate::edge::REVALIDATE.to_string() }));
+        if varies {
+            response.headers.push(("Vary", "Accept-Encoding".to_string()));
+        }
+        response.extra.extend(dress.extra.iter().cloned());
+    };
+    if complete && request.if_none_match.as_deref().is_some_and(|header| etag_matches(header, &tag)) {
+        response.status = 304;
+        stamp(&mut response);
+        return response;
+    }
+    if span == Span::Outside {
+        let mut response = plain(416, "the range starts after the end of the file", now);
+        response.headers.push(("Content-Range", format!("bytes */{}", file.size)));
+        return response;
+    }
+    let (start, len) = match span {
+        Span::Part(first, last) => {
+            response.status = 206;
+            response.headers.push(("Content-Range", format!("bytes {first}-{last}/{}", file.size)));
+            (first, last - first + 1)
+        }
+        _ => (0, size),
+    };
+    if complete {
+        response.headers.push(("Accept-Ranges", "bytes".to_string()));
+    }
+    response.headers.push(("Content-Type", file.content_type.clone()));
+    response.headers.push(("Content-Length", len.to_string()));
+    if let Some(copy) = copy {
+        response.headers.push(("Content-Encoding", copy.word().to_string()));
+    }
+    stamp(&mut response);
+    let pinned = site.pinned(file);
+    let kept = match copy {
+        Some(Encoding::Br) => pinned.br.as_ref(),
+        Some(Encoding::Gzip) => pinned.gzip.as_ref(),
+        None => pinned.identity.as_ref(),
+    };
+    response.body = match kept {
+        Some(bytes) => Body::Memory { bytes: Arc::clone(bytes), start: usize::try_from(start).unwrap_or(0), len: usize::try_from(len).unwrap_or(0) },
+        None => Body::File { file: file.clone(), copy, start, len },
+    };
+    response
 }
 
 /// The answer to a request, from the live version (`None` while there is none).
@@ -411,42 +630,39 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
         response.send_body = request.method == Method::Get;
         return response;
     };
-    let mut response = match site.find(&request.path) {
-        Found::File(file) => {
-            if request.if_none_match.as_deref().is_some_and(|header| etag_matches(header, &file.etag)) {
-                let mut response = base(304, now);
-                file_head(&mut response, file);
-                response
-            } else {
-                let mut response = base(200, now);
-                response.headers.push(("Content-Type", file.content_type.clone()));
-                response.headers.push(("Content-Length", file.size.to_string()));
-                file_head(&mut response, file);
-                response.body = Body::File(file.clone());
+    let mut response = match site.route(&request.path, request.query.as_deref()) {
+        Route::File { file, status } => file_answer(site, request, file, status, now),
+        Route::Redirect { to, status } => {
+            let mut response = plain(status, "this address has moved", now);
+            response.headers.push(("Location", to));
+            response.extra.extend(site.always().iter().cloned());
+            response
+        }
+        Route::Denied(page) => match page {
+            Some(file) => {
+                let mut response = file_answer(site, request, file, 404, now);
+                response.status = 403;
                 response
             }
-        }
-        Found::Redirect(to) => {
-            let mut response = plain(301, "this is a folder: its address ends with a /", now);
-            response.headers.push(("Location", encode_path(&to)));
+            None => {
+                let mut response = plain(403, "forbidden", now);
+                response.extra.extend(site.always().iter().cloned());
+                response
+            }
+        },
+        Route::Missing => {
+            let mut response = plain(404, "not found", now);
+            response.extra.extend(site.always().iter().cloned());
             response
         }
-        Found::Missing(Some(page)) => {
-            let mut response = base(404, now);
-            response.headers.push(("Content-Type", page.content_type.clone()));
-            response.headers.push(("Content-Length", page.size.to_string()));
-            response.headers.push(("Cache-Control", "no-cache".to_string()));
-            response.body = Body::File(page.clone());
-            response
-        }
-        Found::Missing(None) => plain(404, "not found", now),
     };
     response.send_body = request.method == Method::Get && response.status != 304;
     response
 }
 
-/// Writes the head of `response`, then its body when it has one to send. A file of the body is read from
-/// `site` and copied; a file that is shorter than its length is cut off there (the connection closes).
+/// Writes the head of `response`, then its body when it has one to send. A body that is kept in memory is written as it is; one
+/// that is on the disk is read from `site` and copied, and a file that is shorter than its length is cut off there (the
+/// connection closes).
 ///
 /// # Errors
 ///
@@ -456,14 +672,24 @@ pub fn write_response(out: &mut dyn Write, response: &Response, site: Option<&Si
     for (name, value) in &response.headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
+    for (name, value) in &response.extra {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
     head.push_str("\r\n");
     out.write_all(head.as_bytes())?;
     if response.send_body {
         match (&response.body, site) {
             (Body::Bytes(bytes), _) => out.write_all(bytes)?,
-            (Body::File(file), Some(site)) => {
-                let mut source = site.open(file)?;
-                io::copy(&mut io::Read::take(&mut source, file.size), out)?;
+            (Body::Memory { bytes, start, len }, _) => out.write_all(bytes.get(*start..start.saturating_add(*len)).unwrap_or(&[]))?,
+            (Body::File { file, copy, start, len }, Some(site)) => {
+                let mut source = match copy {
+                    Some(copy) => site.open_copy(file, *copy)?,
+                    None => site.open(file)?,
+                };
+                if *start > 0 {
+                    source.seek(SeekFrom::Start(*start))?;
+                }
+                io::copy(&mut io::Read::take(&mut source, *len), out)?;
             }
             _ => {}
         }

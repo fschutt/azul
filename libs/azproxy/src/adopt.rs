@@ -39,14 +39,13 @@ use azlin_sdt::{
 use crate::{
     limits::Limits,
     plan::{Mode, Plan},
-    site::{decode, index_memory, Site},
+    site::{decode, index_memory, Site, ETAG_BYTES},
     status::{load_publisher, save_publisher, Seen},
     store::{version_name, Store},
     sync::Outcome,
 };
 
 /// The bytes of an ETag: the first 16 bytes of a digest, as base64url.
-const ETAG_BYTES: usize = 22;
 
 /// Whether the file starts like the form that the first version of azproxy made.
 pub(crate) fn first_form(path: &Path) -> bool {
@@ -89,9 +88,9 @@ pub(crate) fn lock_adoption(store: &Store) -> Result<fs::File, Failure> {
 /// (A push and the follower of a link that take the same file meet here, and the second must not take the folder away
 /// from under the answers that the first one already gives.) A folder that does not load is what a crash left: it is
 /// replaced.
-fn put_in_place(partial: &Path, target: &Path) -> Result<Site, Failure> {
+fn put_in_place(partial: &Path, target: &Path, limits: &Limits) -> Result<Site, Failure> {
     let io = |path: &Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
-    if let Ok(site) = Site::load(target) {
+    if let Ok(site) = Site::load_with(target, Some(limits)) {
         let _ = fs::remove_dir_all(partial);
         return Ok(site);
     }
@@ -99,9 +98,9 @@ fn put_in_place(partial: &Path, target: &Path) -> Result<Site, Failure> {
         fs::remove_dir_all(target).map_err(|error| io(target, &error))?;
     }
     match fs::rename(partial, target) {
-        Ok(()) => Site::load(target),
+        Ok(()) => Site::load_with(target, Some(limits)),
         // Another process put the same folder in place between the look and the rename: take its folder.
-        Err(error) => match Site::load(target) {
+        Err(error) => match Site::load_with(target, Some(limits)) {
             Ok(site) => {
                 let _ = fs::remove_dir_all(partial);
                 Ok(site)
@@ -231,7 +230,7 @@ impl Adopter<'_> {
             let _ = fs::remove_dir_all(&partial);
             return Ok(done);
         }
-        let site = put_in_place(&partial, &target)?;
+        let site = put_in_place(&partial, &target, &self.limits)?;
         if pinned.is_none() {
             save_publisher(self.store, &file.sig.publisher)?;
         }

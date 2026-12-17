@@ -198,9 +198,9 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
 }
 
 /// Loads the version with this root from the folder of the site.
-fn load_root(store: &Store, root: &[u8; 32]) -> Option<Arc<Site>> {
+fn load_root(store: &Store, limits: &Limits, root: &[u8; 32]) -> Option<Arc<Site>> {
     let dir = store.version_dir(root)?;
-    Site::load(&dir).ok().map(Arc::new)
+    Site::load_with(&dir, Some(limits)).ok().map(Arc::new)
 }
 
 /// Makes `site` the live version: `state/current` names it, under the lock of the adoption, and the listener answers from it.
@@ -250,7 +250,7 @@ pub fn take(store: &Store, limits: &Limits, shared: &Shared) -> Option<String> {
     let mut loaded: Vec<Arc<Site>> = Vec::new();
     let mut missing: Vec<[u8; 32]> = Vec::new();
     for root in plan.roots() {
-        match pool.iter().find(|site| site.root == root).cloned().or_else(|| load_root(store, &root)) {
+        match pool.iter().find(|site| site.root == root).cloned().or_else(|| load_root(store, limits, &root)) {
             Some(site) => loaded.push(site),
             None => missing.push(root),
         }

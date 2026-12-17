@@ -122,7 +122,7 @@ fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let limits = limits_of(parsed, &config)?;
     let store = pick_site(&proxy, parsed.value("site"), false, &limits)?;
     store.ensure()?;
-    let shared = Shared::new(serve::load_current(&store, &mut |line| {
+    let shared = Shared::new(serve::load_current(&store, &limits, &mut |line| {
         let _ = writeln!(err, "azproxy: {line}");
     }));
     let opener = S3Opener::default();

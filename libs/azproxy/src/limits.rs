@@ -13,6 +13,8 @@ pub struct Limits {
     pub header_bytes: usize,
     /// The requests answered at the same moment. One more is answered with 503 and closed.
     pub connections: usize,
+    /// The requests answered at the same moment for one address (an IPv4 address, or an IPv6 /64). One more is answered with 503 and closed.
+    pub per_address: usize,
     /// The seconds a client has to send its request head.
     pub read_seconds: u64,
     /// The seconds a client has to take the next piece of a response.
@@ -36,8 +38,9 @@ pub struct Limits {
     pub renew_days: u64,
     /// The most sites one proxy serves. Each has its own follower, versions and certificate.
     pub sites: usize,
-    /// The memory in MiB that the proxy may use to hold what it serves from memory, for all sites together. Each site
-    /// has the same share of it (see [`Limits::site_memory_bytes`]), so the shares never add up to more than this.
+    /// The memory in MiB that the proxy may use to hold what it serves from memory (the table of the files and the bodies
+    /// that are kept ready), for all sites together. Each site has the same share of it (see [`Limits::site_memory_bytes`]), so
+    /// the shares never add up to more than this.
     pub memory_mb: u64,
     /// The caps of the container.
     pub sdt: SdtLimits,
@@ -45,7 +48,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 256, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: 64, per_address: 8, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, sdt: SdtLimits::default() }
     }
 }
 
@@ -58,9 +61,10 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 14] = [
+pub static SETTINGS: [Setting; 15] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
+    Setting { name: "per-address", what: "requests answered at the same moment for one address (an IPv6 address counts by its /64)", least: 1, most: 4096 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
     Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
@@ -72,7 +76,7 @@ pub static SETTINGS: [Setting; 14] = [
     Setting { name: "key-bytes", what: "the size of a private key file", least: 256, most: 65_536 },
     Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for; 0, the default, is the time the authority suggests or, without one, a third of the lifetime of the certificate", least: 0, most: 90 },
     Setting { name: "sites", what: "hosts one proxy serves, each its own site with its own follower, versions and certificate", least: 1, most: 256 },
-    Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together; each host has the same share", least: 16, most: 65_536 },
+    Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together (the table of the files and the bodies kept ready); each host has the same share", least: 16, most: 65_536 },
 ];
 
 /// The least memory a site has: the share of one site may not be less than this many bytes. A site whose index is
@@ -101,6 +105,7 @@ impl Limits {
         match name {
             "header-bytes" => self.header_bytes = wide,
             "connections" => self.connections = wide,
+            "per-address" => self.per_address = wide,
             "read-seconds" => self.read_seconds = number,
             "write-seconds" => self.write_seconds = number,
             "poll-seconds" => self.poll_seconds = number,
@@ -148,6 +153,13 @@ impl Limits {
         self.memory_mb.saturating_mul(1024 * 1024) / (self.sites.max(1) as u64)
     }
 
+    /// The bytes of bodies that one version of a site keeps ready in memory: half of the share of the site after its table, so
+    /// that the two versions of a rollout fit together. A body that does not fit is read from the disk when it is asked for.
+    #[must_use]
+    pub fn pin_bytes(&self, table_bytes: u64) -> u64 {
+        self.site_memory_bytes().saturating_sub(table_bytes.saturating_mul(2)) / 2
+    }
+
     /// Whether the settings agree with each other: a site must get at least [`MIN_SITE_MEMORY_BYTES`] of the memory.
     ///
     /// # Errors
@@ -167,10 +179,11 @@ impl Limits {
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 14] {
+    pub fn values(&self) -> [u64; 15] {
         [
             self.header_bytes as u64,
             self.connections as u64,
+            self.per_address as u64,
             self.read_seconds,
             self.write_seconds,
             self.poll_seconds,

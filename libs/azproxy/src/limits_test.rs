@@ -81,7 +81,7 @@ fn the_polling_and_version_settings_are_set_and_checked() {
 #[test]
 fn the_site_and_memory_settings_are_set_and_the_shares_never_pass_the_total() {
     let mut limits = Limits::default();
-    assert_eq!((limits.sites, limits.memory_mb), (16, 256));
+    assert_eq!((limits.sites, limits.memory_mb), (16, 2048));
     limits.set_all(&["sites=4", "memory-mb=64"]).unwrap();
     assert_eq!((limits.sites, limits.memory_mb, limits.site_memory_bytes()), (4, 64, 16 * 1024 * 1024));
     for (name, value) in [("sites", "0"), ("sites", "257"), ("memory-mb", "15"), ("memory-mb", "65537"), ("sites", "many")] {
@@ -127,4 +127,26 @@ fn the_cap_of_the_old_manifest_is_no_setting_any_more() {
     let error = limits.set("manifest-bytes", "64k").unwrap_err();
     assert_eq!(error.exit, 64);
     assert!(error.message.contains("--limit manifest-bytes=64k"), "{}", error.message);
+}
+
+#[test]
+fn the_requests_for_one_address_are_set_inside_their_range() {
+    let mut limits = Limits::default();
+    assert_eq!(limits.per_address, 8);
+    limits.set("per-address", "3").unwrap();
+    assert_eq!((limits.per_address, limits.value_of("per-address")), (3, Some(3)));
+    for value in ["0", "4097", "x"] {
+        assert_eq!(limits.set("per-address", value).unwrap_err().exit, 64, "{value}");
+    }
+}
+
+#[test]
+fn a_version_keeps_bodies_ready_in_half_of_what_its_site_has_left_after_the_table() {
+    let limits = Limits { sites: 2, memory_mb: 64, ..Limits::default() };
+    let share = 32 * 1024 * 1024;
+    assert_eq!(limits.site_memory_bytes(), share);
+    assert_eq!(limits.pin_bytes(0), share / 2);
+    assert_eq!(limits.pin_bytes(1024 * 1024), (share - 2 * 1024 * 1024) / 2);
+    assert_eq!(limits.pin_bytes(share), 0, "a table as large as the share leaves no room for bodies");
+    assert_eq!(limits.pin_bytes(u64::MAX), 0);
 }

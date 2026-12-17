@@ -273,3 +273,56 @@ fn the_memory_of_an_index_is_a_row_for_each_file_and_the_path_twice() {
     assert_eq!(site.memory_bytes(), by_hand);
     assert!(site.memory_bytes() >= 4 * ROW_MEMORY_BYTES);
 }
+
+fn loaded_with(dir: &TempDir, files: &[(&str, &[u8])], limits: Option<&Limits>) -> Site {
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, files);
+    crate::fixtures::decode(&open(bytes, &keys), &dir.path().join("v")).unwrap();
+    Site::load_with(&dir.path().join("v"), limits).unwrap()
+}
+
+fn kept(site: &Site, path: &str) -> (bool, bool, bool) {
+    let pinned = site.pinned(site.get(path).unwrap());
+    (pinned.identity.is_some(), pinned.br.is_some(), pinned.gzip.is_some())
+}
+
+#[test]
+fn a_small_file_and_its_copies_are_kept_in_memory_and_a_large_one_is_read_from_the_disk() {
+    let dir = TempDir::new("azproxy-site");
+    let small = vec![b'a'; 100];
+    let middle = vec![b'b'; 20 * 1024];
+    let huge = vec![b'c'; PIN_FILE_BYTES as usize + 1];
+    let files: [(&str, &[u8]); 7] = [("small.html", &small), ("variants/br/small.html", b"BRSMALL"), ("variants/gzip/small.html", b"GZSMALL"), ("middle.js", &middle), ("variants/br/middle.js", b"BRMID"), ("plain.css", &middle), ("huge.bin", &huge)];
+    let site = loaded_with(&dir, &files, Some(&Limits::default()));
+    assert_eq!(kept(&site, "small.html"), (true, true, true));
+    assert_eq!(kept(&site, "middle.js"), (false, true, false), "a file of more than 16 KiB that has a copy is kept as its copy");
+    assert_eq!(kept(&site, "plain.css"), (true, false, false));
+    assert_eq!(kept(&site, "huge.bin"), (false, false, false), "a file of more than 1 MiB is read from the disk when it is asked for");
+    assert_eq!(site.pinned_bytes(), 100 + 7 + 7 + 5 + 20 * 1024);
+    let bytes = site.pinned(site.get("small.html").unwrap());
+    assert_eq!((bytes.identity.as_deref(), bytes.br.as_deref(), bytes.gzip.as_deref()), (Some(&small[..]), Some(&b"BRSMALL"[..]), Some(&b"GZSMALL"[..])));
+}
+
+#[test]
+fn no_limits_or_no_memory_keeps_no_body_and_a_tight_share_keeps_what_comes_first_that_fits() {
+    let dir = TempDir::new("azproxy-site");
+    let big = vec![b'x'; 20 * 1024];
+    let files: [(&str, &[u8]); 3] = [("a.bin", &big), ("b.bin", &big), ("c.txt", &[b'y'; 100])];
+    assert_eq!(loaded_with(&dir, &files, None).pinned_bytes(), 0);
+    assert_eq!(loaded_with(&dir, &files, Some(&Limits { memory_mb: 0, ..Limits::default() })).pinned_bytes(), 0);
+    // 16 MiB for 256 sites is 64 KiB each; half of what the table leaves is about 31 KiB.
+    let tight = Limits { sites: 256, memory_mb: 16, ..Limits::default() };
+    let site = loaded_with(&dir, &files, Some(&tight));
+    assert_eq!((kept(&site, "a.bin").0, kept(&site, "b.bin").0, kept(&site, "c.txt").0), (true, false, true));
+    assert_eq!(site.pinned_bytes(), 20 * 1024 + 100);
+    assert!(site.pinned_bytes() <= tight.pin_bytes(site.memory_bytes()), "a version keeps at most what the share of its site allows");
+}
+
+#[test]
+fn a_version_of_the_first_form_keeps_no_body_in_memory() {
+    let dir = TempDir::new("azproxy-site");
+    let (folder, _) = first_form(&dir);
+    let site = Site::load_with(&folder, Some(&Limits::default())).unwrap();
+    assert_eq!(site.pinned_bytes(), 0);
+    assert_eq!(kept(&site, "index.html"), (false, false, false));
+}

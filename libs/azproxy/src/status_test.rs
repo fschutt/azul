@@ -63,3 +63,35 @@ fn a_damaged_seen_file_is_a_look_made_again_and_a_damaged_status_file_is_refused
     std::fs::write(store.publisher_file(), "azproxy-publisher 1\nkey abc\n").unwrap();
     assert!(load_publisher(&store).is_err());
 }
+
+#[test]
+fn the_count_of_the_connections_round_trips_names_few_addresses_and_goes_stale() {
+    let dir = TempDir::new("azproxy-status");
+    let store = store(&dir);
+    let addresses: Vec<(String, usize)> = (0..12).map(|n| (format!("203.0.113.{n}"), 12 - n)).collect();
+    let count = Connections { checked: 1000, open: 78, addresses };
+    count.save(&store).unwrap();
+    let text = std::fs::read_to_string(store.connections_file()).unwrap();
+    assert_eq!(text.lines().count(), 3 + MOST_ADDRESSES, "{text}");
+    let back = Connections::load_fresh(&store, 1010).unwrap();
+    assert_eq!((back.open, back.addresses.len(), back.addresses[0].clone()), (78, MOST_ADDRESSES, ("203.0.113.0".to_string(), 12)));
+    assert_eq!(Connections::parse(&back.to_text()).unwrap(), back);
+    assert_eq!(Connections::load_fresh(&store, 1000 + CONNECTIONS_FRESH_SECONDS).map(|count| count.open), Some(78));
+    assert_eq!(Connections::load_fresh(&store, 1001 + CONNECTIONS_FRESH_SECONDS), None, "a count of a proxy that is not running is not shown");
+    assert_eq!(Connections::load_fresh(&store, 900), None, "a count from the future is not shown");
+    let none = Connections { checked: 5, open: 0, addresses: Vec::new() };
+    assert_eq!(Connections::parse(&none.to_text()).unwrap(), none);
+}
+
+#[test]
+fn a_damaged_count_of_the_connections_is_not_shown_and_not_read() {
+    let dir = TempDir::new("azproxy-status");
+    let store = store(&dir);
+    for text in ["azproxy-connections 1\nchecked x\nopen 1\n", "azproxy-connections 1\nchecked 5\nopen 1\naddress 1.2.3.4\n", "azproxy-connections 2\nchecked 5\nopen 1\n", "azproxy-connections 1\nchecked 5\nopen 1\nsurplus 1\n"] {
+        assert!(Connections::parse(text).is_err(), "{text}");
+        std::fs::write(store.connections_file(), text).unwrap();
+        assert_eq!(Connections::load_fresh(&store, 6), None, "{text}");
+    }
+    let many: String = (0..=MOST_ADDRESSES).map(|n| format!("address 10.0.0.{n} 1\n")).collect();
+    assert!(Connections::parse(&format!("azproxy-connections 1\nchecked 5\nopen 1\n{many}")).is_err(), "more addresses than the file holds");
+}

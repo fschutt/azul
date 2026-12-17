@@ -66,9 +66,24 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   a file that was put there by hand is not taken.
 * A site has its own follower thread, waits and status. A link that is down or a file that is refused for one site changes
   nothing for the others. A folder that appears in `sites/` is started within a second, and one that goes is stopped.
-* Memory: the setting `memory-mb` (256 by default) is shared among `sites`, so the share of a site is `memory-mb / sites`
+* Memory: the setting `memory-mb` (2048 by default) is shared among `sites`, so the share of a site is `memory-mb / sites`
   and the shares never add up to more than the total. A file whose index would not fit the share is refused with the two
   settings in the sentence. Both numbers are estimates, not measurements (a row of the index is counted as 192 bytes).
+* Bodies in memory: a version keeps the bodies of its files ready as far as half of what the share of its site has left after the
+  index allows (the other half is for the second version of a rollout). A file of at most 1 MiB is kept; a file of more than
+  16 KiB that has a br or gzip copy is kept as its copies. Every other body is read from the folder of the version at each request.
+* One table for a version: the headers of each file (the cache policy of the first `[[cache]]` that matches, `immutable` for a
+  name that carries its hash, `no-cache` for the others, then the rows of `[[header]]`), its tag, the redirects, the rewrites and the
+  page for a missing path are made when the version loads. A request meets the denied paths, the redirects, the rewrites that apply
+  at once, the files, the rewrites that apply when no file is there, and the page for a missing path, in that order.
+* Answers: a browser that lists `br` or `gzip` gets that copy of a file, each copy under a tag of its own (`"TAG-br"`), the one with
+  the higher `q` and `br` when they are equal. A `Range` of one span is a 206 with `Content-Range` and a span after the end is a 416.
+  A matching `If-None-Match` is a 304. A page that declares `requires = ["cross-origin-isolation"]` gets
+  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
+* Visitors: one address (an IPv6 address by its /64) has at most `per-address` connections (8 by default) at the same moment, and
+  a response has `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few
+  bytes at a time is cut off at that time, and its place is free again. `azproxy status` shows the connections that are open and
+  the address with the most, counted every five seconds.
 * A proxy of the first version kept its files in the state folder itself. When the new version starts and finds them, it
   moves them into `sites/HOST/`, where HOST is the first name of the old certificate (or `localhost` when there was none).
   The move is one rename for each item and can be run again after it was cut short.

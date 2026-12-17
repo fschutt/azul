@@ -35,6 +35,7 @@ pub mod connect;
 pub mod control;
 pub mod der;
 pub mod drive;
+pub mod edge;
 pub mod fetch;
 pub mod follow;
 pub mod help;

@@ -11,6 +11,11 @@ use crate::{store::Store, strict::Lines};
 pub const STATUS_HEADER: &str = "azproxy-status 1";
 pub const SEEN_HEADER: &str = "azproxy-seen 1";
 pub const PUBLISHER_HEADER: &str = "azproxy-publisher 1";
+pub const CONNECTIONS_HEADER: &str = "azproxy-connections 1";
+/// The most addresses that the file of the connections names.
+pub const MOST_ADDRESSES: usize = 10;
+/// The seconds that the count of the connections counts as now (the proxy writes it every five seconds).
+pub const CONNECTIONS_FRESH_SECONDS: u64 = 30;
 
 /// What the proxy is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +106,66 @@ impl Status {
             return Ok(None);
         }
         Status::parse(&Store::read_text(&path)?).map(Some)
+    }
+}
+
+/// The connections that the listeners had open when the proxy last counted them: how many, and the addresses that hold the most
+/// (an IPv6 address is one of its /64 block, written `ADDRESS/64`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connections {
+    /// When, in seconds since 1970.
+    pub checked: u64,
+    pub open: usize,
+    /// At most [`MOST_ADDRESSES`], the one with the most connections first.
+    pub addresses: Vec<(String, usize)>,
+}
+
+impl Connections {
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let mut text = format!("{CONNECTIONS_HEADER}\nchecked {}\nopen {}\n", self.checked, self.open);
+        for (address, held) in self.addresses.iter().take(MOST_ADDRESSES) {
+            text.push_str(&format!("address {address} {held}\n"));
+        }
+        text
+    }
+
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is not a file of the connections.
+    pub fn parse(text: &str) -> Result<Connections, Failure> {
+        let mut lines = Lines::new("the file of the connections", text, CONNECTIONS_HEADER)?;
+        let bad = || Failure::config("file-line", "the file of the connections has a value that is not what its line holds");
+        let checked = lines.line("checked")?.parse().map_err(|_| bad())?;
+        let open = lines.line("open")?.parse().map_err(|_| bad())?;
+        let mut addresses = Vec::new();
+        while let Some(value) = lines.optional("address")? {
+            let (address, held) = value.rsplit_once(' ').ok_or_else(bad)?;
+            if addresses.len() >= MOST_ADDRESSES {
+                return Err(bad());
+            }
+            addresses.push((address.to_string(), held.parse().map_err(|_| bad())?));
+        }
+        lines.end()?;
+        Ok(Connections { checked, open, addresses })
+    }
+
+    /// Writes the file (mode 0600, replacing the old one).
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save(&self, store: &Store) -> Result<(), Failure> {
+        perm::make_private_dir(&store.state_dir())?;
+        perm::write_file(&store.connections_file(), self.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// The count as the proxy last wrote it, when it is from the last [`CONNECTIONS_FRESH_SECONDS`] seconds before `now`; `None`
+    /// for no file, a file that is older (the proxy is not running), or one that is damaged.
+    #[must_use]
+    pub fn load_fresh(store: &Store, now: u64) -> Option<Connections> {
+        let count = Connections::parse(&Store::read_text(&store.connections_file()).ok()?).ok()?;
+        (count.checked <= now.saturating_add(CONNECTIONS_FRESH_SECONDS) && now.saturating_sub(count.checked) <= CONNECTIONS_FRESH_SECONDS).then_some(count)
     }
 }
 
