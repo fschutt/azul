@@ -892,6 +892,55 @@ fn the_end_of_a_guest_step_is_told_by_the_limit_the_signal_or_the_loss_of_the_jo
     assert_eq!(end_text(Some(3), None), "exit 3");
 }
 
+#[test]
+fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
+    let var = |name: &str| (name.to_string(), "x".to_string());
+    let vars: Vec<_> = [
+        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "ANTHROPIC_API_KEY",
+        "SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "DATABASE_URL", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "NPM_AUTH", "AZCI_TURSO_TOKEN",
+    ]
+    .iter()
+    .map(|name| var(name))
+    .collect();
+    let (kept, left) = step_environment(vars.clone(), None);
+    let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path"]);
+    assert_eq!(
+        left,
+        ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_TOKEN", "NPM_AUTH", "SSH_AUTH_SOCK"]
+    );
+    // this machine names more variables: the case of a name is free, and a name that looks like a secret may be named too
+    let (kept, left) = step_environment(vars, Some("ssh_auth_sock, AZCI_TURSO_TOKEN,,"));
+    let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"SSH_AUTH_SOCK") && names.contains(&"AZCI_TURSO_TOKEN"), "{names:?}");
+    assert_eq!(left.len(), 6);
+    assert!(!left.contains(&"SSH_AUTH_SOCK".to_string()) && left.contains(&"GITHUB_TOKEN".to_string()));
+    let text = left_out_text(&vec!["A".to_string(); 3]);
+    assert!(text.contains("left out: A, A, A.") && text.contains(KEEP_VARIABLE), "{text}");
+    assert!(left_out_text(&vec!["B".to_string(); 10]).contains("left out: B, B, B, B, B, B, B, B and 2 more."));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_step_reads_only_the_list_in_its_environment() {
+    let work = scratch("native-environment");
+    fs::create_dir_all(work.join(WORK)).unwrap();
+    let mut exec = NativeExec::new(work.clone());
+    let ran = exec.run("env > seen-env.txt", 60).unwrap();
+    assert_eq!(ran.exit, Some(0));
+    let seen = fs::read_to_string(work.join("seen-env.txt")).unwrap();
+    let seen_names: Vec<&str> = seen.lines().filter_map(|line| line.split_once('=')).map(|(name, _)| name).collect();
+    assert!(seen_names.contains(&"PATH") && seen_names.contains(&"AZCI_STEP_RUNNING"), "{seen}");
+    // every variable of this test process that is off the list is absent from the step: the variables of cargo (CARGO_MANIFEST_DIR) and the secrets
+    let keep = std::env::var(KEEP_VARIABLE).ok();
+    for (name, _) in std::env::vars() {
+        // bash sets these three itself
+        if !step_gets(&name, keep.as_deref()) && !["_", "SHLVL", "OLDPWD"].contains(&name.as_str()) {
+            assert!(!seen_names.contains(&name.as_str()), "{name} reached the step");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
