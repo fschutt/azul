@@ -9,7 +9,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -21,6 +21,13 @@ pub static DIAGNOSTIC: &str = "no cgroup limit";
 
 /// The controllers a step is limited by.
 static CONTROLLERS: [&str; 3] = ["memory", "pids", "cpu"];
+
+/// The controllers of a step that `enabled` lacks, by name: the order of the list that a cgroup shows, so both lists of a text read alike.
+fn missing(enabled: &BTreeSet<String>) -> Vec<&'static str> {
+    let mut absent: Vec<&'static str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
+    absent.sort_unstable();
+    absent
+}
 
 /// Where cgroup v2 is mounted.
 static MOUNT: &str = "/sys/fs/cgroup";
@@ -149,7 +156,7 @@ struct Home {
 
 impl Home {
     fn complete(&self) -> bool {
-        CONTROLLERS.iter().all(|c| self.enabled.contains(*c))
+        missing(&self.enabled).is_empty()
     }
 }
 
@@ -158,9 +165,11 @@ impl Home {
 fn hand_down(base: PathBuf, change: bool) -> Home {
     let mut enabled = enabled_in(&base);
     let mut refused = Vec::new();
-    let absent: Vec<&'static str> = CONTROLLERS.iter().copied().filter(|c| !enabled.contains(*c)).collect();
-    for controller in absent.into_iter().filter(|_| change) {
-        match fs::write(base.join("cgroup.subtree_control"), format!("+{controller}")) {
+    for controller in missing(&enabled).into_iter().filter(|_| change) {
+        // the file is the one that the kernel shows in every cgroup: a folder that lacks it is an ordinary folder, and the write leaves it as it is; the
+        // text replaces what the file held, as it does with a write by `fs::write`
+        let wrote = fs::OpenOptions::new().write(true).truncate(true).open(base.join("cgroup.subtree_control")).and_then(|mut file| file.write_all(format!("+{controller}").as_bytes()));
+        match wrote {
             Ok(()) => {
                 enabled.insert(controller.to_string());
             }

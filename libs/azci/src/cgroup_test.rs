@@ -129,6 +129,8 @@ fn the_diagnostic_names_the_reason_for_each_way_that_leaves_every_limit_unset() 
         assert!(why.contains(&format!("{controller}: ")) && why.contains("does not hand it to its children"), "{why}");
     }
     assert!(!base_of(&closed).join("azci-step-closed").exists());
+    // the folder above holds the files that the tree made and keeps them as they are
+    assert!(!base_of(&closed).parent().unwrap().join("cgroup.subtree_control").exists());
     // a file stands where the folder of the step goes
     let sealed = node("sealed", "cpu memory pids\n");
     let base = base_of(&sealed);
