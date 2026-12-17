@@ -78,18 +78,11 @@ pub enum LayoutAttribute {
     SvgStrokeDasharray,
     /// SVG `stroke-dashoffset`, inherited as the cap is.
     SvgStrokeDashoffset,
-    /// The `href` of an `<a>`: where the link areas of a paged display list
-    /// lead (`DisplayListItem::Hyperlink`), and which elements are the
-    /// targets of `#id` links (`DisplayListItem::LinkTarget`). Read where a
-    /// paged list is built, from the DOM as it is then: a screen's list has
-    /// no link areas, and a paged list is built whole for every export,
-    /// never patched, so no cache keys on it.
-    Href,
 }
 
 impl LayoutAttribute {
     /// Every row of the table.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 19] = [
         Self::Id,
         Self::Class,
         Self::Lang,
@@ -109,7 +102,6 @@ impl LayoutAttribute {
         Self::SvgStrokeMiterlimit,
         Self::SvgStrokeDasharray,
         Self::SvgStrokeDashoffset,
-        Self::Href,
     ];
 
     /// The attribute's name, as HTML and SVG spell it ([`AttributeType::name`]).
@@ -135,7 +127,6 @@ impl LayoutAttribute {
             Self::SvgStrokeMiterlimit => "stroke-miterlimit",
             Self::SvgStrokeDasharray => "stroke-dasharray",
             Self::SvgStrokeDashoffset => "stroke-dashoffset",
-            Self::Href => "href",
         }
     }
 
@@ -145,7 +136,7 @@ impl LayoutAttribute {
         match self {
             Self::Id | Self::Class => LayoutReach::Selectors,
             Self::Lang => LayoutReach::Lines,
-            Self::ContentEditable | Self::Href => LayoutReach::Live,
+            Self::ContentEditable => LayoutReach::Live,
             Self::ColSpan
             | Self::RowSpan
             | Self::SvgX
@@ -175,7 +166,6 @@ impl LayoutAttribute {
                 | Self::ContentEditable
                 | Self::ColSpan
                 | Self::RowSpan
-                | Self::Href
         )
     }
 
@@ -190,7 +180,6 @@ impl LayoutAttribute {
             AttributeType::ContentEditable(_) => Some(Self::ContentEditable),
             AttributeType::ColSpan(_) => Some(Self::ColSpan),
             AttributeType::RowSpan(_) => Some(Self::RowSpan),
-            AttributeType::Href(_) => Some(Self::Href),
             // Names compare without case, as HTML's do.
             AttributeType::Custom(named) | AttributeType::Data(named) => Self::ALL
                 .into_iter()

@@ -4995,8 +4995,6 @@ const fn probe_label_for_item(item: &DisplayListItem) -> &'static str {
         I::Strikethrough { .. } => "dl:strike",
         I::Overline { .. } => "dl:overline",
         I::HitTestArea { .. } => "dl:hit",
-        I::Hyperlink { .. } => "dl:link",
-        I::LinkTarget { .. } => "dl:link_target",
         I::VirtualView { .. } => "dl:vview",
         I::VirtualViewPlaceholder { .. } => "dl:vview_ph",
         I::WebView { .. } => "dl:webview",
@@ -6203,9 +6201,6 @@ pub fn render_single_item(
         DisplayListItem::HitTestArea { bounds, tag } => {
             // Hit test areas don't render anything
         }
-        // The areas of links and their targets on paged media: for a PDF
-        // writer, no pixels.
-        DisplayListItem::Hyperlink { .. } | DisplayListItem::LinkTarget { .. } => {}
         DisplayListItem::PushStackingContext { z_index, bounds } => {
             // For CPU rendering, stacking contexts are already handled by display list order
         }

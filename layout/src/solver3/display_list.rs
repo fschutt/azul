@@ -50,7 +50,7 @@ use azul_css::{
             StyleBorderRightStyle, StyleBorderTopColor, StyleBorderTopStyle,
         },
     },
-    AzString, LayoutDebugMessage,
+    LayoutDebugMessage,
 };
 
 #[cfg(feature = "text_layout")]
@@ -1251,8 +1251,6 @@ impl DisplayList {
             I::PushFilter { filters, .. } | I::PushBackdropFilter { filters, .. } => {
                 filters.capacity() * size_of::<StyleFilter>()
             }
-            // The `href` and the `id`, copied from the DOM for the item.
-            I::Hyperlink { href: text, .. } | I::LinkTarget { id: text, .. } => text.len(),
             // Arc / ImageRef clones — owned and counted elsewhere.
             I::TextLayout { .. } | I::Image { .. } | I::PushImageMaskClip { .. } => 0,
             // Flat payloads: everything lives inline in the enum variant,
@@ -1317,9 +1315,7 @@ pub(crate) fn translate_item(mut item: DisplayListItem, delta: LogicalPosition) 
         | I::RadialGradient { bounds, .. }
         | I::ConicGradient { bounds, .. }
         | I::BoxShadow { bounds, .. }
-        | I::HitTestArea { bounds, .. }
-        | I::Hyperlink { bounds, .. }
-        | I::LinkTarget { bounds, .. } => shift(bounds),
+        | I::HitTestArea { bounds, .. } => shift(bounds),
         I::Text {
             glyphs,
             clip_rect,
@@ -1606,8 +1602,6 @@ pub(crate) const fn patchable_item(item: &DisplayListItem) -> bool {
             | I::ConicGradient { .. }
             | I::BoxShadow { .. }
             | I::HitTestArea { .. }
-            | I::Hyperlink { .. }
-            | I::LinkTarget { .. }
             | I::PushTextShadow { .. }
             | I::PopTextShadow
     )
@@ -2853,31 +2847,6 @@ pub enum DisplayListItem {
         tag: DisplayListTagId, // This would be a renderer-agnostic ID type
     },
 
-    /// The area of a hyperlink, an `<a>` with a non-empty `href`: the border
-    /// box of a link that is a box of its own, or the part of a link that is
-    /// an inline box on one line (one item per line it spans). Paints
-    /// nothing.
-    ///
-    /// Only a paged list carries it (the fragmentation context is set, as for
-    /// [`Self::TextLayout`]): the slicer clips and moves it with the content it
-    /// covers, and a PDF writer turns it into a link annotation on the page it
-    /// lands on. A screen list has none.
-    Hyperlink {
-        bounds: WindowLogicalRect,
-        /// The `href` as written: a URL, or `#id` for a [`Self::LinkTarget`]
-        /// of the same document.
-        href: AzString,
-    },
-    /// Where an element begins that a link of the same document points at
-    /// (`<a href="#id">`): its border box, or its part on the first line it
-    /// is on when it is an inline box. Paints nothing; paged lists only, like
-    /// [`Self::Hyperlink`].
-    LinkTarget {
-        bounds: WindowLogicalRect,
-        /// The element's `id`, without the `#`.
-        id: AzString,
-    },
-
     // --- Gradient Primitives ---
     /// A linear gradient fill.
     LinearGradient {
@@ -3363,9 +3332,6 @@ impl DisplayListItem {
             // repaint on its own. Without this it hit `_ => false` and forced
             // false-positive damage on every relayout (#12).
             (Self::HitTestArea { .. }, Self::HitTestArea { .. }) => true,
-            // Link areas paint no pixels either.
-            (Self::Hyperlink { .. }, Self::Hyperlink { .. })
-            | (Self::LinkTarget { .. }, Self::LinkTarget { .. }) => true,
             // A web view's item paints no pixels either (the platform draws
             // the view); where it goes reaches the backend through the
             // placement sync, never through damage.
@@ -3546,8 +3512,6 @@ impl DisplayListItem {
             // composited over the window): the raster paints nothing for it,
             // so moving or resizing it damages nothing of ours.
             Self::WebView { .. } => None,
-            // Link areas paint nothing (a PDF writer reads them).
-            Self::Hyperlink { .. } | Self::LinkTarget { .. } => None,
             // Text damages only where its GLYPHS are, not its whole clip box.
             //
             // `bounds()` reports a text run's `clip_rect`, and the emission
@@ -3674,8 +3638,6 @@ impl DisplayListItem {
             | Self::VirtualViewPlaceholder { bounds, .. }
             | Self::WebView { bounds, .. }
             | Self::HitTestArea { bounds, .. }
-            | Self::Hyperlink { bounds, .. }
-            | Self::LinkTarget { bounds, .. }
             | Self::PushClip { bounds, .. }
             | Self::PushImageMaskClip { bounds, .. }
             | Self::PushScrollFrame {
@@ -4412,8 +4374,6 @@ impl FrameIndex {
                         | DisplayListItem::PushStackingContext { .. }
                         | DisplayListItem::PopStackingContext
                         | DisplayListItem::HitTestArea { .. }
-                        | DisplayListItem::Hyperlink { .. }
-                        | DisplayListItem::LinkTarget { .. }
                         | DisplayListItem::PopReferenceFrame
                 )
             {
@@ -6374,9 +6334,6 @@ struct DisplayListGenerator<'a, 'b, T: ParsedFontTrait> {
     /// at the first lookup ([`DisplayListGenerator::tag_id_of`]): every box
     /// asks for its tag, and each ask used to scan the DOM's whole tag list.
     tags_by_node: core::cell::OnceCell<Vec<Option<u64>>>,
-    /// The ids the links of the document point at (`href="#id"`), collected
-    /// at the first lookup of a paged list ([`Self::link_target_ids_of`]).
-    link_targets: core::cell::OnceCell<std::collections::BTreeSet<String>>,
     /// The fonts the font manager has loaded, asked for once per list
     /// ([`DisplayListGenerator::loaded_fonts`]).
     loaded_fonts: core::cell::OnceCell<Arc<text3::cache::LoadedFonts<T>>>,
@@ -7190,7 +7147,6 @@ where
             canvas_painted: [None, None],
             painting_region: None,
             tags_by_node: core::cell::OnceCell::new(),
-            link_targets: core::cell::OnceCell::new(),
             loaded_fonts: core::cell::OnceCell::new(),
             glyph_boxes: core::cell::RefCell::new(HashMap::new()),
             box_chains: BTreeMap::new(),
@@ -10583,9 +10539,6 @@ where
             .tree
             .warm(LayoutNodeId::new(node_index));
         let parent_paints_me_as_an_inline_shape = self.parent_paints_as_inline_shape(node_index);
-        // Whether the box is an item of its parent's inline layout, where its
-        // link area is found (`push_inline_link_areas`).
-        let mut on_a_line_of_the_parent = false;
 
         if let Some(dom_id) = node.dom_node_id {
             let display = {
@@ -10605,7 +10558,6 @@ where
             let is_atomic_inline = display.is_atomic_inline();
 
             if is_atomic_inline || super::getters::is_inline_box_display(display) {
-                on_a_line_of_the_parent = parent_paints_me_as_an_inline_shape;
                 debug_info!(
                     self.ctx,
                     "[paint_node] node {} has display={:?}, parent_formatting_context={:?}, \
@@ -10632,14 +10584,6 @@ where
                     }
                 }
                 // Fall through to paint this element - it's a flex/grid item
-            }
-        }
-
-        // Paged media: a link that is a box of its own, and the start of a
-        // link's target that is one.
-        if self.ctx.fragmentation_context.is_some() && !on_a_line_of_the_parent {
-            if let Some(dom_id) = node.dom_node_id {
-                self.push_box_link_areas(builder, dom_id, paint_rect);
             }
         }
 
@@ -12850,210 +12794,6 @@ where
         }
     }
 
-    /// The `href` of `node` when it is a link: an `<a>` whose `href` is not
-    /// empty, without the white space around it (which a URL drops).
-    fn hyperlink_of(&self, node: NodeId) -> Option<AzString> {
-        let nodes = self.ctx.styled_dom.node_data.as_container();
-        let data = nodes.get(node)?;
-        if !matches!(data.get_node_type(), NodeType::A) {
-            return None;
-        }
-        let href = data.layout_attribute(azul_core::layout_inputs::LayoutAttribute::Href)?;
-        let href = href.as_str().trim();
-        (!href.is_empty()).then(|| AzString::from(href))
-    }
-
-    /// The ids of `node` that a link of the document points at (`href="#id"`).
-    fn link_target_ids_of(&self, node: NodeId) -> Vec<AzString> {
-        let targets = self
-            .link_targets
-            .get_or_init(|| link_targets_of(self.ctx.styled_dom));
-        if targets.is_empty() {
-            return Vec::new();
-        }
-        let nodes = self.ctx.styled_dom.node_data.as_container();
-        let Some(data) = nodes.get(node) else {
-            return Vec::new();
-        };
-        data.layout_attributes(azul_core::layout_inputs::LayoutAttribute::Id)
-            .filter_map(azul_core::dom::AttributeType::as_id)
-            .filter(|id| targets.contains(*id))
-            .map(AzString::from)
-            .collect()
-    }
-
-    /// Paged media: the area of a link that is a box of its own (its border
-    /// box `border_box`), and where the targets that `node` is of the links
-    /// of the document begin. A link or a target that is an item of an inline
-    /// layout is found there instead ([`Self::push_inline_link_areas`]).
-    fn push_box_link_areas(
-        &self,
-        builder: &mut DisplayListBuilder,
-        node: NodeId,
-        border_box: LogicalRect,
-    ) {
-        if let Some(href) = self.hyperlink_of(node) {
-            if border_box.size.width > 0.0 && border_box.size.height > 0.0 {
-                builder.push_item(DisplayListItem::Hyperlink {
-                    bounds: border_box.into(),
-                    href,
-                });
-            }
-        }
-        for id in self.link_target_ids_of(node) {
-            builder.push_item(DisplayListItem::LinkTarget {
-                bounds: border_box.into(),
-                id,
-            });
-        }
-    }
-
-    /// What an item of an inline layout belongs to: the link it is part of
-    /// and the link targets it may begin. `source` is the item's node: a
-    /// text, whose parents are walked, or an atomic inline (`is_box`: an
-    /// `<img>`, an `inline-block`), which is walked from itself.
-    ///
-    /// The walk goes up through the inline boxes and through the blocks
-    /// inside them (a link may hold a block), and takes the nearest link and
-    /// every link target on the way that is an inline box, or the atomic
-    /// inline itself. A link or a target that is a box of its own is not
-    /// taken: its area is its border box ([`Self::push_box_link_areas`]). The
-    /// walk ends at an atomic inline it enters from inside: that box is an
-    /// item of its parent's layout, and its links are found there.
-    fn inline_link_owners(&self, source: NodeId, is_box: bool) -> InlineLinkOwners {
-        use crate::solver3::getters::get_display_property;
-
-        let hierarchy = self.ctx.styled_dom.node_hierarchy.as_container();
-        let parent_of = |n: NodeId| {
-            hierarchy
-                .get(n)
-                .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id)
-        };
-        let mut owners = InlineLinkOwners::default();
-        let mut link_found = false;
-        let mut node = if is_box { Some(source) } else { parent_of(source) };
-        while let Some(n) = node {
-            let display = get_display_property(self.ctx.styled_dom, Some(n)).unwrap_or_default();
-            let is_the_item = is_box && n == source;
-            // An absolutely positioned box is a box of its own whatever
-            // `display` it was given (see `inline_ancestors`).
-            let in_this_layout = is_the_item
-                || (super::getters::is_inline_box_display(display)
-                    && !matches!(
-                        get_position_type(self.ctx.styled_dom, Some(n)),
-                        LayoutPosition::Absolute | LayoutPosition::Fixed
-                    ));
-            if !link_found && self.hyperlink_of(n).is_some() {
-                link_found = true;
-                if in_this_layout {
-                    owners.link = Some(n);
-                }
-            }
-            if in_this_layout {
-                owners
-                    .targets
-                    .extend(self.link_target_ids_of(n).into_iter().map(|id| (id, n)));
-            }
-            if !is_the_item && display.is_atomic_inline() {
-                break;
-            }
-            node = parent_of(n);
-        }
-        owners
-    }
-
-    /// Paged media: the parts of the links in one inline layout and where
-    /// the link targets in it begin ([`DisplayListItem::Hyperlink`],
-    /// [`DisplayListItem::LinkTarget`]).
-    ///
-    /// A link that is an inline box is in the layout as the items of its
-    /// content: its text and its atomic inlines, a block inside it included
-    /// ([`Self::inline_link_owners`]). Its area on a line is the union of
-    /// the boxes of those items there (each as tall as its inline box), so
-    /// a link that wraps has one area per line. A target begins at the box
-    /// of its first item. `origin` is the layout's content box and `shifts`
-    /// how far `position: relative` moves the runs of a text node.
-    fn push_inline_link_areas(
-        &self,
-        builder: &mut DisplayListBuilder,
-        items: &[PositionedItem],
-        origin: LogicalPosition,
-        shifts: &BTreeMap<NodeId, LogicalPosition>,
-    ) {
-        let mut owners: BTreeMap<NodeId, InlineLinkOwners> = BTreeMap::new();
-        // The areas in the order they begin: (link, line) -> index.
-        let mut areas: Vec<(NodeId, LogicalRect)> = Vec::new();
-        let mut area_of: BTreeMap<(NodeId, usize), usize> = BTreeMap::new();
-        let mut targets: Vec<(AzString, NodeId, LogicalRect)> = Vec::new();
-        for item in items {
-            let (source, is_box) = match &item.item {
-                ShapedItem::Cluster(c) => (c.source_node_id, false),
-                ShapedItem::Object { content, .. } => (inline_content_node(content), true),
-                _ => continue,
-            };
-            let Some(source) = source else {
-                continue;
-            };
-            let owner = owners
-                .entry(source)
-                .or_insert_with(|| self.inline_link_owners(source, is_box));
-            if owner.link.is_none() && owner.targets.is_empty() {
-                continue;
-            }
-            let size = item.item.bounds();
-            let shift = shifts.get(&source).copied().unwrap_or_else(LogicalPosition::zero);
-            let rect = LogicalRect::new(
-                LogicalPosition::new(
-                    origin.x + shift.x + item.position.x,
-                    origin.y + shift.y + item.position.y,
-                ),
-                LogicalSize::new(size.width.max(0.0), size.height.max(0.0)),
-            );
-            if !(rect.origin.x.is_finite() && rect.origin.y.is_finite()) {
-                continue;
-            }
-            if let Some(link) = owner.link {
-                match area_of.get(&(link, item.line_index)) {
-                    Some(&i) => areas[i].1 = rect_union(areas[i].1, rect),
-                    None => {
-                        area_of.insert((link, item.line_index), areas.len());
-                        areas.push((link, rect));
-                    }
-                }
-            }
-            for (id, element) in &owner.targets {
-                if !targets.iter().any(|(seen, ..)| seen == id) {
-                    targets.push((id.clone(), *element, rect));
-                }
-            }
-        }
-        if areas.is_empty() && targets.is_empty() {
-            return;
-        }
-        let layout_root = builder.current_node();
-        for (link, rect) in areas {
-            if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
-                continue;
-            }
-            let Some(href) = self.hyperlink_of(link) else {
-                continue;
-            };
-            builder.set_current_node(Some(link));
-            builder.push_item(DisplayListItem::Hyperlink {
-                bounds: rect.into(),
-                href,
-            });
-        }
-        for (id, element, rect) in targets {
-            builder.set_current_node(Some(element));
-            builder.push_item(DisplayListItem::LinkTarget {
-                bounds: rect.into(),
-                id,
-            });
-        }
-        builder.set_current_node(layout_root);
-    }
-
     /// The inline boxes (spans) around the text node `text`, the outermost
     /// first: its parents up to the IFC root `root` (`None` for an anonymous
     /// one) or the first one that is no inline box.
@@ -13545,25 +13285,6 @@ where
                     }, // Default color
                 );
             }
-        }
-
-        // Paged media: the links of the layout, line by line, and where the
-        // targets of links in it begin. Before its text: an area paints
-        // nothing, and a reader of the page finds it with the text it covers.
-        if is_paged_target {
-            let expanded;
-            let items: &[PositionedItem] = if layout.items.is_empty() {
-                expanded = dense_view.map_or_default(text3::dense::DenseText::to_unified_items);
-                &expanded
-            } else {
-                &layout.items
-            };
-            let shifts: BTreeMap<NodeId, LogicalPosition> = glyph_runs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, run)| Some((run.source_node_id?, shift_of_run(i))))
-                .collect();
-            self.push_inline_link_areas(builder, items, container_rect.origin, &shifts);
         }
 
         // Precomputed at CachedInlineLayout store time — the run-grouping
@@ -14810,47 +14531,6 @@ fn tags_by_node(dom: &StyledDom) -> Vec<Option<u64>> {
     tags
 }
 
-/// The ids the links of `dom` point at: the fragment of every `<a>` whose
-/// `href` is `#id` with a non-empty `id`. One read of the DOM.
-fn link_targets_of(dom: &StyledDom) -> std::collections::BTreeSet<String> {
-    dom.node_data
-        .as_ref()
-        .iter()
-        .filter(|data| matches!(data.get_node_type(), NodeType::A))
-        .filter_map(|data| {
-            let href = data.layout_attribute(azul_core::layout_inputs::LayoutAttribute::Href)?;
-            href.as_str()
-                .trim()
-                .strip_prefix('#')
-                .filter(|id| !id.is_empty())
-                .map(String::from)
-        })
-        .collect()
-}
-
-/// The node of an atomic inline of an inline layout: the `<img>` of an
-/// image, the box of an inline-block. `None` for anything else.
-fn inline_content_node(content: &InlineContent) -> Option<NodeId> {
-    match content {
-        InlineContent::Image(image) => match &image.source {
-            ImageSource::Node(node) => Some(*node),
-            _ => None,
-        },
-        InlineContent::Shape(shape) => shape.source_node_id,
-        _ => None,
-    }
-}
-
-/// What an item of an inline layout belongs to
-/// ([`DisplayListGenerator::inline_link_owners`]).
-#[derive(Debug, Default)]
-struct InlineLinkOwners {
-    /// The link (`<a href>`) whose area the item is part of.
-    link: Option<NodeId>,
-    /// The ids, with their elements, of the link targets the item may begin.
-    targets: Vec<(AzString, NodeId)>,
-}
-
 /// Resolve an [`ImageSource`] (as carried by an inline `InlineContent::Image`)
 /// to a concrete [`ImageRef`] ready for `push_image`.
 ///
@@ -14872,7 +14552,7 @@ fn get_image_ref_for_image_source(
         ImageSource::Url(url) => {
             // CSS url() image — resolved exactly like `background-image`: look it
             // up in the ImageCache by its CSS id (see DisplayListBuilder::push_background_layer).
-            let css_id: AzString = url.clone().into();
+            let css_id: azul_css::AzString = url.clone().into();
             image_cache.get_css_image_id(&css_id).cloned()
         }
         ImageSource::Data(bytes) => {
@@ -15129,36 +14809,6 @@ fn clip_and_offset_display_item(
 
         DisplayListItem::HitTestArea { bounds, tag } => {
             clip_hit_test_area_item(bounds.into_inner(), *tag, page_top, page_bottom)
-        }
-
-        // A link is on every page it reaches, cut to the page.
-        DisplayListItem::Hyperlink { bounds, href } => {
-            clip_rect_bounds(bounds.into_inner(), page_top, page_bottom).map(|clipped| {
-                DisplayListItem::Hyperlink {
-                    bounds: clipped.into(),
-                    href: href.clone(),
-                }
-            })
-        }
-
-        // A link target is where its element begins: on the page its top
-        // edge is on, and on no other (a tall section is not the target of a
-        // link on every page it fills). It may be empty (`<div id>`).
-        DisplayListItem::LinkTarget { bounds, id } => {
-            let b = bounds.into_inner();
-            (b.origin.y >= page_top && b.origin.y < page_bottom).then(|| {
-                DisplayListItem::LinkTarget {
-                    bounds: LogicalRect::new(
-                        LogicalPosition::new(b.origin.x, b.origin.y - page_top),
-                        LogicalSize::new(
-                            b.size.width,
-                            b.size.height.min(page_bottom - b.origin.y),
-                        ),
-                    )
-                    .into(),
-                    id: id.clone(),
-                }
-            })
         }
 
         DisplayListItem::VirtualView {
@@ -17031,14 +16681,11 @@ struct ContentRows {
 /// page: the state of the renderer the slicer does not carry over, a web view,
 /// the placeholder of a virtual view), or they paint nothing (the hit-test area
 /// of a box: the one of `<body>` spans every page of the document, and a page
-/// that shows nothing else is an empty page; the area of a link and the start
-/// of a link's target, which lie over content of their own).
+/// that shows nothing else is an empty page).
 const fn is_no_fragment_of_a_page(item: &DisplayListItem) -> bool {
     matches!(
         item,
         DisplayListItem::HitTestArea { .. }
-            | DisplayListItem::Hyperlink { .. }
-            | DisplayListItem::LinkTarget { .. }
             | DisplayListItem::PushFilter { .. }
             | DisplayListItem::PopFilter
             | DisplayListItem::PushBackdropFilter { .. }
@@ -17400,14 +17047,6 @@ pub(crate) fn offset_display_item_y(item: &DisplayListItem, y_offset: f32) -> Di
         DisplayListItem::HitTestArea { bounds, tag } => DisplayListItem::HitTestArea {
             bounds: offset_rect_y(bounds.into_inner(), y_offset).into(),
             tag: *tag,
-        },
-        DisplayListItem::Hyperlink { bounds, href } => DisplayListItem::Hyperlink {
-            bounds: offset_rect_y(bounds.into_inner(), y_offset).into(),
-            href: href.clone(),
-        },
-        DisplayListItem::LinkTarget { bounds, id } => DisplayListItem::LinkTarget {
-            bounds: offset_rect_y(bounds.into_inner(), y_offset).into(),
-            id: id.clone(),
         },
         DisplayListItem::PushClip {
             bounds,
