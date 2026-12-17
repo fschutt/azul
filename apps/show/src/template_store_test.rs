@@ -174,3 +174,27 @@ fn a_built_in_template_is_applied_with_no_pictures() {
     assert_eq!(deck.theme.name, built.theme.name);
     assert_eq!(deck.template.expect("template").id, built.id);
 }
+
+#[test]
+fn a_file_names_its_template_and_a_saved_one_wins_over_a_built_in_of_the_same_name() {
+    let saved = vec![
+        TemplateSummary { id: String::from("brand"), name: String::from("Brand") },
+        TemplateSummary { id: String::from("my-office"), name: String::from("Office") },
+    ];
+    let size = SlideSize::Wide;
+    for wanted in ["Brand", "brand", "  BRAND ", "Brand!"] {
+        assert_eq!(find_by_name(wanted, &saved, size), Some(Pick::Saved(String::from("brand"))), "{wanted}");
+    }
+    // a name both have: the saved one
+    assert_eq!(find_by_name("office", &saved, size), Some(Pick::Saved(String::from("my-office"))));
+    assert_eq!(find_by_name("office", &[], size), Some(Pick::Built(String::from("office"))));
+    assert_eq!(find_by_name("Stone Deep", &[], size), Some(Pick::Built(String::from("stone-deep"))));
+    // the id names it too
+    assert_eq!(find_by_name("my-office", &saved, size), Some(Pick::Saved(String::from("my-office"))));
+    for wanted in ["", "   ", "!!!", "No such template"] {
+        assert_eq!(find_by_name(wanted, &saved, size), None, "{wanted:?}");
+    }
+    let office = built_in(size, "office").expect("the built-in Office");
+    assert_eq!(office.name, "Office");
+    assert!(built_in(size, "brand").is_none());
+}

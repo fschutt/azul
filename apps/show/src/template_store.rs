@@ -16,9 +16,9 @@ use azul_storage::{Drive, DriveError};
 
 use crate::{
     limits::MAX_TEMPLATE_BYTES,
-    model::Deck,
+    model::{Deck, SlideSize},
     storage::{export_key, good_media_key, media_key, APP_FOLDER},
-    template::{read_file, slug, write_file, Template, TemplateFile, TEMPLATE_EXTENSION},
+    template::{builtins, read_file, slug, write_file, Template, TemplateFile, TEMPLATE_EXTENSION},
 };
 
 /// `show/templates`.
@@ -56,6 +56,39 @@ fn why(e: DriveError) -> String {
 pub struct TemplateSummary {
     pub id: String,
     pub name: String,
+}
+
+/// A template the person can pick: one saved in the data folder or one the app brings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// The id of the folder under `show/templates`.
+    Saved(String),
+    /// The id of a built-in template ([`builtins`]).
+    Built(String),
+}
+
+/// The template a Markdown file names (`template: Brand`): a saved one whose name or id is `wanted`, else a
+/// built-in one, case and punctuation aside (`brand`, `BRAND `, `Brand!` all name "Brand"). A saved template
+/// wins over a built-in of the same name: it is the person's own.
+#[must_use]
+pub fn find_by_name(wanted: &str, saved: &[TemplateSummary], size: SlideSize) -> Option<Pick> {
+    let wanted = slug(wanted);
+    if wanted.is_empty() {
+        return None;
+    }
+    if let Some(found) = saved.iter().find(|t| slug(&t.name) == wanted || t.id == wanted) {
+        return Some(Pick::Saved(found.id.clone()));
+    }
+    builtins(size)
+        .into_iter()
+        .find(|t| slug(&t.name) == wanted || t.id == wanted)
+        .map(|t| Pick::Built(t.id))
+}
+
+/// The built-in template `id` on `size`.
+#[must_use]
+pub fn built_in(size: SlideSize, id: &str) -> Option<Template> {
+    builtins(size).into_iter().find(|t| t.id == id)
 }
 
 /// The templates of the folder, by name. A folder that holds no readable `template.json` is not listed.
