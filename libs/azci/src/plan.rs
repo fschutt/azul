@@ -1395,9 +1395,9 @@ impl Scheduler<'_> {
         }
         if let Some(lanes) = &self.model.lanes {
             if node.lane == Lane::Wasm && !job.native && !job.over_cap.is_empty() {
-                let crates: Vec<String> = job.over_cap.iter().map(|c| format!("{} ({} MB)", c.name, c.peak_mb)).collect();
+                let crates: Vec<String> = job.over_cap.iter().map(|c| format!("{} ({} MiB)", c.name, c.peak_mb)).collect();
                 if !lanes.native_lane {
-                    return Some(format!("{} is over the {} MB of a wasm step, and the native lane is off", crates.join(", "), lanes.cap_mb));
+                    return Some(format!("{} is over the {} MiB of a wasm step, and the native lane is off", crates.join(", "), lanes.cap_mb));
                 }
                 let fits = node.native
                     && node.lockdown
@@ -1421,7 +1421,7 @@ impl Scheduler<'_> {
             let need = self.memory_of(job, node);
             let capacity = node.memory_mb.saturating_sub(lanes.shared_mb);
             if need > capacity {
-                return Some(format!("its compiler processes hold {need} MB at once, and the node has {capacity} MB left after the {} MB they share", lanes.shared_mb));
+                return Some(format!("its compiler processes hold {need} MiB at once, and the node has {capacity} MiB left after the {} MiB they share", lanes.shared_mb));
             }
         }
         None

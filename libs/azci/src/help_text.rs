@@ -732,7 +732,7 @@ pub static COMMANDS: &[Cmd] = &[
         flags: &[("--name", "NAME", "with serve: the name of this machine when it creates the network mesh"), ("--port", "N", "with serve: a fixed UDP port"), JSON],
         notes: &[
             "serve creates the network mesh when this machine has none, shows machine xyz wants to join, and takes jobs.",
-            "A size is a number of megabytes (20480) or a number with M or G (512M, 20G). A relay is an https address; the default setting is off, and only a relay of yours is asked.",
+            "A size is a number of mebibytes (20480) or a number with M or G (512M, 20G). A relay is an https address; the default setting is off, and only a relay of yours is asked.",
             "--json gives one line of JSON with the key v (the number 1). An error sets the key ok to false, puts the text in the key error and exits with 1 (what AzWorkspace reads).",
         ],
     },

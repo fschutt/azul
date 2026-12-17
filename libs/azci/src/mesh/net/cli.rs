@@ -658,7 +658,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             if json_out {
                 crate::say(&json!({"v": 1, "ok": true, "key": "disk-max", "mb": mb, "changed_by": note, "file": settings::file(store).display().to_string()}).to_string());
             } else {
-                crate::say(&format!("disk maximum: {mb} MB (written to {}; the variable AZCI_CACHE_MAX_MB, when set, still wins)", settings::file(store).display()));
+                crate::say(&format!("disk maximum: {mb} MiB (written to {}; the variable AZCI_CACHE_MAX_MB, when set, still wins)", settings::file(store).display()));
             }
             Ok(0)
         }
@@ -758,7 +758,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         }
         None => crate::say("network:             none (`azci network create NAME` makes one, `azci join NAME` asks to join one)"),
     }
-    crate::say(&format!("disk maximum:        {} MB, from {source} (floor {} MB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
+    crate::say(&format!("disk maximum:        {} MiB, from {source} (floor {} MiB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));
     crate::say(&format!("requests stay open:  {} minutes", conf.request_minutes()));
     crate::say(&format!("listener port:       UDP {}", conf.listener_port()));
