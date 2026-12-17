@@ -647,6 +647,18 @@ impl TextArea {
         self
     }
 
+    /// Sets custom CSS properties on the inner text label element (the text and the hint).
+    pub fn set_label_style(&mut self, style: CssPropertyWithConditionsVec) {
+        self.label_style = OptionCssPropertyWithConditionsVec::Some(style);
+    }
+
+    /// Sets custom CSS properties on the inner text label element and returns `self`.
+    #[must_use]
+    pub fn with_label_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
+        self.set_label_style(style);
+        self
+    }
+
     /// Swaps `self` with a default `TextArea` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {

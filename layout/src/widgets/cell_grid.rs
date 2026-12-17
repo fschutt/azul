@@ -589,6 +589,9 @@ pub enum CellGridEventKind {
     /// A drag over the grid started, moved or ended without anything else
     /// to do: store the view (its `drag`).
     Drag,
+    /// The bubble of a marker was pressed (`CellGrid::markers`): the marker's cell is `range.first`. The view is the one the grid
+    /// had: the selection stays where it is.
+    MarkerClicked,
 }
 
 /// One action in the grid.
@@ -804,10 +807,14 @@ pub struct CellGrid {
     /// A grid that is looked at, not edited: no edits, no fill, no paste,
     /// no delete (selection, copy and resizing still work).
     pub read_only: bool,
-    /// Draw a DOT in the corner of every cell instead of lines (where the grid lines are off:
+    /// Draw a small thin CROSS in the corner of every cell instead of lines (where the grid lines are off:
     /// [`CellGrid::show_grid_lines`] wins when it is on). A cell with a fill of its own and a selected
-    /// cell show their fill and no dot. APPENDED for ABI stability.
+    /// cell show their fill and no cross. APPENDED for ABI stability.
     pub grid_dots: bool,
+    /// Cells that carry a bubble at their bottom right corner (a chart anchored to the cell): the bubble is drawn over the cells and a
+    /// press on it reports `CellGridEventKind::MarkerClicked` with the cell in `range.first`, without moving the selection. Only the
+    /// first cell of each range counts. APPENDED for ABI stability.
+    pub markers: CellGridRangeVec,
 }
 
 /// Excel's sheet size: 1,048,576 rows.
@@ -842,6 +849,7 @@ impl CellGrid {
             column_widths: CellGridSizeVec::from_const_slice(&[]),
             row_heights: CellGridSizeVec::from_const_slice(&[]),
             merges: CellGridRangeVec::from_const_slice(&[]),
+            markers: CellGridRangeVec::from_const_slice(&[]),
             data_source: None.into(),
             style_source: None.into(),
             on_event: None.into(),
@@ -959,6 +967,18 @@ impl CellGrid {
     #[must_use]
     pub fn with_merges(mut self, merges: CellGridRangeVec) -> Self {
         self.set_merges(merges);
+        self
+    }
+
+    /// Sets the cells that carry a bubble (see `markers`).
+    pub fn set_markers(&mut self, markers: CellGridRangeVec) {
+        self.markers = markers;
+    }
+
+    /// Builder method for `set_markers`.
+    #[must_use]
+    pub fn with_markers(mut self, markers: CellGridRangeVec) -> Self {
+        self.set_markers(markers);
         self
     }
 
@@ -1192,7 +1212,7 @@ impl CellGrid {
         self
     }
 
-    /// Draws a dot in the corner of every cell where the grid lines are off (or none).
+    /// Draws a small cross in the corner of every cell where the grid lines are off (or none).
     pub const fn set_grid_dots(&mut self, dots: bool) {
         self.grid_dots = dots;
     }
@@ -1337,6 +1357,23 @@ pub(crate) const FREEZE_LINE_PX: f32 = 2.0;
 pub(crate) const RESIZE_GRIP_PX: f32 = 4.0;
 /// The fill handle's side, in px.
 pub(crate) const FILL_HANDLE_PX: f32 = 7.0;
+
+/// The diameter of a marker's bubble, px (at any zoom: it is a mark on the sheet, not a cell).
+pub(crate) const MARKER_PX: isize = 16;
+
+/// How far from the centre of a marker's bubble a press still is the bubble's, px: a little beyond the bubble for a pointer, a
+/// finger-sized disc (44 px across) on a touch platform.
+pub(crate) const fn marker_reach_px() -> f32 {
+    if super::sidebar_layout::TOUCH_PLATFORM {
+        22.0
+    } else {
+        MARKER_PX as f32 / 2.0 + 1.0
+    }
+}
+
+/// The class of a marker's bubble.
+pub(crate) const MARKER_CLASS_NAME: &str = "__azul-native-cell-grid-marker";
+static MARKER_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(MARKER_CLASS_NAME))];
 /// The smallest size a drag resizes a column or row to, in px at 100 %.
 pub(crate) const MIN_RESIZE_PX: f32 = 4.0;
 
@@ -2080,7 +2117,11 @@ pub(crate) fn cells_to_html(rows: &[Vec<String>]) -> String {
 use azul_css::{
     css::CssPropertyValue,
     props::{
-        basic::{length::FloatValue, StyleFontSize, StyleFontStyle},
+        basic::{
+            font::{StyleFontFamily, StyleFontFamilyVec, StyleFontVariantNumeric},
+            length::FloatValue,
+            StyleFontSize, StyleFontStyle,
+        },
         layout::{
             LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutFlexShrink, LayoutHeight, LayoutJustifyContent, LayoutLeft, LayoutMinHeight,
@@ -2163,8 +2204,8 @@ pub(crate) struct CellGridLook {
     pub no_line_right: Vec<CssPropertyWithConditions>,
     /// The bottom edge without grid lines.
     pub no_line_bottom: Vec<CssPropertyWithConditions>,
-    /// A cell's dot in its bottom-right corner ([`CellGrid::grid_dots`]): the layer, its place and its
-    /// repeat (`decl::corner_dot`).
+    /// A cell's cross in its bottom-right corner ([`CellGrid::grid_dots`]): the two layers, their place and their
+    /// repeat (`decl::corner_cross`).
     pub dot: Vec<CssPropertyWithConditions>,
     /// Added to a selected cell (the active one stays clear).
     pub selected: Vec<CssPropertyWithConditions>,
@@ -2198,6 +2239,11 @@ pub(crate) static CELL_GRID_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_position(LayoutPosition::Relative)),
     simple(CssProperty::const_cursor(StyleCursor::Cell)),
     simple(CssProperty::user_select(StyleUserSelect::None)),
+    // the figures of a column stand under each other: every digit has the width of the others
+    simple(CssProperty::const_font_variant_numeric(StyleFontVariantNumeric {
+        tabular_nums: true,
+        ..StyleFontVariantNumeric::NORMAL
+    })),
 ];
 
 /// A row: the header, then the cells side by side, never shrinking.
@@ -2914,6 +2960,28 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
             }
         }
     }
+    // The bubbles of the markers, each centred on the bottom right corner of its cell.
+    for marker in grid.markers.as_ref() {
+        if let Some((cx, cy)) = marker_centre(&geo, marker) {
+            let half = MARKER_PX as f32 / 2.0;
+            let mut p = part(CELL_GRID_OVERLAY_BASE, &look.fill_handle);
+            p.extend(place(cx - half, cy - half, MARKER_PX as f32, MARKER_PX as f32));
+            p.extend(super::themes::decl::radius(MARKER_PX / 2));
+            children.push(
+                Dom::create_div()
+                    .with_ids_and_classes(IdOrClassVec::from_const_slice(MARKER_CLASS))
+                    .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
+                    // a button of the sheet with a name; the grid is the one Tab stop, and the key that opens it is Alt+Down on its cell
+                    .with_accessibility_info(AccessibilityInfo {
+                        description: Some(CellGrid::cell_label(marker.first)).into(),
+                        ..AccessibilityInfo::named(AzString::tr("azul-grid-marker-open"), AccessibilityRole::PushButton)
+                    })
+                    .with_tab_index(azul_core::dom::TabIndex::NoKeyboardFocus),
+            );
+        }
+    }
+    // The fill handle goes after the bubbles: where the active cell has a bubble at its corner, the handle stays in sight over it and a
+    // press there is the handle's (`on_grid_mouse_down`).
     if let Some((hx, hy)) = fill_handle_at(&grid, &geo) {
         let mut p = part(CELL_GRID_OVERLAY_BASE, &look.fill_handle);
         let half = FILL_HANDLE_PX / 2.0;
@@ -2940,6 +3008,7 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
             let mut p = part(CELL_GRID_OVERLAY_BASE, &look.header_selected);
             p.extend(place(left, top, width, ADDRESS_HEIGHT));
             p.push(simple(CssProperty::const_font_size(StyleFontSize::px(ADDRESS_FONT_PX))));
+            p.push(simple(CssProperty::const_font_family(MONOSPACE_FAMILY)));
             p.push(simple(CssProperty::const_display(LayoutDisplay::Flex)));
             p.push(simple(CssProperty::const_align_items(LayoutAlignItems::Center)));
             p.push(simple(CssProperty::const_justify_content(LayoutJustifyContent::Center)));
@@ -2996,8 +3065,11 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
         grid.font_size * zoom,
     ))));
     let active_value = AzString::from(CellGrid::cell_label(view.active).as_str().to_string());
+    // an active cell that carries a bubble says so, and says the key that opens it
+    let description = marker_on(&grid, view.active).map(|_| AzString::tr("azul-grid-marker-hint"));
     let a11y = AccessibilityInfo {
         accessibility_value: Some(active_value).into(),
+        description: description.into(),
         ..AccessibilityInfo::named(grid.accessibility_name.clone(), AccessibilityRole::Grid)
     };
     let id = grid.id.clone();
@@ -3014,10 +3086,15 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
         .with_children(DomVec::from_vec(children))
 }
 
-/// The label of the selection's address: the font size, the height, the gap under the selection, in px.
+const MONOSPACE_STR: AzString = AzString::from_const_str("monospace");
+static MONOSPACE_FAMILIES: &[StyleFontFamily] = &[StyleFontFamily::System(MONOSPACE_STR)];
+const MONOSPACE_FAMILY: StyleFontFamilyVec = StyleFontFamilyVec::from_const_slice(MONOSPACE_FAMILIES);
+
+/// The label of the selection's address: the font size, the height, the gap under the selection (none: it stands on the selection's
+/// edge), in px. It is set in a monospace face.
 pub(crate) const ADDRESS_FONT_PX: f32 = 11.0;
 pub(crate) const ADDRESS_HEIGHT: f32 = 18.0;
-pub(crate) const ADDRESS_GAP: f32 = 4.0;
+pub(crate) const ADDRESS_GAP: f32 = 0.0;
 
 /// The address of `range` as the label shows it: `B3` for one cell, `B3:D9` for a range.
 pub(crate) fn address_text(range: &CellGridRange) -> String {
@@ -3034,6 +3111,26 @@ pub(crate) fn address_width(text: &str) -> f32 {
     #[allow(clippy::cast_precision_loss)] // a label is a few characters
     let chars = text.chars().count() as f32;
     chars * 7.0 + 12.0
+}
+
+/// The centre of a marker's bubble: the bottom-right corner of its cell, if the cell is in view.
+pub(crate) fn marker_centre(geo: &Geometry, marker: &CellGridRange) -> Option<(f32, f32)> {
+    let rect = range_rect(geo, &CellGridRange::create(marker.first))?;
+    Some((rect.0 + rect.2, rect.1 + rect.3))
+}
+
+/// The marker whose bubble is under (`x`, `y`) - px relative to the grid's top-left corner - the last drawn (the one on top) first.
+pub(crate) fn marker_at(grid: &CellGrid, geo: &Geometry, x: f32, y: f32) -> Option<CellGridRange> {
+    let reach = marker_reach_px();
+    grid.markers.as_ref().iter().rev().find_map(|marker| {
+        let (cx, cy) = marker_centre(geo, marker)?;
+        (((x - cx).powi(2) + (y - cy).powi(2)) <= reach * reach).then(|| CellGridRange::create(marker.first))
+    })
+}
+
+/// The marker of the cell `cell`, if it carries a bubble.
+pub(crate) fn marker_on(grid: &CellGrid, cell: CellGridCellRef) -> Option<CellGridRange> {
+    grid.markers.as_ref().iter().find(|marker| marker.first == cell).map(|marker| CellGridRange::create(marker.first))
 }
 
 /// The fill handle's centre, when the grid shows one: at the bottom-right
@@ -3378,6 +3475,15 @@ extern "C" fn on_grid_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     if ks.alt_down() {
+        // Alt+Down on a cell that carries a bubble opens what the bubble stands for, as a press on the bubble does
+        if key == VirtualKeyCode::Down && !grid.view.is_editing() {
+            if let Some(range) = marker_on(&grid, grid.view.active) {
+                info.prevent_default();
+                let mut event = CellGridEvent::create(CellGridEventKind::MarkerClicked, grid.view.clone());
+                event.range = range;
+                return fire(&grid, info, event);
+            }
+        }
         return Update::DoNothing;
     }
     let shift = ks.shift_down();
@@ -3701,6 +3807,15 @@ extern "C" fn on_grid_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> Up
         .get_cursor_position()
         .map_or((x, y), |p| (p.x, p.y));
     let hit = hit_test(&geo, fill_handle_at(&grid, &geo), x, y);
+    // the bubble of a marker is pressed: it reports itself and the selection stays where it is. The fill handle of the active cell sits at
+    // the same corner as that cell's bubble, and a press on the handle is the handle's.
+    if !matches!(hit, Hit::FillHandle) {
+        if let Some(range) = marker_at(&grid, &geo, x, y) {
+            let mut event = CellGridEvent::create(CellGridEventKind::MarkerClicked, grid.view.clone());
+            event.range = range;
+            return fire(&grid, info, event);
+        }
+    }
     let Some(event) = press(&grid, &geo, hit, shift, ctrl, window_px) else {
         return Update::DoNothing;
     };
@@ -5007,8 +5122,8 @@ mod cell_grid_tests {
 }
 
 #[cfg(test)]
-#[path = "cell_grid_dots_test.rs"]
-mod cell_grid_dots_test;
+#[path = "cell_grid_crosses_test.rs"]
+mod cell_grid_crosses_test;
 
 #[cfg(test)]
 #[path = "cell_grid_text_scale_test.rs"]
@@ -5017,3 +5132,7 @@ mod cell_grid_text_scale_test;
 #[cfg(test)]
 #[path = "cell_grid_address_test.rs"]
 mod cell_grid_address_test;
+
+#[cfg(test)]
+#[path = "cell_grid_marker_test.rs"]
+mod cell_grid_marker_test;

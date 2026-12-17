@@ -953,3 +953,46 @@ fn a_scaled_ribbon_declares_its_structure_once_for_every_theme() {
         );
     }
 }
+
+// ---- a large button with no small item beside it ----
+
+/// The Clipboard group of a spreadsheet: Paste over its label and a column of Cut, Copy and a row of Undo and Redo.
+fn clipboard(log: &Log) -> RibbonGroup {
+    RibbonGroup::new(s("Clipboard"))
+        .with_item(RibbonItem::LargeButton(command(log, "content_paste", "Paste")))
+        .with_item(RibbonItem::Column(RibbonColumn {
+            items: RibbonItemVec::from_vec(vec![
+                RibbonItem::SmallButton(command(log, "content_cut", "Cut")),
+                RibbonItem::SmallButton(command(log, "content_copy", "Copy")),
+            ]),
+        }))
+}
+
+#[test]
+fn at_the_medium_size_a_large_button_beside_a_column_stays_large_and_one_beside_small_buttons_is_small() {
+    let log = log();
+    let items = clipboard(&log).items.into_library_owned_vec();
+    let medium = scaled_group_items(items, GroupSize::Medium);
+    assert!(matches!(medium[0], RibbonItem::LargeButton(_)), "Paste does not stand alone at the top of its group");
+    let panes = panes(&log).items.into_library_owned_vec();
+    let medium = scaled_group_items(panes, GroupSize::Medium);
+    assert!(matches!(medium[0], RibbonItem::SmallButton(_)), "it stacks with the small buttons beside it");
+}
+
+#[test]
+fn a_group_that_is_one_large_button_is_small_at_the_medium_size_as_before_and_every_large_button_is_small_at_the_small_size() {
+    let log = log();
+    let medium = scaled_group_items(options(&log).items.into_library_owned_vec(), GroupSize::Medium);
+    assert!(matches!(medium[0], RibbonItem::SmallButton(_)));
+    let small = scaled_group_items(clipboard(&log).items.into_library_owned_vec(), GroupSize::Small);
+    assert!(matches!(small[0], RibbonItem::SmallButton(_)));
+}
+
+#[test]
+fn the_width_of_a_group_at_the_medium_size_counts_the_large_button_it_keeps() {
+    let log = log();
+    let group = clipboard(&log);
+    let large = group_px(&group, at(GroupSize::Large));
+    let medium = group_px(&group, at(GroupSize::Medium));
+    assert!(medium >= large - 0.5, "Paste stays as wide as it is: {medium} against {large}");
+}

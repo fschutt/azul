@@ -50,7 +50,7 @@ use azul_css::{
             StyleBorderTopStyle, StyleBoxShadow, StyleLetterSpacing, StyleTextColor,
             StyleTextDecoration, LinearGradient, NormalizedLinearColorStop,
             NormalizedLinearColorStopVec, BackgroundPositionHorizontal, BackgroundPositionVertical,
-            PixelValueSize, RadialGradient, RadialGradientSize, Shape, StyleBackgroundPosition,
+            PixelValueSize, StyleBackgroundPosition,
             StyleBackgroundRepeat, StyleBackgroundSize,
         },
     },
@@ -101,61 +101,60 @@ pub(crate) fn themed_fill(light: ColorU, dark: ColorU) -> [CssPropertyWithCondit
     CssPropertyWithConditions::themed(fill(light), fill(dark))
 }
 
-/// The side of the tile a [`corner_dot`] is painted on, px: the dot is half of it in radius.
-pub(crate) const CORNER_DOT_PX: f32 = 4.0;
+/// The side of the tile a [`corner_cross`] is painted on, px: the cross's arms are as long as the tile, one px thick.
+pub(crate) const CORNER_CROSS_PX: f32 = 9.0;
 
-/// A dot in the bottom-right corner of a box, with its dark twin: what a grid draws instead of its lines, at the
-/// place where the corners of four cells meet (every cell has its own, and the corners it shares with the cell
-/// beside it and the cell under it stand a few px apart).
+/// A small thin cross in the bottom-right corner of a box, with its dark twin: what a grid draws instead of its lines, at the
+/// place where the corners of four cells meet (every cell has one, standing a few px inside its own corner, so each corner of the
+/// grid has exactly one).
 ///
-/// ONE background layer, so a cell needs no node of its own for it: a radial gradient on a [`CORNER_DOT_PX`] tile
-/// that stands in the corner of the padding box and does not repeat. azul's radial sizes are keywords, and
-/// `closest-side` of a square tile is its half, so the dot is the same size in a narrow column and a wide one. The
-/// dot is solid out to 60 % of its radius and fades to nothing at the edge, so it is round on the CPU renderer too.
-/// The light value comes first and the dark one right after it, as every `themed_*` helper has it; the tile's size,
-/// place and repeat are the same in both modes.
+/// TWO background layers, so a cell needs no node of its own for it: a horizontal and a vertical line of one px, each a hard-stopped
+/// linear gradient on a [`CORNER_CROSS_PX`] tile that stands in the corner of the padding box and does not repeat. The tile is odd, so
+/// the line stands exactly on its middle px and the cross is centred. The light value comes first and the dark one right after it, as
+/// every `themed_*` helper has it; the tile's size, place and repeat are the same in both modes.
 #[must_use]
-pub(crate) fn corner_dot(light: ColorU, dark: ColorU) -> Vec<CssPropertyWithConditions> {
-    let layer = |color: ColorU| {
-        StyleBackgroundContent::RadialGradient(RadialGradient {
-            shape: Shape::Circle,
-            size: RadialGradientSize::ClosestSide,
-            position: StyleBackgroundPosition {
-                horizontal: BackgroundPositionHorizontal::Center,
-                vertical: BackgroundPositionVertical::Center,
-            },
+pub(crate) fn corner_cross(light: ColorU, dark: ColorU) -> Vec<CssPropertyWithConditions> {
+    // the line fills the middle px of the tile: from 4/9 to 5/9 of its length
+    let from = 100.0 * 4.0 / CORNER_CROSS_PX;
+    let to = 100.0 * 5.0 / CORNER_CROSS_PX;
+    let line = |color: ColorU, start: DirectionCorner, end: DirectionCorner| {
+        let clear = ColorU::new(color.r, color.g, color.b, 0);
+        StyleBackgroundContent::LinearGradient(LinearGradient {
+            direction: Direction::FromTo(DirectionCorners { dir_from: start, dir_to: end }),
             extend_mode: ExtendMode::Clamp,
             stops: NormalizedLinearColorStopVec::from_vec(alloc::vec![
-                NormalizedLinearColorStop::new(PercentageValue::const_new(0), color),
-                NormalizedLinearColorStop::new(PercentageValue::const_new(60), color),
-                NormalizedLinearColorStop::new(
-                    PercentageValue::const_new(100),
-                    ColorU::new(color.r, color.g, color.b, 0),
-                ),
+                NormalizedLinearColorStop::new(PercentageValue::const_new(0), clear),
+                NormalizedLinearColorStop::new(PercentageValue::new(from), clear),
+                NormalizedLinearColorStop::new(PercentageValue::new(from), color),
+                NormalizedLinearColorStop::new(PercentageValue::new(to), color),
+                NormalizedLinearColorStop::new(PercentageValue::new(to), clear),
+                NormalizedLinearColorStop::new(PercentageValue::const_new(100), clear),
             ]),
         })
     };
-    let mut v = CssPropertyWithConditions::themed(
-        layers(alloc::vec![layer(light)]),
-        layers(alloc::vec![layer(dark)]),
-    )
-    .to_vec();
+    let both = |color: ColorU| {
+        alloc::vec![
+            line(color, DirectionCorner::Top, DirectionCorner::Bottom),
+            line(color, DirectionCorner::Left, DirectionCorner::Right),
+        ]
+    };
+    let mut v = CssPropertyWithConditions::themed(layers(both(light)), layers(both(dark))).to_vec();
+    let tile = StyleBackgroundSize::ExactSize(PixelValueSize {
+        width: PixelValue::px(CORNER_CROSS_PX),
+        height: PixelValue::px(CORNER_CROSS_PX),
+    });
+    let corner = StyleBackgroundPosition {
+        horizontal: BackgroundPositionHorizontal::Right,
+        vertical: BackgroundPositionVertical::Bottom,
+    };
     v.push(CssPropertyWithConditions::simple(CssProperty::const_background_size(
-        alloc::vec![StyleBackgroundSize::ExactSize(PixelValueSize {
-            width: PixelValue::px(CORNER_DOT_PX),
-            height: PixelValue::px(CORNER_DOT_PX),
-        })]
-        .into(),
+        alloc::vec![tile.clone(), tile].into(),
     )));
     v.push(CssPropertyWithConditions::simple(CssProperty::const_background_position(
-        alloc::vec![StyleBackgroundPosition {
-            horizontal: BackgroundPositionHorizontal::Right,
-            vertical: BackgroundPositionVertical::Bottom,
-        }]
-        .into(),
+        alloc::vec![corner.clone(), corner].into(),
     )));
     v.push(CssPropertyWithConditions::simple(CssProperty::const_background_repeat(
-        alloc::vec![StyleBackgroundRepeat::NoRepeat].into(),
+        alloc::vec![StyleBackgroundRepeat::NoRepeat, StyleBackgroundRepeat::NoRepeat].into(),
     )));
     v
 }

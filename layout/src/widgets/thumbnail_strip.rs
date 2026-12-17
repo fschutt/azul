@@ -20,6 +20,10 @@
 //! - `Delete` (Delete / Backspace on the focused item);
 //! - `SectionToggled` (a click on a header: `index` is the section's first
 //!   item);
+//! - `SectionRename` (a click, or Enter or Space, on the pen at the front of a
+//!   header's title, which a strip made `with_rename_sections(true)` has:
+//!   `index` is the section's first item; the app lets the person type the
+//!   new title);
 //! - `ContextMenu` (a right click, a press-and-hold, the Menu key or
 //!   Shift+F10 on item `index`: the app opens its menu for the selection and
 //!   selects the item first when it is not in it);
@@ -76,7 +80,7 @@ use azul_css::{
         layout::{
             LayoutAlignContent, LayoutAlignItems, LayoutBoxSizing, LayoutDisplay,
             LayoutFlexDirection, LayoutFlexShrink, LayoutFlexWrap, LayoutHeight, LayoutMinHeight,
-            LayoutOverflow, LayoutPosition, LayoutWidth,
+            LayoutMarginLeft, LayoutOverflow, LayoutPosition, LayoutWidth,
         },
         property::CssProperty,
         style::StyleCursor,
@@ -112,6 +116,11 @@ pub const DRAG_MIME: &str = "application/x-azul-thumbnail";
 pub(crate) const STRIP_CLASS: &str = "__azul-native-thumbnail-strip";
 /// The strip's class in the grid layout (added to [`STRIP_CLASS`]).
 pub(crate) const GRID_CLASS: &str = "__azul-native-thumbnail-strip-grid";
+/// How far the items of a section stand in from the left in a column, px: a header and its items read as an outline.
+pub(crate) const SECTION_INDENT_PX: isize = 16;
+
+/// The pen in a section header (it asks for a new title).
+pub(crate) const SECTION_PEN_CLASS: &str = "__azul-native-thumbnail-strip-section-pen";
 /// A section header.
 pub(crate) const SECTION_CLASS: &str = "__azul-native-thumbnail-strip-section";
 /// An item.
@@ -258,6 +267,9 @@ pub enum ThumbnailStripEventKind {
     Delete,
     /// The section whose first item is `index` was folded or unfolded.
     SectionToggled,
+    /// The pen in front of the title of the section whose first item is `index` was pressed: the section's
+    /// title is to be changed. The section keeps its fold.
+    SectionRename,
     /// Item `index` was right-clicked or long-pressed, or the Menu key or Shift+F10 was pressed on
     /// it: the app opens its menu for the selection, and selects the item first when it is not in
     /// the selection (`shift` and `ctrl` say what was held on a click).
@@ -363,6 +375,9 @@ pub struct ThumbnailStrip {
     pub headers_below: usize,
     /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
+    /// Whether the app changes the title of a section (it answers [`ThumbnailStripEventKind::SectionRename`]): each section header
+    /// then has a pen, a button of its own that the keyboard reaches.
+    pub rename_sections: bool,
 }
 
 impl ThumbnailStrip {
@@ -391,6 +406,7 @@ impl ThumbnailStrip {
             headers_above: 0,
             headers_below: 0,
             theme: OptionUiTheme::None,
+            rename_sections: false,
         }
     }
 
@@ -458,6 +474,18 @@ impl ThumbnailStrip {
     #[must_use]
     pub const fn with_window(mut self, first_item: usize, total_items: usize, columns: usize) -> Self {
         self.set_window(first_item, total_items, columns);
+        self
+    }
+
+    /// Whether the app changes the title of a section: each section header has a pen that asks for it.
+    pub const fn set_rename_sections(&mut self, on: bool) {
+        self.rename_sections = on;
+    }
+
+    /// Builder method for `set_rename_sections`.
+    #[must_use]
+    pub const fn with_rename_sections(mut self, on: bool) -> Self {
+        self.set_rename_sections(on);
         self
     }
 
@@ -792,6 +820,7 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
         headers_above,
         headers_below,
         theme: _,
+        rename_sections,
     } = strip;
     let grid = layout == ThumbnailStripLayout::Grid;
     let items = items.into_library_owned_vec();
@@ -836,6 +865,9 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
         children.push(strip_spacer(top, grid, "top"));
     }
     let mut position = 0usize;
+    // the items after a section's header stand in from the left in a column (an outline); a window that starts below a header is
+    // already inside a section
+    let mut in_section = headers_above > 0;
     for (local, item) in items.into_iter().enumerate() {
         let index = first + local;
         let ThumbnailItem {
@@ -853,6 +885,8 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
                 index,
                 shared: shared.clone(),
             });
+            let data_for_pen = data.clone();
+            in_section = true;
             let state = if section_collapsed {
                 AccessibilityState::Collapsed
             } else {
@@ -862,12 +896,23 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
             if windowed {
                 header_css.extend(window_box_extra(SECTION_PX, None));
             }
+            // the fold chevron, the pen when the app changes titles, the title
+            let mut header_parts = alloc::vec![Dom::create_icon(AzString::from_const_str(if section_collapsed {
+                "chevron_right"
+            } else {
+                "expand_more"
+            }))
+            .with_css_props(part(&[], &look.section_icon))];
+            if rename_sections {
+                header_parts.push(section_pen(data_for_pen, &look.section_icon));
+            }
+            header_parts.push(crate::widgets::widget_p_with_text(section.clone()));
             let mut header = Dom::create_div()
                     .with_class(AzString::from_const_str(SECTION_CLASS))
                     .with_css_props(CssPropertyWithConditionsVec::from_vec(header_css))
                     .with_accessibility_info(AccessibilityInfo {
                         role: AccessibilityRole::Grouping,
-                        accessibility_name: Some(section.clone()).into(),
+                        accessibility_name: Some(section).into(),
                         states: AccessibilityStateVec::from_vec(alloc::vec![state]),
                         ..Default::default()
                     })
@@ -879,15 +924,7 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
                         )]
                         .into(),
                     )
-                    .with_children(DomVec::from_vec(alloc::vec![
-                        Dom::create_icon(AzString::from_const_str(if section_collapsed {
-                            "chevron_right"
-                        } else {
-                            "expand_more"
-                        }))
-                        .with_css_props(part(&[], &look.section_icon)),
-                        crate::widgets::widget_p_with_text(section),
-                    ]));
+                    .with_children(DomVec::from_vec(header_parts));
             if windowed {
                 header.set_key((STRIP_KEY | 0x80, index));
             }
@@ -948,6 +985,11 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
             // One fixed height (and width in a grid): the spacers stand for as many px as the
             // items they replace.
             skin.extend(window_box_extra(item_px, grid.then_some(item_width)));
+        }
+        if in_section && !grid {
+            skin.push(CssPropertyWithConditions::simple(CssProperty::const_margin_left(
+                LayoutMarginLeft::const_px(SECTION_INDENT_PX),
+            )));
         }
         let mut classes = alloc::vec![Class(AzString::from_const_str(ITEM_CLASS))];
         if selected {
@@ -1325,6 +1367,46 @@ extern "C" fn on_item_drop(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let mut event = ThumbnailStripEvent::create(ThumbnailStripEventKind::Move, from);
     event.target = drop_target(from, on);
     emit(&mut shared, info, event)
+}
+
+/// The pen in front of a section's title: a press on it, or Enter or Space on it, asks the app to change the title (the section keeps
+/// its fold). It is a button with a name and a place in the Tab order.
+fn section_pen(data: RefAny, icon_look: &[CssPropertyWithConditions]) -> Dom {
+    Dom::create_icon(AzString::from_const_str("edit"))
+        .with_class(AzString::from_const_str(SECTION_PEN_CLASS))
+        .with_accessibility_info(azul_core::a11y::AccessibilityInfo::named(
+            AzString::tr("azul-thumbnails-section-rename"),
+            azul_core::a11y::AccessibilityRole::PushButton,
+        ))
+        .with_tab_index(azul_core::dom::TabIndex::Auto)
+        .with_css_props(part(
+            &[
+                CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Pointer)),
+                CssPropertyWithConditions::simple(CssProperty::const_margin_left(LayoutMarginLeft::const_px(2))),
+            ],
+            icon_look,
+        ))
+        .with_callbacks(
+            alloc::vec![CoreCallbackData::create(
+                EventFilter::Hover(HoverEventFilter::Click),
+                data,
+                on_section_rename_click as usize,
+            )]
+            .into(),
+        )
+}
+
+/// A click on the pen of a section header: its title is to be changed. The header's own click (fold) does not follow.
+extern "C" fn on_section_rename_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((index, mut shared)) = item_of(&mut data) else {
+        return Update::DoNothing;
+    };
+    info.stop_propagation();
+    emit(
+        &mut shared,
+        info,
+        ThumbnailStripEvent::create(ThumbnailStripEventKind::SectionRename, index),
+    )
 }
 
 /// A click on a section header: fold or unfold its section.
@@ -1894,3 +1976,7 @@ mod thumbnail_strip_tests {
 #[cfg(test)]
 #[path = "thumbnail_strip_window_test.rs"]
 mod thumbnail_strip_window_test;
+
+#[cfg(test)]
+#[path = "thumbnail_strip_section_test.rs"]
+mod thumbnail_strip_section_test;

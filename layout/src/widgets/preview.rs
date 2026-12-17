@@ -366,6 +366,9 @@ pub struct Preview {
     pub size: f32,
     /// Whether the pane shows. Closed, the body fills everything.
     pub open: bool,
+    /// What a screen reader says for the pane when its header holds no title (`title` empty): a pane whose field says what it is for
+    /// ("Speaker notes") has no title over it and still has a name. Empty: the name is the title.
+    pub accessibility_name: AzString,
 }
 
 impl_option!(Preview, OptionPreview, copy = false, [Debug, Clone]);
@@ -398,6 +401,7 @@ impl Preview {
             surface: SidebarSurface::Theme,
             size: 0.0,
             open: true,
+            accessibility_name: AzString::from_const_str(""),
         }
     }
 
@@ -410,6 +414,19 @@ impl Preview {
     #[must_use]
     pub fn with_title(mut self, title: AzString) -> Self {
         self.set_title(title);
+        self
+    }
+
+    /// The pane's name for a screen reader, for a pane that has no title: with it, an empty title leaves the header without a word
+    /// (without it, the engine's word for "Preview" stands there).
+    pub fn set_accessibility_name(&mut self, name: AzString) {
+        self.accessibility_name = name;
+    }
+
+    /// [`Self::set_accessibility_name`] for the builder chain.
+    #[must_use]
+    pub fn with_accessibility_name(mut self, name: AzString) -> Self {
+        self.set_accessibility_name(name);
         self
     }
 
@@ -1116,10 +1133,19 @@ fn build(i: Preview) -> Dom {
         theme,
         surface,
         open,
+        accessibility_name,
         ..
     } = i;
-    // no title: the engine's word for "Preview", in the window's language
-    let title = if title.as_str().is_empty() { AzString::tr("azul-preview-title") } else { title };
+    // no title: a pane with a name of its own has no word over it; any other says the engine's word for "Preview", in the window's
+    // language. The name a screen reader hears is the title, or the pane's own name.
+    let untitled = title.as_str().is_empty() && !accessibility_name.as_str().is_empty();
+    let title = if untitled {
+        accessibility_name
+    } else if title.as_str().is_empty() {
+        AzString::tr("azul-preview-title")
+    } else {
+        title
+    };
     let bottom = dock == PreviewDock::Bottom;
     // the edge a right dock stands at (the one place that decides it, `preview_edge`)
     let edge = preview_edge(BUILT_FOR);
@@ -1233,15 +1259,17 @@ fn build(i: Preview) -> Dom {
     }
     // in a bottom pane the title stops before the pill that stands in the middle of the bar: 40 % of the bar (`calc(50% - 44px)` was
     // written here, which is no `max-width` value the parser knows: the declaration was dropped and a long title ran under the pill)
-    header_kids.push(styled(
-        widget_p_with_text(title.clone()),
-        if bottom {
-            "position: relative; flex-grow: 0; flex-shrink: 1; min-width: 0px; max-width: 40%; \
-             overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
-        } else {
-            "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
-        },
-    ));
+    if !untitled {
+        header_kids.push(styled(
+            widget_p_with_text(title.clone()),
+            if bottom {
+                "position: relative; flex-grow: 0; flex-shrink: 1; min-width: 0px; max-width: 40%; \
+                 overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
+            } else {
+                "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
+            },
+        ));
+    }
     header_kids.push(styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-width: 0px;"));
     for detail in details {
         let PreviewDetail { content, label, icon } = detail;
@@ -1297,8 +1325,9 @@ fn build(i: Preview) -> Dom {
         format!(
             "display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 0; width: 100%; height: {size}px; \
              box-sizing: border-box; position: relative; border-top: 1px solid system:separator; \
-             border-radius: 12px 12px 0px 0px; overflow: hidden; {}",
-            ground(surface)
+             border-radius: 12px 12px 0px 0px; overflow: hidden; {} {}",
+            ground(surface),
+            super::bottom_sheet::DRAWER_SHADOW_CSS
         )
     } else {
         format!(

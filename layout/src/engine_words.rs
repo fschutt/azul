@@ -56,6 +56,15 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
         "The list is longer than shown. Type to narrow it.",
         "Die Liste ist l\u{00E4}nger als angezeigt. Zum Eingrenzen Text eingeben.",
     ),
+    // the bubble of a marker on a cell of the cell grid, and what the grid says of a cell that has one
+    ("azul-grid-marker-open", "Open", "\u{00D6}ffnen"),
+    (
+        "azul-grid-marker-hint",
+        "This cell has an item attached. Press Alt and Down to open it.",
+        "An dieser Zelle h\u{00E4}ngt ein Element. Mit Alt und Pfeil nach unten wird es ge\u{00F6}ffnet.",
+    ),
+    // the pen of a section of the thumbnail strip
+    ("azul-thumbnails-section-rename", "Rename the section", "Abschnitt umbenennen"),
     // the node graph: the graph, a node's close button, and a port told as an input or an output
     ("azul-graph-label", "Node graph", "Knotendiagramm"),
     ("azul-graph-delete", "Delete the node", "Knoten l\u{00F6}schen"),

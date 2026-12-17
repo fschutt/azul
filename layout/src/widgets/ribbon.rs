@@ -5847,6 +5847,18 @@ fn expand_ribbon_button(rb: RibbonButton, large: bool, s: &RibbonStyle, theme: U
             s.resolved_small_label_style(),
         )
     };
+    // A small button with no icon is its label alone: it starts at the button's own padding, not after
+    // the space an icon would leave (the label is centred, not pushed to the right).
+    let label_style = if !large && icon_less {
+        merged_style(
+            &label_style,
+            &CssPropertyWithConditionsVec::from_vec(vec![Cond::simple(P::const_margin_left(
+                LayoutMarginLeft::const_px(0),
+            ))]),
+        )
+    } else {
+        label_style
+    };
     // A large label of two or more words is set on two lines (and its ▾ on
     // the second): the Button carries the icon and label block as its icon
     // DOM, and the label as its name.
@@ -6182,7 +6194,7 @@ fn group_dom(
         icon: _,
     } = group;
 
-    let items = scaled_items(items.into_library_owned_vec(), scale.size);
+    let items = scaled_group_items(items.into_library_owned_vec(), scale.size);
     let item_doms: Vec<Dom> = stack_small_items(items)
         .into_iter()
         .map(|it| item_dom(it, s, b, theme, scale.gallery_cells))
@@ -6907,8 +6919,13 @@ fn items_px(items: &[RibbonItem], fit: Fit) -> f32 {
     }
     let mut total = 0.0;
     let mut run: Vec<f32> = Vec::new();
-    for item in items {
-        let (stacks, width) = item_extent(item, fit);
+    for (at, item) in items.iter().enumerate() {
+        let (stacks, width) = match item {
+            RibbonItem::LargeButton(rb) if fit.size == GroupSize::Medium && medium_keeps_large(items, at) => {
+                (false, large_button_px(rb))
+            }
+            _ => item_extent(item, fit),
+        };
         if stacks {
             run.push(width);
         } else {
@@ -7089,6 +7106,32 @@ fn chosen_scales(groups: &[RibbonGroup], mut fits: impl FnMut(f32) -> bool) -> V
         fits(total)
     });
     chosen
+}
+
+/// Whether the large button at `at` among a group's top-level `items` stays large at the Medium size. A large button demoted to a small one
+/// stacks three to a column with the small items beside it; with none beside it (the Clipboard's Paste next to its column of Cut and
+/// Copy) it would stand alone at the top of the group with the rest of the group's height empty, so it keeps its large form. A group
+/// that is that one button alone has no neighbour to share the height with and is demoted as before.
+fn medium_keeps_large(items: &[RibbonItem], at: usize) -> bool {
+    let stacks = |item: &RibbonItem| is_small_item(item) || matches!(item, RibbonItem::LargeButton(_));
+    matches!(items[at], RibbonItem::LargeButton(_))
+        && items.len() > 1
+        && !(at > 0 && stacks(&items[at - 1]))
+        && !items.get(at + 1).is_some_and(stacks)
+}
+
+/// A group's top-level items at `size`: [`scaled_items`], except that at the Medium size a large button with no small item to stack with
+/// stays large ([`medium_keeps_large`]).
+fn scaled_group_items(items: Vec<RibbonItem>, size: GroupSize) -> Vec<RibbonItem> {
+    if size != GroupSize::Medium {
+        return scaled_items(items, size);
+    }
+    let keeps: Vec<bool> = (0..items.len()).map(|at| medium_keeps_large(&items, at)).collect();
+    items
+        .into_iter()
+        .zip(keeps)
+        .map(|(item, keeps)| if keeps { item } else { scaled_item(item, size) })
+        .collect()
 }
 
 /// `items` as a group at `size` draws them (Office's group sizes): from

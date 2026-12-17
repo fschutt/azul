@@ -122,6 +122,23 @@ fn a_bottom_pane_is_one_bar_with_the_grip_in_it_and_the_content() {
     assert!(text_of(&kids[0]).contains("Preview"), "the title is in the bar: a collapsed pane shows it");
 }
 
+/// Whether the node declares a box shadow of its own.
+fn casts_a_shadow(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root
+        .style
+        .iter_inline_properties()
+        .any(|(property, _)| property.get_type() == CssPropertyType::BoxShadowTop)
+}
+
+#[test]
+fn a_bottom_pane_casts_its_shadow_up_so_that_it_reads_as_a_layer_and_a_right_pane_has_none() {
+    let bottom = preview().with_form(FormFactor::Phone).dom();
+    assert!(casts_a_shadow(first(&bottom, PREVIEW_PANE_CLASS).expect("the pane")), "the drawer's shadow");
+    let right = preview().with_form(FormFactor::Desktop).dom();
+    assert!(!casts_a_shadow(first(&right, PREVIEW_PANE_CLASS).expect("the pane")), "a pane at the side is a split");
+}
+
 #[test]
 fn a_right_pane_is_a_header_a_border_strip_and_the_content() {
     let dom = preview().with_form(FormFactor::Desktop).dom();
@@ -505,6 +522,31 @@ fn a_pane_without_a_title_says_the_engines_word_for_preview() {
     let header = first(&titled, PREVIEW_HEADER_CLASS).expect("the header");
     assert_eq!(text_of(header), "report.pdf");
     assert!(!has_a_localizable_text(header));
+}
+
+#[test]
+fn a_pane_with_a_name_of_its_own_and_no_title_has_no_word_over_it_and_the_name_for_a_screen_reader() {
+    for form in [FormFactor::Desktop, FormFactor::Phone] {
+        let dom = Preview::create(Dom::create_div(), Dom::create_div())
+            .with_form(form)
+            .with_accessibility_name(AzString::from("Speaker notes"))
+            .dom();
+        let header = first(&dom, PREVIEW_HEADER_CLASS).expect("the header");
+        assert_eq!(text_of(header), "", "{form:?}: the pane's field says what it is for, the header has no title");
+        let pane = first(&dom, PREVIEW_PANE_CLASS).expect("the pane");
+        let name = pane.root.get_accessibility_info().and_then(|a| a.accessibility_name.as_ref().cloned()).expect("a name");
+        assert_eq!(name.as_str(), "Speaker notes", "{form:?}");
+    }
+    // a title wins over the name: it is what the header says and so what is spoken
+    let titled = Preview::create(Dom::create_div(), Dom::create_div())
+        .with_form(FormFactor::Desktop)
+        .with_title(AzString::from("Find and replace"))
+        .with_accessibility_name(AzString::from("Speaker notes"))
+        .dom();
+    assert_eq!(text_of(first(&titled, PREVIEW_HEADER_CLASS).expect("the header")), "Find and replace");
+    let pane = first(&titled, PREVIEW_PANE_CLASS).expect("the pane");
+    let name = pane.root.get_accessibility_info().and_then(|a| a.accessibility_name.as_ref().cloned()).expect("a name");
+    assert_eq!(name.as_str(), "Find and replace");
 }
 
 // ---- the DOM id of the root ----

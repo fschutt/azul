@@ -10239,6 +10239,10 @@ pub(crate) fn thumbnail_strip_look() -> crate::widgets::thumbnail_strip::Thumbna
 // handle at its corner, the editor a page-coloured box in the accent. At
 // night every surface, ink and wash takes its night value.
 
+/// The paper of a cell grid: a sheet is white (almost) in the day and black (almost) at night, not the warm ground of the pages round it.
+pub static GRID_PAPER_LIGHT: ColorU = ColorU { r: 252, g: 251, b: 249, a: 255 };
+pub static GRID_PAPER_DARK: ColorU = ColorU { r: 13, g: 13, b: 13, a: 255 };
+
 /// Flora's cell-grid look.
 #[must_use]
 pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
@@ -10248,7 +10252,7 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
         CssProperty::const_font_family(SYSTEM_UI_FAMILY)
     )];
     grid.extend(decl::themed_ink(LIGHT_INK, DARK_INK));
-    grid.extend(decl::themed_fill(LIGHT_PG, DARK_PG));
+    grid.extend(decl::themed_fill(GRID_PAPER_LIGHT, GRID_PAPER_DARK));
 
     let mut header = alloc::vec![decl::font_size(11)];
     header.extend(decl::themed_fill(LIGHT_STRIP, DARK_STRIP));
@@ -10268,18 +10272,18 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
     let mut grid_line_bottom = decl::border_bottom(1).to_vec();
     grid_line_bottom.extend(decl::themed_border_bottom_color(LIGHT_SEP, DARK_SEP));
     let mut no_line_right = decl::border_right(1).to_vec();
-    no_line_right.extend(decl::themed_border_right_color(LIGHT_PG, DARK_PG));
+    no_line_right.extend(decl::themed_border_right_color(GRID_PAPER_LIGHT, GRID_PAPER_DARK));
     let mut no_line_bottom = decl::border_bottom(1).to_vec();
-    no_line_bottom.extend(decl::themed_border_bottom_color(LIGHT_PG, DARK_PG));
+    no_line_bottom.extend(decl::themed_border_bottom_color(GRID_PAPER_LIGHT, GRID_PAPER_DARK));
 
     let mut outline = decl::border(2).to_vec();
     outline.extend(decl::themed_border_color(LIGHT_ACC, DARK_ACC));
     let mut fill_handle = decl::themed_fill(LIGHT_ACC, DARK_ACC).to_vec();
     fill_handle.extend(decl::border(1));
-    fill_handle.extend(decl::themed_border_color(LIGHT_PG, DARK_PG));
+    fill_handle.extend(decl::themed_border_color(GRID_PAPER_LIGHT, GRID_PAPER_DARK));
     let mut fill_preview = decl::border(1).to_vec();
     fill_preview.extend(decl::themed_border_color(LIGHT_SOFT1, DARK_SOFT1));
-    let mut editor = decl::themed_fill(LIGHT_PG, DARK_PG).to_vec();
+    let mut editor = decl::themed_fill(GRID_PAPER_LIGHT, GRID_PAPER_DARK).to_vec();
     editor.extend(decl::themed_ink(LIGHT_INK, DARK_INK));
     editor.extend(decl::border(2));
     editor.extend(decl::themed_border_color(LIGHT_ACC, DARK_ACC));
@@ -10295,7 +10299,7 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
         grid_line_bottom,
         no_line_right,
         no_line_bottom,
-        dot: decl::corner_dot(LIGHT_BD, DARK_BD),
+        dot: decl::corner_cross(LIGHT_BD, DARK_BD),
         selected: decl::themed_fill(LIGHT_TRACK, DARK_TRACK).to_vec(),
         freeze_line: decl::themed_fill(LIGHT_BD3, DARK_BD3).to_vec(),
         outline,

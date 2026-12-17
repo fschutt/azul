@@ -864,8 +864,15 @@ const fn detent_class(detent: SheetDetent) -> &'static str {
     }
 }
 
+/// The shadow a bottom drawer casts upward, so that it reads as a layer over what is under it: the
+/// sheet's own and the Preview's bottom pane's (every drawer of every app), flora's warm one under
+/// the flora theme and a deeper one at night.
+pub(crate) const DRAWER_SHADOW_CSS: &str = "box-shadow: 0px -2px 12px rgba(0, 0, 0, 0.28); \
+     @theme(flora) { box-shadow: 0px -2px 10px rgba(48, 45, 38, 0.22); \
+     @media (prefers-color-scheme: dark) { box-shadow: 0px -2px 10px rgba(0, 0, 0, 0.5); } }";
+
 /// The sheet's root look: a ground that follows the window, rounded at the top under a shadow, flora's
-/// own corners and warm shadow under the flora theme. It stands in the sheet layer (`z-index: 50`,
+/// own corners under the flora theme. It stands in the sheet layer (`z-index: 50`,
 /// as the action sheet does): over a frame's rail (6) and its drawer catcher (40), so the rail does
 /// not cover the left edge of what the sheet shows.
 fn root_css(height: f32, bottom_inset: f32) -> String {
@@ -873,11 +880,10 @@ fn root_css(height: f32, bottom_inset: f32) -> String {
         "position: absolute; left: 0px; right: 0px; bottom: {bottom}px; height: {height}px; z-index: 50; \
          box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; \
          background: system:window-background; color: system:text; border-radius: 16px 16px 0px 0px; \
-         box-shadow: 0px -2px 12px rgba(0, 0, 0, 0.28); \
-         @theme(flora) {{ border-radius: 5px 5px 0px 0px; box-shadow: 0px -2px 10px rgba(48, 45, 38, 0.22); \
-         @media (prefers-color-scheme: dark) {{ box-shadow: 0px -2px 10px rgba(0, 0, 0, 0.5); }} }}",
+         {shadow} @theme(flora) {{ border-radius: 5px 5px 0px 0px; }}",
         bottom = bottom_inset.max(0.0),
         height = height,
+        shadow = DRAWER_SHADOW_CSS,
     )
 }
 

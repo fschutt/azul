@@ -363,3 +363,95 @@ fn the_ribbons_rows_of_buttons_carry_the_chromes_text_size_cap() {
     }
 }
 
+
+// ---- the leather: one surface, one golden line ----
+
+/// Whether `node` wears the leather material among its backgrounds.
+fn wears_leather(node: &Dom) -> bool {
+    use azul_css::props::{property::CssProperty, style::StyleBackgroundContent};
+    node.root.style.iter_inline_properties().any(|(prop, _)| match prop {
+        CssProperty::BackgroundContent(layers) => layers.get_property().is_some_and(|layers| {
+            layers
+                .as_ref()
+                .iter()
+                .any(|layer| matches!(layer, StyleBackgroundContent::Image(name) if name.as_str() == "azul-builtin:leather"))
+        }),
+        _ => false,
+    })
+}
+
+/// The left margin of `node`, px.
+fn margin_left_of(node: &Dom) -> Option<f32> {
+    use azul_css::props::{layout::LayoutMarginLeft, property::CssProperty as P};
+    // inline declarations resolve last-wins: a later margin replaces an earlier one
+    node.root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(prop, _)| match prop {
+            P::MarginLeft(value) => value.get_property().map(|m: &LayoutMarginLeft| m.inner.to_pixels_internal(0.0, 16.0, 16.0)),
+            _ => None,
+        })
+        .last()
+}
+
+#[test]
+fn a_touch_ribbon_stands_on_one_leather_surface_with_one_golden_line_under_its_band() {
+    use crate::widgets::tabs::RULE_CLASS;
+    for band in [true, false] {
+        let mut ribbon = touch(5).with_theme(UiTheme::Flora);
+        if band {
+            ribbon = ribbon.with_status_bar(pixel_8_band());
+        }
+        let dom = ribbon.dom_desktop();
+        let label = format!("band {band}");
+        assert!(wears_leather(&dom), "{label}: the ribbon's chrome is leather");
+        // The header, the band, and the line that closes it: no other child between the header and the band.
+        let children = dom.children.as_ref();
+        assert_eq!(children.len(), 3, "{label}: header, band, line");
+        assert!(has_class(&children[2], RIBBON_RULE_CLASS), "{label}: the line closes the band");
+        assert_eq!(count_class(&dom, RIBBON_RULE_CLASS), 1, "{label}: one golden line");
+        assert_eq!(count_class(&dom, RULE_CLASS), 0, "{label}: no golden line of the strip's own under the pills");
+    }
+}
+
+#[test]
+fn the_golden_line_of_a_touch_band_starts_where_the_band_does() {
+    use azul_core::callbacks::WindowSizeScope;
+    let size = LogicalSize { width: 411.0, height: 914.0 };
+    let line_inset = |folded: bool| {
+        let _scope = WindowSizeScope::enter_with(size, folded);
+        let dom = touch(3)
+            .with_theme(UiTheme::Flora)
+            .with_content_toggle(true)
+            .with_content_inset(36.0)
+            .dom_desktop();
+        margin_left_of(find_class(&dom, RIBBON_RULE_CLASS).expect("the golden line"))
+    };
+    assert_eq!(line_inset(false), Some(36.0), "beside the rail while the band shows");
+    assert_eq!(line_inset(true), None, "the whole width while the band is folded away");
+}
+
+/// The left margins of `dom` and of every node under it, px.
+fn margins_in(dom: &Dom, out: &mut Vec<f32>) {
+    out.extend(margin_left_of(dom));
+    for child in dom.children.as_ref() {
+        margins_in(child, out);
+    }
+}
+
+#[test]
+fn a_small_command_with_no_icon_starts_its_label_at_the_buttons_own_padding() {
+    let style = RibbonStyle::office_2013();
+    let margins = |button: RibbonButton| {
+        let mut out = Vec::new();
+        margins_in(&expand_ribbon_button(button, false, &style, UiTheme::Flora), &mut out);
+        out
+    };
+    let paste = RibbonButton::new(AzString::from(""), AzString::from("Paste"));
+    assert!(
+        !margins(paste).contains(&5.0),
+        "a label alone is not pushed right by the space an icon would leave"
+    );
+    let copy = RibbonButton::new(AzString::from("content_copy"), AzString::from("Copy"));
+    assert!(margins(copy).contains(&5.0), "after an icon the label keeps its 5 px");
+}

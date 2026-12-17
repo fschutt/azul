@@ -800,6 +800,15 @@ impl Titlebar {
         // `None`: this overlay is sized to its buttons, not to a bar, so the
         // button block claims no share of anything.
         let button_container = button_container_painted(buttons, &look, None);
+        // The overlay has no plate of its own: the controls stand on the app's strip under them (the theme's band is the fill of a
+        // whole bar, and as a small block at the corner it read as a second, dark title bar). Their ink is the window's text.
+        let container: Vec<CssPropertyWithConditions> = look
+            .container
+            .as_ref()
+            .iter()
+            .filter(|p| !matches!(p.property.get_type(), CssPropertyType::BackgroundContent | CssPropertyType::TextColor))
+            .cloned()
+            .collect();
         let mut container_classes = vec![
             Class("csd-titlebar".into()),
             Class("csd-controls-only".into()),
@@ -809,11 +818,12 @@ impl Titlebar {
             container_classes.push(Class(marker.into()));
         }
         let _ = button_side;
-        Dom::create_div()
+        let mut overlay = Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_vec(container_classes))
-            .with_css_props(look.container)
-            .with_css(&chrome_text_cap())
-            .with_child(button_container)
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(container));
+        // the ink is a declaration of the node itself (the controls under it inherit it), where the theme's own are
+        overlay.root.set_css("color: system:text;");
+        overlay.with_css(&chrome_text_cap()).with_child(button_container)
     }
 
     /// Inner builder for both modes.
@@ -4364,6 +4374,10 @@ mod titlebar_names_test;
 mod titlebar_text_scale_test;
 
 #[cfg(test)]
+#[path = "titlebar_controls_overlay_test.rs"]
+mod titlebar_controls_overlay_test;
+
+#[cfg(test)]
 mod drag_region_tests {
     use azul_core::dom::{Dom, EventFilter, HoverEventFilter};
 
@@ -4884,6 +4898,16 @@ mod theme_tests {
                     (false, flora::LIGHT_CT, flora::LIGHT_CB, flora::LIGHT_BD5),
                     (true, flora::DARK_CT, flora::DARK_CB, flora::DARK_BD5),
                 ] {
+                    if shape.starts_with("controls-only") {
+                        // the controls laid over the corner of an app's own strip have no band of their own and take the window's ink
+                        // (titlebar_controls_overlay_test)
+                        assert_eq!(
+                            tc::background(&dom, dark),
+                            None,
+                            "{name} {shape} dark={dark}: no band under the controls"
+                        );
+                        continue;
+                    }
                     assert_eq!(
                         tc::background(&dom, dark).map(|p| tc::bg_layers(&p)),
                         Some(vec![decl::face(top, foot)]),

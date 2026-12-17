@@ -106740,6 +106740,37 @@
                                 },
                                 "fn_body": "object.with_container_style(style)"
                             },
+                            "set_label_style": {
+                                "doc": [
+                                    "Sets custom CSS properties on the inner text label element (the text and the hint)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "style": "CssPropertyWithConditionsVec"
+                                    }
+                                ],
+                                "fn_body": "object.set_label_style(style)"
+                            },
+                            "with_label_style": {
+                                "doc": [
+                                    "Sets custom CSS properties on the inner text label element and returns `self`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "style": "CssPropertyWithConditionsVec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "TextArea"
+                                },
+                                "fn_body": "object.with_label_style(style)"
+                            },
                             "swap_with_default": {
                                 "doc": [
                                     "Swaps `self` with a default `TextArea` and returns the previous instance."
@@ -133369,6 +133400,14 @@
                                         "[`CellGrid::show_grid_lines`] wins when it is on). A cell with a fill of its own and a selected",
                                         "cell show their fill and no dot. APPENDED for ABI stability."
                                     ]
+                                },
+                                "markers": {
+                                    "type": "CellGridRangeVec",
+                                    "doc": [
+                                        "Cells that carry a bubble at their bottom right corner (a chart anchored to the cell): the bubble is drawn over the cells and a",
+                                        "press on it reports `CellGridEventKind::MarkerClicked` with the cell in `range.first`, without moving the selection. Only the",
+                                        "first cell of each range counts. APPENDED for ABI stability."
+                                    ]
                                 }
                             }
                         ],
@@ -134233,6 +134272,37 @@
                                     "type": "CellGrid"
                                 },
                                 "fn_body": "object.with_merges(merges)"
+                            },
+                            "set_markers": {
+                                "doc": [
+                                    "Sets the cells that carry a bubble (see `markers`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "markers": "CellGridRangeVec"
+                                    }
+                                ],
+                                "fn_body": "object.set_markers(markers)"
+                            },
+                            "with_markers": {
+                                "doc": [
+                                    "Builder method for `set_markers`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "markers": "CellGridRangeVec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CellGrid"
+                                },
+                                "fn_body": "object.with_markers(markers)"
                             },
                             "set_grid_dots": {
                                 "doc": [
@@ -137849,6 +137919,13 @@
                                     "doc": [
                                         "Explicit widget theme (`with_theme`), or `None` to follow the app theme."
                                     ]
+                                },
+                                "rename_sections": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the app changes the title of a section (it answers `ThumbnailStripEventKind::SectionRename`): each section header",
+                                        "then has a pen, a button of its own that the keyboard reaches."
+                                    ]
                                 }
                             }
                         ],
@@ -138087,6 +138164,37 @@
                                     "type": "ThumbnailStrip"
                                 },
                                 "fn_body": "object.with_headers_outside(above, below)"
+                            },
+                            "set_rename_sections": {
+                                "doc": [
+                                    "Whether the app changes the title of a section: each section header has a pen that asks for it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "on": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_rename_sections(on)"
+                            },
+                            "with_rename_sections": {
+                                "doc": [
+                                    "Builder method for `set_rename_sections`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "on": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ThumbnailStrip"
+                                },
+                                "fn_body": "object.with_rename_sections(on)"
                             },
                             "item_height_px": {
                                 "doc": [
@@ -139980,6 +140088,12 @@
                                         "A drag over the grid started, moved or ended without anything else",
                                         "to do: store the view (its `drag`)."
                                     ]
+                                },
+                                "MarkerClicked": {
+                                    "doc": [
+                                        "The bubble of a marker was pressed (`CellGrid::markers`): the marker's cell is `range.first`. The view is the one the grid",
+                                        "had: the selection stays where it is."
+                                    ]
                                 }
                             }
                         ],
@@ -140448,6 +140562,12 @@
                                 "SectionToggled": {
                                     "doc": [
                                         "The section whose first item is `index` was folded or unfolded."
+                                    ]
+                                },
+                                "SectionRename": {
+                                    "doc": [
+                                        "The pen in front of the title of the section whose first item is `index` was pressed: the section's",
+                                        "title is to be changed. The section keeps its fold."
                                     ]
                                 },
                                 "ContextMenu": {
@@ -169082,6 +169202,13 @@
                                     "doc": [
                                         "Whether the pane shows. Closed, the body fills everything."
                                     ]
+                                },
+                                "accessibility_name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What a screen reader says for the pane when its header holds no title (`title` empty): a pane whose field says what it is for",
+                                        "(\"Speaker notes\") has no title over it and still has a name. Empty: the name is the title."
+                                    ]
                                 }
                             }
                         ],
@@ -169174,6 +169301,21 @@
                                     "type": "PreviewDock"
                                 },
                                 "fn_body": "object.resolved_dock()"
+                            },
+                            "set_accessibility_name": {
+                                "doc": [
+                                    "The pane's name for a screen reader, for a pane that has no title: with it, an empty title leaves the header without a word",
+                                    "(without it, the engine's word for \"Preview\" stands there)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_accessibility_name(name)"
                             },
                             "set_banner": {
                                 "doc": [
@@ -169353,6 +169495,23 @@
                                     }
                                 ],
                                 "fn_body": "object.set_title(title)"
+                            },
+                            "with_accessibility_name": {
+                                "doc": [
+                                    "[`Self::set_accessibility_name`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Preview"
+                                },
+                                "fn_body": "object.with_accessibility_name(name)"
                             },
                             "with_banner": {
                                 "doc": [
@@ -173579,7 +173738,8 @@
                                 },
                                 "RowStatusClicked": {
                                     "doc": [
-                                        "A row's own pie was clicked (a document's sync state): the app shows what it says."
+                                        "A row's state glyph was pressed (a drive's state, a worksheet's pen): the app shows what",
+                                        "it says or opens what it edits; the row under it keeps its place."
                                     ]
                                 },
                                 "RowCollabToggled": {
