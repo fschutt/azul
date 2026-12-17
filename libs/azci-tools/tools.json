@@ -478,7 +478,7 @@
     {
       "name": "ruby",
       "version": "4.0.0",
-      "needed_by": "ruby -c on the Ruby binding and the widget snippets, gem build, the RubyGems index script of build_registry_mirrors.sh",
+      "needed_by": "ruby -c on the Ruby binding and the widget snippets, gem build, the RubyGems index script of build_registry_mirrors.sh; measured on stock wasmer 7.6.0 on 2026-12-17: the row runs ruby, gem build and the reads of Dir and File (Dir.pwd follows Dir.chdir); gem install stops at 'cannot load such file -- socket', File.chmod raises ENOSYS and system() returns true with pid -1 and starts no command, so install steps and shell-outs run on the native lane",
       "get": "build",
       "archive": {
         "url": "https://github.com/ruby/ruby.wasm/releases/download/2026-12-17-a/ruby-4.0-wasm32-unknown-wasip1-full.tar.gz",
