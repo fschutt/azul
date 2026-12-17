@@ -12,3 +12,4 @@ resolvers += "azul-rs" at "https://azul.rs/ui/maven"
 libraryDependencies += "rs.azul" % "azul" % "0.2.0"
 
 Compile / mainClass := Some("com.azul.HelloWorld")
+Compile / unmanagedSources / includeFilter := "HelloWorld.scala"

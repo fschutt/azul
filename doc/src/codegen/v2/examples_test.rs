@@ -8,7 +8,9 @@
 //! `make-window-create-options: unbound identifier`.
 //!
 //! Every `Az<Type>_<name>` an example names (a function, an enum constant, a variant struct, in
-//! whatever quoting its language uses) must be a name the generated `azul.h` declares.
+//! whatever quoting its language uses) must be a name the generated `azul.h` declares. A Go program
+//! also names the variant constructors the generated `go/types.go` declares itself
+//! (`AzEventFilter_Hover`), so those are read from that file for the Go programs.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -37,7 +39,8 @@ fn names(text: &str) -> BTreeSet<String> {
     out
 }
 
-/// The hello-world files of every language directory of examples/, with their text.
+/// The programs of examples/ with their text: the hello-world files of every language directory, and every
+/// program api.json lists for an example (the six more programs of the first page, in every language).
 fn examples() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("examples");
     let mut out = Vec::new();
@@ -55,6 +58,20 @@ fn examples() -> Vec<(String, String)> {
             out.push((rel, String::from_utf8_lossy(&text).into_owned()));
         }
     }
+    let api_json = std::fs::read_to_string(root.join("..").join("api.json")).expect("api.json");
+    let api = crate::api::ApiData::from_str(&api_json).expect("api.json parses");
+    let version = api.get_version(api.get_latest_version_str().expect("a version")).expect("the latest version");
+    for example in &version.examples {
+        for (_, path) in example.code.all_paths() {
+            let rel = format!("examples/{path}");
+            if out.iter().any(|(known, _)| *known == rel) {
+                continue;
+            }
+            if let Ok(text) = std::fs::read(root.join(&path)) {
+                out.push((rel, String::from_utf8_lossy(&text).into_owned()));
+            }
+        }
+    }
     out.sort();
     out
 }
@@ -66,16 +83,25 @@ fn the_names_are_read_from_the_examples() {
         ["AzDom_createBody", "AzApp_run", "AzDom_withCss", "AzString_"].iter().map(|s| s.to_string()).collect();
     assert_eq!(found, expected);
     let files = examples();
-    assert!(files.len() >= 20, "only {} hello-world files found under examples/", files.len());
+    assert!(files.len() >= 20, "only {} programs found under examples/", files.len());
+    for name in ["calc", "infinity", "HelloWorld", "Calc"] {
+        assert!(files.iter().any(|(file, _)| file.contains(name)), "no program named {name} among the examples read");
+    }
 }
 
 #[test]
 fn every_example_names_only_what_azul_h_declares() {
     let declared = names(&generated("azul.h"));
     assert!(declared.len() > 10_000, "only {} names read from azul.h", declared.len());
+    let go_native = names(&generated("go/types.go"));
+    assert!(go_native.len() > 10_000, "only {} names read from go/types.go", go_native.len());
     let mut stale = Vec::new();
     for (file, text) in examples() {
-        let unknown: Vec<String> = names(&text).into_iter().filter(|n| !declared.contains(n)).collect();
+        let own = file.starts_with("examples/go/");
+        let unknown: Vec<String> = names(&text)
+            .into_iter()
+            .filter(|n| !declared.contains(n) && !(own && go_native.contains(n)))
+            .collect();
         if !unknown.is_empty() {
             stale.push(format!("{file}: {unknown:?}"));
         }

@@ -3,7 +3,9 @@
 // This is a minimal Zig build manifest for an azul example. Drop
 // `azul.zig` and the prebuilt native library
 // (`libazul.so` / `libazul.dylib` / `azul.dll`) into the same directory
-// as this file, then run `zig build run`. (`azul.h` is not needed: the C
+// as this file, then run `zig build run`; `zig build run -Dprogram=calc`
+// builds another program of the examples folder (hello-world, widgets,
+// opengl, infinity, async, xhtml or calc). (`azul.h` is not needed: the C
 // ABI is pre-translated inside `azul.zig`, and no rpath is embedded — run
 // with `LD_LIBRARY_PATH=.` / `DYLD_LIBRARY_PATH=.` on Linux / macOS.)
 //
@@ -18,9 +20,14 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const program = b.option(
+        []const u8,
+        "program",
+        "the example to build, as the name of its .zig file",
+    ) orelse "hello-world";
 
     const exe_mod = b.createModule(.{
-        .root_source_file = b.path("hello-world.zig"),
+        .root_source_file = b.path(b.fmt("{s}.zig", .{program})),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -30,9 +37,13 @@ pub fn build(b: *std.Build) void {
     exe_mod.addLibraryPath(b.path("."));
     exe_mod.linkSystemLibrary("azul", .{});
 
+    // The self-hosted x86_64 backend of Zig 0.16 panics on a by-value
+    // return of a mixed integer/float struct (AzOptionLogicalPosition
+    // in infinity.zig); the LLVM backend compiles it.
     const exe = b.addExecutable(.{
-        .name = "hello-world",
+        .name = program,
         .root_module = exe_mod,
+        .use_llvm = true,
     });
 
     b.installArtifact(exe);

@@ -90,6 +90,8 @@ pub fn generate_makefile(
 #
 # Usage:
 #   make            - build hello_world (add -j8 to compile modules in parallel)
+#   make <name>     - build another program of examples/fortran: widgets, opengl,
+#                     infinity, async, xhtml or calc
 #   make clean      - remove build artifacts
 #   make run        - run the example
 #
@@ -128,6 +130,7 @@ LDFLAGS ?= -L$(LIBDIR) -Wl,-rpath,$(RPATH)
 LIBS    ?= -lazul
 
 EXE     := hello_world
+EXAMPLES := hello_world widgets opengl infinity async xhtml calc
 
 # The binding is one module per api.json module (and per dependency slice
 # of it for the types); `azul.f90` is the facade that `use`s them all. Every
@@ -141,17 +144,17 @@ all: $(EXE)
 	$(FC) $(AZUL_FFLAGS) -c $<
 
 {rules}
-hello_world.o: hello_world.f90 azul.o
-	$(FC) $(FFLAGS) -c hello_world.f90
+$(EXAMPLES:%=%.o): %.o: %.f90 azul.o
+	$(FC) $(FFLAGS) -c $<
 
-$(EXE): hello_world.o $(AZUL_OBJS)
-	$(FC) $(FFLAGS) hello_world.o $(AZUL_OBJS) $(LDFLAGS) $(LIBS) -o $(EXE)
+$(EXAMPLES): %: %.o $(AZUL_OBJS)
+	$(FC) $(FFLAGS) $< $(AZUL_OBJS) $(LDFLAGS) $(LIBS) -o $@
 
 run: $(EXE)
 	./$(EXE)
 
 clean:
-	rm -f *.o *.mod *.smod $(EXE)
+	rm -f *.o *.mod *.smod $(EXAMPLES)
 
 .PHONY: all run clean
 "#,

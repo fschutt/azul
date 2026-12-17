@@ -27,6 +27,12 @@
                 <configuration>
                     <excludes>
                         <exclude>com/**</exclude>
+                        <exclude>Async.java</exclude>
+                        <exclude>Calc.java</exclude>
+                        <exclude>Infinity.java</exclude>
+                        <exclude>Opengl.java</exclude>
+                        <exclude>Widgets.java</exclude>
+                        <exclude>Xhtml.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>

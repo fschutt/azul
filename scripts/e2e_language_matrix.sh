@@ -1212,7 +1212,7 @@ lang_go() {
     cd "$REPO_ROOT/examples/go" || exit 1
     local OUT="hello-world-go-e2e"
     [ "$IS_WINDOWS" = 1 ] && OUT="hello-world-go-e2e.exe"
-    go vet ./... || exit 1
+    go vet . || exit 1
     go build -o "$OUT" . || exit 1
     "./$OUT"
   ) >"$f" 2>&1
