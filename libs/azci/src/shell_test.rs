@@ -381,3 +381,23 @@ fn the_lines_of_the_step_cache_are_steps_of_azci_itself() {
     assert_eq!(bash("azci cache step save codegen")[0].kind, Kind::Builtin);
     assert_eq!(programs("azci run ci:push"), ["azci"]);
 }
+
+#[test]
+fn an_argument_with_a_line_break_inside_its_quotes_is_found_and_a_joined_or_made_one_is_left_out() {
+    let found = |script: &str| commands(script, Shell::Bash).iter().find_map(|c| broken_argument(c).map(|arg| (c.program.clone(), arg.to_string())));
+    assert_eq!(found("python3 -c 'a\nb'").unwrap().0, "python3");
+    assert_eq!(found("ruby -e \"puts 1\nputs 2\"").unwrap().0, "ruby");
+    assert_eq!(found("x | python3 -c 'import sys\nprint(1)' > out").unwrap().0, "python3");
+    assert_eq!(found("node -e '\n  const p = \"'\"$pkg\"'/x\";\n'").unwrap().0, "node");
+    assert_eq!(found("bash -c 'one\ntwo'").unwrap().0, "bash");
+    assert_eq!(found("FOO=1 sudo ./run.sh \"a\nb\"").unwrap().0, "./run.sh");
+    // the line break of a command that makes the text, a continued line and a builtin keep their lines whole
+    assert!(found("python3 -c \"$(printf '%s' a |\n  tr a b)\"").is_none());
+    assert!(found("python3 -c \"`printf a\nprintf b`\"").is_none());
+    assert!(found("python3 \\\n  -c 'print(1)'").is_none());
+    assert!(found("python3 -c \"print(1);\\\nprint(2)\"").is_none());
+    assert!(found("echo \"one\ntwo\"").is_none());
+    assert!(found("printf 'a\nb'").is_none());
+    assert!(found("python3 - <<'PY'\nprint(1)\nPY").is_none());
+    assert!(found("python3 -c 'print(1)'\npython3 -c 'print(2)'").is_none());
+}
