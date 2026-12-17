@@ -12,7 +12,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -54,6 +57,8 @@ const FALLBACK_LIMIT_BYTES: u64 = 2 << 30;
 const WAITING_FOR_ITS_ENTRY_S: u64 = 600;
 /// The share of the disk the cache may use.
 pub const DISK_PERCENT: u64 = 10;
+/// A store adds what it wrote to the count of the folder when it is this part of the limit (a 200th), and when it is dropped.
+const SETTLE_SHARE: u64 = 200;
 /// The longest an id is: an algorithm number, a dash and 128 hex digits.
 const MOST_ID_BYTES: usize = 140;
 
@@ -435,6 +440,8 @@ struct Timing<'a> {
 pub struct LocalStore {
     root: PathBuf,
     limit_bytes: u64,
+    /// The bytes written by this store that the count of the folder (the file `written`) lacks.
+    pending: AtomicU64,
 }
 
 fn io_error(path: &Path, e: &io::Error) -> String {
@@ -504,7 +511,7 @@ impl LocalStore {
         for sub in ["entries", "blobs"] {
             fs::create_dir_all(root.join(sub)).map_err(|e| io_error(&root.join(sub), &e))?;
         }
-        Ok(LocalStore { root, limit_bytes })
+        Ok(LocalStore { root, limit_bytes, pending: AtomicU64::new(0) })
     }
 
     pub fn limit_bytes(&self) -> u64 {
@@ -656,9 +663,24 @@ impl LocalStore {
         gone
     }
 
-    /// A rough count of what was written since the last full look; the folder is looked at again
-    /// when it could be over its limit.
+    /// A rough count of what was written since the last full look; the folder is looked at again when it could be over its limit.
+    /// The bytes are added up here and reach the file of the count in one write when they are a 200th of the limit, and when the
+    /// store is dropped: a file that is written after each put costs a flush of the disk each time.
     fn note_written(&self, bytes: u64) {
+        let pending = self.pending.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes);
+        if pending >= self.limit_bytes / SETTLE_SHARE {
+            self.settle_written();
+        }
+    }
+
+    /// Adds the bytes that this store has written to the count of the folder, and looks at the folder again when the count is over a
+    /// 20th of the limit. A process that is killed ahead of this call leaves a count that is too low, and the next look at the folder
+    /// corrects it.
+    fn settle_written(&self) {
+        let bytes = self.pending.swap(0, Ordering::Relaxed);
+        if bytes == 0 {
+            return;
+        }
         let path = self.written_path();
         let before = fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
         let now = before.saturating_add(bytes);
@@ -714,6 +736,12 @@ impl LocalStore {
         }
         let _ = fs::write(self.written_path(), "0");
         count
+    }
+}
+
+impl Drop for LocalStore {
+    fn drop(&mut self) {
+        self.settle_written();
     }
 }
 
