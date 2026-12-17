@@ -36,6 +36,7 @@ pp-ci-f5-item-2 = Cada bloqueio nomeia seu passo, por que bloqueia e o que o cor
 pp-ci-f5-item-3 = check termina com 0 para um arquivo pronto e com 3 para um job bloqueado.
 pp-ci-f6-name = Para onde iria?
 pp-ci-f6-text = Veja para onde cada job iria antes de qualquer execução. Uma rede simulada dá a mesma resposta que uma real.
+pp-ci-f6-alt = A página Actions de um repositório em um desktop e em um celular: as execuções do workflow, os jobs da execução mais recente e o log de um job.
 pp-ci-f6-item-1 = Sem nenhum nó adicionado, plan mostra o que esta máquina sozinha consegue fazer.
 pp-ci-f6-item-2 = --network fake:{ "<" }file> lê um pequeno arquivo de nós simulados.
 pp-ci-f6-item-3 = --explain dá o motivo de cada escolha.

@@ -36,6 +36,7 @@ pp-ci-f5-item-2 = Każda blokada wskazuje swój krok, powód blokady i to, co j�
 pp-ci-f5-item-3 = check kończy się kodem 0 dla gotowego pliku i kodem 3 dla zablokowanego zadania.
 pp-ci-f6-name = Gdzie by trafiło?
 pp-ci-f6-text = Można zobaczyć, gdzie trafiłoby każde zadanie, zanim cokolwiek się uruchomi. Sieć wymyślona daje taką samą odpowiedź jak prawdziwa.
+pp-ci-f6-alt = Strona Actions repozytorium na komputerze i na telefonie: uruchomienia workflow, zadania ostatniego uruchomienia i dziennik jednego zadania.
 pp-ci-f6-item-1 = Bez dodanych węzłów plan pokazuje, co potrafi sam ten komputer.
 pp-ci-f6-item-2 = --network fake:{ "<" }file> wczytuje mały plik z wymyślonymi węzłami.
 pp-ci-f6-item-3 = --explain podaje powód każdego wyboru.

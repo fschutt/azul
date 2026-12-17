@@ -36,6 +36,7 @@ pp-ci-f5-item-2 = Chaque blocage nomme son étape, la raison du blocage et ce qu
 pp-ci-f5-item-3 = check se termine par 0 pour un fichier prêt et par 3 pour un job bloqué.
 pp-ci-f6-name = Où irait-il ?
 pp-ci-f6-text = Voyez où irait chaque job avant que quoi que ce soit ne s’exécute. Un réseau fictif donne la même réponse qu’un réseau réel.
+pp-ci-f6-alt = La page Actions d’un dépôt sur un ordinateur et sur un téléphone : les exécutions du workflow, les jobs de la dernière exécution et le journal d’un job.
 pp-ci-f6-item-1 = Sans nœud ajouté, plan montre ce que cette machine peut faire à elle seule.
 pp-ci-f6-item-2 = --network fake:{ "<" }file> lit un petit fichier de nœuds fictifs.
 pp-ci-f6-item-3 = --explain donne la raison de chaque choix.

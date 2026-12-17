@@ -1,7 +1,10 @@
-# Words that more than one area of the site uses.
+## Words that more than one area of the site uses.
 
 terminal-copy-command = Kopieren: { $command }
 terminal-command = Befehl: { $command }
+
+## The words of the picture on the page of ShareDot Pages.
+
 pages-hero-developer = Entwickler
 pages-hero-site-file = Wordpress.sdt
 pages-hero-proxy = Proxy

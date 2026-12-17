@@ -1,1 +1,18 @@
 
+
+[[group]]
+languages = ["fr", "pt-BR", "es", "it", "pl"]
+keys = [
+  "pp-ci-f1-name",
+  "pp-ci-f1-text",
+  "pp-ci-f2-name",
+  "pp-ci-f2-text",
+  "pp-ci-f3-name",
+  "pp-ci-f3-text",
+  "pp-ci-f4-name",
+  "pp-ci-f4-text",
+  "pp-ci-f5-name",
+  "pp-ci-f5-text",
+  "pp-ci-f6-name",
+  "pp-ci-f6-text",
+]

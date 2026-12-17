@@ -61,7 +61,7 @@ fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
 fn every_ci_feature_is_a_two_column_section_but_the_block_of_azdrive_and_has_no_planned_label() {
     let html = page("ci");
     let data = data_of("ci");
-    assert!(data.features.len() >= 10, "the page has its blocks");
+    assert!((5..=6).contains(&data.features.len()), "the page has five or six blocks, not a page of details");
     for f in &data.features {
         // every block is a two-column session, but the one that says how Azlin CI and AzDrive belong together (a picture)
         assert!(
@@ -196,11 +196,11 @@ fn broken(extra: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_feature_is_one_or_two_short_sentences() {
-    let two = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two.\"\n";
-    assert!(broken(two).is_empty(), "{:?}", broken(two));
+fn a_feature_is_one_to_three_short_sentences() {
     let three = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two. Three.\"\n";
-    assert!(broken(three).iter().any(|p| p.contains("two sentences")));
+    assert!(broken(three).is_empty(), "{:?}", broken(three));
+    let four = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two. Three. Four.\"\n";
+    assert!(broken(four).iter().any(|p| p.contains("3 short sentences")));
     let long = format!(
         "[[page.feature]]\nname = \"A\"\ntext = \"{}.\"\n",
         "word ".repeat(41).trim()
@@ -226,7 +226,7 @@ fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further
     let top = html.find(hero).expect("the hero") + hero.len();
     let block = html.find("Integrated with AzDrive").expect("the block that says how Azlin CI and AzDrive belong together");
     assert!(top < block, "the block is below the top of the page");
-    assert_eq!(html.matches("Azlin CI is integrated with AzDrive").count(), 1, "one sentence says it");
+    assert_eq!(html.matches("kept in your AzDrive").count(), 1, "one sentence says it");
 }
 
 /// The label of a button names the program, never a system: the choice of the system is on the page
@@ -680,7 +680,7 @@ const COMMAND_CHARS: usize = 58;
 
 /// The blocks of /ci whose session is an example: the command is real, the result is the one of a made-up project. The page
 /// marks no difference: an example is an example. The other sessions are the real outputs of the program.
-const MADE_UP_BLOCKS: [&str; 2] = ["Secrets", "Agents"];
+const MADE_UP_BLOCKS: [&str; 2] = ["Run a command", "Coding agents"];
 
 #[test]
 fn every_line_of_a_made_up_session_of_wasm_ci_fits_the_code_column_and_a_real_one_fits_the_limit_of_a_line() {
@@ -752,7 +752,7 @@ fn an_intro_is_one_or_two_short_sentences_and_a_page_may_go_without() {
 fn the_examples_of_wasm_ci_are_printed_sessions_with_commands_that_have_a_copy_button() {
     let data = data_of("ci");
     let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
-    assert!(sessions.len() >= 10, "the ten flows show a session each");
+    assert!(sessions.len() >= 5, "the five flows show a session each");
     let plain: Vec<&str> = data.features.iter().filter(|f| f.terminal.is_empty()).map(|f| f.name.as_str()).collect();
     assert_eq!(plain, ["Integrated with AzDrive"], "every other /ci block has a terminal session");
     let html = written("ci");
@@ -1308,9 +1308,8 @@ fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
             "{path}: the address of the store is in more than the install lines"
         );
     }
-    // the five pages have the lines they show: the one-liner of the program first, then the read-first form
+    // the pages have the lines they show (/ci has the one-liner in its band only): the one-liner of the program first, then the read-first form
     for (path, one_liner, powershell, read_first) in [
-        ("ci", AZCI_ONE_LINER, AZCI_POWERSHELL, AZCI_READ_FIRST),
         ("ci/ctl", AZCI_ONE_LINER, AZCI_POWERSHELL, AZCI_READ_FIRST),
         ("ci/docs", AZCI_ONE_LINER, AZCI_POWERSHELL, AZCI_READ_FIRST),
         ("pages/proxy", AZPROXY_ONE_LINER, AZPROXY_POWERSHELL, AZPROXY_READ_FIRST),
@@ -1339,19 +1338,14 @@ fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
 // ---- /ci: the flows, and no line about the outputs ------------------------------------------------------------------
 
 /// The boxes of /ci in the order of the flows a person goes through, each with the start of the command that its session shows. The
-/// rare commands (export, trace, bench, metrics, workaround, explain, cache gc and purge, tool replicate) are in the documentation only.
-const CI_SECTIONS: [(&str, &str); 11] = [
+/// other commands (checking a file, plans, the cache, the watcher, the workflow of one job, export, trace, bench) are in the
+/// documentation only.
+const CI_SECTIONS: [(&str, &str); 5] = [
     ("Run a command", "azci run -- "),
     ("Many steps at once", "azci split "),
-    ("Run the CI files", "azci run ci:push"),
-    ("Can it run at all?", "azci check "),
-    ("Where would it go?", "azci plan "),
+    ("Your CI files", "azci run ci:push"),
     ("Your own machines", "azci node add "),
-    ("A workflow file", "azci inventory "),
-    ("Cache", "azci cache stats"),
-    ("Secrets", "azci run --secret "),
-    ("After a push", "azci run ci:push --on-push"),
-    ("Agents", "azci skill claude"),
+    ("Coding agents", "azci run -- "),
 ];
 
 /// The verbs of `azci`: the commands of its help text, then the projected commands that an example shows.
@@ -1403,18 +1397,14 @@ fn the_four_pages() -> Vec<(String, String)> {
 
 
 #[test]
-fn wasm_ci_has_the_install_block_then_the_flows_in_order_each_with_its_command_then_the_drive_block() {
+fn wasm_ci_has_the_flows_in_order_each_with_its_command_then_the_drive_block() {
     let data = data_of("ci");
     let names: Vec<&str> = data.features.iter().map(|f| f.name.as_str()).collect();
-    let mut want: Vec<&str> = vec!["Install with one command"];
-    want.extend(CI_SECTIONS.iter().map(|(name, _)| *name));
+    let mut want: Vec<&str> = CI_SECTIONS.iter().map(|(name, _)| *name).collect();
     want.push("Integrated with AzDrive");
-    assert_eq!(names, want, "the install block, the flows in this order, then the block of AzDrive");
-    // the first command of the page is the one-liner, in the band; the block under the band holds the read-first form
+    assert_eq!(names, want, "the flows in this order, then the block of AzDrive");
+    // the first command of the page is the one-liner, in the band: the page has no block for the installation
     assert_eq!(data.hero_terminal[0], format!("$ {AZCI_ONE_LINER}"), "the first command of the page installs azci");
-    let mut install = vec![AZCI_POWERSHELL];
-    install.extend(AZCI_READ_FIRST);
-    assert_eq!(data.features[0].terminal, install.iter().map(|l| format!("$ {l}")).collect::<Vec<_>>());
     let html = written("ci");
     let mut at = 0;
     for (name, command) in CI_SECTIONS {
@@ -1427,6 +1417,40 @@ fn wasm_ci_has_the_install_block_then_the_flows_in_order_each_with_its_command_t
         at += html[at..].find(&heading).unwrap_or_else(|| panic!("{name} is not on the page, or not in its place"));
         assert!(html[at..].contains(&format!("data-copy=\"{}", esc(command))), "{name}: the command `{command}` has its Copy button below the heading");
     }
+}
+
+/// The pages of the products that are written as flow text.
+const FLOW_TEXT_PAGES: [&str; 1] = ["ci"];
+
+/// The lines a program prints for a person (a hint, a next step) and the details of a command line that a flow text leaves to the
+/// documentation. A transcript on a product page shows what a person types and the result line.
+const HINT_LINES: [&str; 5] = ["follow it with", "Next:", "next step", "AzCI:", "try:"];
+
+#[test]
+fn the_product_pages_are_flow_text_with_no_list_flag_hint_line_or_detail_of_a_command() {
+    // the pages that are rewritten as flow text; the others follow
+    for page in embedded().into_iter().filter(|p| FLOW_TEXT_PAGES.contains(&p.product.as_str())) {
+        let mut lines: Vec<&str> = page.hero_terminal.iter().map(String::as_str).collect();
+        for f in &page.features {
+            lines.extend(f.terminal.iter().map(String::as_str));
+            assert!(f.items.is_empty() && f.flag.is_none() && f.definitions.is_empty(), "{}: `{}` is flow text, no list and no flag", page.product, f.name);
+            let sentences: Vec<&str> = f.text.split(". ").collect();
+            assert!(sentences.len() <= FEATURE_SENTENCES_MAX, "{}: `{}` has more than {FEATURE_SENTENCES_MAX} sentences", page.product, f.name);
+            for sentence in sentences {
+                assert!(sentence.split_whitespace().count() <= 25, "{}: `{sentence}` is a long sentence", page.product);
+            }
+            for detail in ["--", "exit code", "$HOME", "sha384", "sha256", "GITHUB_", "sudo", "stdin", "stdout", "TLS", "PATH"] {
+                assert!(!f.text.contains(detail), "{}: `{}` says `{detail}`, which is for the documentation", page.product, f.name);
+            }
+        }
+        for line in lines {
+            for hint in HINT_LINES {
+                assert!(!line.contains(hint), "{}: the transcript line `{line}` is a hint of the program", page.product);
+            }
+        }
+    }
+    // /ci in particular: at most six blocks
+    assert!(data_of("ci").features.len() <= 6);
 }
 
 #[test]
@@ -1509,69 +1533,8 @@ fn the_commands_on_ci_are_commands_of_the_program_and_none_has_an_os_flag() {
             );
         }
     }
-    assert!(azci > 20, "{azci} commands of the program are shown");
+    assert!(azci > 10, "{azci} commands of the program are shown");
     assert!(!written("ci").contains("--os linux"), "the example of the old page is gone");
-}
-
-#[test]
-fn can_it_run_at_all_names_the_four_answers_a_blocker_with_its_why_and_fix_and_the_exit_code_line() {
-    let f = data_of("ci").features.into_iter().find(|f| f.name == "Can it run at all?").expect("the section");
-    for word in ["WASM lane", "tool of the store", "native node", "GitHub-only"] {
-        assert!(f.text.contains(word), "the text names `{word}`");
-    }
-    for word in ["ready for the WASM lane (", "needs a store tool ("] {
-        assert!(f.terminal.iter().any(|l| l.starts_with(word)), "the session has a line for `{word}`");
-    }
-    for word in ["why: ", "fix: "] {
-        assert!(f.terminal.iter().any(|l| l.trim_start().starts_with(word)), "a blocker shows its `{word}` line");
-    }
-    let at = f.terminal.iter().position(|l| l == "$ echo $?").expect("the exit code is asked for");
-    assert_eq!(f.terminal[at + 1], "3", "a workflow with a blocked job exits with 3");
-    assert!(f.terminal.iter().any(|l| l.starts_with("$ azci check ")), "the session runs check");
-    assert!(f.items.iter().any(|i| i.contains("exits 0 for a ready file and 3 for a blocked job")), "the text says what the exit code means: {:?}", f.items);
-}
-
-#[test]
-fn the_plans_show_the_page_without_a_network_and_with_a_made_up_one_and_the_typo_of_the_note_is_gone() {
-    let f = data_of("ci").features.into_iter().find(|f| f.name == "Where would it go?").expect("the section");
-    assert!(f.terminal.iter().any(|l| l.starts_with("not connected to a remote network")), "{:?}", f.terminal);
-    assert!(f.terminal.iter().any(|l| l.contains("--network fake:")), "a made-up network is named");
-    assert!(f.terminal.iter().any(|l| l == "231 jobs, 12 levels. 4 start at once."), "{:?}", f.terminal);
-    assert!(!f.terminal.iter().any(|l| l.contains("once., 11 levels")), "the typo of the note");
-    assert!(f.text.contains("made-up network"), "{}", f.text);
-}
-
-#[test]
-fn your_own_machines_say_what_a_node_gets_and_what_stays_on_it() {
-    let f = data_of("ci").features.into_iter().find(|f| f.name == "Your own machines").expect("the section");
-    assert!(f.items.iter().any(|i| i == "A node gets the files git tracks."), "{:?}", f.items);
-    assert!(f.items.iter().any(|i| i == "Build caches stay on the node."), "{:?}", f.items);
-    assert!(f.text.contains("--node"), "{}", f.text);
-    assert!(f.terminal.iter().any(|l| l.starts_with("$ azci plan ") && l.contains(" -- '")), "where would this command go, node by node");
-    assert!(f.terminal.iter().any(|l| l.starts_with("here wins: ")), "the verdict of the plan");
-}
-
-#[test]
-fn a_workflow_file_says_that_waited_for_jobs_are_assumed_and_a_publishing_step_never_runs() {
-    let f = data_of("ci").features.into_iter().find(|f| f.name == "A workflow file").expect("the section");
-    assert!(f.text.contains("A step that publishes is skipped"), "{}", f.text);
-    assert!(f.items.iter().any(|i| i == "The jobs it waits for are assumed to have passed."), "{:?}", f.items);
-    assert!(f.terminal.iter().any(|l| l.starts_with("$ azci inventory ")), "the only command of this block that has a real output");
-    for command in ["inventory", "job"] {
-        assert!(f.items.iter().any(|i| i.starts_with(command)), "{command} has its item: {:?}", f.items);
-    }
-    assert!(!f.items.iter().any(|i| i.starts_with("export")), "export is for the documentation");
-    assert!(!f.terminal.iter().any(|l| l.contains("azci workflow")), "the built command is `job`");
-}
-
-#[test]
-fn the_secrets_name_the_scopes_and_the_cache_leaves_the_rare_commands_to_the_documentation() {
-    let data = data_of("ci");
-    let secrets = data.features.iter().find(|f| f.name == "Secrets").expect("the section");
-    assert!(secrets.text.contains("only the secrets it names") && secrets.text.contains("runner, environment, repository, organization"), "{}", secrets.text);
-    assert!(secrets.text.contains("narrowest scope wins"), "{}", secrets.text);
-    let cache = data.features.iter().find(|f| f.name == "Cache").expect("the section");
-    assert!(!cache.items.iter().any(|i| i.starts_with("gc ") || i.contains("purge")), "gc and purge are for the documentation: {:?}", cache.items);
 }
 
 #[test]

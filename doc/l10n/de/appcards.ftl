@@ -1,4 +1,5 @@
-# The cards of the apps on the front page and the descriptions of their pictures.
+# The cards of the apps on the front page and the descriptions of their pictures, from the copy of the apps in api.json and scripts/site_screens.toml.
+# `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
 app-drive-name = Drive
 app-drive-card-1 = Ein nativer Dateimanager für lokale Ordner und verschlüsselte Cloud-Laufwerke, mit Tabs, Vorschau, Inhaltssuche und Synchronisierung in beide Richtungen.

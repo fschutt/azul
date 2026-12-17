@@ -27,6 +27,8 @@ pub static HERO_DIAGRAMS: &[&str] = &["sharedot_mesh"];
 /// Sentence and word limits for `intro` and `feature.text`.
 pub const TEXT_SENTENCES_MAX: usize = 2;
 pub const TEXT_WORDS_MAX: usize = 40;
+/// A block of a page is a heading and up to three short sentences.
+pub const FEATURE_SENTENCES_MAX: usize = 3;
 
 /// The most items a block may list, and the most words of one item.
 pub const ITEMS_MAX: usize = 8;
@@ -376,8 +378,8 @@ pub fn feature_problems(what: &str, feature: &Feature) -> Vec<String> {
     if name.trim().is_empty() || feature.text.trim().is_empty() {
         problems.push(format!("{what}: a feature needs a name and a sentence"));
     }
-    if feature.text.split(". ").count() > TEXT_SENTENCES_MAX || feature.text.split_whitespace().count() > TEXT_WORDS_MAX {
-        problems.push(format!("{what}: `{name}` must be one or two sentences of at most {TEXT_WORDS_MAX} words"));
+    if feature.text.split(". ").count() > FEATURE_SENTENCES_MAX || feature.text.split_whitespace().count() > TEXT_WORDS_MAX {
+        problems.push(format!("{what}: `{name}` must be one to {FEATURE_SENTENCES_MAX} short sentences of at most {TEXT_WORDS_MAX} words"));
     }
     let right_columns = [feature.code.is_some(), !feature.terminal.is_empty(), !feature.screen.is_empty()];
     if right_columns.iter().filter(|c| **c).count() > 1 {
