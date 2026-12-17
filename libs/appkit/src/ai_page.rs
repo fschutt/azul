@@ -340,6 +340,11 @@ fn sample_run(panel_ref: &RefAny) -> bool {
     p.sample
 }
 
+/// Makes the folder of the model store when it is missing: `rwx------` whatever the umask is.
+pub(crate) fn make_store_root(root: &std::path::Path) -> std::io::Result<()> {
+    azul_storage::durable::create_private_dirs(root)
+}
+
 fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static ModelSpec) {
     if sample_run(panel_ref) {
         return;
@@ -358,7 +363,7 @@ fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static Mo
         &board,
         Spec { verb: "ai-job-downloading", subject: &name, budget: None },
         move |token| {
-            drop(std::fs::create_dir_all(&root));
+            drop(make_store_root(&root));
             let free = match free_space(&root) {
                 Cap::Known(bytes) => Some(bytes),
                 Cap::Unknown(_) => None,
