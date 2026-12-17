@@ -82,3 +82,30 @@ fn a_callback_receives_a_flag_as_a_go_bool_read_from_the_pointer_it_is_lent() {
     assert!(register.contains("value := *(*bool)(args[3])"), "{}", register);
     assert!(register.contains("ret := fn(data, info, index, value)"), "{}", register);
 }
+
+#[test]
+fn the_fields_of_a_tuple_struct_are_parameters_named_f0_and_f1() {
+    let out = wrappers_go();
+    let create = declaration(&out, "func GetProgramBinaryReturnCreate(");
+    let head = "func GetProgramBinaryReturnCreate(f0 *U8Vec, f1 uint32) *GetProgramBinaryReturn {";
+    assert!(create.starts_with(head), "{}", create);
+    assert!(create.contains("self_val.F0 = f0.Raw()"), "{}", create);
+    assert!(create.contains("self_val.F1 = f1"), "{}", create);
+}
+
+#[test]
+fn no_create_function_has_a_parameter_that_is_not_a_go_name() {
+    let out = wrappers_go();
+    let mut bad = Vec::new();
+    for line in out.lines().filter(|l| l.starts_with("func ") && l.contains("Create(")) {
+        let open = line.find('(').expect("a parameter list");
+        let close = line[open..].find(')').map(|i| open + i).expect("the list ends");
+        for param in line[open + 1..close].split(", ").filter(|p| !p.is_empty()) {
+            let name = param.split(' ').next().unwrap_or("");
+            if name.starts_with(|c: char| c.is_ascii_digit()) {
+                bad.push(line.to_string());
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{:#?}", bad);
+}
