@@ -461,7 +461,7 @@ fn finished() -> (Vec<Entry>, Vec<Done>) {
 }
 
 #[test]
-fn the_summary_has_a_line_for_each_job_with_its_reason_and_a_next_step() {
+fn the_summary_has_a_line_for_each_job_with_its_reason_and_ends_with_the_counts() {
     let (entries, done) = finished();
     let text = summary(c(7), "ci:push", &entries, &done, 4, 150);
     let lines: Vec<&str> = text.lines().collect();
@@ -472,15 +472,15 @@ fn the_summary_has_a_line_for_each_job_with_its_reason_and_a_next_step() {
     assert!(lines[3].contains("skipped") && lines[3].contains("reads the secret T"), "{}", lines[3]);
     assert!(lines[4].contains("blocked") && lines[4].contains("node of that system"), "{}", lines[4]);
     assert_eq!(lines[5], "1 passed, 0 unchanged, 1 failed, 1 skipped, 1 blocked in 2 m 30 s");
-    assert_eq!(lines[6], format!("Next: azci logs {}", c(215)));
+    assert_eq!(lines.len(), 6, "{text}");
 }
 
 #[test]
-fn the_next_line_points_at_check_when_a_job_is_blocked_and_none_failed() {
+fn the_summary_of_a_run_with_a_blocked_job_ends_with_the_counts() {
     let (entries, mut done) = finished();
     done[1] = Done { end: Final::Passed, seconds: 5, job: Some(c(216)), ..Done::without_running(Final::Passed) };
     let text = summary(c(8), "ci:pr", &entries, &done, 2, 50);
-    assert!(text.ends_with("Next: azci check shows what each blocked job needs, and the fix"), "{text}");
+    assert!(text.ends_with("1 blocked in 50 s"), "{text}");
     let (entries, done) = (vec![entry("a", &[])], vec![Done { seconds: 1, job: Some(c(1)), node: "here".to_string(), ..Done::without_running(Final::Passed) }]);
     assert!(!summary(c(9), "ci:push", &entries, &done, 2, 1).contains("Next:"));
 }
