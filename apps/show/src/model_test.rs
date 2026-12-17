@@ -162,7 +162,7 @@ fn switching_the_kind_keeps_the_id_the_anchor_the_pin_the_frame_and_the_animatio
     picture.pinned = true;
     picture.animation = Some(Animation { effect: AnimationEffect::Fade, order: 1, duration_ms: 400 });
     let before = picture.clone();
-    for to in [ObjectKind::Chart, ObjectKind::Table, ObjectKind::Embed, ObjectKind::Video, ObjectKind::Image] {
+    for to in [ObjectKind::Chart, ObjectKind::Table, ObjectKind::Embed, ObjectKind::Code, ObjectKind::Video, ObjectKind::Image] {
         assert!(picture.switch_kind(to), "{to:?}");
         assert_eq!(picture.object_kind(), Some(to));
         assert_eq!((picture.id, picture.anchor, picture.pinned), (before.id, before.anchor, before.pinned));
@@ -198,7 +198,26 @@ fn text_a_shape_and_a_group_are_no_objects_and_the_kind_they_have_is_no_change()
 #[test]
 fn every_new_object_has_the_kind_it_is_made_for() {
     for kind in ObjectKind::ALL {
-        let element = Element::new(1, Frame::new(0.0, 0.0, 10.0, 10.0), kind.empty());
+        let mut element = Element::new(1, Frame::new(0.0, 0.0, 10.0, 10.0), kind.empty());
+        // a block of code is a text, and a text is an object when it stands anchored
+        element.anchor = Some(Anchor { role: PlaceholderRole::Body, after_paragraph: 0 });
         assert_eq!(element.object_kind(), Some(kind));
     }
+}
+
+#[test]
+fn a_block_of_code_is_a_text_in_the_mono_font_that_stands_anchored() {
+    let mut deck = deck_with_a_picture();
+    let element = deck.slides[0].elements.last_mut().expect("the picture");
+    assert!(element.switch_kind(ObjectKind::Code));
+    let ElementKind::Text { body } = &element.kind else {
+        panic!("a text");
+    };
+    assert_eq!(body.font.as_deref(), Some(CODE_FONT));
+    assert_eq!(body.size, CODE_SIZE);
+    assert_eq!(element.object_kind(), None, "free: no anchor, so it is a text box");
+    element.anchor = Some(Anchor { role: PlaceholderRole::Body, after_paragraph: 0 });
+    assert_eq!(element.object_kind(), Some(ObjectKind::Code));
+    element.placeholder = Some(PlaceholderRole::Body);
+    assert_eq!(element.object_kind(), None, "a placeholder is no object");
 }

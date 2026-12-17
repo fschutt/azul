@@ -647,10 +647,17 @@ pub enum ObjectKind {
     Table,
     Video,
     Embed,
+    /// A block of code: a text element in the mono font that stands anchored in the text.
+    Code,
 }
 
+/// The font of a block of code (the Mono scheme's heading font).
+pub const CODE_FONT: &str = "Menlo, Consolas, monospace";
+/// The size of a block of code's text, in slide units.
+pub const CODE_SIZE: f32 = 28.0;
+
 impl ObjectKind {
-    pub const ALL: [ObjectKind; 5] = [Self::Image, Self::Chart, Self::Table, Self::Video, Self::Embed];
+    pub const ALL: [ObjectKind; 6] = [Self::Image, Self::Chart, Self::Table, Self::Video, Self::Embed, Self::Code];
 
     /// The payload of a new element of this kind: empty, with the values a new one gets.
     #[must_use]
@@ -672,6 +679,14 @@ impl ObjectKind {
             Self::Embed => ElementKind::Embed {
                 app: String::from("writer"),
                 key: String::new(),
+            },
+            Self::Code => ElementKind::Text {
+                body: TextBody {
+                    paragraphs: vec![Paragraph::default()],
+                    size: CODE_SIZE,
+                    font: Some(String::from(CODE_FONT)),
+                    ..TextBody::default()
+                },
             },
         }
     }
@@ -806,10 +821,13 @@ impl Element {
         }
     }
 
-    /// What kind of anchored thing the element is: `None` for text, shapes and groups.
+    /// What kind of anchored thing the element is: `None` for a placeholder or text box that is
+    /// not anchored, for shapes and for groups. A text that stands anchored in the slide's text
+    /// is a block of code.
     #[must_use]
     pub const fn object_kind(&self) -> Option<ObjectKind> {
         match self.kind {
+            ElementKind::Text { .. } if self.placeholder.is_none() && self.anchor.is_some() => Some(ObjectKind::Code),
             ElementKind::Image { .. } => Some(ObjectKind::Image),
             ElementKind::Chart { .. } => Some(ObjectKind::Chart),
             ElementKind::Table { .. } => Some(ObjectKind::Table),

@@ -169,6 +169,7 @@ const fn kind_name(kind: ObjectKind) -> &'static str {
         ObjectKind::Table => "table",
         ObjectKind::Video => "video",
         ObjectKind::Embed => "embed",
+        ObjectKind::Code => "code",
     }
 }
 
