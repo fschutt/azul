@@ -332,6 +332,8 @@ stage_binding_syntax() {
     "perl|perl -c $tmp/p.pm|perl -c $gen/Azul.pm"
     "ruby|ruby -c $tmp/p.rb|ruby -c $gen/azul.rb"
     "lua|luajit -bl $tmp/p.lua /dev/null|luajit -bl $gen/azul.lua /dev/null"
+    # Where luajit is not installed, the same file is parsed as plain Lua (the binding uses no LuaJIT-only literals).
+    "lua5.4|! command -v luajit >/dev/null 2>&1 && luac5.4 -p $tmp/p.lua|luac5.4 -p $gen/azul.lua"
     "php|php -d memory_limit=-1 -l $tmp/p.php|php -d memory_limit=-1 -l $gen/Azul.php"
     "nim|nim check --hints:off $tmp/p.nim|nim check --hints:off $gen/azul.nim"
     "crystal|crystal build --no-codegen $tmp/p.cr|crystal build --no-codegen $gen/azul.cr"
