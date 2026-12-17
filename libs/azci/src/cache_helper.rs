@@ -257,8 +257,61 @@ fn read_frame(stream: &mut impl Read) -> io::Result<(Value, Vec<u8>)> {
     Ok((head, body))
 }
 
-fn random_token() -> String {
-    cache::id_of(HashRole::Id, &[std::process::id().to_string().as_bytes(), format!("{:?}", Instant::now()).as_bytes(), format!("{:?}", std::time::SystemTime::now()).as_bytes()])
+/// The token of a loopback helper: 32 bytes of the random source of the system, as 64 hex digits.
+fn random_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    azul_crypto::Rng::fill(&mut azul_crypto::rng::OsRng, &mut bytes).map_err(|_| "the system gives no random bytes for the token of the helper".to_string())?;
+    Ok(crate::dircache::hex_of(&bytes))
+}
+
+/// Is `token` the token that the helper made? The compare takes the same time for every wrong token.
+fn is_token(made: &str, token: Option<&str>) -> bool {
+    token.is_some_and(|given| azul_crypto::ct::ct_eq(made.as_bytes(), given.as_bytes()))
+}
+
+/// A file that only this user reads, from its first byte: a file of an earlier run is replaced, and the new one is made with the
+/// mode 0600 at once. (Windows gives it the access rights of its folder.)
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+        file.write_all(text.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, text)
+    }
+}
+
+/// Is `url` the address `base` or an address below it? The scheme and the host are compared as a whole, so
+/// `https://cache.example.evil/` is another host than `https://cache.example`, and the path continues at a slash (`/v2` holds
+/// `/v2/pool-list`, and `/v2x` is another path). A user part, a backslash, a space or a control character is refused.
+fn is_below(base: &str, url: &str) -> bool {
+    fn origin_and_path(address: &str) -> Option<(&str, &str)> {
+        if address.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+            return None;
+        }
+        let (scheme, after) = address.split_once("://")?;
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let host = &after[..end];
+        if scheme.is_empty() || host.is_empty() || host.contains('@') {
+            return None;
+        }
+        Some((&address[..scheme.len() + 3 + end], &after[end..]))
+    }
+    let (Some((base_origin, base_path)), Some((origin, path))) = (origin_and_path(base), origin_and_path(url)) else {
+        return false;
+    };
+    if !origin.eq_ignore_ascii_case(base_origin) {
+        return false;
+    }
+    let base_path = base_path.trim_end_matches('/');
+    base_path.is_empty() || path == base_path || path.strip_prefix(base_path).is_some_and(|rest| rest.starts_with(['/', '?', '#']))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -446,7 +499,7 @@ fn serve_connection(helper: &Helper, mut stream: Stream) {
     let Ok((hello, _)) = read_frame(&mut stream) else { return };
     let hello = &hello["hello"];
     if let Some(token) = &helper.token {
-        if hello["token"].as_str() != Some(token.as_str()) {
+        if !is_token(token, hello["token"].as_str()) {
             let _ = write_frame(&mut stream, &json!({"error": "the token is not the one of this helper"}), &[]);
             return;
         }
@@ -490,7 +543,7 @@ fn send_for(helper: &Helper, head: &Value, body: &[u8]) -> (Value, Vec<u8>) {
         .unwrap_or_default();
     let borrowed: Vec<(&str, String)> = headers.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     let Some(call) = call_of(head, body, &borrowed) else { return (json!({"error": "the request is not complete"}), Vec::new()) };
-    if !call.url.starts_with(&helper.remote.url) {
+    if !is_below(&helper.remote.url, call.url) {
         return (json!({"error": "the helper sends requests to the shared cache only"}), Vec::new());
     }
     let (result, back_off) = helper.answer(&call);
@@ -571,14 +624,9 @@ pub fn serve(settings: Settings) -> Result<(), String> {
         Kind::Unix => return Err("this system has no Unix socket here".to_string()),
         Kind::Loopback => {
             let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).map_err(|e| format!("a loopback socket: {e}"))?;
-            let token = random_token();
+            let token = random_token()?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-            fs::write(&settings.paths.port, format!("{port}\n{token}\n")).map_err(|e| format!("{}: {e}", settings.paths.port.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&settings.paths.port, fs::Permissions::from_mode(0o600));
-            }
+            write_private(&settings.paths.port, &format!("{port}\n{token}\n")).map_err(|e| format!("{}: {e}", settings.paths.port.display()))?;
             (Listener::Tcp(listener), Some(token))
         }
     };
