@@ -396,7 +396,7 @@ pub fn hint_text(suggestion: &Suggestion, estimate: &Estimate) -> String {
     let memory = (device.announced.memory_mb + 512) >> 10;
     format!(
         "AzCI: {ahead}about {} here, about {} on {} ({}, {} cores, {memory} GiB), which runs AzCI on this network.\n\
-         AzCI: model output: {}; {} is assumed idle and as fast as this machine; nothing was sent there.",
+         AzCI: model output: {}; {} is assumed idle and as fast as this machine; this job runs on this machine.",
         duration_text(suggestion.here_s),
         duration_text(suggestion.there_s),
         device.name(),
