@@ -564,6 +564,45 @@ fn a_hit_chosen_by_the_sample_is_compiled_again_and_compared() {
 }
 
 #[test]
+fn an_entry_with_an_extra_file_is_a_miss_and_the_extra_file_stays_out_of_the_out_folder() {
+    let b = Bench::new("extra-file");
+    assert_eq!(b.run(), 0);
+    let keys = b.chain.local.keys();
+    let mut entry = b.chain.local.entry(&keys[0]).unwrap().unwrap();
+    let data = b"a library that a later rustc would load".to_vec();
+    b.chain.local.put_blob(&cache::blob_id(&data), &data).unwrap();
+    entry.outputs.push(cache::Output { name: "libx.so".to_string(), blob: cache::blob_id(&data), size: data.len() as u64 });
+    b.chain.local.put_entry(&keys[0], &entry).unwrap();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2, "the compile ran");
+    assert!(!b.out_dir.join("libx.so").exists(), "the extra file reached the out folder");
+    assert_eq!(b.events()[..2], ["miss", "error"]);
+    let log = fs::read_to_string(&b.config.log).unwrap();
+    assert!(log.contains("the entry holds a-abc123.d, liba-abc123.rlib, liba-abc123.rmeta, libx.so where this compile writes a-abc123.d, liba-abc123.rlib, liba-abc123.rmeta: it is compiled instead"), "{log}");
+    for file in b.outputs() {
+        assert!(file.exists(), "{}", file.display());
+    }
+}
+
+#[test]
+fn an_entry_that_lacks_a_file_of_this_compile_is_a_miss() {
+    let b = Bench::new("missing-file");
+    assert_eq!(b.run(), 0);
+    let keys = b.chain.local.keys();
+    let mut entry = b.chain.local.entry(&keys[0]).unwrap().unwrap();
+    entry.outputs.retain(|o| !o.name.ends_with(".rmeta"));
+    b.chain.local.put_entry(&keys[0], &entry).unwrap();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2, "the compile ran");
+    assert_eq!(b.events()[..2], ["miss", "error"]);
+    for file in b.outputs() {
+        assert!(file.exists(), "{}", file.display());
+    }
+}
+
+#[test]
 fn a_result_that_differs_marks_the_entry_bad_and_is_never_used_again() {
     let mut b = Bench::new("bad");
     fs::write(b.folder.join("nondeterministic"), "").unwrap();
