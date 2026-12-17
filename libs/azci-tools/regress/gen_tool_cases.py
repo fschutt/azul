@@ -9,7 +9,7 @@ import json, pathlib, re, shlex, sys
 ROOT = pathlib.Path(__file__).resolve().parent
 spec = json.loads((ROOT.parent / "tools.json").read_text())
 BY_HAND = {"node", "wasmer", "azul-srcgate"}
-BUILT = {"git", "awk", "jq", "diff", "lua5.4", "luac5.4", "luajit-syntax", "gpg-sign"}
+BUILT = {"git", "awk", "jq", "diff", "lua5.4", "luac5.4", "luajit-syntax", "gpg-sign", "createrepo-c"}
 SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt", "git": 'cp "$AZCI_TOOL_GIT" git', "luac5.4": "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua", "luajit-syntax": "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"}
 # git takes its command from the name of the program and drops a leading "git-": the file git-2.51.0.wasm would be the command "2.51.0.wasm".
 # The case runs a copy that is named git, as the smoke test of ingest.sh does (run_as in tools.json).

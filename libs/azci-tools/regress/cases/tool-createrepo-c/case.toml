@@ -1,0 +1,21 @@
+id = "tool-createrepo-c"
+title = "the smoke test of tools.json for createrepo-c 0.1.0 still gives what it expects"
+guards = ["createrepo-c"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["createrepo-c"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_CREATEREPO_C\" -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["azci-createrepo 0.1.0"]
+
+[stock]
+result = "unknown"

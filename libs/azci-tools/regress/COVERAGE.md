@@ -113,6 +113,7 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | lua5.4, luac5.4 | tool-lua5.4, tool-luac5.4 | generated from the smoke of tools.json; ingest.sh builds both from the lua.org source of 5.4.9 with wasixcc (exceptions on, no fork, no dlopen) |
 | luajit-syntax | tool-luajit-syntax | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/luajit-syntax for wasm32-wasip1 (it parses a file as LuaJIT source, the syntax check of `luajit -bl FILE`) |
 | gpg-sign | tool-gpg-sign | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/gpg-sign for wasm32-wasip1 (the signing verbs of gpg with sequoia-openpgp, LGPL-2.0-or-later) |
+| createrepo-c | tool-createrepo-c | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/createrepo for wasm32-wasmer-wasi with the WASIX rustc of the pinned archive and wasixcc (the rpm repodata of `createrepo_c DIR`, rpmrepo_metadata 0.9.1) |
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |

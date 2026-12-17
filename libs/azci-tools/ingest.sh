@@ -79,10 +79,25 @@ if needs crate "$@" || needs cargo "$@"; then
   cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
 fi
 
+# A program of this checkout for WASIX (a crate with C dependencies) is built with the WASIX rustc of the pinned release
+# archive. The archive is a build input: its sha256 is checked before it is unpacked, and no tool of the store is made of it.
+if needs wasix_program "$@"; then
+  [ "$(uname -sm)" = "Linux x86_64" ] || { echo "the WASIX toolchain archive is pinned for Linux x86_64, not $(uname -sm)" >&2; exit 2; }
+  { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || sudo apt-get install -y -qq lld >/dev/null
+  mkdir -p "$OUT/wasix-toolchain"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasix-toolchain.tar.gz" "$(pin wasix_build.toolchain_url)"
+  azci_check_sha "$(pin wasix_build.toolchain_sha256)" "$OUT/wasix-toolchain.tar.gz"
+  tar -xzf "$OUT/wasix-toolchain.tar.gz" -C "$OUT/wasix-toolchain"
+  AZCI_WASIX_RUSTC="$(find "$OUT/wasix-toolchain" -type f -path '*/bin/rustc' | head -n 1)"
+  [ -n "$AZCI_WASIX_RUSTC" ] || { echo "the WASIX toolchain archive holds no bin/rustc" >&2; exit 2; }
+  export AZCI_WASIX_RUSTC
+  "$AZCI_WASIX_RUSTC" --version
+fi
+
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
 # smoke test compiles a reproduction with it (on a machine that has a wasixcc pin: Linux x86_64, Linux aarch64, macOS arm64).
 need_cc=0
-{ needs source "$@" || needs cargo "$@"; } && need_cc=2 # the build of a tool needs it
+{ needs source "$@" || needs cargo "$@" || needs wasix_program "$@"; } && need_cc=2 # the build of a tool needs it
 [ "$need_cc" = 0 ] && azci_has_pin wasixcc && needs wasixcc "$@" && need_cc=1 # only its own smoke test
 if [ "$need_cc" != 0 ]; then
   if ! azci_has_pin wasixcc; then
@@ -207,7 +222,7 @@ def provenance(t):
     """Where the tool comes from and what we changed on it. No patches means the original."""
     if "base" in t:
         base = t["base"]
-    elif "crate" in t or "program" in t:  # our own crate, built from this checkout
+    elif "crate" in t or "program" in t or "wasix_program" in t:  # our own crate, built from this checkout
         git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
         commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
@@ -333,6 +348,34 @@ def build_program(t):
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
     out = target / "wasm32-wasip1" / "release" / (t["program"]["bin"] + ".wasm")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+    shutil.copyfile(out, path)
+    return path
+
+
+def build_wasix_program(t):
+    """A Rust program of this checkout for WASIX: the crate has its own workspace and its own Cargo.lock, and cargo
+    builds it with --locked and the WASIX rustc of the pinned archive (AZCI_WASIX_RUSTC); the C code of its
+    dependencies is compiled by wasixcc. "wasix_program": {"crate": the folder, "bin": the program}."""
+    crate = REPO / t["wasix_program"]["crate"]
+    target = OUT / "work" / ("target-" + t["name"])
+    sysroot = subprocess.run(["wasixccenv", "print-sysroot"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    libc = next(pathlib.Path(sysroot).rglob("libc.a"))
+    stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
+    stubs.mkdir(parents=True, exist_ok=True)
+    if not (stubs / "libsetjmp.a").exists():
+        subprocess.run(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
+    env = dict(os.environ, RUSTC=os.environ["AZCI_WASIX_RUSTC"], RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
+               CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar", CARGO_TARGET_DIR=str(target),
+               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}')
+    env.pop("GH_TOKEN", None)  # the build scripts of the crates do not get the token
+    env.pop("GITHUB_TOKEN", None)
+    p = subprocess.run(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env,
+                       capture_output=True, timeout=3600)
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo build failed")
+    out = target / "wasm32-wasmer-wasi" / "release" / (t["wasix_program"]["bin"] + ".wasm")
     path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
     shutil.copyfile(out, path)
     return path
@@ -488,6 +531,8 @@ for t in spec["tools"]:
             make, smoke = build_cargo, smoke_file
         elif "program" in t:
             make, smoke = build_program, smoke_file
+        elif "wasix_program" in t:
+            make, smoke = build_wasix_program, smoke_file
         elif "base" in t:
             make, smoke = build_native, smoke_native
         elif "manifest" in t:

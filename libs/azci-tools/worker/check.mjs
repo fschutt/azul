@@ -163,6 +163,7 @@ export const TABLE = {
     ["rustc",["rustc","rustdoc"]],
     ["luajit-syntax",["luajit"]],
     ["gpg-sign",["gpg","gpg2"]],
+    ["createrepo-c",["createrepo_c","createrepo"]],
   ],
   builtins: [
     "cd",

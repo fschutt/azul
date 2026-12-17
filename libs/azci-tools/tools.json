@@ -10,7 +10,9 @@
   },
   "wasix_build": {
     "cargo_wasix": "0.1.34",
-    "toolchain": "v2026-09-18.1+rust-1.97"
+    "toolchain": "v2026-09-18.1+rust-1.97",
+    "toolchain_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
+    "toolchain_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9"
   },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
@@ -378,6 +380,14 @@
       "get": "build",
       "program": {"crate": "libs/azci-tools/gpg-sign", "bin": "gpg"},
       "smoke": {"args": ["--version"], "expect": "azci-gpg-sign 0.1.0"}
+    },
+    {
+      "name": "createrepo-c",
+      "version": "0.1.0",
+      "needed_by": "createrepo_c DIR: the rpm repodata of the registry mirror job (scripts/build_registry_mirrors.sh); rpmrepo_metadata 0.9.1 with zstd and xz compression; built with the WASIX toolchain because the compression crates compile C",
+      "get": "build",
+      "wasix_program": {"crate": "libs/azci-tools/createrepo", "bin": "createrepo_c"},
+      "smoke": {"args": ["--version"], "expect": "azci-createrepo 0.1.0"}
     },
     {
       "name": "diff",
