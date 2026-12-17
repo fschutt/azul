@@ -2867,14 +2867,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test -p azul-layout --test e2e_json --features e2e-json --no-run --message-format=json-render-diagnostics \
-            | python3 -c 'import json,sys
-          for line in sys.stdin:
-              try:
-                  m = json.loads(line)
-              except ValueError:
-                  continue
-              if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "e2e_json" and m.get("executable"):
-                  print(m["executable"])' > e2e-json-binary.path
+            | python3 scripts/ci/e2e_json_binary_path.py > e2e-json-binary.path
           test "$(wc -l < e2e-json-binary.path | tr -d ' ')" = 1
           cp "$(cat e2e-json-binary.path)" e2e-json-binary
           ls -l e2e-json-binary
