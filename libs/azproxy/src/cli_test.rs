@@ -400,6 +400,39 @@ fn follow_ties_a_proxy_to_a_link_and_sync_takes_the_file_the_link_serves() {
 }
 
 #[test]
+fn deploy_takes_a_public_link_as_follow_does_and_names_its_own_verb_when_it_refuses() {
+    use crate::link_sim::{HttpSim, LinkSim};
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    go(&env, &format!("keygen --root {}", root.display()));
+    let sim = LinkSim::new();
+    let server = HttpSim::start(&sim);
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let keys = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge };
+    let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.publisher()));
+    let (code, out, err) = go(&env, &format!("deploy {link} --root {} --site pages.test", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("connected") && out.contains("(a public link), publisher ") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    sim.put("abcdefghijkl", &bytes);
+    let (code, out, _) = go(&env, &format!("sync --root {} --limit link-private=1", root.display()));
+    assert_eq!((code, out.as_str()), (0, "serving: version 1: version 1 is live (4 files)\n"), "the link that deploy tied is the one sync follows");
+    let key = "ab".repeat(32);
+    for (line, wanted) in [
+        (format!("deploy https://drive.azlin.io/l/abcdefghijkl#pk={key}"), "deploy: say which proxy"),
+        (format!("deploy https://drive.azlin.io/l/abcdefghijkl#pk={key} --proxy a --root b"), "deploy: give --proxy or --root, not both"),
+        (format!("deploy https://drive.azlin.io/l/abcdefghijkl#pk={key} --network main --root b"), "deploy: give --proxy, --network or --root, only one of them"),
+        (format!("deploy https://drive.azlin.io/l/abcdefghijkl#pk={key} --network main"), "deploy: with --network, name the site"),
+        (format!("deploy http://example.org/l/abcdefghijkl#pk={key} --root {}", root.display()), "deploy: "),
+    ] {
+        let (code, out, err) = go(&env, &line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.contains(wanted), "{line}: {err:?}");
+    }
+}
+
+#[test]
 fn follow_needs_the_whole_link_and_one_way_to_say_which_proxy() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);

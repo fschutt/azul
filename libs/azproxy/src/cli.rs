@@ -399,6 +399,7 @@ fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     let percent_flag = parsed.value("percent").map(percent_of).transpose()?;
     match parsed.positionals.first() {
         None => roll_out(parsed, env, percent_flag.unwrap_or(100), out, err),
+        Some(link) if link.contains("://") => follow_link("deploy", parsed, env, out, err),
         Some(path) => deploy_build(parsed, env, path, percent_flag, out, err),
     }
 }
@@ -1144,17 +1145,27 @@ fn connect_proxy(_name: &str, _site: Option<&str>, _place_file: &Path, _publishe
 }
 
 fn follow_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let text = parsed.positionals.first().ok_or_else(|| Failure::usage("follow: the link is needed, the whole link with the part after the #. Try: azproxy help follow"))?;
-    let bundle = connect::link_bundle(text)?;
+    follow_link("follow", parsed, env, out, err)
+}
+
+/// `follow LINK` and `deploy LINK`: the same, said in the words of the verb that was typed.
+fn follow_link(verb: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let text = parsed.positionals.first().ok_or_else(|| Failure::usage(format!("{verb}: the link is needed, the whole link with the part after the #. Try: azproxy help {verb}")))?;
+    let bundle = connect::link_bundle(text).map_err(|mut failure| {
+        if let Some(rest) = failure.message.strip_prefix("follow: ") {
+            failure.message = format!("{verb}: {rest}");
+        }
+        failure
+    })?;
     if let Some(network) = parsed.value("network") {
         if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
-            return Err(Failure::usage("follow: give --proxy, --network or --root, only one of them"));
+            return Err(Failure::usage(format!("{verb}: give --proxy, --network or --root, only one of them")));
         }
-        return follow_network(network, site_of("follow", parsed)?, &bundle, env, out, err);
+        return follow_network(network, site_of(verb, parsed)?, &bundle, env, out, err);
     }
     match (parsed.value("proxy"), parsed.value("root")) {
-        (Some(_), Some(_)) => Err(Failure::usage("follow: give --proxy or --root, not both")),
-        (None, None) => Err(Failure::usage("follow: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (Some(_), Some(_)) => Err(Failure::usage(format!("{verb}: give --proxy or --root, not both"))),
+        (None, None) => Err(Failure::usage(format!("{verb}: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)"))),
         (None, Some(root)) => {
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
