@@ -162,7 +162,7 @@ impl Syncer<'_> {
     }
 
     fn download(&self, key: &str, info: &ObjectInfo, part: &Path) -> Result<(), Failure> {
-        let mut file = fs::File::create(part).map_err(|error| Failure::io(&part.display().to_string(), &error))?;
+        let mut file = azul_storage::durable::open_private(part, fs::OpenOptions::new().create(true).write(true).truncate(true)).map_err(|error| Failure::io(&part.display().to_string(), &error))?;
         let mut start = 0u64;
         while start < info.size {
             let end = (start + CHUNK_BYTES).min(info.size) - 1;

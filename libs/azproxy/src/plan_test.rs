@@ -127,3 +127,25 @@ fn the_status_says_the_mode_the_share_and_the_grants_and_no_token() {
     let back = Plan { rollout: Some(Rollout { percent: 0, ..sample().rollout.unwrap() }), ..sample() };
     assert!(back.describe(&store, 1_800_000_100)[1].contains("0% for"), "{:?}", back.describe(&store, 1_800_000_100));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_plan_lock_and_the_folders_of_the_store_are_private_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_plan_lock_and_the_folders_of_the_store_are_private_under_umask_002",
+        |base| {
+            let store = Store::new(base.join("site"));
+            Plan::update(&store, |plan| {
+                plan.mode = Mode::Staged;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(mode_bits(&store.plan_lock_file()), 0o600, "the plan lock");
+            assert_eq!(mode_bits(&store.state_dir()), 0o700, "the state folder");
+            assert_eq!(mode_bits(&base.join("site")), 0o700, "the root of the store");
+        },
+    );
+}

@@ -174,7 +174,7 @@ impl LinkFetch<'_> {
             return Ok(Fetched::TooBig { etag, size: total });
         }
         let write = |file: &mut fs::File, bytes: &[u8]| file.write_all(bytes).map_err(|error| Failure::io(&part.display().to_string(), &error));
-        let mut file = fs::File::create(part).map_err(|error| Failure::io(&part.display().to_string(), &error))?;
+        let mut file = azul_storage::durable::open_private(part, fs::OpenOptions::new().create(true).write(true).truncate(true)).map_err(|error| Failure::io(&part.display().to_string(), &error))?;
         write(&mut file, &first.body)?;
         let mut have = first.body.len() as u64;
         while have < total {
