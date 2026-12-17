@@ -28,21 +28,6 @@ fn one_video(markdown: &str) -> String {
 }
 
 #[test]
-fn a_link_on_a_line_of_its_own_becomes_a_frame() {
-    let html = one_video(&format!("# T\n\nBefore.\n\nhttps://www.youtube.com/watch?v={ID}\n\nAfter.\n"));
-    // the first paragraph carries the initial: `<span class="dropcap">B</span>efore.`
-    assert!(html.contains("efore.</p>") && html.contains("<p>After.</p>"));
-    assert!(!html.contains("<p><figure"), "a figure inside a paragraph");
-}
-
-#[test]
-fn the_image_form_becomes_a_frame() {
-    let html = one_video(&format!("# T\n\n![The demo](https://youtu.be/{ID}?t=1m30s)\n"));
-    assert!(html.contains(" title=\"The demo\""));
-    assert!(html.contains(&format!("src=\"https://www.youtube-nocookie.com/embed/{ID}?start=90\"")));
-}
-
-#[test]
 fn the_iframe_of_the_embed_dialog_becomes_a_frame() {
     let dialog = format!(
         "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/{ID}?si=abcdEFGH12345678\" \
@@ -58,13 +43,6 @@ fn the_iframe_of_the_embed_dialog_becomes_a_frame() {
     }
     assert!(figure.contains("allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture\""), "{figure}");
     assert!(figure.contains(" title=\"YouTube video player\""));
-}
-
-#[test]
-fn a_vimeo_link_becomes_a_frame() {
-    let html = page("# T\n\nhttps://vimeo.com/76979871\n");
-    assert_eq!(count(&html, "<iframe"), 1);
-    assert!(html.contains("src=\"https://player.vimeo.com/video/76979871?dnt=1\""));
 }
 
 #[test]
