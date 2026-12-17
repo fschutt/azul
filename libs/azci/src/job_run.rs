@@ -1037,11 +1037,13 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                 report.state = StepState::NotRun;
                 report.reason = why.clone();
             }
-            (Act::Run { .. }, _) if cut.is_some() => {
+            (Act::Run { keep_going, .. }, _) if cut.is_some() => {
                 let program = cut.as_deref().unwrap_or("");
                 report.state = StepState::NotRun;
                 report.reason = format!("{}: {}", check::line_break_note(program, Some(planned.number)), check::line_break_fix(program));
-                stopped = halt(options, format!("step {} could not run", planned.number));
+                if !*keep_going {
+                    stopped = halt(options, format!("step {} could not run", planned.number));
+                }
             }
             (Act::Skip(why), _) => report.reason = why.clone(),
             (Act::Opens(action), _) => report.reason = format!("the steps of the local action {action} follow"),

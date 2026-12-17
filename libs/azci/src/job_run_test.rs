@@ -959,6 +959,38 @@ fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
 
 const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
 
+const MULTI_LINE_THEN_ECHO: &str = "jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: cut
+        run: |
+          python3 -c 'import sys
+          print(1)'
+      - name: after
+        run: echo after
+";
+
+#[test]
+fn a_step_cut_in_a_guest_halts_the_job_unless_it_may_fail() {
+    let halting = of(MULTI_LINE_THEN_ECHO);
+    let plan = plan_of_first(&halting);
+    let mut exec = Fake::new("multi-halts", Place::Guest, Vec::new());
+    let report = run(&plan, &halting.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!(state_of(&report, "cut"), StepState::NotRun);
+    assert_eq!(state_of(&report, "after"), StepState::NotRun);
+    assert!(exec.commands.is_empty(), "{:?}", exec.commands);
+    // with continue-on-error the step after it runs
+    let may_fail = MULTI_LINE_THEN_ECHO.replace("      - name: cut\n", "      - name: cut\n        continue-on-error: true\n");
+    let workflow = of(&may_fail);
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new("multi-goes-on", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!(state_of(&report, "cut"), StepState::NotRun);
+    assert_eq!(state_of(&report, "after"), StepState::Passed);
+    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
+}
+
 #[test]
 fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native_node() {
     let workflow = of(MULTI_LINE_STEPS);
