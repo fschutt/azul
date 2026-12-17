@@ -1,0 +1,19 @@
+id = "fd-chmod"
+title = "a file made by a program on a mounted folder gets the execute bit through fd_chmod"
+guards = ["fd-chmod"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[run]
+setup = "mkdir -p app"
+command = '"{wasmer}" run "{case}/fd-chmod.wat" --volume "{work}/app:/app" && ls -l app/out'
+timeout = 60
+
+[pass]
+exit = 0
+stdout_has = ["-rwxr-xr-x"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-17, upstream release (darwin-arm64): the module is refused with unknown import wasix_32v1.fd_chmod"

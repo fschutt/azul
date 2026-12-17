@@ -42,6 +42,7 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 | features-remembered | features-remembered | the second start takes at most 20 percent of the first; stock needs about a third (run 48976707901) |
 | exit-wakes-waiters | exit-wakes-waiters, exit-vfork-exec-parent-survives | the first holds two checks: the 24 children (RSS and thread count of the engine) and the Rust test exit_atomics on the source (v7.6.0 plus the patch file; three tests, the vfork ones included); the second is the C fixture of the upstream test (vfork and exec of a module without shared memory, and fork), a sanity check only: it passes on the first version of the patch too (run 48981755656) |
 | readdir-cache (also in 1) | readdir-large | |
+| fd-chmod | fd-chmod | a program makes a file on a mounted folder and marks it executable: the folder shows -rwxr-xr-x. Stock 7.6.0 refuses the module (unknown import wasix_32v1.fd_chmod) |
 | napi-thread-env-ids, napi-busy-thread (also in 1) | see wasmer-napi-worker and wasmer-napi-busy-worker | the experiment napi-main.sh decides whether napi main makes both patches unnecessary |
 
 ## 3. The workarounds of workarounds.toml

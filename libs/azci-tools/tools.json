@@ -127,6 +127,12 @@
           "sha384": "3905dc1d0e8f6c749ffd00af3fdfb6b1c8db30718bcc1f118093931ade17d47889c116a7a4d238b98adcc51e4b286be9",
           "upstream": "https://github.com/wasmerio/wasmer/pull/7247",
           "why": "Every small read and write of a host file handed off twice to the blocking pool of tokio. A read of 4 KiB cost 41.2 us and now costs 2.7 us (measured, run 49316001862; the host needs 0.7 us)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/fd-chmod.patch",
+          "sha384": "0cbb68827e74a89c7a07b1b2f6b39d5dbb2b58a20612768c2657ff7ea7ac0e416baeb104c33194e893b6c6bbc715d4e3",
+          "upstream": null,
+          "why": "A program can mark a file it made on a mounted folder as executable. Wasmer 7.6.0 has no chmod call and the chmod of the WASIX libc is a stub, so the output of a guest linker (wild.wasm as ld) came out as -rw-rw-r--. The new call fd_chmod(fd, mode) sets the permission bits of a file that is open for writing; a host folder applies them with set_permissions. It adds one syscall in lib/wasix and the method set_mode to the trait VirtualFile (default: unsupported); the compiler crates are untouched. wild.wasm built with its feature wasix-chmod links a hello program with the execute bit and the same sha256 twice (measured 2026-12-17 on the box: control -rw-rw-r-- 777744 bytes, with the call -rwxr-xr-x 777768 bytes, sha256 92b363cc9142fdd00e8aaae7da5db664e2fd019e5707a1b165d5d7f0c751ebf3 in both runs; the hello runs natively with no chmod after the link)."
         }
       ],
       "wasixcc": true,
