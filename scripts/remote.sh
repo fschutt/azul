@@ -18,6 +18,10 @@
 # A run is free (the repository is public) and does not queue behind your other builds; several can run at
 # once. REMOTE_REPO overrides the repository (default fschutt/azul).
 #
+# Starting a run takes a GitHub-hosted runner, a shared resource with terms of its own. `run` starts one when the caller sets
+# REMOTE_ALLOW_GITHUB=1 for that call; with any other setting `run` prints what to do and exits 2. The other verbs (status, wait,
+# log, download) read a run that exists under any setting. A job for the owner's own machines is `azci ci run` (see `azci --help`).
+#
 # Another repository can have a remote.yml of its own. One whose checkout takes no `ref` input (a lint may forbid
 # one) is dispatched on the branch itself: set REMOTE_REF_IS_DISPATCH_REF=1, and <ref> must be a branch that holds
 # the workflow file. The `ref` and `codegen` inputs are not sent then, and --codegen is refused.
@@ -46,6 +50,10 @@ case "$cmd" in
   run)
     [ $# -ge 3 ] || { echo "usage: remote.sh run <ref> <runner> '<command>' [--artifacts '<globs>']" >&2; exit 2; }
     ref="$1"; os="$2"; command="$3"; shift 3
+    if [ "${REMOTE_ALLOW_GITHUB:-}" != "1" ]; then
+      echo "remote.sh run starts a GitHub-hosted runner. Set REMOTE_ALLOW_GITHUB=1 for this call to start one, or run the job on your own machines with: azci ci run" >&2
+      exit 2
+    fi
     artifacts=""
     codegen="false"
     lineage=""
