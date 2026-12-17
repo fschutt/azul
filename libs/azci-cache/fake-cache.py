@@ -22,6 +22,11 @@ def option(name, default):
 
 
 DB = sqlite3.connect(sys.argv[1], check_same_thread=False, isolation_level=None)
+# The fake keeps test data for one run, so a commit returns when its statement ran (synchronous off, journal in memory). Autocommit with a
+# wait for the disk took 124 ms per commit on a quiet build box and 918 ms on a loaded one (measured on the box, 17 Dec 2026): a store of
+# 272 statements then waited for minutes.
+DB.execute("PRAGMA synchronous=OFF")
+DB.execute("PRAGMA journal_mode=MEMORY")
 READ = option("--read-token", "read-token")
 WRITE = option("--write-token", "write-token")
 LOCK = threading.Lock()
