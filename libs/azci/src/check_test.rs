@@ -1005,17 +1005,16 @@ fn a_job_opens_at_most_two_thousand_local_actions_and_the_next_opening_is_told()
 
 #[test]
 fn notes_beyond_the_cap_end_in_a_line_that_says_so() {
-    // 1,100 local actions that use themselves: each tells its own note
-    let mut files: Vec<(String, String)> = (0..1100)
-        .map(|n| (format!(".github/actions/s{n}/action.yml"), format!("runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/s{n}\n")))
-        .collect();
-    files.sort();
-    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let root = scripts("notes-cap", &refs);
-    let steps: String = (0..1100).map(|n| format!("      - uses: ./.github/actions/s{n}\n")).collect();
-    let report = with_root(&format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{steps}"), Some(&root));
-    assert_eq!(report.diagnostics.len(), 1001, "1000 notes and the line that says the rest are left out");
-    assert_eq!(report.diagnostics.last().unwrap(), "more than 1000 notes: the rest are left out");
+    let mut lines = Vec::new();
+    for n in 0..1100 {
+        keep_line(&mut lines, format!("note {n}"));
+    }
+    keep_line(&mut lines, "note 3".to_string());
+    assert_eq!(lines.len(), 1001, "1000 notes and the line that says the rest are left out");
+    assert_eq!(lines[3], "note 3", "a note stands once");
+    assert_eq!(lines.last().unwrap(), "more than 1000 notes: the rest are left out");
+    keep_line(&mut lines, "note 2000".to_string());
+    assert_eq!(lines.len(), 1001, "the line that says it stands once");
 }
 
 #[test]

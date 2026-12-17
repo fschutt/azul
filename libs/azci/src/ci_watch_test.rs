@@ -406,7 +406,8 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     assert_eq!(private_ref("refs/heads/main"), "refs/azci/watch/heads/main");
     assert_eq!(private_ref("refs/pull/5/head"), "refs/azci/watch/pull/5/head");
     assert_eq!(git(&work, &["rev-parse", &private_ref("refs/heads/main")]), head);
-    git(&work, &["fetch", "--quiet", "origin", "HEAD~1"]);
+    git(&work, &["push", "--quiet", "origin", "HEAD~1:refs/heads/side"]);
+    git(&work, &["fetch", "--quiet", "origin", "refs/heads/side"]);
     assert_eq!(real.fetch("origin", "refs/heads/main").unwrap(), head, "a fetch of the user in between leaves the ref as it is");
 }
 

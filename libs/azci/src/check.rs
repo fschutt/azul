@@ -51,6 +51,18 @@ const MOST_DIAGNOSTICS: usize = 1_000;
 /// The most local composite actions that one job of a check opens, all matrix cells of the job together; the openings after that stay unread.
 const MOST_ACTION_WALKS: usize = 2_000;
 
+/// Keeps `text` once among the lines of a report: as many lines as the cap holds, then one line that says the rest are left out.
+fn keep_line(lines: &mut Vec<String>, text: String) {
+    if lines.contains(&text) {
+        return;
+    }
+    if lines.len() < MOST_DIAGNOSTICS {
+        lines.push(text);
+    } else if lines.len() == MOST_DIAGNOSTICS {
+        lines.push(format!("more than {MOST_DIAGNOSTICS} notes: the rest are left out"));
+    }
+}
+
 /// The notes that the reader of the workflow made, as many as the cap holds, and a line that says how many were left out.
 fn capped(notes: &[String]) -> Vec<String> {
     let mut out: Vec<String> = notes.iter().take(MOST_DIAGNOSTICS).cloned().collect();
@@ -758,14 +770,7 @@ impl Checker<'_> {
 
     /// Keeps a line for the report once.
     fn tell(&mut self, text: String) {
-        if self.diagnostics.contains(&text) {
-            return;
-        }
-        if self.diagnostics.len() < MOST_DIAGNOSTICS {
-            self.diagnostics.push(text);
-        } else if self.diagnostics.len() == MOST_DIAGNOSTICS {
-            self.diagnostics.push(format!("more than {MOST_DIAGNOSTICS} notes: the rest are left out"));
-        }
+        keep_line(&mut self.diagnostics, text);
     }
 
     fn script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
