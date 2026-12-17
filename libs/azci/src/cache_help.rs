@@ -77,7 +77,7 @@ pub static COMMANDS: [Command; 20] = [
     },
     Command {
         name: "env",
-        sentence: "Prints the lines that turn the compile cache on for a build. The crate you build is compiled directly; its dependencies come from the cache.",
+        sentence: "Prints the lines that turn the compile cache on. Dependencies and the test binary of the crate you build come from it. Executables are cached in the local scope only. A hit replaces the compile and the link; the tests run every time.",
         usages: &["", "--dir DIR", "--peers LIST"],
         positional: (0, 0),
         remote: false,

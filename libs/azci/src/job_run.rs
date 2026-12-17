@@ -1228,8 +1228,14 @@ fn cache_step(
 fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut StepReport, script: &str, interpreter: &str, env: &[(String, String)], dir: Option<&str>, limit_s: u64) {
     let work = exec.work();
     let number = planned.number;
+    // a native step that runs cargo test names its run: the test binaries it compiles wait in the cache until the tests have passed
+    let pending = (exec.place() == Place::Native && crate::rustc_cache::runs_tests(script)).then(crate::rustc_cache::new_run_id);
+    let mut step_env = env.to_vec();
+    if let Some(run) = &pending {
+        step_env.push((crate::rustc_cache::PENDING_VARIABLE.to_string(), run.clone()));
+    }
     let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))
-        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, &plan.job_env, number, interpreter, env, dir)));
+        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, &plan.job_env, number, interpreter, &step_env, dir)));
     if let Err(why) = written {
         report.state = StepState::NotRun;
         report.reason = format!("the script could not be written: {why}");
@@ -1239,6 +1245,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
         Ok(ran) => {
             report.ms = ran.ms;
             report.tail = ran.tail;
+            if let Some(run) = &pending {
+                crate::rustc_cache::settle(run, ran.exit == Some(0), script);
+            }
             if ran.exit == Some(0) {
                 report.state = StepState::Passed;
             } else {
@@ -1247,6 +1256,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
             }
         }
         Err(why) => {
+            if let Some(run) = &pending {
+                crate::rustc_cache::settle(run, false, script);
+            }
             report.state = StepState::Failed;
             report.reason = format!("the step could not be started: {why}");
         }

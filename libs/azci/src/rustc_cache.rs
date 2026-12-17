@@ -10,12 +10,13 @@
 //!
 //! Only `lib` and `rlib` crates are cached, and only with `link`, `metadata` and `dep-info` outputs.
 //! Binaries, build scripts, proc macros, incremental compiles and crates that link a static native
-//! library pass through unchanged.
+//! library pass through unchanged. The one binary that is kept is the test binary of a primary package
+//! (`rustc --test`, see `rustc_test_bin.rs`), in the local scope only.
 //!
 //! The crate you build is compiled directly; its dependencies come from the cache. Cargo sets
 //! `CARGO_PRIMARY_PACKAGE=1` for the packages it was asked to build (named with `-p`, or chosen by the
 //! current folder), and the wrapper hands such a compile to rustc as it is: no key, no lookup, no entry,
-//! no row.
+//! no row. The exception is its `--test` compile (see `rustc_test_bin.rs`).
 
 use std::{
     collections::BTreeSet,
@@ -202,6 +203,16 @@ pub struct Call {
     pub out_dir: String,
     pub emits: Vec<String>,
     pub extra: String,
+    /// A `--test` compile: it writes an executable, not a library.
+    pub test: bool,
+}
+
+/// What a compile is for the cache: a library, a proc macro (read for its key only), or the test binary of a primary package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Library,
+    Macro,
+    Test,
 }
 
 /// Reads a command line. `Err` says why it is not a library compile the cache can take.
@@ -212,10 +223,18 @@ pub fn parse(args: &[String]) -> Result<Call, String> {
 
 /// [`parse`]; with `macros` a proc macro is read too, for its key (a macro is compiled here and never kept).
 fn parse_for(args: &[String], macros: bool) -> Result<Call, String> {
+    parse_kind(args, if macros { Kind::Macro } else { Kind::Library })
+}
+
+/// [`parse_for`] for any kind: with `Kind::Test` the command line of `rustc --test` is read.
+fn parse_kind(args: &[String], kind: Kind) -> Result<Call, String> {
+    let macros = kind == Kind::Macro;
+    let tests = kind == Kind::Test;
     let items = items_of(args)?;
     let (mut crate_name, mut out_dir, mut extra) = (None, None, String::new());
     let (mut crate_types, mut emits): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let mut inputs = Vec::new();
+    let mut has_test = false;
     for item in &items {
         let value = item.value.as_deref().unwrap_or("");
         match item.flag.as_str() {
@@ -225,6 +244,7 @@ fn parse_for(args: &[String], macros: bool) -> Result<Call, String> {
             "--emit" => emits.extend(value.split(',').map(str::to_string)),
             "--out-dir" => out_dir = Some(value.to_string()),
             "-o" => return Err("an output file named by -o".to_string()),
+            "--test" if tests => has_test = true,
             "--print" | "--explain" | "--version" | "-V" | "-vV" | "--help" | "-h" | "--test" => {
                 return Err("not a compile of a library".to_string())
             }
@@ -240,12 +260,38 @@ fn parse_for(args: &[String], macros: bool) -> Result<Call, String> {
                 }
             }
             "-l" => {
-                if value.starts_with("static") {
+                // the link of a test binary reads the files of its static libraries, and the key holds their digests
+                if value.starts_with("static") && !tests {
                     return Err("a static native library".to_string());
                 }
             }
             _ => {}
         }
+    }
+    if tests {
+        if !has_test {
+            return Err("not a compile of a test binary".to_string());
+        }
+        if !(crate_types.is_empty() || crate_types == ["bin"]) {
+            return Err(format!("crate type {}", crate_types.join(",")));
+        }
+        if inputs.len() != 1 || !inputs[0].ends_with(".rs") {
+            return Err("no single source file".to_string());
+        }
+        let mut wanted = emits.clone();
+        wanted.sort();
+        if wanted != ["dep-info", "link"] {
+            return Err(format!("outputs {}", emits.join(",")));
+        }
+        return Ok(Call {
+            crate_name: crate_name.ok_or("no crate name")?,
+            out_dir: out_dir.ok_or("no --out-dir")?,
+            input: inputs.remove(0),
+            emits,
+            extra,
+            items,
+            test: true,
+        });
     }
     // a check (metadata, no link) of a crate that lists several library types writes the same one file for each of them
     let links = emits.iter().any(|e| e == "link");
@@ -269,15 +315,22 @@ fn parse_for(args: &[String], macros: bool) -> Result<Call, String> {
         emits,
         extra,
         items,
+        test: false,
     })
 }
 
 impl Call {
+    /// The name of the executable a `--test` compile writes.
+    pub fn executable(&self) -> String {
+        format!("{}{}{}", self.crate_name, self.extra, std::env::consts::EXE_SUFFIX)
+    }
+
     /// The files rustc writes, by name.
     pub fn outputs(&self) -> Vec<String> {
         self.emits
             .iter()
             .map(|emit| match emit.as_str() {
+                "link" if self.test => self.executable(),
                 "link" => format!("lib{}{}.rlib", self.crate_name, self.extra),
                 "metadata" => format!("lib{}{}.rmeta", self.crate_name, self.extra),
                 _ => format!("{}{}.d", self.crate_name, self.extra),
@@ -568,8 +621,14 @@ fn prepare(config: &Config, args: &[String]) -> Result<Prepared, String> {
 
 /// [`prepare`]; with `macros` the compile of a proc macro is prepared too, for its key.
 fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepared, String> {
+    prepare_kind(config, args, if macros { Kind::Macro } else { Kind::Library })
+}
+
+/// [`prepare_for`] for any kind. A test binary has a header of its own, so that its key never meets the key of a library, and the
+/// link environment in the key (see `rustc_test_bin.rs`).
+fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared, String> {
     let (program, rest) = args.split_first().ok_or("no compiler")?;
-    let call = parse_for(rest, macros)?;
+    let call = parse_kind(rest, kind)?;
     let root = cwd_text()?;
     let cargo = cargo_home(&config.env);
     let out_dir = absolute(&root, &call.out_dir).display().to_string();
@@ -598,12 +657,15 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
         return Err(format!("{} input files (at most {MOST_INPUTS})", info.files.len()));
     }
 
-    let mut text = String::from("azci-rustc-cache 3\n");
+    if call.test {
+        test_bin::refuse_bin_exe(&info)?;
+    }
+    let mut text = if call.test { format!("{}\n", test_bin::HEADER) } else { String::from("azci-rustc-cache 3\n") };
     text.push_str(&format!("rustc {}\n", version.replace('\n', "|")));
     // the same `rustc -vV` over other code (a distribution's build, another standard library) is another toolchain
     text.push_str(&format!("toolchain {toolchain}\n"));
     // entries of another scope are other entries, not the same key overwritten
-    text.push_str(&format!("scope {}\n", config.scope));
+    text.push_str(&format!("scope {}\n", if call.test { test_bin::scope_of(config) } else { config.scope.clone() }));
     text.push_str(&Added::from_env(rest).key_text());
     for item in &call.items {
         match (item.flag.as_str(), item.value.as_deref()) {
@@ -657,6 +719,10 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
     }
     reads.sort();
     raw_reads.sort();
+    // a binary is linked on this machine: the linker, the platform and the files of the native libraries are in the key
+    if call.test {
+        text.push_str(&test_bin::link_text(&call.items, &root, &mapper)?);
+    }
     let head = text.clone();
     text.extend(reads);
     let mut inputs: Vec<(String, String)> = Vec::new();
@@ -1032,6 +1098,9 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
             data.clone()
         };
         crate::fsio::write_whole(&out_dir.join(&output.name), &data)?;
+        if p.call.test && output.name == p.call.executable() {
+            test_bin::make_executable(&out_dir.join(&output.name)).map_err(|e| format!("{}: {e}", output.name))?;
+        }
     }
     let messages = p.mapper.load(&found.entry.stderr);
     let mut stderr = io::stderr();
@@ -1220,6 +1289,10 @@ fn macro_compile(config: &Config, args: &[String]) -> u8 {
 /// The wrapper with its stores given.
 pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     if is_primary(&|name| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())) {
+        // the test binary of a primary package is kept, after a green run of its tests; its other compiles are as they were
+        if args.get(1..).is_some_and(test_bin::is_test_compile) {
+            return test_bin::run_test_binary(config, chain, args);
+        }
         return passthrough(args);
     }
     let started = Instant::now();
@@ -1438,6 +1511,11 @@ pub fn is_wrapper_call(args: &[String], enabled: Option<&str>) -> bool {
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
     name == "rustc" || name == "rustc.exe" || name == "clippy-driver" || name == "miri"
 }
+
+/// The test binary of a primary package: key, pending entries, promote after a green run.
+#[path = "rustc_test_bin.rs"]
+mod test_bin;
+pub use test_bin::{new_run_id, runs_tests, settle, PENDING_VARIABLE};
 
 #[cfg(test)]
 #[path = "rustc_cache_test.rs"]

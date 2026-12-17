@@ -554,7 +554,7 @@ fn env_lines(args: &[String]) -> Result<u8, String> {
         say(&format!("export AZCI_CACHE_PEERS={peers}"));
     }
     say("# CARGO_INCREMENTAL=0 is the usual setting for a cache: only full compiles are cached");
-    say("# The crate you build is compiled directly; its dependencies come from the cache.");
+    say("# The crate you build is compiled directly; its dependencies come from the cache, and so does its test binary in a step of azci that runs cargo test.");
     Ok(0)
 }
 
