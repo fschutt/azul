@@ -57,6 +57,7 @@ pub mod localserve;
 pub mod machines;
 pub mod migrate;
 pub mod networks;
+pub mod orderer;
 pub mod packager;
 pub mod pages;
 pub mod plan;

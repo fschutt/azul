@@ -202,6 +202,13 @@ impl Store {
         self.state_dir().join("acme-hold")
     }
 
+    /// The file that says another server orders the certificate of this site (`azproxy cert --acme --network`): its text is the name of
+    /// that server. A site that has no such file is ordered by this server itself.
+    #[must_use]
+    pub fn acme_orderer_file(&self) -> PathBuf {
+        self.root.join("acme-orderer")
+    }
+
     /// The folder of the certificate and its key.
     #[must_use]
     pub fn tls_dir(&self) -> PathBuf {

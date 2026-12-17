@@ -23,6 +23,13 @@
 //! that servers do not ask in the same hour. Each server asks for its own certificate for the same names, and Let's Encrypt gives five
 //! certificates for one exact set of names in seven days: a sixth is answered with a rate limit, and that is a wait, not a failure. A
 //! failed try waits 1 h, 2 h, 4 h, 8 h, 16 h, then 24 h.
+//!
+//! **One server orders for the network.** `azproxy cert HOST --acme --network NAME` names one server of the network (by rendezvous
+//! hashing of the member names and the host, see [`crate::orderer`]) that asks the authority, and puts the certificate it got on the
+//! others. The others have the file `sites/HOST/acme-orderer` (the name of that server) and *take* the certificate: they ask the
+//! authority themselves only when they have none (after the hold has run out) and, when the one they have is not replaced in time,
+//! [`RETRY_DAYS`] days before its end. The server that orders renews at its place in the window as before, and the command puts the new
+//! certificate on the others.
 
 use std::path::PathBuf;
 
@@ -351,7 +358,7 @@ fn spread(seed: &[u8], span: u64) -> u64 {
 /// host): the same server always has the same place, and servers with other seeds have other places.
 #[must_use]
 pub fn first_try(seed: &[u8], limits: &Limits, held: &Held, state: &State) -> u64 {
-    let latest = held.not_after.saturating_sub(RETRY_DAYS * DAY).max(held.not_before);
+    let latest = last_chance(held);
     let window = limits.renew_days == 0 && state.window_end > 0 && state.window_end >= state.window_start;
     let due = if window {
         state.window_start + spread(seed, state.window_end - state.window_start + 1)
@@ -361,6 +368,21 @@ pub fn first_try(seed: &[u8], limits: &Limits, held: &Held, state: &State) -> u6
         held.not_after.saturating_sub(point) + spread(seed, room)
     };
     due.min(latest)
+}
+
+/// The time of the last try that still leaves [`RETRY_DAYS`] days of tries before the end of a certificate.
+#[must_use]
+pub fn last_chance(held: &Held) -> u64 {
+    held.not_after.saturating_sub(RETRY_DAYS * DAY).max(held.not_before)
+}
+
+/// The name of the server that orders the certificate of this site, when it is not this server: the text of `sites/HOST/acme-orderer`.
+/// `None` for a site that has no such file (this server orders for itself), and for a file that is not a name.
+#[must_use]
+pub fn orderer_of_site(site: &Store) -> Option<String> {
+    let text = Store::read_text(&site.acme_orderer_file()).ok()?;
+    let name = text.trim();
+    (!name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).then(|| name.to_string())
 }
 
 /// Why a server asks.
@@ -397,9 +419,17 @@ pub enum Decision {
     Wait(u64),
 }
 
-/// Whether to ask the authority now, and if not, until when not. `asked` is the file `acme-now`.
+/// Whether to ask the authority now, and if not, until when not. `asked` is the file `acme-now`. The server orders for itself.
 #[must_use]
 pub fn decide(seed: &[u8], now: u64, held: Option<&Held>, state: &State, limits: &Limits, asked: bool) -> Decision {
+    decide_taking(seed, now, held, state, limits, asked, false)
+}
+
+/// [`decide`] for a server that may take the certificate from another one (`takes`, see [`orderer_of_site`]): with a certificate that is
+/// good it waits until [`RETRY_DAYS`] days before its end, the last day it can ask and still have a week of tries, instead of its place in
+/// the window; with none, or one that has run out, it asks as any server does.
+#[must_use]
+pub fn decide_taking(seed: &[u8], now: u64, held: Option<&Held>, state: &State, limits: &Limits, asked: bool, takes: bool) -> Decision {
     let held_off = matches!(state.outcome, Outcome::Failed | Outcome::Limit) && state.next > now;
     if asked {
         // A person's request is not held back by a failure, but it is by the authority's limit: asking again would only be refused again.
@@ -410,7 +440,7 @@ pub fn decide(seed: &[u8], now: u64, held: Option<&Held>, state: &State, limits:
         None => order(Why::First),
         Some(held) if now >= held.not_after => order(Why::Expired),
         Some(held) => {
-            let due = first_try(seed, limits, held, state);
+            let due = if takes { last_chance(held) } else { first_try(seed, limits, held, state) };
             if now < due {
                 Decision::Wait(due)
             } else {
@@ -445,6 +475,13 @@ fn days(count: u64) -> String {
 /// no certificate), and says `has run out` at the end.
 #[must_use]
 pub fn note(seed: &[u8], now: u64, held: Option<&Held>, state: &State, settings: &Settings, limits: &Limits) -> String {
+    note_with(seed, now, held, state, settings, limits, None)
+}
+
+/// [`note`] for a server whose certificate is ordered by the server `orderer` (see [`orderer_of_site`]): where the note says when this
+/// server renews by itself, it says that `orderer` orders and when this server asks if no new certificate came.
+#[must_use]
+pub fn note_with(seed: &[u8], now: u64, held: Option<&Held>, state: &State, settings: &Settings, limits: &Limits, orderer: Option<&str>) -> String {
     let said = if state.said == "-" { String::new() } else { format!("; last: \"{}\"", state.said) };
     let tail = if settings.staging() { " This is a staging certificate: no browser trusts it." } else { "" };
     let next = when(now, state.next);
@@ -464,6 +501,15 @@ pub fn note(seed: &[u8], now: u64, held: Option<&Held>, state: &State, settings:
                     format!("{level}: {count} left, serving. Renewal failed {} since {}{said}. Next try {next}.", times(state.failures), der::utc_text(state.since))
                 }
                 Outcome::Limit => format!("{count} left, serving; waiting for the CA's weekly limit{said}. Next try {next}."),
+                Outcome::Never | Outcome::Issued if orderer.is_some() => {
+                    let due = last_chance(held);
+                    let who = orderer.unwrap_or_default();
+                    if now >= due {
+                        format!("{count} left, serving. The certificate of {who} did not come in time: this proxy asks the authority now.")
+                    } else {
+                        format!("{count} left, serving. {who} orders this certificate and the computer that manages the proxies puts it here; if no new one came, this proxy asks the authority itself from {}.", der::utc_text(due))
+                    }
+                }
                 Outcome::Never | Outcome::Issued => {
                     let due = first_try(seed, limits, held, state);
                     if now >= due {
@@ -567,7 +613,11 @@ pub fn short_of_site(site: &Store, now: u64) -> Option<(String, bool)> {
     Settings::load(site).ok()?;
     let state = State::load(site);
     let held = held_of_site(site, &host, &Limits::default(), now);
-    Some(short(now, held.as_ref(), &state))
+    let (words, failing) = short(now, held.as_ref(), &state);
+    match orderer_of_site(site) {
+        Some(orderer) if words == "renews by itself" => Some((format!("takes the certificate of {orderer}"), false)),
+        _ => Some((words, failing)),
+    }
 }
 
 /// The words of [`short_of_site`].
@@ -592,7 +642,7 @@ pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>
     let host = site.site_name()?;
     let settings = Settings::load(site).ok()?;
     let state = State::load(site);
-    Some(note(&seed_of(site, &host), now, held, &state, &settings, limits))
+    Some(note_with(&seed_of(site, &host), now, held, &state, &settings, limits, orderer_of_site(site).as_deref()))
 }
 
 #[cfg(test)]

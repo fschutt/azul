@@ -21,7 +21,7 @@ fn connect_to(authority: &Arc<Ca>) -> impl Fn(&str) -> Result<Box<dyn Transport>
 }
 
 fn ask() -> Ask<'static> {
-    Ask { host: HOST, staging: false, directory: Some(DIRECTORY), accept_terms: true, email: None, new_account: false, renew: false, wait_seconds: 30 }
+    Ask { host: HOST, staging: false, directory: Some(DIRECTORY), accept_terms: true, email: None, new_account: false, renew: false, wait_seconds: 30, now: crate::ca::NOW }
 }
 
 fn rng() -> SeqRng {
@@ -284,6 +284,30 @@ mod ssh_flow {
 
     const OK_NOTE: &str = "89 days left, serving. This proxy renews it by itself, at a third of its lifetime, from 2027-03-01 00:00 UTC.";
 
+    /// A server that has no certificate: its report says `none`.
+    fn went_without(outcome: &str, note: &str) -> String {
+        format!("AZ-ACME-CERT=none\nAZ-ACME-NOTE={note}\nAZ-ACME-OUTCOME={outcome}\nAZ-SITE=www.example.test\nAZ-STATE=changed\n")
+    }
+
+    /// What `Step::Take` prints: the text of a certificate file between the two lines.
+    fn took(bundle: &[u8]) -> String {
+        format!("AZ-BUNDLE-BEGIN\n{}AZ-BUNDLE-END\nAZ-SITE=www.example.test\n", String::from_utf8(bundle.to_vec()).unwrap())
+    }
+
+    fn bundle_for(hosts: &[&str]) -> Vec<u8> {
+        let pki = pki::make(hosts, pki::LONG, 9);
+        crate::certs::join_bundle(&pki.chain_pem, &pki.key_pem)
+    }
+
+    /// What the script that puts a certificate in place says when the server took it.
+    fn put_in_place() -> String {
+        "AZ-TAKEN=yes\nAZ-CERTIFICATE=serving, 89 days left\nAZ-SITE=www.example.test\nAZ-STATE=changed\n".to_string()
+    }
+
+    /// The server of `main` that orders the certificate of the host of these tests (see `orderer.rs`), and the other one.
+    const ORDERS: &str = "web2";
+    const TAKES: &str = "web1";
+
     #[test]
     fn every_step_is_valid_shell_and_the_key_is_in_a_here_document_and_in_no_argument() {
         let dir = TempDir::new("azproxy-acme-owner");
@@ -298,7 +322,7 @@ mod ssh_flow {
                 }
             }
             assert!(script.contains("az_put 0600 ") || step == Step::Check, "{step:?}: the files of the folder of the proxy are written through the functions");
-            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@", "@PRIVILEGE@", "@FUNCTIONS@"] {
+            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@", "@PRIVILEGE@", "@FUNCTIONS@", "@ORDERER@"] {
                 assert!(!script.contains(placeholder), "{step:?}: {placeholder} was not replaced\n{script}");
             }
             for line in script.lines().filter(|line| line.contains("$BIN") || line.contains("$SUDO")) {
@@ -344,8 +368,90 @@ mod ssh_flow {
     }
 
     #[test]
-    fn two_servers_are_checked_armed_and_let_go_in_this_order_and_the_person_reads_each() {
+    fn one_server_orders_the_certificate_and_this_computer_puts_it_on_the_other_and_the_person_reads_each() {
+        assert_eq!(crate::orderer::orderer(&["web1", "web2"], HOST), Some(ORDERS), "the server that these tests say orders is the one the function names");
         let (dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        let bundle = bundle_for(&[HOST]);
+        *ssh.answers.lock().unwrap() = vec![
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &went("issued", OK_NOTE), ""),
+            output(0, &took(&bundle), ""),
+            output(0, &put_in_place(), ""),
+            output(0, &went("", OK_NOTE), ""),
+        ];
+        let authority = authority();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(&err));
+        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert!(out.contains("web1: can answer the authority on port 80\nweb2: can answer the authority on port 80\n"), "{out}");
+        assert!(out.contains(&format!("{ORDERS}: {OK_NOTE}\n{TAKES}: {OK_NOTE}\n")), "the server that orders is read first: {out}");
+        assert!(out.contains("main: 2 of 2 servers have their certificate\n") && out.lines().last() == Some("Next: azproxy status --network main"), "{out}");
+        for step in ["[1/4] checking 2 servers", "[2/4] putting the account key and the settings on 2 servers", "[3/4] web2 orders the certificate of www.example.test for the 2 servers", "[4/4] putting the certificate of web2 on the other 1 server"] {
+            assert!(err.contains(step), "{step}\n{err}");
+        }
+        let scripts = ssh.scripts();
+        assert_eq!(scripts.len(), 8, "two checks, two arms, the order, the reading of the certificate, the certificate in place, the release");
+        for script in &scripts {
+            parses(script);
+        }
+        let kind = |script: &str| {
+            if script.contains("acme-check") && !script.contains("acme-hold\"") {
+                "check"
+            } else if script.contains("acme-hold\"") && !script.contains("seq 1 ") {
+                "arm"
+            } else if script.contains("AZ-BUNDLE-BEGIN") {
+                "take"
+            } else if script.contains("cert-check") {
+                "put"
+            } else if script.contains("seq 1 ") {
+                "go"
+            } else {
+                "?"
+            }
+        };
+        let kinds: Vec<&str> = scripts.iter().map(|script| kind(script)).collect();
+        assert_eq!(kinds, ["check", "check", "arm", "arm", "go", "take", "put", "go"], "{kinds:?}");
+        assert!(scripts[2].contains("printf '%s\\n' 'web2' > \"$TMP/orderer\"") && scripts[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-orderer\""), "the server that does not order is told which one does\n{}", scripts[2]);
+        assert!(scripts[3].contains("az_rm \"$ROOT/sites/$SITE/acme-orderer\"") && !scripts[3].contains("$TMP/orderer"), "the server that orders gets no orderer line, and a file of an earlier arrangement is taken away\n{}", scripts[3]);
+        assert!(scripts[7].contains("if [ 0 = 1 ]"), "the server that takes is not asked to order, whatever --renew said");
+        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, "main", DIRECTORY).unwrap(), "key").unwrap());
+        let tls_key = String::from_utf8(bundle).unwrap();
+        for line in key.lines().chain(tls_key.lines()).filter(|line| !line.starts_with("-----") && !line.starts_with("MI") || line.len() > 40) {
+            assert!(!out.contains(line) && !err.contains(line), "a key is shown");
+        }
+        drop(dir);
+    }
+
+    #[test]
+    fn a_renewal_that_is_asked_for_goes_to_the_server_that_orders_and_not_to_the_one_that_takes() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        let bundle = bundle_for(&[HOST]);
+        *ssh.answers.lock().unwrap() = vec![
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &went("issued", OK_NOTE), ""),
+            output(0, &took(&bundle), ""),
+            output(0, &put_in_place(), ""),
+            output(0, &went("", OK_NOTE), ""),
+        ];
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &Ask { renew: true, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+        assert_eq!(status, 0);
+        let scripts = ssh.scripts();
+        assert!(scripts[4].contains("if [ 1 = 1 ]") && scripts[4].contains("acme-now\""), "{}", scripts[4]);
+        assert!(scripts[7].contains("if [ 0 = 1 ]") && !scripts[7].contains("if [ 1 = 1 ]"), "{}", scripts[7]);
+    }
+
+    #[test]
+    fn a_certificate_that_does_not_serve_the_host_is_not_put_on_the_other_servers() {
+        let (_dir, home, ssh) = setup(Vec::new());
         let thumb = thumbprint_of_account(&home);
         *ssh.answers.lock().unwrap() = vec![
             output(0, &facts(&thumb, "on", "80", "ours"), ""),
@@ -353,31 +459,64 @@ mod ssh_flow {
             output(0, &armed(&thumb), ""),
             output(0, &armed(&thumb), ""),
             output(0, &went("issued", OK_NOTE), ""),
-            output(0, &went("issued", OK_NOTE), ""),
+            output(0, &took(&bundle_for(&["other.test"])), ""),
         ];
-        let authority = authority();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
-        assert_eq!(status, 0);
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        assert_ne!(status, 0);
         let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
-        assert!(out.contains("web1: can answer the authority on port 80\nweb2: can answer the authority on port 80\n"), "{out}");
-        assert!(out.contains(&format!("web1: {OK_NOTE}\nweb2: {OK_NOTE}\n")), "{out}");
-        assert!(out.contains("main: 2 of 2 servers have their certificate\n") && out.lines().last() == Some("Next: azproxy status --network main"), "{out}");
-        for step in ["[1/3] checking 2 servers", "[2/3] putting the account key and the settings on 2 servers", "[3/3] every server answers the authority now"] {
-            assert!(err.contains(step), "{step}\n{err}");
+        assert!(err.contains("azproxy: web2: the certificate it holds does not serve www.example.test"), "{err}");
+        assert!(out.contains("main: 1 of 2 servers have their certificate"), "{out}");
+        assert_eq!(ssh.scripts().len(), 6, "the other server was left as it was");
+    }
+
+    #[test]
+    fn a_server_that_orders_and_has_no_certificate_leaves_the_others_to_ask_for_themselves_and_a_limit_is_not_a_failure() {
+        for (outcome, note, status) in [("failed", "URGENT: no certificate. The authority did not give one 1 time since 2027-01-15 08:00 UTC; last: \"no\". Next try in 1 h.", exit::FAILED), ("limit", "no certificate yet: waiting for the CA's weekly limit. Next try in 24 h.", 0)] {
+            let (_dir, home, ssh) = setup(Vec::new());
+            let thumb = thumbprint_of_account(&home);
+            *ssh.answers.lock().unwrap() = vec![
+                output(0, &facts(&thumb, "on", "80", "ours"), ""),
+                output(0, &facts(&thumb, "on", "80", "ours"), ""),
+                output(0, &armed(&thumb), ""),
+                output(0, &armed(&thumb), ""),
+                output(0, &went_without(outcome, note), ""),
+            ];
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+            assert_eq!(code, status, "{outcome}");
+            let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+            assert!(out.contains(&format!("web2: {note}\n")), "{out}");
+            assert!(out.contains("main: 0 of 2 servers have their certificate; the others try again by themselves"), "{out}");
+            assert!(err.contains("[4/4] web2 has no certificate yet, so there is none to put on the other 1 server"), "{err}");
+            assert_eq!(ssh.scripts().len(), 5, "{outcome}: no script was sent to the other server after the arm");
         }
-        let scripts = ssh.scripts();
-        assert_eq!(scripts.len(), 6);
-        for (at, script) in scripts.iter().enumerate() {
-            parses(script);
-            let (check, arm, go) = (script.contains("acme-check"), script.contains("acme-hold\""), script.contains("seq 1 "));
-            assert_eq!((check, arm && !go, go), (at < 4, (2..4).contains(&at), at >= 4), "script {at}");
+    }
+
+    #[test]
+    fn the_answer_that_carries_a_certificate_is_read_between_its_two_lines_and_only_so() {
+        let text = "AZ-SITE=a\nAZ-BUNDLE-BEGIN\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\nAZ-BUNDLE-END\nAZ-STATE=x\n";
+        assert_eq!(bundle_of(text, 1000).unwrap(), b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        assert_eq!(bundle_of("AZ-BUNDLE-BEGIN\nAAAA\n", 1000), None, "no end line");
+        assert_eq!(bundle_of("AZ-BUNDLE-BEGIN\nAZ-BUNDLE-END\n", 1000), None, "the lines have no text between them");
+        assert_eq!(bundle_of("hello\n", 1000), None);
+        assert_eq!(bundle_of(text, 20), None, "more than the cap");
+    }
+
+    #[test]
+    fn a_plan_for_a_server_that_takes_names_the_one_that_orders_and_does_not_ask() {
+        let dir = TempDir::new("azproxy-acme-owner");
+        let plan = plan_of(&dir, true);
+        let taking = plan.taking_from("web2").unwrap();
+        assert_eq!((taking.orderer.as_deref(), taking.renew, taking.host.as_str(), taking.thumbprint.as_str()), (Some("web2"), false, plan.host.as_str(), plan.thumbprint.as_str()));
+        assert!(plan.renew && plan.orderer.is_none(), "the plan it was made from is as it was");
+        for bad in ["", "a'b", "a b", "a;b", "$(x)", &"a".repeat(65)] {
+            assert_eq!(plan.taking_from(bad).err().unwrap().exit, exit::USAGE, "{bad:?}");
         }
-        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, "main", DIRECTORY).unwrap(), "key").unwrap());
-        for line in key.lines().filter(|line| !line.starts_with("-----")) {
-            assert!(!out.contains(line) && !err.contains(line), "the key is shown");
-        }
-        drop(dir);
+        let take = script(&taking, &Instance::default(), Step::Take, &mut SeqRng::new(&[1; 64])).unwrap();
+        parses(&take);
+        assert!(take.contains("AZ-BUNDLE-BEGIN") && take.contains("$AS cat \"$ROOT/sites/$SITE/tls/bundle.pem\"") && !take.contains("BEGIN PRIVATE KEY"), "the script reads the file as the user of the proxy and carries no key: {take}");
+        assert!(!take.contains("@ORDERER@") && !take.contains("account.key"), "{take}");
     }
 
     #[test]
@@ -427,28 +566,6 @@ mod ssh_flow {
         let failure = run_remote(&ssh, &home, Scope::Network("none"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(failure.exit, exit::REFUSED);
         assert!(ssh.scripts().is_empty());
-    }
-
-    #[test]
-    fn a_first_try_that_failed_is_a_failure_of_the_command_and_a_limit_is_not() {
-        let (_dir, home, ssh) = setup(Vec::new());
-        let thumb = thumbprint_of_account(&home);
-        let failed = "URGENT: no certificate. The authority did not give one 1 time since 2027-01-15 08:00 UTC; last: \"no\". Next try in 1 h.";
-        let limit = "no certificate yet: waiting for the CA's weekly limit. Next try in 24 h.";
-        *ssh.answers.lock().unwrap() = vec![
-            output(0, &facts(&thumb, "on", "80", "ours"), ""),
-            output(0, &facts(&thumb, "on", "80", "ours"), ""),
-            output(0, &armed(&thumb), ""),
-            output(0, &armed(&thumb), ""),
-            output(0, &went("failed", failed), ""),
-            output(0, &went("limit", limit), ""),
-        ];
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
-        assert_eq!(status, exit::FAILED);
-        let out = String::from_utf8(out).unwrap();
-        assert!(out.contains(&format!("web1: {failed}\nweb2: {limit}\n")), "{out}");
-        assert!(out.contains("main: 1 of 2 servers have their certificate; the others try again by themselves"), "{out}");
     }
 
     #[test]

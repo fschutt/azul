@@ -22,6 +22,8 @@ fn a_script_that_failed_says_why_in_a_sentence() {
     let failed = |stderr: &str| script_failure(&Output { code: 40, stderr: stderr.to_string(), ..Output::default() }, "connect");
     assert!(failed("AZ-ERROR=not-installed\n").message.contains("run azproxy install first"));
     assert_eq!(failed("AZ-ERROR=checksum\n").code, "checksum");
+    assert_eq!(failed("AZ-ERROR=no-certificate\n").code, "no-certificate");
+    assert!(failed("AZ-ERROR=no-certificate\n").message.contains("no certificate for the site to give"));
     assert_eq!(failed("AZ-ERROR=weird\n").message, "connect: the script said weird");
     assert!(failed("a\nb\nc\nd\n").message.contains("status 40: b / c / d"), "{}", failed("a\nb\nc\nd\n").message);
 }

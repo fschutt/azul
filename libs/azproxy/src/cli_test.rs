@@ -867,12 +867,12 @@ mod cert_acme {
     }
 
     #[test]
-    fn the_help_of_cert_says_what_is_the_way_in_and_what_nothing_renews() {
+    fn the_help_of_cert_says_what_is_the_way_in_and_how_the_dns_proof_is_renewed() {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let (code, text, _) = go(&env, "help cert");
         assert_eq!(code, 0);
-        for word in ["--acme", "--accept-terms", "--staging", "--new-account", "--email", "waiting for the CA's weekly limit", "nothing renews it by itself", "RFC 9773", "https://letsencrypt.org/docs/rate-limits/"] {
+        for word in ["--acme", "--accept-terms", "--staging", "--new-account", "--email", "waiting for the CA's weekly limit", "it is renewed when the command runs again", "RFC 9773", "https://letsencrypt.org/docs/rate-limits/"] {
             assert!(text.contains(word), "{word}: {text}");
         }
         assert!(!text.contains("Planned") && !text.contains("planned"), "{text}");

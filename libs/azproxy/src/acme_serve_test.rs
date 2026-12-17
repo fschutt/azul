@@ -99,6 +99,54 @@ fn a_site_without_a_certificate_asks_the_authority_and_the_certificate_is_put_in
 }
 
 #[test]
+fn a_server_that_takes_the_certificate_does_not_ask_at_its_place_in_the_window_and_asks_a_week_before_the_end() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "taker");
+    let site = site_of(&proxy);
+    perm::write_file(&site.acme_orderer_file(), b"web2\n", 0o600, true).unwrap();
+    // 12 days left of 90: a server that orders for itself has its place in the window behind it (a third of the life is 30 days, and the
+    // place is within the first two weeks of those)
+    let valid = (NOW - 78 * DAY, NOW + 12 * DAY);
+    certificate_in(&proxy, valid, 3);
+    let alone = server(&dir, "alone");
+    certificate_in(&alone, valid, 3);
+    let log = pass(&alone, &authority_of(&[&alone]), &limits(), NOW, 4);
+    assert!(log.iter().any(|line| line.contains("the certificate has come to its renewal point")), "{log:?}");
+    let authority = authority_of(&[&proxy]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 4);
+    assert!(log.is_empty(), "the server that takes it waits for the certificate of web2: {log:?}");
+    assert_eq!(authority.state.lock().unwrap().orders, 0);
+    let log = pass(&proxy, &authority, &limits(), NOW + 5 * DAY - 60, 5);
+    assert!(log.is_empty(), "one minute before the last chance: {log:?}");
+    let log = pass(&proxy, &authority, &limits(), NOW + 5 * DAY + 60, 6);
+    assert!(log.iter().any(|line| line.contains("asking ca.test for a certificate: the certificate has come to its renewal point")), "a week before the end it asks: {log:?}");
+    assert_eq!(authority.state.lock().unwrap().orders, 1);
+}
+
+#[test]
+fn a_server_that_takes_the_certificate_and_has_none_asks_as_a_server_that_orders_for_itself() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "taker");
+    perm::write_file(&site_of(&proxy).acme_orderer_file(), b"web2\n", 0o600, true).unwrap();
+    let authority = authority_of(&[&proxy]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 1);
+    assert!(log.iter().any(|line| line.contains("there is no certificate yet")), "{log:?}");
+    assert_eq!(authority.state.lock().unwrap().orders, 1);
+}
+
+#[test]
+fn the_status_note_of_a_server_that_takes_the_certificate_says_who_orders() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "taker");
+    let site = site_of(&proxy);
+    perm::write_file(&site.acme_orderer_file(), b"web2\n", 0o600, true).unwrap();
+    certificate_in(&proxy, (NOW - 10 * DAY, NOW + 80 * DAY), 3);
+    let held = acme_site::held_of_site(&site, HOST, &limits(), NOW);
+    let sentence = note_of_site(&site, &limits(), NOW, held.as_ref()).unwrap();
+    assert!(sentence.contains("web2 orders this certificate"), "{sentence}");
+}
+
+#[test]
 fn the_files_are_private_and_the_account_key_is_in_no_line_of_the_log_nor_in_the_state() {
     let dir = TempDir::new("azproxy-acme-serve");
     let proxy = server(&dir, "one");

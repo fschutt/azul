@@ -697,6 +697,7 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
         new_account: parsed.has("new-account"),
         renew: parsed.has("renew"),
         wait_seconds: wait_of(parsed, "wait", acme_owner::WAIT_DEFAULT, 1, acme_owner::WAIT_MAX)?,
+        now: env.now,
     };
     let connect = acme_connect(&home, env.now);
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));

@@ -282,6 +282,13 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   answer is given for GET on that exact path only, for a token of at most 128 characters of `A-Z a-z 0-9 - _` (anything else is a
   404), with no cache header, and it echoes nothing of the request. Nothing is stored for a token. An answer is good only for
   the account that has this thumbprint.
+* **One server orders for the network.** Let's Encrypt gives five certificates for one set of names in seven days, so the servers of a
+  network do not each ask. The command picks the server that orders by a hash of the server names and the host (rendezvous hashing, in
+  `orderer.rs`: the same pick on every run, and a server that leaves moves the work only when it was the one that ordered), asks that
+  server, reads the certificate it got over ssh and puts it on the others as a certificate of theirs. The others are told which server
+  orders (`sites/HOST/acme-orderer`) and ask the authority themselves only when they have no certificate once the hold has run out,
+  and a week before the end of the one they hold when no newer one came. Run `cert HOST --acme --network NAME` again to bring a renewed
+  certificate to the others.
 * **Three steps, so that no server asks too early.** The command first asks every server (nothing is written) whether the name points at
   it, HTTPS is on and the redirect listener is on port 80 and taken by azproxy; a server that cannot is named, with the command that
   fixes it, and nothing is changed anywhere. Then every server gets the key, the thumbprint and the settings, and a hold file that
@@ -292,7 +299,7 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   address (`--email`) is optional, there is none unless you type one, and it is never read from a file or a setting.
 * **Renewal.** A server renews when a third of the certificate's own lifetime is left (Let's Encrypt gives 90 days now, 64 days from
   2027-02-10 and 45 days from 2028-02-16), or in the window that the authority names when it offers renewal information (ARI,
-  RFC 9773); the setting `renew-days` names a number of days instead. The first try of each server is spread over the renewal window
+  RFC 9773); the setting `renew-days` names a number of days instead. The first try of the server that orders is spread over the renewal window
   (at most 14 days, by a hash of the server's own key and the host, never later than seven days before the end), so that servers do not
   ask in the same hour. A failed try waits 1, 2, 4, 8 and 16 hours, then a day. The old certificate serves until it ends, and a
   certificate is taken from the next handshake on, without a restart. A request to the authority has 30 seconds (its connection 10):

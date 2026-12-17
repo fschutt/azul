@@ -180,6 +180,56 @@ fn a_failed_try_holds_the_next_back_and_a_limit_is_waited_out_and_a_person_may_a
 }
 
 #[test]
+fn a_server_that_takes_the_certificate_waits_for_the_last_chance_and_asks_as_any_server_when_it_has_none() {
+    let state = State::never();
+    let fresh = held(90, 89);
+    let chance = last_chance(&fresh);
+    assert_eq!(chance, fresh.not_after - RETRY_DAYS * DAY);
+    assert!(chance > first_try(&seed(1), &limits(), &fresh, &state), "the place in the window is before the last chance");
+    assert_eq!(decide_taking(&seed(1), NOW, Some(&fresh), &state, &limits(), false, true), Decision::Wait(chance));
+    assert_eq!(decide_taking(&seed(1), chance - 1, Some(&fresh), &state, &limits(), false, true), Decision::Wait(chance));
+    assert_eq!(decide_taking(&seed(1), chance, Some(&fresh), &state, &limits(), false, true), Decision::Order(Why::Renewal), "no certificate came in time: this server asks");
+    let own = first_try(&seed(1), &limits(), &fresh, &state);
+    assert_eq!(decide_taking(&seed(1), own, Some(&fresh), &state, &limits(), false, true), Decision::Wait(chance), "its place in the window is not its turn");
+    assert_eq!(decide_taking(&seed(1), own, Some(&fresh), &state, &limits(), false, false), Decision::Order(Why::Renewal));
+    assert_eq!(decide(&seed(1), NOW, Some(&fresh), &state, &limits(), false), decide_taking(&seed(1), NOW, Some(&fresh), &state, &limits(), false, false), "a server that orders for itself is as it was");
+    assert_eq!(decide_taking(&seed(1), NOW, None, &state, &limits(), false, true), Decision::Order(Why::First), "with no certificate it asks, as after the hold ran out");
+    assert_eq!(decide_taking(&seed(1), NOW, Some(&held(90, 0)), &state, &limits(), false, true), Decision::Order(Why::Expired));
+    assert_eq!(decide_taking(&seed(1), NOW, Some(&fresh), &state, &limits(), true, true), Decision::Order(Why::Asked), "a person's request is a request");
+    let short = held(6, 6);
+    assert_eq!(last_chance(&short), short.not_before, "a certificate of six days has no week to spare");
+    let mut failed = State::never();
+    failed.failed(chance - 100, "no");
+    assert_eq!(decide_taking(&seed(1), chance, Some(&fresh), &failed, &limits(), false, true), Decision::Wait(failed.next), "a failure is waited out as for any server");
+}
+
+#[test]
+fn the_server_that_orders_is_the_name_in_the_file_of_the_site_and_no_other_text_is() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let proxy = proxy_with_account(&dir, THUMB);
+    let site = proxy.site(HOST).unwrap();
+    assert_eq!(orderer_of_site(&site), None, "no file: this server orders for itself");
+    for (text, wanted) in [("web2\n", Some("web2")), ("us-east.1\n", Some("us-east.1")), ("  web2  \n", Some("web2")), ("", None), ("\n", None), ("web 2\n", None), ("web2;rm\n", None), ("$(x)\n", None), (&"a".repeat(65), None)] {
+        perm::write_file(&site.acme_orderer_file(), text.as_bytes(), 0o600, true).unwrap();
+        assert_eq!(orderer_of_site(&site).as_deref(), wanted, "{text:?}");
+    }
+}
+
+#[test]
+fn the_status_of_a_server_that_takes_the_certificate_names_the_one_that_orders() {
+    let good = held(90, 60);
+    let state = State::never();
+    let text = note_with(&seed(1), NOW, Some(&good), &state, &settings(), &limits(), Some("web2"));
+    assert!(text.starts_with("60 days left, serving. web2 orders this certificate and the computer that manages the proxies puts it here; if no new one came, this proxy asks the authority itself from "), "{text}");
+    let late = held(90, 5);
+    assert_eq!(note_with(&seed(1), NOW, Some(&late), &state, &settings(), &limits(), Some("web2")), "5 days left, serving. The certificate of web2 did not come in time: this proxy asks the authority now.");
+    assert_eq!(note_with(&seed(1), NOW, Some(&good), &state, &settings(), &limits(), None), note(&seed(1), NOW, Some(&good), &state, &settings(), &limits()));
+    let mut failed = State::never();
+    failed.failed(NOW - 3600, "the authority said: connection refused");
+    assert!(note_with(&seed(1), NOW, Some(&held(90, 40)), &failed, &settings(), &limits(), Some("web2")).starts_with("WARNING: 40 days left, serving. Renewal failed"), "a failure is said as for any server");
+}
+
+#[test]
 fn the_sentence_of_the_status_says_what_the_server_will_do_and_what_went_wrong() {
     let mut state = State::never();
     let good = held(90, 60);
@@ -324,6 +374,10 @@ fn the_seed_of_a_server_is_its_own_and_the_certificate_in_use_is_read_from_its_f
     assert_eq!(held_of_site(&site, "b.test", &limits(), NOW), None, "a certificate for another host is not this site's");
     let (words, failing) = short_of_site(&site, NOW).unwrap();
     assert_eq!((words.as_str(), failing), ("renews by itself", false));
+    perm::write_file(&site.acme_orderer_file(), b"web2\n", 0o600, true).unwrap();
+    assert_eq!(short_of_site(&site, NOW), Some(("takes the certificate of web2".to_string(), false)));
+    assert!(note_of_site(&site, &limits(), NOW, Some(&found)).unwrap().contains("web2 orders this certificate"));
+    let _ = std::fs::remove_file(site.acme_orderer_file());
     let sentence = note_of_site(&site, &limits(), NOW, Some(&found)).unwrap();
     assert!(sentence.starts_with("80 days left, serving."), "{sentence}");
     let other = proxy.ensure_site("c.test").unwrap();

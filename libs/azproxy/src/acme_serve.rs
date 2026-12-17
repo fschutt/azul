@@ -166,13 +166,14 @@ impl Renewer<'_> {
         };
         let seed = acme_site::seed_of(site, host);
         let held = acme_site::held_of_site(site, host, self.limits, now);
-        let mut decision = acme_site::decide(&seed, now, held.as_ref(), state, self.limits, asked);
+        let takes = acme_site::orderer_of_site(site).is_some();
+        let mut decision = acme_site::decide_taking(&seed, now, held.as_ref(), state, self.limits, asked, takes);
         // The window the authority suggests for this certificate: asked again when its time has come, and only when the person gave no
         // renew-days (that setting is the person's own word on the matter).
-        if matches!(decision, Decision::Wait(_)) && self.limits.renew_days == 0 && state.window_next <= now {
+        if matches!(decision, Decision::Wait(_)) && self.limits.renew_days == 0 && state.window_next <= now && !takes {
             if let Some(held) = &held {
                 self.window(host, site, held, state, now, log);
-                decision = acme_site::decide(&seed, now, Some(held), state, self.limits, asked);
+                decision = acme_site::decide_taking(&seed, now, Some(held), state, self.limits, asked, takes);
             }
         }
         let Decision::Order(why) = decision else { return };
