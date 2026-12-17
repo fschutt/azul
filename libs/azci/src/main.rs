@@ -84,6 +84,7 @@ mod native;
 mod native_linux;
 mod native_setup;
 mod node;
+mod fsio;
 mod nodehome;
 mod nodes;
 mod offload;
