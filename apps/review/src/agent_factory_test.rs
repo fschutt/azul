@@ -331,3 +331,30 @@ fn a_factory_makes_the_backend_when_a_worker_calls_it_and_the_job_runs() {
     let mut ctl = Control::new(&mut clock, &never_cancelled);
     assert!(run_task(backend.as_mut(), &request, &Limits::default(), &mut ctl).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn the_scratch_folder_of_gemini_is_0700_under_umask_002() {
+    use azul_storage::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_scratch_folder_of_gemini_is_0700_under_umask_002",
+        |base| {
+            fn has_gemini(path: &Path) -> bool {
+                path == Path::new("/opt/homebrew/bin/gemini")
+            }
+            let mut w = wiring_with(&[], has_gemini);
+            w.scratch = Some(base.join("azreview").join("scratch"));
+            let s = TaskSettings::defaults(Task::Editing, BackendKind::GeminiCli);
+            gemini_config(&s, &w).expect("found");
+            let scratch = base.join("azreview").join("scratch");
+            assert_eq!(mode_bits(&scratch), 0o700, "the scratch folder");
+            assert_eq!(
+                mode_bits(scratch.parent().unwrap()),
+                0o700,
+                "the folder above it"
+            );
+        },
+    );
+}
