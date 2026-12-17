@@ -27,6 +27,8 @@ keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
 acme-test-roots = ["azlin-drive-cli/acme-test-roots"]
 # The simulator of the public-link endpoint (`link_sim.rs`): always in the tests, and for the smoke on a runner.
 link-sim = []
+# `loopback-bench`: the test `edge_bench` (`server_bench_test.rs`) runs. It is a measurement of requests a second on this machine, so a normal run skips it.
+loopback-bench = []
 
 [dependencies]
 # The format: writer and reader of the .sdt container, the key files, the limits. Every primitive is behind it.

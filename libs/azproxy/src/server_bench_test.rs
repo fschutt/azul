@@ -1,8 +1,8 @@
 //! The speed of the edge on the loopback: requests a second and the time of the slowest one in a hundred, for a small site and a large one,
-//! with the bodies kept in memory and read from the disk. Not part of a normal run (`--ignored`), and its numbers are only worth what the line
-//! above them says about the machine and its load, which this test prints.
+//! with the bodies kept in memory and read from the disk. A normal run skips it (the feature `loopback-bench` switches it on), and its numbers are
+//! only worth what the line above them says about the machine and its load, which this test prints.
 //!
-//!     cargo test --release --locked --offline -p azlin-azproxy --lib -- --ignored --nocapture edge_bench
+//!     cargo test --release --locked --offline -p azlin-azproxy --lib --features loopback-bench -- --nocapture edge_bench
 
 use std::{
     io::{Read, Write},
@@ -88,7 +88,7 @@ fn report(kind: &str, how: &str, outcome: &Outcome) {
 }
 
 #[test]
-#[ignore = "a measurement: run it with --ignored --nocapture, in release mode"]
+#[cfg_attr(not(feature = "loopback-bench"), ignore = "a measurement: cargo test --release -p azlin-azproxy --lib --features loopback-bench -- --nocapture edge_bench")]
 fn edge_bench() {
     let cpus = thread::available_parallelism().map_or(0, std::num::NonZero::get);
     println!("MACHINE   cpu: {}, logical cpus: {cpus}, load average before (1, 5, 15 min): {}", first_line("/proc/cpuinfo", "model name"), load_average());
