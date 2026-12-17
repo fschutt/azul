@@ -221,3 +221,196 @@ fn a_screen_is_one_panel_with_a_name_and_no_command_and_no_copy_button() {
     assert!(!html.contains("copy-btn") && !html.contains("data-copy") && !html.contains("class=\"command\""), "{html}");
     assert!(html.contains("<div class=\"term-stack\">"), "the panel stands in the stack of the terminal sessions: {html}");
 }
+
+/// The widest line of a program on the first page of /ui, in columns: the code box shows this many
+/// without a sideways scroll. The Sync SDK page keeps 56 for its narrower box.
+const CODE_WIDTH: usize = 64;
+
+/// The languages of the picker on the first page of /ui: the shipped languages, with the C++
+/// standards in the place of the one C++ tab.
+fn picker_languages() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = crate::docgen::SHIPPED_LANGUAGES.iter().copied().filter(|l| *l != "cpp").collect();
+    out.extend(crate::docgen::CPP_DIALECTS);
+    out
+}
+
+/// One program of the first page: the example, the language, the path as api.json names it and the
+/// text of the file, or None when the file is not there.
+struct IndexProgram {
+    example: String,
+    lang: &'static str,
+    path: Option<String>,
+    text: Option<String>,
+}
+
+/// Every program of every example with `show_on_index`, in every language of the picker.
+fn index_programs() -> Vec<IndexProgram> {
+    let api = crate::docgen::test_support::api();
+    let version = api.get_version(api.get_latest_version_str().expect("a version")).expect("the latest version");
+    let root = crate::docgen::test_support::manifest_dir().join("..").join("examples");
+    let mut out = Vec::new();
+    for example in version.examples.iter().filter(|e| e.show_on_index) {
+        let paths = example.code.all_paths();
+        for lang in picker_languages() {
+            let path = paths.iter().find(|(l, _)| l == lang).map(|(_, p)| p.clone());
+            let text = path.as_ref().and_then(|p| std::fs::read_to_string(root.join(p)).ok());
+            out.push(IndexProgram { example: example.name.clone(), lang, path, text });
+        }
+    }
+    out
+}
+
+/// The markers that start a comment in a language and the quotes of its strings.
+fn comment_markers(lang: &str) -> (&'static [&'static str], &'static [char]) {
+    match lang {
+        "python" | "ruby" | "crystal" => (&["#"], &['"', '\'']),
+        "lua" => (&["--"], &['"', '\'']),
+        "haskell" => (&["--", "{-"], &['"']),
+        "ocaml" => (&["(*"], &['"']),
+        "fortran" => (&["!"], &['"', '\'']),
+        "pascal" => (&["//", "(*", "{"], &['\'']),
+        "node" => (&["//", "/*"], &['"', '\'', '`']),
+        "go" => (&["//", "/*"], &['"', '`']),
+        "d" => (&["//", "/*", "/+"], &['"', '`']),
+        _ => (&["//", "/*"], &['"']),
+    }
+}
+
+/// The lines of a program that carry a comment, as `(line number, text)`. A marker inside a string
+/// is no comment. A directive in braces (Pascal `{$mode delphi}`) and a pragma (Haskell `{-# ... #-}`)
+/// are no comments either.
+fn comment_lines(lang: &str, program: &str) -> Vec<(usize, String)> {
+    let (markers, quotes) = comment_markers(lang);
+    let escapes = !matches!(lang, "pascal" | "fortran");
+    let char_literals = !matches!(lang, "python" | "ruby" | "crystal" | "lua" | "node" | "pascal" | "fortran" | "haskell" | "ocaml");
+    let mut found = Vec::new();
+    for (n, line) in program.lines().enumerate() {
+        let mut open: Option<char> = None;
+        let mut plain = String::with_capacity(line.len());
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match open {
+                Some(q) if escapes && c == '\\' && q != '`' => {
+                    plain.push(' ');
+                    if chars.next().is_some() {
+                        plain.push(' ');
+                    }
+                }
+                Some(q) if c == q => {
+                    open = None;
+                    plain.push(c);
+                }
+                Some(_) => plain.push(' '),
+                None if c == '\'' && char_literals => {
+                    let rest: Vec<char> = chars.clone().take(10).collect();
+                    let skip = if rest.first() == Some(&'\\') {
+                        rest.iter().skip(2).position(|x| *x == '\'').map(|p| p + 3)
+                    } else if rest.get(1) == Some(&'\'') {
+                        Some(2)
+                    } else {
+                        None
+                    };
+                    plain.push(if skip.is_some() { ' ' } else { c });
+                    for _ in 0..skip.unwrap_or(0) {
+                        chars.next();
+                        plain.push(' ');
+                    }
+                }
+                None if quotes.contains(&c) => {
+                    open = Some(c);
+                    plain.push(c);
+                }
+                None => plain.push(c),
+            }
+        }
+        let hit = markers.iter().any(|m| {
+            plain.match_indices(m).any(|(at, _)| {
+                let rest = &plain[at..];
+                !(rest.starts_with("{$") || rest.starts_with("{-#"))
+            })
+        });
+        if hit {
+            found.push((n + 1, line.trim().to_string()));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_comment_check_sees_a_comment_and_leaves_a_marker_in_a_string_alone() {
+    assert_eq!(comment_lines("c", "int x; // note\n").len(), 1);
+    assert_eq!(comment_lines("c", "/* note */\n").len(), 1);
+    assert!(comment_lines("c", "#include <stdio.h>\nputs(\"//\");\n").is_empty());
+    assert_eq!(comment_lines("python", "x = 1  # note\n").len(), 1);
+    assert!(comment_lines("python", "css = 'a # b'\nprint(\"#\")\n").is_empty());
+    assert!(comment_lines("ruby", "puts \"#{x} #\"\n").is_empty());
+    assert_eq!(comment_lines("lua", "x = 1 -- note\n").len(), 1);
+    assert!(comment_lines("lua", "print('--')\n").is_empty());
+    assert_eq!(comment_lines("haskell", "main = pure () -- note\n").len(), 1);
+    assert!(comment_lines("haskell", "{-# LANGUAGE OverloadedStrings #-}\nx = \"--\"\n").is_empty());
+    assert_eq!(comment_lines("ocaml", "let x = 1 (* note *)\n").len(), 1);
+    assert!(comment_lines("ocaml", "let s = \"(*\"\n").is_empty());
+    assert_eq!(comment_lines("fortran", "x = 1 ! note\n").len(), 1);
+    assert!(comment_lines("fortran", "print *, 'a!b'\n").is_empty());
+    assert_eq!(comment_lines("pascal", "{ note }\n").len(), 1);
+    assert_eq!(comment_lines("pascal", "x := 1; // note\n").len(), 1);
+    assert!(comment_lines("pascal", "{$mode delphi}\nWriteLn('{x}');\n").is_empty());
+    assert_eq!(comment_lines("node", "const x = 1; // note\n").len(), 1);
+    assert!(comment_lines("node", "const css = 'a // b';\n").is_empty());
+    assert!(comment_lines("go", "x := `a // b`\n").is_empty());
+    assert_eq!(comment_lines("c", "char q = '\"'; // note\n").len(), 1);
+    assert!(comment_lines("c", "char q = '\"'; char s = '\\'';\n").is_empty());
+    assert_eq!(comment_lines("d", "auto x = 1; /+ note +/\n").len(), 1);
+    assert_eq!(comment_lines("lua", "--[[ note ]]\n").len(), 1);
+}
+
+#[test]
+fn every_example_of_the_first_page_has_a_program_in_every_language_of_the_picker() {
+    let programs = index_programs();
+    assert!(programs.len() >= 25 * 7, "only {} programs", programs.len());
+    let mut bad = Vec::new();
+    for p in &programs {
+        match (&p.path, &p.text) {
+            (None, _) => bad.push(format!("{}/{}: api.json names no file", p.lang, p.example)),
+            (Some(path), None) => bad.push(format!("{}/{}: {path} is not there", p.lang, p.example)),
+            (Some(path), Some(text)) if text.trim().is_empty() => bad.push(format!("{}/{}: {path} is empty", p.lang, p.example)),
+            _ => {}
+        }
+    }
+    assert!(bad.is_empty(), "{} programs missing:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn no_program_of_the_first_page_has_a_comment() {
+    let mut bad = Vec::new();
+    for p in index_programs() {
+        for (n, line) in comment_lines(p.lang, p.text.as_deref().unwrap_or("")) {
+            bad.push(format!("{}/{}: line {n}: {line}", p.lang, p.example));
+        }
+    }
+    assert!(bad.is_empty(), "{} lines with a comment:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn no_program_of_the_first_page_is_wider_than_the_code_box_or_ends_a_line_with_a_blank() {
+    let mut bad = Vec::new();
+    for p in index_programs() {
+        let text = p.text.as_deref().unwrap_or("");
+        for (n, line) in text.lines().enumerate() {
+            let width = line.replace('\t', "    ").chars().count();
+            if width > CODE_WIDTH {
+                bad.push(format!("{}/{}: line {} has {width} columns", p.lang, p.example, n + 1));
+            }
+            if line.ends_with(' ') || line.ends_with('\t') {
+                bad.push(format!("{}/{}: line {} ends with a blank", p.lang, p.example, n + 1));
+            }
+            if p.lang != "go" && line.starts_with('\t') {
+                bad.push(format!("{}/{}: line {} starts with a tab", p.lang, p.example, n + 1));
+            }
+        }
+        if let Some(edge) = blank_edge(text) {
+            bad.push(format!("{}/{}: the file {edge}", p.lang, p.example));
+        }
+    }
+    assert!(bad.is_empty(), "{} lines:\n{}", bad.len(), bad.join("\n"));
+}
