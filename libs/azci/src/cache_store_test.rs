@@ -507,7 +507,7 @@ fn a_file_over_the_cap_is_named_with_its_crate_and_size_and_not_sent() {
     // a cap of 100 000 plain bytes for one file, lowered with the setting
     let dry = m.ok(&fake, READ, &["--dry", "--max-file-bytes", "100000"]);
     eprintln!("{}", dry.join("\n"));
-    assert!(dry.iter().any(|l| l.contains("skip    heavy 1.0.0") && l.contains("libheavy.rlib of heavy 1.0.0 is 300000 plain bytes (0.3 MB), at most 100000 for one file (lowered with --max-file-bytes)")), "{dry:?}");
+    assert!(dry.iter().any(|l| l.contains("skip    heavy 1.0.0") && l.contains("libheavy.rlib of heavy 1.0.0 is 300000 plain bytes (0.3 MiB), at most 100000 for one file (lowered with --max-file-bytes)")), "{dry:?}");
     assert!(has(&dry, "send    light 1.0.0"));
     // without the setting the cap is a gigabyte and the file goes
     let dry = m.ok(&fake, READ, &["--dry"]);
