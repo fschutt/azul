@@ -25,7 +25,8 @@
 //! content-type<TAB>path`.
 
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -33,6 +34,11 @@ use std::{
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
+use crate::{
+    edge::{Dress, Rules, IMMUTABLE, REVALIDATE},
+    http::encode_path,
+    limits::Limits,
+};
 use azlin_sdt::{
     limits::Limits as SdtLimits,
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
@@ -56,6 +62,8 @@ pub const MAX_INDEX_BYTES: u64 = 512 * 1024 * 1024;
 /// numbers and a flag (about 80 bytes), the table entry a string and a number (about 48 bytes), and each string
 /// allocation rounds up.
 pub const ROW_MEMORY_BYTES: u64 = 192;
+/// What the tag of a file costs in memory: 16 bytes in base64url.
+pub const ETAG_BYTES: usize = 22;
 /// The index names of a site that names none.
 pub static DEFAULT_INDEX: [&str; 1] = ["index.html"];
 
@@ -102,6 +110,19 @@ impl Encoding {
     }
 }
 
+/// The largest body of a file that is kept ready in memory without its copies: a larger one is read from the disk when it is asked for.
+pub const PIN_FILE_BYTES: u64 = 1024 * 1024;
+/// A file this small is kept ready in memory also when it has a br or gzip copy (a browser takes the copy, a tool takes the file).
+pub const PIN_SMALL_BYTES: u64 = 16 * 1024;
+
+/// The bodies of one file that are kept in memory: its bytes, and the bytes of its br copy and of its gzip copy.
+#[derive(Clone, Debug, Default)]
+pub struct Pinned {
+    pub identity: Option<Arc<[u8]>>,
+    pub br: Option<Arc<[u8]>>,
+    pub gzip: Option<Arc<[u8]>>,
+}
+
 /// What a request path is.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found<'a> {
@@ -112,7 +133,22 @@ pub enum Found<'a> {
     Missing(Option<&'a SiteFile>),
 }
 
-/// One decoded version.
+/// How a request is answered once the rules of the version have been applied.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route<'a> {
+    /// A file of the version, with the status of the answer: 200, or 404 for the page of a missing path.
+    File { file: &'a SiteFile, status: u16 },
+    /// Another address: a folder written without its closing `/` (301), or a redirect of the rules.
+    Redirect { to: String, status: u16 },
+    /// A path the version refuses to give (403), with the page that the version names for it.
+    Denied(Option<&'a SiteFile>),
+    /// Nothing, and no page of the site for it.
+    Missing,
+}
+
+/// One decoded version, ready to answer requests: the table of its files, the rules of its `sdt.toml`, the headers that go with
+/// each file, and the bodies that fit in the memory it was given. It is never changed after it is loaded, so a request that took
+/// it (an `Arc`) keeps one version to its end whatever is switched meanwhile.
 #[derive(Clone, Debug)]
 pub struct Site {
     dir: PathBuf,
@@ -125,8 +161,15 @@ pub struct Site {
     pub index: Vec<String>,
     /// What `sdt.toml` of the version says (the routes, the headers, the cache rules); `None` for a version of the first form.
     pub meta: Option<Arc<SiteMeta>>,
+    /// What the rules of `sdt.toml` say; `None` for a version of the first form.
+    rules: Option<Arc<Rules>>,
     files: Vec<SiteFile>,
     by_path: HashMap<String, usize>,
+    /// The headers of each file for a request at its own address, made when the version was loaded (the same order as `files`).
+    dressed: Vec<Dress>,
+    /// The bodies that are kept in memory (the same order as `files`).
+    pinned: Vec<Pinned>,
+    pinned_bytes: u64,
 }
 
 /// What a decode wrote.
@@ -236,15 +279,27 @@ impl Site {
     /// A config failure (78) for a folder that is not what `decode` writes, a file that is missing, of another size or not the bytes
     /// that were signed (a version that a crash cut short, or that the disk changed), and (74) for a file that cannot be read.
     pub fn load(dir: &Path) -> Result<Site, Failure> {
+        Site::load_with(dir, None)
+    }
+
+    /// [`Site::load`], and the bodies of the files are kept in memory as far as `limits` allow (see [`Limits::pin_bytes`]), in the
+    /// order of the files of the version: a file of at most 1 MiB, and its br and gzip copies. A file of more than 16 KiB that
+    /// has a copy is kept by its copies only (a browser takes a copy). A body that does not fit is read from the folder when a
+    /// request asks for it. `None` keeps none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Site::load`].
+    pub fn load_with(dir: &Path, limits: Option<&Limits>) -> Result<Site, Failure> {
         if dir.join(COMPLETE_FILE).exists() {
-            Site::load_zip(dir)
+            Site::load_zip(dir, limits)
         } else {
             Site::load_first(dir)
         }
     }
 
     /// The version of the zip form in `dir`, with every file and every copy compared with the digest that `sdt.toml` lists.
-    fn load_zip(dir: &Path) -> Result<Site, Failure> {
+    fn load_zip(dir: &Path, pin: Option<&Limits>) -> Result<Site, Failure> {
         let bad = |why: String| Failure::config("site-index", format!("{}: {why}", dir.display()));
         let limits = SdtLimits::hard();
         let meta_bytes = azdrive_cli::tools::perm::read_capped(&dir.join(META_FILE), limits.meta_bytes as u64)?;
@@ -259,7 +314,10 @@ impl Site {
         }
         let site_id = unhex::<16>(&generated.site_id).ok_or_else(|| bad("the site id is no id".to_string()))?;
         let signer = unhex::<32>(&generated.publisher).ok_or_else(|| bad("the publisher is no key".to_string()))?;
-        let check = |path: &Path, listed: &str, size: u64| -> Result<(), Failure> {
+        // What is read to compare the digest is kept, when it is to be kept, so that no file is read twice.
+        let table = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
+        let pin_bytes = pin.map_or(0, |limits| limits.pin_bytes(table));
+        let check = |path: &Path, listed: &str, size: u64| -> Result<Vec<u8>, Failure> {
             let bytes = azdrive_cli::tools::perm::read_capped(path, size.max(1) + 1).map_err(|failure| if failure.exit == exit::REFUSED { bad(format!("{} is not there", path.display())) } else { failure })?;
             if bytes.len() as u64 != size {
                 return Err(bad(format!("{} is not the size it had when the version was made", path.display())));
@@ -267,16 +325,29 @@ impl Site {
             if digest_of(suite, &bytes) != listed {
                 return Err(bad(format!("{} is not the bytes that were signed (its digest differs from [files])", path.display())));
             }
-            Ok(())
+            Ok(bytes)
         };
+        let with_copy: HashSet<&str> = generated.files.iter().filter_map(|(name, _)| name.strip_prefix("variants/")).filter_map(|rest| rest.split_once('/').map(|(_, path)| path)).collect();
         let mut files: Vec<SiteFile> = Vec::new();
+        let mut pinned: Vec<Pinned> = Vec::new();
+        let mut used: u64 = 0;
+        let mut keep = |size: u64, wanted: bool| -> bool {
+            let fits = wanted && used.saturating_add(size) <= pin_bytes;
+            if fits {
+                used += size;
+            }
+            fits
+        };
         let mut by_name: HashMap<&str, usize> = HashMap::new();
         for (name, digest) in &generated.files {
             if let Some(path) = name.strip_prefix("files") {
                 let number = files.len();
                 let size = fs::metadata(dir.join("f").join(number.to_string())).map_err(|error| io(&dir.join("f").join(number.to_string()), &error))?.len();
-                check(&dir.join("f").join(number.to_string()), digest, size)?;
+                let bytes = check(&dir.join("f").join(number.to_string()), digest, size)?;
                 let etag = unhex::<32>(digest.strip_prefix("sha256-").unwrap_or(digest)).map_or_else(|| digest.clone(), |hash| base64url(&hash[..16]));
+                let wanted = size <= PIN_FILE_BYTES && (size <= PIN_SMALL_BYTES || !with_copy.contains(path.strip_prefix('/').unwrap_or(path)));
+                let identity = keep(size, wanted).then(|| Arc::<[u8]>::from(bytes));
+                pinned.push(Pinned { identity, br: None, gzip: None });
                 files.push(SiteFile { number, size, etag, immutable: false, content_type: type_of(&meta.types, path), path: path.strip_prefix('/').unwrap_or(path).to_string(), br: None, gzip: None });
                 by_name.insert(path, number);
             } else if let Some(rest) = name.strip_prefix("variants/") {
@@ -290,11 +361,14 @@ impl Site {
                 };
                 let at = dir.join("v").join(folder).join(number.to_string());
                 let size = fs::metadata(&at).map_err(|error| io(&at, &error))?.len();
-                check(&at, digest, size)?;
+                let bytes = check(&at, digest, size)?;
+                let copy = keep(size, true).then(|| Arc::<[u8]>::from(bytes));
                 if folder == "br" {
                     files[number].br = Some(size);
+                    pinned[number].br = copy;
                 } else {
                     files[number].gzip = Some(size);
+                    pinned[number].gzip = copy;
                 }
             }
         }
@@ -304,7 +378,9 @@ impl Site {
         }
         let index = if meta.routes.index.is_empty() { DEFAULT_INDEX.iter().map(|name| (*name).to_string()).collect() } else { meta.routes.index.clone() };
         let not_found = Some(meta.routes.not_found.strip_prefix('/').unwrap_or(&meta.routes.not_found).to_string());
-        Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), files, by_path })
+        let rules = Rules::of(&meta);
+        let dressed: Vec<Dress> = files.iter().map(|file| rules.dress(&format!("/{}", file.path), &file.path)).collect();
+        Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), rules: Some(Arc::new(rules)), files, by_path, dressed, pinned, pinned_bytes: used })
     }
 
     /// The version of the first form in `dir`: its index, with every file it names there and of its size.
@@ -374,13 +450,44 @@ impl Site {
                 Err(error) => return Err(io(&on_disk, &error)),
             }
         }
-        Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, files, by_path })
+        let dressed = files.iter().map(|file| Dress { cache_control: if file.immutable { IMMUTABLE } else { REVALIDATE }.to_string(), extra: Vec::new() }).collect();
+        let pinned = vec![Pinned::default(); files.len()];
+        Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, rules: None, files, by_path, dressed, pinned, pinned_bytes: 0 })
     }
 
     /// The memory the index of this version holds (see [`index_memory`]).
     #[must_use]
     pub fn memory_bytes(&self) -> u64 {
         index_memory(self.files.iter().map(|file| (file.path.len(), file.content_type.len(), file.etag.len())))
+    }
+
+    /// The bytes of bodies that this version keeps in memory.
+    #[must_use]
+    pub fn pinned_bytes(&self) -> u64 {
+        self.pinned_bytes
+    }
+
+    /// The bodies of `file` that are kept in memory.
+    #[must_use]
+    pub fn pinned(&self, file: &SiteFile) -> &Pinned {
+        &self.pinned[file.number]
+    }
+
+    /// The headers for an answer with `file` to a request for `request_path`: the ones made at the load when the request is for the
+    /// address of the file, else made now by the rules of the version.
+    #[must_use]
+    pub fn dress(&self, file: &SiteFile, request_path: &str) -> Cow<'_, Dress> {
+        let own = request_path.len() == file.path.len() + 1 && request_path.starts_with('/') && request_path[1..] == file.path;
+        match (&self.rules, own) {
+            (Some(rules), false) => Cow::Owned(rules.dress(request_path, &file.path)),
+            _ => Cow::Borrowed(&self.dressed[file.number]),
+        }
+    }
+
+    /// The headers that every answer of this version carries, also one that has no file.
+    #[must_use]
+    pub fn always(&self) -> &[(String, String)] {
+        self.rules.as_ref().map_or(&[], |rules| rules.always())
     }
 
     #[must_use]
@@ -409,6 +516,48 @@ impl Site {
             return Found::Redirect(format!("/{relative}/"));
         }
         Found::Missing(self.not_found.as_deref().and_then(|page| self.get(page)))
+    }
+
+    /// How a request for `request_path` (decoded, starting with `/`) with `query` is answered: the rules of the version first
+    /// (what is denied, a redirect, a rewrite that has no condition), then its files and their folders, then a rewrite that
+    /// applies when no file is there, then the page for a missing path.
+    #[must_use]
+    pub fn route(&self, request_path: &str, query: Option<&str>) -> Route<'_> {
+        let rules = self.rules.as_deref();
+        if let Some(rules) = rules.filter(|rules| rules.has_first_rules()) {
+            if rules.denies(request_path) {
+                return Route::Denied(rules.error_403.as_deref().and_then(|page| self.get(page)));
+            }
+            if let Some((to, status)) = rules.redirect(request_path, query) {
+                return Route::Redirect { to, status };
+            }
+            if let Some(file) = rules.rewrites(request_path, false).find_map(|to| self.resolve(&to)) {
+                return Route::File { file, status: 200 };
+            }
+        }
+        match self.find(request_path) {
+            Found::File(file) => Route::File { file, status: 200 },
+            Found::Redirect(to) => Route::Redirect { to: encode_path(&to), status: 301 },
+            Found::Missing(page) => {
+                if let Some(file) = rules.and_then(|rules| rules.rewrites(request_path, true).find_map(|to| self.resolve(&to))) {
+                    return Route::File { file, status: 200 };
+                }
+                match page {
+                    Some(file) => Route::File { file, status: 404 },
+                    None => Route::Missing,
+                }
+            }
+        }
+    }
+
+    /// The file a rule names: the file at that path, or the index of that folder.
+    fn resolve(&self, target: &str) -> Option<&SiteFile> {
+        let relative = target.trim_start_matches('/');
+        if relative.is_empty() || relative.ends_with('/') {
+            self.index.iter().find_map(|name| self.get(&format!("{relative}{name}")))
+        } else {
+            self.get(relative).or_else(|| self.index.iter().find_map(|name| self.get(&format!("{relative}/{name}"))))
+        }
     }
 
     /// The file on disk.

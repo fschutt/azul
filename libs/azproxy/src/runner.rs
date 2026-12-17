@@ -60,7 +60,7 @@ impl Runner<'_> {
         if live.as_ref().is_some_and(|site| site.dir().file_name() == dir.file_name()) {
             return;
         }
-        if let Ok(site) = Site::load(&dir) {
+        if let Ok(site) = Site::load_with(&dir, Some(self.limits)) {
             let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
             let _ = status.save(self.store);
             self.shared.set(site);

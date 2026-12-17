@@ -1,0 +1,104 @@
+use azlin_sdt::{
+    app::Declared,
+    sitemeta::{self, Mode, Options},
+    Limits as SdtLimits,
+};
+
+use super::*;
+use crate::fixtures::{authored, PROGRAM};
+
+fn rules_of(more: &str) -> Rules {
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let meta = sitemeta::parse(&authored(more), &options, &SdtLimits::default()).unwrap();
+    Rules::of(&meta)
+}
+
+#[test]
+fn a_cache_rule_is_written_as_the_header_it_stands_for() {
+    let rule = |ttl: u64, immutable: bool, revalidate: bool, swr: Option<u64>, sie: Option<u64>| CacheRule { pattern: "/*".to_string(), ttl, immutable, revalidate, stale_while_revalidate: swr, stale_if_error: sie };
+    assert_eq!(render_cache(&rule(31_536_000, true, false, None, None)), "public, max-age=31536000, immutable");
+    assert_eq!(render_cache(&rule(3600, false, true, None, None)), "public, max-age=3600, must-revalidate");
+    assert_eq!(render_cache(&rule(60, false, false, Some(30), Some(86_400))), "public, max-age=60, stale-while-revalidate=30, stale-if-error=86400");
+    assert_eq!(render_cache(&rule(0, false, true, None, None)), "no-cache, must-revalidate");
+}
+
+#[test]
+fn a_denied_path_is_the_one_a_rule_names() {
+    // `deny` is a rule of a site that has an app (kind = "wasix"); the rules are read from the table, whatever kind wrote it.
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
+    meta.routes.deny = vec!["/.git*".to_string(), "/private/*".to_string()];
+    meta.routes.error_403 = Some("/403.html".to_string());
+    let rules = Rules::of(&meta);
+    assert!(rules.denies("/.git/config") && rules.denies("/.gitignore") && rules.denies("/private/a.txt"));
+    assert!(!rules.denies("/index.html") && !rules.denies("/public/a.txt"));
+    assert_eq!(rules.error_403.as_deref(), Some("403.html"));
+    assert!(rules.has_first_rules());
+    assert!(!rules_of("").has_first_rules());
+}
+
+#[test]
+fn a_redirect_fills_in_the_star_and_the_names_and_keeps_the_query() {
+    let rules = rules_of("\n[[redirect]]\nfrom = \"/old/*\"\nto = \"/new/*\"\nstatus = 301\n\n[[redirect]]\nfrom = \"/blog/:slug\"\nto = \"/posts/:slug/\"\nstatus = 308\n\n[[redirect]]\nfrom = \"/away\"\nto = \"https://other.example.org/\"\nstatus = 302\n");
+    assert_eq!(rules.redirect("/old/a/b.html", None), Some(("/new/a/b.html".to_string(), 301)));
+    assert_eq!(rules.redirect("/old/a", Some("x=1")), Some(("/new/a?x=1".to_string(), 301)));
+    assert_eq!(rules.redirect("/blog/hello", None), Some(("/posts/hello/".to_string(), 308)));
+    assert_eq!(rules.redirect("/away", None), Some(("https://other.example.org/".to_string(), 302)));
+    assert_eq!(rules.redirect("/elsewhere", None), None);
+    // What came from the request is written as %XX where it must be.
+    assert_eq!(rules.redirect("/old/a b", None).unwrap().0, "/new/a%20b");
+}
+
+#[test]
+fn a_redirect_never_starts_with_two_slashes_whatever_the_request_was() {
+    let rules = rules_of("\n[[redirect]]\nfrom = \"/go/*\"\nto = \"/*\"\nstatus = 302\n");
+    // `/go//evil.example/x` has the star `/evil.example/x`: put in `/*` it would be `//evil.example/x`, another host.
+    assert_eq!(rules.redirect("/go//evil.example/x", None).unwrap().0, "/evil.example/x");
+    assert!(rules.redirect("/go/\\evil.example", None).unwrap().0.starts_with("/%5C"));
+    assert_eq!(rules.redirect("/go/a", None).unwrap().0, "/a");
+}
+
+#[test]
+fn a_rewrite_is_first_or_only_when_no_file_is_there() {
+    let rules = rules_of("\n[[rewrite]]\nfrom = \"/app/*\"\nto = \"/shell.html\"\nonly_if_missing = false\n\n[[rewrite]]\nfrom = \"/user/:id\"\nto = \"/user.html\"\nonly_if_missing = true\n\n[[rewrite]]\nfrom = \"/*\"\nto = \"/index.html\"\nonly_if_missing = true\n");
+    assert_eq!(rules.rewrites("/app/x", false).collect::<Vec<_>>(), ["/shell.html"]);
+    assert_eq!(rules.rewrites("/user/42", true).collect::<Vec<_>>(), ["/user.html", "/index.html"], "the rules apply in the order they are written");
+    assert_eq!(rules.rewrites("/other", true).collect::<Vec<_>>(), ["/index.html"]);
+    assert_eq!(rules.rewrites("/other", false).count(), 0);
+    assert!(rules.has_first_rules());
+}
+
+#[test]
+fn the_cache_policy_is_the_first_rule_then_the_name_then_no_cache() {
+    let rules = rules_of("\n[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n\n[[cache]]\nmatch = \"*.png\"\nttl = \"1d\"\n\n[optimize]\nhashed_names = \"detect\"\n");
+    assert_eq!(rules.dress("/assets/app.js", "assets/app.js").cache_control, "public, max-age=31536000, immutable");
+    assert_eq!(rules.dress("/logo.png", "logo.png").cache_control, "public, max-age=86400");
+    assert_eq!(rules.dress("/chunk.3f9c1e2a7b.js", "chunk.3f9c1e2a7b.js").cache_control, IMMUTABLE, "a name that carries its hash is kept for a year");
+    assert_eq!(rules.dress("/index.html", "index.html").cache_control, REVALIDATE);
+    let off = rules_of("\n[optimize]\nhashed_names = \"off\"\n");
+    assert_eq!(off.dress("/chunk.3f9c1e2a7b.js", "chunk.3f9c1e2a7b.js").cache_control, REVALIDATE);
+}
+
+#[test]
+fn header_rules_apply_in_order_and_a_later_one_replaces_an_earlier_one() {
+    let rules = rules_of("\n[[header]]\nmatch = \"/*\"\nset = { Referrer-Policy = \"same-origin\", X-Robots-Tag = \"all\" }\n\n[[header]]\nmatch = \"/docs/*\"\nset = { X-Robots-Tag = \"noindex\", Cache-Control = \"public, max-age=5\" }\n");
+    let page = rules.dress("/docs/a.html", "docs/a.html");
+    assert_eq!(page.cache_control, "public, max-age=5", "a rule for Cache-Control replaces the cache policy");
+    assert_eq!(page.extra, [("Referrer-Policy".to_string(), "same-origin".to_string()), ("X-Robots-Tag".to_string(), "noindex".to_string())]);
+    let other = rules.dress("/a.html", "a.html");
+    assert_eq!(other.extra, [("Referrer-Policy".to_string(), "same-origin".to_string()), ("X-Robots-Tag".to_string(), "all".to_string())]);
+    assert_eq!(other.cache_control, REVALIDATE);
+}
+
+#[test]
+fn an_app_that_needs_isolation_gets_the_two_headers_on_every_answer() {
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
+    assert!(Rules::of(&meta).always().is_empty(), "a site that asks for no isolation gets no header for it");
+    meta.client = Some(Declared { app: None, runtimes: Vec::new(), requires: vec!["opfs".to_string()] });
+    assert!(Rules::of(&meta).always().is_empty(), "the other words are features of the browser, and the proxy adds no header for them");
+    meta.client = Some(Declared { app: None, runtimes: Vec::new(), requires: vec!["opfs".to_string(), ISOLATION_WORD.to_string()] });
+    let rules = Rules::of(&meta);
+    assert_eq!(rules.always(), [("Cross-Origin-Opener-Policy".to_string(), "same-origin".to_string()), ("Cross-Origin-Embedder-Policy".to_string(), "require-corp".to_string())]);
+    assert_eq!(rules.dress("/", "index.html").extra.len(), 2);
+}

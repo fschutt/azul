@@ -41,9 +41,10 @@ use crate::{
     migrate,
     pull::Puller,
     runner::Runner,
-    server::{Clock, Mode, Server, Shared, Stop},
+    server::{Clock, Mode, Server, Shared, Stop, Watch},
     site::Site,
     sites::Sites,
+    status::{Connections, MOST_ADDRESSES},
     store::Store,
     tls::{self, Certificates, Policy},
 };
@@ -91,7 +92,7 @@ impl Fleet {
             log(&format!("{host}: not served: {}", failure.message));
             return None;
         }
-        let site = load_current(&store, &mut |line| log(&format!("{host}: {line}")));
+        let site = load_current(&store, &self.limits, &mut |line| log(&format!("{host}: {line}")));
         match &site {
             Some(site) => log(&format!("{host}: live at the start: version {} ({} files)", site.version, site.files().len())),
             None => log(&format!("{host}: no live version at the start")),
@@ -157,10 +158,26 @@ pub struct Started {
     pub redirect_addr: Option<SocketAddr>,
     pub fleet: Fleet,
     stops: Vec<Stop>,
+    watches: Vec<Watch>,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl Started {
+    /// The connections that every listener has open at `now`: how many, and the addresses that hold the most.
+    #[must_use]
+    pub fn connections(&self, now: u64) -> Connections {
+        let mut held: BTreeMap<String, usize> = BTreeMap::new();
+        for watch in &self.watches {
+            for (address, count) in watch.addresses() {
+                *held.entry(address).or_insert(0) += count;
+            }
+        }
+        let mut addresses: Vec<(String, usize)> = held.into_iter().collect();
+        addresses.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        addresses.truncate(MOST_ADDRESSES);
+        Connections { checked: now, open: self.watches.iter().map(Watch::open).sum(), addresses }
+    }
+
     /// Stops the listeners and waits for them.
     pub fn stop(self) {
         for stop in &self.stops {
@@ -174,9 +191,9 @@ impl Started {
 
 /// The live version of a state folder: the one `state/current` names. A version that cannot be loaded is left
 /// out, with a line for the log, and the proxy waits for the next look.
-pub fn load_current(store: &Store, log: &mut dyn FnMut(&str)) -> Option<Site> {
+pub fn load_current(store: &Store, limits: &Limits, log: &mut dyn FnMut(&str)) -> Option<Site> {
     match store.current() {
-        Ok(Some(dir)) => match Site::load(&dir) {
+        Ok(Some(dir)) => match Site::load_with(&dir, Some(limits)) {
             Ok(site) => Some(site),
             Err(failure) => {
                 log(&format!("the live version in {} cannot be loaded and is left out: {}", dir.display(), failure.message));
@@ -233,11 +250,12 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
         }
     }
     let stops: Vec<Stop> = servers.iter().map(Server::stop_handle).collect();
+    let watches: Vec<Watch> = servers.iter().map(Server::watch).collect();
     let mut threads = Vec::new();
     for server in servers {
         threads.push(thread::Builder::new().name("azproxy-listener".to_string()).spawn(move || server.run()).map_err(|error| Failure::io("the listener thread", &error))?);
     }
-    Ok(Started { addr, https_addr, redirect_addr, fleet, stops, threads })
+    Ok(Started { addr, https_addr, redirect_addr, fleet, stops, watches, threads })
 }
 
 /// Serves until `stop` is set: the listeners in threads, one thread for each site that follows its place, and this
@@ -304,6 +322,12 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
+            // What `azproxy status` shows of the connections, every five seconds.
+            if ticks.is_multiple_of(50) {
+                if let Err(failure) = started.connections(clock()).save(store) {
+                    log(&format!("the count of the connections could not be written: {}", failure.message));
+                }
+            }
             if ticks.is_multiple_of(10) {
                 let (added, gone) = started.fleet.scan(log);
                 for run in gone {

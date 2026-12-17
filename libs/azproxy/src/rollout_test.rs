@@ -39,7 +39,7 @@ fn site(bench: &Bench, version: u64, page: &str) -> Arc<Site> {
 }
 
 fn request(query: Option<&str>) -> http::Request {
-    http::Request { method: http::Method::Get, path: "/".to_string(), if_none_match: None, host: None, query: query.map(str::to_string) }
+    http::Request { path: "/".to_string(), query: query.map(str::to_string), ..http::Request::default() }
 }
 
 fn extras(cookie: Option<&str>, agent: &str) -> http::Extras {

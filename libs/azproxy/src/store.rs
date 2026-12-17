@@ -209,6 +209,12 @@ impl Store {
         self.tls_dir().join("bundle.pem")
     }
 
+    /// The connections that are open, as the listeners last counted them (`state/connections.txt`).
+    #[must_use]
+    pub fn connections_file(&self) -> PathBuf {
+        self.state_dir().join("connections.txt")
+    }
+
     #[must_use]
     pub fn seen_file(&self) -> PathBuf {
         self.state_dir().join("seen.txt")

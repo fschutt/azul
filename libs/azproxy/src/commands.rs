@@ -195,6 +195,10 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     }
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
+    if let Some(count) = crate::status::Connections::load_fresh(proxy, now) {
+        let busiest = count.addresses.first().map_or_else(String::new, |(address, held)| format!("; the address with the most is {address} with {held} (at most {} for one address, setting per-address)", limits.per_address));
+        say(out, &format!("connections   {} open now (at most {} for each listener, setting connections){busiest}", count.open, limits.connections))?;
+    }
     if crate::migrate::has_old_layout(proxy) {
         say(out, "old layout    this folder has the files of the first version: the proxy moves them into sites/<host of the certificate> when it starts")?;
     }

@@ -37,6 +37,7 @@ fn sites_with(pages: &[(&str, Arc<Shared>)]) -> Arc<Sites> {
 struct Running {
     addr: SocketAddr,
     stop: Stop,
+    watch: Watch,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -48,8 +49,8 @@ impl Running {
     fn start_sites(sites: Arc<Sites>, limits: Limits) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
         let server = Server::bind("127.0.0.1", 0, sites, limits, clock).unwrap();
-        let (addr, stop) = (server.addr(), server.stop_handle());
-        Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
+        let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
+        Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) }
     }
 
     fn finish(mut self) {
@@ -231,8 +232,8 @@ mod https {
         let clock: Clock = Arc::new(|| 784_111_777);
         let config = tls::server_config(Arc::clone(certificates), Policy::Hybrid).unwrap();
         let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates: Arc::clone(certificates) }, sites, limits, clock).unwrap();
-        let (addr, stop) = (server.addr(), server.stop_handle());
-        Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
+        let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
+        Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) }
     }
 
     fn redirecting(sites: Arc<Sites>, certificates: &Arc<Certificates>, https_port: u16) -> Running {
@@ -243,8 +244,8 @@ mod https {
         let clock: Clock = Arc::new(|| 784_111_777);
         let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates), acme };
         let server = Server::bind_mode("127.0.0.1", 0, mode, sites, Limits::default(), clock).unwrap();
-        let (addr, stop) = (server.addr(), server.stop_handle());
-        Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
+        let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
+        Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) }
     }
 
     fn client(pki: &pki::Pki) -> Arc<ClientConfig> {
@@ -685,4 +686,125 @@ fn a_staged_site_with_nothing_released_says_so_and_a_site_in_the_mode_auto_says_
     let answer = talk(auto.addr, b"GET / HTTP/1.1\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 503 ") && !answer.contains("released"), "{answer}");
     auto.finish();
+}
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+#[test]
+fn an_address_is_counted_as_itself_when_it_is_ipv4_and_by_its_64_block_when_it_is_ipv6() {
+    assert_eq!(address_key(ip("203.0.113.7")), ip("203.0.113.7"));
+    assert_eq!(address_key(ip("::ffff:203.0.113.7")), ip("203.0.113.7"), "an IPv4 client that reached an IPv6 socket is the IPv4 address");
+    assert_eq!(address_key(ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd")), ip("2001:db8:1:2::"));
+    assert_eq!(address_text(ip("203.0.113.7")), "203.0.113.7");
+    assert_eq!(address_text(ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd")), "2001:db8:1:2::/64");
+}
+
+#[test]
+fn an_address_has_at_most_so_many_connections_and_a_closed_one_gives_its_place_back() {
+    let counts = Arc::new(AddressCounts::default());
+    let first = AddressCounts::enter(&counts, ip("203.0.113.7"), 2).unwrap();
+    let second = AddressCounts::enter(&counts, ip("203.0.113.7"), 2).unwrap();
+    assert!(AddressCounts::enter(&counts, ip("203.0.113.7"), 2).is_none(), "the third of one address");
+    assert!(AddressCounts::enter(&counts, ip("127.0.0.2"), 2).is_some(), "another address is answered");
+    assert_eq!(counts.held(ip("203.0.113.7")), 2);
+    drop(first);
+    assert_eq!(counts.held(ip("203.0.113.7")), 1);
+    let third = AddressCounts::enter(&counts, ip("203.0.113.7"), 2).unwrap();
+    drop((second, third));
+    assert_eq!(counts.held(ip("203.0.113.7")), 0);
+    assert!(counts.all().iter().all(|(address, _)| *address != ip("203.0.113.7")), "an address with none open is not kept");
+}
+
+#[test]
+fn the_addresses_of_one_ipv6_block_share_their_connections_and_cannot_take_more_by_changing_the_end() {
+    let counts = Arc::new(AddressCounts::default());
+    let held: Vec<AddressSlot> = (0..3).map(|n| AddressCounts::enter(&counts, ip(&format!("2001:db8:1:2::{n:x}")), 3).unwrap()).collect();
+    assert!(AddressCounts::enter(&counts, ip("2001:db8:1:2:ffff::1"), 3).is_none());
+    assert!(AddressCounts::enter(&counts, ip("2001:db8:1:3::1"), 3).is_some(), "the next /64 block is another subscriber");
+    assert_eq!(counts.held(ip("2001:db8:1:2::99")), 3);
+    drop(held);
+}
+
+#[test]
+fn the_time_of_a_response_is_the_write_time_and_a_second_for_each_64_kib() {
+    assert_eq!(response_seconds(30, 0), 30);
+    assert_eq!(response_seconds(30, 65_535), 30);
+    assert_eq!(response_seconds(30, 65_536), 31);
+    assert_eq!(response_seconds(30, 10 * 1024 * 1024), 30 + 160);
+    assert_eq!(response_seconds(u64::MAX, u64::MAX), u64::MAX);
+}
+
+#[test]
+fn a_reader_that_takes_a_little_at_a_time_is_cut_off_at_the_deadline_of_the_whole_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let reader = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let (mut buffer, mut total) = ([0u8; 1024], 0usize);
+        while finished.try_recv().is_err() {
+            thread::sleep(Duration::from_millis(20));
+            if let Ok(count) = stream.read(&mut buffer) {
+                total += count;
+            }
+        }
+        total
+    });
+    let mut wire = Wire::Plain(TcpStream::connect(addr).unwrap());
+    let started = Instant::now();
+    // Each write may take five seconds, so a reader that never lets a write time out is not cut off by that; the deadline of the response is 700 ms.
+    let mut paced = Paced { wire: &mut wire, deadline: started + Duration::from_millis(700), each: Duration::from_secs(5) };
+    let result = paced.write_all(&vec![0u8; 64 * 1024 * 1024]);
+    let took = started.elapsed();
+    assert!(result.is_err(), "the body is far more than the sockets hold, and the reader takes about 50 KB a second");
+    assert!(took >= Duration::from_millis(600) && took < Duration::from_secs(4), "{took:?}");
+    done.send(()).unwrap();
+    let read = reader.join().unwrap();
+    assert!(read < 64 * 1024 * 1024, "{read} bytes were read");
+}
+
+#[test]
+fn a_write_that_starts_after_the_deadline_fails_at_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut wire = Wire::Plain(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+    let deadline = Instant::now().checked_sub(Duration::from_millis(1)).unwrap_or_else(Instant::now);
+    thread::sleep(Duration::from_millis(5));
+    let mut paced = Paced { wire: &mut wire, deadline, each: Duration::from_secs(30) };
+    assert_eq!(paced.write(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_again_when_one_closes() {
+    let limits = Limits { per_address: 2, ..Limits::default() };
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let running = Running::start(shared, limits);
+    let first = TcpStream::connect(running.addr).unwrap();
+    let second = TcpStream::connect(running.addr).unwrap();
+    // The listener takes the connections in the order they came, so the third is met when both are counted.
+    let refused = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address"), "{refused}");
+    // The refused connection leaves the count a moment after its answer was sent.
+    for _ in 0..50 {
+        if running.watch.open() == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!((running.watch.open(), running.watch.addresses()), (2, vec![("127.0.0.1".to_string(), 2)]));
+    drop(first);
+    let mut served = String::new();
+    for _ in 0..50 {
+        served = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+        if served.starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+    drop(second);
+    running.finish();
 }

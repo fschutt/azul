@@ -4,6 +4,10 @@
 //! The live version is [`Shared`]: a request takes the version that is live when it starts and keeps it to
 //! its end, so a switch to a newer version never cuts an answer in two.
 //!
+//! A response has a time of its own: [`Limits::write_seconds`] and one more second for each 64 KiB of the body, counted from the
+//! first byte, and the slot of the connection is free again when it has run out, whatever the client does with the bytes it takes.
+//! One address (an IPv6 address by its /64) has at most [`Limits::per_address`] connections at the same moment.
+//!
 //! A listener has one of three modes ([`Mode`]): plain HTTP (on this computer's own address only), HTTPS
 //! (the handshake runs under the same time cap as the head of the request, and every answer says
 //! `Strict-Transport-Security`), or the redirect (plain HTTP on a public address, which answers every request with
@@ -15,11 +19,12 @@
 //! `Host` of the request must be that same name.
 
 use std::{
+    collections::HashMap,
     io::{self, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
     thread,
     time::{Duration, Instant},
@@ -120,6 +125,8 @@ pub struct Server {
     limits: Limits,
     clock: Clock,
     active: Arc<AtomicUsize>,
+    /// The connections that are open, for each address.
+    per_address: Arc<AddressCounts>,
     /// The refused connections whose rest of a request is still being read and thrown away.
     draining: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -129,6 +136,135 @@ pub struct Server {
 const MOST_DRAINING: usize = 16;
 /// How much of what a refused client sent is read and thrown away.
 const DRAIN_BYTES: usize = 64 * 1024;
+
+/// The connections that are open now, for each address: an IPv4 address, or an IPv6 address by its /64 (a block of that size is
+/// what one subscriber gets, so a client cannot take every slot by changing the low half of its address).
+#[derive(Debug, Default)]
+pub struct AddressCounts {
+    open: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// One connection of an address; it counts until it is dropped.
+#[derive(Debug)]
+pub struct AddressSlot {
+    counts: Arc<AddressCounts>,
+    key: IpAddr,
+}
+
+/// The address a connection is counted under.
+#[must_use]
+pub fn address_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(octets.into())
+            }
+        },
+    }
+}
+
+/// An address as `azproxy status` writes it: an IPv4 address as it is, an IPv6 address as the /64 block it is counted under.
+#[must_use]
+pub fn address_text(ip: IpAddr) -> String {
+    match address_key(ip) {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("{v6}/64"),
+    }
+}
+
+/// What a listener counts, for the proxy to write into `azproxy status`.
+#[derive(Clone, Debug)]
+pub struct Watch {
+    active: Arc<AtomicUsize>,
+    per_address: Arc<AddressCounts>,
+}
+
+impl Watch {
+    /// The connections that are open now.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// The addresses that hold connections, with how many each (an IPv6 address by its /64).
+    #[must_use]
+    pub fn addresses(&self) -> Vec<(String, usize)> {
+        self.per_address.all().into_iter().map(|(ip, held)| (address_text(ip), held)).collect()
+    }
+}
+
+impl AddressCounts {
+    /// Counts one more connection of `ip`, or `None` when it has `most` already.
+    pub fn enter(counts: &Arc<AddressCounts>, ip: IpAddr, most: usize) -> Option<AddressSlot> {
+        let key = address_key(ip);
+        let mut open = counts.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = open.entry(key).or_insert(0);
+        if *held >= most {
+            return None;
+        }
+        *held += 1;
+        Some(AddressSlot { counts: Arc::clone(counts), key })
+    }
+
+    /// Every address that has a connection open, with how many.
+    #[must_use]
+    pub fn all(&self) -> Vec<(IpAddr, usize)> {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(ip, held)| (*ip, *held)).collect()
+    }
+
+    /// The connections of `ip` that are open now.
+    #[must_use]
+    pub fn held(&self, ip: IpAddr) -> usize {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&address_key(ip)).copied().unwrap_or(0)
+    }
+}
+
+impl Drop for AddressSlot {
+    fn drop(&mut self) {
+        let mut open = self.counts.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = open.get_mut(&self.key) {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                open.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// How many bytes one write call hands over at most, so that the time of the response is looked at between the pieces.
+const PIECE_BYTES: usize = 64 * 1024;
+/// The bytes of a body that each added second of the time of a response stands for.
+const BYTES_PER_SECOND: u64 = 64 * 1024;
+
+/// A writer that gives up when the time of the whole response has run out, and gives each write the time that is left (at most
+/// `write_seconds`).
+struct Paced<'a> {
+    wire: &'a mut Wire,
+    deadline: Instant,
+    each: Duration,
+}
+
+impl Write for Paced<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+        self.wire.set_write_timeout(left.min(self.each))?;
+        self.wire.write(&buf[..buf.len().min(PIECE_BYTES)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.wire.flush()
+    }
+}
+
+/// The time a response has: `write_seconds` and a second for each 64 KiB of the body.
+#[must_use]
+pub fn response_seconds(write_seconds: u64, body_bytes: u64) -> u64 {
+    write_seconds.saturating_add(body_bytes / BYTES_PER_SECOND)
+}
 
 /// Counts one connection while it lives.
 struct Slot(Arc<AtomicUsize>);
@@ -165,6 +301,14 @@ impl Wire {
                 }
             }
             Wire::Tls(stream) => stream.read_by(buf, deadline),
+        }
+    }
+
+    /// The time one write may take.
+    fn set_write_timeout(&mut self, time: Duration) -> io::Result<()> {
+        match self {
+            Wire::Plain(stream) => stream.set_write_timeout(Some(time)),
+            Wire::Tls(stream) => stream.socket().set_write_timeout(Some(time)),
         }
     }
 
@@ -321,7 +465,9 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
     if mode.is_tls() {
         http::add_hsts(&mut response);
     }
-    let _ = http::write_response(&mut wire, &response, site.as_deref());
+    let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
+    let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds) };
+    let _ = http::write_response(&mut paced, &response, site.as_deref());
     let _ = wire.flush();
     wire.finish();
     // Whatever else the client sent is read and dropped for a moment, so that closing does not reset the
@@ -380,7 +526,13 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+    }
+
+    /// The counts of this listener, which stay readable while it runs.
+    #[must_use]
+    pub fn watch(&self) -> Watch {
+        Watch { active: Arc::clone(&self.active), per_address: Arc::clone(&self.per_address) }
     }
 
     /// The address that is bound (the port that was chosen when `port` was 0).
@@ -405,9 +557,9 @@ impl Server {
     /// So the write side is shut down (the answer ends with a FIN), and what the client sent is read and thrown away for at
     /// most a second and 64 KiB, in a thread of its own, so that the accepting thread is never held up. At most
     /// [`MOST_DRAINING`] such threads run at once: past that the connection is closed at once, and a flood gets resets.
-    fn refuse(&self, stream: TcpStream) {
+    fn refuse(&self, stream: TcpStream, why: &str) {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let response = http::plain(503, "too many connections: try again", (self.clock)());
+        let response = http::plain(503, why, (self.clock)());
         let mut writer = &stream;
         let _ = http::write_response(&mut writer, &response, None);
         let _ = stream.shutdown(Shutdown::Write);
@@ -444,14 +596,28 @@ impl Server {
             if count > self.limits.connections {
                 // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
                 if !self.mode.is_tls() {
-                    self.refuse(stream);
+                    self.refuse(stream, "too many connections: try again");
                 }
                 drop(slot);
                 continue;
             }
+            let own = match stream.peer_addr().ok().map(|peer| peer.ip()) {
+                Some(ip) => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
+                    Some(held) => Some(held),
+                    None => {
+                        if !self.mode.is_tls() {
+                            self.refuse(stream, "too many connections from your address: finish the ones that are open, then try again");
+                        }
+                        drop(slot);
+                        continue;
+                    }
+                },
+                None => None,
+            };
             let (mode, sites, limits, clock) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock));
             let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
                 let _slot = slot;
+                let _own = own;
                 answer(stream, &mode, &sites, &limits, &clock);
             });
         }
@@ -461,3 +627,7 @@ impl Server {
 #[cfg(test)]
 #[path = "server_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "server_bench_test.rs"]
+mod edge_bench_tests;
