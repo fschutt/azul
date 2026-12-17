@@ -459,7 +459,7 @@ fn direct_over_ssh(login: &str, port: u16, key: Option<&str>) -> Result<(Direct,
         return Err(format!("there is no key file {}", key.display()));
     }
     let host = login.split_once('@').map_or(login, |(_, host)| host).to_string();
-    let node = Node { name: host.clone(), login: login.to_string(), port, key };
+    let node = Node { name: host.clone(), login: login.to_string(), port, key, control: None };
     let out = node.azci(&["network".to_string(), "--json".to_string()]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);

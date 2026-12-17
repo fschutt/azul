@@ -928,20 +928,16 @@ pub struct SshTransport {
 const MOST_ANSWER_BYTES: usize = (MOST_BLOB_BYTES as usize) + 16;
 
 /// The longest path of a Unix socket that every system takes (macOS: 104 bytes with the end 0).
-const LONGEST_SOCKET_PATH: usize = 103;
+pub(crate) const LONGEST_SOCKET_PATH: usize = 103;
 /// Letters ssh adds to the path of its control socket while it binds it: a dot and 16.
-const SSH_SOCKET_SUFFIX: usize = 17;
+pub(crate) const SSH_SOCKET_SUFFIX: usize = 17;
 
 impl SshTransport {
     /// The control socket of the node: a short name in the folder (`ssh` binds a socket to the path, and `%C` is 40 letters
     /// long, which a cache folder of a CI runner does not leave room for). `None` when even the short name does not fit: the
     /// requests then each make their own connection, slower and the same.
     fn control_path(&self) -> Option<PathBuf> {
-        let who = format!("{}\0{}\0{}", self.node.login, self.node.port, self.node.key.display());
-        let id = id_of(HashRole::Content, &[who.as_bytes()]);
-        let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
-        let path = self.control.join(format!("cm-{}", &hex[..hex.len().min(12)]));
-        (path.as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH).then_some(path)
+        self.node.control_path(&self.control)
     }
 }
 

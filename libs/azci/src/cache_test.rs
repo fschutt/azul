@@ -457,7 +457,7 @@ fn the_limit_is_a_tenth_of_the_disk_unless_it_is_set() {
 
 fn transport_in(control: &str, port: u16) -> SshTransport {
     SshTransport {
-        node: crate::node::Node { name: "a".to_string(), login: "runner@127.0.0.1".to_string(), port, key: PathBuf::from("/keys/id") },
+        node: crate::node::Node { name: "a".to_string(), login: "runner@127.0.0.1".to_string(), port, key: PathBuf::from("/keys/id"), control: None },
         control: PathBuf::from(control),
     }
 }

@@ -44,6 +44,7 @@ fn a_node_survives_its_text() {
         login: "me@127.0.0.1".to_string(),
         port: 5022,
         key: PathBuf::from("/home/me/a key=1"),
+        control: None,
     };
     assert_eq!(Node::parse("vm", &node.to_text()), Some(node));
     assert_eq!(Node::parse("vm", "port=1\n"), None);
@@ -113,6 +114,64 @@ fn a_node_file_with_a_login_that_ssh_reads_as_an_option_is_damaged_and_the_login
     let at = args.iter().position(|a| a == "me@box").unwrap();
     assert_eq!(args[at - 1], "--", "{args:?}");
     assert_eq!(args[at + 1], "true");
+}
+
+fn scratch(name: &str) -> Scratch {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-node-{name}-{}-{nanos}", std::process::id())))
+}
+
+fn node_in(control: Option<PathBuf>, port: u16) -> Node {
+    Node { name: "n".to_string(), login: "me@box".to_string(), port, key: PathBuf::from("/k"), control }
+}
+
+fn args_of(command: &Command) -> Vec<String> {
+    command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn the_commands_of_a_node_share_one_connection_when_the_name_of_the_socket_fits() {
+    let folder = Path::new("/home/me/.azlin/ci/ssh");
+    let options = node_in(None, 22).mux_options(folder);
+    assert_eq!(options.len(), 3, "{options:?}");
+    assert_eq!(options[0], "ControlMaster=auto");
+    assert!(options[1].starts_with("ControlPath=/home/me/.azlin/ci/ssh/cm-"), "{options:?}");
+    assert_eq!(options[2], "ControlPersist=60");
+    // the same node gives the same socket, another port another one
+    assert_eq!(node_in(None, 22).mux_options(folder), options);
+    assert_ne!(node_in(None, 2222).mux_options(folder), options);
+    // a folder that leaves no room for the name: every command makes its own connection
+    let deep = PathBuf::from(format!("/{}/ssh", "x".repeat(100)));
+    assert!(node_in(None, 22).mux_options(&deep).is_empty());
+}
+
+#[test]
+fn a_node_with_a_store_makes_the_folder_of_its_sockets_and_names_the_socket_in_the_command() {
+    let keep = scratch("mux-folder");
+    let folder = keep.to_path_buf().join("ssh");
+    let node = node_in(Some(folder.clone()), 22);
+    let args = args_of(&node.ssh("true"));
+    assert!(folder.is_dir(), "the folder of the sockets is made");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    let named = args.iter().any(|a| a.starts_with("ControlPath="));
+    assert_eq!(named, !node.mux_options(&folder).is_empty(), "{args:?}");
+    // a node without a store has no folder to name
+    assert!(!args_of(&node_in(None, 22).ssh("true")).iter().any(|a| a.starts_with("ControlPath=")));
+}
+
+#[test]
+fn a_caller_with_its_own_control_socket_keeps_it_and_the_node_adds_none() {
+    let keep = scratch("mux-own");
+    let node = node_in(Some(keep.to_path_buf().join("ssh")), 22);
+    let own = vec!["ControlPath=/own/socket".to_string(), "ControlMaster=auto".to_string()];
+    let args = args_of(&node.azci_with(&own, &["status".to_string()]));
+    let paths: Vec<&String> = args.iter().filter(|a| a.starts_with("ControlPath=")).collect();
+    assert_eq!(paths, ["ControlPath=/own/socket"], "{args:?}");
+    assert!(!keep.to_path_buf().join("ssh").exists(), "the folder of the node is left alone");
 }
 
 #[test]

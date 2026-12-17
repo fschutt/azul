@@ -10,7 +10,10 @@ use std::{
     thread,
 };
 
+use azul_crypto::hash::HashRole;
+
 use crate::{
+    cache::{id_of, LONGEST_SOCKET_PATH, SSH_SOCKET_SUFFIX},
     github,
     clock::now_ms,
     job::{Spec, Status, Store},
@@ -30,6 +33,9 @@ pub struct Node {
     pub login: String,
     pub port: u16,
     pub key: PathBuf,
+    /// The folder for the control sockets of ssh (`<root>/ssh`): the commands of one node share one connection. `None` for a node
+    /// that was made without a store.
+    pub control: Option<PathBuf>,
 }
 
 /// `user@host[:port]`
@@ -80,6 +86,7 @@ impl Node {
             login,
             port: value("port")?.parse().ok()?,
             key: PathBuf::from(value("key")?),
+            control: None,
         })
     }
 
@@ -89,7 +96,27 @@ impl Node {
             return Err(unknown());
         }
         let text = fs::read_to_string(store.root.join("nodes").join(name)).map_err(|_| unknown())?;
-        Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))
+        let node = Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))?;
+        Ok(Node { control: Some(store.root.join("ssh")), ..node })
+    }
+
+    /// The `-o` words that make the commands of one node share a connection; none when the name of the socket does not fit.
+    pub(crate) fn mux_options(&self, folder: &Path) -> Vec<String> {
+        match self.control_path(folder) {
+            Some(path) => vec!["ControlMaster=auto".to_string(), format!("ControlPath={}", path.display()), "ControlPersist=60".to_string()],
+            None => Vec::new(),
+        }
+    }
+
+    /// The control socket of ssh for this node: a short name in `folder` (`ssh` binds a socket to the path, and `%C` is 40 letters
+    /// long, which a deep folder does not leave room for). `None` when even the short name does not fit: the commands then each make
+    /// their own connection, slower and the same.
+    pub(crate) fn control_path(&self, folder: &Path) -> Option<PathBuf> {
+        let who = format!("{}\0{}\0{}", self.login, self.port, self.key.display());
+        let id = id_of(HashRole::Content, &[who.as_bytes()]);
+        let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
+        let path = folder.join(format!("cm-{}", &hex[..hex.len().min(12)]));
+        (path.as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH).then_some(path)
     }
 
     /// `ssh ... user@host <script>`
@@ -115,6 +142,15 @@ impl Node {
         }
         for option in more {
             ssh.args(["-o", option]);
+        }
+        // the commands of one node share one connection for a minute (a login costs half a second when the node is idle and
+        // seconds when it is busy), unless the caller brought its own control socket
+        if !more.iter().any(|o| o.starts_with("ControlPath=")) {
+            if let Some(folder) = self.control.as_deref().filter(|folder| crate::private::make_folder(folder).is_ok()) {
+                for option in self.mux_options(folder) {
+                    ssh.args(["-o", &option]);
+                }
+            }
         }
         // `--` ends the options: the login is the host, whatever it starts with
         ssh.arg("--").arg(&self.login).arg(script);
@@ -502,7 +538,7 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     if !valid_name(&name) {
         return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
     }
-    let node = Node { name, login, port, key };
+    let node = Node { name, login, port, key, control: Some(store.root.join("ssh")) };
 
     eprintln!("[1/4] asking {} what it is", node.login);
     let system = output(&mut node.ssh("uname -sm"))?;
