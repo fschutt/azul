@@ -195,11 +195,12 @@ impl Backend for Sealed<'_> {
         if !self.exists() {
             return Ok(Vec::new());
         }
-        // the other columns come from the row of the max()
+        // the row of the highest version of each secret, joined by its key: every engine reads the other columns from that row
         let rows = self.run(&[format!(
-            "SELECT scope || ' ' || CASE target WHEN '' THEN '-' ELSE target END || ' ' \
-             || name || ' ' || max(version) || ' ' || {CREATED} \
-             FROM secrets GROUP BY scope, target, name LIMIT {most}"
+            "SELECT s.scope || ' ' || CASE s.target WHEN '' THEN '-' ELSE s.target END || ' ' \
+             || s.name || ' ' || s.version || ' ' || {CREATED} \
+             FROM secrets s JOIN (SELECT scope, target, name, max(version) AS top FROM secrets GROUP BY scope, target, name) m \
+             ON s.scope = m.scope AND s.target = m.target AND s.name = m.name AND s.version = m.top LIMIT {most}"
         )])?;
         rows.iter()
             .map(|row| {
