@@ -79,7 +79,8 @@ pub fn run_command_as(project_root: &Path, api_path: &Path, args: &[&str], exe: 
 
     if !options.rust_only {
         let started = Instant::now();
-        let binary = inputs.fingerprint_binary_at(exe)?;
+        let threads = options.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+        let binary = inputs.fingerprint_binary_with(exe, threads)?;
         println!("[timing] hash the {} binary ({} bytes): {} ms", binary.name, binary.bytes, started.elapsed().as_millis());
         let key = inputs.key("all")?;
         if let Some(files) = finds_its_output(&options, &dir, &key) {

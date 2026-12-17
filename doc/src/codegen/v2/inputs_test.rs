@@ -13,8 +13,8 @@ use crate::codegen::v2::run::run_command;
 /// The SHA-256 of the three bytes `abc` (FIPS 180-2).
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-fn binary(sha256: &str) -> BinaryId {
-    BinaryId { name: String::from("azul-doc"), bytes: 1000, sha256: sha256.to_string() }
+fn binary(hash: &str) -> BinaryId {
+    BinaryId { name: String::from("azul-doc"), bytes: 1000, sha256_of_parts: hash.to_string() }
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn the_key_text_names_the_group_the_binary_and_the_sorted_inputs() {
     log.read(&root.path().join("a.txt")).expect("read");
     assert_eq!(
         log.key_text("all").expect("text"),
-        format!("azul-doc-codegen 1\ngroup all\nbinary beef\ninput a.txt {ABC}\ninput b.txt {ABC}\n")
+        format!("azul-doc-codegen 2\ngroup all\nbinary beef\ninput a.txt {ABC}\ninput b.txt {ABC}\n")
     );
 }
 
@@ -127,22 +127,76 @@ fn inputs_json_holds_the_key_the_binary_by_name_and_the_inputs_and_no_path_of_th
     assert_eq!(document["key"], log.key("all").expect("key"));
     assert_eq!(document["command"], "codegen all");
     assert_eq!(document["binary"]["name"], "azul-doc");
-    assert_eq!(document["binary"]["sha256"], "beef");
+    assert_eq!(document["binary"]["sha256_of_parts"], "beef");
     assert_eq!(document["inputs"][0]["path"], "api.json");
     assert_eq!(document["inputs"][0]["sha256"], ABC);
     assert!(!text.contains(&root.path().to_string_lossy().into_owned()), "no folder of this machine in\n{text}");
     assert!(text.ends_with("}\n"));
 }
 
+/// The hash of `bytes` as `BinaryId` describes it, made one part after the other with the plain SHA-256 of `sha256_hex`.
+fn hash_of_parts(bytes: &[u8]) -> String {
+    let mut text = Vec::new();
+    text.extend_from_slice(&(BINARY_PART_BYTES as u64).to_le_bytes());
+    text.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    for part in bytes.chunks(BINARY_PART_BYTES) {
+        let digest = sha256_hex(part);
+        for pair in digest.as_bytes().chunks(2) {
+            text.push(u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex digit"));
+        }
+    }
+    sha256_hex(&text)
+}
+
 #[test]
-fn the_binary_of_the_run_is_hashed_by_its_bytes_and_listed_by_its_file_name() {
+fn the_binary_of_the_run_is_hashed_in_parts_and_listed_by_its_file_name() {
     let root = tempfile::tempdir().expect("a temporary folder");
     fs::write(root.path().join("azul-doc"), "abc").expect("a binary");
     let mut log = InputLog::new(root.path());
     let id = log.fingerprint_binary_at(&root.path().join("azul-doc")).expect("the binary is read");
-    assert_eq!(id, BinaryId { name: String::from("azul-doc"), bytes: 3, sha256: ABC.to_string() });
+    assert_eq!(id, BinaryId { name: String::from("azul-doc"), bytes: 3, sha256_of_parts: hash_of_parts(b"abc") });
     assert!(log.files().is_empty(), "the binary is not one of the inputs of the list");
     assert_eq!(log.binary(), Some(&id));
+}
+
+#[test]
+fn the_hash_of_a_binary_is_the_same_on_one_thread_and_on_many_and_follows_every_byte() {
+    let root = tempfile::tempdir().expect("a temporary folder");
+    // two whole parts and a short one, with bytes that differ from part to part
+    let mut bytes: Vec<u8> = (0..(2 * BINARY_PART_BYTES + 5)).map(|i| (i % 251) as u8).collect();
+    let path = root.path().join("azul-doc");
+    fs::write(&path, &bytes).expect("a binary");
+    let expected = hash_of_parts(&bytes);
+    for threads in [1, 2, 3, 8, 64, 0] {
+        let mut log = InputLog::new(root.path());
+        let id = log.fingerprint_binary_with(&path, threads).expect("the binary is read");
+        assert_eq!((id.bytes, id.sha256_of_parts.as_str()), (bytes.len() as u64, expected.as_str()), "{threads} threads");
+    }
+    // the last byte and the first byte of a later part both change the hash
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    fs::write(&path, &bytes).expect("a binary");
+    let mut log = InputLog::new(root.path());
+    assert_ne!(log.fingerprint_binary_with(&path, 4).expect("read").sha256_of_parts, expected);
+    bytes[last] ^= 1;
+    bytes[BINARY_PART_BYTES] ^= 1;
+    fs::write(&path, &bytes).expect("a binary");
+    assert_ne!(log.fingerprint_binary_with(&path, 4).expect("read").sha256_of_parts, expected);
+}
+
+#[test]
+fn a_binary_of_exactly_one_part_and_an_empty_one_are_hashed() {
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let path = root.path().join("azul-doc");
+    for len in [0usize, 1, BINARY_PART_BYTES, BINARY_PART_BYTES + 1] {
+        let bytes = vec![7u8; len];
+        fs::write(&path, &bytes).expect("a binary");
+        let mut log = InputLog::new(root.path());
+        let id = log.fingerprint_binary_with(&path, 3).expect("the binary is read");
+        assert_eq!((id.bytes, id.sha256_of_parts), (len as u64, hash_of_parts(&bytes)), "{len} bytes");
+    }
+    let mut log = InputLog::new(root.path());
+    assert!(log.fingerprint_binary_with(&root.path().join("missing"), 2).is_err());
 }
 
 // ---------------------------------------------------------------------------------------------
