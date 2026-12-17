@@ -1212,7 +1212,7 @@ pub static COMMANDS: &[Cmd] = &[
             "A system program runs natively only when the person at the node put it on that node's own list, or in the built-in kvm self-test with its fixed argv.",
             "A @linux step is one program and its words, as the argv of the program: the program runs as the user of azci in the work folder of the job, with a short environment of its own, in a process group that ends at the limit. The words before the program are --until-line TEXT (the step passes when a line of its output holds TEXT) and --timeout SECONDS.",
             "The list is the file native-allow of the azci folder, with mode 0600. Every start has a line in the job log and in the file native-audit of that folder.",
-            "Where the unit of the node delegates cgroup v2 (Delegate=yes), a step runs inside the limits of a folder of its own: three quarters of the memory of the node, 4096 processes and all cores but one. The log of the job names the limits, or the reason after the words no cgroup limit.",
+            "Where the unit of the node delegates cgroup v2 (Delegate=yes), a step runs inside the limits of a folder of its own: three quarters of the memory of the node, 4096 processes and all cores but one. The log of the job names the limits that the step runs in, or the reason that it runs on the limits of the node.",
             "setup --print shows the lines that make a user of its own for the steps, then what this node holds: the mode of the list file, the cgroup, the group kvm, and the names of the credentials (files and variables) that this user could hand to a step. It prints and the person at the node runs.",
         ],
     },
