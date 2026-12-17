@@ -578,7 +578,8 @@ pub fn switch_kind(slide: &mut Slide, element: u64, to: ObjectKind) -> bool {
 
 /// The frame a new object gets until the template places it: the middle of the text area of the
 /// layout, a third of its height.
-fn default_object_frame(layout: LayoutKind, deck_size: crate::model::SlideSize) -> Frame {
+#[must_use]
+pub fn default_object_frame(layout: LayoutKind, deck_size: crate::model::SlideSize) -> Frame {
     let area = layout
         .placeholders(deck_size)
         .into_iter()

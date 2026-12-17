@@ -40,6 +40,13 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod limits;
+pub mod markdown;
+mod md_dialect;
+mod md_export;
+mod md_import;
+mod md_read;
+mod md_scan;
+mod md_text;
 pub mod model;
 pub mod nav;
 pub mod office;
