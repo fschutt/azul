@@ -398,6 +398,10 @@ pub(crate) struct Shader<'a> {
     pub(crate) point: Option<[f32; 3]>,
     /// Linear, times the intensity.
     pub(crate) light_color: [f32; 3],
+    /// The light over the surface itself: its place (x, y) and its reach (x, y) as shares of the
+    /// surface's width and height, and how much brighter the surface is right under it.
+    pub(crate) shine: [f32; 4],
+    pub(crate) shine_k: f32,
     pub(crate) ambient: f32,
     /// The surface on the screen of its wallpaper: x, y (logical px from the
     /// screen's corner), the screen's width and height.
@@ -558,6 +562,8 @@ impl Shader<'_> {
             }
             None => self.light_color,
         };
+        let shine = shine_factor(p, self.size_l(), self.shine, self.shine_k);
+        let light_color = light_color.map(|c| c * shine);
         let r = [2.0 * n[2] * n[0], 2.0 * n[2] * n[1], 2.0 * n[2] * n[2] - 1.0];
         let up = -r[1];
         let studio = 0.28
@@ -658,6 +664,20 @@ impl Shader<'_> {
         });
         out
     }
+}
+
+/// The share of the light the point `p` of a surface of `size` (logical px) gets from the light
+/// that hangs over the surface itself: 1 where the light does not reach, up to `1 + strength` right
+/// under it, falling off smoothly (a smoothstep over the distance, in shares of the surface's
+/// width and height). `light` is the light's place (x, y) and reach (x, y) as shares of the
+/// size. The shader's `shineFactor`, with the same numbers.
+pub(crate) fn shine_factor(p: [f32; 2], size: [f32; 2], light: [f32; 4], strength: f32) -> f32 {
+    if strength <= 0.0 || size[0] <= 0.0 || size[1] <= 0.0 {
+        return 1.0;
+    }
+    let dx = (p[0] / size[0] - light[0]) / light[2].max(1e-3);
+    let dy = (p[1] / size[1] - light[1]) / light[3].max(1e-3);
+    1.0 + strength * (1.0 - smoothstep(0.0, 1.0, dx.hypot(dy)))
 }
 
 /// The ray factor of the window's god rays at window point (`x`, `y`): 1

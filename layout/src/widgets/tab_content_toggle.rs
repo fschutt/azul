@@ -28,12 +28,30 @@ pub const CONTENT_TOGGLE_CLASS: &str = "__azul-tab-content-toggle";
 
 static CONTENT_TOGGLE_CLASSES: &[IdOrClass] = &[IdOrClass::Class(AzString::from_const_str(CONTENT_TOGGLE_CLASS))];
 
-/// The chevron's width, px: the room a tab row keeps at its left end for it.
+/// The chevron's width on a desktop, px: the room a tab row keeps at its left end for it.
 pub const CONTENT_TOGGLE_PX: f32 = 32.0;
 
-/// The box a phone's chevron is drawn as, px: the wireframe's 18 x 24 box at the phone's scale (29 x 39). The target stays the
-/// whole of [`CONTENT_TOGGLE_PX`] by the row.
-pub(crate) const PHONE_BOX: (f32, f32) = (29.0, 39.0);
+/// The chevron's width on a phone, px: the 48 dp a finger needs. Its glyph stands in the first
+/// [`crate::widgets::sidebar_layout::RAIL_WIDTH_PHONE`] of it, on the centre line of the rail's icons.
+pub const CONTENT_TOGGLE_PHONE_PX: f32 = 48.0;
+
+/// The room a tab row keeps at its left end for the chevron: [`CONTENT_TOGGLE_PHONE_PX`] on a phone,
+/// [`CONTENT_TOGGLE_PX`] elsewhere. The one number every strip takes its first pill's place from.
+#[must_use]
+pub(crate) fn toggle_px() -> f32 {
+    if crate::widgets::tabs::phone_build() {
+        CONTENT_TOGGLE_PHONE_PX
+    } else {
+        CONTENT_TOGGLE_PX
+    }
+}
+
+/// The width of the column the chevron's glyph is centred in, px: the width of the sidebar's rail
+/// (`rail_width`), so that the chevron and the rail's icons stand on one centre line.
+#[must_use]
+pub(crate) fn glyph_column_px() -> f32 {
+    crate::widgets::sidebar_layout::rail_width(crate::widgets::tabs::phone_build())
+}
 
 /// The keys of the chevron's name, words of the engine's table (`crate::engine_words`): what a press does.
 pub(crate) const KEY_SHOW: &str = "azul-tabs-content-show";
@@ -48,7 +66,7 @@ pub(crate) fn chevron_for_row(row: f32) -> Option<Dom> {
         .then(|| chevron(azul_core::callbacks::build_tab_content_hidden(), row))
 }
 
-/// The chevron, `row` px tall and [`CONTENT_TOGGLE_PX`] wide, drawn as `hidden` says (`v` while the
+/// The chevron, `row` px tall and [`toggle_px`] wide, drawn as `hidden` says (`v` while the
 /// content is folded, `^` while it shows): an icon button with the button role, the name and the
 /// expanded / collapsed state. It has no colour of its own: in a row of the layout it stands on the
 /// row's leather, and a touch strip puts a stretch of leather under it ([`tabs`'s `chevron_over_leather`])
@@ -62,18 +80,14 @@ pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
     } else {
         "expand_less"
     }));
-    // A phone's chevron is a box of its own (rounded, with the window's ground and a hairline) in the target; a desktop's is the glyph.
-    let face = if crate::widgets::tabs::phone_build() {
-        let mut face = Dom::create_div().with_child(glyph);
-        face.root.set_css(&format!(
-            "display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: {}px; height: {}px; \
-             border: 1px solid system:separator; border-radius: 8px; background: system:window-background; font-size: 24px;",
-            PHONE_BOX.0, PHONE_BOX.1
-        ));
-        face
-    } else {
-        glyph
-    };
+    // The glyph alone, no box, no edge and no ground of its own: it stands on the strip's leather in a
+    // column as wide as the sidebar's rail, so that it and the rail's icons share one centre line.
+    let column = glyph_column_px();
+    let mut face = Dom::create_div().with_child(glyph);
+    face.root.set_css(&format!(
+        "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
+         box-sizing: border-box; width: {column}px; height: {row}px;"
+    ));
     let mut node = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CONTENT_TOGGLE_CLASSES))
         .with_child(face)
@@ -110,9 +124,11 @@ pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
             .into(),
         );
     node.root.set_css(&format!(
-        "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-         position: relative; width: {CONTENT_TOGGLE_PX}px; height: {row}px; cursor: pointer; \
-         color: system:text; font-size: 20px;"
+        "display: flex; align-items: center; justify-content: flex-start; flex-shrink: 0; \
+         position: relative; width: {}px; height: {row}px; cursor: pointer; \
+         color: system:text; font-size: {}px;",
+        toggle_px(),
+        if crate::widgets::tabs::phone_build() { 24 } else { 20 },
     ));
     node
 }

@@ -26,7 +26,7 @@ use azul_core::{
 use azul_css::{AzString, OptionString};
 
 use super::{
-    chevron_over_leather, lane_fades_sized, leather_under, on_tab_click, on_tab_key, pill_sized, selected_marker,
+    chevron_over_leather, lane_fades_sized, LaneStyle, leather_under, on_tab_click, on_tab_key, pill_sized, selected_marker,
     strip_resized_callbacks, StripScrollData, TabHeader, TabHeaderLook, TabLocalDataset, PILL_DESKTOP, PILL_GAP,
     PILL_LEAD, PILL_ROW, PILL_RULE, TAB_ACTIVE_CLASS_NAME, TAB_NOT_ACTIVE_CLASS_NAME, TEXT_SCALE_CAP_CSS,
 };
@@ -95,7 +95,7 @@ impl TabHeader {
             None
         };
         let chevron_room = if chevron.is_some() {
-            crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX
+            crate::widgets::tab_content_toggle::toggle_px()
         } else {
             0.0
         };
@@ -212,12 +212,12 @@ impl TabHeader {
 
         // The leather under the row with the golden line at its foot; the strip's own pills lie over it,
         // and the fades over them.
-        let mut children = leather_under(look, None);
+        let mut children = leather_under(look, None, LaneStyle::PILLOWED);
         children.push(strip);
-        children.extend(lane_fades_sized(lead_px, None, row, chevron_room));
+        children.extend(lane_fades_sized(lead_px, None, row, chevron_room, true));
         // The window's one chevron at the left end of the row, over the pills and their fade.
         if let Some(chevron) = chevron {
-            children.extend(chevron_over_leather(look, 0.0, chevron));
+            children.extend(chevron_over_leather(look, 0.0, chevron, LaneStyle::PILLOWED));
         }
         let mut classes = vec![
             IdOrClass::Class(AzString::from_const_str("__azul-native-tabs-header")),

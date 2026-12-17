@@ -1002,29 +1002,38 @@ fn themed_shadow_in(
     )
 }
 
-/// `--fl-lip` and `--fl-shadow-1`: a raised paper face's lit lip
-/// (`inset 0 1px 0`), shaded foot (`inset 0 -2px 3px`) and cast shadow
-/// (`0 1px 2px`), by day and at night.
+/// The raised faces' depth: a raised paper face's lit lip (`inset 0 1px 0`), shaded foot
+/// (`inset 0 -2px 2px`) and cast shadow (`0 1px 2px`), by day and at night. A flat button that
+/// stands a little off its ground, not a cushion: the lip, the foot and the shadow are about half
+/// of what flora.css's `--fl-lip` and `--fl-shadow-1` draw. Every raised Flora face shares it: the
+/// standard and the illuminated command, the tab buttons, the strip buttons.
 #[must_use]
 pub(crate) fn raised_depth() -> Vec<CssPropertyWithConditions> {
     let mut v = Vec::with_capacity(6);
-    v.extend(themed_shadow_in(ShadowSlot::Top, (1, 0, 0), white(179), white(23), true));
+    v.extend(themed_shadow_in(ShadowSlot::Top, (1, 0, 0), white(RAISED_LIP_DAY), white(RAISED_LIP_NIGHT), true));
     v.extend(themed_shadow_in(
         ShadowSlot::Right,
-        (-2, 3, 0),
-        ColorU::new(48, 45, 38, 26),
-        ColorU::new(0, 0, 0, 102),
+        (-2, 2, 0),
+        ColorU::new(48, 45, 38, 14),
+        ColorU::new(0, 0, 0, 64),
         true,
     ));
     v.extend(themed_shadow_in(
         ShadowSlot::Bottom,
         (1, 2, 0),
-        ColorU::new(48, 45, 38, 36),
-        ColorU::new(0, 0, 0, 140),
+        ColorU::new(48, 45, 38, RAISED_CAST_DAY),
+        ColorU::new(0, 0, 0, RAISED_CAST_NIGHT),
         false,
     ));
     v
 }
+
+/// The lit lip of a raised face, by day and at night (alpha): about 60 percent of flora.css's.
+const RAISED_LIP_DAY: u8 = 108;
+const RAISED_LIP_NIGHT: u8 = 16;
+/// The shadow a raised face casts, by day and at night (alpha): about two thirds of flora.css's.
+const RAISED_CAST_DAY: u8 = 24;
+const RAISED_CAST_NIGHT: u8 = 96;
 
 /// A raised face pressed: the lip and the foot give way to a well
 /// (`inset 0 1px 3px rgba(48,45,38,.18)`) and nothing is cast.
@@ -1254,33 +1263,40 @@ pub(crate) fn leather_faces() -> Vec<CssPropertyWithConditions> {
     v
 }
 
-/// An enabled plain command on leather: its leather faces and the gold edge.
+/// An enabled plain command on a ribbon's leather: only its icon or its words at rest - no face, no edge,
+/// no depth - and, under the pointer, the leather's hover face in a faint rim; pressed, its pressed face. A band of
+/// these is calm: the only gold on the strip is the line under it.
 #[must_use]
-pub(crate) fn leather_command() -> Vec<CssPropertyWithConditions> {
-    let mut v = leather_faces();
-    v.extend(gold_edge());
+pub(crate) fn bare_command() -> Vec<CssPropertyWithConditions> {
+    use super::decl;
+    let mut v = Vec::with_capacity(12);
+    let clear = || face_layer((ColorU::TRANSPARENT, ColorU::TRANSPARENT));
+    v.extend(decl::themed_layers(clear(), clear()));
+    v.extend(decl::hover_layers(face_layer(LEATHER_HOVER_LIGHT), face_layer(LEATHER_HOVER_DARK)));
+    v.extend(decl::active_layers(face_layer(LEATHER_PRESSED_LIGHT), face_layer(LEATHER_PRESSED_DARK)));
+    let none = [ColorU::TRANSPARENT; 4];
+    v.extend(edges_in(none, none, false));
+    v.extend(edges_in([FROST_EDGE_LIGHT; 4], [FROST_EDGE_DARK; 4], true));
     v
 }
 
-/// A disabled command on leather: still the raised pill (lip, foot, cast)
-/// in the quiet face, a neutral edge, grey words, and the same face under
-/// the pointer and pressed (it does nothing).
+/// A disabled command on leather: as bare as an enabled one (no face, no depth), a neutral hairline
+/// and grey words, and the same look under the pointer and pressed (it runs no command).
 #[must_use]
 pub(crate) fn quiet_command() -> Vec<CssPropertyWithConditions> {
     use super::decl;
     let mut v = Vec::with_capacity(24);
-    let quiet = || (face_layer(QUIET_FACE_LIGHT), face_layer(QUIET_FACE_DARK));
-    let (l, d) = quiet();
+    let clear = || (face_layer((ColorU::TRANSPARENT, ColorU::TRANSPARENT)), face_layer((ColorU::TRANSPARENT, ColorU::TRANSPARENT)));
+    let (l, d) = clear();
     v.extend(decl::themed_layers(l, d));
-    let (l, d) = quiet();
+    let (l, d) = clear();
     v.extend(decl::hover_layers(l, d));
-    let (l, d) = quiet();
+    let (l, d) = clear();
     v.extend(decl::active_layers(l, d));
     let edge = |c: ColorU| [c, c, c, c];
     v.extend(edges_in(edge(QUIET_EDGE_LIGHT), edge(QUIET_EDGE_DARK), false));
     v.extend(edges_in(edge(QUIET_EDGE_LIGHT), edge(QUIET_EDGE_DARK), true));
     v.extend(decl::themed_ink(LIGHT_DISTX, DARK_DISTX));
-    v.extend(raised_depth());
     v
 }
 
@@ -1438,9 +1454,9 @@ fn append_part(
 }
 
 /// Flora's ribbon band on the leather (`TabStyle::Pills`): laid over the
-/// parts [`ribbon_style`] filled. Every command wears the plain button's
-/// raised face on the leather with the gold edge, 4px from the next and
-/// 3px between rows; a toggled one is recessed into the accent's frost; the
+/// parts [`ribbon_style`] filled. Every command is bare on the leather (its
+/// icon or words alone, [`bare_command`]), 4px from the next and 3px between
+/// rows; a toggled one is recessed into the accent's frost; the
 /// gallery is a frosted panel; the groups are parted by seams and their
 /// titles pressed in. A disabled command takes [`quiet_command`] where the
 /// ribbon builds it.
@@ -1451,8 +1467,7 @@ pub(crate) fn ribbon_leather_style(
     use super::decl;
     type P = CssPropertyWithConditions;
     let command = || {
-        let mut v = leather_command();
-        v.extend(raised_depth());
+        let mut v = bare_command();
         v.extend(pressed_depth());
         v.extend(flora_fade(FLORA_FACE, FL_DUR_MS));
         v.extend(double_ring(0));
@@ -1462,10 +1477,8 @@ pub(crate) fn ribbon_leather_style(
     append_part(&mut s.large_button_style, resolved, command());
     let resolved = s.resolved_small_button_style();
     append_part(&mut s.small_button_style, resolved, command());
-    let mut on = frosted(true);
-    on.extend(gold_edge());
     let resolved = s.resolved_checked_style();
-    append_part(&mut s.checked_style, resolved, on);
+    append_part(&mut s.checked_style, resolved, frosted(true));
     let mut gallery = frosted(false);
     gallery.extend(decl::radius(3));
     let resolved = s.resolved_gallery_frame_style();
@@ -1680,7 +1693,9 @@ pub const SUNKEN_BLOOM: StyleBackgroundContent =
 
 /// `--fl-gem` cut from `stone`: `radial-gradient(ellipse 130% 100% at 30%
 /// 12%, glow 0%, stone 48%, deep 100%)` - lit where the light enters, the
-/// ellipse the farthest corner's (azul's radial sizes are keywords).
+/// ellipse the farthest corner's (azul's radial sizes are keywords). The lit and the shaded end
+/// come only [`GEM_SHARE`] of the way from the stone's own colour to its glow and its deep tone: a
+/// flat face with a hint of light, not a cushion.
 #[must_use]
 pub fn gem(stone: FloraStone) -> StyleBackgroundContent {
     StyleBackgroundContent::RadialGradient(RadialGradient {
@@ -1692,11 +1707,25 @@ pub fn gem(stone: FloraStone) -> StyleBackgroundContent {
         },
         extend_mode: ExtendMode::Clamp,
         stops: NormalizedLinearColorStopVec::from_vec(alloc::vec![
-            stop(0, stone.glow),
+            stop(0, toward(stone.stone, stone.glow, GEM_SHARE)),
             stop(48, stone.stone),
-            stop(100, stone.deep),
+            stop(100, toward(stone.stone, stone.deep, GEM_SHARE)),
         ]),
     })
+}
+
+/// How far the gem's lit and shaded ends go from the stone's own colour toward its glow and its
+/// deep tone (1 = the whole way, the flora.css gem).
+const GEM_SHARE: f32 = 0.45;
+
+/// `from` moved `share` of the way to `to` (alpha of `from` kept).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a share of two bytes is a byte
+fn toward(from: ColorU, to: ColorU, share: f32) -> ColorU {
+    let mix = |a: u8, b: u8| -> u8 {
+        let v = f32::from(a) + (f32::from(b) - f32::from(a)) * share;
+        v.clamp(0.0, 255.0) as u8
+    };
+    ColorU::new(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b), from.a)
 }
 
 /// `--fl-gem-sunken` cut from `stone`: `linear-gradient(175deg, deep 0%,
@@ -1714,8 +1743,9 @@ pub fn gem_sunken(stone: FloraStone) -> StyleBackgroundContent {
 }
 
 /// A raised stone: the gem, then the rig over it - the bloom, the shadow of
-/// the lit top and left edges, the far corner, and the specular streak
-/// (brighter and wider on `hover`, as the face turns toward the light). The
+/// the top edge and the specular streak (brighter and wider on `hover`, as
+/// the face turns toward the light). The shade of the left edge and of the
+/// far corner, which rounded the face into a cushion, are not laid on. The
 /// same layers at rest and hovered, so the fade tweens stop by stop.
 #[must_use]
 pub fn raised_stone(stone: FloraStone, hover: bool) -> Vec<StyleBackgroundContent> {
@@ -1723,8 +1753,6 @@ pub fn raised_stone(stone: FloraStone, hover: bool) -> Vec<StyleBackgroundConten
         gem(stone),
         STONE_BLOOM,
         STONE_RIG_TOP,
-        STONE_RIG_LEFT,
-        STONE_FAR_CORNER,
         if hover {
             STONE_STREAK_HOVER
         } else {
@@ -1746,30 +1774,34 @@ pub fn sunken_stone(stone: FloraStone) -> Vec<StyleBackgroundContent> {
     ]
 }
 
-/// A stone's raised depth: `inset 0 1px 0 rgba(255,255,255,.3)`, `inset 0
-/// -2px 4px rgba(0,0,0,.3)` and `--fl-shadow-1` - the stone is its own
-/// colour by night too, only the cast shadow deepens.
+/// A stone's raised depth: a lit lip (`inset 0 1px 0`), a shaded foot (`inset 0 -2px 2px`) and the
+/// raised face's cast shadow - the stone is its own colour by night too, only the cast shadow
+/// deepens. As flat as [`raised_depth`]: the lip and the foot are about half of flora.css's.
 fn stone_depth() -> Vec<CssPropertyWithConditions> {
     let mut v = alloc::vec![
-        CssPropertyWithConditions::simple(shadow_in(ShadowSlot::Top, 1, 0, 0, white(77), true)),
+        CssPropertyWithConditions::simple(shadow_in(ShadowSlot::Top, 1, 0, 0, white(STONE_LIP), true)),
         CssPropertyWithConditions::simple(shadow_in(
             ShadowSlot::Right,
             -2,
-            4,
+            2,
             0,
-            ColorU::new(0, 0, 0, 77),
+            ColorU::new(0, 0, 0, STONE_FOOT),
             true
         )),
     ];
     v.extend(themed_shadow_in(
         ShadowSlot::Bottom,
         (1, 2, 0),
-        ColorU::new(48, 45, 38, 36),
-        ColorU::new(0, 0, 0, 140),
+        ColorU::new(48, 45, 38, RAISED_CAST_DAY),
+        ColorU::new(0, 0, 0, RAISED_CAST_NIGHT),
         false,
     ));
     v
 }
+
+/// The lit lip and the shaded foot of a stone (alpha).
+const STONE_LIP: u8 = 46;
+const STONE_FOOT: u8 = 40;
 
 /// `text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3)`: the paper ink cut into a
 /// stone.
@@ -11691,3 +11723,7 @@ mod theme_font_tests {
         assert_eq!(font_caps_for(Some("  ")), FONT_CAPS, "an empty choice is none");
     }
 }
+
+#[cfg(test)]
+#[path = "flora_flat_test.rs"]
+mod flora_flat_test;

@@ -640,6 +640,54 @@ pub struct Glow {
     pub reach: f32,
 }
 
+/// The light a surface hangs over itself: one light above a place on the surface's own rect (the
+/// top middle of a leather strip), that brightens the surface most under it and falls off
+/// smoothly to the surface's own look at `reach` away. The colours and the grain stay as they
+/// are; only the amount of light changes. `at` and `reach` are shares of the surface's width and
+/// height, so a strip and a band are lit the same way whatever their size.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct Shine {
+    /// Where the light hangs: x and y as shares of the width and height (0.5, 0 is the top middle).
+    pub at: [f32; 2],
+    /// How far the light reaches along x and along y, as shares of the width and height.
+    pub reach: [f32; 2],
+    /// How much brighter the surface is right under the light (0 = no shine; 0.3 = 30 percent
+    /// more light).
+    pub strength: f32,
+}
+
+impl Shine {
+    /// No shine: the surface is lit the same everywhere.
+    pub const NONE: Self = Self {
+        at: [0.5, 0.0],
+        reach: [0.5, 1.0],
+        strength: 0.0,
+    };
+
+    /// The light of the old leather bars: hanging over the middle of the top edge, reaching
+    /// across the strip's width to its ends and down to its bottom edge.
+    pub const TOP_MIDDLE: Self = Self {
+        at: [0.5, 0.0],
+        reach: [0.55, 1.1],
+        strength: LEATHER_SHINE,
+    };
+
+    /// The share of the light a point of a surface of `width` x `height` (any unit) gets: 1 off the
+    /// light's reach, up to `1 + strength` right under it. The shader's `shineFactor`.
+    #[must_use]
+    pub fn light_at(&self, x: f32, y: f32, width: f32, height: f32) -> f32 {
+        shade::shine_factor(
+            [x, y],
+            [width, height],
+            [self.at[0], self.at[1], self.reach[0], self.reach[1]],
+            self.strength,
+        )
+    }
+}
+
+/// How much brighter a leather surface is right under its light, the top middle: a modest shine.
+pub const LEATHER_SHINE: f32 = 0.30;
+
 /// How one element wears its material: the material's own defaults
 /// ([`Self::of`]) overridden by the element's custom properties
 /// ([`Self::from_custom_properties`]).
@@ -674,6 +722,8 @@ pub struct MaterialParams {
     pub depth: f32,
     /// The accent's glow onto the surface, if any.
     pub glow: Option<Glow>,
+    /// The light that hangs over the surface itself (the top middle of the leather).
+    pub shine: Shine,
     /// The rect's corner radii, logical px: top-left, top-right,
     /// bottom-right, bottom-left (its `border-radius`).
     pub radii: [f32; 4],
@@ -710,6 +760,7 @@ impl MaterialParams {
             pillow: Pillow::NONE,
             depth: 1.0,
             glow: None,
+            shine: if material == Material::Leather { Shine::TOP_MIDDLE } else { Shine::NONE },
             radii: [0.0; 4],
         }
     }
@@ -732,7 +783,10 @@ impl MaterialParams {
     ///   inset` (also `--azul-inset: 1`), `--azul-bevel-follow: border | shape`;
     /// - `--azul-cushion: 12px 2px` (width, depth);
     /// - `--azul-pillow: 76px .16` (width, depth ratio, and optionally how much the foot keeps);
-    /// - `--azul-material-glow: <colour> <strength> <reach px>`.
+    /// - `--azul-material-glow: <colour> <strength> <reach px>`;
+    /// - `--azul-material-shine: <strength> [<x> <y> [<reach x> <reach y>]]` (the light that hangs
+    ///   over the surface: its strength, its place and its reach as shares of the width and height;
+    ///   `0` takes the shine away).
     pub fn from_custom_properties(
         material: Material,
         get: impl Fn(&str) -> Option<String>,
@@ -831,6 +885,22 @@ impl MaterialParams {
         if let Some(v) = get("azul-material-glow") {
             p.glow = parse_glow(&v);
         }
+        // one, three or five numbers, all of them numbers: a value with a word or a NaN among them is no shine at all (taking the
+        // numbers around it would put each in the place of its neighbour)
+        let shine = get("azul-material-shine").and_then(|v| parse_all_numbers(&v)).unwrap_or_default();
+        match shine.as_slice() {
+            [k] => p.shine.strength = k.clamp(0.0, 4.0),
+            [k, x, y] => {
+                p.shine.strength = k.clamp(0.0, 4.0);
+                p.shine.at = [x.clamp(-1.0, 2.0), y.clamp(-1.0, 2.0)];
+            }
+            [k, x, y, rx, ry] => {
+                p.shine.strength = k.clamp(0.0, 4.0);
+                p.shine.at = [x.clamp(-1.0, 2.0), y.clamp(-1.0, 2.0)];
+                p.shine.reach = [rx.clamp(0.05, 8.0), ry.clamp(0.05, 8.0)];
+            }
+            _ => {}
+        }
         p
     }
 }
@@ -850,6 +920,11 @@ fn parse_length(value: &str) -> Option<f32> {
     let v = value.trim();
     let v = v.strip_suffix("px").unwrap_or(v).trim();
     v.parse::<f32>().ok().filter(|f| f.is_finite())
+}
+
+/// Every number of a space-separated value, or `None` when a part of it is not a finite number (`1 nan .3` -> `None`).
+fn parse_all_numbers(value: &str) -> Option<Vec<f32>> {
+    value.split_whitespace().map(parse_length).collect()
 }
 
 /// Every number in a space-separated value (`76px .16` -> [76, 0.16]).
@@ -1197,6 +1272,10 @@ pub(crate) struct Prepared {
     pub(crate) sun: [f32; 3],
     pub(crate) point: Option<[f32; 3]>,
     pub(crate) light_color: [f32; 3],
+    /// The light over the surface itself: place (x, y) and reach (x, y), as shares of its size.
+    pub(crate) shine: [f32; 4],
+    /// How much brighter the surface is right under that light.
+    pub(crate) shine_k: f32,
     /// The surface on its wallpaper's screen (x, y from the screen's
     /// corner) and the screen's size.
     pub(crate) env_rect: [f32; 4],
@@ -1261,6 +1340,8 @@ pub(crate) fn prepare(
         sun,
         point,
         light_color: scene.light_color.map(|c| c * scene.intensity),
+        shine: [params.shine.at[0], params.shine.at[1], params.shine.reach[0], params.shine.reach[1]],
+        shine_k: params.shine.strength.max(0.0),
         env_rect: [
             scene.desktop_origin[0] - wall_screen[0],
             scene.desktop_origin[1] - wall_screen[1],
@@ -1354,6 +1435,8 @@ fn render_pixels_into(
         sun: u.sun,
         point: u.point,
         light_color: u.light_color,
+        shine: u.shine,
+        shine_k: u.shine_k,
         ambient: scene.ambient,
         env_rect: u.env_rect,
         desktop_origin: scene.desktop_origin,
@@ -1402,6 +1485,11 @@ pub(crate) fn render_key(
         params.pillow.depth,
         params.pillow.foot,
         params.depth,
+        params.shine.strength,
+        params.shine.at[0],
+        params.shine.at[1],
+        params.shine.reach[0],
+        params.shine.reach[1],
     ])
     .hash(&mut h);
     (params.bevel.inset, params.bevel.follow).hash(&mut h);

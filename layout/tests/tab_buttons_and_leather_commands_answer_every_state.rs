@@ -2,14 +2,15 @@
 //! as the design draws them:
 //!
 //! - hovered, a plain tab button's face lifts to the leather's hover face
-//!   (#FDFCF9 at 90% on top) and its gold edge brightens (#E8CF8C on top);
-//!   the selected tab (the stone) brightens its gold the same way;
+//!   (#FDFCF9 at 90% on top); no tab button, resting or hovered, is edged in
+//!   gold (the one gold of a strip is the line under it);
 //! - pressed, the plain face sinks to the leather's pressed face (#E2DFD7
 //!   at 90% on top);
 //! - focused from the keyboard, a tab button rings (a `:focus-visible`
 //!   shadow);
-//! - a ribbon command hovered brightens its gold; a toggled one rests
-//!   recessed in the accent's frost (#E2E6F0 at 92% on top) and keeps it;
+//! - a ribbon command rests bare on the leather (no face, no edge) and takes the leather's hover
+//!   face in a faint rim under the pointer; a toggled one rests recessed in the accent's frost
+//!   (#E2E6F0 at 92% on top) and keeps it;
 //! - a check box's row (the box and its label) is a frosted recessed panel
 //!   (#FBFAF7 at 90% on top).
 
@@ -138,13 +139,15 @@ fn press(sd: &mut StyledDom, node: NodeId) {
 
 const GOLD_HOVER_TOP: ColorU = ColorU::rgb(0xE8, 0xCF, 0x8C);
 
+const GOLD_TOP: ColorU = ColorU::rgb(0xDC, 0xC1, 0x7C);
+
 #[test]
-fn a_hovered_tab_button_lifts_its_face_and_brightens_its_gold() {
+fn a_hovered_tab_button_lifts_its_face_and_has_no_gold_edge() {
     let mut sd = row();
     let plain = classed(&sd, NOT_ACTIVE)[0];
-    assert_eq!(top_edge(&sd, plain), Some(ColorU::rgb(0xDC, 0xC1, 0x7C)), "premise: the gold edge");
+    assert_ne!(top_edge(&sd, plain), Some(GOLD_TOP), "premise: no gold edge at rest");
     hover(&mut sd, plain);
-    assert_eq!(top_edge(&sd, plain), Some(GOLD_HOVER_TOP), "the gold brightens");
+    assert_ne!(top_edge(&sd, plain), Some(GOLD_HOVER_TOP), "no gold edge under the pointer");
     assert_eq!(
         face_top(&sd, plain),
         Some(ColorU::new(253, 252, 249, 230)),
@@ -152,8 +155,9 @@ fn a_hovered_tab_button_lifts_its_face_and_brightens_its_gold() {
     );
     let mut sd = row();
     let stone = classed(&sd, ACTIVE)[0];
+    assert_ne!(top_edge(&sd, stone), Some(GOLD_TOP), "the stone has no gold edge at rest");
     hover(&mut sd, stone);
-    assert_eq!(top_edge(&sd, stone), Some(GOLD_HOVER_TOP), "the stone's gold brightens too");
+    assert_ne!(top_edge(&sd, stone), Some(GOLD_HOVER_TOP), "the stone has none under the pointer");
 }
 
 #[test]
@@ -202,23 +206,26 @@ fn ribbon() -> StyledDom {
 }
 
 #[test]
-fn a_command_on_the_leather_brightens_its_gold_and_a_toggled_one_rests_in_the_frost() {
+fn a_command_on_the_leather_rests_bare_and_a_toggled_one_rests_in_the_frost() {
     let mut sd = ribbon();
     let buttons = classed(&sd, "__azul-native-button");
     assert_eq!(buttons.len(), 2, "the two commands");
     let (plain, toggled) = (buttons[0], buttons[1]);
+    assert_eq!(face_top(&sd, plain), Some(ColorU::TRANSPARENT), "a command rests with no face of its own");
+    assert_eq!(top_edge(&sd, plain), Some(ColorU::TRANSPARENT), "and no edge: the band is calm");
     assert_eq!(
         face_top(&sd, toggled),
         Some(ColorU::new(226, 230, 240, 235)),
         "the toggled command is recessed in the accent's frost"
     );
-    assert_eq!(
-        top_edge(&sd, toggled),
-        Some(ColorU::rgb(0xDC, 0xC1, 0x7C)),
-        "and keeps its gold"
-    );
+    assert_ne!(top_edge(&sd, toggled), Some(GOLD_TOP), "and has no gold edge");
     hover(&mut sd, plain);
-    assert_eq!(top_edge(&sd, plain), Some(GOLD_HOVER_TOP), "the gold brightens under the pointer");
+    assert_ne!(top_edge(&sd, plain), Some(GOLD_HOVER_TOP), "no gold under the pointer either");
+    assert_ne!(
+        face_top(&sd, plain),
+        Some(ColorU::TRANSPARENT),
+        "under the pointer the command takes the leather's hover face"
+    );
 }
 
 #[test]

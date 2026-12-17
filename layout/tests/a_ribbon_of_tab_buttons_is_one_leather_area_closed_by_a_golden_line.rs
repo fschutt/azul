@@ -205,7 +205,7 @@ fn top_edge(sd: &StyledDom, node: NodeId) -> Option<ColorU> {
 }
 
 #[test]
-fn on_the_leather_an_enabled_command_is_gold_edged_and_a_disabled_one_quiet_and_opaque() {
+fn on_the_leather_an_enabled_command_is_bare_and_a_disabled_one_quiet_and_opaque() {
     let mut dom = Dom::create_body().with_child(ribbon().dom_desktop());
     let sd = StyledDom::create(&mut dom, azul_css::css::Css::empty());
     let nodes = sd.node_data.as_container();
@@ -229,8 +229,8 @@ fn on_the_leather_an_enabled_command_is_gold_edged_and_a_disabled_one_quiet_and_
     assert_eq!((enabled.len(), disabled.len()), (1, 1), "Copy and the disabled Paste");
     assert_eq!(
         top_edge(&sd, enabled[0]),
-        Some(ColorU::rgb(0xDC, 0xC1, 0x7C)),
-        "the gold edge, lightest on top"
+        Some(ColorU::TRANSPARENT),
+        "an enabled command has no edge: the one gold of the band is the line under it"
     );
     assert_eq!(
         top_edge(&sd, disabled[0]),

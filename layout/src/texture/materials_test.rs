@@ -239,3 +239,148 @@ fn the_noise_floor_is_the_floor_of_every_float() {
         assert!(same(x), "{x}");
     }
 }
+
+/// The mean of the three channels of pixel (`x`, `y`) of a premultiplied frame.
+fn grey_at(image: &azul_core::resources::RawImage, x: usize, y: usize) -> f32 {
+    let azul_core::resources::RawImageData::U8(bytes) = &image.pixels else {
+        panic!("an 8-bit frame");
+    };
+    let i = (y * image.width + x) * 4;
+    let bytes = bytes.as_ref();
+    (f32::from(bytes[i]) + f32::from(bytes[i + 1]) + f32::from(bytes[i + 2])) / 3.0
+}
+
+/// The mean grey of the box `x0..x1` x `y0..y1` of a frame (the grain averages out).
+fn mean_grey(image: &azul_core::resources::RawImage, x0: usize, x1: usize, y0: usize, y1: usize) -> f32 {
+    let mut sum = 0.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            sum += grey_at(image, x, y);
+        }
+    }
+    sum / ((x1 - x0) * (y1 - y0)) as f32
+}
+
+#[test]
+fn the_leather_is_brightest_at_the_top_middle_and_falls_off_to_the_ends_and_the_foot() {
+    // A strip as wide and as tall as a window's tab band: 800 x 106 logical px at 1x.
+    let params = MaterialParams::of(Material::Leather);
+    assert_eq!(params.shine, Shine::TOP_MIDDLE, "the leather wears the top-middle light by default");
+    let scene = SurfaceScene::default();
+    let image = render_material_pixels(Material::Leather, 800, 106, 1.0, &params, &scene).expect("a render");
+    let top_middle = mean_grey(&image, 360, 440, 2, 14);
+    let top_left = mean_grey(&image, 4, 84, 2, 14);
+    let top_right = mean_grey(&image, 716, 796, 2, 14);
+    let bottom_middle = mean_grey(&image, 360, 440, 92, 104);
+    assert!(top_middle > top_left + 8.0, "brighter than the left corner: {top_middle:.1} vs {top_left:.1}");
+    assert!(top_middle > top_right + 8.0, "brighter than the right corner: {top_middle:.1} vs {top_right:.1}");
+    assert!(top_middle > bottom_middle + 8.0, "brighter than the bottom edge: {top_middle:.1} vs {bottom_middle:.1}");
+    // The same strip without the light is lit alike at the top middle and the corners: the colours
+    // and the grain are the surface's own.
+    let mut even = params;
+    even.shine = Shine::NONE;
+    let flat_image = render_material_pixels(Material::Leather, 800, 106, 1.0, &even, &scene).expect("a render");
+    let flat_top = mean_grey(&flat_image, 360, 440, 2, 14);
+    let flat_corner = mean_grey(&flat_image, 4, 84, 2, 14);
+    assert!((flat_top - flat_corner).abs() < 6.0, "without the light the strip is even: {flat_top:.1} vs {flat_corner:.1}");
+    // The far corner and the foot are as the unlit surface: only the light changes.
+    let flat_bottom = mean_grey(&flat_image, 360, 440, 92, 104);
+    assert!((bottom_middle - flat_bottom).abs() < 6.0, "the foot is as the unlit one: {bottom_middle:.1} vs {flat_bottom:.1}");
+}
+
+#[test]
+fn the_shine_is_a_named_light_with_a_place_a_reach_and_a_strength() {
+    let shine = Shine::TOP_MIDDLE;
+    let (w, h) = (800.0, 106.0);
+    let under = shine.light_at(400.0, 0.0, w, h);
+    assert!((under - (1.0 + LEATHER_SHINE)).abs() < 1e-5, "right under the light: {under}");
+    assert!(shine.light_at(0.0, 0.0, w, h) < under, "less toward the left end");
+    assert!(shine.light_at(w, 0.0, w, h) < under, "and the right end");
+    assert!(shine.light_at(400.0, h, w, h) < under, "and the foot");
+    assert_eq!(shine.light_at(0.0, h, w, h), 1.0, "none at the far corner");
+    assert_eq!(Shine::NONE.light_at(400.0, 0.0, w, h), 1.0, "no strength, no shine");
+    let props = |name: &str| -> Option<String> {
+        (name == "azul-material-shine").then(|| "0.5 0.25 0 0.4 0.8".to_string())
+    };
+    let p = MaterialParams::from_custom_properties(Material::Leather, props, [0.0; 4]);
+    assert_eq!((p.shine.strength, p.shine.at, p.shine.reach), (0.5, [0.25, 0.0], [0.4, 0.8]));
+    let off = |name: &str| -> Option<String> { (name == "azul-material-shine").then(|| "0".to_string()) };
+    assert_eq!(MaterialParams::from_custom_properties(Material::Leather, off, [0.0; 4]).shine.strength, 0.0);
+    assert_eq!(MaterialParams::of(Material::Aluminium).shine, Shine::NONE, "only the leather wears it");
+}
+
+#[test]
+fn a_shine_with_a_part_that_is_no_number_is_no_shine_and_the_others_stay_in_their_places() {
+    let shine = |value: &'static str| {
+        let props = move |name: &str| -> Option<String> { (name == "azul-material-shine").then(|| value.to_string()) };
+        MaterialParams::from_custom_properties(Material::Leather, props, [0.0; 4]).shine
+    };
+    let before = MaterialParams::of(Material::Leather).shine;
+    for bad in ["nan", "1 nan 0.3", "1 0.5 inf", "1 nan 0.3 0.5 0.5", "1 0.5 0.5 0.4 word", "inf"] {
+        let got = shine(bad);
+        assert_eq!(got, before, "{bad:?}: the leather keeps its own light");
+        assert!(got.strength.is_finite() && got.at.iter().chain(got.reach.iter()).all(|v| v.is_finite()), "{bad:?}");
+    }
+    // two or four numbers are none of the three forms of the grammar
+    assert_eq!(shine("0.5 0.5"), before);
+    assert_eq!(shine("0.5 0.5 0.5 0.5"), before);
+    let five = shine("0.5 0.25 0 0.4 0.8");
+    assert_eq!((five.strength, five.at, five.reach), (0.5, [0.25, 0.0], [0.4, 0.8]));
+    assert_eq!(shine("0.5 0.25 0.75").at, [0.25, 0.75]);
+}
+
+/// The number that follows `prefix` in the text of the shader (`1e-3`, `0.0`, `-2.5`).
+fn glsl_number_after(text: &str, prefix: &str) -> f32 {
+    let at = text.find(prefix).unwrap_or_else(|| panic!("the shader has no {prefix:?} in {text:?}")) + prefix.len();
+    let word: String = text[at..].chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | '-' | '+')).collect();
+    word.parse().unwrap_or_else(|_| panic!("{prefix:?} is followed by {word:?}, no number"))
+}
+
+/// What the lines of `shineFactor` in the shader work out at `p`. Every number of the formula is read from the
+/// text of the shader: the value without a light, the floor of the reach, the two edges of the falloff and the
+/// two numbers around the strength. A number changed on one side only shows as a different value here.
+fn shader_shine(body: &str, p: [f32; 2], size: [f32; 2], light: [f32; 4], k: f32) -> f32 {
+    let off = glsl_number_after(body, "uShineK <= 0.0) return ");
+    if k <= 0.0 {
+        return off;
+    }
+    let (floor_x, floor_y) = (glsl_number_after(body, "max(uShine.z, "), glsl_number_after(body, "max(uShine.w, "));
+    let from = body.find("smoothstep(").expect("a smoothstep") + "smoothstep(".len();
+    let args: Vec<f32> = body[from..]
+        .split(", length")
+        .next()
+        .unwrap_or("")
+        .split(", ")
+        .map(|part| part.trim().parse().unwrap_or_else(|_| panic!("a smoothstep edge {part:?}")))
+        .collect();
+    assert_eq!(args.len(), 2, "the two edges of the smoothstep: {args:?}");
+    let last = &body[body.rfind("return ").expect("the last return")..];
+    let (one, inner) = (glsl_number_after(last, "return "), glsl_number_after(last, "uShineK * ("));
+    let dx = (p[0] / size[0] - light[0]) / light[2].max(floor_x);
+    let dy = (p[1] / size[1] - light[1]) / light[3].max(floor_y);
+    let t = ((dx.hypot(dy) - args[0]) / (args[1] - args[0])).clamp(0.0, 1.0);
+    one + k * (inner - t * t * (3.0 - 2.0 * t))
+}
+
+#[test]
+fn the_gpu_shader_works_out_the_same_light_as_the_cpu_from_the_numbers_in_its_text() {
+    let glsl = include_str!("materials/shader.glsl");
+    assert!(glsl.contains("uniform vec4 uShine;") && glsl.contains("uniform float uShineK;"), "the light's uniforms");
+    assert!(glsl.contains("vec3 lightCol = uLightColor * shineFactor(p);"), "the lit part takes it, the room does not");
+    let at = glsl.find("float shineFactor(vec2 p) {").expect("the shader has shineFactor");
+    let body = &glsl[at..at + glsl[at..].find("\n}").expect("the end of shineFactor")];
+    let size = [800.0, 106.0];
+    let places = [[400.0, 0.0], [400.4, 0.0], [400.0, 0.05], [0.0, 0.0], [120.0, 40.0], [800.0, 106.0], [250.0, 12.0]];
+    // the third light has no reach: only the floor of the reach keeps the division finite, so a different floor shows at the places next to it
+    let lights = [[0.5, 0.0, 0.4, 0.8], [0.25, 0.1, 0.3, 0.2], [0.5, 0.0, 0.0, 0.0]];
+    for light in lights {
+        for k in [0.0, 0.3, 1.0] {
+            for p in places {
+                let (cpu, gpu) = (shade::shine_factor(p, size, light, k), shader_shine(body, p, size, light, k));
+                assert!((cpu - gpu).abs() < 1e-4, "at {p:?} with light {light:?} and strength {k}: the CPU gets {cpu}, the shader's text gets {gpu}");
+            }
+        }
+    }
+    let gpu = include_str!("materials/gpu.rs");
+    assert!(gpu.contains("f4(\"uShine\", u.shine)") && gpu.contains("f1(\"uShineK\", u.shine_k)"), "and the packer sends it");
+}

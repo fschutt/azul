@@ -3952,12 +3952,11 @@ impl Ribbon {
         let base_row = crate::widgets::tabs::touch_row(touch && !matches!(mode, RibbonChromeMode::Mobile) && self.icon_pills_wanted());
         let chevron = if self.content_toggle {
             let row = if touch {
-                // less the line at the leather's foot
+                // the leather under the row is open: no line at its foot (the one line closes the band)
                 self.status_bar
                     .as_ref()
                     .filter(|band| band.is_in_band())
                     .map_or(base_row, |band| band.height.max(base_row))
-                    - 2.0
             } else if pills {
                 #[allow(clippy::cast_precision_loss)] // a few px
                 {
@@ -3970,7 +3969,7 @@ impl Ribbon {
         } else {
             None
         };
-        let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX } else { 0.0 };
+        let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
         // A phone's pills are one icon each, every one the same square, where the tabs name icons.
         let icon_pills = if touch && !matches!(mode, RibbonChromeMode::Mobile) {
             self.icon_pills(chevron_px)
@@ -4007,7 +4006,7 @@ impl Ribbon {
                 curves.selected_tab = Some(flora::tab_curves(false));
             }
             self.style = flora::ribbon_style(self.style);
-            if pills && !touch {
+            if pills {
                 self.style = flora::ribbon_leather_style(self.style);
             }
         }
@@ -4103,8 +4102,10 @@ impl Ribbon {
             content_inset,
             content_toggle,
         } = self;
-        // The leather: the desktop pills' one surface and golden line. The touch pills have none.
-        let leather = pills && !touch;
+        // The leather: the pills' one surface, from the top of the strip down to the golden line that closes the
+        // band. A desktop's is pillowed; a touch strip's is flat, so that its stretches in the header and the band
+        // under them are one surface.
+        let leather = pills;
         let band = status_bar.into_option().filter(crate::widgets::tab_strip::StatusBarBand::is_in_band);
         let mut strip_scroll = crate::widgets::tabs::StripScrollData::for_band(
             band.as_ref(),
@@ -4114,7 +4115,7 @@ impl Ribbon {
             ],
         );
         if chevron.is_some() {
-            strip_scroll.lead += crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX;
+            strip_scroll.lead += crate::widgets::tab_content_toggle::toggle_px();
         }
         let mut chevron = chevron;
         // The desktop's pills (the look every theme starts in) are a row that scrolls where its tabs are wider than the room
@@ -4814,7 +4815,7 @@ impl Ribbon {
                     content,
                 ];
                 if leather {
-                    v.push(golden_line());
+                    v.push(golden_line(0.0));
                 }
                 v
             }
@@ -4831,7 +4832,10 @@ impl Ribbon {
                 };
                 let mut v = vec![tab_bar, content];
                 if leather {
-                    v.push(golden_line());
+                    // A touch band stands beside the sidebar's rail: its line starts where the band does (the
+                    // whole width while the band is folded away).
+                    let folded = content_toggle && azul_core::callbacks::build_tab_content_hidden();
+                    v.push(golden_line(if touch && !folded { content_inset } else { 0.0 }));
                 }
                 v
             }
@@ -4886,7 +4890,11 @@ impl Ribbon {
         if leather {
             // The leather's tint and its pillow: one surface from the top of
             // the strip down to the golden line, its seam.
-            container.root.set_css(crate::widgets::tabs::PILL_STRIP_CSS);
+            container.root.set_css(if touch {
+                crate::widgets::tabs::FLAT_STRIP_CSS
+            } else {
+                crate::widgets::tabs::PILL_STRIP_CSS
+            });
         }
         if let Some(reveal) = view.reveal.as_ref() {
             // The tabs and the content are one hover area: leaving it (for
@@ -5228,6 +5236,17 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
         s.tab_filler_style =
             some(vec![Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(1)))]);
     }
+    leather_surface_style(&mut s, true);
+    s
+}
+
+/// `s` with the chrome and the band of a ribbon one leather surface: the container wears the leather
+/// over a base of its own colour, the band is transparent on it with no border under it. `sized`: the
+/// band is `LEATHER_CONTENT_PX` tall with a few px above its groups (a desktop's groups); a touch band
+/// keeps its own height and padding (the app's location fills it). A part the caller set stays the caller's.
+fn leather_surface_style(s: &mut RibbonStyle, sized: bool) {
+    use crate::widgets::{tabs::LEATHER_BASE, themes::decl};
+    let some = |v: Vec<Cond>| OptionCssPropertyWithConditionsVec::Some(CssPropertyWithConditionsVec::from_vec(v));
     if s.container_style.is_none() {
         let leather = || StyleBackgroundContent::Image(AzString::from_const_str("azul-builtin:leather"));
         let mut v = s.resolved_container_style().into_library_owned_vec();
@@ -5236,8 +5255,8 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
         // The leather over a base of its own colour (seen while the
         // material renders, or without the materials feature).
         v.extend(decl::themed_layers(
-            vec![StyleBackgroundContent::Color(ColorU::rgb(0xF4, 0xF0, 0xE8)), leather()],
-            vec![StyleBackgroundContent::Color(ColorU::rgb(0x3A, 0x32, 0x2C)), leather()],
+            vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather()],
+            vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather()],
         ));
         s.container_style = some(v);
     }
@@ -5245,19 +5264,20 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
         let mut v = s.resolved_content_style().into_library_owned_vec();
         v.push(Cond::simple(decl::fill(ColorU::TRANSPARENT)));
         v.push(Cond::simple(P::const_border_bottom_width(LayoutBorderBottomWidth::const_px(0))));
-        v.push(Cond::simple(P::const_height(LayoutHeight::const_px(LEATHER_CONTENT_PX))));
-        // no padding at the sides: the groups bring their own, and the width the ribbon scales its groups
-        // to (`Ribbon::scales_for`) is the whole width less a slack of a few px
-        v.extend(decl::padding(4, 0, 0, 0));
+        if sized {
+            v.push(Cond::simple(P::const_height(LayoutHeight::const_px(LEATHER_CONTENT_PX))));
+            // no padding at the sides: the groups bring their own, and the width the ribbon scales its groups
+            // to (`Ribbon::scales_for`) is the whole width less a slack of a few px
+            v.extend(decl::padding(4, 0, 0, 0));
+        }
         s.content_style = some(v);
     }
-    s
 }
 
 /// `s` with its tab row made of `theme`'s touch pills (`TabStyle::TouchPills`): a row `row_px` tall
 /// (48 px of 32 px text pills, 62 px of icon squares) of pills 8 px apart, `lead` before the first and `trail` after the last, that does not
-/// shrink and scrolls (the caller adds the overflow); the parts the caller left `None`. No leather:
-/// a strip in the status bar's band is covered by the window's own background.
+/// shrink and scrolls (the caller adds the overflow); the parts the caller left `None`. Its chrome and band are one
+/// leather surface (a strip in the status bar's band stands on stretches of the same leather).
 fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, row_px: f32) -> RibbonStyle {
     use crate::widgets::{
         button::ButtonType,
@@ -5303,6 +5323,7 @@ fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, ro
         s.tab_filler_style =
             some(vec![Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(1)))]);
     }
+    leather_surface_style(&mut s, false);
     s
 }
 
@@ -5340,8 +5361,8 @@ pub(crate) fn strip_button_style(theme: UiTheme) -> CssPropertyWithConditionsVec
 
 /// The 2px golden line that closes the leather area under the band: gold
 /// aluminium with the theme's metal shimmer, its tint and its bevel read by
-/// the material renderer. It moves with the band's height.
-fn golden_line() -> Dom {
+/// the material renderer. It moves with the band's height. `inset`: the room it leaves at its left end, px.
+fn golden_line(inset: f32) -> Dom {
     use crate::widgets::{tabs::PILL_RULE, themes::decl};
     #[allow(clippy::cast_precision_loss)] // 2px
     let mut line = Dom::create_div()
@@ -5356,7 +5377,12 @@ fn golden_line() -> Dom {
                 crate::widgets::themes::flora::RULE_SHIMMER,
             ])),
         ]));
-    line.root.set_css(crate::widgets::tabs::PILL_RULE_CSS);
+    let css = if inset > 0.0 {
+        format!("{} margin-left: {inset}px;", crate::widgets::tabs::PILL_RULE_CSS)
+    } else {
+        crate::widgets::tabs::PILL_RULE_CSS.to_string()
+    };
+    line.root.set_css(&css);
     line
 }
 

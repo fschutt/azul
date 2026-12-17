@@ -117,28 +117,56 @@ fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
     }
 }
 
-#[test]
-fn a_phones_chevron_is_a_box_of_29_by_39_around_its_glyph_and_a_desktops_is_the_glyph() {
-    let desktop = chevron(false, 28.0);
-    assert!(matches!(desktop.children.as_ref()[0].root.get_node_type(), NodeType::Icon(_)), "a desktop: the glyph itself");
-    let phone = {
-        let _scope = WindowSizeScope::enter_for_window(window(), false, true);
-        chevron(false, 60.0)
-    };
-    let face = &phone.children.as_ref()[0];
-    assert!(!matches!(face.root.get_node_type(), NodeType::Icon(_)), "a phone: a box");
-    assert!(matches!(glyph_of(&phone).root.get_node_type(), NodeType::Icon(_)), "the glyph is in it");
-    let size = |prop: fn(&CssProperty) -> Option<f32>| {
-        face.root.style.iter_inline_properties().filter_map(|(p, _)| prop(p)).last()
-    };
-    let width = size(|p| match p {
+/// The last inline value of the property of `node` that `pick` reads.
+fn last_inline<T>(node: &Dom, pick: impl Fn(&CssProperty) -> Option<T>) -> Option<T> {
+    node.root.style.iter_inline_properties().filter_map(|(p, _)| pick(p)).last()
+}
+
+fn width_of(node: &Dom) -> Option<f32> {
+    last_inline(node, |p| match p {
         CssProperty::Width(v) => match v.get_property() {
             Some(azul_css::props::layout::LayoutWidth::Px(px)) => Some(px.number.get()),
             _ => None,
         },
         _ => None,
-    });
-    assert_eq!(width, Some(super::PHONE_BOX.0), "the box is 29 wide");
+    })
+}
+
+#[test]
+fn a_chevron_is_its_glyph_in_a_column_as_wide_as_the_rail_with_no_box_edge_or_ground() {
+    use crate::widgets::sidebar_layout::{RAIL_WIDTH, RAIL_WIDTH_PHONE};
+    let desktop = chevron(false, 28.0);
+    let phone = {
+        let _scope = WindowSizeScope::enter_for_window(window(), false, true);
+        chevron(false, 60.0)
+    };
+    for (name, node, rail, cell) in [
+        ("a desktop", &desktop, RAIL_WIDTH, super::CONTENT_TOGGLE_PX),
+        ("a phone", &phone, RAIL_WIDTH_PHONE, super::CONTENT_TOGGLE_PHONE_PX),
+    ] {
+        let column = &node.children.as_ref()[0];
+        assert!(!matches!(column.root.get_node_type(), NodeType::Icon(_)), "{name}: the glyph stands in a column");
+        assert!(matches!(glyph_of(node).root.get_node_type(), NodeType::Icon(_)), "{name}: the glyph is in it");
+        assert_eq!(width_of(column), Some(rail), "{name}: the column is as wide as the rail, one centre line");
+        assert_eq!(width_of(node), Some(cell), "{name}: the target is the whole cell");
+        // No box of its own: neither an edge, nor a ground, nor a shadow.
+        for part in [node, column] {
+            let boxed = part.root.style.iter_inline_properties().any(|(p, _)| {
+                matches!(
+                    p,
+                    CssProperty::BorderTopWidth(_)
+                        | CssProperty::BorderTopColor(_)
+                        | CssProperty::BackgroundContent(_)
+                        | CssProperty::BoxShadowLeft(_)
+                )
+            });
+            assert!(!boxed, "{name}: no edge, ground or shadow around the glyph");
+        }
+    }
+    assert!(
+        super::CONTENT_TOGGLE_PHONE_PX >= 48.0,
+        "a finger's target on a phone is 48 dp wide"
+    );
 }
 
 #[test]

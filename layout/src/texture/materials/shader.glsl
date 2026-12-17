@@ -40,6 +40,8 @@ uniform vec2 uCushion;     // the padding: how far in from the edge it rises (px
 uniform vec2 uPillow;      // the pillow: as far in (px) and as high
 uniform float uPillowFoot; // how much of the pillow's roll the bottom edge keeps
 uniform vec4 uGlow;        // the accent's glow: rgb (linear, times strength), its reach (px)
+uniform vec4 uShine;       // the light over the surface itself: its place (x, y) and reach (x, y), shares of the size
+uniform float uShineK;     // how much brighter the surface is right under that light
 uniform int uLightMode;    // 0 the sun (uL), 1 a point light at uLightPos
 uniform vec3 uLightPos;    // the point light over the desktop: x, y (desktop points), height
 uniform vec2 uDesktopOrigin; // the surface's top-left on the desktop
@@ -143,6 +145,17 @@ float shapeD(vec2 p) {
   return (texture(uShapeTex, p / sizeL).r - 0.5) * 2.0 * uShapeRange;
 }
 
+// The light that hangs over the surface itself (the top middle of a leather strip): 1 where it does not
+// reach, up to 1 + uShineK right under it, a smoothstep over the distance in shares of the surface's size.
+// Mirrors `shine_factor` in shade.rs.
+float shineFactor(vec2 p) {
+  if (uShineK <= 0.0) return 1.0;
+  vec2 size = uSize / uDpr;
+  float dx = (p.x / size.x - uShine.x) / max(uShine.z, 1e-3);
+  float dy = (p.y / size.y - uShine.y) / max(uShine.w, 1e-3);
+  return 1.0 + uShineK * (1.0 - smoothstep(0.0, 1.0, length(vec2(dx, dy))));
+}
+
 // The pillow follows the surface's outline: its contours run parallel to
 // every edge and round at every corner, because each edge's roll blends into
 // the next over a wide band (a polynomial smooth minimum); the cross-section
@@ -240,7 +253,8 @@ void main() {
   vec3 room = mix(studio, envAt(p, n, rough) * 1.25, 0.45);
   vec3 env = schlick(f0, nv) * mix(studio * 1.1, room, uMetal) * mix(0.25, 1.0, 1.0 - rough) * s.w;
   vec3 satin = uMetal * albedo * (0.22 * hemi + 0.3 * nl);
-  vec3 col = (diffuse + satin) * uLightColor + spec * uLightColor * (1.0 - uAmbient) + env * mix(0.55 * (1.0 - 0.5 * rough), 1.0, uMetal);
+  vec3 lightCol = uLightColor * shineFactor(p);
+  vec3 col = (diffuse + satin) * lightCol + spec * lightCol * (1.0 - uAmbient) + env * mix(0.55 * (1.0 - 0.5 * rough), 1.0, uMetal);
   if (uGlow.w > 0.0) {
     float below = (uSize.y / uDpr) - p.y;
     col += uGlow.rgb * exp(-below / uGlow.w) * (0.55 + 0.45 * s.w) * mix(1.0, 0.5, uMetal);

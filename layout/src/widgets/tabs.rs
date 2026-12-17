@@ -2505,17 +2505,38 @@ fn scroll_selected_into_lane(
     Update::DoNothing
 }
 
-/// The leather one stretch of a touch strip lies on - `span` (`left`, `right` in the strip's own
-/// coordinates), or the whole row for `None` - with the golden line along its foot: the Pills look of
-/// `look`, the theme's buttons on a leather strip that closes on a 2px golden line. In the status bar's
-/// band the camera sits between two of them, where the window shows through.
-fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>) -> Dom {
+/// How a stretch of leather under a tab row is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaneStyle {
+    /// Flat leather, with no pillow: where the stretch borders another surface of the same leather (a
+    /// ribbon's band under a touch strip, the chevron's stretch beside the pills'), so that no shading
+    /// marks the seam.
+    pub(crate) flat: bool,
+    /// Whether the golden line runs along the stretch's foot.
+    pub(crate) rule: bool,
+}
+
+impl LaneStyle {
+    /// A desktop row: the strip's pillow, the golden line at its foot.
+    pub(crate) const PILLOWED: Self = Self { flat: false, rule: true };
+    /// A touch strip of its own: flat leather, the golden line at its foot.
+    pub(crate) const FLAT_RULED: Self = Self { flat: true, rule: true };
+    /// A touch strip over a band of the same leather: flat, no line between them (the one line closes
+    /// the band).
+    pub(crate) const FLAT_OPEN: Self = Self { flat: true, rule: false };
+}
+
+/// The leather one stretch of a tab strip lies on - `span` (`left`, `right` in the strip's own
+/// coordinates), or the whole row for `None` - the Pills look of `look`, the theme's buttons on a
+/// leather strip, with the golden line along its foot where `how` has one. In the status bar's band the
+/// camera sits between two of them, where the window shows through.
+fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>, how: LaneStyle) -> Dom {
     use crate::widgets::themes::decl;
 
     let leather = || StyleBackgroundContent::Image(AzString::from_const_str("azul-builtin:leather"));
     let layers = decl::themed_layers(
-        vec![StyleBackgroundContent::Color(ColorU::rgb(0xF4, 0xF0, 0xE8)), leather()],
-        vec![StyleBackgroundContent::Color(ColorU::rgb(0x3A, 0x32, 0x2C)), leather()],
+        vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather()],
+        vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather()],
     );
     let mut lane = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(layers.to_vec()));
     let place = match span {
@@ -2523,27 +2544,34 @@ fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>) -> Dom {
         None => "left: 0px; width: 100%;".to_string(),
     };
     // The custom properties the leather's material reads (its tint), after its style.
+    let material = if how.flat && !look.header_css.is_empty() { FLAT_STRIP_CSS } else { look.header_css };
     lane.root
-        .set_css(&format!("position: absolute; top: 0px; bottom: 0px; {place} {}", look.header_css));
-    if let Some(rule) = look.rule.as_ref() {
-        let mut line = Dom::create_div()
-            .with_css_props(rule.clone())
-            .with_ids_and_classes(IdOrClassVec::from_vec(vec![Class(AzString::from_const_str(RULE_CLASS))]));
-        if !look.rule_css.is_empty() {
-            line.root.set_css(look.rule_css);
+        .set_css(&format!("position: absolute; top: 0px; bottom: 0px; {place} {material}"));
+    if how.rule {
+        if let Some(rule) = look.rule.as_ref() {
+            let mut line = Dom::create_div()
+                .with_css_props(rule.clone())
+                .with_ids_and_classes(IdOrClassVec::from_vec(vec![Class(AzString::from_const_str(RULE_CLASS))]));
+            if !look.rule_css.is_empty() {
+                line.root.set_css(look.rule_css);
+            }
+            lane.add_child(line);
         }
-        lane.add_child(line);
     }
     lane
 }
 
-/// The leather under a touch row: one stretch per lane of `band`, the whole row without a band.
-fn leather_under(look: &TabHeaderLook, band: Option<&crate::widgets::tab_strip::StatusBarBand>) -> Vec<Dom> {
+/// The leather under a tab row: one stretch per lane of `band`, the whole row without a band.
+fn leather_under(
+    look: &TabHeaderLook,
+    band: Option<&crate::widgets::tab_strip::StatusBarBand>,
+    how: LaneStyle,
+) -> Vec<Dom> {
     match band.map(crate::widgets::tab_strip::StatusBarBand::lane_spans) {
         Some(lanes) if !lanes.is_empty() => {
-            lanes.into_iter().map(|lane| leather_lane(look, Some(lane))).collect()
+            lanes.into_iter().map(|lane| leather_lane(look, Some(lane), how)).collect()
         }
-        _ => vec![leather_lane(look, None)],
+        _ => vec![leather_lane(look, None, how)],
     }
 }
 
@@ -2577,22 +2605,26 @@ pub(crate) fn lane_fades(
     row: f32,
     first_left_room: f32,
 ) -> Vec<Dom> {
-    lane_fades_sized(LANE_FADE_PX, band, row, first_left_room)
+    lane_fades_sized(LANE_FADE_PX, band, row, first_left_room, true)
 }
 
-/// [`lane_fades`] with fades `fade_px` wide: the room the first pill keeps from the end of the row.
+/// [`lane_fades`] with fades `fade_px` wide: the room the first pill keeps from the end of the row. They stop
+/// above the golden line at the lane's foot where `rule` says it runs there, and reach the foot where it does not.
 pub(crate) fn lane_fades_sized(
     fade_px: f32,
     band: Option<&crate::widgets::tab_strip::StatusBarBand>,
     row: f32,
     first_left_room: f32,
+    rule: bool,
 ) -> Vec<Dom> {
     use crate::widgets::themes::decl;
 
     #[allow(clippy::cast_precision_loss)] // 2px
-    let foot = (PILL_RULE as f32).min(row.max(0.0));
+    let foot = if rule { (PILL_RULE as f32).min(row.max(0.0)) } else { 0.0 };
     let fade = |left_side: bool, at: Option<f32>| {
-        let (light, dark) = (ColorU::rgb(0xF4, 0xF0, 0xE8), ColorU::rgb(0x3A, 0x32, 0x2C));
+        // The colour the leather shows (its tint), not the base colour under it: a fade lighter than the
+        // leather is a pale patch at every end of a lane.
+        let (light, dark) = LEATHER_TINT;
         let clear = |c: ColorU| ColorU::new(c.r, c.g, c.b, 0);
         let layer = |c: ColorU| {
             if left_side {
@@ -2630,10 +2662,10 @@ pub(crate) fn lane_fades_sized(
 /// The window's chevron on a touch strip: a stretch of the leather's own, as wide as the chevron and
 /// at the first lane's left end, so that a pill that slides under it is covered, and the chevron over
 /// it. The line at the leather's foot goes on under it.
-fn chevron_over_leather(look: &TabHeaderLook, left: f32, chevron: Dom) -> Vec<Dom> {
-    let width = crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX;
+fn chevron_over_leather(look: &TabHeaderLook, left: f32, chevron: Dom, how: LaneStyle) -> Vec<Dom> {
+    let width = crate::widgets::tab_content_toggle::toggle_px();
     vec![
-        leather_lane(look, Some((left, left + width))),
+        leather_lane(look, Some((left, left + width)), how),
         Dom::create_div()
             .with_css(&format!("position: absolute; left: {left}px; top: 0px;"))
             .with_child(chevron),
@@ -2680,13 +2712,13 @@ impl TabHeader {
             vec![TAB_ACTIVE_CLASS_NAME.to_string(), TAB_NOT_ACTIVE_CLASS_NAME.to_string()],
         );
         if chevron.is_some() {
-            scroll.lead += crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX;
+            scroll.lead += crate::widgets::tab_content_toggle::toggle_px();
         }
         let (lead, trail) = (scroll.lead, scroll.trail);
 
         // One icon per pill, every pill the same square (a phone's rule, where every tab names an
         // icon: `TabLabels`).
-        let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX } else { 0.0 };
+        let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
         let icon_pills = resolve_icon_pills(self.labels, &names, &icon_names, band.as_ref(), chevron_px);
         // Lane by lane (the pills fit: nothing scrolls) or in the plain row.
         let in_lanes = icon_pills.as_ref().and_then(|pills| pills.positions.clone());
@@ -2837,10 +2869,10 @@ impl TabHeader {
         // The leather under the row, one stretch per lane of the band (the whole row where there is no
         // band), with the golden line at its foot; the strip's own pills lie over it.
         let look = pill_look(theme, None);
-        let mut children = leather_under(&look, band.as_ref());
+        let mut children = leather_under(&look, band.as_ref(), LaneStyle::FLAT_RULED);
         children.push(strip);
         // The pills fade out at the ends of the lanes (over the pills, under the covers).
-        let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX } else { 0.0 };
+        let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
         children.extend(lane_fades(band.as_ref(), row, chevron_room));
         // The window's one chevron at the first lane's left end, over the pills and their fade.
         if let Some(chevron) = chevron {
@@ -2848,7 +2880,7 @@ impl TabHeader {
                 .as_ref()
                 .and_then(|b| b.lane_spans().first().map(|lane| lane.0))
                 .unwrap_or(0.0);
-            children.extend(chevron_over_leather(&look, left, chevron));
+            children.extend(chevron_over_leather(&look, left, chevron, LaneStyle::FLAT_RULED));
         }
         if let Some(band) = band.as_ref() {
             // The window's background under the band (where the cutouts are, the leather has a gap)
@@ -3016,8 +3048,9 @@ pub(crate) fn attach_flip_band(
     attach_flip_with(band, data, "position: relative;")
 }
 
-/// The header of a strip in the status bar's band: `strip` (the scrolling row) in a box as tall as
-/// the band with the window's background, and a cover over each gap the cutouts leave.
+/// The header of a ribbon's strip in the status bar's band: `strip` (the scrolling row) in a box as tall as
+/// the band with the window's background, and a cover over each gap the cutouts leave. Its leather is flat
+/// and has no golden line: the ribbon's band under it is the same leather, and the one line closes the band.
 pub(crate) fn touch_header(
     strip: Dom,
     band: &crate::widgets::tab_strip::StatusBarBand,
@@ -3029,14 +3062,14 @@ pub(crate) fn touch_header(
     strip.add_class(AzString::from_const_str(BAND_STRIP_CLASS));
     // The leather under the row, one stretch per lane, the camera between them.
     let look = pill_look(theme, None);
-    let mut children = leather_under(&look, Some(band));
+    let mut children = leather_under(&look, Some(band), LaneStyle::FLAT_OPEN);
     children.push(strip);
-    let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX } else { 0.0 };
-    children.extend(lane_fades(Some(band), row, chevron_room));
+    let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
+    children.extend(lane_fades_sized(LANE_FADE_PX, Some(band), row, chevron_room, false));
     // The window's one chevron at the first lane's left end, over the pills and their fade.
     if let Some(chevron) = chevron {
         let left = band.lane_spans().first().map_or(0.0, |lane| lane.0);
-        children.extend(chevron_over_leather(&look, left, chevron));
+        children.extend(chevron_over_leather(&look, left, chevron, LaneStyle::FLAT_OPEN));
     }
     children.extend(crate::widgets::tab_strip::cover_rects(band).iter().map(gap_cover));
     Dom::create_div()
@@ -3565,12 +3598,23 @@ impl TabHeaderLook {
 // runs a 2px golden line: the theme's metal shimmer over aluminium tinted
 // gold. The line is a node of its own (each material reads its tint from
 // its own node). In flora the plain buttons wear the leather faces (a little
-// grain shows through) and every button the gold edge.
+// grain shows through); a button has no gold edge of its own, the one gold on
+// the strip is the line under it.
 
 /// The leather's tint (pale grey nappa, mixed toward black at night) and
 /// its pillow: the strip rises from its edges, the golden line its seam.
-pub(crate) const PILL_STRIP_CSS: &str = "--azul-material-tint: #e4e2dd; --azul-pillow: 76px .16; \
+pub(crate) const PILL_STRIP_CSS: &str = "--azul-material-tint: #e4e2dd; --azul-pillow: 76px .07; \
      @theme(dark) { --azul-material-tint: #373635; }";
+/// The same leather, flat: the tint without the pillow, for the stretches of a strip that border
+/// another surface of the same leather (the stretches of a touch strip, the band under it), so that
+/// no shading marks a seam.
+pub(crate) const FLAT_STRIP_CSS: &str = "--azul-material-tint: #e4e2dd; --azul-pillow: 0px 0; \
+     @theme(dark) { --azul-material-tint: #373635; }";
+/// The leather's tint, by day and by night: the colour the surface shows (the fades at the ends of a
+/// lane dissolve into it).
+pub(crate) const LEATHER_TINT: (ColorU, ColorU) = (ColorU::rgb(0xE4, 0xE2, 0xDD), ColorU::rgb(0x37, 0x36, 0x35));
+/// The colour under the leather, seen while the material renders (or without the materials feature).
+pub(crate) const LEATHER_BASE: (ColorU, ColorU) = (ColorU::rgb(0xF4, 0xF0, 0xE8), ColorU::rgb(0x3A, 0x32, 0x2C));
 /// The golden line: aluminium tinted gold, lit along its own shape by a
 /// cushion bevel.
 pub(crate) const PILL_RULE_CSS: &str = "--azul-material-tint: #e9c672; --azul-bevel: 1px; \
@@ -3651,8 +3695,9 @@ pub(crate) static PILL_TOUCH: PillMetrics = PillMetrics {
 /// A tab button: the tab's base, `theme`'s `button_type` button at the house
 /// radius, `PILL_HEIGHT` tall (its border box) with its label centred on
 /// one line, `PILL_SIDE` beside the label. In flora the label is set in the
-/// tab capitals (the right side giving their trailing tracking back), a
-/// plain button wears the leather faces, and every button the gold edge.
+/// tab capitals (the right side giving their trailing tracking back), and a
+/// plain button wears the leather faces. No button has a gold edge: the one
+/// gold on the strip is the line under it.
 #[must_use]
 pub(crate) fn pill(
     theme: crate::widgets::themes::UiTheme,
@@ -3700,7 +3745,6 @@ pub(crate) fn pill_sized(
         if button_type == ButtonType::Default {
             v.extend(flora::leather_faces());
         }
-        v.extend(flora::gold_edge());
         // One fade for the whole face: the face, the edge and the shadows move together and quickly
         // (the button's own face takes 420 ms, its stone 1200 ms - half a second of a white label on a
         // cream face on a pill that changes with the selection: the iOS Simulator's recording, QA

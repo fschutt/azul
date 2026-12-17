@@ -490,6 +490,8 @@ impl ContextState {
             f2("uPillow", u.pillow);
             f1("uPillowFoot", u.pillow_foot);
             f4("uGlow", u.glow);
+            f4("uShine", u.shine);
+            f1("uShineK", u.shine_k);
             i1("uLightMode", i32::from(u.point.is_some()));
             f3("uLightPos", u.point.unwrap_or([0.0, 0.0, 1.0]));
             f2("uDesktopOrigin", scene.desktop_origin);

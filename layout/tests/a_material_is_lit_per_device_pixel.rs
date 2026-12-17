@@ -11,7 +11,7 @@ use azul_core::{
 };
 use azul_layout::texture::{
     materials::{
-        render_material_pixels, Bevel, MaterialParams, MaterialSource, Pillow, SurfaceScene,
+        render_material_pixels, Bevel, MaterialParams, MaterialSource, Pillow, Shine, SurfaceScene,
     },
     Material,
 };
@@ -95,6 +95,7 @@ fn flat(material: Material) -> MaterialParams {
     p.sheen = 0.0;
     p.bevel = Bevel::NONE;
     p.pillow = Pillow::NONE;
+    p.shine = Shine::NONE;
     p
 }
 
@@ -124,6 +125,8 @@ fn a_material_s_colour_is_its_tint() {
     let scene = SurfaceScene::default();
     let mean = |tint: [u8; 3]| -> [f32; 3] {
         let mut params = MaterialParams::of(Material::Leather);
+        // the colour is the tint under an even light; the shine is its own test
+        params.shine = Shine::NONE;
         params.set_tint_srgb(tint);
         let image = render_material_pixels(Material::Leather, 80, 40, 2.0, &params, &scene)
             .expect("a render");
@@ -287,6 +290,8 @@ fn the_grain_continues_from_one_surface_into_the_next() {
     // place in the window is the right half of the two rendered as one.
     let mut params = MaterialParams::of(Material::Leather);
     params.bevel = Bevel::NONE;
+    // the grain is the test; the shine hangs over each surface itself (its own test), so two surfaces differ in it
+    params.shine = Shine::NONE;
     let whole = render_material_pixels(Material::Leather, 160, 40, 2.0, &params, &SurfaceScene::default())
         .expect("a render");
     let right_half = SurfaceScene {

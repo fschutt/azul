@@ -1,9 +1,8 @@
-//! A row of tab buttons, PAINTED by the CPU renderer at 1x: every button is
-//! edged in gold, lighter on top (#DCC17C) than at its foot (#A3873F), as in
-//! the design's shots; the selected one is the accent stone (blue), the
-//! others a pale face. The probes sit on the borders and beside the label,
-//! where the layout puts them - nothing depends on the fonts beyond where
-//! the buttons end.
+//! A row of tab buttons, PAINTED by the CPU renderer at 1x: no button has a
+//! gold edge (the one gold of the strip is the line under it); the selected
+//! one is the accent stone (blue), the others a pale face. The probes sit on
+//! the borders and beside the label, where the layout puts them - no probe
+//! depends on the fonts beyond where the buttons end.
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId},
@@ -42,10 +41,6 @@ impl Painted {
         let i = (y * self.width + x) * 4;
         (self.pixels[i], self.pixels[i + 1], self.pixels[i + 2])
     }
-}
-
-fn close(a: (u8, u8, u8), b: (u8, u8, u8), tolerance: u8) -> bool {
-    a.0.abs_diff(b.0) <= tolerance && a.1.abs_diff(b.1) <= tolerance && a.2.abs_diff(b.2) <= tolerance
 }
 
 fn paint() -> Painted {
@@ -127,8 +122,15 @@ fn paint() -> Painted {
     }
 }
 
+/// How far a colour leans to gold: its red less its blue. The gold edge of a command is #DCC17C on
+/// top (96) and #A3873F at its foot (100); a pale leather face is within 20 of grey, a hairline
+/// in the house's neutral edge within 40.
+fn gold_lean((r, _, b): (u8, u8, u8)) -> i16 {
+    i16::from(r) - i16::from(b)
+}
+
 #[test]
-fn every_tab_button_is_edged_in_gold_lighter_on_top_than_at_its_foot() {
+fn no_tab_button_is_edged_in_gold() {
     let p = paint();
     for button in [p.plain, p.selected] {
         // The middle of the top and the bottom border, 4px in from the left
@@ -136,8 +138,8 @@ fn every_tab_button_is_edged_in_gold_lighter_on_top_than_at_its_foot() {
         let x = button.origin.x + 4.5;
         let top = p.rgb(x, button.origin.y + 0.5);
         let foot = p.rgb(x, button.origin.y + button.size.height - 0.5);
-        assert!(close(top, (0xDC, 0xC1, 0x7C), 14), "the gold on top of {button:?}: {top:?}");
-        assert!(close(foot, (0xA3, 0x87, 0x3F), 14), "the gold at the foot of {button:?}: {foot:?}");
+        assert!(gold_lean(top) < 60, "the top of {button:?} has no gold: {top:?}");
+        assert!(gold_lean(foot) < 60, "the foot of {button:?} has no gold: {foot:?}");
     }
 }
 
