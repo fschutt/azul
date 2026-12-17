@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -100,21 +100,21 @@ fn every_refusal_is_one_line_with_its_own_chmod_command() {
         fs::create_dir_all(path).unwrap();
         set_mode(path, mode);
     }
-    for told in [open_all(&[&first, &fine, &second]).unwrap_err(), check_all(&[&first, &fine, &second]).unwrap_err()] {
+    for told in [open_all(&[&first, &fine, &second], &[]).unwrap_err(), check_all(&[&first, &fine, &second], &[]).unwrap_err()] {
         println!("{told}");
         let lines: Vec<&str> = told.lines().collect();
         assert_eq!(lines.len(), 2, "{told}");
         assert!(lines[0].starts_with(&first.display().to_string()) && lines[0].ends_with(&format!("chmod 700 {}", first.display())), "{told}");
         assert!(lines[1].starts_with(&second.display().to_string()) && lines[1].ends_with(&format!("chmod 700 {}", second.display())), "{told}");
     }
-    assert!(open_all(&[&fine]).is_ok());
+    assert!(open_all(&[&fine], &[]).is_ok());
 }
 
 #[test]
 fn a_check_leaves_every_folder_as_it_is_and_a_missing_folder_passes_it() {
     let missing = folder("missing");
     check_root(&missing).unwrap();
-    check_all(&[&missing]).unwrap();
+    check_all(&[&missing], &[&missing]).unwrap();
     assert!(!missing.exists(), "a check leaves a missing folder missing");
     let readable = folder("check-readable");
     fs::create_dir_all(&readable).unwrap();
@@ -190,4 +190,104 @@ fn a_program_that_does_the_work_of_the_user_gets_the_umask_of_the_user_back() {
         let out = command.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), shows, "the umask in the program for {text}");
     }
+}
+
+fn above_with(name: &str, mode: u32) -> PathBuf {
+    let above = folder(name);
+    fs::create_dir_all(&above).unwrap();
+    set_mode(&above, mode);
+    above
+}
+
+#[test]
+fn a_folder_above_that_group_or_others_can_write_in_is_refused_with_its_own_chmod_command() {
+    for mode in [0o775, 0o777, 0o770, 0o757, 0o722, 0o720] {
+        let above = above_with(&format!("above-bad{mode:o}"), mode);
+        let why = check_above(&above).unwrap_err();
+        println!("{why}");
+        assert!(why.starts_with(&format!("{}: the folder above the folder of AzCI has mode {mode:04o}", above.display())), "{why}");
+        assert!(why.ends_with(&format!("chmod go-w {}", above.display())), "{why}");
+        assert_eq!(mode_of(&above), mode, "a refused folder is left as it is");
+        assert_eq!(why.lines().count(), 1, "{why}");
+    }
+}
+
+#[test]
+fn a_folder_above_that_only_the_user_writes_in_is_accepted_whoever_can_read_it() {
+    for mode in [0o700, 0o750, 0o755, 0o711, 0o500] {
+        let above = above_with(&format!("above-good{mode:o}"), mode);
+        assert!(check_above(&above).is_ok(), "mode {mode:04o}");
+        assert_eq!(mode_of(&above), mode, "a checked folder keeps its mode");
+    }
+}
+
+#[test]
+fn a_folder_above_with_the_sticky_bit_is_accepted_when_others_can_write_in_it() {
+    for mode in [0o1777, 0o1775, 0o1770, 0o1755] {
+        let above = above_with(&format!("above-sticky{mode:o}"), mode);
+        assert!(check_above(&above).is_ok(), "mode {mode:04o}");
+    }
+    let plain = above_with("above-plain-777", 0o777);
+    assert!(check_above(&plain).is_err(), "the same write bits on a folder that lacks the sticky bit are refused");
+}
+
+#[test]
+fn a_folder_above_that_belongs_to_another_account_is_refused_with_its_owner_and_a_chown_command() {
+    let above = Path::new("/users/me/.azlin");
+    let why = above_verdict(above, 1001, 0o755, 1000).unwrap_err();
+    assert!(why.starts_with("/users/me/.azlin: the folder above the folder of AzCI belongs to another account (user id 1001)"), "{why}");
+    assert!(why.ends_with("sudo chown $(id -u) /users/me/.azlin"), "{why}");
+    assert_eq!(why.lines().count(), 1, "{why}");
+    // the owner and the mode are read together: the folder of the user with a bad mode names the mode, a sticky folder of another account is refused
+    assert!(above_verdict(above, 1000, 0o775, 1000).unwrap_err().contains("mode 0775"));
+    assert!(above_verdict(above, 1001, 0o1777, 1000).is_err());
+    assert!(above_verdict(above, 1000, 0o1777, 1000).is_ok());
+    assert!(above_verdict(above, 1000, 0o755, 1000).is_ok());
+    assert!(above_verdict(above, 1001, 0o755, 0).is_ok(), "root runs in a folder of any owner");
+}
+
+#[test]
+fn a_folder_above_of_the_real_owner_is_judged_by_the_user_that_runs_the_test() {
+    let above = above_with("above-real-owner", 0o755);
+    let owner = fs::metadata(&above).unwrap().uid();
+    // SAFETY: geteuid reads the user id of this process and always succeeds.
+    assert_eq!(owner, unsafe { libc::geteuid() });
+    assert!(check_above(&above).is_ok());
+}
+
+#[test]
+fn a_missing_folder_above_passes_and_a_link_to_a_folder_is_judged_by_the_folder_it_leads_to() {
+    let missing = folder("above-missing");
+    check_above(&missing).unwrap();
+    assert!(!missing.exists(), "a check leaves a missing folder missing");
+    let (good, bad) = (above_with("above-link-good", 0o755), above_with("above-link-bad", 0o775));
+    let (to_good, to_bad) = (folder("above-link-to-good"), folder("above-link-to-bad"));
+    std::os::unix::fs::symlink(&good, &to_good).unwrap();
+    std::os::unix::fs::symlink(&bad, &to_bad).unwrap();
+    assert!(check_above(&to_good).is_ok());
+    assert!(check_above(&to_bad).unwrap_err().contains("mode 0775"));
+    let file = folder("above-file");
+    fs::write(&file, "a file").unwrap();
+    assert!(check_above(&file).unwrap_err().starts_with(&file.display().to_string()));
+}
+
+#[test]
+fn the_folder_above_is_told_together_with_the_folders_of_azci_each_with_its_own_command() {
+    let (store, node) = (folder("together-store"), folder("together-node"));
+    let (fine, above) = (folder("together-fine"), above_with("together-above", 0o775));
+    for (path, mode) in [(&store, 0o777), (&node, 0o700), (&fine, 0o700)] {
+        fs::create_dir_all(path).unwrap();
+        set_mode(path, mode);
+    }
+    for told in [open_all(&[&store, &node], &[&above]).unwrap_err(), check_all(&[&store, &node], &[&above]).unwrap_err()] {
+        println!("{told}");
+        let lines: Vec<&str> = told.lines().collect();
+        assert_eq!(lines.len(), 2, "{told}");
+        assert!(lines[0].ends_with(&format!("chmod 700 {}", store.display())), "{told}");
+        assert!(lines[1].ends_with(&format!("chmod go-w {}", above.display())), "{told}");
+    }
+    assert!(open_all(&[&fine], &[&above]).is_err(), "the folder above is refused when the folders of azci are fine");
+    set_mode(&above, 0o755);
+    assert!(open_all(&[&fine], &[&above]).is_ok());
+    assert!(check_all(&[&fine], &[&above]).is_ok());
 }

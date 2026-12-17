@@ -2,7 +2,8 @@
 //!
 //! A folder is made with mode 0700 and a file with mode 0600, whatever the umask of the user: [`close_umask`] closes the umask of the
 //! process, and [`like_the_user`] gives the umask of the user back to the programs that do the work of the user. [`check_root`] checks a
-//! folder that is there: it belongs to the user that runs azci, and only that user writes in it.
+//! folder that is there: it belongs to the user that runs azci, and only that user writes in it. [`check_above`] checks the folder above
+//! the default node folder (`~/.azlin`): an account that can write there can swap the folder of azci for its own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -105,9 +106,11 @@ pub fn open_root(root: &Path) -> Result<(), String> {
     check_root(root)
 }
 
-/// [`open_root`] for several folders: every refusal is one line with its own chmod command, and all of them are told at once.
-pub fn open_all(roots: &[&Path]) -> Result<(), String> {
-    let told: Vec<String> = roots.iter().filter_map(|root| open_root(root).err()).collect();
+/// [`open_root`] for several folders, and [`check_above`] for the folders above them: every refusal is one line with its own command,
+/// and all of them are told at once.
+pub fn open_all(roots: &[&Path], above: &[&Path]) -> Result<(), String> {
+    let mut told: Vec<String> = roots.iter().filter_map(|root| open_root(root).err()).collect();
+    told.extend(above.iter().filter_map(|folder| check_above(folder).err()));
     if told.is_empty() {
         Ok(())
     } else {
@@ -115,9 +118,10 @@ pub fn open_all(roots: &[&Path]) -> Result<(), String> {
     }
 }
 
-/// [`check_root`] for several folders, told like [`open_all`].
-pub fn check_all(roots: &[&Path]) -> Result<(), String> {
-    let told: Vec<String> = roots.iter().filter_map(|root| check_root(root).err()).collect();
+/// [`check_root`] for several folders and [`check_above`] for the folders above them, told like [`open_all`].
+pub fn check_all(roots: &[&Path], above: &[&Path]) -> Result<(), String> {
+    let mut told: Vec<String> = roots.iter().filter_map(|root| check_root(root).err()).collect();
+    told.extend(above.iter().filter_map(|folder| check_above(folder).err()));
     if told.is_empty() {
         Ok(())
     } else {
@@ -162,6 +166,50 @@ pub fn check_root(root: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         let _ = root;
+    }
+    Ok(())
+}
+
+/// Checks the folder above a folder of azci (a folder that is missing passes): it belongs to the user that runs azci, and the write
+/// bits of group and others are clear, unless it carries the sticky bit (the bit that keeps an account from renaming the entries of
+/// another). The folder is opened first and read from the open handle; a link to a folder is followed, because the folder it leads to is
+/// the one that holds the entries. The folder stays as it is: a refusal names the folder and its mode and gives the command.
+pub fn check_above(folder: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let handle = match OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(folder) {
+            Ok(handle) => handle,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        };
+        let meta = handle.metadata().map_err(|e| format!("{}: {e}", folder.display()))?;
+        // SAFETY: geteuid reads the user id of this process and always succeeds.
+        let me = unsafe { libc::geteuid() };
+        above_verdict(folder, meta.uid(), meta.mode() & 0o7777, me)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        Ok(())
+    }
+}
+
+/// The judgment of [`check_above`] for the owner and the mode that were read (root runs in a folder of any owner).
+pub fn above_verdict(folder: &Path, owner: u32, mode: u32, me: u32) -> Result<(), String> {
+    if owner != me && me != 0 {
+        return Err(format!(
+            "{}: the folder above the folder of AzCI belongs to another account (user id {owner}), and that account can swap the folder of AzCI for its own. Look through it, then run: sudo chown $(id -u) {}",
+            folder.display(),
+            folder.display()
+        ));
+    }
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        return Err(format!(
+            "{}: the folder above the folder of AzCI has mode {mode:04o}, and other accounts can write in it, so they can swap the folder of AzCI for their own. Look through it, then run: chmod go-w {}",
+            folder.display(),
+            folder.display()
+        ));
     }
     Ok(())
 }
