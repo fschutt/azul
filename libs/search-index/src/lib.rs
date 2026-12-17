@@ -192,6 +192,31 @@ fn clear(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The folder `dir` and the folders above it that are missing, each with mode 0700: the segments of the index hold the text of the
+/// user's documents, and the folder is for this user alone.
+fn make_folder(dir: &Path) -> io::Result<()> {
+    let mut folder = fs::DirBuilder::new();
+    folder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        folder.mode(0o700);
+    }
+    folder.create(dir)
+}
+
+/// The file that names the format of the index, with mode 0600 when it is new.
+fn write_format(path: &Path) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    io::Write::write_all(&mut options.open(path)?, FORMAT.as_bytes())
+}
+
 /// The index in `dir`, made when there is none.
 fn open_index(dir: &Path, schema: Schema) -> Result<Index, IndexError> {
     let directory = MmapDirectory::open(dir).map_err(|e| IndexError::new(e.to_string()))?;
@@ -325,11 +350,11 @@ impl DriveIndex {
     ///
     /// The folder cannot be made or read, the index cannot be opened.
     pub fn open(dir: &Path) -> Result<DriveIndex, IndexError> {
-        fs::create_dir_all(dir)?;
+        make_folder(dir)?;
         let format = dir.join(FORMAT_FILE);
         if fs::read_to_string(&format).ok().as_deref() != Some(FORMAT) {
             clear(dir)?;
-            fs::write(&format, FORMAT)?;
+            write_format(&format)?;
         }
         let (schema, path, body) = schema();
         let index = match open_index(dir, schema.clone()) {
@@ -337,7 +362,7 @@ impl DriveIndex {
             Err(_) => {
                 // Broken, or of another schema: built again from nothing.
                 clear(dir)?;
-                fs::write(&format, FORMAT)?;
+                write_format(&format)?;
                 open_index(dir, schema)?
             }
         };
