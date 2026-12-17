@@ -48,14 +48,18 @@
 # Rollback protection:
 # - After an install, the script stores the serial of the signed manifest ("serial N") next to the program and
 #   rejects a later manifest with a lower serial, so an older signed manifest cannot replace a newer program.
-# - A fresh install has no stored serial yet, so it can still be handed an old signed manifest (a manifest has
-#   no expiry date).
+# - A fresh install has no stored serial yet. The manifest therefore carries the time it was written ("issued N", seconds
+#   since 1970, covered by the signature), and the script refuses a manifest issued more than 400 days ago, or one that lacks
+#   an issued line. A manifest issued more than two days in the future points at a wrong clock and is refused too.
+# - The id of the release key is printed at the start and again at the end of the install, so that a person can compare it
+#   with the published id.
 #
 # Environment variables (all optional):
 # - AZLIN_INSTALL_SOURCE is an https address or a folder with an absolute path (a file:// prefix is accepted).
 #   The default is the folder of this script when it holds <program>/manifest, and the tools host otherwise.
 # - AZLIN_INSTALL_DIR is the install folder. The default is $HOME/.local/bin.
 # - AZLIN_INSTALL_PROGRAM is the program to install. The default is the one written into this script.
+# - AZLIN_INSTALL_MAX_AGE_DAYS is the number of days (1 to 99999) that a manifest may be old. The default is 400.
 # - AZLIN_INSTALL_PLATFORM is <arch>-<os> and replaces the detected system. It is meant for tests.
 # - AZLIN_INSTALL_CPUINFO is a file in the format of /proc/cpuinfo that replaces it. It is meant for tests.
 # - TMPDIR is the folder for the temporary files. The default is /tmp.
@@ -65,7 +69,7 @@
 # - 2 means this system or this copy cannot install (unsupported system, missing tool, unfilled template, a processor that runs
 #   none of the files of the manifest).
 # - 3 means a file could not be fetched. 5 means a file could not be written into the install folder.
-# - 4 means a check failed (signature, SHA-256, size, manifest or serial). The install folder is unchanged.
+# - 4 means a check failed (signature, SHA-256, size, manifest, age of the manifest or serial). The install folder is unchanged.
 #
 # Stop with a clear message when a shell other than bash runs this script, for example "curl ... | sh".
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -335,6 +339,28 @@ NEXT="$(awk '$1 == "next" { sub(/^next +/, ""); print; exit }' "$TMP/manifest")"
 case "$NEXT" in
   *[![:print:]]*) die 4 "the next command in the manifest has characters that are not text" ;;
 esac
+# The manifest carries the time it was written, a line "issued N" (seconds since 1970). The signature covers it, so a fresh
+# install takes a recent signed manifest only: a manifest is refused when it is older than MAX_AGE_DAYS, when it lacks an
+# issued line, and when it is issued more than two days after the clock of this machine.
+MAX_AGE_DAYS="${AZLIN_INSTALL_MAX_AGE_DAYS:-400}"
+case "$MAX_AGE_DAYS" in
+  '' | *[!0-9]*) die 2 "AZLIN_INSTALL_MAX_AGE_DAYS is a number of days (digits), and it is '$MAX_AGE_DAYS'" ;;
+esac
+{ [ "${#MAX_AGE_DAYS}" -le 5 ] && [ "$MAX_AGE_DAYS" -gt 0 ]; } || die 2 "AZLIN_INSTALL_MAX_AGE_DAYS is 1 to 99999 days, and it is '$MAX_AGE_DAYS'"
+ISSUED="$(awk '$1 == "issued" { if (NF == 2) print $2; else print "bad"; exit }' "$TMP/manifest")"
+[ -n "$ISSUED" ] || die 4 "the manifest has no issued time, so its age is unknown: fetch the current manifest from the publisher"
+case "$ISSUED" in
+  *[!0-9]*) die 4 "the manifest has an issued time that is not digits" ;;
+esac
+[ "${#ISSUED}" -le 12 ] || die 4 "the manifest has an issued time of more than 12 digits"
+NOW_S="$(date +%s)"
+if [ "$((10#$ISSUED))" -gt "$((NOW_S + 172800))" ]; then
+  die 4 "the manifest is issued in the future: check the date and time of this machine"
+fi
+AGE_DAYS=$(((NOW_S - 10#$ISSUED) / 86400))
+if [ "$AGE_DAYS" -gt "$((10#$MAX_AGE_DAYS))" ]; then
+  die 4 "the manifest was issued $AGE_DAYS days ago, over the limit of $MAX_AGE_DAYS days: fetch the current manifest, or set AZLIN_INSTALL_MAX_AGE_DAYS to a higher number"
+fi
 # Find the lines for this platform (file <platform> <name> <sha256> <size> [<level>]), one for each build. Without one, there is no
 # build. Each field is checked: the name has no slash and no leading dot, so it cannot refer to another path; the SHA-256 is 64
 # lowercase hex digits; the size is digits; the level is a short name. BUILDS holds "name sha256 size level" for each build, with
@@ -497,4 +523,9 @@ case ":${PATH:-}:" in
   *":$DEST_DIR:"*) ;;
   *) note "$DEST_DIR is not in your PATH. Add it to your shell profile: export PATH=\"$DEST_DIR:\$PATH\"" ;;
 esac
+if [ -n "$TEST_KEY_NOTE" ]; then
+  note "azlin install: $TEST_KEY_NOTE (key id $KEY_ID)"
+else
+  note "azlin install: signed with release key id $KEY_ID: compare it with the published id"
+fi
 printf 'Next: %s\n' "$NEXT"

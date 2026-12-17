@@ -238,6 +238,57 @@ run_case "an x86_64 platform needs a level" 2 "needs a processor level" env AZLI
 run_case "an arm64 platform takes no level" 2 "takes no processor level" env AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$WORK/mm2" azci 0.0.0 1 "x" "$WORK/files/secret" "aarch64-linux@x86-64-v2=$WORK/files/prog-1-$$"
 run_case "a level twice is refused" 2 "is there twice" env AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$WORK/mm3" azci 0.0.0 1 "x" "$WORK/files/secret" "x86_64-linux@x86-64-v2=$WORK/files/prog-1-$$" "x86_64-linux@x86-64-v2=$WORK/files/prog-1-$$"
 
+section "the age of the manifest: a fresh install refuses an old signed manifest"
+NOW_S="$(date +%s)"
+DAY=86400
+aged() { # aged NAME SECONDS_AGO: a source whose manifest was issued that many seconds before now (negative: after now)
+  local dir="$WORK/src-$1" file="$WORK/files/prog-aged-$1"
+  mkdir -p "$dir/azci"
+  write_program "$file" aarch64
+  cp "$WORK/files/azlin-verify" "$dir/azlin-verify-aarch64-linux"
+  AZLIN_MANIFEST_ISSUED="$((NOW_S - $2))" AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$dir" azci 0.0.0-test 2 "azci --help" "$WORK/files/secret" "aarch64-linux=$file" > "$WORK/make.log" 2>&1 \
+    || { bad "make-manifest.sh for the aged source $1"; show "$WORK/make.log"; }
+  printf '%s' "$dir"
+}
+AGE_FRESH="$(aged fresh 3600)"
+check "the manifest has an issued line of ten digits" grep -qE '^issued [0-9]{10}$' "$AGE_FRESH/azci/manifest"
+run_case "a manifest issued an hour ago installs" 0 "Installed azci" install_sh "$AGE_FRESH" aarch64-linux "$CPU/arm64.txt"
+check "  the key id is printed at the start and again before the next command" bash -c "[ \"\$(grep -c 'key id' '$LAST_OUT')\" = 2 ] && [ \"\$(tail -n 2 '$LAST_OUT' | head -n 1 | grep -c 'key id')\" = 1 ]"
+AGE_399="$(aged d399 $((399 * DAY)))"
+run_case "a manifest issued 399 days ago installs" 0 "Installed azci" install_sh "$AGE_399" aarch64-linux "$CPU/arm64.txt"
+AGE_401="$(aged d401 $((401 * DAY)))"
+run_case "a manifest issued 401 days ago is refused" 4 "issued 401 days ago, over the limit of 400 days" install_sh "$AGE_401" aarch64-linux "$CPU/arm64.txt"
+check "  no program was installed" test ! -e "$DEST/azci"
+AGE_2Y="$(aged y2 $((730 * DAY)))"
+run_case "a manifest issued two years ago is refused by a fresh install" 4 "issued 730 days ago" install_sh "$AGE_2Y" aarch64-linux "$CPU/arm64.txt"
+check "  no program and no serial file were installed" bash -c "[ ! -e '$DEST/azci' ] && [ ! -e '$DEST/.azci.serial' ]"
+run_case "AZLIN_INSTALL_MAX_AGE_DAYS=800 accepts the manifest of two years" 0 "Installed azci" install_sh "$AGE_2Y" aarch64-linux "$CPU/arm64.txt" AZLIN_INSTALL_MAX_AGE_DAYS=800
+AGE_11="$(aged d11 $((11 * DAY)))"
+run_case "AZLIN_INSTALL_MAX_AGE_DAYS=10 refuses a manifest of 11 days" 4 "over the limit of 10 days" install_sh "$AGE_11" aarch64-linux "$CPU/arm64.txt" AZLIN_INSTALL_MAX_AGE_DAYS=10
+for bad_days in abc 0 123456 "1 2"; do
+  run_case "AZLIN_INSTALL_MAX_AGE_DAYS='$bad_days' is refused" 2 "AZLIN_INSTALL_MAX_AGE_DAYS is" install_sh "$AGE_FRESH" aarch64-linux "$CPU/arm64.txt" AZLIN_INSTALL_MAX_AGE_DAYS="$bad_days"
+done
+AGE_SOON="$(aged soon -$((DAY)))"
+run_case "a manifest issued one day ahead of this clock installs" 0 "Installed azci" install_sh "$AGE_SOON" aarch64-linux "$CPU/arm64.txt"
+AGE_AHEAD="$(aged ahead -$((3 * DAY)))"
+run_case "a manifest issued three days ahead of this clock is refused" 4 "issued in the future" install_sh "$AGE_AHEAD" aarch64-linux "$CPU/arm64.txt"
+AGE_NONE="$WORK/src-noissued"
+mkdir -p "$AGE_NONE"
+cp -R "$AGE_FRESH/azci" "$AGE_NONE/azci"
+cp "$AGE_FRESH/azlin-verify-aarch64-linux" "$AGE_NONE/"
+sed -i.bak '/^issued /d' "$AGE_NONE/azci/manifest" && rm -f "$AGE_NONE/azci/manifest.bak"
+run_case "a manifest without an issued line is refused" 4 "has no issued time" install_sh "$AGE_NONE" aarch64-linux "$CPU/arm64.txt"
+AGE_BAD="$WORK/src-badissued"
+mkdir -p "$AGE_BAD"
+cp -R "$AGE_FRESH/azci" "$AGE_BAD/azci"
+cp "$AGE_FRESH/azlin-verify-aarch64-linux" "$AGE_BAD/"
+sed -i.bak 's/^issued .*/issued 17x/' "$AGE_BAD/azci/manifest" && rm -f "$AGE_BAD/azci/manifest.bak"
+run_case "an issued time that is not digits is refused" 4 "an issued time that is not digits" install_sh "$AGE_BAD" aarch64-linux "$CPU/arm64.txt"
+sed -i.bak 's/^issued .*/issued 1234567890123/' "$AGE_BAD/azci/manifest" && rm -f "$AGE_BAD/azci/manifest.bak"
+run_case "an issued time of 13 digits is refused" 4 "more than 12 digits" install_sh "$AGE_BAD" aarch64-linux "$CPU/arm64.txt"
+run_case "make-manifest.sh refuses an issued time that is not digits" 2 "is not seconds since 1970" \
+  env AZLIN_MANIFEST_ISSUED=yesterday AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$WORK/mm5" azci 0.0.0 1 x "$WORK/files/secret" "aarch64-linux=$WORK/files/old-illegal"
+
 # ---- install.ps1, with pwsh ----
 section "install.ps1"
 if command -v pwsh > /dev/null 2>&1; then
@@ -265,6 +316,33 @@ if command -v pwsh > /dev/null 2>&1; then
   run_case "install.ps1: a processor without SSE4.2 runs no build" 2 "the processor lacks sse4_2" win_run "10,13,14,17,36,37"
   run_case "install.ps1: a system that does not tell takes the lowest level first" 0 "so x86-64-v2 is tried first" win_run "unknown"
   SHOW=0
+  # The age rule of install.ps1: the same sources as the shell script, for the platform aarch64-windows.
+  win_age_run() { # win_age_run SOURCE [ENV=VALUE...]
+    local src="$1"
+    shift
+    DESTS=$((DESTS + 1))
+    DEST="$WORK/dest.$DESTS"
+    env AZLIN_INSTALL_SOURCE="$src" AZLIN_INSTALL_DIR="$DEST" AZLIN_INSTALL_PLATFORM=aarch64-windows TMPDIR="$WORK/tmp" "$@" pwsh -NoProfile -File "$WORK/install.ps1"
+  }
+  win_aged() { # win_aged NAME SECONDS_AGO: a source of aarch64-windows with the manifest issued that many seconds before now
+    local dir="$WORK/src-win-$1" file="$WORK/files/win-aged-$1.exe"
+    mkdir -p "$dir/azci"
+    write_program "$file" aarch64
+    cp "$WORK/files/azlin-verify" "$dir/azlin-verify-aarch64-windows.exe"
+    AZLIN_MANIFEST_ISSUED="$((NOW_S - $2))" AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$dir" azci 0.0.0-test 2 "azci --help" "$WORK/files/secret" "aarch64-windows=$file" > "$WORK/make.log" 2>&1 \
+      || { bad "make-manifest.sh for the aged Windows source $1"; show "$WORK/make.log"; }
+    printf '%s' "$dir"
+  }
+  run_case "install.ps1: a manifest issued an hour ago installs" 0 "Installed azci" win_age_run "$(win_aged fresh 3600)"
+  run_case "install.ps1: a manifest issued 401 days ago is refused" 4 "issued 401 days ago, over the limit of 400 days" win_age_run "$(win_aged d401 $((401 * DAY)))"
+  run_case "install.ps1: AZLIN_INSTALL_MAX_AGE_DAYS=800 accepts a manifest of two years" 0 "Installed azci" win_age_run "$(win_aged y2 $((730 * DAY)))" AZLIN_INSTALL_MAX_AGE_DAYS=800
+  run_case "install.ps1: a manifest issued three days ahead is refused" 4 "issued in the future" win_age_run "$(win_aged ahead -$((3 * DAY)))"
+  AGE_WNONE="$WORK/src-win-noissued"
+  mkdir -p "$AGE_WNONE"
+  cp -R "$WORK/src-win-fresh/azci" "$AGE_WNONE/azci"
+  cp "$WORK/src-win-fresh/azlin-verify-aarch64-windows.exe" "$AGE_WNONE/"
+  sed -i.bak '/^issued /d' "$AGE_WNONE/azci/manifest" && rm -f "$AGE_WNONE/azci/manifest.bak"
+  run_case "install.ps1: a manifest without an issued line is refused" 4 "has no issued time" win_age_run "$AGE_WNONE"
 else
   printf 'SKIP  install.ps1: pwsh is not on this machine\n'
 fi

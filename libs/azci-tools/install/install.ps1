@@ -54,8 +54,11 @@
 # Rollback protection:
 # - After an install, the script stores the serial of the signed manifest ("serial N") next to the program and
 #   rejects a later manifest with a lower serial, so an older signed manifest cannot replace a newer program.
-# - A fresh install has no stored serial yet, so it can still be handed an old signed manifest (a manifest has
-#   no expiry date).
+# - A fresh install has no stored serial yet. The manifest therefore carries the time it was written ("issued N", seconds
+#   since 1970, covered by the signature), and the script refuses a manifest issued more than 400 days ago, or one that lacks
+#   an issued line. A manifest issued more than two days in the future points at a wrong clock and is refused too.
+# - The id of the release key is printed at the start and again at the end of the install, so that a person can compare it
+#   with the published id.
 #
 # Environment variables (all optional):
 # - AZLIN_INSTALL_SOURCE is an https address or a folder with a full path (a file:// prefix is accepted).
@@ -63,6 +66,7 @@
 #   tools host otherwise.
 # - AZLIN_INSTALL_DIR is the install folder. The default is %LOCALAPPDATA%\Programs\azlin.
 # - AZLIN_INSTALL_PROGRAM is the program to install. The default is the one written into this script.
+# - AZLIN_INSTALL_MAX_AGE_DAYS is the number of days (1 to 99999) that a manifest may be old. The default is 400.
 # - AZLIN_INSTALL_PLATFORM is <arch>-<os> and replaces the detected system. It is meant for tests.
 # - AZLIN_INSTALL_CPUFEATURES is a comma-separated list of the numbers of IsProcessorFeaturePresent that the processor has, or the
 #   word unknown for a system that does not tell. It replaces the call to Windows and is meant for tests.
@@ -73,7 +77,7 @@
 # - 2 means this system or this copy cannot install (unsupported system, unfilled template, a processor that runs none of the files
 #   of the manifest).
 # - 3 means a file could not be fetched. 5 means a file could not be written into the install folder.
-# - 4 means a check failed (signature, SHA-256, size, manifest or serial). The install folder is unchanged.
+# - 4 means a check failed (signature, SHA-256, size, manifest, age of the manifest or serial). The install folder is unchanged.
 # - A script that runs as a file ends with this status. Started with iex, it does not close your window.
 #   It sets $LASTEXITCODE when the install failed and returns.
 
@@ -276,12 +280,13 @@ function Install-Azlin {
     }
     if ($format -eq 0) { Stop-AzlinInstall 4 'the manifest has an unknown format' }
     # Read the first program, version, serial and next lines, and the file lines of this platform.
-    $manifestProgram = $null; $version = $null; $next = $null; $entries = @(); $manifestSerial = $null
+    $manifestProgram = $null; $version = $null; $next = $null; $entries = @(); $manifestSerial = $null; $manifestIssued = $null
     foreach ($line in $lines) {
       $words = $line.TrimEnd() -split ' '
       if ($words[0] -eq 'program' -and $null -eq $manifestProgram) { $manifestProgram = $words[1] }
       elseif ($words[0] -eq 'version' -and $null -eq $version) { $version = $words[1] }
       elseif ($words[0] -eq 'serial' -and $null -eq $manifestSerial) { if ($words.Count -eq 2) { $manifestSerial = $words[1] } else { $manifestSerial = 'bad' } }
+      elseif ($words[0] -eq 'issued' -and $null -eq $manifestIssued) { if ($words.Count -eq 2) { $manifestIssued = $words[1] } else { $manifestIssued = 'bad' } }
       elseif ($words[0] -eq 'next' -and $null -eq $next) { $next = $line.TrimEnd().Substring(4).TrimStart() }
       elseif ($words[0] -eq 'file' -and $words.Count -ge 2 -and $words[1] -eq $platform) { $entries += ,$words }
     }
@@ -292,6 +297,19 @@ function Install-Azlin {
     # The next command is printed at the end. It must be printable text, with no terminal control codes.
     if (-not $next) { $next = $AzlinProgram + ' --help' }
     if ($next -notmatch '^[\x20-\x7E]+$') { Stop-AzlinInstall 4 'the next command in the manifest has characters that are not text' }
+    # The manifest carries the time it was written, a line "issued N" (seconds since 1970). The signature covers it, so a fresh
+    # install takes a recent signed manifest only: a manifest is refused when it is older than the limit, when it lacks an
+    # issued line, and when it is issued more than two days after the clock of this machine.
+    $maxAge = '400'
+    if ($env:AZLIN_INSTALL_MAX_AGE_DAYS) { $maxAge = $env:AZLIN_INSTALL_MAX_AGE_DAYS }
+    if ($maxAge -cnotmatch '^[0-9]{1,5}\z' -or [int]$maxAge -lt 1) { Stop-AzlinInstall 2 ('AZLIN_INSTALL_MAX_AGE_DAYS is 1 to 99999 days, and it is ' + "'" + $maxAge + "'") }
+    if ($null -eq $manifestIssued) { Stop-AzlinInstall 4 'the manifest has no issued time, so its age is unknown: fetch the current manifest from the publisher' }
+    if ($manifestIssued -cnotmatch '^[0-9]{1,12}\z') { Stop-AzlinInstall 4 'the manifest has an issued time that is not digits (1 to 12)' }
+    $nowSeconds = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $issuedSeconds = [int64]$manifestIssued
+    if ($issuedSeconds -gt ($nowSeconds + 172800)) { Stop-AzlinInstall 4 'the manifest is issued in the future: check the date and time of this machine' }
+    $ageDays = [int64][Math]::Floor(($nowSeconds - $issuedSeconds) / 86400)
+    if ($ageDays -gt [int]$maxAge) { Stop-AzlinInstall 4 ('the manifest was issued ' + $ageDays + ' days ago, over the limit of ' + $maxAge + ' days: fetch the current manifest, or set AZLIN_INSTALL_MAX_AGE_DAYS to a higher number') }
     # A manifest without a file line for this platform has no build for it.
     if ($entries.Count -eq 0) { Stop-AzlinInstall 2 ('there is no build of ' + $AzlinProgram + ' for ' + $platform + ' yet') }
     # Each file line is "file <platform> <name> <sha256> <size> [<level>]". The name has no slash and no leading dot, so it cannot
@@ -436,6 +454,7 @@ function Install-Azlin {
       if ($entryPath.TrimEnd('\', '/') -eq $destDir.TrimEnd('\', '/')) { $onPath = $true }
     }
     if (-not $onPath) { Write-AzlinNote ($destDir + ' is not in your PATH. Add this folder to the PATH of your user.') }
+    if ($AzlinTestKeyNote) { Write-AzlinNote ('azlin install: ' + $AzlinTestKeyNote + ' (key id ' + $AzlinKeyId + ')') } else { Write-AzlinNote ('azlin install: signed with release key id ' + $AzlinKeyId + ': compare it with the published id') }
     Write-AzlinNote ('Next: ' + $next)
   } catch {
     # An error from Stop-AzlinInstall carries the exit status. Any other error is an unexpected failure,

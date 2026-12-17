@@ -19,6 +19,10 @@
 #                the install script takes the best level that the processor runs. Any other platform
 #                takes no LEVEL: one file.
 #
+# The manifest records the time it was written as an issued line, in seconds since 1970 (the clock of this machine). The
+# install scripts refuse a manifest older than their limit (400 days), so a fresh install takes a recent signed manifest
+# only. AZLIN_MANIFEST_ISSUED replaces the clock; the tests use it.
+#
 # The manifest is text, signed as it is (the exact bytes) under the domain "azlin-install-manifest v1".
 # Format 2 is what this script writes:
 #
@@ -26,6 +30,7 @@
 #   program azci
 #   version 0.1.1
 #   serial 7
+#   issued 1797500000
 #   next azci --help
 #   file x86_64-linux azci-x86_64-linux-x86-64-v2 <sha256> <size in bytes> x86-64-v2
 #   file x86_64-linux azci-x86_64-linux-x86-64-v3 <sha256> <size in bytes> x86-64-v3
@@ -77,6 +82,11 @@ esac
 case "$NEXT" in
   '' | *[![:print:]]*) die "the next text must be printable ASCII and not empty" ;;
 esac
+ISSUED="${AZLIN_MANIFEST_ISSUED:-$(date +%s)}"
+case "$ISSUED" in
+  '' | *[!0-9]*) die "the issued time '$ISSUED' is not seconds since 1970 (digits)" ;;
+esac
+[ "${#ISSUED}" -le 12 ] || die "the issued time '$ISSUED' has more than 12 digits"
 
 sha256_of() {
   if command -v sha256sum > /dev/null 2>&1; then
@@ -98,6 +108,7 @@ MANIFEST="$DIR/manifest"
   printf 'program %s\n' "$PROGRAM"
   printf 'version %s\n' "$VERSION"
   printf 'serial %s\n' "$SERIAL"
+  printf 'issued %s\n' "$ISSUED"
   printf 'next %s\n' "$NEXT"
 } > "$MANIFEST"
 
