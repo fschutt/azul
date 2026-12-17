@@ -439,15 +439,7 @@ pub fn front_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a App
         if front.suite {
             let Some(copy) = copy else { continue };
             out.extend(block_entries(&format!("app-{slug}-intro"), &description_parts(&copy.description).intro));
-            for (index, section) in copy.sections.iter().enumerate() {
-                out.push((section_title_key(slug, index), section.title.clone()));
-                out.extend(block_entries(&section_text_prefix(slug, index), &section.text));
-                for (n, shot) in section.shots.iter().enumerate() {
-                    if !shot.alt.is_empty() {
-                        out.push((shot_alt_key(slug, index, n), shot.alt.clone()));
-                    }
-                }
-            }
+            out.extend(section_entries(slug, copy));
             continue;
         }
         if let Some(copy) = copy {
@@ -458,6 +450,42 @@ pub fn front_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a App
                 let key = scene.key.clone().filter(|k| !k.is_empty()).unwrap_or_else(|| key_of_name(&scene.name));
                 out.push((strip_alt_key(slug, &scene.platform, &key), scene.alt.clone()));
             }
+        }
+    }
+    out
+}
+
+/// The title, the text and the descriptions of the pictures of each section of the page of the app `slug`, with their English.
+pub fn section_entries(slug: &str, copy: &AppCopy) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (index, section) in copy.sections.iter().enumerate() {
+        out.push((section_title_key(slug, index), section.title.clone()));
+        out.extend(block_entries(&section_text_prefix(slug, index), &section.text));
+        for (n, shot) in section.shots.iter().enumerate() {
+            if !shot.alt.is_empty() {
+                out.push((shot_alt_key(slug, index, n), shot.alt.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The sections of the pages of the apps (the section of the suite is in `front_entries`).
+pub fn page_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a AppCopy>) -> Vec<(String, String)> {
+    let suite = map.suite_app().map(|s| s.package.clone());
+    let packages = map
+        .front_apps
+        .iter()
+        .map(|f| f.package.as_str())
+        .chain(map.app_groups.iter().flat_map(|g| g.apps.iter()).map(|a| a.package.as_str()));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for package in packages {
+        if suite.as_deref() == Some(package) || !seen.insert(package) {
+            continue;
+        }
+        if let Some(copy) = copy_of(package) {
+            out.extend(section_entries(&map.app_slug(package), copy));
         }
     }
     out
