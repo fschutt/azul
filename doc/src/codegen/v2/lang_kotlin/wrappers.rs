@@ -2816,6 +2816,51 @@ fn emit_union_helper(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
                     names.join(", ")
                 ));
                 builder.blank();
+                let wraps = |a: &FunctionArg| {
+                    matches!(a.ref_kind, ArgRefKind::Owned)
+                        && has_wrapper_class(a.type_name.trim(), ir)
+                        && has_delete_function(a.type_name.trim(), ir)
+                };
+                if ctor.args.iter().any(wraps) {
+                    let wrapper_params: Vec<String> = ctor
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let ty = if wraps(a) {
+                                kotlin_class_name(a.type_name.trim(), ir)
+                            } else {
+                                super::map_kt_owned(&a.type_name, ir)
+                            };
+                            format!("{}: {}", sanitize_kt_identifier(&a.name), ty)
+                        })
+                        .collect();
+                    let wrapper_names: Vec<String> = ctor
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let name = sanitize_kt_identifier(&a.name);
+                            if wraps(a) {
+                                format!("{}.__takeRaw()", name)
+                            } else {
+                                name
+                            }
+                        })
+                        .collect();
+                    builder.line(&format!(
+                        "/** Construct the {}.{} variant from wrapper objects; they are moved into the value. */",
+                        e.name, v.name
+                    ));
+                    builder.line(&format!(
+                        "@JvmStatic fun {}({}): {} = {}.{}({})",
+                        idiomatic_method_name(&v.name),
+                        wrapper_params.join(", "),
+                        super::map_kt_return(&e.name, ir),
+                        super::super::lang_java::functions::native_class_for_func(ctor, ir),
+                        super::super::managed_host_invoker::managed_c_symbol(ctor),
+                        wrapper_names.join(", ")
+                    ));
+                    builder.blank();
+                }
             }
         }
     }

@@ -670,7 +670,15 @@ pub inline fn _asMutPtr(comptime CT: type, x: anytype) *CT {
     @compileError("expected *" ++ @typeName(CT) ++ " (or a mutable pointer to its wrapper struct), found " ++ @typeName(T));
 }
 
-pub inline fn _identity(val: anytype) @TypeOf(val) {
+/// `T` is a generated wrapper struct (`struct { inner: C.AzX, consumed: bool, ... }`).
+inline fn _isWrapper(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasField(T, "inner") and @hasField(T, "consumed");
+}
+
+/// The conversion of an Option payload or a Vec item that needs none: the C value itself, or
+/// `inner` of a wrapper struct passed by value (moved in, like a by-value wrapper argument).
+pub inline fn _identity(val: anytype) if (_isWrapper(@TypeOf(val))) @FieldType(@TypeOf(val), "inner") else @TypeOf(val) {
+    if (comptime _isWrapper(@TypeOf(val))) return val.inner;
     return val;
 }
 

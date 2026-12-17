@@ -2894,6 +2894,60 @@ fn emit_union_helper(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
                     names.join(", ")
                 ));
                 builder.blank();
+
+                // The payload of the raw overload is the plain `Az*` struct,
+                // which a wrapper class cannot give up: `.Raw` copies it and
+                // leaves the class armed to free it a second time. An OWNING
+                // wrapper (`RibbonButton`) therefore gets an overload that
+                // moves it in with `__Take()`, like every method argument
+                // of that type does.
+                let is_string = |t: &str| {
+                    ir.find_struct(t.trim())
+                        .is_some_and(|s| matches!(s.category, TypeCategory::String))
+                };
+                let moves_wrapper = |a: &FunctionArg| {
+                    matches!(a.ref_kind, ArgRefKind::Owned)
+                        && !is_string(&a.type_name)
+                        && is_owning_wrapper(a.type_name.trim(), ir)
+                };
+                if ctor.args.iter().any(moves_wrapper) {
+                    let wrapped_params: Vec<String> = ctor
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let ty = if moves_wrapper(a) {
+                                sanitize_class_name(a.type_name.trim())
+                            } else {
+                                map_type_to_csharp(&a.type_name, ir)
+                            };
+                            format!("{} {}", ty, sanitize_identifier(&a.name))
+                        })
+                        .collect();
+                    let wrapped_names: Vec<String> = ctor
+                        .args
+                        .iter()
+                        .map(|a| {
+                            if moves_wrapper(a) {
+                                format!("{}.__Take()", sanitize_identifier(&a.name))
+                            } else {
+                                sanitize_identifier(&a.name)
+                            }
+                        })
+                        .collect();
+                    builder.line(&format!(
+                        "/// <summary>Construct the {}.{} variant; the payload object is moved in.</summary>",
+                        e.name, v.name
+                    ));
+                    builder.line(&format!(
+                        "public static {} {}({}) => NativeMethods.{}({});",
+                        ffi_name,
+                        snake_to_pascal(&v.name),
+                        wrapped_params.join(", "),
+                        super::super::managed_host_invoker::managed_c_symbol(ctor),
+                        wrapped_names.join(", ")
+                    ));
+                    builder.blank();
+                }
             }
         }
     }

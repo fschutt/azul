@@ -3050,6 +3050,57 @@ fn emit_union_helper(
                 builder.dedent();
                 builder.line("}");
                 builder.blank();
+                let wraps = |a: &FunctionArg| {
+                    matches!(a.ref_kind, ArgRefKind::Owned)
+                        && has_wrapper_class(a.type_name.trim(), ir)
+                        && has_delete_function(a.type_name.trim(), ir)
+                };
+                if ctor.args.iter().any(wraps) {
+                    let wrapper_params: Vec<String> = ctor
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let ty = if wraps(a) {
+                                wrapper_class_name(a.type_name.trim())
+                            } else {
+                                super::map_jvm_type_byvalue(&a.type_name, ir)
+                            };
+                            format!("{} {}", ty, sanitize_identifier(&a.name))
+                        })
+                        .collect();
+                    let wrapper_names: Vec<String> = ctor
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let name = sanitize_identifier(&a.name);
+                            if wraps(a) {
+                                format!("{}.__takeRaw()", name)
+                            } else {
+                                name
+                            }
+                        })
+                        .collect();
+                    builder.line(&format!(
+                        "/** Construct the {}.{} variant from wrapper objects; they are moved into the value. */",
+                        e.name, v.name
+                    ));
+                    builder.line(&format!(
+                        "public static {} {}({}) {{",
+                        super::map_jvm_type_byvalue(&e.name, ir),
+                        idiomatic_method_name(&v.name),
+                        wrapper_params.join(", ")
+                    ));
+                    builder.indent();
+                    builder.line(&format!(
+                        "return {}.{}({});",
+                        super::functions::native_class_for_func(ctor, ir),
+                        super::super::managed_host_invoker::managed_c_symbol(ctor),
+                        wrapper_names.join(", ")
+                    ));
+                    builder.dedent();
+                    builder.line("}");
+                    builder.blank();
+                }
             }
         }
     }
