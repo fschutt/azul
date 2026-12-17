@@ -19,6 +19,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 # The shared app skeleton (switches, data root, settings.json, About, file jobs on a Thread)
 # and the pins file's JSON (both already in the tree).
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The private cache folder (durable::replace_cache_private): the crate azlin-appkit builds already.
+azlin-storage = { path = "../../libs/storage" }
 serde_json = "1"
 # The road routing on static tiles (ROUTING.md): the corridor, the tiles' download and cache,
 # A*. No azul types; its `http` feature is the ureq and rustls azul-layout builds already.
@@ -33,6 +35,10 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ctor = "1.0"
+
+[dev-dependencies]
+# The umask 002 child of a test (azul_storage::testing).
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 
 [lib]
 name = "azul_maps"
