@@ -221,9 +221,9 @@ pub static COMMANDS: [Command; 22] = [
     },
     Command {
         name: "pull",
-        sentence: "Copies the entries of the shared cache that this folder lacks, so that the first build on this machine finds them here.",
-        usages: &["--all", "--all --dry", "--lock FILE", "--graph PACKAGE", "--all --max-mb N --keep-free-mb N", "--lock FILE --workers 4"],
-        positional: (0, 0),
+        sentence: "Copies the entries of the shared cache that this folder lacks, so that the first build on this machine finds them here; a target such as ci:push copies the entries its jobs use and brings their tools.",
+        usages: &["--all", "--all --dry", "--lock FILE", "--graph PACKAGE", "TARGET", "TARGET --dry", "--all --max-mb N --keep-free-mb N", "--lock FILE --workers 4"],
+        positional: (0, 1),
         remote: false,
         flags: &[
             flag("--all", "", "every entry of the pool"),
@@ -231,6 +231,7 @@ pub static COMMANDS: [Command; 22] = [
             flag("--graph", "PACKAGE", "the crates a package of the workspace here depends on, read by cargo metadata"),
             flag("--workers", "N", "entries fetched at a time, 1 to 8 (default 4)"),
             flag("--all-hosts", "", "copy the entries made for another target or rustc as well (default: they are left alone once their document is read)"),
+            flag("--manifest", "FILE", "the tool list that the programs of a target are judged by; repeat the flag for more files"),
             flag("--max-mb", "N", "stop after N MiB were fetched (stored size)"),
             flag("--keep-free-mb", "N", "stop before the disk has less than N MiB free (default 6144)"),
             DRY,
@@ -241,6 +242,9 @@ pub static COMMANDS: [Command; 22] = [
             ("List what would be copied and what would be removed.", "azci cache pull --all --dry"),
             ("Copy what the lock file of a project names.", "azci cache pull --lock Cargo.lock"),
             ("Copy what one package of the workspace needs, up to two gibibytes.", "azci cache pull --graph azlin-azci --max-mb 2048"),
+            ("Copy what the jobs of a push need: the crates of its Cargo.lock files, the entries of go, the tools of the jobs.", "azci cache pull ci:push"),
+            ("List what the jobs of a pull request would copy.", "azci cache pull ci:pr --dry"),
+            ("Copy what the jobs of one workflow file need, up to 512 mebibytes.", "azci cache pull ci.yml --max-mb 512"),
         ],
     },
     Command {

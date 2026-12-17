@@ -411,7 +411,7 @@ impl<'a> Prog<'a> {
             key: key.clone(),
             crate_name: "package".to_string(),
             version: String::new(),
-            target: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            target: this_machine(),
             toolchain: String::new(),
             meta: Meta { profile: String::new(), target_cpu: String::new(), edition: String::new(), in_files: 0, in_bytes: 0, cores, memory, cpu, registry: true },
             signer: None,
@@ -555,6 +555,11 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let stdout = io::stdout();
     prog.serve(&mut stdin.lock(), &mut stdout.lock())?;
     Ok(0)
+}
+
+/// The system and the processor of this machine, as an entry of `go` names its target.
+pub fn this_machine() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 #[cfg(test)]
