@@ -438,7 +438,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         .then(|| crate::speculate::scan(&job.work()));
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
-        (state.status, state.exit, state.signal) = crate::native_linux::supervise(store, job, &hidden);
+        (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
         return end_job(job, before, state);
     }
     // threads that copy the output into the log with the secrets blanked
@@ -571,6 +571,21 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         eprintln!("tools: {line}");
     }
     end_job(job, before, state)
+}
+
+/// A native step: the program of the node's list runs in place of Wasmer. The ring gets `Start` with the name of the program, `End` and
+/// `Exit` as a step in Wasmer does, so the report shows the wall time and the exit of the step.
+fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option<&Channel>) -> (Status, Option<i32>, Option<i32>) {
+    let program = crate::native_linux::Step::parse(&job.spec().command).map(|step| step.program).unwrap_or_default();
+    if let Some(channel) = channel {
+        channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: metrics::program_name(&program, hidden) });
+    }
+    let ended = crate::native_linux::supervise(store, job, hidden);
+    if let Some(channel) = channel {
+        channel.event(Kind::End, 0);
+        channel.event(Kind::Exit, ended.1.map_or(-1, i64::from));
+    }
+    ended
 }
 
 /// What ends every job: the list of the files it wrote, the last mark of its log and its final state.

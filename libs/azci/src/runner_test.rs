@@ -143,6 +143,29 @@ fn store(name: &str) -> Store {
     Store { root }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_native_step_writes_start_end_and_exit_to_the_ring_of_its_job() {
+    let store = store("native-ring");
+    let job = store.create(&Spec { command: "@linux listed-by-nobody --flag".to_string(), ..Spec::default() }).unwrap();
+    let path = job.dir.join("metrics");
+    let channel = Channel::new(Ring::open(&path, 1 << 20, Vec::new()));
+    let (status, exit, _) = supervise_native(&store, &job, &[], Some(&channel));
+    assert_eq!((status, exit), (Status::Failed, Some(127)));
+    let events: Vec<Event> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter_map(metrics::parse_line)
+        .filter_map(|(_, record)| match record {
+            metrics::Record::Event(event) => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [Kind::Start, Kind::End, Kind::Exit]);
+    assert_eq!(events[0].program, "listed-by-nobody");
+    assert_eq!(events[2].value, 127);
+}
+
 /// The package of the base `tool`, as the tool store holds it: the name and the digest that the base pins.
 fn pinned(tool: &str) -> Used {
     let base = tool_use::BASE.iter().find(|base| base.tool == tool).unwrap();
