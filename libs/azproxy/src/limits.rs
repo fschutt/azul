@@ -82,7 +82,7 @@ pub const MIN_SITE_MEMORY_BYTES: u64 = 1024 * 1024;
 
 impl Limits {
     /// Sets one cap by its name from text. The names of azproxy are [`SETTINGS`]; every other name is the
-    /// container's (`container-bytes`, `entries`, `path-bytes`, `entry-bytes`, `manifest-bytes`), which
+    /// file's (`container-bytes`, `entries`, `path-bytes`, `entry-bytes`, `unpacked-bytes`, `ratio`, `meta-bytes`), which
     /// take digits or digits with `k`, `m`, `g`.
     ///
     /// # Errors
@@ -198,7 +198,9 @@ impl Limits {
             "entries" => Some(self.sdt.entries as u64),
             "path-bytes" => Some(self.sdt.path_bytes as u64),
             "entry-bytes" => Some(self.sdt.entry_bytes),
-            "manifest-bytes" => Some(self.sdt.manifest_bytes as u64),
+            "unpacked-bytes" => Some(self.sdt.unpacked_bytes),
+            "ratio" => Some(self.sdt.ratio),
+            "meta-bytes" => Some(self.sdt.meta_bytes as u64),
             _ => None,
         }
     }

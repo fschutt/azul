@@ -1953,6 +1953,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-storage",
+ "flate2",
  "unicode-normalization",
  "zeroize",
 ]

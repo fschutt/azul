@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod convert;
 pub mod custody;
 pub mod error;
 pub mod folder;
@@ -25,14 +26,22 @@ pub mod meta;
 pub mod network;
 pub mod package;
 pub mod path;
+pub mod pattern;
 pub mod prelude;
 pub mod proxy;
+mod rd;
 pub mod reader;
+pub mod sdtfile;
+pub mod sig;
+pub mod sitemeta;
+pub mod sitemeta_run;
 pub mod source;
 pub mod suite;
 pub mod text;
+pub mod tomlite;
 pub mod tree;
 pub mod writer;
+pub mod zip;
 
 /// The random source the functions of this crate take, and the one of the operating system: re-exported so that a caller needs no
 /// crate of its own for it.

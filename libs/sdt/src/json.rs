@@ -310,9 +310,13 @@ impl Reader<'_> {
                 }
                 0x00..=0x1f => return Err(refuse("sdt-reject-json-control", self.at, "a control character is refused (tab and newline only, written as escapes)")),
                 _ => {
-                    // the input is valid UTF-8: take the whole character
-                    let rest = std::str::from_utf8(&self.bytes[self.at..]).map_err(|_| refuse("sdt-reject-json-utf8", self.at, "the manifest is not valid UTF-8"))?;
-                    let ch = rest.chars().next().ok_or_else(|| refuse("sdt-reject-json-syntax", self.at, "the string is not closed"))?;
+                    // the input is valid UTF-8 (checked once in `parse`): take the whole character from a window of four bytes
+                    let window = &self.bytes[self.at..(self.at + 4).min(self.bytes.len())];
+                    let valid = match std::str::from_utf8(window) {
+                        Ok(text) => text,
+                        Err(error) => std::str::from_utf8(&window[..error.valid_up_to()]).map_err(|_| refuse("sdt-reject-json-utf8", self.at, "the manifest is not valid UTF-8"))?,
+                    };
+                    let ch = valid.chars().next().ok_or_else(|| refuse("sdt-reject-json-utf8", self.at, "the manifest is not valid UTF-8"))?;
                     if ch.is_control() {
                         return Err(refuse("sdt-reject-json-control", self.at, "a control character is refused (tab and newline only)"));
                     }

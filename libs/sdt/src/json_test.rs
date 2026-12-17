@@ -148,3 +148,23 @@ fn the_writer_and_the_reader_agree_and_the_writer_escapes() {
     assert_eq!(text, "{\"name\":\"a \\\"quoted\\\" \\\\ name\\nwith a line\",\"list\":[1,false,null],\"empty\":{}}");
     assert_eq!(parse(text.as_bytes(), CAP).unwrap(), value);
 }
+
+#[test]
+fn a_manifest_of_many_strings_is_read_in_linear_time() {
+    // B1 of the scan of 2026-12-17: every character of a string used to validate the rest of the manifest again, which is quadratic.
+    // 22,000 strings of 40 characters (with one two-byte character each) are 900 KiB; the quadratic reading needs about 10^11 byte checks.
+    let item = format!("\"{}\u{e9}{}\"", "a".repeat(19), "b".repeat(20));
+    let text = format!("[{}]", vec![item; 22_000].join(","));
+    assert!(text.len() > 900_000);
+    let started = std::time::Instant::now();
+    let value = parse(text.as_bytes(), 1024 * 1024).unwrap();
+    assert_eq!(value.as_arr().map(<[Json]>::len), Some(22_000));
+    assert!(started.elapsed().as_secs() < 2, "the reading took {:?}", started.elapsed());
+}
+
+#[test]
+fn a_character_of_four_bytes_at_the_end_of_a_string_is_whole() {
+    let text = "[\"a\u{1f600}\",\"\u{1f600}\"]";
+    let value = parse(text.as_bytes(), 1024).unwrap();
+    assert_eq!(value.as_arr().and_then(|items| items[0].as_str().map(str::to_string)).as_deref(), Some("a\u{1f600}"));
+}
