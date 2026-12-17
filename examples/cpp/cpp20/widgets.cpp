@@ -1,6 +1,7 @@
 #include "azul20.hpp"
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <ranges>
 #include <string_view>
 #include <vector>
@@ -187,9 +188,10 @@ static RibbonTabVec ribbon_tabs() {
 }
 
 static std::vector<size_t> sorted_order(size_t column) {
-    auto files = std::views::iota(size_t{0}, ROWS.size())
-        | std::views::common;
-    std::vector<size_t> order(files.begin(), files.end());
+    std::vector<size_t> order;
+    std::ranges::copy(
+        std::views::iota(size_t{0}, ROWS.size()),
+        std::back_inserter(order));
     std::ranges::stable_sort(
         order,
         {},
