@@ -145,6 +145,7 @@ impl Transport for Builtin {
 
     fn sqlite(&self, file: &Path, statements: &[String]) -> Result<Vec<String>, String> {
         let failed = |why: &dyn Display| format!("{}: {why}", file.display());
+        make_private_files(file).map_err(|e| failed(&e))?;
         let name = file.to_str().ok_or_else(|| failed(&"the path is UTF-8 text only"))?;
         let database = open_local(name).map_err(|e| failed(&e))?;
         let connection = database.connect().map_err(|e| failed(&e))?;
@@ -164,6 +165,26 @@ impl Transport for Builtin {
         }
         Ok(lines)
     }
+}
+
+/// Makes the database file and its write-ahead log (`<file>-wal`) before the engine opens them, each empty
+/// and for this user alone when it is missing (`rw-------` on Unix, whatever the umask is). The engine makes a
+/// missing log with the umask of the process, and the log holds recent content of the database. A file that
+/// is there stays as it is.
+fn make_private_files(file: &Path) -> std::io::Result<()> {
+    let mut log = file.as_os_str().to_os_string();
+    log.push("-wal");
+    for name in [file.to_path_buf(), std::path::PathBuf::from(log)] {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(name)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
