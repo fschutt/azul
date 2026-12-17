@@ -1,0 +1,172 @@
+//! `azci native setup --print`: the lines that make a node a place for native steps, and what this node holds now.
+//!
+//! A native step runs as the user of azci. The lines make that user a user of its own: a home that only it enters, the group kvm, and a
+//! unit that delegates its cgroup. Below them the command looks at this node and tells what it found: the mode of the list file, the
+//! cgroup, the group kvm, and the credentials that the user holds, as the names of files and variables. The person at the node runs
+//! the lines.
+
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use crate::{cgroup, job::Store, job_run, kvm, native_linux, private};
+
+/// Files below a home that hold a credential.
+static FILES: [&str; 11] = [
+    ".aws/credentials",
+    ".config/gh/hosts.yml",
+    ".config/rclone/rclone.conf",
+    ".netrc",
+    ".git-credentials",
+    ".docker/config.json",
+    ".kube/config",
+    ".npmrc",
+    ".pypirc",
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+];
+
+/// Folders below a home that hold credentials once they have an entry.
+static FOLDERS: [&str; 4] = [".config/gcloud", ".azure", ".gnupg/private-keys-v1.d", ".local/share/keyrings"];
+
+/// What a folder `.ssh` holds besides keys.
+static SSH_OTHER: [&str; 5] = ["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment"];
+
+/// Variables that point to a credential, besides those that a name with TOKEN, SECRET, PASSWORD and the like gives away.
+static VARIABLES: [&str; 3] = ["SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "KUBECONFIG"];
+
+/// The user that the lines make, the default of `--user`.
+static DEFAULT_USER: &str = "azci-node";
+
+/// The credentials below a home and among the names of variables, as names: `~/.ssh/id_ed25519`, `$GITHUB_TOKEN`. The files are
+/// looked at by their names, and their content stays unread.
+pub fn credentials(home: Option<&Path>, variables: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let home = home.unwrap_or(Path::new(""));
+    if home.as_os_str().is_empty() {
+        return variables_found(variables);
+    }
+    if let Ok(entries) = fs::read_dir(home.join(".ssh")) {
+        let mut keys: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.ends_with(".pub") && !SSH_OTHER.contains(&name.as_str()))
+            .collect();
+        keys.sort();
+        found.extend(keys.into_iter().map(|name| format!("~/.ssh/{name}")));
+    }
+    for file in FILES {
+        if home.join(file).is_file() {
+            found.push(format!("~/{file}"));
+        }
+    }
+    for folder in FOLDERS {
+        if fs::read_dir(home.join(folder)).is_ok_and(|mut entries| entries.next().is_some()) {
+            found.push(format!("~/{folder}/"));
+        }
+    }
+    found.extend(variables_found(variables));
+    found
+}
+
+/// The variables among `names` that point to a credential, as `$NAME`, in order.
+fn variables_found(names: &[String]) -> Vec<String> {
+    let mut found: Vec<&String> = names.iter().filter(|name| job_run::withheld(name) || VARIABLES.contains(&name.as_str())).collect();
+    found.sort();
+    found.dedup();
+    found.into_iter().map(|name| format!("${name}")).collect()
+}
+
+/// The names of the variables of an environment: the values are dropped here.
+pub fn variable_names(environment: impl Iterator<Item = (OsString, OsString)>) -> Vec<String> {
+    environment.filter_map(|(name, _)| name.into_string().ok()).collect()
+}
+
+/// Whether the groups of a process hold the group kvm, from the text of `/proc/self/status` and of `/etc/group`. `None` for a
+/// system where the group kvm is absent.
+pub fn kvm_member(status: &str, groups: &str) -> Option<bool> {
+    let id = groups.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some("kvm")).then(|| fields.nth(1).map(str::to_string)).flatten()
+    })?;
+    let held = status.lines().find_map(|line| line.strip_prefix("Groups:")).unwrap_or("");
+    Some(held.split_whitespace().any(|group| group == id))
+}
+
+/// The lines for the user `user`, and what this node holds: the verdict on the list file, the look at the cgroup, whether this user is in
+/// the group kvm, the credentials found.
+pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<String, String>, member: Option<bool>, found: &[String]) -> String {
+    let mut lines = vec![
+        "# as root: azci prints these lines, and you run them".to_string(),
+        format!("useradd --system --create-home --home-dir /var/lib/{user} --shell /usr/sbin/nologin --groups kvm {user}"),
+        format!("chmod 700 /var/lib/{user}"),
+        "# the unit that runs azci as that user takes these lines in its [Service] section (systemd 255 or newer): azci runs in a subgroup, and the cgroup above it hands controllers to the folders of the steps".to_string(),
+        "Delegate=pids memory cpu".to_string(),
+        "DelegateSubgroup=azci".to_string(),
+        format!("# as {user}: the list of the programs is the file {} with mode 600, and azci writes it so", native_linux::list_path(root).display()),
+        "azci native allow linux PROGRAM".to_string(),
+        "# what this node holds now".to_string(),
+    ];
+    lines.push(match list {
+        Ok(()) => "list file: in order".to_string(),
+        Err(why) => format!("list file: {why}"),
+    });
+    lines.push(match cgroup {
+        Ok(said) => format!("cgroup: {said}"),
+        Err(why) => format!("{}: {why}", cgroup::DIAGNOSTIC),
+    });
+    match member {
+        Some(true) => lines.push("group kvm: this user is in it".to_string()),
+        Some(false) => lines.push("group kvm: this user is outside it; as root: usermod --append --groups kvm USER".to_string()),
+        None => {}
+    }
+    if found.is_empty() {
+        lines.push("credentials: 0 found in the home and the variables of this user".to_string());
+    } else {
+        lines.push(format!(
+            "warning: this user holds credentials that a native step can read: {}. Run azci as a user of its own: the useradd line above",
+            found.join(", ")
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The text of `azci native setup --print` for this node.
+pub fn here(store: &Store, user: &str) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let found = credentials(home.as_deref(), &variable_names(std::env::vars_os()));
+    let list = private::check_files(&native_linux::files_of(&store.root));
+    let look = cgroup::look(&cgroup::Source::here());
+    let member = match (fs::read_to_string("/proc/self/status"), fs::read_to_string("/etc/group")) {
+        (Ok(status), Ok(groups)) => kvm_member(&status, &groups),
+        _ => None,
+    };
+    text(user, &store.root, &list, &look, member, &found)
+}
+
+/// `azci native setup --print [--user NAME]`.
+pub fn command(store: &Store, args: &[&str]) -> Result<(), String> {
+    let (mut printing, mut user) = (false, DEFAULT_USER.to_string());
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match *flag {
+            "--print" => printing = true,
+            "--user" => {
+                user = rest.next().filter(|name| kvm::valid_user(name)).ok_or("--user takes a name of lower case letters, digits, _ and -")?.to_string();
+            }
+            _ => return Err("usage: azci native setup --print [--user NAME]".to_string()),
+        }
+    }
+    if !printing {
+        return Err("the lines are for you to run: `azci native setup --print` shows them".to_string());
+    }
+    crate::say(&here(store, &user));
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "native_setup_test.rs"]
+mod tests;

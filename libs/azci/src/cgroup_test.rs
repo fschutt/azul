@@ -191,6 +191,7 @@ fn a_unit_with_a_subgroup_for_azci_gives_the_folders_of_the_steps_the_cgroup_abo
     assert_eq!(group.dir, above.join("azci-step-above"));
     assert!(group.lost.is_empty(), "{:?}", group.lost);
     assert_eq!(read(&group.dir, "pids.max"), "4096");
+    assert_eq!(look(&source).unwrap(), format!("{} hands down cpu memory pids and takes folders from this user", above.display()));
     // the cgroup above refuses too: the folders go to the cgroup of azci, and the diagnostic names what it lacks
     fs::remove_file(above.join("cgroup.subtree_control")).unwrap();
     fs::create_dir(above.join("cgroup.subtree_control")).unwrap();

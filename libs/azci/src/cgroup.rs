@@ -314,6 +314,21 @@ fn may_make_in(dir: &Path) -> bool {
     }
 }
 
+/// What this node gives a step, as a look at the files: the cgroup of azci (or the one above it), the controllers it hands down, and
+/// whether this user may make a folder in it. Every file stays as it is. An error is the reason that a step runs with no limit or with fewer.
+pub fn look(source: &Source) -> Result<String, String> {
+    let Home { base, enabled, .. } = home_of(source, false)?;
+    let absent = missing(&enabled);
+    if !may_make_in(&base) {
+        return Err(format!("{} refuses folders from this user: the unit of this node needs Delegate=pids memory cpu", base.display()));
+    }
+    if !absent.is_empty() {
+        let handed = if enabled.is_empty() { "an empty list".to_string() } else { enabled.iter().cloned().collect::<Vec<_>>().join(" ") };
+        return Err(format!("{} hands down {handed}, and {} are missing: the unit of this node needs Delegate=pids memory cpu and DelegateSubgroup=azci", base.display(), absent.join(" ")));
+    }
+    Ok(format!("{} hands down {} and takes folders from this user", base.display(), enabled.iter().cloned().collect::<Vec<_>>().join(" ")))
+}
+
 #[cfg(test)]
 #[path = "cgroup_test.rs"]
 mod tests;

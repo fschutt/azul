@@ -518,7 +518,7 @@ static VERBS: &[(&str, &[&str])] = &[
     ("trace", &["record", "replay", "static"]),
     ("regress", &["run", "tools", "baseline", "list"]),
     ("tool", &["pack", "replicate"]),
-    ("native", &["allow", "forbid", "list"]),
+    ("native", &["allow", "forbid", "list", "setup"]),
 ];
 
 #[test]
