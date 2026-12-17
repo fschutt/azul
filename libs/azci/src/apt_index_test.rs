@@ -398,6 +398,59 @@ fn an_arm_image_reads_the_indexes_of_arm64_and_an_amd64_one_does_not_find_them()
 }
 
 #[test]
+fn a_download_takes_https_only_and_stops_at_the_size_limit() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-download-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let args = download_arguments("https://archive.example/ubuntu/dists/x/Release");
+    assert_eq!(args[0], "-q", "{args:?}");
+    let pair = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+    assert!(pair("--proto", "=https") && pair("--proto-redir", "=https"), "{args:?}");
+    assert!(pair("--max-time", &MOST_DOWNLOAD_SECONDS.to_string()) && pair("--max-filesize", &MOST_INDEX_BYTES.to_string()), "{args:?}");
+    assert_eq!(args.last().unwrap(), "https://archive.example/ubuntu/dists/x/Release");
+    // an address that is neither https nor a folder is refused with the address named, before any program starts
+    for url in ["http://archive.example/Release", "ftp://archive.example/Release", "gopher://archive.example/x"] {
+        let to = folder.join("refused");
+        let why = download_with("false", url, &to, 1024).unwrap_err();
+        assert!(why.contains(url) && why.contains("only https:// and file://"), "{why}");
+        assert!(!to.exists() && !to.with_extension("part").exists());
+    }
+    // a program whose body runs on: the download stops at the limit, says so and leaves no .part file
+    let endless = folder.join("endless.sh");
+    fs::write(&endless, "#!/bin/sh\nexec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&endless, fs::Permissions::from_mode(0o755)).unwrap();
+        let to = folder.join("endless.gz");
+        let began = std::time::Instant::now();
+        let why = download_with(endless.to_str().unwrap(), "https://archive.example/big.gz", &to, 100_000).unwrap_err();
+        assert!(why.contains("longer than 100000 bytes"), "{why}");
+        assert!(!to.exists() && !to.with_extension("part").exists());
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+        // a program that fails: its message comes back, and no .part file stays
+        let fails = folder.join("fails.sh");
+        fs::write(&fails, "#!/bin/sh\necho 'curl: (35) the handshake failed' >&2\nexit 35\n").unwrap();
+        fs::set_permissions(&fails, fs::Permissions::from_mode(0o755)).unwrap();
+        let why = download_with(fails.to_str().unwrap(), "https://archive.example/x", &to, 100_000).unwrap_err();
+        assert!(why.contains("the handshake failed"), "{why}");
+        assert!(!to.exists() && !to.with_extension("part").exists());
+        // a body within the limit arrives whole
+        let fine = folder.join("fine.sh");
+        fs::write(&fine, "#!/bin/sh\nprintf 'index body'\n").unwrap();
+        fs::set_permissions(&fine, fs::Permissions::from_mode(0o755)).unwrap();
+        download_with(fine.to_str().unwrap(), "https://archive.example/x", &to, 100_000).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "index body");
+    }
+    // a folder mirror is copied
+    let source = folder.join("source.txt");
+    fs::write(&source, "from a folder").unwrap();
+    let to = folder.join("copied.txt");
+    download_with("false", &format!("file://{}", source.display()), &to, 1024).unwrap();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "from a folder");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn an_index_file_of_two_gzip_members_is_read_whole_without_a_program() {
     use std::io::Write;
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-gzip-{}", std::process::id()));

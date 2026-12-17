@@ -9,16 +9,17 @@
 //! design.
 //!
 //! The indexes are downloaded with `curl` (the Ubuntu mirrors take no hybrid key exchange group, so
-//! the strict client of the program does not reach them) and read through the gzip decoder of the
+//! the strict client of the program refuses to connect to them): https only for the address and for each
+//! redirect, no `.curlrc`, a time limit and a size limit, and read through the gzip decoder of the
 //! program, as the digests of the `Release` file say, and kept by digest in a folder next to the
 //! tool cache.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use serde_json::{json, Value};
@@ -697,16 +698,66 @@ pub fn release_digests(text: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// A file of a mirror is at most this long: the biggest index of Ubuntu (the contents of one pocket) is below 100 MiB.
+const MOST_INDEX_BYTES: u64 = 256 << 20;
+/// A download takes at most this long.
+const MOST_DOWNLOAD_SECONDS: u64 = 900;
+
+/// The arguments of the program that downloads `url`: no `.curlrc` (`-q` comes first), only https for the address and for every
+/// redirect, a time and a size limit, and the body on the standard output.
+fn download_arguments(url: &str) -> Vec<String> {
+    let mut arguments: Vec<String> = ["-q", "-fsSL", "--retry", "3", "--proto", "=https", "--proto-redir", "=https", "--max-time"].map(str::to_string).to_vec();
+    arguments.push(MOST_DOWNLOAD_SECONDS.to_string());
+    arguments.extend(["--max-filesize".to_string(), MOST_INDEX_BYTES.to_string(), "-o".to_string(), "-".to_string(), url.to_string()]);
+    arguments
+}
+
+/// Downloads `url` into `to`. An address is https or a `file://` folder (a mirror of a test). The body is written to a `.part` file next
+/// to `to`, at most `most` bytes of it: a longer body ends the download and the `.part` file is removed.
 fn download(url: &str, to: &Path) -> Result<(), String> {
+    download_with("curl", url, to, MOST_INDEX_BYTES)
+}
+
+/// [`download`] with the program that fetches an https address and the longest body named.
+fn download_with(program: &str, url: &str, to: &Path, most: u64) -> Result<(), String> {
     let partial = to.with_extension("part");
-    let status = Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "-o"])
-        .arg(&partial)
-        .arg(url)
-        .status()
-        .map_err(|e| format!("curl: {e}"))?;
-    if !status.success() {
-        return Err(format!("{url}: curl failed"));
+    let failed = |e: std::io::Error| format!("{}: {e}", partial.display());
+    if let Some(path) = url.strip_prefix("file://") {
+        fs::copy(path, &partial).map_err(|e| format!("{url}: {e}"))?;
+    } else if url.starts_with("https://") {
+        let mut file = crate::private::create(&partial).map_err(failed)?;
+        let spawned = Command::new(program).args(download_arguments(url)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut child = spawned.map_err(|e| {
+            let _ = fs::remove_file(&partial);
+            format!("{program}: {e}")
+        })?;
+        let mut body = child.stdout.take().ok_or_else(|| format!("{program}: no output"))?;
+        let copied = std::io::copy(&mut (&mut body).take(most + 1), &mut file).map_err(failed);
+        let too_long = copied.as_ref().is_ok_and(|bytes| *bytes > most);
+        if too_long || copied.is_err() {
+            let _ = child.kill();
+        }
+        drop(body);
+        let status = child.wait().map_err(|e| format!("{program}: {e}"));
+        let mut said = String::new();
+        if let Some(mut errors) = child.stderr.take() {
+            let _ = errors.take(4096).read_to_string(&mut said);
+        }
+        drop(file);
+        if too_long {
+            let _ = fs::remove_file(&partial);
+            return Err(format!("{url}: the answer is longer than {most} bytes and was cut"));
+        }
+        if let Err(e) = copied {
+            let _ = fs::remove_file(&partial);
+            return Err(e);
+        }
+        if !status?.success() {
+            let _ = fs::remove_file(&partial);
+            return Err(format!("{url}: {program} failed: {}", said.trim()));
+        }
+    } else {
+        return Err(format!("{url}: only https:// and file:// addresses are downloaded"));
     }
     fs::rename(&partial, to).map_err(|e| format!("{}: {e}", to.display()))
 }
