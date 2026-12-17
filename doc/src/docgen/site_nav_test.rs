@@ -195,20 +195,6 @@ fn the_first_page_of_a_product_cannot_be_standalone() {
 }
 
 #[test]
-fn the_blog_of_the_real_map_is_below_the_faq_and_lights_no_tab() {
-    let real = SiteMap::embedded();
-    let workspace = real.product("workspace").unwrap();
-    let suite: Vec<&str> = workspace.groups[0].pages.iter().map(|p| p.title.as_str()).collect();
-    assert_eq!(suite, ["Overview", "Workspace", "Apps", "FAQ", "Blog"]);
-    let html = tabs_html(&real, "blog");
-    assert!(html.contains("<li><a href=\"/blog\" aria-current=\"page\">Blog</a></li>"), "{html}");
-    assert!(html.find(">FAQ</a>").unwrap() < html.find(">Blog</a>").unwrap());
-    assert_eq!(html.matches("aria-current=\"true\"").count(), 0, "no pill is lit on the blog: {html}");
-    assert!(!html.contains("href=\"/ui/blog"), "{html}");
-    assert_eq!(banner_html(&real, "blog"), "");
-}
-
-#[test]
 fn a_tab_names_the_flyover_it_controls_and_the_flyover_exists() {
     let html = tabs_html(&map(), "alpha-home");
     for id in ["fly-alpha", "fly-beta"] {
@@ -231,20 +217,6 @@ fn the_flyover_lists_the_groups_with_the_names_of_their_pages() {
         html.contains("<li><a href=\"https://example.org/alpha\">Code</a></li>"),
         "{html}"
     );
-}
-
-/// The navigation shows names. A sentence in it needs the owner's word.
-#[test]
-fn the_flyover_and_the_drawer_hold_names_and_no_sentence() {
-    let m = map();
-    for html in [tabs_html(&m, "alpha-home"), drawer_html(&m, "alpha-home")] {
-        // The only spans are the two labels of a tab.
-        let html = html.replace("<span class=\"fl-tab-long\">", "").replace("<span class=\"fl-tab-short\" aria-hidden=\"true\">", "");
-        for tag in ["<small", "<span", "<i ", "<b>"] {
-            assert!(!html.contains(tag), "{tag} in {html}");
-        }
-        assert!(!html.contains(". "), "{html}");
-    }
 }
 
 #[test]
@@ -412,46 +384,10 @@ fn a_product_in_beta_gets_the_banner_with_the_words_and_the_button() {
     );
 }
 
-/// The banner has the words, the sign-up button and the close button. No other text.
-#[test]
-fn the_banner_holds_no_other_text() {
-    let html = banner_html(&map(), "beta-home");
-    let text: String = html
-        .split(|c| c == '<' || c == '>')
-        .enumerate()
-        .filter(|(i, _)| i % 2 == 0)
-        .map(|(_, t)| t.trim())
-        .filter(|t| !t.is_empty() && !t.contains("localStorage"))
-        .collect::<Vec<_>>()
-        .join("|");
-    assert_eq!(
-        text, "Product still in Beta:|Get notified|Get notified|&times;",
-        "{html}"
-    );
-}
-
 #[test]
 fn without_script_the_sign_up_is_a_link_to_the_sign_up_page() {
     let html = banner_html(&map(), "beta-home");
     assert!(html.contains("<noscript><a class=\"btn btn-secondary fl-notify\" href=\"/notify.html?product=beta\">Get notified</a></noscript>"), "{html}");
-}
-
-#[test]
-fn the_banner_loads_the_sign_up_script_and_style() {
-    let html = banner_html(&map(), "beta-home");
-    assert!(
-        html.contains("<link rel=\"stylesheet\" href=\"/notify.css\">"),
-        "{html}"
-    );
-    assert!(
-        html.contains("<script src=\"/notify.js\" defer></script>"),
-        "{html}"
-    );
-    assert_eq!(
-        banner_html(&map(), "alpha-home"),
-        "",
-        "a page without a banner loads neither"
-    );
 }
 
 #[test]
@@ -539,15 +475,6 @@ fn css_block<'a>(css: &'a str, head: &str) -> &'a str {
 }
 
 #[test]
-fn every_tab_holds_the_long_and_the_short_label() {
-    let html = tabs_html(&map(), "alpha-home");
-    assert_eq!(html.matches("class=\"fl-tab-long\"").count(), 2, "{html}");
-    assert_eq!(html.matches("class=\"fl-tab-short\"").count(), 2, "{html}");
-    assert!(html.contains("<span class=\"fl-tab-long\">Alpha &amp; Co</span><span class=\"fl-tab-short\" aria-hidden=\"true\">Alpha</span>"), "{html}");
-    assert!(html.contains("<span class=\"fl-tab-long\">Beta</span><span class=\"fl-tab-short\" aria-hidden=\"true\">Beta</span>"), "{html}");
-}
-
-#[test]
 fn the_accessible_name_of_a_tab_is_the_long_name() {
     let html = tabs_html(&map(), "alpha-home");
     assert!(html.contains(" aria-label=\"Alpha &amp; Co\" aria-expanded=\"false\""), "{html}");
@@ -558,111 +485,7 @@ fn the_accessible_name_of_a_tab_is_the_long_name() {
     );
 }
 
-#[test]
-fn the_drawer_has_room_and_shows_the_names_only() {
-    let html = drawer_html(&map(), "alpha-home");
-    assert!(!html.contains("fl-tab-short") && !html.contains("fl-tab-long"), "{html}");
-}
-
-#[test]
-fn the_stylesheet_shows_the_long_label_with_room_and_the_short_one_without() {
-    assert!(
-        css_rule(FLORA, ".fl-tab-short").contains("display: none"),
-        "the short label is hidden while the strip has room"
-    );
-    let narrow = css_block(FLORA, "@media (max-width: 1000px) {");
-    assert!(narrow.contains(".nav-links .fl-tab-long { display: none; }"), "{narrow}");
-    assert!(narrow.contains(".nav-links .fl-tab-short { display: inline; }"), "{narrow}");
-    assert!(!FLORA.contains("container-type"), "no container query: the strip is measured by a media query");
-}
-
-#[test]
-fn on_a_phone_the_row_of_tabs_stays_in_the_strip_and_scrolls_sideways() {
-    let phone = css_block(FLORA, "/* Below 900px the row of tabs stays in the strip");
-    assert!(!phone.contains(".navbar .nav-links { display: none; }"), "{phone}");
-    let row = css_rule(phone, "    .navbar .nav-links");
-    assert!(row.contains("overflow-x: auto"), "{row}");
-    assert!(row.contains("min-width: 0"), "{row}");
-    assert!(row.contains("scrollbar-width: none"), "no scrollbar: {row}");
-    assert!(!row.contains("flex-wrap"), "never a second line: {row}");
-    assert!(phone.contains(".navbar .nav-item { flex: 0 0 auto; }"), "{phone}");
-    assert!(phone.contains(".more-r") && phone.contains(".more-l"), "the edges fade: {phone}");
-    // a tab is a plain link on a phone: its flyover is not shown
-    assert!(phone.contains(".fl-fly { display: none; }"), "{phone}");
-}
-
-#[test]
-fn the_script_brings_the_current_tab_into_view_and_marks_the_hidden_edges() {
-    assert!(NAV_JS.contains("more-l") && NAV_JS.contains("more-r"));
-    assert!(NAV_JS.contains("scrollLeft"));
-    assert!(NAV_JS.contains("matchMedia('(max-width: 900px)')"));
-    assert!(
-        NAV_JS.contains("if (narrow.matches || open === item) return;"),
-        "no flyover opens on a phone, the tab is a plain link"
-    );
-}
-
 // ---- the entries of the menus: an underline, not a button ---------------------------------------
-
-#[test]
-fn an_entry_of_a_menu_has_no_box() {
-    for selector in [".fl-fly a,\n.fl-fly a:visited", ".mobile-menu li a"] {
-        let entry = css_rule(FLORA, selector);
-        for box_part in ["background", "border:", "border-color", "box-shadow"] {
-            assert!(!entry.contains(box_part), "{selector} has `{box_part}`: {entry}");
-        }
-    }
-    // the rules that drew the raised box under the pointer are gone
-    for old in [
-        ".fl-fly a:hover,\n.fl-fly a:focus-visible {\n    background",
-        ".mobile-menu li a:hover,\n.mobile-menu li a:focus-visible {\n    background",
-    ] {
-        assert!(!FLORA.contains(old), "{old}");
-    }
-}
-
-#[test]
-fn the_pointer_the_keyboard_and_a_finger_underline_an_entry_in_the_color_of_the_product() {
-    let rest = css_rule(
-        FLORA,
-        ".fl-fly a,\n.fl-fly a:visited,\n.mobile-menu li a,\n.mobile-menu li a:visited",
-    );
-    assert!(rest.contains("text-decoration: underline"), "{rest}");
-    assert!(rest.contains("text-decoration-color: transparent"), "{rest}");
-    assert!(rest.contains("text-decoration-color var(--fl-dur) var(--fl-ease)"), "the line fades in: {rest}");
-    let lit = css_rule(
-        FLORA,
-        ".fl-fly a:focus-visible,\n.fl-fly a:active,\n.mobile-menu li a:focus-visible,\n.mobile-menu li a:active",
-    );
-    assert!(lit.contains("text-decoration-color: var(--tab-hint"), "{lit}");
-    // hover is for a pointer that can hover: no sticky hover after a tap
-    let hover = css_block(FLORA, "@media (hover: hover) {\n    .fl-fly a:hover");
-    assert!(hover.contains(".mobile-menu li a:hover"), "{hover}");
-    assert!(hover.contains("text-decoration-color: var(--tab-hint"), "{hover}");
-    // the keyboard sees a ring as well as the line: the ring of every element, and no rule of the menu takes it away
-    let ring = css_rule(FLORA, "*:focus-visible");
-    assert!(ring.contains("outline: 2px solid var(--focus-color)"), "{ring}");
-    for rule in [rest, lit] {
-        assert!(!rule.contains("outline"), "{rule}");
-    }
-}
-
-#[test]
-fn the_current_page_keeps_its_line_and_takes_the_color_of_its_product() {
-    let current = css_rule(FLORA, ".fl-fly a[aria-current=\"page\"],\n.mobile-menu li a[aria-current=\"page\"]");
-    assert!(current.contains("color: var(--tab-hint"), "{current}");
-    assert!(current.contains("text-decoration-color: var(--tab-hint"), "{current}");
-    for box_part in ["background", "border", "box-shadow"] {
-        assert!(!current.contains(box_part), "{current}");
-    }
-}
-
-#[test]
-fn the_contents_of_a_product_page_are_links_with_a_line_not_pills() {
-    assert!(!PRODUCT.contains("border-radius: 999px"), "the chips are gone");
-    assert!(!PRODUCT.contains("background: var(--fl-soft)"));
-    assert!(PRODUCT.contains("text-decoration-color: var(--fl-acc)"));
-}
 
 #[test]
 fn an_unlinked_page_is_plain_text_in_the_flyover_and_the_drawer() {

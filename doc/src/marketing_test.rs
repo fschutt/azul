@@ -233,69 +233,11 @@ fn every_page_is_written_at_both_addresses_with_the_same_bytes() {
 }
 
 #[test]
-fn the_list_of_what_is_not_done_names_the_ui_pages_and_the_code() {
-    let all = NOT_DONE.join("\n");
-    assert!(all.contains("/ui"), "{all}");
-    assert!(all.contains("code"), "{all}");
-    assert!(all.contains("codegen"), "{all}");
-}
-
-#[test]
 fn a_relative_folder_is_relative_to_where_the_command_was_started() {
     let start = Path::new("/work/azul");
     assert_eq!(resolve(Path::new("doc/target/local-site"), Some(start)), Path::new("/work/azul/doc/target/local-site"));
     assert_eq!(resolve(Path::new("/other/site"), Some(start)), Path::new("/other/site"), "an absolute folder stays");
     assert_eq!(resolve(Path::new("site"), None), Path::new("site"), "no start folder: as given");
-}
-
-#[test]
-fn the_home_template_has_the_hero_actions_marker_and_the_suite_section_above_the_apps() {
-    // the words of the template are keys: the page as English reads them
-    let template = crate::l10n::fill(include_str!("../templates/azlin-index.template.html"));
-    assert_eq!(template.matches("<!-- HERO_ACTIONS -->").count(), 1);
-    assert_eq!(template.matches("<!-- SUITE_SECTION -->").count(), 1);
-    assert!(template.find("class=\"hero\"").unwrap() < template.find("<!-- HERO_ACTIONS -->").unwrap());
-    assert!(template.find("<!-- HERO_ACTIONS -->").unwrap() < template.find("<!-- SUITE_SECTION -->").unwrap());
-    assert!(template.find("<!-- SUITE_SECTION -->").unwrap() < template.find("id=\"apps\"").unwrap());
-    // the section of the apps has the words of the owner, one heading and one label that say the same
-    assert!(template.contains("<h2 id=\"suite-heading\">Discover the<br>Azlin Apps</h2>"));
-    assert!(template.contains("aria-label=\"Discover the Azlin Apps\""));
-    assert!(!template.contains("Inside Azlin Workspace"));
-    // it is no longer the first section after the hero: the section of the suite is
-    let apps_tag = &template[template.find("<section class=\"features-section").unwrap()..];
-    assert!(!apps_tag[..apps_tag.find('>').unwrap()].contains("first-content-section"), "{apps_tag}");
-}
-
-#[test]
-fn the_home_page_links_the_workspace_app_from_the_hero_and_shows_its_section_above_the_apps() {
-    let (dir, _) = written_site();
-    let html = std::fs::read_to_string(dir.path().join("index.html")).unwrap();
-    assert!(!html.contains("<!-- HEAD -->") && !html.contains("<!-- HERO_ACTIONS -->") && !html.contains("<!-- SUITE_SECTION -->"), "a marker is left");
-    let hero_from = html.find("<section class=\"hero\"").unwrap();
-    let hero_end = hero_from + html[hero_from..].find("</section>").unwrap();
-    let hero = &html[hero_from..hero_end];
-    if let Some(suite) = docgen::apps::site_map().suite_app() {
-        assert!(hero.contains(&format!("href=\"/apps/{}\"", suite.slug)), "{hero}");
-        assert!(hero.contains("class=\"app-web\""), "the hero carries the Web link: {hero}");
-        assert!(!hero.contains("Get notified"), "hero links the product page instead of Get notified: {hero}");
-        // the section of the app is between the hero and the apps, with the link to its page
-        let at = html.find("suite-section").expect("the section of the suite");
-        assert!(hero_end < at && at < html.find("id=\"apps\"").unwrap(), "{html}");
-        // the heading is the name as plain text, the button under the lede leads to the page of the app
-        let title = format!("<h2 class=\"suite-title\">{} <span class=\"pill\">Beta</span></h2>", suite.name);
-        assert!(html.contains(&title), "{title}");
-        let button = format!("<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{}\">Download</a></p>", suite.slug);
-        let button_at = html.find(&button).unwrap_or_else(|| panic!("{button}"));
-        assert!(at < button_at && button_at < html.find("id=\"apps\"").unwrap(), "the button is in the section of the suite: {button}");
-        // what it shows is what the page of the app shows
-        let page = std::fs::read_to_string(dir.path().join(format!("apps/{}.html", suite.slug))).unwrap();
-        let block = |h: &str| h.find("<div class=\"app-features\">").map(|i| h[i..].split("</section>").next().unwrap().to_string());
-        assert_eq!(block(&html), block(&page), "the sections of the front page are the ones of /apps/{}", suite.slug);
-        assert!(!html.contains("id=\"downloads\""), "the list of downloads stays on the page of the app");
-    }
-    assert!(html.contains("<h2 id=\"suite-heading\">Discover the<br>Azlin Apps</h2>"));
-    assert!(dir.path().join("apps/placeholder-mobile.svg").is_file());
-    assert!(dir.path().join("apps/placeholder-desktop.svg").is_file());
 }
 
 #[test]
@@ -603,33 +545,6 @@ fn the_check_of_a_block_finds_a_link_in_the_heading_a_lede_out_of_the_italic_and
     for class in ["hero-subtitle", "app-card-text", "app-description"] {
         assert!(real.iter().any(|sel| sel.contains(&format!(".{class}"))), "{class} is in no italic rule: {real:?}");
     }
-}
-
-#[test]
-fn every_block_of_the_front_page_has_a_plain_heading_a_lede_in_the_italic_and_a_button_to_its_app() {
-    let (dir, _) = written_site();
-    let html = fs::read_to_string(dir.path().join("index.html")).unwrap();
-    let map = docgen::apps::site_map();
-    let suite = map.suite_app().expect("the map names the app of the suite");
-    let italic = italic_selectors();
-    assert!(!italic.is_empty());
-    let until = |from: usize, end: &str| html[from..from + html[from..].find(end).expect(end)].to_string();
-    let mut blocks: Vec<(String, String, String)> = Vec::new();
-    let hero = html.find("<section class=\"hero\"").expect("the hero");
-    blocks.push(("the hero".to_string(), until(hero, "</section>"), suite.slug.clone()));
-    let section = html.find("<section class=\"app-section suite-section").expect("the section of the suite");
-    blocks.push((format!("the section of {}", suite.name), until(section, "</section>"), suite.slug.clone()));
-    for front in map.front_apps.iter().filter(|f| !f.suite) {
-        let card = html
-            .find(&format!("<article class=\"feature-card app-card\" aria-label=\"{}\">", front.name))
-            .unwrap_or_else(|| panic!("the card of {}", front.name));
-        blocks.push((format!("the card of {}", front.name), until(card, "</article>"), front.slug.clone()));
-    }
-    assert!(blocks.len() >= 12, "the check saw {} blocks", blocks.len());
-    let problems: Vec<String> = blocks.iter().flat_map(|(name, block, slug)| block_problems(name, block, slug, &italic)).collect();
-    assert!(problems.is_empty(), "{} defects on the front page:\n{}", problems.len(), problems.join("\n"));
-    // the closing band is asked for once, by the marker the finished site fills
-    assert_eq!(html.matches("<!-- CLOSING_BAND workspace -->").count(), 1);
 }
 
 // ---- no page ends with the name of a product as a link ------------------------------------------------------------

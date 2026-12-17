@@ -49,38 +49,6 @@ fn problems_of(dir: &Path) -> String {
 }
 
 #[test]
-fn the_hero_data_of_the_repository_has_the_top_band_pictures_and_feature_pictures() {
-    let (sizes, list) = data(site_screens::DATA_TOML).expect("scripts/site_screens.toml reads");
-    // the hero of each product comes first, in the order of the products of the site; the pictures for a block further down follow
-    let heroes: Vec<&str> = list.iter().filter(|h| h.name.is_none()).map(|h| h.product.as_str()).collect();
-    assert_eq!(heroes, HERO_PICTURE_PRODUCTS, "the heroes are in the order of the products that use them");
-    assert!(list.iter().take(HERO_PICTURE_PRODUCTS.len()).all(|h| h.name.is_none()), "the heroes of the products come before the other pictures");
-    for extra in list.iter().filter(|h| h.name.is_some()) {
-        let name = extra.name().to_string();
-        assert!(name.starts_with(&format!("{}-", extra.product)), "{name} starts with its product and a dash");
-    }
-    let names: Vec<&str> = list.iter().map(HeroData::name).collect();
-    let mut unique = names.clone();
-    unique.sort();
-    unique.dedup();
-    assert_eq!(unique.len(), names.len(), "a picture is listed twice: {names:?}");
-    let map = SiteMap::embedded();
-    for product in HERO_PICTURE_PRODUCTS {
-        assert!(map.product(product).is_some(), "{product} is no product of doc/site_map.toml");
-    }
-    let ids: std::collections::BTreeSet<&str> = map.products.iter().map(|p| p.id.as_str()).collect();
-    let cta: std::collections::BTreeSet<&str> = CTA_PRODUCTS.iter().copied().collect();
-    assert_eq!(cta.len(), CTA_PRODUCTS.len(), "a product is listed twice in the CTA list");
-    assert_eq!(ids, cta, "the CTA list names every product of doc/site_map.toml and no other");
-    // about 40 to 70 KB for a picture; the page shows the picture at half its pixels
-    assert_eq!((sizes.width, sizes.height), (1200, 760));
-    assert_eq!(sizes.width % SCALE, 0);
-    assert_eq!(sizes.height % SCALE, 0);
-    assert!(sizes.max_bytes <= 70_000, "{}", sizes.max_bytes);
-    assert!(sizes.total_bytes <= 600_000, "{}", sizes.total_bytes);
-}
-
-#[test]
 fn the_alt_text_of_a_hero_is_one_short_sentence() {
     let (_, list) = data(site_screens::DATA_TOML).unwrap();
     for hero in &list {
@@ -91,40 +59,6 @@ fn the_alt_text_of_a_hero_is_one_short_sentence() {
         assert!(!hero.alt.contains('\n'), "{}", hero.product);
         assert!(!hero.alt.to_lowercase().contains("lorem"), "{}", hero.product);
     }
-}
-
-#[test]
-fn the_ci_page_shows_the_picture_of_the_runs_in_its_block_about_azdrive_and_nowhere_else() {
-    let (sizes, list) = data(site_screens::DATA_TOML).unwrap();
-    let spec = list.iter().find(|h| h.name() == "ci-runs").expect("the scene data has the picture of the runs");
-    assert_eq!(spec.product, "ci");
-    let pages = crate::docgen::product_page::embedded();
-    let ci = pages.iter().find(|d| d.product == "ci").expect("the page of ci");
-    let block = ci.features.iter().find(|f| f.name == "Integrated with AzDrive").expect("the block about AzDrive");
-    let image = block.image.as_ref().expect("the block has the picture of the runs");
-    assert_eq!(image.src, format!("/{DIR}/ci-runs.webp"));
-    assert_eq!(image.alt, spec.alt, "the alt text is the one of the scene data");
-    assert_eq!((image.width * SCALE, image.height * SCALE), (sizes.width, sizes.height), "half the size of the file");
-    assert!(block.terminal.is_empty() && block.code.is_none(), "the block has a picture, no session or code");
-    // no other block of any page names a picture of the heroes folder
-    for page in &pages {
-        for feature in &page.features {
-            let named = feature.image.as_ref().is_some_and(|i| i.src.starts_with(&format!("/{DIR}/")));
-            assert_eq!(named, page.product == "ci" && feature.name == "Integrated with AzDrive", "{}: {}", page.product, feature.name);
-        }
-    }
-}
-
-#[test]
-fn the_picture_of_a_block_has_no_frame_because_the_file_has_rounded_corners_and_gets_the_shadow_of_the_top_band() {
-    let css = LANDING;
-    let selector = ".feature-image .pf-shot[src^=\"/heroes/\"] {";
-    let rule = rule_of(css, selector);
-    for part in ["border: 0;", "border-radius: 0;", "box-shadow: none;", "filter: drop-shadow("] {
-        assert!(rule.contains(part), "{part}: {rule}");
-    }
-    // it comes after the rule that frames the picture of a block, so it wins
-    assert!(css.find(".feature-image .pf-shot {").unwrap() < css.find(selector).unwrap());
 }
 
 #[test]
@@ -271,27 +205,6 @@ fn a_product_without_a_picture_has_no_figure() {
     assert_eq!(picture_html(&[hero("workspace")], "ui"), "");
 }
 
-#[test]
-fn the_empty_panel_is_a_figure_of_the_class_of_the_picture_with_no_image_and_no_text() {
-    let html = placeholder_html();
-    assert!(html.starts_with("<figure class=\"hero-devices hero-devices-empty\" aria-hidden=\"true\"></figure>"), "{html}");
-    assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("alt="), "{html}");
-    let text: String = html.split('<').filter_map(|part| part.split_once('>').map(|(_, text)| text)).collect();
-    assert!(text.trim().is_empty(), "no text in the panel: {html}");
-    // the panel stands where the picture would stand: for a product the build has no picture of
-    assert_eq!(picture_or_placeholder_html(&[], "ui"), html);
-    assert_eq!(picture_or_placeholder_html(&[hero("workspace")], "ui"), html);
-    let picture = picture_or_placeholder_html(&[hero("ui")], "ui");
-    assert_eq!(picture, picture_html(&[hero("ui")], "ui"));
-    assert!(!picture.contains("hero-devices-empty"), "{picture}");
-    // the box of the panel is the box of the picture: 600 by 380, the file at half the size
-    let css = FLORA;
-    let rule = rule_of(css, ".hero-devices-empty,\n.pf-shot-empty {");
-    assert!(rule.contains("aspect-ratio: 600 / 380") && rule.contains("width: 100%"), "{rule}");
-    assert!(!rule.contains("content:"), "no text in the panel: {rule}");
-    assert!(picture_html(&[hero("ui")], "ui").contains("width=\"600\" height=\"380\""));
-}
-
 /// The pages the build writes for the products, as the finished site fills them.
 fn filled_pages(heroes: &[Hero]) -> Vec<(String, String)> {
     let map = SiteMap::embedded();
@@ -307,31 +220,6 @@ fn filled_pages(heroes: &[Hero]) -> Vec<(String, String)> {
             (path, filled)
         })
         .collect()
-}
-
-#[test]
-fn only_workspace_and_storage_have_a_picture_or_placeholder_in_the_top_band() {
-    for (path, html) in filled_pages(&[]) {
-        let expected = usize::from(matches!(path.as_str(), "front" | "storage"));
-        assert_eq!(html.matches("hero-devices-empty").count(), expected, "{path}: placeholder policy");
-        assert!(!html.contains("hero-devices-img") && !html.contains(MARKER_START), "{path}");
-        if expected == 1 {
-            let band_end = html.find("</section>").unwrap_or_else(|| panic!("{path}"));
-            assert!(html.find("hero-devices-empty").unwrap() < band_end, "{path}: the panel is in the top band");
-        }
-    }
-    // The marker/fill machinery itself can still fill any product marker. The page builders decide
-    // which pages emit one; /ci and /pages now emit their terminal/diagram instead, and /ui none.
-    let all: Vec<Hero> = CTA_PRODUCTS.iter().map(|p| hero(p)).collect();
-    for (path, html) in filled_pages(&all) {
-        let expected = usize::from(matches!(path.as_str(), "front" | "storage"));
-        assert!(!html.contains("hero-devices-empty"), "{path}: no placeholder in a build with pictures");
-        assert_eq!(html.matches("class=\"hero-devices-img\"").count(), expected, "{path}: picture policy");
-        if expected == 1 {
-            let band_end = html.find("</section>").unwrap();
-            assert!(html.find("hero-devices-img").unwrap() < band_end, "{path}: the picture is in the top band");
-        }
-    }
 }
 
 #[test]

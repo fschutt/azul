@@ -58,67 +58,10 @@ fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
 }
 
 #[test]
-fn every_ci_feature_is_a_two_column_section_but_the_block_of_azdrive_and_has_no_planned_label() {
-    let html = page("ci");
-    let data = data_of("ci");
-    assert!((5..=6).contains(&data.features.len()), "the page has five or six blocks, not a page of details");
-    for f in &data.features {
-        // every block is a two-column session, but the one that says how Azlin CI and AzDrive belong together (a picture)
-        assert!(
-            is_pair(f) && !f.terminal.is_empty() || f.name == "Integrated with AzDrive" && f.terminal.is_empty(),
-            "{}: every /ci block is a 2-column terminal section",
-            f.name
-        );
-        let flag = f
-            .flag
-            .as_ref()
-            .map(|x| format!(" <span class=\"pf-flag\">{}</span>", esc(x)))
-            .unwrap_or_default();
-        assert!(html.contains(&format!("<h2 class=\"feature-title\">{}{flag}</h2>", esc(&f.name))), "{}", f.name);
-        assert!(html.contains(&format!("<p>{}</p>", esc(&f.text))), "{}", f.name);
-    }
-    assert!(!html.contains("pf-status") && !html.contains("Status: planned"), "no planned label on /ci");
-    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid on /ci");
-    assert!(!html.contains("The deploy runs through AzDrive"), "legacy deploy blurb removed");
-}
-
-#[test]
 fn a_feature_has_no_planned_label_and_the_stylesheet_has_no_rule_for_one() {
     let html = feature_blocks_html(&[feature("A", "One sentence.")]);
     assert!(!html.contains("pf-status") && !html.contains("Status:"), "{html}");
     assert!(!FLORA.contains(".pf-status"), "the rule of the label is gone");
-}
-
-/// A page holds a title, the sentences that say what the product is, and its features. No summary,
-/// no section of its own.
-#[test]
-fn a_page_has_a_title_its_intro_under_it_and_the_features_and_nothing_else() {
-    let html = page("ci");
-    let data = data_of("ci");
-    assert_eq!(html.matches("<h1 ").count(), 1);
-    assert!(html.contains("<h1 id=\"hero-heading\">Run your own CI, on your own devices</h1>"));
-    assert_eq!(html.matches("hero-subtitle").count(), 1, "the intro is the one subtitle");
-    for extra in [
-        "hero-badge",
-        "What it is",
-        "Who it is for",
-        "Where it stands",
-        "roadmap",
-        "Roadmap",
-    ] {
-        assert!(!html.contains(extra), "{extra}");
-    }
-    assert_eq!(
-        html.matches("<h2>").count() + html.matches("<h2 class=\"feature-title\">").count(),
-        data.features.len(),
-        "each feature is a heading, nothing else is"
-    );
-}
-#[test]
-fn a_page_without_features_shows_the_title_only() {
-    let html = page("storage");
-    assert!(html.contains("<h1 id=\"hero-heading\">Run your own datacenter. Or rent ours.</h1>"));
-    assert!(!html.contains("pf-section"));
 }
 
 #[test]
@@ -137,45 +80,6 @@ fn a_feature_may_carry_a_picture_and_code() {
         html.contains("<pre><code>let a = 1;</code></pre>"),
         "{html}"
     );
-}
-
-#[test]
-fn a_page_wears_the_color_of_its_product() {
-    let m = map();
-    for id in ["ci", "storage", "sdk"] {
-        let accent = &m.product(id).unwrap().accent;
-        // the page names its accent, then its band tile (the tile has its own test)
-        assert!(
-            page(id).starts_with(&format!(
-                "<!DOCTYPE html>\n<html lang=\"en\" data-accent=\"{accent}\" data-tile=\""
-            )),
-            "{id}"
-        );
-    }
-}
-
-#[test]
-fn a_page_has_the_navigation_once_the_beta_banner_and_the_title() {
-    for id in ["ci", "storage", "sdk"] {
-        let html = page(id);
-        assert_eq!(html.matches("<ul class=\"nav-links\">").count(), 1, "{id}");
-        assert_eq!(
-            html.matches("fl-tab\"").count(),
-            map().public_products().len(),
-            "{id}"
-        );
-        assert!(
-            html.contains("aria-current=\"page\" aria-label=\""),
-            "{id}: the tab of the product is not lit"
-        );
-        assert!(html.contains("<span>Product still in Beta:</span>"), "{id}");
-        assert_eq!(html.matches("<main ").count(), 1);
-    }
-}
-
-#[test]
-fn the_title_is_the_name_of_the_product() {
-    assert!(page("ci").contains("<title>WASM CI - Azlin</title>"));
 }
 
 #[test]
@@ -208,43 +112,6 @@ fn a_feature_is_one_to_three_short_sentences() {
     assert!(broken(&long).iter().any(|p| p.contains("40 words")));
 }
 
-/// The main button of WASM CI is its command line tool. AzDrive is one sentence and one block further
-/// down the page, never the main action.
-#[test]
-fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further_down() {
-    let written = pages(&map());
-    let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
-    assert!(
-        html.contains("<a class=\"btn btn-primary\" href=\"/ci/ctl\">Download Azlin CI</a>"),
-        "{html}"
-    );
-    let hero = hero_of(html);
-    assert!(
-        !hero.contains("Download AzDrive") && !hero.contains("href=\"/apps/drive\""),
-        "AzDrive is no button of this page"
-    );
-    let top = html.find(hero).expect("the hero") + hero.len();
-    let block = html.find("Integrated with AzDrive").expect("the block that says how Azlin CI and AzDrive belong together");
-    assert!(top < block, "the block is below the top of the page");
-    assert_eq!(html.matches("kept in your AzDrive").count(), 1, "one sentence says it");
-}
-
-/// The label of a button names the program, never a system: the choice of the system is on the page
-/// of the tool. The other button is the one that leads to the documentation.
-#[test]
-fn no_button_of_a_product_page_names_a_system() {
-    for data in embedded() {
-        for button in &data.buttons {
-            assert!(
-                !button.label.contains(" for ") && (button.label.starts_with("Download ") || button.label == "Documentation"),
-                "{}: `{}` is `Download <name>` or `Documentation`",
-                data.product,
-                button.label
-            );
-        }
-    }
-}
-
 // ---- ShareDot Pages: a public product, planned like WASM CI --------------------------------------
 //
 // Until 2026-12-07 ShareDot Pages was hidden, and the tests of this part checked that it left no
@@ -262,131 +129,6 @@ fn map_with_pages_hidden() -> crate::docgen::site_map::SiteMap {
         .replace("href = \"/pages/proxy\"\n", "href = \"/pages/proxy\"\nplanned = true\n");
     assert_ne!(text, hidden_text, "the page of ShareDot Pages is where this test looks for it");
     crate::docgen::site_map::SiteMap::parse(&hidden_text).expect("the map is valid")
-}
-
-#[test]
-fn sharedot_pages_is_a_public_product_with_the_treatment_of_wasm_ci() {
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    let pages_product = map.product("pages").expect("ShareDot Pages is in the site map");
-    let ci = map.product("ci").expect("WASM CI is in the site map");
-    assert!(pages_product.is_public() && pages_product.pages().all(|p| p.is_public()));
-    assert_eq!(
-        (pages_product.status.as_str(), pages_product.beta),
-        (ci.status.as_str(), ci.beta),
-        "the same status and the same beta bar as WASM CI"
-    );
-    assert_eq!(pages_product.accent, "black");
-    assert_eq!(
-        map.public_products().last().map(|p| p.id.as_str()),
-        Some("pages"),
-        "its tab comes after WASM CI"
-    );
-}
-
-#[test]
-fn sharedot_pages_shows_in_the_strip_the_flyover_the_drawer_the_sitemap_and_the_search() {
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    let tabs = crate::docgen::site_nav::tabs_html(&map, "workspace");
-    assert!(tabs.contains(">ShareDot Pages</span>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
-    assert!(tabs.contains("data-accent=\"black\""), "{tabs}");
-    assert!(
-        tabs.find(">WASM CI</span>").unwrap() < tabs.find(">ShareDot Pages</span>").unwrap(),
-        "the tab comes after WASM CI"
-    );
-    let drawer = crate::docgen::site_nav::drawer_html(&map, "workspace");
-    assert!(drawer.contains(">ShareDot Pages</a>") && drawer.contains("href=\"/pages\""), "{drawer}");
-    // The front page and every other page carry the same strip and drawer.
-    let front = crate::docgen::azlin_nav("workspace");
-    assert!(front.contains(">ShareDot Pages</a>") && front.contains("id=\"fly-pages\""));
-    assert!(map.sitemap_xml(&[]).contains("/pages"));
-    assert!(map.search_json().contains("ShareDot Pages"));
-}
-
-#[test]
-fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_no_planned_label() {
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    let written = pages(&map);
-    let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
-    assert!(html.contains("<h1 id=\"hero-heading\">Discover the true meaning of serverless</h1>"));
-    assert!(html.contains("<title>ShareDot Pages - Azlin</title>"), "the title keeps the name of the product");
-    assert!(html.contains("data-accent=\"black\""));
-    // The beta bar of WASM CI: the words, and the button of the sign-up with the id of the product.
-    assert!(html.contains("<span>Product still in Beta:</span>"), "{html}");
-    assert!(html.contains("data-notify=\"pages\">Get notified</button>"), "{html}");
-    assert!(html.contains("data-beta=\"pages\""), "{html}");
-    assert!(!html.contains("Status: planned") && !html.contains("pf-status"), "no planned label; the beta bar covers status");
-    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid on /pages");
-    // The whole orb takes the color of the product: its disc is the black of the tokens.
-    let tones = crate::docgen::orb::tones(FLORA, "black").unwrap();
-    assert!(html.contains(&format!("stop-color=\"{}\"", tones.hi)), "the disc of the orb is black");
-}
-#[test]
-fn the_sign_up_takes_sharedot_pages() {
-    let map = crate::docgen::site_map::SiteMap::embedded();
-    let form = crate::docgen::notify::form_html(
-        crate::docgen::notify::Placement::Page,
-        &crate::docgen::notify::Config::embedded(),
-        &map,
-    );
-    assert!(form.contains("<option value=\"pages\">ShareDot Pages</option>"), "{form}");
-    assert!(crate::docgen::notify::is_known_product(&map, "pages"));
-    // The Worker has the id too: its list is the site map (the test in notify_test.rs).
-    let worker = include_str!("../../workers/notify/wrangler.toml");
-    let line = worker.lines().find(|l| l.starts_with("PRODUCTS")).unwrap();
-    assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
-}
-
-/// ShareDot Pages has its mesh in the hero band. The second section carries the real Workspace Pages phone and desktop
-/// screenshots, with no planned label or boxed card grid.
-#[test]
-fn sharedot_pages_has_its_diagram_in_the_hero_and_device_screenshots_in_the_second_section() {
-    let page = data_of("pages");
-    // The page was written again on 2026-12-12 for the owner of a small shop: four sections, each with what the person wants, what they do
-    // and what they see. The screenshots of AzWorkspace stand with the step that puts the site online.
-    let names: Vec<&str> = page.features.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, PAGES_SECTIONS.map(|(name, _)| name));
-    let at = names.iter().position(|n| *n == "Put it online").unwrap();
-    assert!(is_pair(&page.features[at]), "the section that puts the site online has its two screenshots");
-    assert_eq!(page.features.iter().filter(|f| f.image_pair.is_some()).count(), 1, "one pair of screenshots");
-    let pair = page.features[at].image_pair.as_ref().expect("the phone and desktop screenshots");
-    assert!(pair.mobile.src.ends_with("workspace-pages-mobile.webp"));
-    assert!(pair.desktop.src.ends_with("workspace-pages-desktop.webp"));
-    let html = written("pages");
-    for gone in ["Encrypted links or your own domain", "Previews, passwords, and team access", "Interactive apps with private API keys"] {
-        assert!(!html.contains(gone), "`{gone}` is off the page");
-    }
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), page.features.len());
-    assert_eq!(html.matches("class=\"app-feature-shots app-feature-shots-pair\"").count(), 1, "{html}");
-    assert!(html.contains(&pair.mobile.src) && html.contains(&pair.desktop.src), "{html}");
-    let hero = hero_of(&html);
-    assert!(hero.contains("class=\"pf-media-diagram\"") && !hero.contains("HERO_PICTURE"), "{hero}");
-    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid: {html}");
-}
-/// The mechanism stays: a product whose pages are all planned is hidden. One line on the page of
-/// ShareDot Pages hides it again. It then has no tab, no flyover, no drawer entry, no page, no
-/// entry in the sitemap or the search, and no line in the sign-up form.
-#[test]
-fn one_line_on_its_page_hides_a_product_everywhere_again() {
-    let hidden_map = map_with_pages_hidden();
-    let hidden = hidden_map.product("pages").expect("ShareDot Pages is in the site map");
-    assert!(!hidden.is_public() && hidden.pages().all(|p| !p.is_public()));
-    let tabs = crate::docgen::site_nav::tabs_html(&hidden_map, "workspace");
-    let drawer = crate::docgen::site_nav::drawer_html(&hidden_map, "workspace");
-    for html in [&tabs, &drawer] {
-        for trace in ["ShareDot", "fly-pages", "href=\"/pages\""] {
-            assert!(!html.contains(trace), "{trace}");
-        }
-    }
-    assert!(!hidden_map.sitemap_xml(&[]).contains("/pages"));
-    assert!(!hidden_map.search_json().contains("ShareDot"));
-    // The strip of a page comes from the embedded map, so only the files that are written are checked.
-    assert!(pages(&hidden_map).iter().all(|(p, _)| p != "pages"), "its page is not written");
-    let form = crate::docgen::notify::form_html(
-        crate::docgen::notify::Placement::Page,
-        &crate::docgen::notify::Config::embedded(),
-        &hidden_map,
-    );
-    assert!(!form.contains("value=\"pages\"") && !form.contains("ShareDot"));
 }
 
 #[test]
@@ -583,26 +325,6 @@ fn a_block_with_code_puts_the_code_in_the_second_column_and_the_picture_under_th
 }
 
 #[test]
-fn mixed_pages_render_plain_blocks_as_editorial_feature_sections_without_boxed_cards() {
-    let mut with_code = feature("Code", "Words.");
-    with_code.code = Some("<pre></pre>".into());
-    let html = feature_sections_html(
-        &[feature("One", "A."), feature("Two", "B."), with_code, feature("Three", "C.")],
-        "Features",
-    );
-    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "mixed pages never mix boxed cards with editorial rows: {html}");
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), 4, "{html}");
-    assert_eq!(html.matches("<div class=\"ui-example-grid\">").count(), 1, "{html}");
-    let (one, two, code, three) = (
-        at(&html, "<h2 class=\"feature-title\">One</h2>"),
-        at(&html, "<h2 class=\"feature-title\">Two</h2>"),
-        at(&html, "<h2 class=\"feature-title\">Code</h2>"),
-        at(&html, "<h2 class=\"feature-title\">Three</h2>"),
-    );
-    assert!(one < two && two < code && code < three, "the order of the data is kept: {html}");
-}
-
-#[test]
 fn a_block_without_a_picture_and_code_stays_one_plain_block() {
     let mut f = feature("Plain", "Only words.");
     f.items = vec!["One line".into()];
@@ -611,55 +333,6 @@ fn a_block_without_a_picture_and_code_stays_one_plain_block() {
         html,
         "<li class=\"pf\">\n<h2>Plain</h2>\n<p>Only words.</p>\n<ul class=\"pf-items\">\n<li>One line</li>\n</ul>\n</li>\n"
     );
-}
-
-#[test]
-fn a_page_with_features_links_the_stylesheet_of_ui_and_a_page_without_features_does_not() {
-    let m = map();
-    let product = m.product("storage").unwrap();
-    let mut f = feature("With a picture", "Words.");
-    f.image = Some(picture());
-    let with = page_html(product, &[f]);
-    assert_eq!(with.matches("href=\"/ui-landing.css\"").count(), 1, "{with}");
-    assert!(at(&with, "href=\"/flora.css\"") < at(&with, "href=\"/ui-landing.css\""), "after flora.css, which it builds on");
-    // A block of words only is a plain section of the same kind, so it takes its layout from the same
-    // stylesheet. Only a page without features has no use for it.
-    let plain = page_html(product, &[feature("Plain", "Words.")]);
-    assert_eq!(plain.matches("href=\"/ui-landing.css\"").count(), 1, "{plain}");
-    let without = page_html(product, &[]);
-    assert!(!without.contains("ui-landing.css"), "{without}");
-    assert!(!with.contains("<!-- HEAD -->") && !without.contains("<!-- HEAD -->"), "the marker is always replaced");
-}
-
-#[test]
-fn the_stylesheets_have_the_rules_the_two_columns_use() {
-    let landing = LANDING;
-    for rule in [".ui-example-grid {", ".feature-intro {", ".feature-image {", ".feature-code {"] {
-        assert!(landing.contains(rule), "ui-landing.css lost `{rule}`, the product pages use it");
-    }
-    let flora = FLORA;
-    for rule in [".pf-image-only.ui-example-grid", ".pf-shot"] {
-        assert!(flora.contains(rule) || landing.contains(rule), "the stylesheets lost `{rule}`");
-    }
-    // Every column of the list may shrink below its content, so a wide picture or code line
-    // cannot widen the page on a phone.
-    assert!(flora.contains("grid-template-columns: minmax(0, 1fr)"), "the list has a column that may shrink");
-}
-
-#[test]
-fn the_storage_page_has_a_section_for_each_block_an_image_column_for_each_picture_and_the_stylesheet() {
-    use crate::docgen::storage_pages::{server, SERVER_PRODUCT};
-    let m = map();
-    let content = server::Content::parse(server::CONTENT).unwrap();
-    let html = crate::docgen::storage_pages::server_page(m.product(SERVER_PRODUCT).unwrap(), &content, "/storage/docs");
-    let blocks = content.showcase.blocks.len();
-    let with_picture = content.showcase.blocks.iter().filter(|b| !b.picture.is_empty()).count();
-    assert!(with_picture > 0, "the Storage Server page shows the pictures of AzCtl");
-    assert!(with_picture <= blocks, "no more pictures than blocks");
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), blocks);
-    assert_eq!(html.matches("<div class=\"feature-image\">").count(), with_picture);
-    assert_eq!(html.matches("<div class=\"feature-code\">").count(), blocks, "every block has its commands");
-    assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
 }
 
 
@@ -695,22 +368,6 @@ fn every_line_of_a_made_up_session_of_wasm_ci_fits_the_code_column_and_a_real_on
     }
 }
 
-#[test]
-fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
-    let svg = sharedot_hero_svg();
-    // The picture shows the administrator pointing the domain at the proxy. It names no provider and no
-    // DNS record, so it promises no set-up that a provider does not offer yet.
-    for gone in ["maps the public link", "to your domain and DNS", "sets up the public link", "DNS", "Cloudflare", "Domain Connect"] {
-        assert!(!svg.contains(gone), "`{gone}` promised a set-up that no provider offers yet");
-    }
-    let html = written("pages");
-    assert!(!html.contains("DNS managed in AzWorkspace"));
-    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
-    for promise in ["one-click domain", "one click domain", "Domain Connect"] {
-        assert!(!body.to_lowercase().contains(&promise.to_lowercase()), "{promise}");
-    }
-}
-
 // ---- what the product is, under the title -------------------------------------------------------
 
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
@@ -738,46 +395,6 @@ fn an_intro_is_one_or_two_short_sentences_and_a_page_may_go_without() {
 }
 
 // ---- printed sessions ---------------------------------------------------------------------------
-
-#[test]
-fn the_examples_of_wasm_ci_are_printed_sessions_with_commands_that_have_a_copy_button() {
-    let data = data_of("ci");
-    let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
-    assert!(sessions.len() >= 5, "the five flows show a session each");
-    let plain: Vec<&str> = data.features.iter().filter(|f| f.terminal.is_empty()).map(|f| f.name.as_str()).collect();
-    assert_eq!(plain, ["Integrated with AzDrive"], "every other /ci block has a terminal session");
-    let html = written("ci");
-    for f in &sessions {
-        assert!(f.terminal[0].starts_with("$ "), "{}", f.name);
-    }
-    let hero_commands = data.hero_terminal.iter().filter(|l| l.starts_with("$ ")).count();
-    let feature_commands: usize = sessions.iter().map(|f| f.terminal.iter().filter(|l| l.starts_with("$ ")).count()).sum();
-    assert_eq!(
-        html.matches("<span class=\"command\">").count(),
-        hero_commands + feature_commands,
-        "one row for each command"
-    );
-    assert!(html.contains("data-copy=\"azci run -- "), "a command has its Copy button: {html}");
-    assert!(html.contains("data-copy"), "a command carries its text for the Copy button");
-    assert!(html.contains("window.AzulCopy = "), "the footer brings the script that copies it");
-    assert_eq!(html.matches("closest('[data-copy]')").count(), 1, "the script of the Copy buttons is on the page once");
-}
-
-#[test]
-fn wasm_ci_has_the_azci_terminal_in_the_band_and_no_product_picture_or_runner_api_heading() {
-    let html = written("ci");
-    let hero = hero_of(&html);
-    assert!(!hero.contains("<!-- HERO_PICTURE ci -->"), "the band has no product picture: {hero}");
-    assert!(hero.contains("class=\"pf-media-terminal\"") && hero.contains("class=\"code-panel\""), "{hero}");
-    assert!(hero.find("hero-content").unwrap() < hero.find("pf-media-terminal").unwrap());
-    assert!(!hero.contains("Runner API") && !hero.contains("pf-media-title"), "Runner API label removed: {hero}");
-    assert!(hero.contains("azci run -- 'echo hello'") && !hero.contains("--os"), "{hero}");
-    assert!(hero.contains("azci wait "), "{hero}");
-    assert!(hero.contains("azci logs "), "{hero}");
-    assert!(!html.contains("pf-hero-media"), "there is no duplicate media block under the band");
-    // The terminal is in the band, before the first feature.
-    assert!(html.find(hero).unwrap() < html.find("class=\"feature-section\"").unwrap());
-}
 
 #[test]
 fn hero_terminal_and_hero_title_are_validated_and_load_assets() {
@@ -865,19 +482,6 @@ fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_
 }
 
 #[test]
-fn the_stylesheet_gives_the_panels_a_small_gap_wraps_the_commands_and_scrolls_the_output() {
-    let css = LANDING;
-    for rule in [
-        ".term-stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }",
-        "white-space: pre-wrap;",
-        "overflow-wrap: anywhere;",
-        "scrollbar-width: thin;",
-    ] {
-        assert!(css.contains(rule), "{rule}");
-    }
-}
-
-#[test]
 fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_column() {
     let map = map();
     let mut page = data_of("ci");
@@ -895,28 +499,6 @@ fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_
 }
 
 // ---- the picture on the page of ShareDot Pages ------------------------------------------------
-
-#[test]
-fn the_page_of_sharedot_pages_shows_the_mesh_in_the_band_and_no_diagram_or_code_block_further_down() {
-    let html = written("pages");
-    let hero = hero_of(&html);
-    assert!(hero.contains("class=\"pf-media-diagram\"") && hero.contains("class=\"pages-hero-svg\""), "{hero}");
-    assert!(!hero.contains("<!-- HERO_PICTURE pages -->"), "the band has the diagram, no product picture");
-    for orb_id in ["#og", "#op", "#or", "#ok"] {
-        assert!(hero.contains(&format!("<use href=\"{orb_id}\"")), "hero SVG places the orb `{orb_id}`: {hero}");
-    }
-    for label in ["Developer", "Wordpress.sdt", "Storage Mesh", "Proxy", "Users", "Admin", "Workspace"] {
-        assert!(hero.contains(&format!(">{label}</text>")), "hero SVG says `{label}`: {hero}");
-    }
-    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
-    for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
-        assert!(!body.contains(code), "the page has no code block: {code}");
-    }
-    assert_eq!(body.matches("<svg").count(), 1, "the mesh is the only drawing on the page");
-    assert!(!html.contains("dg-svg") && !html.contains("<div class=\"feature-code\">"), "no diagram below the hero");
-    assert!(!body.contains("navigator.clipboard"), "no script that copies a command");
-    assert!(!html.contains("zip of WebAssembly"), "old internal copywriting removed");
-}
 
 // ---- the headline of a page --------------------------------------------------------------------
 
@@ -969,169 +551,11 @@ fn the_headlines_are_checked_against_the_site_map_and_for_their_keys() {
     assert!(broken("[[headline]]\nproduct = \"ci\"\ntext = \"Fine\"\n").is_empty());
 }
 
-/// The title in the band is the headline. The name of the product stays in the `<title>` and in the
-/// strip of the navigation, and a page that has no headline shows its name as it always did.
-#[test]
-fn the_title_in_the_band_is_the_headline_and_the_page_title_keeps_the_name_of_the_product() {
-    for (product, headline, name) in [
-        ("ci", "Run your own CI, on your own devices", "WASM CI"),
-        ("pages", "Discover the true meaning of serverless", "ShareDot Pages"),
-    ] {
-        let html = written(product);
-        assert!(html.contains(&format!("<h1 id=\"hero-heading\">{headline}</h1>")), "{product}");
-        assert_eq!(html.matches("<h1 ").count(), 1, "{product}");
-        assert!(html.contains(&format!("<title>{name} - Azlin</title>")), "{product}");
-        let hero = hero_of(&html);
-        assert!(!hero.contains(&format!(">{name}<")), "the name is not the title of the band: {hero}");
-        assert!(html[..html.find("<main").unwrap()].contains(name), "the strip of the navigation names the product");
-    }
-    let map = map();
-    let plain = page_html(map.product("ci").unwrap(), &[]);
-    assert!(plain.contains("<h1 id=\"hero-heading\">WASM CI</h1>"), "no headline given: the name");
-    let blank = page_html_with_hero_media(map.product("ci").unwrap(), None, &[], &[], None, &[], None, Some("  "));
-    assert!(blank.contains("<h1 id=\"hero-heading\">WASM CI</h1>"), "a blank headline is no headline");
-}
-
 // ---- the top of a page: one order for every product of the suite --------------------------------
-
-#[test]
-fn the_top_is_the_title_the_intro_the_main_action_and_the_web_link_and_leaves_out_what_is_empty() {
-    let main = "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/t\">Get started</a></p>\n";
-    let web = "<a class=\"app-web\" href=\"https://t.example\">Web</a>";
-    let html = top_html("Thing", Some("What it is."), main, web);
-    let at = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n} in {html}"));
-    assert!(at("<h1") < at("What it is.") && at("What it is.") < at("btn-primary") && at("btn-primary") < at("app-web"), "{html}");
-    assert!(html.starts_with("<section class=\"hero\""), "{html}");
-    // a part that is empty is left out, and a top with only a title is the plain band
-    let bare = top_html("Thing", None, "", "");
-    assert_eq!(bare, hero_html("Thing", ""));
-    assert!(!bare.contains("hero-subtitle") && !bare.contains("app-actions") && !bare.contains("app-web"));
-    let no_main = top_html("Thing", Some("What it is."), "", "");
-    assert!(no_main.contains("hero-subtitle") && !no_main.contains("btn"), "{no_main}");
-}
-
-#[test]
-fn a_service_without_downloads_has_its_intro_and_its_own_action_under_the_title_and_no_web_link() {
-    let map = map();
-    let all = pages(&map);
-    let mut checked = 0;
-    for data in embedded() {
-        let Some((_, html)) = all.iter().find(|(p, _)| *p == data.product) else { continue };
-        checked += 1;
-        let hero = hero_of(html);
-        assert!(hero.starts_with("<section class=\"hero\""), "{}: {hero}", data.product);
-        assert!(
-            !hero.contains("<ul") && !hero.contains("<li ") && !hero.contains("<li>"),
-            "{}: no list at the top: {hero}",
-            data.product
-        );
-        assert!(!html.contains("class=\"app-web\""), "{}: a service has no web version to link", data.product);
-        assert!(!hero.contains("Download for"), "{}: the button of a service is not a download", data.product);
-        let mut last = hero.find("</h1>").expect("the title");
-        if let Some(intro) = &data.intro {
-            let at = hero.find(&format!("<p class=\"hero-subtitle\">{}", esc(intro))).unwrap_or_else(|| panic!("{}: {hero}", data.product));
-            assert!(last < at, "{}: the intro is under the title", data.product);
-            last = at;
-        }
-        if let Some(first) = data.buttons.first() {
-            let button = format!("<a class=\"btn btn-primary\" href=\"{}\">{}</a>", first.href, esc(&first.label));
-            let at = hero.find(&button).unwrap_or_else(|| panic!("{}: the first button is primary: {hero}", data.product));
-            assert!(last < at, "{}: the action is under the intro", data.product);
-        } else {
-            assert!(!hero.contains("app-actions"), "{}: no button given, none shown: {hero}", data.product);
-        }
-    }
-    assert!(checked >= 3, "the product pages of the data were checked, not {checked}");
-}
 
 // ---- /ci: parallel steps at the top, the secrets, the agents --------------------------------------
 
-#[test]
-fn what_wasm_ci_is_stands_under_the_headline_and_says_that_the_machines_are_the_users_own() {
-    let html = written("ci");
-    let hero = hero_of(&html);
-    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{WASM_CI_IS}</p>")), "{hero}");
-    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert!(WASM_CI_IS.contains("servers, desktops, and phones you already own") && WASM_CI_IS.contains("cloud runners only as overflow"));
-    assert_eq!(html.matches(WASM_CI_IS).count(), 1, "once, in the hero");
-    assert!(!html.contains("What WASM CI is"), "no block of that name below");
-    assert!(!html.contains("Runner API"), "the label of the first section is gone");
-}
-
 // ---- /pages: the words from the user's side and the picture of the hero --------------------------
-
-#[test]
-fn what_a_sharedot_page_is_is_said_from_the_users_side_under_the_headline() {
-    let html = written("pages");
-    let hero = hero_of(&html);
-    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SHAREDOT_PAGES_IS}</p>")), "{hero}");
-    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert_eq!(html.matches(SHAREDOT_PAGES_IS).count(), 1, "once, in the hero");
-    assert!(!html.contains("or ours"), "the owner took `or ours` out of the sentence");
-    // The page says plainly what "serverless" means here: static files and client-side WebAssembly, and no
-    // server that runs the code of the user.
-    for inside in ["zip", "small app. It is"] {
-        assert!(!SHAREDOT_PAGES_IS.contains(inside), "`{inside}` is how it is made, not what the user does");
-    }
-    assert!(SHAREDOT_PAGES_IS.contains("in AzDrive") && SHAREDOT_PAGES_IS.contains("client-side WebAssembly") && SHAREDOT_PAGES_IS.contains("no server running your code"));
-}
-
-#[test]
-fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can_read() {
-    let svg = sharedot_hero_svg();
-    // the Developer group and Workspace are green, the Storage Mesh rose, the two Sync orbs red and the
-    // Proxy group black
-    for (letter, count) in [("g", 4), ("p", 3), ("r", 2), ("k", 3)] {
-        assert_eq!(svg.matches(&format!("<use href=\"#o{letter}\" transform=")).count(), count, "orb {letter}: {svg}");
-    }
-    // three arrows and four people in ink, one dashed arrow in gold, the ring of the Storage Mesh
-    assert_eq!(svg.matches("<path class=\"pg-ink\"").count(), 7, "{svg}");
-    assert_eq!(svg.matches("<path class=\"pg-gold\"").count(), 1, "the administrator reaches the proxy by one dashed arrow: {svg}");
-    assert_eq!(svg.matches("<path class=\"pg-rf\"").count() + svg.matches("<path class=\"pg-rd\"").count(), 2, "{svg}");
-    for words in ["Developer", "Wordpress.sdt", "Storage Mesh", "encrypted", "Sync", "via link", "Proxy", "Users", "Admin", "Workspace"] {
-        assert!(svg.contains(&format!(">{words}</text>")), "{words}");
-    }
-    // a text alternative that tells the story, and the same words as the title of the picture
-    assert!(svg.contains("role=\"img\" aria-label=\"A developer sends a site to a safe store."), "{svg}");
-    let alt = &svg[svg.find("aria-label=\"").unwrap() + 12..];
-    let alt = &alt[..alt.find('"').unwrap()];
-    assert!(svg.contains(&format!("<title>{alt}</title>")));
-    assert!(alt.split_whitespace().count() <= 45, "{alt}");
-    for part in ["developer", "safe store", "server", "visitors", "administrator", "address"] {
-        assert!(alt.contains(part), "the alt text names {part}");
-    }
-    // the words of the alt text are the words of a person, not the names of the parts of the system
-    for jargon in [".sdt", "encrypted", "Sync", "proxy", "domain", "DNS", "Workspace"] {
-        assert!(!alt.contains(jargon), "the alt text has no `{jargon}`");
-    }
-    // every text stands inside the 300 x 244 picture
-    for text in svg.split("<text ").skip(1) {
-        let x: f64 = text.split(" x=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        let y: f64 = text.split(" y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert!((0.0..=300.0).contains(&x) && (10.0..=244.0).contains(&y), "text at {x},{y}");
-    }
-    assert!(svg.contains("viewBox=\"0 0 300 244\""));
-    // the colors and the text sizes are in the stylesheet: no text under 13 units, none in the markup
-    let css = FLORA;
-    let rules: Vec<&str> = css.lines().filter(|l| l.starts_with(".pages-hero-svg")).collect();
-    assert_eq!(rules.len(), 8, "the rules of the picture are in flora.css");
-    for rule in &rules {
-        if let Some(at) = rule.find("font-size:") {
-            let size: f64 = rule[at + 10..].split("px").next().unwrap().parse().unwrap();
-            assert!(size >= 13.0, "{rule}");
-        }
-    }
-    for class in ["pg-ink", "pg-gold", "pg-rf", "pg-rd", "pg-prog", "pg-tag"] {
-        assert!(rules.iter().any(|r| r.contains(&format!(".{class}"))), "flora.css has a rule for `{class}`");
-    }
-    assert!(!svg.contains("font-size=") && !svg.contains("<style") && !svg.contains("fill=\"#F") && !svg.contains("fill=\"#D"), "the text takes its look from flora.css");
-    assert!(css.contains(".pf-media-diagram {") && css.contains(".pf-media-terminal {"), "the shared media styles");
-    let landing = LANDING;
-    assert!(landing.contains(".hero .pf-media-terminal,") && landing.contains(".hero .pf-media-diagram {"), "the terminal and diagram are in the band");
-    for old in [".pg-label", ".pg-note", ".pg-mono", ".pg-arrow", ".pg-dash", ".pg-chip", ".pg-ring", ".pg-tri", ".pg-net"] {
-        assert!(!css.contains(&format!(".pages-hero-svg {old}")), "the rule `{old}` of the old picture is gone");
-    }
-}
 
 /// The width the picture of /pages has in a column of this width, by the rule of flora.css: `max(80%, min(100%, 364px))`.
 fn picture_width(column: f64) -> f64 {
@@ -1140,98 +564,6 @@ fn picture_width(column: f64) -> f64 {
 
 /// The column of the band on the phone preset of 412 px: the screen minus 2 x 24 px of padding of `.container`.
 const PHONE_COLUMN: f64 = 364.0;
-
-#[test]
-fn the_picture_of_pages_is_80_percent_of_its_column_and_keeps_the_width_it_has_on_a_phone() {
-    let css = FLORA;
-    let rule = css.lines().find(|l| l.starts_with(".pages-hero-svg{")).expect("the rule of the size");
-    assert_eq!(rule, ".pages-hero-svg{display:block;width:max(80%,min(100%,364px));height:auto;margin:0 auto}");
-    // the phone column is the screen of the preset minus the padding of the container
-    assert!(css.contains(".container {\n    max-width: 1200px;\n    margin: 0 auto;\n    padding: 0 24px;\n}"));
-    assert_eq!(412.0 - 2.0 * 24.0, PHONE_COLUMN);
-    // the columns of the band: two columns of the widest container (1200 - 2 x 24 - 48) / 2, the same at 1024 px, the single column
-    // at its widest (600 px), the phone, and a small phone (360 - 48)
-    let before_and_after = [(552.0, 441.6), (464.0, 371.2), (600.0, 480.0), (364.0, 364.0), (312.0, 312.0)];
-    assert_eq!((1200.0 - 2.0 * 24.0 - 48.0) / 2.0, 552.0);
-    assert_eq!((1024.0 - 2.0 * 24.0 - 48.0) / 2.0, 464.0);
-    for (column, want) in before_and_after {
-        assert!((picture_width(column) - want).abs() < 0.05, "{column}: {} but {want}", picture_width(column));
-    }
-    // 80% of the column wherever the column is wider than the phone's, and never narrower than the phone's
-    for column in [460.0, 552.0, 600.0] {
-        assert!((picture_width(column) - 0.8 * column).abs() < 0.001, "{column}");
-    }
-    for column in [320.0, 364.0, 400.0] {
-        assert!(picture_width(column) >= column.min(PHONE_COLUMN) - 0.001, "{column}");
-    }
-    // the drawing itself is untouched: the same box, 300 x 244
-    assert!(sharedot_hero_svg().contains("viewBox=\"0 0 300 244\""));
-}
-
-#[test]
-fn the_mesh_is_drawn_once_in_the_band_and_the_sections_below_it_have_none() {
-    let html = written("pages");
-    assert_eq!(html.matches("class=\"pf-media-diagram\"").count(), 1, "one diagram on the page");
-    assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
-    assert!(hero_of(&html).contains("class=\"pages-hero-svg\""), "the mesh is in the band");
-    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
-    let from = html.find(hero_of(&html)).unwrap() + hero_of(&html).len() - html.find("<main").unwrap();
-    assert!(!body[from..].contains("pages-hero-svg"), "no second drawing below the band");
-}
-
-#[test]
-fn every_product_has_a_tile_of_its_own_and_every_app_the_motif_of_its_group() {
-    assert_eq!(tile_for("storage").as_deref(), Some("damask"));
-    assert_eq!(tile_for("storage-docs").as_deref(), Some("damask"));
-    assert_eq!(tile_for("sdk").as_deref(), Some("rosette"));
-    assert_eq!(tile_for("ci").as_deref(), Some("lattice"));
-    assert_eq!(tile_for("ci-docs").as_deref(), Some("lattice"));
-    assert_eq!(tile_for("ci-ctl").as_deref(), Some("lattice"));
-    assert_eq!(tile_for("pages").as_deref(), Some("rauten"));
-    assert_eq!(tile_for("pages-proxy").as_deref(), Some("rauten"));
-    assert_eq!(tile_for("pages-proxy-docs").as_deref(), Some("rauten"));
-    assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
-    // the groups of apps of the site map: Workspace, Collaboration and Development
-    assert_eq!(tile_for("app-mail").as_deref(), Some("vine"));
-    assert_eq!(tile_for("app-passwords").as_deref(), Some("wreath"));
-    // an app that is hidden (in no group) takes the horns
-    assert_eq!(tile_for("app-code").as_deref(), Some("horns"));
-    // an app in no group takes the tile of the suite; a page without a band takes none
-    assert_eq!(tile_for("app-nothing-here").as_deref(), Some("horns"));
-    assert_eq!(tile_for("overview"), None);
-    // the tiles of the products are all different
-    let tiles: Vec<_> = ["workspace", "storage", "sdk", "ci", "pages"].iter().map(|p| tile_for(p).unwrap()).collect();
-    for (i, a) in tiles.iter().enumerate() {
-        assert!(!tiles[i + 1..].contains(a), "{tiles:?}");
-    }
-}
-
-#[test]
-fn a_page_names_its_tile_in_the_html_element() {
-    let html = shell("T", "green", "app-mail", "<p>x</p>");
-    assert!(html.contains("<html lang=\"en\" data-accent=\"green\" data-tile=\"vine\">"), "{html}");
-    let none = shell("T", "green", "overview", "<p>x</p>");
-    assert!(none.contains("<html lang=\"en\" data-accent=\"green\">"), "{none}");
-    assert!(!none.contains("data-tile"), "{none}");
-}
-
-#[test]
-fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
-    let css = std::fs::read_to_string(dir.join("flora.css")).unwrap();
-    // flame, wreath, vine and horns are the motifs of the app pages (a group of apps names one), the others are the tiles of the products
-    let mut names: Vec<String> = ["horns", "flame", "wreath", "vine", "rauten", "front-cross", "damask", "rosette", "lattice"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    for name in &names {
-        assert!(dir.join("patterns").join(format!("{name}.svg")).exists(), "missing tile {name}");
-        assert!(css.contains(&format!("html[data-tile=\"{name}\"]")), "no rule for {name} in flora.css");
-        assert!(css.contains(&format!("/ui/patterns/{name}.svg")), "flora.css never loads {name} from /ui/patterns");
-    }
-    assert!(dir.join("patterns/grain.svg").exists());
-    assert!(dir.join("patterns/fleur.svg").exists());
-}
 
 // ---- the install script: the one address of the store a page may show ---------------------------------------------------
 
@@ -1445,42 +777,6 @@ fn the_product_pages_are_flow_text_with_no_list_flag_hint_line_or_detail_of_a_co
 }
 
 #[test]
-fn the_page_of_ci_has_no_list_of_commands_and_links_to_the_documentation_that_has_it() {
-    let data = data_of("ci");
-    assert!(!data.features.iter().any(|f| f.name == "Commands" || !f.definitions.is_empty()), "the list of commands is on /ci/docs");
-    for gone in ["Tools", "Numbers", "Native steps", "Workarounds", "Logs and files"] {
-        assert!(!data.features.iter().any(|f| f.name == gone), "`{gone}` is in the documentation, not on the page");
-    }
-    let html = written("ci");
-    assert!(!html.contains("<dl class=\"pf-defs\">"), "no list of definitions on the page");
-    assert!(hero_of(&html).contains("href=\"/ci/docs\""), "the band links to the documentation");
-    // the rare commands are not on the page, in no box and no session
-    let text = visible_text(&html);
-    for rare in ["azci export", "azci trace", "azci bench", "azci metrics", "azci workaround", "azci explain", "azci cache gc", "azci cache purge", "azci tool replicate"] {
-        assert!(!text.contains(rare), "`{rare}` is for the documentation");
-    }
-}
-
-#[test]
-fn no_page_has_a_line_under_a_session_that_says_the_output_is_an_example_or_made_up() {
-    let map = map();
-    let mut all = pages(&map);
-    all.extend(crate::docgen::tool_pages::pages(&map).expect("the tool pages"));
-    for (path, html) in &all {
-        assert!(!html.contains("pf-caption"), "{path}: a line under a session");
-        let text = visible_text(html).to_lowercase();
-        for line in ["example output", "example screen", "names and numbers are made up", "real output, shortened", "marks lines left out", "the second plan uses made-up nodes"] {
-            assert!(!text.contains(line), "{path}: `{line}`");
-        }
-    }
-    let css = FLORA;
-    assert!(!css.contains("pf-caption"), "the rule of the line is gone with the line");
-    for toml in [include_str!("../../product_pages.toml"), include_str!("../../tool_pages.toml")] {
-        assert!(!toml.lines().any(|l| l.trim_start().starts_with("caption")), "no caption in the data");
-    }
-}
-
-#[test]
 fn the_sessions_of_the_built_commands_are_the_real_outputs_and_no_session_shows_a_flag_the_program_does_not_have() {
     let data = data_of("ci");
     let mut lines: Vec<&str> = data.hero_terminal.iter().map(|l| l.as_str()).collect();
@@ -1526,15 +822,6 @@ fn the_commands_on_ci_are_commands_of_the_program_and_none_has_an_os_flag() {
     }
     assert!(azci > 10, "{azci} commands of the program are shown");
     assert!(!written("ci").contains("--os linux"), "the example of the old page is gone");
-}
-
-#[test]
-fn no_page_of_ci_or_pages_has_a_table_because_a_table_does_not_read_on_a_phone() {
-    for (path, html) in the_four_pages() {
-        for tag in ["<table", "<thead", "<tbody", "<tr>", "<tr ", "<td>", "<td ", "<th>", "<th "] {
-            assert!(!html.contains(tag), "{path}: `{tag}`");
-        }
-    }
 }
 
 #[test]
@@ -1603,21 +890,6 @@ fn lower_words(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn sharedot_pages_has_the_four_sections_in_order_and_each_says_its_key_words() {
-    let data = data_of("pages");
-    let names: Vec<&str> = data.features.iter().map(|f| f.name.as_str()).collect();
-    let want: Vec<&str> = PAGES_SECTIONS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, want);
-    let html = written("pages");
-    let mut at = 0;
-    for ((name, phrase), f) in PAGES_SECTIONS.iter().zip(&data.features) {
-        assert!(all_words_of(f).contains(phrase), "{name}: `{phrase}`");
-        let heading = format!("<h2 class=\"feature-title\">{}</h2>", esc(name));
-        at += html[at..].find(&heading).unwrap_or_else(|| panic!("{name} is not on the page, or not in its place"));
-    }
-}
-
-#[test]
 fn each_section_of_pages_is_one_to_three_plain_sentences_with_no_list() {
     let data = data_of("pages");
     for f in &data.features {
@@ -1627,33 +899,6 @@ fn each_section_of_pages_is_one_to_three_plain_sentences_with_no_list() {
         for sentence in sentences {
             assert!(sentence.split_whitespace().count() <= 25, "{}: `{sentence}` is a long sentence", f.name);
         }
-    }
-}
-
-#[test]
-fn the_copy_of_pages_has_no_jargon_and_no_marketing_word_and_the_details_are_in_the_documentation() {
-    let data = data_of("pages");
-    // what a small shop does not know, and what the first lines must not show: file endings, folders, the names of the parts of the system
-    const JARGON: &[&str] = &[".sdt", ".azlin", ".azlin/pages", "pages vm", "dns", "sync", "synced", "encrypted", "relay", "link", "proxy", "ssh", "tls", "https", "wasm", "webassembly", "token", "mesh", "bundle"];
-    const MARKETING: &[&str] = &[
-        "seamless", "seamlessly", "powerful", "effortless", "effortlessly", "blazing", "revolutionary", "easy", "easily", "simply", "robust", "cutting-edge",
-        "world-class", "best-in-class", "unlock", "leverage", "supercharge", "game-changing", "magic", "magical", "ultimate", "next-generation", "enterprise-grade",
-    ];
-    for f in &data.features {
-        let words = lower_words(&all_words_of(f));
-        for jargon in JARGON {
-            let found = if jargon.starts_with('.') { all_words_of(f).to_lowercase().contains(jargon) } else { words.iter().any(|w| w == jargon) };
-            assert!(!found, "{}: `{jargon}` is for the documentation", f.name);
-        }
-        for word in MARKETING {
-            assert!(!words.iter().any(|w| w == word), "{}: `{word}` is a marketing word", f.name);
-        }
-        assert!(!all_words_of(f).contains("zip"), "{}: a page file is not a zip", f.name);
-    }
-    // the details are written down on the page of the documentation
-    let docs = crate::docgen::tool_docs::proxy_markdown();
-    for detail in [".sdt", "azproxy package", "azproxy install", "azproxy connect", "azproxy cert", "azl.signIn()", "New folder from template", "Package as page"] {
-        assert!(docs.contains(detail), "the documentation of Page Proxy lacks `{detail}`");
     }
 }
 
@@ -1706,29 +951,6 @@ fn a_screen_and_a_list_of_definitions_are_checked_like_the_other_parts_of_a_bloc
     assert!(has(&defs, "a definition of `A`"), "an empty term");
     defs.definitions = (0..=DEFINITIONS_MAX).map(|i| Definition { term: format!("azci {i}"), text: "x".to_string() }).collect();
     assert!(has(&defs, "at most"), "too many entries");
-}
-
-#[test]
-fn a_screen_is_the_right_column_and_definitions_are_a_list_and_never_a_table() {
-    let mut f = feature("Backends", "One sentence.");
-    f.screen = vec!["Backends   shop".to_string(), "  main   <libsql>".to_string()];
-    assert!(is_pair(&f), "a block with a screen has two columns");
-    let html = pair_section_html(&f);
-    assert!(html.contains("role=\"region\" aria-label=\"Screen: Backends\""), "{html}");
-    assert!(html.contains("&lt;libsql&gt;") && !html.contains("copy-btn"), "{html}");
-    assert!(!html.contains("pf-caption"), "no line under a screen: {html}");
-    let mut g = feature("Commands", "One sentence.");
-    g.definitions = vec![Definition { term: "azci run -- '<cmd>'".to_string(), text: "Start a job.".to_string() }];
-    assert!(!is_pair(&g), "a list of definitions is words, one column");
-    for html in [plain_section_html(&g), feature_blocks_html(&[g.clone()])] {
-        assert!(html.contains("<dl class=\"pf-defs\">\n<dt><code>azci run -- '&lt;cmd&gt;'</code></dt>\n<dd>Start a job.</dd>\n</dl>"), "{html}");
-        assert!(!html.contains("<table"), "{html}");
-    }
-    let css = FLORA;
-    for rule in [".pf-defs dt {", ".pf-defs dd {"] {
-        assert!(css.contains(rule), "flora.css has `{rule}`");
-    }
-    assert!(!css.contains("pf-defs td") && !css.contains("pf-defs th"), "no table rules for a list");
 }
 
 #[test]

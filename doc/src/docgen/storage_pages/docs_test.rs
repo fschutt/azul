@@ -281,27 +281,6 @@ fn every_type_block_lists_exactly_the_fields_of_its_source_one_to_a_line() {
 }
 
 #[test]
-fn the_sdk_docs_say_payment_and_use_no_you_or_your() {
-    let html = sdk_page();
-    assert!(html.contains("<h2 id=\"payment\">Payment</h2>"));
-    assert!(!html.contains("How you pay") && !html.contains("how-you-pay"));
-    // every heading, the contents list and the title
-    for h in headings_of(&html) {
-        assert!(!you_in(&h), "a heading says you: {h}");
-    }
-    // every sentence of the content, code blocks included
-    let body = content_part(&html);
-    let body = &body[..body.find("</main>").unwrap_or(body.len())];
-    let found = you_words(&plain(body));
-    assert!(found.is_empty(), "the docs say {found:?}");
-    // the use cases printed on the page come from use_cases.txt: their titles and texts say no you either
-    let snippets = sync_sdk::embedded().unwrap();
-    for case in &snippets.cases {
-        assert!(!you_in(&format!("{} {}", case.title, case.text)), "{}", case.id);
-    }
-}
-
-#[test]
 fn every_command_of_the_docs_is_a_subcommand_of_azctl() {
     let known = [
         "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",

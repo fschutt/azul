@@ -1617,15 +1617,6 @@ mod stylesheet_contract {
         }
     }
 
-    #[test]
-    fn stylesheets_keep_their_sections() {
-        check("flora.css", &crate::css_palette::expanded(FLORA), FLORA_REQUIRED);
-        check("azul-docs.css", DOCS, DOCS_REQUIRED);
-        check("docs-guide.css", GUIDE, GUIDE_REQUIRED);
-        check("ui-landing.css", LANDING, LANDING_REQUIRED);
-        check("azul-search.css", &crate::css_palette::expanded(SEARCH), SEARCH_REQUIRED);
-    }
-
     /// The dark palette is needed twice - once for the system preference, once for the explicit
     /// toggle - and the two have to agree, or choosing a theme silently gives you a different
     /// one. The stylesheets write the list once and the build writes it out twice

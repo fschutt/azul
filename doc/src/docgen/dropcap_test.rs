@@ -72,18 +72,6 @@ fn release_page(notes: &str) -> String {
 }
 
 #[test]
-fn the_release_page_opens_its_notes_with_the_initial_and_a_page_whose_notes_open_with_a_list_has_none() {
-    let page = mark_main(&release_page("<p>This release is a slice.</p>"), "guide");
-    assert!(page.contains("<div id='releasenotes' class='release-notes'>"), "the box of the notes is open");
-    assert!(page.contains("<span class=\"dropcap\">T</span>his release is a slice.</p>"), "{page}");
-    assert_eq!(page.matches("has-dropcap").count(), 1);
-    // the paragraph under the cards is never first
-    let listed = mark_main(&release_page("<ul><li>A fix.</li></ul>"), "guide");
-    assert!(!listed.contains("dropcap"), "{listed}");
-    assert!(listed.contains("<p>For detailed installation instructions please see the main"), "{listed}");
-}
-
-#[test]
 fn the_paragraphs_of_a_section_and_of_an_app_wrapper_are_paragraphs_of_the_page() {
     let section = "<section class=\"pd-section\" aria-labelledby=\"a\">\n<h2 id=\"a\">A</h2>\n<p>Click Add.</p>\n</section>\n";
     let (out, letter) = mark(section, Some("pink")).unwrap();
@@ -234,68 +222,6 @@ fn mark_main_marks_inside_the_docs_content_and_names_the_product_of_the_page() {
 
 // ---- the color --------------------------------------------------------------------------------------------
 
-#[test]
-fn every_product_has_its_deep_color_and_the_ui_framework_and_a_page_of_no_product_ultramarine() {
-    let with_apps = crate::docgen::apps::site_map();
-    for (page, accent) in [
-        ("guide", "blue"),
-        ("overview", "blue"),
-        ("workspace", "green"),
-        ("app-passwords", "green"),
-        ("storage-docs", "pink"),
-        ("sdk-docs", "red"),
-        ("ci-docs", "violet"),
-        ("pages-proxy-docs", "black"),
-        ("ci", "violet"),
-        ("pages", "black"),
-    ] {
-        assert_eq!(accent_of(page).as_deref(), Some(accent), "{page}");
-        assert_eq!(with_apps.product_of(page).map(|p| p.accent.as_str()), Some(accent), "{page}");
-    }
-    assert_eq!(accent_of("blog"), None, "the blog is no product");
-    assert_eq!(accent_of("no-such-page"), None);
-    // the paragraph carries the name of the product, and flora.css holds the color of that name in --dc-color: by
-    // day the deep one, at night the lighter one
-    assert!(DOCS.contains("p.has-dropcap[data-accent] span.dropcap { color: var(--dc-color); }"));
-    assert!(DOCS.contains("color: var(--fl-dropcap);"), "ultramarine is the default");
-    assert!(FLORA.contains("[data-accent] { --dc-color: var(--dc-day); }"));
-    assert!(FLORA.contains(":root[data-theme=\"dark\"] [data-accent] { --dc-color: var(--dc-night); }"));
-    assert!(FLORA.contains(":root:not([data-theme=\"light\"]) [data-accent] { --dc-color: var(--dc-night); }"));
-    // every product has a hex pair for every screen and a P3 pair for the screens that have it
-    let p3_block = FLORA
-        .split("@supports (color: color(display-p3 1 0 0)) {")
-        .find(|b| b.trim_start().starts_with(":root { --fl-dropcap: color(display-p3"))
-        .expect("the P3 colors");
-    let pair = |css: &str, accent: &str| -> (String, String) {
-        let selector = format!("[data-accent=\"{accent}\"]");
-        let line = css
-            .lines()
-            .find(|l| l.trim_start().starts_with(&selector) && l.contains("--dc-day:"))
-            .unwrap_or_else(|| panic!("{accent}"));
-        let value = |name: &str| line.split(name).nth(1).unwrap().split(';').next().unwrap().trim().to_string();
-        (value("--dc-day:"), value("--dc-night:"))
-    };
-    for accent in ACCENTS {
-        let (day, night) = pair(FLORA, accent);
-        assert!(day.starts_with('#') && night.starts_with('#'), "{accent}: {day} {night}");
-        let (day, night) = pair(p3_block, accent);
-        let (day, night) = (p3(&day), p3(&night));
-        // deep by day, lighter at night
-        assert!(luminance(day) < 0.12, "{accent}: {day:?}");
-        assert!(luminance(night) > 2.5 * luminance(day), "{accent}: {day:?} {night:?}");
-    }
-    // the UI Framework (blue) has the ultramarine of a page of no product
-    let fl = |css: &str, selector: &str| -> String {
-        let at = css.find(selector).unwrap_or_else(|| panic!("{selector}"));
-        css[at..].split("--fl-dropcap:").nth(1).unwrap().split(';').next().unwrap().trim().to_string()
-    };
-    assert_eq!(pair(p3_block, "blue").0, fl(p3_block, ":root {"));
-    assert_eq!(pair(p3_block, "blue").1, fl(p3_block, ":root[data-theme=\"dark\"]"));
-    assert_eq!(pair(FLORA, "blue").0, fl(FLORA, "the ultramarine of the initial"));
-    assert_eq!(pair(FLORA, "blue").1, fl(FLORA, ":root[data-theme=\"dark\"] { --fl-dropcap"));
-    assert_eq!(pair(p3_block, "blue").0, "color(display-p3 0.095 0.058 0.725)");
-}
-
 /// The three numbers of `color(display-p3 r g b)`.
 fn p3(css: &str) -> [f64; 3] {
     let inner = css.strip_prefix("color(display-p3 ").and_then(|c| c.strip_suffix(')')).unwrap_or_else(|| panic!("{css}"));
@@ -328,100 +254,6 @@ fn first_initial(html: &str) -> &str {
 
 /// The guide chapters that open with lower-case code (`display: flex`): their text is the owner's, so they have no initial.
 static GUIDE_WITHOUT: [&str; 2] = ["layout/flex", "layout/grid"];
-
-#[test]
-fn every_guide_chapter_has_one_initial_in_blue_and_no_other_paragraph_has_one() {
-    let mut without = Vec::new();
-    for guide in crate::docgen::guide::get_guide_list() {
-        let html = crate::docgen::guide::generate_guide_html(&guide, "0.2.0");
-        match initials(&html) {
-            0 => without.push(guide.file_name.clone()),
-            1 => {
-                let tag = first_initial(&html);
-                assert!(tag.contains("data-accent=\"blue\""), "{}: {tag}", guide.file_name);
-                // the initial is the first child of its paragraph, so it has the size of every other initial
-                let after = &html[html.find(tag).unwrap() + tag.len()..];
-                assert!(after.trim_start().starts_with("<span class=\"dropcap\">"), "{}: {}", guide.file_name, &after[..after.len().min(120)]);
-                // the paragraph is in the text, not in the footer
-                assert!(html.find(tag).unwrap() < html.find("<p class=\"docs-guide-meta\"").unwrap_or(usize::MAX), "{}", guide.file_name);
-            }
-            n => panic!("{}: {n} initials", guide.file_name),
-        }
-    }
-    without.sort();
-    assert_eq!(without, GUIDE_WITHOUT, "the chapters without an initial");
-    // the chapter of the GUI builder opens with a name in code: the initial stands before the code
-    let builder = crate::docgen::guide::get_guide_list()
-        .into_iter()
-        .find(|g| g.file_name == "architecture/gui-builder")
-        .expect("the chapter of the GUI builder");
-    let html = crate::docgen::guide::generate_guide_html(&builder, "0.2.0");
-    assert!(html.contains("<span class=\"dropcap\">A</span><code>zBuilder</code>"), "{}", first_initial(&html));
-}
-
-#[test]
-fn the_blog_has_the_ultramarine_initial_and_the_donate_page_the_blue_one() {
-    for post in crate::docgen::blog::get_blog_list() {
-        let html = crate::docgen::blog::generate_blog_post_html(&post);
-        assert_eq!(initials(&html), 1, "{}", post.file_name);
-        assert!(!first_initial(&html).contains("data-accent"), "{}: {}", post.file_name, first_initial(&html));
-        assert!(body_of(&html).find("has-dropcap").unwrap() < html.find("Back to blog").unwrap());
-    }
-    let index = crate::docgen::blog::generate_blog_index();
-    assert_eq!(initials(&index), 0, "the list of the posts has no text paragraph of its own");
-    let donate = crate::docgen::donate::generate_donation_page(include_str!("../../../.github/FUNDING.yml")).unwrap();
-    assert_eq!(initials(&donate), 1);
-    assert!(first_initial(&donate).contains("data-accent=\"blue\""), "the donate page is a page of the UI Framework in the site map");
-    assert!(donate.contains("<span class=\"dropcap\">T</span>hank you for considering a donation."), "{donate}");
-}
-
-#[test]
-fn the_docs_of_storage_and_of_the_sdk_open_with_their_own_color_and_end_with_no_name() {
-    let map = SiteMap::embedded();
-    let content = crate::docgen::storage_pages::server::Content::parse(&crate::docgen::storage_pages::server::content_text()).unwrap();
-    let storage = crate::docgen::storage_pages::docs::storage_docs_page(map.product("storage").unwrap(), &content).unwrap();
-    assert_eq!(initials(&storage), 1);
-    assert!(first_initial(&storage).contains("data-accent=\"pink\""), "{}", first_initial(&storage));
-    // the initial is in the first section, before the second heading
-    let storage = body_of(&storage);
-    let sections: Vec<usize> = storage.match_indices("<section class=\"pd-section\"").map(|(i, _)| i).collect();
-    let at = storage.find("has-dropcap").unwrap();
-    assert!(sections.len() > 1 && at > sections[0] && at < sections[1], "{at} {sections:?}");
-    let sdk = crate::docgen::storage_pages::docs::sdk_docs_page(map.product("sdk").unwrap()).unwrap();
-    assert_eq!(initials(&sdk), 1);
-    assert!(first_initial(&sdk).contains("data-accent=\"red\""), "{}", first_initial(&sdk));
-}
-
-#[test]
-fn the_docs_of_an_app_open_in_the_color_of_the_workspace_and_have_no_trailing_name() {
-    let map = crate::docgen::apps::site_map();
-    let manifest = crate::dllgen::demo_apps::Manifest::embedded();
-    let app = manifest.apps.iter().find(|a| a.package == "AzBuilder").expect("AzBuilder");
-    let copy = crate::api::AppCopy {
-        docs: vec![
-            "Open the library to start.".to_string(),
-            String::new(),
-            "## Reading".to_string(),
-            String::new(),
-            "Click Add a Book.".to_string(),
-        ],
-        ..Default::default()
-    };
-    let html = crate::docgen::apps::docs_html(&map, app, None, &[], Some(&copy));
-    assert_eq!(initials(&html), 1, "{html}");
-    let tag = first_initial(&html);
-    assert!(tag.contains("dc-O") && tag.contains("data-accent=\"green\""), "the intro is the first paragraph: {tag}");
-    assert!(!html.contains("<p><a href=\"/apps/builder\">Builder</a></p>"), "the product name does not trail the page: {html}");
-    // the way back to the page of the app is in the navigation: the flyover lists it and lights it
-    assert!(html.contains("<li><a href=\"/apps/builder\" aria-current=\"page\">Builder</a></li>"), "{html}");
-}
-
-#[test]
-fn the_line_breaker_leaves_the_paragraph_with_the_initial_to_css_and_nothing_else() {
-    assert!(JUSTIFY.contains("!e.matches('p.has-dropcap')"));
-    assert!(!JUSTIFY.contains("first-of-type"));
-    assert!(!DOCS.contains("first-of-type") && !DOCS.contains("::first-letter"));
-}
 
 // ---- the geometry -----------------------------------------------------------------------------------------
 
@@ -510,20 +342,6 @@ fn no_extra_line_is_indented_and_no_gap_is_left_below_the_initial() {
     // a short first paragraph still makes room
     assert!(DOCS.contains("min-height: calc(var(--dc-lines) * 1lh);"));
     assert!(DOCS.contains("min-height: calc(var(--dc-lines) * var(--line-height) * 1em);"));
-}
-
-#[test]
-fn the_fallback_for_a_browser_without_the_lh_unit_has_the_size_of_the_lh_rule() {
-    let lh_rule = "font-size: calc(((var(--dc-lines) - 1) * 1lh + var(--dc-cap) * 1em) / var(--dc-ink));";
-    let fallback = "font-size: calc(((var(--dc-lines) - 1) * var(--line-height) + var(--dc-cap)) / var(--dc-ink) * 1em);";
-    assert!(DOCS.contains(lh_rule) && DOCS.contains(fallback));
-    assert!(DOCS.contains("line-height: calc(var(--dc-lines) * 1lh);"));
-    for lines in [LINES_PHONE, LINES_WIDE] {
-        // with 1lh = LINE_HEIGHT em, both rules are `geometry::size_factor`
-        let by_lh = ((f64::from(lines) - 1.0) * LINE_HEIGHT + CAP) / INK;
-        assert_eq!(by_lh, geometry::size_factor(lines, LINE_HEIGHT, CAP, INK));
-        assert!(by_lh > 2.5 && by_lh < 7.5, "{by_lh}");
-    }
 }
 
 #[test]

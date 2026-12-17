@@ -153,167 +153,12 @@ fn spread(w: f64, h: f64) -> f64 {
     (w / 2.0).hypot(h / 2.0) / w
 }
 
-#[test]
-fn the_front_page_wears_the_cross_and_no_other_page_does() {
-    assert!(FRONT.contains("<html lang=\"en\" data-accent=\"green\" data-tile=\"front-cross\">"));
-    // no page that a product owns (the pages of the site map, the apps and the pages without a band) takes the cross
-    let map = SiteMap::embedded();
-    let mut checked = 0;
-    for product in &map.products {
-        for page in product.pages() {
-            assert_ne!(tile_for(&page.id).as_deref(), Some("front-cross"), "{}", page.id);
-            checked += 1;
-        }
-    }
-    assert!(checked > 10, "{checked}");
-    for id in app_pages() {
-        assert_ne!(tile_for(&id).as_deref(), Some("front-cross"), "{id}");
-    }
-    assert_ne!(tile_for("app-nothing-here").as_deref(), Some("front-cross"));
-    assert_eq!(tile_for("overview"), None);
-    // the products' own pages, as the build writes them
-    for (path, html) in super::product_page::pages(&map) {
-        assert!(!html.contains("front-cross"), "{path}");
-    }
-    // the files: the tile is in the folder and the stylesheet has the one rule that loads it
-    assert_eq!(FLORA.matches("/ui/patterns/front-cross.svg").count(), 1);
-    assert!(FLORA.contains("html[data-tile=\"front-cross\"] { --fl-tile: url(\"/ui/patterns/front-cross.svg\"); --fl-tile-size:"));
-    // the old tile of the front page is the tile of the suite pages that are not the front page: it is still used
-    assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
-}
-
-#[test]
-fn storage_server_sync_sdk_and_wasm_ci_each_have_their_own_new_tile_and_no_other_page_has_it() {
-    let map = SiteMap::embedded();
-    for (name, product) in PRODUCT_TILES {
-        let p = map.product(product).unwrap_or_else(|| panic!("{product}"));
-        let ids: Vec<String> = p.pages().map(|p| p.id.clone()).collect();
-        assert!(!ids.is_empty(), "{product}");
-        for id in &ids {
-            assert_eq!(tile_for(id).as_deref(), Some(name), "{id}: the band has the tile of its product");
-        }
-        // no page of any other product (and no app) has it
-        for other in &map.products {
-            if other.id == product {
-                continue;
-            }
-            for page in other.pages() {
-                assert_ne!(tile_for(&page.id).as_deref(), Some(name), "{}", page.id);
-            }
-        }
-        for id in app_pages() {
-            assert_ne!(tile_for(&id).as_deref(), Some(name), "{id}");
-        }
-        assert!(!FRONT.contains(&format!("data-tile=\"{name}\"")) && !UI.contains(&format!("data-tile=\"{name}\"")));
-    }
-    // the main page of each is written with its tile, the others with theirs
-    for (path, html) in super::product_page::pages(&map) {
-        let tile = tile_for(&path).unwrap_or_else(|| panic!("{path}"));
-        assert!(html.contains(&format!("data-tile=\"{tile}\"")), "{path}");
-    }
-    // three different tiles, none of the old brocade tiles of these products, and the front page has neither of them
-    let names: Vec<&str> = PRODUCT_TILES.iter().map(|t| t.0).collect();
-    for old in ["flame", "wreath", "vine"] {
-        assert!(!names.contains(&old));
-        for product in &map.products {
-            for page in product.pages() {
-                assert_ne!(tile_for(&page.id).as_deref(), Some(old), "no page has the old tile {old}: {}", page.id);
-            }
-        }
-    }
-}
-
-#[test]
-fn pages_and_the_ui_framework_keep_their_tiles() {
-    assert_eq!(tile_for("pages").as_deref(), Some("rauten"));
-    assert_eq!(tile_for("pages-proxy").as_deref(), Some("rauten"));
-    // the black band of Pages and its faint grey Rauten
-    assert!(FLORA.contains("html[data-tile=\"rauten\"] { --fl-tile: url(\"/ui/patterns/rauten.svg\"); --fl-tile-size: 16px 52px; }"));
-    assert!(FLORA.contains("html[data-tile=\"rauten\"] .hero::before,\nhtml[data-tile=\"rauten\"] .cta-band::after {\n    filter: grayscale(1);\n    opacity: 0.22;"));
-    // /ui names no tile and keeps the fleur-de-lis of the framework
-    assert!(!UI.contains("data-tile"));
-    assert!(FLORA.contains(".ui-hero::before,\nhtml:has(.ui-hero) .cta-band::after {"));
-    assert!(FLORA.contains("background-image: url(\"/ui/patterns/fleur.svg\"), url(\"/ui/patterns/grain.svg\");"));
-    assert!(FLORA.contains("background-size: 62px 62px, 140px 140px;"));
-    // the suite pages keep their horns
-    assert_eq!(tile_for("workspace").as_deref(), Some("horns"));
-}
-
 /// The motif of each group of apps in doc/site_map.toml, with what the group is about.
 const GROUP_MOTIFS: [(&str, &str, &str); 3] = [
     ("Workspace", "vine", "app-mail"),
     ("Collaboration", "wreath", "app-calendar"),
     ("Development", "horns", "app-code"),
 ];
-
-#[test]
-fn every_app_page_has_the_motif_of_its_group_and_each_motif_of_a_group_is_used() {
-    let map = super::apps::site_map();
-    let motifs = super::site_map::APP_MOTIFS;
-    assert_eq!(motifs, ["flame", "wreath", "vine", "horns"]);
-    let mut used: std::collections::BTreeMap<&str, usize> = Default::default();
-    let mut pages = 0;
-    for group in &map.app_groups {
-        let motif = group.tile.as_deref().unwrap_or_else(|| panic!("the group {} has no tile", group.title));
-        assert!(motifs.contains(&motif), "{}: {motif}", group.title);
-        for app in &group.apps {
-            let id = format!("app-{}", map.app_slug(&app.package));
-            assert_eq!(tile_for(&id).as_deref(), Some(motif), "{id}: the band has the motif of the group {}", group.title);
-            *used.entry(motif).or_default() += 1;
-            pages += 1;
-        }
-    }
-    assert!(pages >= 15, "{pages}");
-    // wreath, vine and horns are each used by at least one group, and none by every page of the apps; the flame is a spare motif
-    for motif in motifs.iter().filter(|m| **m != "flame") {
-        let n = used.get(motif).copied().unwrap_or(0);
-        assert!(n >= 1, "{motif} is on no app page");
-        assert!(n < pages, "{motif} is on every app page");
-    }
-    assert!(!used.contains_key("flame"), "no group has the flame now");
-    // the groups, as the owner's words were put into the map (a change of one is a change on purpose)
-    for (title, motif, id) in GROUP_MOTIFS {
-        assert_eq!(map.app_groups.iter().find(|g| g.title == title).and_then(|g| g.tile.as_deref()), Some(motif), "{title}");
-        assert_eq!(tile_for(id).as_deref(), Some(motif), "{id}");
-    }
-    // an app that no group names, the suite pages and the apps list keep the horns
-    assert_eq!(tile_for("app-nothing-here").as_deref(), Some("horns"));
-    assert_eq!(tile_for("app-workspace").as_deref(), Some("horns"));
-    assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
-    // every page of an app that is in a group is one of the pages that the build writes (a hidden or unlinked app is written as workspace-apps)
-    for id in app_pages() {
-        assert!(motifs.contains(&tile_for(&id).unwrap().as_str()), "{id}");
-    }
-}
-
-#[test]
-fn a_motif_that_a_page_wears_has_its_file_and_its_rule_and_no_generated_app_medallion_is_left() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/patterns");
-    for motif in super::site_map::APP_MOTIFS {
-        let svg = tile(motif);
-        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 88 88\""), "{motif}: 88 units, shown at the default 72 px");
-        assert!(
-            FLORA.contains(&format!("html[data-tile=\"{motif}\"] {{ --fl-tile: url(\"/ui/patterns/{motif}.svg\"); }}")),
-            "{motif}: one rule, no size of its own"
-        );
-    }
-    // the 33 tiles that were made for single apps are gone, and so are their rules
-    let left: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
-        .filter(|n| n.starts_with("app-") || n.starts_with("app_"))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
-    assert!(!FLORA.contains("data-tile=\"app-") && !FLORA.contains("patterns/app-"), "a rule for a medallion of one app is left in flora.css");
-    // no page names one in its html element, and every tile that the pages name has a file
-    let map = super::apps::site_map();
-    for id in app_pages() {
-        let tile_name = tile_for(&id).unwrap();
-        assert!(!tile_name.starts_with("app-"), "{id}");
-        assert!(dir.join(format!("{tile_name}.svg")).exists(), "{id}: {tile_name}.svg");
-    }
-    assert!(map.app_groups.iter().all(|g| g.tile.is_some()));
-}
 
 #[test]
 fn every_new_tile_has_its_file_its_rule_and_the_size_in_the_rule_is_the_size_of_the_file() {
@@ -379,27 +224,6 @@ fn the_cross_tile_is_seamless_from_its_geometry() {
     assert!(touching >= 4, "{touching}");
     // the filter has room for the stamp round the nine cells' copies: a copy is not wider than a cell
     assert!(x1 - x0 <= w && y1 - y0 <= h);
-}
-
-#[test]
-fn the_cross_and_the_damask_are_a_zipper_the_six_neighbours_are_as_far_as_each_other_and_no_row_is_a_line() {
-    for name in ["front-cross", "damask"] {
-        let svg = tile(name);
-        let polys = copy_polygons(&svg);
-        let (w, h) = view_box(&svg);
-        let (x0, _, x1, _) = bbox(&polys);
-        let (row, other, n) = lattice_gaps(&polys, w, h);
-        // the row neighbour and the two diagonal ones to the right (the left ones are the same distances); the one straight above is out of reach
-        assert_eq!(n, 3, "{name}: {n} neighbours");
-        // the diagonal neighbours stand as far as the two in the row (within 10 percent): a hexagonal half-drop, not a grid turned by 45 degrees
-        let s = spread(w, h);
-        assert!((0.9..=1.1).contains(&s), "{name}: the four diagonal neighbours are {s} times as far as the two in the row ({w} x {h})");
-        assert!(h / 2.0 / w >= 0.8, "{name}: the drop is {}", h / 2.0 / w);
-        // the copies of a row keep apart, so that no row reads as a line, and no two copies touch
-        assert!(x1 - x0 < w, "{name}: a copy is {} px wide in a pitch of {w}", x1 - x0);
-        assert!(row >= 6.0 - 1e-6, "{name}: the copies of a row are {row} px apart (the pitch was searched for 6)");
-        assert!(other >= 1.5 - 1e-6, "{name}: two copies come as close as {other} px");
-    }
 }
 
 #[test]

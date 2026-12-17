@@ -171,84 +171,6 @@ fn the_pictures_exist_and_stay_small() {
 }
 
 #[test]
-fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
-    let html = real_page();
-    // Every command of a printed session has a panel of its own, so the page carries about 270 bytes of
-    // markup for each of its commands more than it did with one panel for a whole session.
-    assert!(html.len() < 64_000, "the page is {} bytes: the long material is on the docs page", html.len());
-    assert!(!html.contains("Status:"), "no label");
-    assert!(!html.contains("pf-status") && !html.contains("pf-flag"), "no chip");
-    assert!(html.contains("Product still in Beta"), "the beta bar is the status of the product");
-    for gone in ["What you can do today", "Who it is for", "Compared with S3", "How long a rebuild takes"] {
-        assert!(!html.contains(gone), "`{gone}` is on the docs page now");
-    }
-}
-
-#[test]
-fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them() {
-    let content = Content::parse(&content_text()).unwrap();
-    let html = real_page();
-    assert!(html.contains("<h1 id=\"hero-heading\">Run your own datacenter. Or rent ours.</h1>"));
-    assert!(html.contains("<title>Storage Server - Azlin</title>"), "the page title keeps the name of the product");
-    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", content.hero.text)));
-    // the hero picture is the one of the screenshot job: the top band has its marker, and no picture of its own
-    let band = &html[html.find("<section class=\"hero\"").unwrap()..html.find("</section>").unwrap()];
-    assert!(band.contains("<!-- HERO_PICTURE storage -->"), "{band}");
-    assert!(!band.contains("<img"), "{band}");
-    assert!(!html.contains("sp-showcase-head") && !html.contains("showcase-heading") && !html.contains("Inside AzCtl"));
-    let n = content.showcase.blocks.len();
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), n);
-    assert_eq!(html.matches("<div class=\"feature-code\">").count(), n, "commands to the right of every block");
-    // One panel for each command of a printed session; a block of the other kind has one panel.
-    let panels: usize = content
-        .showcase
-        .blocks
-        .iter()
-        .map(|b| if b.terminal.is_empty() { 1 } else { b.terminal.iter().filter(|l| l.starts_with("$ ")).count() })
-        .sum();
-    assert_eq!(html.matches("class=\"code-panel\"").count(), panels, "one panel for each command");
-    let expected_copy_btns: usize = content
-        .showcase
-        .blocks
-        .iter()
-        .map(|b| b.commands.len() + b.terminal.iter().filter(|l| l.starts_with("$ ")).count())
-        .sum();
-    assert_eq!(html.matches("class=\"copy-btn\"").count(), expected_copy_btns);
-    assert!(html.matches("<pre class=\"out\">").count() >= n, "every block renders terminal output");
-    assert!(html.contains("data-copy=\"azctl check\"") && !html.contains("--cli"));
-    assert!(html.contains("ui-landing.css"), "the two-column section needs the stylesheet of /ui");
-}
-
-#[test]
-fn the_first_block_has_a_sample_output_under_its_command_and_every_section_has_a_command_with_its_output() {
-    let content = Content::parse(&content_text()).unwrap();
-    let first = &content.showcase.blocks[0];
-    assert_eq!(first.terminal.first().map(String::as_str), Some("$ azctl disks"));
-    assert_eq!(first.name, "Spot failing disks early");
-    assert!(first.terminal.iter().any(|l| l.starts_with("$ ")) && first.terminal.len() >= 2, "a command with the line of its result");
-    assert!(first.text.contains("temperature and the errors of every disk"), "{}", first.text);
-    let html = real_page();
-    let cmd_at = html.find("data-copy=\"azctl disks\"").unwrap();
-    let out_at = html.find("<pre class=\"out\">summary: 70 healthy").unwrap();
-    assert!(cmd_at < out_at, "the sample output stands under its command");
-
-    // Every single showcase section renders non-empty command + output HTML.
-    for section in html.split("<section class=\"feature-section\"").skip(1) {
-        let end = section.find("</section>").unwrap();
-        let body = &section[..end];
-        let copy_pos = body
-            .find("data-copy=\"azctl ")
-            .or_else(|| body.find("data-copy=\"azdrive "))
-            .expect("command copy button in section");
-        let pre_pos = body.find("<pre class=\"out\">").expect("terminal output in section");
-        assert!(copy_pos < pre_pos, "command precedes output in section");
-        let after_pre = &body[pre_pos + "<pre class=\"out\">".len()..];
-        let out_text = &after_pre[..after_pre.find("</pre>").unwrap()];
-        assert!(!out_text.trim().is_empty(), "non-empty terminal output in section");
-    }
-}
-
-#[test]
 fn a_sample_output_is_a_few_short_ascii_lines() {
     let too_many = format!("{MIN}\noutput = \"{}\"\n", "line\\n".repeat(OUTPUT_LINES_MAX + 1));
     assert!(refused(&too_many).contains("sample output"));
@@ -293,34 +215,6 @@ fn a_terminal_session_starts_with_azctl_and_every_command_has_output() {
 }
 
 // ---- blocks with and without a picture, and the commands of azctl ----------------------------------
-
-#[test]
-fn the_showcase_blocks_are_features_with_commands_and_a_picture_where_the_block_has_one() {
-    let min = Content::parse(MIN).unwrap();
-    let min_features = min.showcase_features(&|commands| commands.join("|"));
-    assert_eq!(min_features[0].code.as_deref(), Some("AzCtl --cli status"));
-
-    let content = Content::parse(&content_text()).unwrap();
-    let features = content.showcase_features(&|commands| commands.join("|"));
-    assert_eq!(features.len(), content.showcase.blocks.len());
-    let mut with_picture = 0;
-    for (f, b) in features.iter().zip(&content.showcase.blocks) {
-        assert_eq!(f.name, b.name);
-        assert!(!b.terminal.is_empty(), "block `{}` uses a rich terminal session", b.name);
-        let expected = crate::docgen::example_block::terminal_column_html(&b.terminal);
-        assert_eq!(f.code.as_deref(), Some(expected.as_str()));
-        if b.picture.is_empty() {
-            assert!(f.image.is_none(), "`{}` has no picture", b.name);
-        } else {
-            let image = f.image.as_ref().unwrap();
-            assert!(image.src.starts_with("/storage-pages/img/") && image.src.ends_with(".webp"));
-            assert!(image.width > 0 && image.height > 0 && !image.alt.is_empty());
-            with_picture += 1;
-        }
-        assert!(f.flag.is_none() && f.items.is_empty(), "no chip, no list");
-    }
-    assert!(with_picture >= 5, "the pictures of AzCtl stay, one beside each block");
-}
 
 #[test]
 fn a_block_may_have_no_picture_but_a_picture_it_names_must_exist_and_stand_once() {

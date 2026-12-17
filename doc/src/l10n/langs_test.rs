@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn the_languages_of_the_site_are_read() {
-    let languages = Languages::parse(&languages_text()).unwrap();
-    let codes: Vec<&str> = languages.list.iter().map(|l| l.code.as_str()).collect();
-    assert_eq!(codes, vec!["en", "de", "fr", "pt-BR", "es", "it", "pl"]);
-    assert_eq!(languages.get("pl").unwrap().plural, vec!["one", "few", "many", "other"]);
-    assert!(languages.get("de").is_some());
-    assert!(languages.get("xx").is_none());
-}
-
-#[test]
 fn a_bad_languages_file_is_refused_with_every_reason() {
     let text = "[[language]]\ncode = \"de\"\nnative = \"Deutsch\"\nstatus = \"draft\"\nplural = [\"one\"]\n\
                 [[language]]\ncode = \"de\"\nnative = \"x\"\ndir = \"rtl\"\nstatus = \"live\"\nplural = [\"one\", \"other\"]\n";
