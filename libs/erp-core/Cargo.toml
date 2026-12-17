@@ -19,7 +19,7 @@ publish = false
 # azlin-contract, serde) are in the tree already.
 azlin-appkit = { path = "../appkit", default-features = false }
 # The private folder and file of the database (durable::create_private_dirs, open_private): the same
-# crate azlin-appkit builds, so nothing new is compiled.
+# crate azlin-appkit builds, so no new code is compiled.
 azlin-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
