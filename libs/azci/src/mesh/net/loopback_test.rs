@@ -270,6 +270,9 @@ async fn a_machine_joins_only_when_a_person_accepts_then_a_job_runs_and_comes_ba
     let conn = endpoint::connect(&bound.endpoint, box_node.id, &[box_node.addr]).await.unwrap();
     let pong = client::ping(&conn).await.unwrap();
     assert_eq!(pong["epoch"], json!(2));
+    let kvm = crate::kvm::probe();
+    assert_eq!(pong["kvm"], json!(kvm.usable), "the pong carries the answer of the probe of the box");
+    assert_eq!(pong["kvm_why"], json!(kvm.why));
     let store = BlobStore::open(home.blobs_dir()).unwrap();
     let out = scratch("loop1-out");
     let mut log: Vec<u8> = Vec::new();

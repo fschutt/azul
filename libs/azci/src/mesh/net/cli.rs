@@ -485,13 +485,14 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
     let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
     let mut machines: Vec<Value> = Vec::new();
     let listening = listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port}));
+    let here = crate::kvm::probe();
     for d in &signed.list.devices {
         if d.id == me {
             machines.push(json!({
                 "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true, "listener": listening,
                 "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
                 "target": release::target(), "releases": release::summary(&home, &signed.list.owner_keys),
-                "epoch": signed.list.epoch, "why": Value::Null,
+                "epoch": signed.list.epoch, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why,
             }));
         }
     }
@@ -529,6 +530,7 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
                         "os": word("os"), "arch": word("arch"), "cores": number("cores"), "disk_max_mb": number("disk_max_mb"),
                         "free_mb": number("free_mb"), "jobs": number("jobs"), "azci": word("azci"), "epoch": number("epoch"),
                         "target": pong.get("target").cloned().unwrap_or(Value::Null), "releases": pong.get("releases").cloned().unwrap_or(Value::Null),
+                        "kvm": pong.get("kvm").cloned().unwrap_or(Value::Null), "kvm_why": pong.get("kvm_why").cloned().unwrap_or(Value::Null),
                         "list_moved": moved, "why": Value::Null,
                     }));
                 }
@@ -564,10 +566,10 @@ fn print_machines(machines: &[Value]) {
                 Some(_) => ", no listener: azci join NAME starts it".to_string(),
                 None => String::new(),
             };
-            crate::say(&format!("{name:<16} {role:<9} this machine ({}){listening}", short(&text(m, "id"))));
+            crate::say(&format!("{name:<16} {role:<9} this machine ({}), {}{listening}", short(&text(m, "id")), kvm_word(m)));
         } else if m.get("online").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!(
-                "{name:<16} {role:<9} online   {} {}, {} cores, disk maximum {} MiB, {} MiB free, {} job(s) running, azci {}, epoch {}",
+                "{name:<16} {role:<9} online   {} {}, {} cores, disk maximum {} MiB, {} MiB free, {} job(s) running, azci {}, epoch {}, {}",
                 text(m, "os"),
                 text(m, "arch"),
                 number(m, "cores"),
@@ -576,6 +578,7 @@ fn print_machines(machines: &[Value]) {
                 number(m, "jobs"),
                 text(m, "azci"),
                 number(m, "epoch"),
+                kvm_word(m),
             ));
             if let Some(line) = m.get("list_moved").and_then(Value::as_str) {
                 crate::say(&format!("  {line}"));
@@ -583,6 +586,16 @@ fn print_machines(machines: &[Value]) {
         } else {
             crate::say(&format!("{name:<16} {role:<9} offline  ({})", text(m, "why")));
         }
+    }
+}
+
+/// What a machine of a view answered about /dev/kvm: `kvm yes`, `kvm no (why)`, or that its azci is too old to say.
+pub(super) fn kvm_word(machine: &Value) -> String {
+    let why = machine.get("kvm_why").and_then(Value::as_str).unwrap_or("it gave no reason");
+    match machine.get("kvm").and_then(Value::as_bool) {
+        Some(true) => "kvm yes".to_string(),
+        Some(false) => format!("kvm no ({why})"),
+        None => "kvm unknown (an older azci sends no answer)".to_string(),
     }
 }
 

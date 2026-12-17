@@ -60,3 +60,14 @@ fn set_port_refuses_a_port_of_the_system_and_says_the_usage_for_an_unknown_key()
     let help = crate::help::text_of("set");
     assert!(help.contains("azci set port") && help.contains("azci set disk-max"), "{help}");
 }
+
+#[test]
+fn a_machine_of_a_view_shows_what_it_answered_about_the_device() {
+    let yes = json!({"kvm": true, "kvm_why": "/dev/kvm opens"});
+    let vps = json!({"kvm": false, "kvm_why": "there is no /dev/kvm on this machine"});
+    let older = json!({"name": "old"});
+    assert_eq!(kvm_word(&yes), "kvm yes");
+    assert_eq!(kvm_word(&vps), "kvm no (there is no /dev/kvm on this machine)");
+    assert!(kvm_word(&older).starts_with("kvm unknown"), "{}", kvm_word(&older));
+    assert!(kvm_word(&json!({"kvm": false})).contains("it gave no reason"));
+}

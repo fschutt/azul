@@ -800,13 +800,14 @@ impl Server {
         let signed = self.list().ok();
         let epoch = signed.as_ref().map_or(0, |signed| signed.list.epoch);
         let releases = signed.as_ref().map_or_else(|| json!({}), |signed| release::summary(&self.home, &signed.list.owner_keys));
+        let kvm = crate::kvm::probe();
         send_json(
             send,
             &json!({
                 "t": "pong", "v": 1, "name": self.name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
                 "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
                 "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": epoch, "founder": self.owner.is_some(),
-                "target": release::target(), "releases": releases,
+                "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why,
             }),
         )
         .await
