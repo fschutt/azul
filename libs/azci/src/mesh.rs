@@ -1,4 +1,4 @@
-//! `split --node …`: the steps of a file spread over several nodes. A node that is free
+//! `split --node ...`: the steps of a file spread over several nodes. A node that is free
 //! takes the next step. What a step wrote comes back into one folder. A node that stops
 //! answering has its step run on another.
 //!

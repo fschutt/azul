@@ -1,4 +1,4 @@
-//! `azci secret …`, and the secrets of a job. Stores, keys, scopes and encryption are in
+//! `azci secret ...`, and the secrets of a job. Stores, keys, scopes and encryption are in
 //! the azlin-secrets library, which AzWorkspace uses too; this is its command line.
 //!
 //! A job gets only the secrets it names with `--secret`, as environment variables. They go
@@ -323,7 +323,7 @@ pub fn for_job_in(
     Ok(values)
 }
 
-/// `NAME\0value\0…`: how a job's secrets go to its supervisor, and to a node.
+/// `NAME\0value\0...`: how a job's secrets go to its supervisor, and to a node.
 pub fn pack(values: &Values) -> Vec<u8> {
     let mut packed = Vec::new();
     for (name, value) in values {
@@ -599,7 +599,7 @@ fn token_from(argument: &str) -> Result<Zeroizing<String>, String> {
     }
 }
 
-/// `set --store …`
+/// `set --store ...`
 fn connect(args: &[&str]) -> Result<(), String> {
     let mut name = None;
     let mut words_left = Vec::new();
@@ -647,7 +647,7 @@ fn connect(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// `azci secret …`
+/// `azci secret ...`
 pub fn command(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {

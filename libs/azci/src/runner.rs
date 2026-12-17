@@ -70,7 +70,7 @@ pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String
     Ok(Some(Base { folder: tool_use::registry(store, &found)? }))
 }
 
-/// `wasmer run wasmer/bash …`: the work folder at /work, no network.
+/// `wasmer run wasmer/bash ...`: the work folder at /work, the network closed.
 ///
 /// With the base, Wasmer is given a folder with the files of bash and coreutils (`--include-webc`), so `wasmer/bash` and its
 /// dependency `wasmer/coreutils` are taken from them and not from the registry. It then runs offline, unless the job

@@ -781,14 +781,7 @@ impl Forge for Github<'_> {
 // ---------------------------------------------------------------------------------------------------------------
 // `azci forge`
 
-const USAGE: &str = "usage: azci forge add github:owner/name [--name N] [--branch B] [--workflow FILE] [--calls-per-hour N] [--parallel N]
-       azci forge ls
-       azci forge run <node> <ref> <runner> '<command>' [--artifacts 'globs'] [--codegen] [--lineage NAME]
-       azci forge status <node> <run id>
-       azci forge wait <node> <run id> [--poll SECONDS]
-       azci forge log <node> <run id> [LINES]
-       azci forge download <node> <run id> <dir>
-       azci forge delete <node> run <run id> | azci forge delete <node> ref <branch>";
+const USAGE: &str = "usage: azci forge VERB (`azci forge --help` lists the verbs)";
 
 fn add(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut target, mut name, mut branch, mut workflow) = (None, None, BRANCH.to_string(), WORKFLOW.to_string());
@@ -865,7 +858,7 @@ fn handle_of(node: &ForgeNode, id: u64) -> Handle {
     Handle { id, url: format!("https://github.com/{}/actions/runs/{id}", node.repo) }
 }
 
-/// `azci forge …`
+/// `azci forge ...`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let Some((verb, rest)) = args.split_first() else { return Err(USAGE.to_string()) };
     match verb.as_str() {

@@ -477,7 +477,7 @@ fn a_text_over_the_limit_is_cut_with_a_line_that_says_where_the_rest_is() {
     let server = Server::new(&store, &starter);
     let failed = job(&store, "make", Status::Failed, Some(1));
     // twenty lines of 2000 characters, some of them not one byte each
-    let line = "é".repeat(1000);
+    let line = "\u{e9}".repeat(1000);
     fs::write(failed.log_path(), (0..30).map(|_| format!("{line}\n")).collect::<String>()).unwrap();
     let text = text_of(&call(&server, "azci_wait", json!({"jobs": [failed.code]})));
     assert!(text.len() < MOST_TEXT_BYTES + 200, "{}", text.len());

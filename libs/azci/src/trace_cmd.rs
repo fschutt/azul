@@ -603,7 +603,7 @@ pub fn default_configs(steps: usize) -> Vec<Rules> {
 // ---------------------------------------------------------------------------------------------------------------
 // the commands
 
-const USAGE: &str = "usage: azci trace record <steps.txt> --out <folder> [--overhead] [--use PKG]... [--tool NAME]... [--engine E]\n       azci trace replay <folder|trace.json> [-j N] [--ahead N] [--ignore TEXT]... [--json]";
+const USAGE: &str = "usage: azci trace VERB (`azci trace --help` lists the verbs)";
 
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     match args.split_first() {

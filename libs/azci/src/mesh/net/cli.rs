@@ -706,7 +706,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535> [--firewall ask|yes|no] | azci set compiled-modules signed|local  [--json]".to_string()),
+        _ => Err("usage: azci set KEY VALUE (`azci set --help` lists the keys)".to_string()),
     }
 }
 

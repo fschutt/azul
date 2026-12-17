@@ -78,8 +78,7 @@ fn allowed(store: &Store) -> Option<Allowed> {
 
 /// `azci native [allow macos [--busy-load X] [--free-memory N] | forbid macos]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: azci native\n       azci native allow macos [--busy-load X] \
-                         [--free-memory PERCENT]\n       azci native forbid macos";
+    const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] => crate::say(match allowed(store) {

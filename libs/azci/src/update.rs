@@ -914,7 +914,7 @@ impl Fleet for SshFleet<'_> {
 
 /// `azci node update <name> [--binary FILE] [--dry-run]`, `azci node update --all [--binary FILE] [--dry-run]`
 pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: azci node update <name> [--binary FILE] [--dry-run] | azci node update --all [--binary FILE] [--dry-run]";
+    const USAGE: &str = "usage: azci node update NAME or --all (`azci node --help` lists the flags)";
     let (mut name, mut all, mut dry_run, mut binary) = (None::<String>, false, false, None::<PathBuf>);
     let mut args = args.iter();
     while let Some(arg) = args.next() {

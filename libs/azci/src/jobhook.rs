@@ -1245,7 +1245,7 @@ pub fn parked_note(number: Code) -> String {
     format!("job {number} started. This session will be resumed when it ends, with one short message. End your turn now with a summary of what you wait for, and do not poll.")
 }
 
-const HOOKS_USAGE: &str = "usage: azci hooks trust <script> | azci hooks pending | azci hooks config";
+const HOOKS_USAGE: &str = "usage: azci hooks VERB (`azci hooks --help` lists the verbs)";
 
 /// `azci hooks trust <script>`, `azci hooks pending` and `azci hooks config`.
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {

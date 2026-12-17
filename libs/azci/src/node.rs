@@ -88,7 +88,7 @@ impl Node {
         Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))
     }
 
-    /// `ssh … user@host <script>`
+    /// `ssh ... user@host <script>`
     pub(crate) fn ssh(&self, script: &str) -> Command {
         self.ssh_with(&[], script)
     }
@@ -413,12 +413,7 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
 
 /// Installs AzCI on the machine, runs a smoke job there and keeps the node; says nothing about it on stdout.
 pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
-    #[cfg(not(feature = "lan"))]
-    const USAGE: &str =
-        "usage: azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]";
-    #[cfg(feature = "lan")]
-    const USAGE: &str = "usage: azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>] [--host-key SHA256:...] \
-                         | azci node add <user@name> --lan --host-key SHA256:... --key <file>";
+    const USAGE: &str = "usage: azci node add USER@HOST --key FILE (`azci node --help` lists the forms)";
     let (mut target, mut key, mut name, mut binary) = (None, None, None, None);
     #[cfg(feature = "lan")]
     let (mut by_name, mut host_key) = (false, None::<String>);
@@ -530,7 +525,10 @@ fn list(store: &Store) {
     }
 }
 
-/// `azci node …`
+/// The line that names the help of `azci node`; the verbs are listed there.
+const NODE_USAGE: &str = "usage: azci node VERB (`azci node --help` lists the verbs)";
+
+/// `azci node ...`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("add") => add(store, &args[1..]),
@@ -544,10 +542,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
         Some("discover") => crate::lan::discover(store, &args[1..]),
         #[cfg(feature = "lan")]
         Some("announce") => crate::lan::announce(store, &args[1..]),
-        #[cfg(feature = "lan")]
-        _ => Err("usage: azci node add … | azci node ls | azci node update … | azci node ignore-version … | azci node discover | azci node announce".to_string()),
-        #[cfg(not(feature = "lan"))]
-        _ => Err("usage: azci node add … | azci node ls | azci node update … | azci node ignore-version …".to_string()),
+        _ => Err(NODE_USAGE.to_string()),
     }
 }
 

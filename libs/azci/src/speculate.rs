@@ -117,7 +117,7 @@ fn quoted(text: &str) -> Option<String> {
 
 impl Reads {
     /// One line of Wasmer's trace, e.g.
-    /// `… wasmer_wasix::syscalls::wasi::path_filestat_get: path="/work/a" fd=5`
+    /// `... wasmer_wasix::syscalls::wasi::path_filestat_get: path="/work/a" fd=5`
     pub fn add(&mut self, line: &str) {
         if line.trim_end() == TRACE_CUT.trim_end() {
             self.cut = true;

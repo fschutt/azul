@@ -791,7 +791,7 @@ pub fn valid_fingerprint(text: &str) -> bool {
         .is_some_and(|rest| rest.len() == 43 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/'))
 }
 
-/// The fingerprint in the answer of `ssh-keygen -lf -`: `256 SHA256:… host (ED25519)`.
+/// The fingerprint in the answer of `ssh-keygen -lf -`: `256 SHA256:... host (ED25519)`.
 pub fn fingerprint_in(answer: &str) -> Option<&str> {
     answer.split_whitespace().find(|w| valid_fingerprint(w))
 }
