@@ -1325,8 +1325,9 @@ impl HeadlessWindow {
         self.is_open = false;
     }
 
-    /// Signals all live worker threads to stop and joins them together on one grace period before
-    /// `std::process::exit`, avoiding ThreadSanitizer leak reports when destructors do not run.
+    /// Tells all live worker threads of this window to stop together (`StoppingWorkers::stop_all`: the
+    /// join handles move to the app's list). `exit_from_ui_thread` waits for them on one grace period
+    /// before `std::process::exit`.
     fn shutdown_threads(&mut self) {
         let Some(lw) = self.get_layout_window_mut() else {
             return;
@@ -2223,18 +2224,26 @@ impl HeadlessWindow {
         // window threads.
         if let Some(code) = exit_request.requested() {
             self.shutdown_all_threads();
-            crate::desktop::shell2::run::exit_from_ui_thread(code);
+            crate::desktop::shell2::run::exit_from_ui_thread(
+                code,
+                &self.common.undo_manager.services().stopping_workers,
+            );
         }
 
         // Handle termination behavior (same as every platform run()).
         match self.config.termination_behavior {
             AppTerminationBehavior::EndProcess => {
-                // Shut down and join worker threads before exit_from_ui_thread() because
-                // process::exit skips destructors and would trigger ThreadSanitizer leak reports.
+                // Tell every worker to stop; exit_from_ui_thread() waits for them (up to the
+                // exit grace) before process::exit, which would otherwise run the destructors of
+                // the libraries a worker is still inside (and trigger ThreadSanitizer leak
+                // reports).
                 self.shutdown_all_threads();
                 // Through the run module's exit: the debug server's thread
                 // stops first and an instrumented build's profile is written.
-                crate::desktop::shell2::run::exit_from_ui_thread(0);
+                crate::desktop::shell2::run::exit_from_ui_thread(
+                    0,
+                    &self.common.undo_manager.services().stopping_workers,
+                );
             }
             AppTerminationBehavior::ReturnToMain => { /* return normally */ }
             AppTerminationBehavior::RunForever => { /* all windows closed */ }

@@ -1027,7 +1027,10 @@ pub fn run(
                                         LogCategory::EventLoop,
                                         "[macOS] All windows closed, terminating process"
                                     );
-                                    exit_dumping_profile(0);
+                                    exit_after_workers(
+                                        0,
+                                        &undo_manager.services().stopping_workers,
+                                    );
                                 }
                                 AppTerminationBehavior::RunForever => unreachable!(),
                             }
@@ -1923,7 +1926,7 @@ pub fn run(
     // Handle termination behavior
     match config.termination_behavior {
         AppTerminationBehavior::EndProcess => {
-            exit_dumping_profile(0);
+            exit_after_workers(0, &undo_manager.services().stopping_workers);
         }
         AppTerminationBehavior::ReturnToMain => {
             // Return normally to allow cleanup
@@ -2521,7 +2524,7 @@ fn run_linux_windows(
                 debug_server::LogCategory::EventLoop,
                 "[Linux] Terminating process"
             );
-            exit_dumping_profile(0);
+            exit_after_workers(0, &undo_manager.services().stopping_workers);
         }
         AppTerminationBehavior::ReturnToMain => {
             log_info!(
@@ -2743,6 +2746,21 @@ pub(crate) fn exit_dumping_profile(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// Ends the process once the workers of its closed windows have finished. Every worker was told
+/// to stop when its window closed (`StoppingWorkers::stop_all`, which waits for none); each one
+/// gets up to `EXIT_WORKER_GRACE` since then to take down what it holds (a video decoder destroys
+/// its Vulkan session, a capture closes its device) before `exit` runs the destructors of the
+/// libraries it calls into. One that never finishes is named on stderr and the process ends
+/// without it. Every shell ends the process through here, with the app's list
+/// (`SharedUndoManager::services().stopping_workers`).
+pub(crate) fn exit_after_workers(
+    code: i32,
+    workers: &azul_layout::managers::thread_owner::StoppingWorkers,
+) -> ! {
+    workers.join_all();
+    exit_dumping_profile(code)
+}
+
 /// How long the debug server's thread gets to see its shutdown signal (it
 /// polls every 10 ms) before the process exits without it - it may be blocked
 /// on a client that never reads.
@@ -2756,7 +2774,10 @@ const EXIT_REQUEST_GRACE: std::time::Duration = std::time::Duration::from_secs(1
 
 /// Stops the debug server, dumps profiling data, and exits from the UI thread once all
 /// window worker threads have been joined (so `atexit` handlers do not race live threads).
-pub(crate) fn exit_from_ui_thread(code: i32) -> ! {
+pub(crate) fn exit_from_ui_thread(
+    code: i32,
+    workers: &azul_layout::managers::thread_owner::StoppingWorkers,
+) -> ! {
     #[cfg(feature = "debug-server")]
     if let Some(server) = debug_server::get_debug_server() {
         let _ = server.shutdown_tx.send(());
@@ -2775,7 +2796,7 @@ pub(crate) fn exit_from_ui_thread(code: i32) -> ! {
             }
         }
     }
-    exit_dumping_profile(code)
+    exit_after_workers(code, workers)
 }
 
 /// Requests process exit from a worker thread via the UI run loop (`common::process_exit`),
