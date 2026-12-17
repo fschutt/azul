@@ -253,3 +253,13 @@ published = "2026-12-02"
 reason = "Pulled in by wat 1.264.0; the resolver takes it with wat 1.264.0, which has its own entry. The version the resolver takes."
 approved_by = "owner"
 approved = "2026-12-16"
+
+# ruby 4.0.0, the archive of the release 2026-12-17-a of ruby/ruby.wasm: published 2026-12-17, so it is younger than the floor on that day.
+[[approved]]
+name = "ruby"
+version = "4.0.0"
+checksum = "6c24914c201019e8b39ee132d02dd96ff79e50a515621a6927b44cbcde5d9766"
+published = "2026-12-17"
+reason = "The tool ruby of AzCI (ruby -c, gem build, the RubyGems index script); tag 2026-12-17-a of ruby/ruby.wasm; owner approval 2026-12-17 11:05, ledger S637."
+approved_by = "owner"
+approved = "2026-12-17"

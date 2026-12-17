@@ -62,7 +62,17 @@ for t in tools["tools"]:
         names.add(p.get("name") or f.stem)
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
-print(f"tools.json: {n} patch files exist with the sha384 they carry")
+for t in tools["tools"]:
+    for a in t.get("added", []):
+        f = repo / a["file"]
+        if not f.exists():
+            fail(f"tools.json {t['name']}: added file {a['file']} is missing")
+            continue
+        n += 1
+        patch_paths.append(a["file"])
+        if hashlib.sha384(f.read_bytes()).hexdigest() != a.get("sha384"):
+            fail(f"tools.json {t['name']}: sha384 of {a['file']} differs")
+print(f"tools.json: {n} patch and added files exist with the sha384 they carry")
 # A patch file is known by its sha384, so no checkout may change its line ends. A Windows checkout did (run 49324470522: all nine had CRLF), unless .gitattributes says `-text`.
 attrs = subprocess.run(["git", "check-attr", "text", "--", *patch_paths], cwd=repo, capture_output=True, text=True)
 if attrs.returncode:
@@ -157,6 +167,25 @@ for t in third:
     if not (isinstance(commands, list) and commands and all(isinstance(c, str) and c for c in commands)) or t["smoke"].get("entrypoint") not in commands:
         fail(f"{label}: commands must list the programs of the package, and the smoke test must run one of them")
 print(f"tools.json: {len(third)} packages of third parties: publisher block, the file of the sha256 in the URL, a release past the {FLOOR_DAYS}-day floor, their programs")
+# The archives of tools.json (a row with "archive" and no publisher): the release date is `archive.released`, or the date that the URL carries (the tag of a
+# GitHub release). A release younger than the floor needs the owner's entry in cooldown-approved.toml for name, version and checksum. A row whose URL and
+# fields hold no date is named, so that its age is read by hand.
+archived, undated = [t for t in tools["tools"] if "archive" in t and "publisher" not in t], []
+for t in archived:
+    label, archive = f"tools.json {t['name']}", t["archive"]
+    found = archive.get("released") or (re.search(r"/(\d{4}-\d{2}-\d{2})[^/]*/", archive.get("url", "")) or [None, None])[1]
+    if not found:
+        undated.append(t["name"])
+        continue
+    try:
+        age = (today - datetime.date.fromisoformat(found)).days
+    except ValueError:
+        fail(f"{label}: the release date {found} is not a date")
+        continue
+    sha = archive.get("sha256", "")
+    if age < FLOOR_DAYS and not any(a.get("name") == t["name"] and a.get("version") == t.get("version") and a.get("checksum") == sha for a in approvals):
+        fail(f"{label}: released {found}, {age} days ago: younger than {FLOOR_DAYS} days, and cooldown-approved.toml has no entry for {t['name']} {t.get('version')} {sha[:12]}")
+print(f"tools.json: {len(archived) - len(undated)} archives with a release date past the {FLOOR_DAYS}-day floor or approved; {len(undated)} without a date in the row: {', '.join(undated) or 'none'}")
 
 r = subprocess.run([sys.executable, str(here / "regress" / "gen_tool_cases.py"), "--check"], capture_output=True, text=True)
 if r.returncode:
