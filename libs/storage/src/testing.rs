@@ -886,3 +886,12 @@ pub fn every_method<'a>(
     }
     out
 }
+
+/// The umask 002 child of a test of a creator ([`under_umask_002`]) and the bits of a path
+/// ([`mode_bits`]): one file of plain `std`, which the crates that lack a dependency on this one
+/// compile by path as well (`#[path = "../../storage/src/umask_child.rs"]`).
+#[cfg(unix)]
+#[path = "umask_child.rs"]
+mod umask_child;
+#[cfg(unix)]
+pub use umask_child::{assert_private_tree, entry_names, mode_bits, under_umask_002};

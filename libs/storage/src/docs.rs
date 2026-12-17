@@ -237,7 +237,7 @@ impl<T: Document> Doc<T> {
             None => serde_json::to_string_pretty(&document),
         }
         .map_err(encode)?;
-        durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Shared)?;
+        durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Private)?;
         Ok((document, answer))
     }
 
@@ -274,7 +274,7 @@ impl<T: Document> Doc<T> {
         let Some((disk_document, disk_value)) = disk else {
             // Nothing there to keep: what the window has is the document.
             let text = serde_json::to_string_pretty(mine).map_err(encode)?;
-            durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Shared)?;
+            durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Private)?;
             return serde_json::from_value(mine_value).map_err(encode);
         };
         let round = serde_json::to_value(&disk_document).map_err(encode)?;
@@ -292,7 +292,7 @@ impl<T: Document> Doc<T> {
             serde_json::to_string_pretty(&document)
         }
         .map_err(encode)?;
-        durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Shared)?;
+        durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Private)?;
         Ok(document)
     }
 

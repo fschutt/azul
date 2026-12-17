@@ -96,3 +96,29 @@ fn the_cache_is_rebuilt_only_when_the_head_moved() {
     assert!(!again.refresh(&mut repo).unwrap());
     assert_eq!(again.totals().unwrap(), (3, 940_120));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_query_cache_folder_and_every_file_of_the_engine_are_private_under_umask_002() {
+    use crate::testing::{assert_private_tree, entry_names, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_query_cache_folder_and_every_file_of_the_engine_are_private_under_umask_002",
+        |base| {
+            let mut repo = drive();
+            let path = base.join("cache").join("index.db");
+            let folder = path.parent().unwrap();
+            {
+                let cache = QueryCache::open(&path).unwrap();
+                cache.refresh(&mut repo).unwrap();
+                assert_private_tree(folder);
+            }
+            assert_eq!(entry_names(folder), ["index.db", "index.db-wal"]);
+            assert_private_tree(folder);
+            let _again = QueryCache::open(&path).unwrap();
+            assert_eq!(entry_names(folder), ["index.db", "index.db-wal"]);
+            assert_private_tree(folder);
+        },
+    );
+}

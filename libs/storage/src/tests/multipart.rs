@@ -875,3 +875,47 @@ fn a_part_stalled_without_error_is_abandoned_at_its_budget_and_resumed() {
         "a finished upload leaves no state"
     );
 }
+
+/// S653: the state file of an upload that outlives the app and the record of a streamed upload are
+/// for this user alone, in a resume folder of `rwx------`, whatever the umask is.
+#[cfg(unix)]
+#[test]
+fn the_upload_state_and_the_stream_record_are_0600_in_a_0700_resume_folder_under_umask_002() {
+    use crate::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_upload_state_and_the_stream_record_are_0600_in_a_0700_resume_folder_under_umask_002",
+        |base| {
+            let resume = base.join("cache").join("uploads");
+            let bytes: Vec<u8> = (0..10 * PART + 7).map(|i| (i % 251) as u8).collect();
+            let path = base.join("big.bin");
+            std::fs::write(&path, &bytes).unwrap();
+            let s3 = FakeBucket::new();
+            s3.take_parts(Some(4));
+            drive_on(&s3, Some(&resume), NOW)
+                .put_file("big.bin", &path, &no_progress)
+                .unwrap_err();
+            let states = state_files(&resume);
+            assert_eq!(states.len(), 1, "the upload is remembered");
+            assert_eq!(mode_bits(&states[0]), 0o600, "the state file");
+            assert_eq!(mode_bits(&resume), 0o700, "the resume folder");
+            assert_eq!(mode_bits(resume.parent().unwrap()), 0o700, "the folder above it");
+
+            let streams = base.join("streams");
+            s3.take_parts(Some(1));
+            s3.refuse_aborts(true);
+            let body = vec![7u8; 6 * PART];
+            drive_on(&s3, Some(&streams), NOW)
+                .put_from("streamed.bin", &mut body.as_slice())
+                .unwrap_err();
+            let records: Vec<_> = state_files(&streams)
+                .into_iter()
+                .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("stream-")))
+                .collect();
+            assert_eq!(records.len(), 1, "the stream is recorded");
+            assert_eq!(mode_bits(&records[0]), 0o600, "the stream record");
+            assert_eq!(mode_bits(&streams), 0o700, "the folder of the record");
+        },
+    );
+}

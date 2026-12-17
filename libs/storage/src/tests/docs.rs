@@ -587,3 +587,57 @@ fn x_delta_azdrive_files_31_a_newer_builds_field_in_a_keyed_entry_survives_a_mer
         "a field of a keyed entry"
     );
 }
+
+/// S653: the first azlin program of a user of Ubuntu or Linux Mint runs with umask 002; the drives
+/// file it writes and the lock folder beside it are for this user alone.
+#[cfg(unix)]
+#[test]
+fn a_drives_file_is_0600_and_its_folder_and_lock_folder_are_0700_under_umask_002() {
+    use crate::testing::{mode_bits, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "a_drives_file_is_0600_and_its_folder_and_lock_folder_are_0700_under_umask_002",
+        |base| {
+            let path = base.join("config").join("drives.json");
+            DrivesFile::update(&path, |file| file.add(local("d1"))).unwrap();
+            assert_eq!(mode_bits(&path), 0o600, "the drives file");
+            assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+            let locks = path.parent().unwrap().join("locks");
+            assert_eq!(mode_bits(&locks), 0o700, "the lock folder");
+            let lock_files: Vec<_> = std::fs::read_dir(&locks)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert!(!lock_files.is_empty(), "the writer took a lock");
+            for lock in lock_files {
+                assert_eq!(mode_bits(&lock), 0o600, "{}", lock.display());
+            }
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_folder_and_its_lock_file_are_0700_and_0600_under_umask_002() {
+    use std::time::Duration;
+
+    use crate::{
+        lock::LockDir,
+        testing::{mode_bits, under_umask_002},
+    };
+
+    under_umask_002(
+        module_path!(),
+        "a_lock_folder_and_its_lock_file_are_0700_and_0600_under_umask_002",
+        |base| {
+            let folder = base.join("azlin").join("locks");
+            let locks = LockDir::new(folder.clone());
+            let held = locks.lock("work", Duration::ZERO).unwrap();
+            assert_eq!(mode_bits(&folder), 0o700, "the lock folder");
+            assert_eq!(mode_bits(folder.parent().unwrap()), 0o700, "the folder above it");
+            assert_eq!(mode_bits(&locks.file_of("work")), 0o600, "the lock file");
+            drop(held);
+        },
+    );
+}

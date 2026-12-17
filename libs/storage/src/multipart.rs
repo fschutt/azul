@@ -48,7 +48,6 @@ pub use crate::s3::{PARALLEL_PARTS, PART_SIZE};
 use crate::{
     checked::{CheckedUpload, FileCheck},
     ctl::Ctl,
-    local::write_atomically,
     s3::S3Drive,
     BytesPerSec, DriveError, Precondition,
 };
@@ -311,11 +310,8 @@ fn read_state(path: &Path) -> Option<UploadState> {
 
 /// Best effort: an upload whose state cannot be written is still sent, just not resumable.
 fn write_state(path: &Path, state: &UploadState) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(text) = serde_json::to_vec_pretty(state) {
-        let _ = write_atomically(path, &text);
+        let _ = crate::durable::replace(path, &text, crate::durable::Mode::Private);
     }
 }
 
@@ -397,7 +393,7 @@ fn is_stream_record(path: &Path) -> bool {
 /// (best effort: the upload is sent all the same).
 fn hold_stream(drive: &S3Drive, key: &str, upload_id: &str) -> Option<HeldStream> {
     let folder = drive.resume_dir()?;
-    fs::create_dir_all(&folder).ok()?;
+    crate::durable::create_private_dirs(&folder).ok()?;
     let path = stream_record_path(&folder, upload_id);
     let record = StreamRecord {
         version: STATE_VERSION,
@@ -410,12 +406,11 @@ fn hold_stream(drive: &S3Drive, key: &str, upload_id: &str) -> Option<HeldStream
     // Written and locked under a name no sweep reads, then renamed: a sweep never finds the
     // record unlocked or half written (the lock stays with the file through the rename).
     let draft = path.with_extension("json.draft");
-    let mut file = File::options()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&draft)
-        .ok()?;
+    let mut file = crate::durable::open_private(
+        &draft,
+        File::options().create(true).write(true).truncate(true),
+    )
+    .ok()?;
     let written = file.lock().is_ok()
         && serde_json::to_vec_pretty(&record)
             .ok()
