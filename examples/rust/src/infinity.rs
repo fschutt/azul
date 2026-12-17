@@ -51,7 +51,8 @@ fn number_cell(row_idx: usize) -> Dom {
     cell(
         &format!("{}", row_idx + 1),
         &format!(
-            "width: {ROW_HEAD_WIDTH}px; \
+            "box-sizing: border-box; \
+             width: {ROW_HEAD_WIDTH}px; \
              min-width: {ROW_HEAD_WIDTH}px; \
              height: {ROW_HEIGHT}px; \
              line-height: {ROW_HEIGHT}px; \
@@ -68,7 +69,8 @@ fn data_cell(row_idx: usize, c: usize) -> Dom {
     cell(
         &cell_text(row_idx, c),
         &format!(
-            "width: {COL_WIDTH}px; \
+            "box-sizing: border-box; \
+             width: {COL_WIDTH}px; \
              min-width: {COL_WIDTH}px; \
              height: {ROW_HEIGHT}px; \
              line-height: {ROW_HEIGHT}px; \
@@ -155,7 +157,8 @@ fn column_header() -> Dom {
     header.add_child(cell(
         "",
         &format!(
-            "width: {ROW_HEAD_WIDTH}px; \
+            "box-sizing: border-box; \
+             width: {ROW_HEAD_WIDTH}px; \
              min-width: {ROW_HEAD_WIDTH}px; \
              height: 24px; line-height: 24px; \
              border-right: 1px solid #9aa2ae; \
@@ -167,7 +170,8 @@ fn column_header() -> Dom {
         header.add_child(cell(
             &format!("{label}   {title}"),
             &format!(
-                "width: {COL_WIDTH}px; \
+                "box-sizing: border-box; \
+                 width: {COL_WIDTH}px; \
                  min-width: {COL_WIDTH}px; \
                  height: 24px; line-height: 24px; \
                  padding-left: 6px; font-size: 11px; \

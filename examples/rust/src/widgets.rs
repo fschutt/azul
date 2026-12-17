@@ -2,109 +2,47 @@ use azul::{css::ColorU, prelude::*, widgets::*};
 
 #[derive(Default, Clone)]
 struct WidgetShowcase {
-    enable_padding: bool,
-    progress: f32,
-    selected_choice: usize,
     active_tab: usize,
+    progress_value: f32,
+    checkbox_checked: bool,
+    selected_row: usize,
+    expanded_nodes: u32,
+    selected_node: usize,
+    sort_column: usize,
 }
 
-static CHOICES: &[&str] = &["Red", "Green", "Blue"];
+static ROWS: [[&str; 3]; 8] = [
+    ["report.pdf", "120 KB", "PDF"],
+    ["photo.png", "2.4 MB", "Image"],
+    ["notes.txt", "4 KB", "Text"],
+    ["archive.zip", "88 MB", "Archive"],
+    ["slides.key", "12 MB", "Slides"],
+    ["budget.numbers", "340 KB", "Sheet"],
+    ["logo.svg", "18 KB", "Vector"],
+    ["readme.md", "2 KB", "Text"],
+];
 
-extern "C" fn layout(
-    mut data: RefAny,
-    _: LayoutCallbackInfo,
-) -> Dom {
-    let showcase = match data.downcast_ref::<WidgetShowcase>() {
-        Some(s) => (*s).clone(),
-        None => return Dom::create_body(),
-    };
+static COLUMNS: [&str; 3] = ["Name", "Size", "Type"];
 
-    let enable_padding = showcase.enable_padding;
-    let progress = showcase.progress;
+static TREE_LABELS: [&str; 7] = [
+    "Home",
+    "Documents",
+    "report.pdf",
+    "photo.png",
+    "notes.txt",
+    "Downloads",
+    "azul-0.2.0.tar.gz",
+];
 
-    let toggle_text = if enable_padding {
-        "Disable padding"
-    } else {
-        "Enable padding"
-    };
+fn spaced(dom: Dom) -> Dom {
+    dom.with_css("margin-bottom: 10px;")
+}
 
-    let padding =
-        if enable_padding { "padding: 10px;" } else { "" };
-    let margin = "margin-bottom: 10px;";
-
-    let mut button = Button::create(toggle_text);
-    button.set_on_click(data.clone(), toggle_padding);
-    let button_dom = button.dom().with_css(margin);
-
-    let mut checkbox = CheckBox::create(enable_padding)
-        .with_accessibility_name("Enable padding");
-    checkbox
-        .set_on_toggle(data.clone(), toggle_padding_checkbox);
-    let checkbox_dom =
-        checkbox.dom().with_css("margin-bottom: 10px;");
-
-    let progress_bar = ProgressBar::create(progress)
-        .dom()
-        .with_css("margin-bottom: 10px; width: 200px;");
-
-    let text_input = TextInput::create()
-        .with_placeholder("Type something...")
-        .dom()
-        .with_css(margin);
-
-    let number_input =
-        NumberInput::create(42.0).dom().with_css(margin);
-
-    let color_input =
-        ColorInput::create(ColorU::from_str("#FF5733"))
-            .dom()
-            .with_css(margin);
-
-    let mut increase_button =
-        Button::create("Increase Progress");
-    increase_button
-        .set_on_click(data.clone(), increase_progress);
-    let increase_dom = increase_button.dom().with_css(margin);
-
-    let choices: Vec<azul::str::String> =
-        CHOICES.iter().map(|s| (*s).into()).collect();
-    let dropdown_dom = DropDown::create(choices)
-        .with_on_choice_change(data.clone(), on_dropdown_change)
-        .dom()
-        .with_css(margin);
-    let selected_label = Dom::create_div_with_text(
-        format!(
-            "Selected: {}",
-            CHOICES[showcase
-                .selected_choice
-                .min(CHOICES.len() - 1)]
-        )
-        .as_str(),
-    )
-    .with_css("margin-bottom: 10px; color: #2a6;");
-
-    let content = Dom::create_div()
-        .with_css(
-            "flex-grow: 1; overflow: auto; background: white;",
-        )
-        .with_css(padding)
-        .with_child(dropdown_dom)
-        .with_child(selected_label)
-        .with_child(button_dom)
-        .with_child(checkbox_dom)
-        .with_child(progress_bar)
-        .with_child(increase_dom)
-        .with_child(text_input)
-        .with_child(number_input)
-        .with_child(color_input);
-
-    Dom::create_body()
-        .with_css(
-            "display: flex; flex-direction: column; \
-             height: 100%; margin: 0; padding: 0;",
-        )
-        .with_child(ribbon(&data, showcase.active_tab))
-        .with_child(content)
+fn sorted_order(column: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..ROWS.len()).collect();
+    order
+        .sort_by(|a, b| ROWS[*a][column].cmp(ROWS[*b][column]));
+    order
 }
 
 fn small(icon: &str, label: &str) -> RibbonItem {
@@ -252,6 +190,153 @@ fn ribbon(data: &RefAny, active_tab: usize) -> Dom {
         .dom()
 }
 
+fn file_list(data: &RefAny, sort_column: usize) -> Dom {
+    let columns: Vec<azul::str::String> =
+        COLUMNS.iter().map(|c| (*c).into()).collect();
+    let rows: Vec<ListViewRow> = sorted_order(sort_column)
+        .into_iter()
+        .map(|r| ListViewRow {
+            cells: ROWS[r]
+                .iter()
+                .map(|text| Dom::create_span_with_text(*text))
+                .collect::<Vec<Dom>>()
+                .into(),
+            height: None.into(),
+        })
+        .collect();
+    ListView::create(columns)
+        .with_rows(rows)
+        .with_sorted_by(Some(sort_column))
+        .with_on_row_click(data.clone(), on_list_row_click)
+        .with_on_column_click(
+            data.clone(),
+            on_list_column_click,
+        )
+        .dom()
+        .with_css("flex-grow: 1; overflow-y: auto;")
+}
+
+fn file_tree(
+    data: &RefAny,
+    expanded: u32,
+    selected: usize,
+) -> Dom {
+    let node = |i: usize| {
+        TreeViewNode::create(TREE_LABELS[i])
+            .with_expanded(expanded & (1u32 << i) != 0)
+            .with_selected(i == selected)
+    };
+    let documents = node(1)
+        .with_child(node(2))
+        .with_child(node(3))
+        .with_child(node(4));
+    let downloads = node(5).with_child(node(6));
+    let root =
+        node(0).with_child(documents).with_child(downloads);
+    TreeView::create(root)
+        .with_on_node_click(data.clone(), on_tree_node_click)
+        .with_on_node_toggle(data.clone(), on_tree_node_toggle)
+        .dom()
+        .with_css("width: 200px; margin-right: 10px;")
+}
+
+fn button_dom(data: &RefAny, theme: UiTheme) -> Dom {
+    let mut button =
+        Button::create("Click me!").with_theme(theme);
+    button.set_on_click(data.clone(), on_button_click);
+    spaced(button.dom())
+}
+
+fn checkbox_dom(
+    data: &RefAny,
+    checked: bool,
+    theme: UiTheme,
+) -> Dom {
+    let mut checkbox =
+        CheckBox::create(checked).with_theme(theme);
+    checkbox.set_on_toggle(data.clone(), on_checkbox_toggle);
+    spaced(checkbox.dom())
+}
+
+fn progress_dom(value: f32, theme: UiTheme) -> Dom {
+    spaced(ProgressBar::create(value).with_theme(theme).dom())
+}
+
+fn text_input_dom(theme: UiTheme) -> Dom {
+    spaced(
+        TextInput::create()
+            .with_placeholder("Enter text here...")
+            .with_theme(theme)
+            .dom(),
+    )
+}
+
+fn color_input_dom() -> Dom {
+    let color = ColorU {
+        r: 100,
+        g: 150,
+        b: 200,
+        a: 255,
+    };
+    spaced(ColorInput::create(color).dom())
+}
+
+fn number_input_dom() -> Dom {
+    spaced(NumberInput::create(42.0).dom())
+}
+
+extern "C" fn layout(
+    mut data: RefAny,
+    _: LayoutCallbackInfo,
+) -> Dom {
+    let showcase = match data.downcast_ref::<WidgetShowcase>() {
+        Some(s) => (*s).clone(),
+        None => return Dom::create_body(),
+    };
+
+    let checked = showcase.checkbox_checked;
+    let theme = if checked {
+        UiTheme::Flora
+    } else {
+        UiTheme::Flat
+    };
+
+    let browser = Dom::create_div()
+        .with_css(
+            "display: flex; flex-direction: row; \
+             height: 150px; margin-bottom: 10px;",
+        )
+        .with_child(file_tree(
+            &data,
+            showcase.expanded_nodes,
+            showcase.selected_node,
+        ))
+        .with_child(file_list(&data, showcase.sort_column));
+
+    let content = Dom::create_div()
+        .with_css(
+            "flex-grow: 1; padding: 20px; overflow: auto;",
+        )
+        .with_child(button_dom(&data, theme))
+        .with_child(checkbox_dom(&data, checked, theme))
+        .with_child(progress_dom(
+            showcase.progress_value,
+            theme,
+        ))
+        .with_child(text_input_dom(theme))
+        .with_child(color_input_dom())
+        .with_child(number_input_dom())
+        .with_child(browser);
+
+    Dom::create_body()
+        .with_css(
+            "display: flex; flex-direction: column; \
+             height: 100%; margin: 0; padding: 0;",
+        )
+        .with_child(ribbon(&data, showcase.active_tab))
+        .with_child(content)
+}
+
 extern "C" fn on_tab_click(
     mut data: RefAny,
     _: CallbackInfo,
@@ -266,7 +351,7 @@ extern "C" fn on_tab_click(
     Update::RefreshDom
 }
 
-extern "C" fn toggle_padding(
+extern "C" fn on_button_click(
     mut data: RefAny,
     _: CallbackInfo,
 ) -> Update {
@@ -275,11 +360,81 @@ extern "C" fn toggle_padding(
         None => return Update::DoNothing,
     };
 
-    data.enable_padding = !data.enable_padding;
+    data.progress_value += 10.0;
+    if data.progress_value > 100.0 {
+        data.progress_value = 0.0;
+    }
     Update::RefreshDom
 }
 
-extern "C" fn toggle_padding_checkbox(
+extern "C" fn on_list_row_click(
+    mut data: RefAny,
+    _: CallbackInfo,
+    _: ListViewState,
+    row_index: usize,
+) -> Update {
+    let mut data = match data.downcast_mut::<WidgetShowcase>() {
+        Some(s) => s,
+        None => return Update::DoNothing,
+    };
+
+    data.selected_row = row_index;
+    Update::RefreshDom
+}
+
+extern "C" fn on_tree_node_click(
+    mut data: RefAny,
+    _: CallbackInfo,
+    node_index: usize,
+) -> Update {
+    let mut data = match data.downcast_mut::<WidgetShowcase>() {
+        Some(s) => s,
+        None => return Update::DoNothing,
+    };
+
+    data.selected_node = node_index;
+    data.expanded_nodes ^= 1u32 << node_index;
+    Update::RefreshDom
+}
+
+extern "C" fn on_tree_node_toggle(
+    mut data: RefAny,
+    _: CallbackInfo,
+    node_index: usize,
+    expand: bool,
+) -> Update {
+    if node_index >= 32 {
+        return Update::DoNothing;
+    }
+    let mut data = match data.downcast_mut::<WidgetShowcase>() {
+        Some(s) => s,
+        None => return Update::DoNothing,
+    };
+
+    if expand {
+        data.expanded_nodes |= 1u32 << node_index;
+    } else {
+        data.expanded_nodes &= !(1u32 << node_index);
+    }
+    Update::RefreshDom
+}
+
+extern "C" fn on_list_column_click(
+    mut data: RefAny,
+    _: CallbackInfo,
+    _: ListViewState,
+    column_index: usize,
+) -> Update {
+    let mut data = match data.downcast_mut::<WidgetShowcase>() {
+        Some(s) => s,
+        None => return Update::DoNothing,
+    };
+
+    data.sort_column = column_index;
+    Update::RefreshDom
+}
+
+extern "C" fn on_checkbox_toggle(
     mut data: RefAny,
     _: CallbackInfo,
     state: CheckBoxState,
@@ -289,43 +444,19 @@ extern "C" fn toggle_padding_checkbox(
         None => return Update::DoNothing,
     };
 
-    data.enable_padding = state.checked;
-    Update::RefreshDom
-}
-
-extern "C" fn increase_progress(
-    mut data: RefAny,
-    _: CallbackInfo,
-) -> Update {
-    let mut data = match data.downcast_mut::<WidgetShowcase>() {
-        Some(s) => s,
-        None => return Update::DoNothing,
-    };
-
-    data.progress = (data.progress + 10.0).min(100.0);
-    Update::RefreshDom
-}
-
-extern "C" fn on_dropdown_change(
-    mut data: RefAny,
-    _: CallbackInfo,
-    choice: usize,
-) -> Update {
-    let mut data = match data.downcast_mut::<WidgetShowcase>() {
-        Some(s) => s,
-        None => return Update::DoNothing,
-    };
-
-    data.selected_choice = choice;
+    data.checkbox_checked = state.checked;
     Update::RefreshDom
 }
 
 fn main() {
     let data = RefAny::new(WidgetShowcase {
-        enable_padding: true,
-        progress: 20.0,
-        selected_choice: 0,
         active_tab: 0,
+        progress_value: 25.0,
+        checkbox_checked: false,
+        selected_row: 0,
+        expanded_nodes: (1 << 0) | (1 << 1),
+        selected_node: 2,
+        sort_column: 0,
     });
     let app = App::create(data, AppConfig::create());
     let mut options = WindowCreateOptions::create(layout);
