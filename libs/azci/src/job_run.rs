@@ -974,13 +974,14 @@ fn line_break_in(script: &str, kind: Shell) -> Option<String> {
     shell::commands(script, kind).iter().find(|command| shell::broken_argument(command).is_some()).map(|command| command.program.rsplit('/').next().unwrap_or(&command.program).to_string())
 }
 
-/// The sentence for a step over the memory of a guest: the step, the heap it needs, the crate, and the two ways out. `None` for a
+/// The sentence for a step over the memory of a guest: the step, the heap it needs, the crate, and the two ways out: a native node, or the step
+/// written as a native step (only a command that begins with `@linux` runs from the list of a node). `None` for a
 /// step that fits in a guest.
 pub fn memory_sentence(number: usize, script: &str, kind: Shell, lanes: &LaneModel) -> Option<String> {
     let over = lanes.over_cap(&shell::commands(script, kind));
     let largest = over.iter().max_by_key(|c| c.peak_mb)?;
     Some(format!(
-        "step {number} needs about {} MiB ({}); a wasm guest has {} MiB: it runs on a native node, or allow the program with `{}`",
+        "step {number} needs about {} MiB ({}); a wasm guest has {} MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `{}`",
         largest.peak_mb,
         largest.name,
         lanes.cap_mb,

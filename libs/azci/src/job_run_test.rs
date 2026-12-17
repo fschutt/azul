@@ -435,7 +435,7 @@ jobs:
 ";
 
 fn memory_sentence_of(number: usize) -> String {
-    format!("step {number} needs about 7828 MiB (azul_layout); a wasm guest has 4096 MiB: it runs on a native node, or allow the program with `azci native allow linux cargo`")
+    format!("step {number} needs about 7828 MiB (azul_layout); a wasm guest has 4096 MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `azci native allow linux cargo`")
 }
 
 #[test]

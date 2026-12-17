@@ -1445,7 +1445,7 @@ impl Scheduler<'_> {
                         format!(" (and the job runs on {}, this node is {})", arch_name(job.arch), arch_name(node.arch))
                     };
                     return Some(format!(
-                        "{} is over the {} MiB of a wasm step: it needs the native lane, a node with {} MiB that allows native steps and has the lockdown{arch}, or allow the program with `{}`",
+                        "{} is over the {} MiB of a wasm step: it needs the native lane, a node with {} MiB that allows native steps and has the lockdown{arch}, or the step `@linux cargo ...` once the node ran `{}`",
                         crates.join(", "),
                         lanes.cap_mb,
                         lanes.native_memory_mb,
