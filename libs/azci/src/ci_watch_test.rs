@@ -31,8 +31,11 @@ struct FakeGit {
     refs: RefCell<BTreeMap<String, String>>,
     broken: RefCell<BTreeSet<String>>,
     down: RefCell<bool>,
-    /// The account of each pull request; a missing entry is an author that gh fails to name.
+    /// The account of each pull request; a missing entry gets `fallback`; when that is empty too, gh fails to name the author.
     authors: RefCell<BTreeMap<String, String>>,
+    fallback: RefCell<Option<String>>,
+    owner: RefCell<Option<String>>,
+    login: RefCell<Option<String>>,
     /// The refs that were asked for their author, in order.
     asked: RefCell<Vec<String>>,
 }
@@ -60,9 +63,19 @@ impl Git for FakeGit {
 
     fn author(&self, _remote: &str, reference: &str) -> Result<String, String> {
         self.asked.borrow_mut().push(reference.to_string());
-        self.authors.borrow().get(reference).cloned().ok_or_else(|| "gh: not logged in".to_string())
+        self.authors.borrow().get(reference).cloned().or_else(|| self.fallback.borrow().clone()).ok_or_else(|| "gh: not logged in".to_string())
+    }
+
+    fn owner(&self, _remote: &str) -> Result<String, String> {
+        self.owner.borrow().clone().ok_or_else(|| "the address of origin is not a github.com repository".to_string())
+    }
+
+    fn login(&self) -> Result<String, String> {
+        self.login.borrow().clone().ok_or_else(|| "gh: not logged in".to_string())
     }
 }
+
+static EVERYONE: Accepted = Accepted { any: true, accounts: Vec::new() };
 
 #[derive(Default)]
 struct FakeRuns {
@@ -94,11 +107,24 @@ impl Runs for FakeRuns {
 }
 
 fn watch<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &[] }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE }
 }
 
-fn watch_accepting<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str, accept: &'a [String]) -> Watch<'a> {
+fn watch_accepting<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str, accept: &'a Accepted) -> Watch<'a> {
     Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept }
+}
+
+fn accounts(names: &[&str]) -> Accepted {
+    Accepted { any: false, accounts: names.iter().map(ToString::to_string).collect() }
+}
+
+/// A remote of the owner `owner`, whose pull requests are all opened by `owner` unless a test says otherwise.
+fn owned() -> FakeGit {
+    let git = FakeGit::default();
+    *git.owner.borrow_mut() = Some("owner".to_string());
+    *git.login.borrow_mut() = Some("me".to_string());
+    *git.fallback.borrow_mut() = Some("owner".to_string());
+    git
 }
 
 #[test]
@@ -212,9 +238,9 @@ fn ci_pr_follows_the_pull_requests_and_ci_push_the_branches() {
     git.set("refs/pull/7/head", sha(1));
     let mut state = State::default();
     let w = watch(&git, &runs, "ci:pr");
-    assert!(look(&w, &mut state).unwrap()[0].contains("1 pull requests"));
+    assert!(look(&w, &mut state).unwrap()[1].contains("1 pull requests"));
     git.set("refs/pull/7/head", sha(2));
-    assert!(look(&w, &mut state).unwrap()[0].contains(&format!("ci:pr runs it as run {}", c(1))));
+    assert!(look(&w, &mut state).unwrap()[1].contains(&format!("ci:pr runs it as run {}", c(1))));
 }
 
 #[test]
@@ -315,7 +341,7 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     git(&work, &["commit", "--quiet", "-m", "one"]);
     git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
     let (real, runs) = (RealGit { repo: work.clone() }, FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE };
     let mut state = State::default();
     let first = look(&w, &mut state).unwrap();
     assert!(first[0].contains("1 branches are there"), "{first:?}");
@@ -335,19 +361,26 @@ fn pull(n: usize) -> String {
     format!("refs/pull/{n}/head")
 }
 
-#[test]
-fn fifty_changed_pull_request_heads_start_at_most_two_runs_in_one_look_and_the_rest_are_named_as_waiting() {
-    let (git, runs) = (FakeGit::default(), FakeRuns::default());
-    for n in 1..=50 {
+/// A look at pull requests 1 to `count` that were at `sha(1)` and are at `sha(2)`, with the policy of the accounts given.
+fn changed(git: &FakeGit, runs: &FakeRuns, accept: &Accepted, count: usize) -> (State, Vec<String>) {
+    for n in 1..=count {
         git.set(&pull(n), sha(1));
     }
     let mut state = State::default();
-    let w = watch(&git, &runs, "ci:pr");
+    let w = watch_accepting(git, runs, "ci:pr", accept);
     look(&w, &mut state).unwrap();
-    for n in 1..=50 {
+    for n in 1..=count {
         git.set(&pull(n), sha(2));
     }
     let lines = look(&w, &mut state).unwrap();
+    (state, lines)
+}
+
+#[test]
+fn fifty_changed_pull_request_heads_start_at_most_two_runs_in_one_look_and_the_rest_are_named_as_waiting() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    let accept = accounts(&["owner"]);
+    let (mut state, lines) = changed(&git, &runs, &accept, 50);
     println!("{}", lines.join("\n"));
     assert_eq!(runs.started.borrow().len(), MOST_RUNS_GOING, "two runs in one look");
     assert_eq!(runs.going.borrow().len(), MOST_RUNS_GOING);
@@ -355,22 +388,24 @@ fn fifty_changed_pull_request_heads_start_at_most_two_runs_in_one_look_and_the_r
     assert!(summary.starts_with("waiting for a free place among 2 runs: 48 refs (refs/pull/"), "{summary}");
     assert!(summary.contains(" and 45 more); they are taken at a later look"), "{summary}");
     assert_eq!(lines.len(), MOST_RUNS_GOING + 1, "a line for each run that started and one summary: {lines:?}");
+    assert_eq!(git.asked.borrow().len(), MOST_RUNS_GOING, "the heads that wait are asked when they get a place");
     // the refs that waited are unseen: they are the new commits of the next look
-    let seen = state.seen.as_ref().unwrap();
-    assert_eq!(seen.values().filter(|s| **s == sha(2)).count(), MOST_RUNS_GOING);
+    assert_eq!(state.seen.as_ref().unwrap().values().filter(|s| **s == sha(2)).count(), MOST_RUNS_GOING);
     // while both runs go, a look only tells the summary
-    assert_eq!(look(&w, &mut state).unwrap().len(), 1, "only the summary");
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    assert_eq!(look(&w, &mut state).unwrap().len(), 1);
     assert_eq!(runs.started.borrow().len(), MOST_RUNS_GOING);
 }
 
 #[test]
 fn the_refs_that_waited_are_run_as_the_runs_end_and_two_runs_go_at_most_at_any_time() {
-    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    let (git, runs) = (owned(), FakeRuns::default());
+    let accept = accounts(&["owner"]);
     for n in 1..=9 {
         git.set(&pull(n), sha(1));
     }
     let mut state = State::default();
-    let w = watch(&git, &runs, "ci:pr");
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
     look(&w, &mut state).unwrap();
     for n in 1..=9 {
         git.set(&pull(n), sha(2));
@@ -386,16 +421,18 @@ fn the_refs_that_waited_are_run_as_the_runs_end_and_two_runs_go_at_most_at_any_t
     assert_eq!(looks, 5, "nine refs, two runs at a look");
     assert_eq!(runs.started.borrow().iter().map(|(_, commit)| commit.clone()).collect::<BTreeSet<_>>(), BTreeSet::from([sha(2)]));
     assert!(look(&w, &mut state).unwrap().is_empty(), "every head is seen");
+    assert_eq!(git.asked.borrow().len(), 9, "one question for each head");
 }
 
 #[test]
 fn a_newer_head_replaces_the_run_of_its_ref_inside_the_cap_while_a_new_ref_waits() {
-    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    let (git, runs) = (owned(), FakeRuns::default());
+    let accept = accounts(&["owner"]);
     for n in 1..=3 {
         git.set(&pull(n), sha(1));
     }
     let mut state = State::default();
-    let w = watch(&git, &runs, "ci:pr");
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
     look(&w, &mut state).unwrap();
     git.set(&pull(1), sha(2));
     git.set(&pull(2), sha(2));
@@ -424,67 +461,120 @@ fn a_ref_name_with_a_colon_or_another_name_that_git_refuses_is_skipped() {
 }
 
 #[test]
-fn the_pull_requests_of_the_accounts_that_are_named_run_and_the_others_are_said_once() {
-    let (git, runs) = (FakeGit::default(), FakeRuns::default());
-    for n in 1..=3 {
-        git.set(&pull(n), sha(1));
-    }
-    git.authors.borrow_mut().extend([(pull(1), "alice".to_string()), (pull(2), "mallory".to_string()), (pull(3), "Bob".to_string())]);
-    let accept = vec!["ALICE".to_string(), "bob".to_string()];
-    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
-    let mut state = State::default();
-    look(&w, &mut state).unwrap();
-    for n in 1..=3 {
-        git.set(&pull(n), sha(2));
-    }
-    let lines = look(&w, &mut state).unwrap();
+fn the_owner_and_the_own_login_run_by_default_and_a_stranger_is_refused_in_one_line() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    git.authors.borrow_mut().extend([(pull(1), "stranger".to_string()), (pull(2), "owner".to_string()), (pull(3), "ME".to_string())]);
+    let (accept, start) = accepted(&[], false, "origin", &git);
+    assert_eq!(accept, accounts(&["owner", "me"]));
+    assert_eq!(start, ["pull requests of owner, me run here"]);
+    let (mut state, lines) = changed(&git, &runs, &accept, 3);
     println!("{}", lines.join("\n"));
-    assert_eq!(runs.started.borrow().len(), 2, "alice and Bob run, the account of the third is left out");
-    let said = lines.iter().find(|l| l.starts_with("refs/pull/2/head")).unwrap();
-    assert_eq!(said, &format!("refs/pull/2/head: {} is by mallory, who is not one of the accounts of --accept (ALICE, bob): not run", short(&sha(2))));
-    // each head is asked once: the next look leaves the three alone
+    assert_eq!(runs.started.borrow().len(), 2, "the owner and the own login run, whatever the case of a name is");
+    assert_eq!(lines[0], format!("refs/pull/1/head: {} is by stranger, who is not one of owner, me: not run (--accept stranger adds the account)", short(&sha(2))));
+    assert_eq!(lines.len(), 3);
+    // a refused head is asked once and stays refused: the next looks leave it alone
     let asked = git.asked.borrow().len();
     assert_eq!(asked, 3);
-    assert!(look(&w, &mut state).unwrap().is_empty());
-    assert_eq!(git.asked.borrow().len(), asked, "a head that was judged stays judged");
-    // a newer head of the same pull request is asked again
-    git.set(&pull(2), sha(3));
     runs.going.borrow_mut().clear();
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    assert!(look(&w, &mut state).unwrap().is_empty());
+    assert!(look(&w, &mut state).unwrap().is_empty());
+    assert_eq!(git.asked.borrow().len(), asked);
+    // a newer head of the same pull request is asked again
+    git.set(&pull(1), sha(3));
     look(&w, &mut state).unwrap();
     assert_eq!(git.asked.borrow().len(), asked + 1);
 }
 
 #[test]
-fn every_account_runs_when_accept_is_left_out_and_gh_stays_unasked() {
+fn accept_adds_accounts_to_the_owner_and_the_own_login() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    git.authors.borrow_mut().extend([(pull(1), "mallory".to_string()), (pull(2), "carol".to_string())]);
+    let (accept, start) = accepted(&["Mallory".to_string(), "OWNER".to_string()], false, "origin", &git);
+    assert_eq!(accept, accounts(&["owner", "me", "Mallory"]), "a name that is there twice is kept once");
+    assert_eq!(start, ["pull requests of owner, me, Mallory run here"]);
+    let (_, lines) = changed(&git, &runs, &accept, 2);
+    assert_eq!(runs.started.borrow().len(), 1, "mallory runs and carol stays out");
+    assert!(lines.iter().any(|l| l.starts_with("refs/pull/2/head: ") && l.contains("is by carol, who is not one of owner, me, Mallory")), "{lines:?}");
+}
+
+#[test]
+fn any_runs_the_pull_requests_of_every_account_and_says_so_at_the_start_of_each_look() {
     let (git, runs) = (FakeGit::default(), FakeRuns::default());
-    git.set(&pull(1), sha(1));
+    let (accept, start) = accepted(&[], true, "origin", &git);
+    assert!(accept.any && start.is_empty(), "gh stays unasked in this mode");
+    for n in 1..=2 {
+        git.set(&pull(n), sha(1));
+    }
     let mut state = State::default();
-    let w = watch(&git, &runs, "ci:pr");
-    look(&w, &mut state).unwrap();
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    let first = look(&w, &mut state).unwrap();
+    assert_eq!(first[0], "pull requests of every account run here");
     git.set(&pull(1), sha(2));
-    look(&w, &mut state).unwrap();
-    assert_eq!(runs.started.borrow().len(), 1);
+    git.set(&pull(2), sha(2));
+    let lines = look(&w, &mut state).unwrap();
+    assert_eq!(lines[0], "pull requests of every account run here");
+    assert_eq!(lines.len(), 3, "the line and one line for each run: {lines:?}");
+    assert_eq!(runs.started.borrow().len(), 2);
     assert!(git.asked.borrow().is_empty());
+    assert_eq!(look(&w, &mut state).unwrap(), ["pull requests of every account run here"], "the line comes with every look");
+    // a watch of branches leaves the accounts empty
+    let (push, _) = parse(&words("ci:push")).unwrap();
+    let (none, lines) = policy(&push, &git);
+    assert_eq!((none, lines), (Accepted::default(), Vec::new()));
+}
+
+#[test]
+fn a_login_that_gh_fails_to_name_leaves_the_owner_alone_and_an_unknown_owner_is_told() {
+    let git = owned();
+    *git.login.borrow_mut() = None;
+    let (accept, start) = accepted(&[], false, "origin", &git);
+    assert_eq!(accept, accounts(&["owner"]));
+    assert_eq!(start, ["your own account is unknown (gh: not logged in): the pull requests of the owner of the repository run", "pull requests of owner run here"]);
+    let git = owned();
+    *git.owner.borrow_mut() = None;
+    let (accept, start) = accepted(&["carol".to_string()], false, "origin", &git);
+    assert_eq!(accept, accounts(&["me", "carol"]));
+    assert_eq!(start[0], "the owner of origin is unknown (the address of origin is not a github.com repository)");
+    assert_eq!(start[1], "pull requests of me, carol run here");
+    let bare = FakeGit::default();
+    let (accept, start) = accepted(&[], false, "origin", &bare);
+    assert!(accept.accounts.is_empty());
+    assert_eq!(start.last().unwrap(), "the pull requests of no account run: --accept ACCOUNTS names accounts");
+}
+
+#[test]
+fn an_answer_of_gh_is_kept_with_its_head_in_the_file_and_asked_for_once() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    git.broken.borrow_mut().insert(pull(1));
+    let accept = accounts(&["owner"]);
+    let (state, lines) = changed(&git, &runs, &accept, 2);
+    assert!(lines.iter().any(|l| l.contains("fetch failed")), "{lines:?}");
+    assert_eq!(git.asked.borrow().len(), 2);
+    assert_eq!(state.authors[&pull(1)], (sha(2), "owner".to_string()));
+    // the file keeps the answers: a watcher that starts again asks only for heads that are new
+    let mut again = State::parse(&state.to_text());
+    assert_eq!(again, state);
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    let lines = look(&w, &mut again).unwrap();
+    assert!(lines.iter().any(|l| l.contains("fetch failed")), "the head that failed is tried again: {lines:?}");
+    assert_eq!(git.asked.borrow().len(), 2, "and its author is known");
+    // a pull request that is gone leaves the file
+    git.refs.borrow_mut().remove(&pull(2));
+    look(&w, &mut again).unwrap();
+    assert!(!again.authors.contains_key(&pull(2)));
 }
 
 #[test]
 fn an_author_that_gh_fails_to_name_is_asked_again_at_the_next_look_in_one_line() {
     let (git, runs) = (FakeGit::default(), FakeRuns::default());
-    for n in 1..=4 {
-        git.set(&pull(n), sha(1));
-    }
-    let accept = vec!["alice".to_string()];
-    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
-    let mut state = State::default();
-    look(&w, &mut state).unwrap();
-    for n in 1..=4 {
-        git.set(&pull(n), sha(2));
-    }
-    let lines = look(&w, &mut state).unwrap();
+    let accept = accounts(&["owner"]);
+    let (mut state, lines) = changed(&git, &runs, &accept, 4);
     assert_eq!(lines.len(), 1, "one line for four pull requests: {lines:?}");
     assert_eq!(lines[0], "the author is unknown (gh: not logged in): 4 pull requests (refs/pull/1/head, refs/pull/2/head, refs/pull/3/head and 1 more); they are asked again at the next look");
     assert!(runs.started.borrow().is_empty());
-    git.authors.borrow_mut().extend((1..=4).map(|n| (pull(n), "alice".to_string())));
+    git.authors.borrow_mut().extend((1..=4).map(|n| (pull(n), "owner".to_string())));
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
     let lines = look(&w, &mut state).unwrap();
     assert_eq!(runs.started.borrow().len(), MOST_RUNS_GOING, "the author is known, the cap holds: {lines:?}");
 }
@@ -492,41 +582,40 @@ fn an_author_that_gh_fails_to_name_is_asked_again_at_the_next_look_in_one_line()
 #[test]
 fn a_look_asks_gh_for_ten_authors_at_most_and_the_rest_wait_for_the_next_look() {
     let (git, runs) = (FakeGit::default(), FakeRuns::default());
-    for n in 1..=25 {
-        git.set(&pull(n), sha(1));
-        git.authors.borrow_mut().insert(pull(n), "stranger".to_string());
-    }
-    let accept = vec!["alice".to_string()];
-    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
-    let mut state = State::default();
-    look(&w, &mut state).unwrap();
-    for n in 1..=25 {
-        git.set(&pull(n), sha(2));
-    }
-    let lines = look(&w, &mut state).unwrap();
+    *git.fallback.borrow_mut() = Some("stranger".to_string());
+    let accept = accounts(&["owner"]);
+    let (mut state, lines) = changed(&git, &runs, &accept, 25);
     assert_eq!(git.asked.borrow().len(), MOST_AUTHOR_ASKS);
+    assert_eq!(lines.iter().filter(|l| l.contains("is by stranger")).count(), MOST_AUTHOR_ASKS);
     let summary = lines.last().unwrap();
     assert!(summary.starts_with("waiting for the question of their author, 10 for each look: 15 pull requests ("), "{summary}");
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
     look(&w, &mut state).unwrap();
     assert_eq!(git.asked.borrow().len(), 2 * MOST_AUTHOR_ASKS);
     look(&w, &mut state).unwrap();
     assert_eq!(git.asked.borrow().len(), 25, "every head is asked in the end");
     assert!(look(&w, &mut state).unwrap().is_empty());
+    assert!(runs.started.borrow().is_empty());
 }
 
 #[test]
-fn accept_is_a_list_of_accounts_for_pull_requests_and_the_service_keeps_it() {
+fn accept_is_a_list_of_accounts_or_any_for_pull_requests_and_the_service_keeps_it() {
     let (arguments, notes) = parse(&words("ci:pr --accept alice,Bob --accept carol,ALICE,")).unwrap();
     assert_eq!(arguments.accept, ["alice", "Bob", "carol"], "a name that is there twice is kept once");
-    assert!(notes.is_empty());
+    assert!(!arguments.any && notes.is_empty());
     let store = Store { root: PathBuf::from("/s") };
     let unit = unit_of(&arguments, Path::new("/work/azul"), Path::new("/bin/azci"), &store, Path::new("/n"));
     assert_eq!(unit.args[..6], ["__ci-watch", "ci:pr", "--remote", "origin", "--every", "60"]);
     assert_eq!(unit.args[6..], ["--accept", "alice,Bob,carol"]);
     let (again, _) = parse(&unit.args[1..]).unwrap();
-    assert_eq!(again.accept, arguments.accept, "the service reads what the command wrote");
+    assert_eq!(again, arguments, "the service reads what the command wrote");
+    let (open, _) = parse(&words("ci:pr --accept ANY")).unwrap();
+    assert!(open.any && open.accept.is_empty());
+    let unit = unit_of(&open, Path::new("/work/azul"), Path::new("/bin/azci"), &store, Path::new("/n"));
+    assert_eq!(unit.args[6..], ["--accept", "any"]);
+    assert_eq!(parse(&unit.args[1..]).unwrap().0, open);
     let (plain, _) = parse(&words("ci:pr")).unwrap();
-    assert!(plain.accept.is_empty());
+    assert!(plain.accept.is_empty() && !plain.any);
     assert!(!unit_of(&plain, Path::new("/work/azul"), Path::new("/bin/azci"), &store, Path::new("/n")).args.contains(&"--accept".to_string()));
 }
 
@@ -537,14 +626,16 @@ fn accept_names_real_accounts_for_ci_pr_and_is_capped() {
         let why = parse(&["ci:pr".to_string(), "--accept".to_string(), bad.to_string()]).unwrap_err();
         assert!(why.starts_with("--accept"), "{why}");
     }
-    assert!(parse(&words("ci:pr --accept ,")).unwrap_err().contains("needs the name of an account"));
+    assert!(parse(&words("ci:pr --accept ,")).unwrap_err().contains("needs the name of an account, or any"));
     assert!(parse(&words("ci:pr --accept")).unwrap_err().contains("needs a value"));
     for fine in ["alice", "a-b_c", "dependabot[bot]", "app/dependabot"] {
         assert!(parse(&["ci:pr".to_string(), "--accept".to_string(), fine.to_string()]).is_ok(), "{fine}");
     }
-    let why = parse(&words("ci:push --accept alice")).unwrap_err();
-    assert_eq!(why, "--accept limits the pull requests that run: name ci:pr");
+    assert_eq!(parse(&words("ci:push --accept alice")).unwrap_err(), "--accept chooses the pull requests that run: name ci:pr");
+    assert_eq!(parse(&words("ci:push --accept any")).unwrap_err(), "--accept chooses the pull requests that run: name ci:pr");
     assert!(parse(&words("--accept alice")).is_err(), "the default word is ci:push");
+    assert!(parse(&words("ci:pr --accept any,alice")).unwrap_err().contains("leave the names of accounts out"));
+    assert!(parse(&words("ci:pr --accept any --accept alice")).is_err());
     let many: Vec<String> = (0..60).map(|n| format!("user{n}")).collect();
     let (arguments, notes) = parse(&["ci:pr".to_string(), "--accept".to_string(), many.join(",")]).unwrap();
     assert_eq!(arguments.accept.len(), MOST_ACCOUNTS);

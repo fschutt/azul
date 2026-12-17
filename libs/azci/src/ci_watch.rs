@@ -3,9 +3,10 @@
 //! The watcher asks the remote for its branches (`ci:push`) or its pull requests (`ci:pr`) with `git ls-remote`, a call over the git
 //! transport. A ref that has a new commit gets a run of `azci run` for that commit. The run that still goes for the commit that the ref
 //! held is stopped first. At most [`MOST_RUNS_GOING`] runs go at once: a ref that is new while they go waits, stays unseen and is taken
-//! at a later look. With `--accept ACCOUNT` a pull request runs when its author is one of the accounts: the watcher asks `gh` once for
-//! the author of a head that is new, and at most [`MOST_AUTHOR_ASKS`] times in one look. The first look only notes what is there: the
-//! commits that exist when the watch starts stay unrun.
+//! at a later look. A pull request runs when its author is the owner of the repository, the account that `gh` is logged in with, or an
+//! account that `--accept ACCOUNTS` adds; `--accept any` runs the pull requests of every account. The watcher asks `gh` once for the
+//! author of a head that is new, keeps the answer with the head, and asks at most [`MOST_AUTHOR_ASKS`] times in one look. The first
+//! look only notes what is there: the commits that exist when the watch starts stay unrun.
 //!
 //! `azci run ci:push --on-push` installs a user service for itself (a systemd unit, a launchd agent or a scheduled task) and says so in one line;
 //! the service runs the hidden `__ci-watch`. `--once` looks once and starts the runs that are due, and `--remove` takes the service
@@ -50,6 +51,8 @@ pub struct State {
     /// The refs and their commits at the last look. `None` before the first look.
     pub seen: Option<BTreeMap<String, String>>,
     pub active: BTreeMap<String, Active>,
+    /// The account that opened each pull request, with the head it was asked for: a head is asked once.
+    pub authors: BTreeMap<String, (String, String)>,
 }
 
 impl State {
@@ -63,6 +66,9 @@ impl State {
         }
         for (name, active) in &self.active {
             out.push_str(&format!("run\t{name}\t{}\t{}\n", active.sha, active.run));
+        }
+        for (name, (sha, login)) in &self.authors {
+            out.push_str(&format!("author\t{name}\t{sha}\t{login}\n"));
         }
         out
     }
@@ -80,6 +86,9 @@ impl State {
                     if let Ok(run) = run.parse() {
                         state.active.insert((*name).to_string(), Active { sha: (*sha).to_string(), run });
                     }
+                }
+                ["author", name, sha, login] if state.authors.len() < MOST_REFS => {
+                    state.authors.insert((*name).to_string(), ((*sha).to_string(), (*login).to_string()));
                 }
                 _ => {}
             }
@@ -141,6 +150,10 @@ pub trait Git {
     fn fetch(&self, remote: &str, reference: &str) -> Result<String, String>;
     /// The account that opened the pull request of a ref `refs/pull/N/head`.
     fn author(&self, remote: &str, reference: &str) -> Result<String, String>;
+    /// The account that owns the repository of the remote.
+    fn owner(&self, remote: &str) -> Result<String, String>;
+    /// The account that `gh` is logged in with.
+    fn login(&self) -> Result<String, String>;
 }
 
 /// What starts and stops the runs.
@@ -158,8 +171,53 @@ pub struct Watch<'a> {
     pub word: String,
     pub git: &'a dyn Git,
     pub runs: &'a dyn Runs,
-    /// The accounts whose pull requests run; empty: every pull request runs.
-    pub accept: &'a [String],
+    pub accept: &'a Accepted,
+}
+
+/// Whose pull requests run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Accepted {
+    /// `--accept any`: the pull requests of every account run.
+    pub any: bool,
+    /// The accounts that run otherwise: the owner of the repository, the login of `gh` and the accounts of `--accept`.
+    pub accounts: Vec<String>,
+}
+
+fn push_account(list: &mut Vec<String>, name: &str) {
+    if !list.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+        list.push(name.to_string());
+    }
+}
+
+/// The accounts whose pull requests run, and the lines to say when the watcher starts. The owner comes from the address of the remote,
+/// the login from one call of `gh`; a login that `gh` fails to name leaves the owner alone, told in one line.
+pub fn accepted(extra: &[String], any: bool, remote: &str, git: &dyn Git) -> (Accepted, Vec<String>) {
+    if any {
+        return (Accepted { any: true, accounts: Vec::new() }, Vec::new());
+    }
+    let mut lines = Vec::new();
+    let mut accounts = Vec::new();
+    let owner = git.owner(remote);
+    match &owner {
+        Ok(name) => push_account(&mut accounts, name),
+        Err(why) => lines.push(format!("the owner of {remote} is unknown ({why})")),
+    }
+    match git.login() {
+        Ok(name) => push_account(&mut accounts, &name),
+        Err(why) => lines.push(format!(
+            "your own account is unknown ({why}): {}",
+            if owner.is_ok() { "the pull requests of the owner of the repository run" } else { "the pull requests of the accounts of --accept run" }
+        )),
+    }
+    for name in extra {
+        push_account(&mut accounts, name);
+    }
+    if accounts.is_empty() {
+        lines.push("the pull requests of no account run: --accept ACCOUNTS names accounts".to_string());
+    } else {
+        lines.push(format!("pull requests of {} run here", accounts.join(", ")));
+    }
+    (Accepted { any: false, accounts }, lines)
 }
 
 fn short(sha: &str) -> &str {
@@ -192,6 +250,9 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     let answer = watch.git.ls_remote(&watch.remote, pull_requests).map_err(|why| format!("{}: {why}\nNext: check the remote with `git ls-remote {}`", watch.remote, watch.remote))?;
     let current = parse_refs(&answer, pull_requests);
     let mut lines = Vec::new();
+    if pull_requests && watch.accept.any {
+        lines.push("pull requests of every account run here".to_string());
+    }
     let Some(before) = state.seen.clone() else {
         lines.push(format!("{}: {} {} are there; a new commit on one of them runs {}", watch.remote, current.len(), if pull_requests { "pull requests" } else { "branches" }, watch.word));
         state.seen = Some(current);
@@ -215,26 +276,36 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             waiting.push(reference);
             continue;
         }
-        if pull_requests && !watch.accept.is_empty() {
-            if asked >= MOST_AUTHOR_ASKS {
-                unasked.push(reference);
-                continue;
-            }
-            asked += 1;
-            match watch.git.author(&watch.remote, reference) {
-                Ok(author) if watch.accept.iter().any(|name| name.eq_ignore_ascii_case(&author)) => {}
-                Ok(author) => {
-                    lines.push(format!("{reference}: {} is by {author}, who is not one of the accounts of --accept ({}): not run", short(sha), watch.accept.join(", ")));
-                    seen.insert(reference.clone(), sha.clone());
-                    continue;
-                }
-                Err(why) => {
-                    if unknown.is_empty() {
-                        unknown_why = why;
+        if pull_requests && !watch.accept.any {
+            // the answer for a head is kept with it: one call of gh for each head
+            let known = state.authors.get(reference).filter(|(head, _)| head == sha).map(|(_, login)| login.clone());
+            let author = match known {
+                Some(login) => login,
+                None => {
+                    if asked >= MOST_AUTHOR_ASKS {
+                        unasked.push(reference);
+                        continue;
                     }
-                    unknown.push(reference);
-                    continue;
+                    asked += 1;
+                    match watch.git.author(&watch.remote, reference) {
+                        Ok(login) => {
+                            state.authors.insert(reference.clone(), (sha.clone(), login.clone()));
+                            login
+                        }
+                        Err(why) => {
+                            if unknown.is_empty() {
+                                unknown_why = why;
+                            }
+                            unknown.push(reference);
+                            continue;
+                        }
+                    }
                 }
+            };
+            if !watch.accept.accounts.iter().any(|name| name.eq_ignore_ascii_case(&author)) {
+                lines.push(format!("{reference}: {} is by {author}, who is not one of {}: not run (--accept {author} adds the account)", short(sha), watch.accept.accounts.join(", ")));
+                seen.insert(reference.clone(), sha.clone());
+                continue;
             }
         }
         let fetched = match watch.git.fetch(&watch.remote, reference) {
@@ -272,6 +343,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         }
         seen.remove(&reference);
     }
+    state.authors.retain(|name, (head, _)| current.get(name) == Some(head));
     state.seen = Some(seen);
     Ok(lines)
 }
@@ -307,22 +379,43 @@ impl Git for RealGit {
 
     fn author(&self, remote: &str, reference: &str) -> Result<String, String> {
         let number = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).ok_or_else(|| format!("{reference} is not a pull request"))?;
-        let url = self.git(&["remote", "get-url", "--", remote])?;
-        let repository = github_repository(&url).ok_or_else(|| format!("the address of {remote} ({url}) is not a github.com repository, and --accept asks GitHub for the author"))?;
-        let out = Command::new("gh")
-            .args(["pr", "view", number, "--repo", &repository, "--json", "author", "--jq", ".author.login"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("gh: {e}; install the GitHub command line and log in with `gh auth login`"))?;
-        if !out.status.success() {
-            return Err(format!("gh: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("failed")));
-        }
-        let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if login.is_empty() || login.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(format!("gh named no account for pull request {number}"));
-        }
-        Ok(login)
+        let repository = self.repository(remote)?;
+        gh_account(&["pr", "view", number, "--repo", &repository, "--json", "author", "--jq", ".author.login"])
     }
+
+    fn owner(&self, remote: &str) -> Result<String, String> {
+        let repository = self.repository(remote)?;
+        repository.split_once('/').map(|(owner, _)| owner.to_string()).ok_or_else(|| format!("{repository} has no owner"))
+    }
+
+    fn login(&self) -> Result<String, String> {
+        gh_account(&["api", "user", "--jq", ".login"])
+    }
+}
+
+impl RealGit {
+    /// `OWNER/NAME` of the remote; the question of the author goes to GitHub, so the address is a github.com one.
+    fn repository(&self, remote: &str) -> Result<String, String> {
+        let url = self.git(&["remote", "get-url", "--", remote])?;
+        github_repository(&url).ok_or_else(|| format!("the address of {remote} ({url}) is not a github.com repository: --accept any runs the pull requests of every account without the question of the author"))
+    }
+}
+
+/// The account that one call of `gh` names.
+fn gh_account(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("gh")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("gh: {e}; install the GitHub command line and log in with `gh auth login`"))?;
+    if !out.status.success() {
+        return Err(format!("gh: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("failed")));
+    }
+    let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !account_is_fine(&login) {
+        return Err(format!("gh named {login:?}, which is not the name of an account"));
+    }
+    Ok(login)
 }
 
 /// `OWNER/NAME` of a remote address on github.com: `https://github.com/o/n(.git)`, `git@github.com:o/n(.git)` or `ssh://git@github.com/o/n`.
@@ -398,14 +491,16 @@ pub struct Arguments {
     pub every: u64,
     pub once: bool,
     pub remove: bool,
-    /// `--accept`: the accounts whose pull requests run; empty: every pull request runs.
+    /// `--accept ACCOUNTS`: accounts that run besides the owner of the repository and the login of `gh`.
     pub accept: Vec<String>,
+    /// `--accept any`: the pull requests of every account run.
+    pub any: bool,
     /// The options of `ci run` that the runs get.
     pub extra: Vec<String>,
 }
 
 pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
-    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), extra: Vec::new() };
+    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new() };
     let mut notes = Vec::new();
     let mut named = false;
     let mut it = args.iter();
@@ -435,6 +530,10 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
             "--accept" => {
                 let text = value("--accept")?;
                 for account in text.split(',').map(str::trim).filter(|account| !account.is_empty()) {
+                    if account.eq_ignore_ascii_case("any") {
+                        out.any = true;
+                        continue;
+                    }
                     if !account_is_fine(account) {
                         return Err(format!("--accept {account:?}: the name of an account on GitHub (letters, digits, - _ [ ] /)"));
                     }
@@ -446,8 +545,8 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                         out.accept.push(account.to_string());
                     }
                 }
-                if out.accept.is_empty() {
-                    return Err("--accept needs the name of an account".to_string());
+                if out.accept.is_empty() && !out.any {
+                    return Err("--accept needs the name of an account, or any".to_string());
                 }
             }
             "--once" => out.once = true,
@@ -466,8 +565,11 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     if out.once && out.remove {
         return Err("--once and --remove exclude each other".to_string());
     }
-    if !out.accept.is_empty() && ci_files::event_of(&out.word).is_ok_and(|event| event == "push") {
-        return Err("--accept limits the pull requests that run: name ci:pr".to_string());
+    if out.any && !out.accept.is_empty() {
+        return Err("--accept any runs the pull requests of every account: leave the names of accounts out".to_string());
+    }
+    if (out.any || !out.accept.is_empty()) && ci_files::event_of(&out.word).is_ok_and(|event| event == "push") {
+        return Err("--accept chooses the pull requests that run: name ci:pr".to_string());
     }
     Ok((out, notes))
 }
@@ -488,7 +590,9 @@ pub fn state_file(store: &Store, repo: &Path, remote: &str, word: &str) -> PathB
 /// The unit of the service of this watch.
 pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, node_dir: &Path) -> Unit {
     let mut args = vec!["__ci-watch".to_string(), arguments.word.clone(), "--remote".to_string(), arguments.remote.clone(), "--every".to_string(), arguments.every.to_string()];
-    if !arguments.accept.is_empty() {
+    if arguments.any {
+        args.extend(["--accept".to_string(), "any".to_string()]);
+    } else if !arguments.accept.is_empty() {
         args.extend(["--accept".to_string(), arguments.accept.join(",")]);
     }
     args.extend(arguments.extra.iter().cloned());
@@ -551,10 +655,24 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
+/// The accounts of a watch of pull requests, asked once when the watcher starts, and the lines that say who runs. A watch of branches
+/// answers the default `Accepted`.
+pub fn policy(arguments: &Arguments, git: &dyn Git) -> (Accepted, Vec<String>) {
+    if ci_files::event_of(&arguments.word).is_ok_and(|event| event == "pull_request") {
+        accepted(&arguments.accept, arguments.any, &arguments.remote, git)
+    } else {
+        (Accepted::default(), Vec::new())
+    }
+}
+
 fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result<u8, String> {
     let git = RealGit { repo: repo.to_path_buf() };
     let runs = RealRuns { exe: exe.to_path_buf(), repo: repo.to_path_buf(), store: store.clone(), extra: arguments.extra.clone() };
-    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &arguments.accept };
+    let (accept, start) = policy(arguments, &git);
+    for line in start {
+        crate::say(&line);
+    }
+    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept };
     let file = state_file(store, repo, &arguments.remote, &arguments.word);
     let mut state = State::load(&file);
     let lines = look(&watch, &mut state)?;
@@ -572,7 +690,11 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let git = RealGit { repo: repo.clone() };
     let runs = RealRuns { exe, repo: repo.clone(), store: store.clone(), extra: arguments.extra.clone() };
-    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &arguments.accept };
+    let (accept, start) = policy(&arguments, &git);
+    for line in start {
+        crate::say(&line);
+    }
+    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept };
     let file = state_file(store, &repo, &arguments.remote, &arguments.word);
     let mut last_failure = String::new();
     loop {
