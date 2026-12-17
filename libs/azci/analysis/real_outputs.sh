@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # The real output of the commands the site and the docs show, on a fixed sample, on one CI runner. CI runners only.
 #   bash libs/azci/analysis/real_outputs.sh <AzCI>
+# The node takes the program with the record that the release key signed: AZCI_TEST_RELEASE_KEY names the folder of the test key of this run
+# (`bash libs/azci/release-record.sh key DIR`), and <AzCI> was built with AZCI_RELEASE_PUBLIC_KEY="$(cat DIR/release.pub)".
 # One file for each command in target/out/real/: its first line is the command, then the output, then `exit N`. The node is
 # an sshd of this runner on the loopback (a real ssh node, not a made-up one); the network of `plan` is the made-up file
 # written below. Everything is under the runner's own folder or target/out.
 set -u
+test -f "${AZCI_TEST_RELEASE_KEY:-}/release.secret" || { echo "R refuses: AZCI_TEST_RELEASE_KEY names the folder of a test release key: bash libs/azci/release-record.sh key DIR"; exit 1; }
 AZCI=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 HERE="$PWD"
 OUT="$HERE/target/out/real"
@@ -88,7 +91,10 @@ cat "$W/key.pub" >> ~/.ssh/authorized_keys
 chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
 sudo -n systemctl start ssh
 sudo -n /usr/sbin/sshd -p 2411
-block node-add "$HERE" node add "$(id -un)@127.0.0.1:2411" --key "$W/key" --name example-node --binary "$AZCI"
+# a copy of the program gets the record of the test key; the node takes the copy
+cp "$AZCI" "$W/azci-node"
+bash libs/azci/release-record.sh sign --key "$AZCI_TEST_RELEASE_KEY" "$W/azci-node" || { echo "R refuses: the record of the node program failed"; exit 1; }
+block node-add "$HERE" node add "$(id -un)@127.0.0.1:2411" --key "$W/key" --name example-node --binary "$W/azci-node"
 block node-ls "$HERE" node ls
 block plan-real-node "$HERE" plan --seconds 60 -- 'echo hello'
 
