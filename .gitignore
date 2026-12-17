@@ -68,6 +68,9 @@ APIKEY.txt
 # The runtime library of the on-device AI (libs/localai-candle) ships in the demo apps and has a workspace and a lock of its own.
 # The lock is tracked so that it is built --locked and read by every supply-chain gate (lockfile_guard.py reads each tracked Cargo.lock).
 !/libs/localai-candle/Cargo.lock
+# The programs of the AzCI tool store (libs/azci-tools/<crate>) have a workspace and a lock of their own; the lock is tracked so that
+# the tool is built --locked and read by lockfile_guard.py.
+!/libs/azci-tools/*/Cargo.lock
 commits.txt
 out-italic.txt
 scripts/gemini_perf_prompt*.md
