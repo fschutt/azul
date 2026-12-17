@@ -204,6 +204,8 @@ pub fn needs_whole_document(cmd: &Command) -> bool {
         cmd,
         Command::Rich(_)
             | Command::Quick(_)
+            | Command::SetTitle(_)
+            | Command::Jump(_)
             | Command::Save
             | Command::ExportPdf
             | Command::ExportMarkdown
@@ -369,6 +371,7 @@ fn remove_page(st: &mut AppState, doc_id: &str) {
     let before = st.open.len();
     st.open.remove(index);
     st.active = docs::active_after_close(before, st.active, index).unwrap_or(0);
+    st.drop_drafts();
     st.sheet_doc = None;
     st.screen = Screen::Editor;
 }

@@ -50,6 +50,11 @@ pub const ABOUT: AzString = AzString::from_const_str("__azwriter_about");
 /// The band of the File tab: where the person is, the title, the buttons, the search line.
 pub const BAND: AzString = AzString::from_const_str("__azwriter_band");
 
+/// The first line of the band: where the caret is, and the field a person types a page, a heading or a line into.
+pub const JUMP_FIELD: AzString = AzString::from_const_str("__azwriter_jump");
+/// The second line of the band: the title of the document, which the person can change.
+pub const TITLE_FIELD: AzString = AzString::from_const_str("__azwriter_title");
+
 /// The frame of the window (azul's `AppFrame`): the sidebar, the ribbon, the text, the status bar.
 pub const FRAME: AzString = AzString::from_const_str("__azwriter_frame");
 /// The sidebar: the open documents, the outline, the pages, the styles; collapsed, the rail.

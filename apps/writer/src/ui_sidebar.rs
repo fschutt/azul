@@ -14,8 +14,8 @@
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
     widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
-        SidebarState, SidebarStatus, SidebarSurface,
+        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
+        SidebarState, SidebarSurface,
     },
 };
 use azul_appkit::{
@@ -77,9 +77,6 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
         if st.view == View::Pages {
             sidebar = sidebar.with_section(pages_section(doc));
         }
-        for status in statuses(st, doc) {
-            sidebar = sidebar.with_status(status);
-        }
     }
     sidebar
 }
@@ -140,17 +137,6 @@ fn pages_section(doc: &model::DocumentModel) -> SidebarSection {
         })
         .collect();
     SidebarSection::create(label("azwriter-pages-title")).with_rows(rows)
-}
-
-/// What the status slot holds: the shown document's save (a pie) and its page count (a badge). The
-/// slot is the app's data: nothing here is the widget's.
-fn statuses(st: &AppState, doc: &model::DocumentModel) -> Vec<SidebarStatus> {
-    let pages = doc.pages.starts_for(doc.doc().block_count()).len();
-    vec![
-        docs_ui::sync_status(st.sync_of(st.active)),
-        SidebarStatus::badge(label("azwriter-status-pages-label"), pages.to_string(), PieTone::Accent)
-            .with_detail(t_args("azwriter-status-pages-detail", &[("pages", Arg::from(pages))])),
-    ]
 }
 
 /// The sentence the notice says when a document's sync pie is pressed: what the state means, and

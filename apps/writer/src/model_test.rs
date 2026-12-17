@@ -82,3 +82,32 @@ fn a_title_is_cut_at_sixty_characters() {
     assert_eq!(doc.title().chars().count(), 60);
     assert!(doc.title().ends_with('\u{2026}'));
 }
+
+#[test]
+fn a_new_title_is_the_text_of_the_first_heading_and_the_rest_of_the_document_stays() {
+    let doc = DocumentModel::from_markdown("id".to_string(), SAMPLE);
+    let next = retitled(doc.doc(), "Annual report").expect("the title changed");
+    assert_eq!(title_of(&next), "Annual report");
+    assert_eq!(next.blocks.as_slice().len(), doc.doc().blocks.as_slice().len(), "no block came or went");
+    assert!(next.to_markdown().as_str().starts_with("# Annual report\n"), "{}", next.to_markdown().as_str());
+    assert!(next.to_markdown().as_str().ends_with("The end.\n"));
+}
+
+#[test]
+fn a_document_with_no_heading_gets_one_at_its_head_for_the_new_title() {
+    let doc = DocumentModel::from_markdown("id".to_string(), "Just a line of text.\n");
+    assert_eq!(doc.title(), "Just a line of text.");
+    let next = retitled(doc.doc(), "My note").expect("the title changed");
+    assert_eq!(title_of(&next), "My note");
+    assert!(matches!(next.blocks.as_slice()[0].kind, RichBlockKind::Heading(1)));
+    assert_eq!(next.blocks.as_slice()[1].get_text().as_str(), "Just a line of text.");
+}
+
+#[test]
+fn an_empty_title_and_the_title_the_document_has_change_nothing() {
+    let doc = DocumentModel::from_markdown("id".to_string(), SAMPLE);
+    assert!(retitled(doc.doc(), "").is_none());
+    assert!(retitled(doc.doc(), "   ").is_none());
+    assert!(retitled(doc.doc(), "Quarterly report").is_none());
+    assert!(retitled(doc.doc(), " Quarterly report \n second line").is_none(), "one line, trimmed");
+}

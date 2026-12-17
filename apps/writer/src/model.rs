@@ -8,7 +8,11 @@
 //! written with `to_markdown` (headings, lists, check items, quotes, code,
 //! tables, rules, page breaks and the alignment of paragraphs and headings round-trip).
 
-use azul::widgets::{RichBlockKind, RichTextDoc, RichTextEditorState};
+use azul::{
+    str::String as AzString,
+    vec::{RichBlockVec, RichRunVec},
+    widgets::{RichBlock, RichBlockKind, RichRun, RichTextDoc, RichTextEditorState},
+};
 
 use crate::{ids, paginate::Pages};
 
@@ -181,6 +185,23 @@ pub fn title_of(doc: &RichTextDoc) -> String {
     } else {
         line
     }
+}
+
+/// `doc` with the title `text`: the text of its first heading changes, and a document with no heading gets one of the first level at its
+/// head. `None` when there is no change to make: the text is empty, or it is the title the document has.
+#[must_use]
+pub fn retitled(doc: &RichTextDoc, text: &str) -> Option<RichTextDoc> {
+    let text = text.lines().next().unwrap_or("").trim();
+    if text.is_empty() || text == title_of(doc) {
+        return None;
+    }
+    let mut blocks = doc.blocks.as_slice().to_vec();
+    match blocks.iter().position(|b| matches!(b.kind, RichBlockKind::Heading(_))) {
+        Some(index) => blocks[index].runs = RichRunVec::from_vec(vec![RichRun::plain(text)]),
+        None => blocks.insert(0, RichBlock::create_text(RichBlockKind::Heading(1), AzString::from(text))),
+    }
+    let next = RichTextDoc::create_from_blocks(RichBlockVec::from_vec(blocks));
+    (next != *doc).then_some(next)
 }
 
 /// A new document id: a v4 UUID from a seed that differs in every process

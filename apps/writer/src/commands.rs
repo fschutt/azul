@@ -19,7 +19,7 @@ use azul_appkit::{docs, flow, ui as kit, FileJob};
 use crate::{
     app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, ZOOM_MAX, ZOOM_MIN},
     model::{self, DocumentModel},
-    paginate, place, storage,
+    jump, paginate, place, storage,
 };
 
 /// A button's click: the command it carries.
@@ -136,6 +136,7 @@ pub fn show_document(st: &mut AppState, doc: DocumentModel) -> bool {
     if let Some(at) = st.open.iter().position(|d| d.id == doc.id) {
         st.open[at] = doc;
         st.active = at;
+        st.drop_drafts();
         st.screen = Screen::Editor;
         return true;
     }
@@ -154,6 +155,7 @@ pub fn show_document(st: &mut AppState, doc: DocumentModel) -> bool {
     let at = docs::insert_at(st.open.len(), st.active);
     st.open.insert(at, doc);
     st.active = at;
+    st.drop_drafts();
     st.sheet_doc = None;
     st.screen = Screen::Editor;
     true
@@ -171,6 +173,7 @@ fn switch_to(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: us
     }
     save_if_dirty(st, info, app);
     st.active = index;
+    st.drop_drafts();
     Update::RefreshDom
 }
 
@@ -427,6 +430,8 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             show_document(st, DocumentModel::untitled(model::new_document_id()));
             Update::RefreshDom
         }
+        Command::SetTitle(text) => set_title(st, info, handle, &text),
+        Command::Jump(text) => jump_to(st, info, &text),
         Command::Switch(index) => switch_to(st, info, handle, index),
         Command::Close(index) => close_at(st, info, handle, index),
         Command::Collab(index, on) => set_collab(st, index, on),
@@ -481,6 +486,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             }
             let removed = st.open.remove(st.active);
             st.active = docs::active_after_close(st.open.len() + 1, st.active, st.active).unwrap_or(0);
+            st.drop_drafts();
             spawn(
                 st,
                 info,
@@ -559,6 +565,38 @@ fn rich_commands(
     Update::RefreshDom
 }
 
+/// Renames the shown document: the text of its first heading is `text` from now on (one undo step). An empty text and the title the
+/// document has leave the title as it is.
+fn set_title(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny, text: &str) -> Update {
+    st.title_draft = None;
+    sync_doc(st, info);
+    let Some(doc) = st.doc_mut() else {
+        return Update::DoNothing;
+    };
+    if let Some(next) = model::retitled(doc.doc(), text) {
+        let _ = doc.editor.replace_doc(*info, next);
+        doc.touch();
+        st.quiet_ticks = 0;
+    }
+    paginate::ensure_when_due(st, info, handle);
+    Update::RefreshDom
+}
+
+/// Scrolls to the page, heading or line that `text` names; a text that names no place says so in the notice line.
+fn jump_to(st: &mut AppState, info: &mut CallbackInfo, text: &str) -> Update {
+    st.jump_draft = None;
+    let Some(doc) = st.doc() else {
+        return Update::DoNothing;
+    };
+    let starts = doc.pages.starts_for(doc.doc().block_count());
+    let block = jump::parse(text).and_then(|wanted| jump::target(doc.doc(), &starts, &wanted));
+    match block {
+        Some(block) => place::scroll_to_block(info, block),
+        None => st.notice = azul_appkit::l10n::t_args("azwriter-jump-nowhere", &[("text", azul_appkit::l10n::Arg::from(text.trim()))]),
+    }
+    Update::RefreshDom
+}
+
 /// Writes the shown document as PDF, Markdown or Word into the data
 /// tree's exports (`writer/exports/<title>.<ext>`), on a Thread.
 fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export) -> Update {
@@ -605,6 +643,7 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     let before = st.open.len();
     st.open.remove(index);
     st.active = docs::active_after_close(before, st.active, index).unwrap_or(0);
+    st.drop_drafts();
     st.sheet_doc = None;
     st.screen = Screen::Editor;
     Update::RefreshDom

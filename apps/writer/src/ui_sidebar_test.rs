@@ -1,5 +1,5 @@
 //! What the sidebar lists: the open documents with their pies and icons, the outline, the pages,
-//! the styles, the rail's quick access and the status slot.
+//! the styles and the rail's quick access.
 
 use std::path::PathBuf;
 
@@ -38,11 +38,11 @@ fn with_nothing_open_the_sidebar_is_the_list_of_open_documents_and_its_new_row_a
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].label.as_str(), "New or open");
     assert_eq!(rows[0].tag, docs::NEW_TAG);
-    assert!(sidebar.statuses.as_slice().is_empty(), "no document: no save to show");
+    assert!(sidebar.statuses.as_slice().is_empty(), "no document: no status");
 }
 
 #[test]
-fn every_open_document_is_a_row_and_only_news_is_marked_on_it() {
+fn every_open_document_is_a_row_with_its_save_as_a_dot_on_its_icon() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
@@ -57,7 +57,8 @@ fn every_open_document_is_a_row_and_only_news_is_marked_on_it() {
     assert_eq!(rows[0].tag, docs::doc_tag(0));
     assert_eq!(rows[1].tag, docs::doc_tag(1));
     assert!(!rows[0].selected && rows[1].selected, "the shown document is the selected row");
-    assert!(!rows[0].has_pie() && !rows[1].has_pie(), "a saved document carries no pie");
+    assert!(rows[0].has_pie() && rows[1].has_pie(), "a saved document carries the green dot on its icon");
+    assert!(rows[0].pie_tone == azul::widgets::PieTone::Good && rows[1].pie_tone == azul::widgets::PieTone::Good);
     assert_eq!(rows[0].collab, SidebarCollab::None, "a document that is not shared carries no invitation");
     assert_eq!(rows[1].collab, SidebarCollab::On, "a shared one carries the people glyph");
     assert_eq!(rows[0].tooltip.as_str(), "Alpha, Saved", "the state stays in the name the rail and a long press say");
@@ -65,7 +66,7 @@ fn every_open_document_is_a_row_and_only_news_is_marked_on_it() {
 }
 
 #[test]
-fn a_document_has_a_pie_only_when_it_has_changes() {
+fn a_document_with_changes_has_a_yellow_dot_and_a_saved_one_a_green_dot() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
@@ -76,9 +77,9 @@ fn a_document_has_a_pie_only_when_it_has_changes() {
     ));
     let sidebar = build(&st, &RefAny::new(()));
     let rows = rows_of(&sidebar, 0);
-    assert!(!rows[0].has_pie(), "saved: nothing to show");
-    assert!(rows[1].has_pie() && rows[1].pie_fraction < 1.0, "unsaved changes are a wedge: {}", rows[1].pie_fraction);
-    assert_eq!(rows[1].tooltip.as_str(), "Typed, Unsaved changes", "and the state is in its name");
+    assert_eq!(rows[0].pie_tone, azul::widgets::PieTone::Good, "saved: green");
+    assert_eq!(rows[1].pie_tone, azul::widgets::PieTone::Warning, "unsaved changes: yellow");
+    assert_eq!(rows[1].tooltip.as_str(), "Typed, Unsaved changes", "and the state is in words under the pointer");
 }
 
 #[test]
@@ -192,15 +193,12 @@ fn with_no_document_the_formatting_quick_access_is_disabled_and_the_view_switch_
 }
 
 #[test]
-fn the_status_slot_holds_the_shown_documents_save_and_its_page_count() {
+fn the_sidebar_has_no_status_slot_the_save_is_a_dot_and_the_page_count_is_not_there() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
-    let statuses = sidebar.statuses.as_slice();
-    assert_eq!(statuses.len(), 2);
-    assert_eq!(statuses[0].text.as_str(), "Saved");
-    assert_eq!(statuses[1].text.as_str(), "1", "one page");
+    assert!(sidebar.statuses.as_slice().is_empty(), "no Sync beside the list and no page count");
 }
 
 #[test]

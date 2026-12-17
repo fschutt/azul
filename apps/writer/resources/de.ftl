@@ -145,16 +145,14 @@ azwriter-word-count = { $words } Wörter, { $characters } Zeichen, { $pages ->
    *[other] { $pages } Seiten
  }
 azwriter-location-documents = Dokumente
+azwriter-title-field = Titel des Dokuments
+azwriter-jump-field = Zu einer Seite, Überschrift oder Zeile springen
+azwriter-jump-nowhere = „{ $text }“ ist keine Stelle im Dokument. Geben Sie eine Seite (3), eine Überschrift (#2 oder #Budget) oder eine Zeile (:40) ein.
 azwriter-sidebar-label = Dokumente, Gliederung und Formatvorlagen
 azwriter-outline-title = Gliederung
 azwriter-outline-more = { $count } weitere Überschriften
 azwriter-pages-title = Seiten
 azwriter-page-row = Seite { $page }
-azwriter-status-pages-label = Seiten
-azwriter-status-pages-detail = { $pages ->
-    [one] Das Dokument hat 1 Seite.
-   *[other] Das Dokument hat { $pages } Seiten.
- }
 azwriter-sheet-show = Anzeigen
 azwriter-sheet-close = Schließen
 azwriter-sheet-export-pdf = Als PDF exportieren

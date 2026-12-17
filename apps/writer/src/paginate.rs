@@ -42,11 +42,11 @@ pub fn content_size() -> (f32, f32) {
 }
 
 /// The font of the paper (the sheet on screen and the print add the ink:
-/// the mode's text colour on screen, black on white in the PDF). AzWriter is
-/// always flora (`start` pins it), whose running text is EB Garamond: named,
-/// so the paginator on its thread (no theme there) measures the face the
-/// sheet shows and the PDF embeds.
-pub const PAPER_TEXT_CSS: &str = "font-family: 'EB Garamond', Georgia, serif;";
+/// the mode's text colour on screen, black on white in the PDF): Calmet UI,
+/// the typeface of every Azlin app, with EB Garamond after it for the
+/// characters Calmet UI lacks. Named, so the paginator on its thread (no
+/// theme there) measures the face the sheet shows and the PDF embeds.
+pub const PAPER_TEXT_CSS: &str = azul_appkit::typeface::DOCUMENT_TEXT_CSS;
 
 /// Where a page starts: the block, and the byte of the block's text the page
 /// begins at (0: the page begins with the whole block).
@@ -317,10 +317,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_paper_is_set_in_floras_garamond() {
-        // flora's running text, named (the paginator's thread has no theme to
+    fn the_paper_is_set_in_calmet_ui_with_garamond_after_it() {
+        // the apps' typeface, named (the paginator's thread has no theme to
         // resolve a role or a generic family by).
-        assert!(PAPER_TEXT_CSS.contains("font-family: 'EB Garamond'"), "{PAPER_TEXT_CSS}");
+        assert!(PAPER_TEXT_CSS.starts_with("font-family: \"Calmet UI\", \"EB Garamond\""), "{PAPER_TEXT_CSS}");
         assert!(!PAPER_TEXT_CSS.contains("sans-serif"));
     }
 

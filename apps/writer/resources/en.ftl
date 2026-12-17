@@ -145,16 +145,14 @@ azwriter-word-count = { $words } words, { $characters } characters, { $pages ->
    *[other] { $pages } pages
  }
 azwriter-location-documents = Documents
+azwriter-title-field = Document title
+azwriter-jump-field = Go to a page, a heading or a line
+azwriter-jump-nowhere = "{ $text }" is not a place in the document. Type a page (3), a heading (#2 or #Budget) or a line (:40).
 azwriter-sidebar-label = Documents, outline and styles
 azwriter-outline-title = Outline
 azwriter-outline-more = { $count } more headings
 azwriter-pages-title = Pages
 azwriter-page-row = Page { $page }
-azwriter-status-pages-label = Pages
-azwriter-status-pages-detail = { $pages ->
-    [one] The document has 1 page.
-   *[other] The document has { $pages } pages.
- }
 azwriter-sheet-show = Show
 azwriter-sheet-close = Close
 azwriter-sheet-export-pdf = Export as PDF

@@ -131,6 +131,8 @@ fn the_commands_that_change_or_write_the_document_wait_for_the_whole_file() {
         Command::SaveCopyWord,
         Command::ExportOf(0, crate::app::Export::Pdf),
         Command::DeleteDocument,
+        // a jump by page or heading asks the pages of the whole file: while it opens, the answer is the notice that says why
+        Command::Jump(String::from("p3")),
     ] {
         assert!(needs_whole_document(&cmd), "{cmd:?}");
     }
@@ -313,4 +315,18 @@ fn the_extensions_the_app_takes_include_the_opendocument_text_files() {
     }
     assert!(!crate::commands::is_word("sheet.ods", b"text"));
     assert!(crate::commands::import_bytes("memo.odt", MEMO_ODT).is_ok(), "the whole file opens on the calling thread too");
+}
+
+#[test]
+fn the_page_that_leaves_the_screen_takes_what_was_typed_for_it_along() {
+    let mut st = state();
+    for id in ["a", "b"] {
+        let mut doc = crate::model::DocumentModel::from_markdown(id.to_string(), &format!("# {id}\n"));
+        doc.saved = doc.markdown();
+        assert!(crate::commands::show_document(&mut st, doc));
+    }
+    st.title_draft = Some(String::from("Draft B"));
+    st.jump_draft = Some(String::from("p3"));
+    remove_page(&mut st, "b");
+    assert_eq!((st.title_draft.clone(), st.jump_draft.clone()), (None, None), "the neighbour is shown: the drafts were not its");
 }

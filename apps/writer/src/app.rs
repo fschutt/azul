@@ -146,6 +146,10 @@ pub struct AppState {
     pub fonts: Option<FontCacheSnapshot>,
     /// What is typed in the band's search line.
     pub find: String,
+    /// What is typed in the band's title line and not yet taken (Enter or leaving the line takes it).
+    pub title_draft: Option<String>,
+    /// What is typed in the band's first line (a page, a heading, a line) and not yet gone to.
+    pub jump_draft: Option<String>,
     /// The match of the last search that the text shows, counted from 0 among the blocks that hold it.
     pub find_at: usize,
     /// The state of the band's search and command bar.
@@ -242,6 +246,8 @@ impl AppState {
             listed: false,
             fonts: None,
             find: String::new(),
+            title_draft: None,
+            jump_draft: None,
             find_at: 0,
             bar: azul_appkit::command_bar::BarState::default(),
             reveal_block: None,
@@ -348,6 +354,13 @@ impl AppState {
         self.open.len() < docs::MAX_OPEN_DOCS
     }
 
+    /// Forgets what is typed in the band's title line and first line and not yet taken: the shown document is another one, and
+    /// the line was typed for the one before (it would otherwise show there, and a leave of the line would rename it).
+    pub fn drop_drafts(&mut self) {
+        self.title_draft = None;
+        self.jump_draft = None;
+    }
+
     /// "Don't Save" in the close question: the documents with changes close without
     /// writing, their files keep what they had. The guard closes the window
     /// right after and judges that close by the DOM rebuilt from this
@@ -395,6 +408,10 @@ pub enum Command {
     OpenBackstage(BackstagePage),
     CloseBackstage,
     NewDocument,
+    /// Renames the shown document: the text of its first heading becomes this.
+    SetTitle(String),
+    /// Goes to the page, heading or line this text names (`crate::jump`).
+    Jump(String),
     /// Shows open document `index`.
     Switch(usize),
     /// Closes open document `index` (saved first when it has changes).

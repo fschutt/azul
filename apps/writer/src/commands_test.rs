@@ -176,3 +176,19 @@ fn the_command_collaboration_with_no_document_open_does_nothing() {
     st.open.clear();
     assert_eq!(toggle_collab(&mut st), Update::DoNothing);
 }
+
+#[test]
+fn what_is_typed_in_the_title_line_or_the_first_line_stays_with_its_document() {
+    let mut st = state();
+    assert!(show_document(&mut st, saved("a", "# Alpha\n")));
+    assert!(show_document(&mut st, saved("b", "# Beta\n")));
+    // a draft typed for the shown document and not yet taken
+    st.title_draft = Some(String::from("Draft B"));
+    st.jump_draft = Some(String::from("p3"));
+    // another document takes the screen: the draft is not its
+    assert!(show_document(&mut st, saved("c", "# Gamma\n")));
+    assert_eq!((st.title_draft.clone(), st.jump_draft.clone()), (None, None), "a new document");
+    st.title_draft = Some(String::from("Draft C"));
+    assert!(show_document(&mut st, saved("a", "# Alpha, read again\n")));
+    assert_eq!(st.title_draft, None, "a document that was open and is shown again");
+}
