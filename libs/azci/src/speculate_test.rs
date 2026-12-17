@@ -141,6 +141,4 @@ fn the_cap_of_a_trace_is_the_default_or_a_value_in_range_and_a_bad_one_is_not_ta
     assert_eq!(most_trace_bytes_for(Some("12")), MOST_TRACE_BYTES, "under the least");
     assert_eq!(most_trace_bytes_for(Some("99999999999999")), MOST_TRACE_BYTES, "over the largest");
     assert_eq!(most_trace_bytes_for(Some("a lot")), MOST_TRACE_BYTES);
-    assert_eq!(size_text(256 << 20), "256 MiB");
-    assert_eq!(size_text(200_000), "195 KiB");
 }

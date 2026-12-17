@@ -1884,16 +1884,6 @@ fn count(n: usize) -> String {
     out
 }
 
-fn bytes_text(bytes: u64) -> String {
-    if bytes >= 1 << 30 {
-        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
-    } else if bytes >= 1 << 20 {
-        format!("{} MiB", bytes >> 20)
-    } else {
-        "0".to_string()
-    }
-}
-
 fn memory_text(mb: u64) -> String {
     if mb == 0 {
         "? GiB".to_string()
@@ -2196,7 +2186,7 @@ impl Plan {
         out.push_str(&self.lanes_text());
         let _ = writeln!(out);
         let name_w = self.nodes.iter().take(limit).map(|n| n.name.chars().count()).max().unwrap_or(0).max(14);
-        let _ = writeln!(out, "{:<name_w$} {:>5}   {:<9} {:<9} {:<8} note", "node", "jobs", "free now", "warm for", "fetch");
+        let _ = writeln!(out, "{:<name_w$} {:>5}   {:<9} {:<9} {:<9} note", "node", "jobs", "free now", "warm for", "fetch");
         let rows = self.per_node();
         for (k, node) in self.nodes.iter().enumerate().take(limit) {
             let (jobs, warm, bytes, _) = rows[k];
@@ -2218,12 +2208,12 @@ impl Plan {
             }
             let _ = writeln!(
                 out,
-                "{:<name_w$} {:>5}   {:<9} {:<9} {:<8} {}",
+                "{:<name_w$} {:>5}   {:<9} {:<9} {:<9} {}",
                 node.name,
                 jobs,
                 format!("{free} of {slots}"),
                 warm,
-                bytes_text(bytes),
+                crate::textfmt::size(bytes),
                 notes.join("; ")
             );
         }

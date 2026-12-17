@@ -80,20 +80,11 @@ impl Swept {
             return None;
         }
         let word = if self.folders == 1 { "job folder" } else { "job folders" };
-        let mut line = format!("removed {} {word} of finished runs, {}", self.folders, size_text(self.bytes));
+        let mut line = format!("removed {} {word} of finished runs, {}", self.folders, crate::textfmt::size(self.bytes));
         if let Some((held, may)) = self.over {
-            line.push_str(&format!("; the folders of finished jobs held {}, the maximum is {} ([jobs] max_mb of ci.toml)", size_text(held), size_text(may)));
+            line.push_str(&format!("; the folders of finished jobs held {}, the maximum is {} ([jobs] max_mb of ci.toml)", crate::textfmt::size(held), crate::textfmt::size(may)));
         }
         Some(line)
-    }
-}
-
-/// `1.1 GiB` or `300 MiB`.
-pub fn size_text(bytes: u64) -> String {
-    if bytes >= 1 << 30 {
-        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
-    } else {
-        format!("{} MiB", bytes >> 20)
     }
 }
 

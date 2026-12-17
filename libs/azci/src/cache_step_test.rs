@@ -121,7 +121,7 @@ fn the_save_line_gives_the_mb_stored_and_the_hit_line_the_mb_restored_as_the_hel
     let saved = save(&first.record, &run, &store, Some(&signer)).unwrap();
     assert!(saved.saved, "{}", saved.line);
     assert!(saved.bytes < 64 << 10, "{}", saved.bytes);
-    assert!(saved.line.contains(&format!(", {} stored, ", megabytes(saved.bytes))), "{}", saved.line);
+    assert!(saved.line.contains(&format!(", {} stored, ", crate::textfmt::size(saved.bytes))), "{}", saved.line);
     fs::remove_dir_all(root.join("gen")).unwrap();
 
     let second = restore(&spec, &run, &store, &trust, &root);

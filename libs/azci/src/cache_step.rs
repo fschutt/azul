@@ -200,10 +200,6 @@ fn credential_name(path: &str) -> bool {
     CREDENTIAL_PREFIXES.iter().any(|p| file.starts_with(p) && !file.ends_with(".pub")) || CREDENTIAL_SUFFIXES.iter().any(|s| file.ends_with(s))
 }
 
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-}
-
 fn short(id: &str) -> &str {
     crate::textfmt::id8(id.split_once('-').map_or(id, |(_, hex)| hex))
 }
@@ -1570,7 +1566,7 @@ pub fn restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dy
                 "azci step-cache: {}: hit (scope {}, {} restored in {:.1} s, saved {})",
                 spec.name,
                 scope.as_str(),
-                megabytes(entry.files.iter().map(|f| f.size).sum()),
+                crate::textfmt::size(entry.files.iter().map(|f| f.size).sum()),
                 started.elapsed().as_secs_f64(),
                 ago(run.now_s.saturating_sub(entry.saved_s))
             );
@@ -1592,7 +1588,7 @@ pub fn would_restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trus
     match lookup(spec, run, store, trust, &deps) {
         Ok((entry, scope)) => (
             true,
-            format!("azci step-cache: {}: would restore (scope {}, {}, saved {})", spec.name, scope.as_str(), megabytes(entry.archive_bytes), ago(run.now_s.saturating_sub(entry.saved_s))),
+            format!("azci step-cache: {}: would restore (scope {}, {}, saved {})", spec.name, scope.as_str(), crate::textfmt::size(entry.archive_bytes), ago(run.now_s.saturating_sub(entry.saved_s))),
         ),
         Err(reason) => (false, miss_line(&spec.name, &reason)),
     }
@@ -1717,7 +1713,7 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
     }
     let plain: u64 = files.iter().map(|f| f.size).sum();
     if plain > MOST_PLAIN_BYTES {
-        return Ok(refused(record, &format!("the outputs hold {}, more than any entry", megabytes(plain))));
+        return Ok(refused(record, &format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
     }
     for f in &files {
         if file_holds(&run.root.join(&f.path), &run.secrets)? {
@@ -1750,9 +1746,9 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
     write_archive(&run.root, &files, &archive)?;
     let bytes = fs::metadata(&archive).map_err(|e| io_err(&archive, e))?.len();
     if bytes > record.max_bytes {
-        let biggest = files.iter().max_by_key(|f| f.size).map(|f| format!("{}, {}", f.path, megabytes(f.size))).unwrap_or_default();
+        let biggest = files.iter().max_by_key(|f| f.size).map(|f| format!("{}, {}", f.path, crate::textfmt::size(f.size))).unwrap_or_default();
         let _ = fs::remove_file(&archive);
-        return Ok(refused(record, &format!("the entry is {} as stored, the limit is {} (the biggest file is {biggest})", megabytes(bytes), megabytes(record.max_bytes))));
+        return Ok(refused(record, &format!("the entry is {} as stored, the limit is {} (the biggest file is {biggest})", crate::textfmt::size(bytes), crate::textfmt::size(record.max_bytes))));
     }
     let id = cache::file_id(HashRole::Content, &archive).map_err(|e| io_err(&archive, e))?;
     let mut entry = StepEntry {
@@ -1784,7 +1780,7 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
             "azci step-cache: {}: saved (scope {}, {} stored, {} files, in {:.1} s)",
             record.name,
             record.scope.as_str(),
-            megabytes(bytes),
+            crate::textfmt::size(bytes),
             entry.files.len(),
             started.elapsed().as_secs_f64()
         ),
@@ -1818,7 +1814,7 @@ fn entry_line(entry: &StepEntry, now: u64) -> String {
         entry.name,
         entry.scope.as_str(),
         short(&entry.key),
-        megabytes(entry.archive_bytes),
+        crate::textfmt::size(entry.archive_bytes),
         ago(now.saturating_sub(entry.saved_s)),
         short(&entry.signer),
         entry.files.len()

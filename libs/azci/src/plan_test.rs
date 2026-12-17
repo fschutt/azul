@@ -1548,9 +1548,6 @@ fn a_command_that_needs_kvm_is_planned_on_a_node_with_kvm_only() {
 
 #[test]
 fn bytes_and_memory_are_told_in_mebibytes_and_gibibytes() {
-    assert_eq!(bytes_text(300 << 20), "300 MiB");
-    assert_eq!(bytes_text(1181116006), "1.1 GiB");
-    assert_eq!(bytes_text(1 << 19), "0");
     assert_eq!(memory_text(16384), "16 GiB");
     assert_eq!(memory_text(15900), "16 GiB");
     assert_eq!(memory_text(0), "? GiB");

@@ -15,6 +15,21 @@ pub fn id8(id: &str) -> &str {
     head(id, 8)
 }
 
+/// A size for a line, one decimal in the unit that fits: `512 B`, `97.7 KiB`, `3.0 MiB`, `1.5 GiB`, `2.0 TiB`.
+pub fn size(bytes: u64) -> String {
+    let units = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while unit + 1 < units.len() && (value * 10.0).round() >= 10_240.0 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", units[unit])
+}
+
 /// The first `most` characters of `text` on one line: a control character is a space and the ends are trimmed.
 pub fn one_line(text: &str, most: usize) -> String {
     let line: String = text.chars().take(most).map(|c| if c.is_control() { ' ' } else { c }).collect();

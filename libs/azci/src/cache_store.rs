@@ -46,6 +46,7 @@ use crate::{
     cache_trust::Pool,
     rustc_cache::cache_dir_in,
     say,
+    textfmt::size,
 };
 
 /// The schema as the repository holds it; `init-schema` runs this text.
@@ -389,14 +390,6 @@ impl Line {
             Outcome::There => "the database has it",
             Outcome::Send => "",
         }
-    }
-}
-
-fn kb(bytes: u64) -> String {
-    if bytes >= 1 << 20 {
-        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} KiB", bytes as f64 / 1024.0)
     }
 }
 
@@ -871,8 +864,8 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
         out(&format!(
             "dry run: {} entries ({} plain, {} stored) would be sent, {} are there, {} are skipped, {} refused; {} measurement rows would be sent; no request wrote anything",
             count_of(|o| *o == Outcome::Send),
-            kb(send_bytes),
-            kb(send_stored),
+            size(send_bytes),
+            size(send_stored),
             count_of(|o| *o == Outcome::There),
             count_of(|o| matches!(o, Outcome::Skip(_))),
             count_of(|o| matches!(o, Outcome::Refuse(_))),
@@ -881,10 +874,10 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
         let (held, capacity) = (setting_number(settings_map, "used_bytes"), setting_number(settings_map, "max_bytes"));
         out(&format!(
             "capacity counts stored bytes: the database held {} stored at the last run of cache store (capacity {}); this plan adds {} stored ({} plain)",
-            kb(held),
-            if capacity == 0 { "not set".to_string() } else { kb(capacity) },
-            kb(send_stored),
-            kb(send_bytes)
+            size(held),
+            if capacity == 0 { "not set".to_string() } else { size(capacity) },
+            size(send_stored),
+            size(send_bytes)
         ));
         if sender.db.is_some() {
             out(&sender.line());
@@ -917,19 +910,19 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
         ))?;
     }
     sender.flush()?;
-    out(&format!("sent {sent_count} entries ({} plain, {} stored; zstd per part) and {} measurement rows", kb(sent_plain), kb(sent_stored), rows.len()));
+    out(&format!("sent {sent_count} entries ({} plain, {} stored; zstd per part) and {} measurement rows", size(sent_plain), size(sent_stored), rows.len()));
 
     // the size, for the fill the Worker reports, and the line over 80 percent
     let used = record_used(sender)?;
     let max = setting_number(settings_map, "max_bytes");
     if max > 0 {
         let percent = used * 100 / max;
-        out(&format!("the database holds {} of {} ({percent} percent)", kb(used), kb(max)));
+        out(&format!("the database holds {} of {} ({percent} percent)", size(used), size(max)));
         if percent > WARN_PERCENT {
             eprintln!("AzCI: cache store: the database is {percent} percent full; azci cache evict takes out the entries of least value");
         }
     } else {
-        out(&format!("the database holds {} (no capacity is set: azci cache set-capacity BYTES)", kb(used)));
+        out(&format!("the database holds {} (no capacity is set: azci cache set-capacity BYTES)", size(used)));
     }
     write_report(&dir, &plan, now, Totals { sent: sent_count, plain: sent_plain, stored: sent_stored, used, max })?;
     out(&sender.line());
@@ -951,8 +944,8 @@ fn show_plan(plan: &[(Line, Entry)], o: &Options, out: Out) {
     for (line, _) in plan.iter().take(MOST_PLAN_LINES) {
         let why = if line.reason().is_empty() { String::new() } else { format!(": {}", line.reason()) };
         let sizes = match line.stored {
-            Some(stored) => format!("{} plain, {} stored", kb(line.bytes), kb(stored)),
-            None => kb(line.bytes),
+            Some(stored) => format!("{} plain, {} stored", size(line.bytes), size(stored)),
+            None => size(line.bytes),
         };
         out(&format!("  {:7} {} ({} files, {sizes}){why}", line.word(), line.name, line.files));
     }
@@ -978,14 +971,14 @@ pub fn last_store_line(dir: &Path) -> Option<String> {
     let number = |name: &str| sent[name].as_u64();
     let (entries, plain, stored, used) = (number("entries")?, number("plain")?, number("stored")?, number("database_stored")?);
     let capacity = match number("capacity") {
-        Some(max) if max > 0 => format!(" of {} ({} percent)", kb(max), used * 100 / max),
+        Some(max) if max > 0 => format!(" of {} ({} percent)", size(max), used * 100 / max),
         _ => String::new(),
     };
     Some(format!(
         "last cache store: {entries} entries sent, {} plain stored as {}; the database holds {} stored bytes{capacity} (the capacity counts stored bytes)",
-        kb(plain),
-        kb(stored),
-        kb(used)
+        size(plain),
+        size(stored),
+        size(used)
     ))
 }
 
@@ -1260,19 +1253,19 @@ fn remove_entries(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<Stri
     let before_tables = used_bytes(sender)?;
     out(&format!(
         "remove ({what}): {doc_rows} entries ({} stored with their files), {gone_files} files that no other entry names ({}) go with them, {stay_files} files stay because a kept entry names them; {loose_files} loose files that no entry names ({}) {} too",
-        kb(entry_bytes),
-        kb(gone_bytes),
-        kb(loose_bytes),
+        size(entry_bytes),
+        size(gone_bytes),
+        size(loose_bytes),
         if o.dry { "would go" } else { "go" }
     ));
     for r in rows.iter().take(MOST_PLAN_LINES) {
-        out(&format!("  remove  {} {} (key {}, signer {}, inserted {}, {})", r[2].text(), r[3].text(), r[0].text().chars().take(16).collect::<String>(), r[1].text().chars().take(8).collect::<String>(), cache_meta::day_of(r[5].int().max(0) as u64), kb(r[4].int().max(0) as u64)));
+        out(&format!("  remove  {} {} (key {}, signer {}, inserted {}, {})", r[2].text(), r[3].text(), r[0].text().chars().take(16).collect::<String>(), r[1].text().chars().take(8).collect::<String>(), cache_meta::day_of(r[5].int().max(0) as u64), size(r[4].int().max(0) as u64)));
     }
     if rows.len() > MOST_PLAN_LINES {
         out(&format!("  and {} more", rows.len() - MOST_PLAN_LINES));
     }
     if o.dry {
-        out(&format!("dry run: no row is written; the size of the database is {} by the tables ({} by its setting)", kb(before_tables), kb(before_setting)));
+        out(&format!("dry run: no row is written; the size of the database is {} by the tables ({} by its setting)", size(before_tables), size(before_setting)));
         out(&sender.line());
         return Ok(0);
     }
@@ -1305,7 +1298,7 @@ fn remove_entries(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<Stri
     sender.flush()?;
     let after = used_bytes(sender)?;
     let recorded = setting_number(&settings(sender)?, "used_bytes");
-    out(&format!("removed {doc_rows} entries; used_bytes: the setting said {}, the tables held {}, now {} (setting {})", kb(before_setting), kb(before_tables), kb(after), kb(recorded)));
+    out(&format!("removed {doc_rows} entries; used_bytes: the setting said {}, the tables held {}, now {} (setting {})", size(before_setting), size(before_tables), size(after), size(recorded)));
     out(&sender.line());
     Ok(0)
 }
@@ -1391,12 +1384,12 @@ fn evict_pass(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits
         "{what}: {} percent full, {} entries of least value ({}) {}",
         used * 100 / max,
         plan.entries.len(),
-        kb(plan.freed),
+        size(plan.freed),
         if dry { "would go" } else { "go" }
     ));
     if dry {
         for &i in plan.entries.iter().take(MOST_PLAN_LINES) {
-            out(&format!("  evict   {} {} (value {}, {} lock files, {} hits, {})", rows[i].crate_name, rows[i].version, value_of_entry(rows[i].compile_ms, rows[i].hit_ms, rows[i].bytes, rows[i].weight()), rows[i].refs, rows[i].hits, kb(rows[i].bytes)));
+            out(&format!("  evict   {} {} (value {}, {} lock files, {} hits, {})", rows[i].crate_name, rows[i].version, value_of_entry(rows[i].compile_ms, rows[i].hit_ms, rows[i].bytes, rows[i].weight()), rows[i].refs, rows[i].hits, size(rows[i].bytes)));
         }
         return Ok(());
     }

@@ -325,11 +325,11 @@ pub fn table(tools: &[Tool]) -> Vec<String> {
     let mut lines = Vec::new();
     for tool in tools {
         lines.push(format!(
-            "{:<20}  {:<10}  {:<14}  {:>7.1} MiB  {}",
+            "{:<20}  {:<10}  {:<14}  {:>11}  {}",
             tool.name,
             tool.version,
             tool.target,
-            tool.bytes as f64 / 1_048_576.0,
+            crate::textfmt::size(tool.bytes),
             tool.provenance.mark()
         ));
         lines.extend(tool.warnings().into_iter().map(|w| format!("    {w}")));

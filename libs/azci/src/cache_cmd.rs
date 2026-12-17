@@ -294,10 +294,6 @@ fn config_of(args: &[String]) -> Result<Config, String> {
     Ok(config)
 }
 
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-}
-
 fn stats(args: &[String]) -> Result<u8, String> {
     let config = config_of(args)?;
     let local = LocalStore::open(&config.dir, config.limit_bytes)?;
@@ -355,8 +351,8 @@ fn stats(args: &[String]) -> Result<u8, String> {
         "{} entries, {} files, {} plain used of {} ({} bad entries; this folder keeps files as they are, the shared cache stores them zstd per part)",
         usage.entries,
         usage.blobs,
-        megabytes(usage.bytes),
-        megabytes(local.limit_bytes()),
+        crate::textfmt::size(usage.bytes),
+        crate::textfmt::size(local.limit_bytes()),
         usage.bad
     ));
     say(&format!(
@@ -672,7 +668,7 @@ fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
             let config = config_of(rest)?;
             let local = LocalStore::open(&config.dir, config.limit_bytes)?;
             let removed = local.enforce() + config.meta_log().prune(crate::clock::now_s());
-            say(&format!("removed {removed} files; {} used of {}", megabytes(local.usage().bytes), megabytes(local.limit_bytes())));
+            say(&format!("removed {removed} files; {} used of {}", crate::textfmt::size(local.usage().bytes), crate::textfmt::size(local.limit_bytes())));
             Ok(0)
         }
         "purge" => {

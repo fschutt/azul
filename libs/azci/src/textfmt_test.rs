@@ -69,3 +69,23 @@ fn a_command_that_ends_with_a_line_break_is_shown_whole() {
     assert_eq!(first_line("ls\n", 60), "ls");
     assert_eq!(first_line("ls\n\n  \n", 60), "ls");
 }
+
+#[test]
+fn a_size_names_the_unit_that_fits_with_one_decimal() {
+    assert_eq!(size(0), "0 B");
+    assert_eq!(size(1023), "1023 B");
+    assert_eq!(size(1024), "1.0 KiB");
+    assert_eq!(size(900 * 1000), "878.9 KiB");
+    assert_eq!(size(1 << 20), "1.0 MiB");
+    assert_eq!(size(300 << 20), "300.0 MiB");
+    assert_eq!(size(1_181_116_006), "1.1 GiB");
+    assert_eq!(size(3 << 29), "1.5 GiB");
+    assert_eq!(size(5 << 40), "5.0 TiB");
+}
+
+#[test]
+fn a_size_just_under_a_unit_moves_up_to_the_next_unit() {
+    assert_eq!(size((1 << 20) - 1), "1.0 MiB");
+    assert_eq!(size((1 << 30) - 1), "1.0 GiB");
+    assert!(size(u64::MAX).ends_with(" TiB"));
+}

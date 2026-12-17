@@ -84,8 +84,8 @@ fn over_the_maximum_the_oldest_go_first_and_the_newest_stays() {
     assert!(has_work(&third) && has_work(&newest));
     assert!(first.work_removed().expect("a reason").contains("over their maximum"));
     let line = swept.line().expect("a line");
-    assert!(line.starts_with("removed 2 job folders of finished runs, 6 MiB"), "{line}");
-    assert!(line.contains("held 12 MiB, the maximum is 7 MiB ([jobs] max_mb of ci.toml)"), "{line}");
+    assert!(line.starts_with("removed 2 job folders of finished runs, 6.0 MiB"), "{line}");
+    assert!(line.contains("held 12.0 MiB, the maximum is 7.0 MiB ([jobs] max_mb of ci.toml)"), "{line}");
 }
 
 #[test]
@@ -180,9 +180,7 @@ fn the_policy_reads_ci_toml_and_brings_values_into_range() {
 }
 
 #[test]
-fn sizes_are_told_in_mb_and_in_gb() {
-    assert_eq!(size_text(300 * MB), "300 MiB");
-    assert_eq!(size_text(1181116006), "1.1 GiB");
+fn sizes_are_told_in_mebibytes_and_gibibytes() {
     let one = Swept { folders: 1, bytes: 2 * MB, over: None };
-    assert_eq!(one.line().as_deref(), Some("removed 1 job folder of finished runs, 2 MiB"));
+    assert_eq!(one.line().as_deref(), Some("removed 1 job folder of finished runs, 2.0 MiB"));
 }

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::{
     clock::seconds,
     metrics::{Event, Kind, Sample},
+    textfmt::size,
 };
 
 /// A node that used less than this much of one core is idle ...
@@ -393,14 +394,6 @@ pub fn build(data: &RunData) -> Report {
     report
 }
 
-fn memory(kb: u64) -> String {
-    if kb >= 1024 * 1024 {
-        format!("{:.1} GiB", kb as f64 / 1024.0 / 1024.0)
-    } else {
-        format!("{:.0} MiB", kb as f64 / 1024.0)
-    }
-}
-
 fn label(step: &StepSummary) -> String {
     if step.program.is_empty() { "-".to_string() } else { step.program.clone() }
 }
@@ -429,7 +422,7 @@ pub fn text(report: &Report) -> String {
             label(step),
             seconds(step.wall_ms),
             step.cpu_pct.mean,
-            memory(step.rss_peak_kb),
+            size(step.rss_peak_kb.saturating_mul(1024)),
             step.threads_max,
             seconds(step.wait(Class::Queue)),
             seconds(step.wait(Class::Tool)),
@@ -651,7 +644,7 @@ pub fn html(report: &Report, data: &RunData) -> String {
             escape(&label(s)),
             seconds(s.wall_ms),
             s.cpu_pct.mean,
-            memory(s.rss_peak_kb),
+            size(s.rss_peak_kb.saturating_mul(1024)),
             seconds(s.wait(Class::Queue)),
             seconds(s.wait(Class::Tool)),
             seconds(s.wait(Class::Cache)),

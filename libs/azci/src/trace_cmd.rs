@@ -28,7 +28,7 @@ use crate::{
     job::{Spec, Store},
     runner, secrets,
     shell::Shell,
-    speculate::{conflict, most_trace_bytes, size_text, Change, Reads},
+    speculate::{conflict, most_trace_bytes, Change, Reads},
     split, static_reading, stepwise, tool_use,
 };
 
@@ -678,7 +678,7 @@ fn record_steps(store: &Store, work: &stepwise::Workspace, steps: &[String], lik
             run.reads.opened.len(),
             run.writes.len(),
             plain_ms.map_or(String::new(), |p| format!(", {} without the trace", seconds(p))),
-            if run.reads.cut { format!(", the trace was cut at {}: it is not used for a schedule", size_text(most_trace_bytes())) } else { String::new() }
+            if run.reads.cut { format!(", the trace was cut at {}: it is not used for a schedule", crate::textfmt::size(most_trace_bytes())) } else { String::new() }
         ));
         records.push(StepTrace {
             n: index + 1,

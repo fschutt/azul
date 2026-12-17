@@ -50,15 +50,6 @@ pub fn most_trace_bytes_for(value: Option<&str>) -> u64 {
     }
 }
 
-/// A size for a line: mebibytes from one, else kibibytes.
-pub fn size_text(bytes: u64) -> String {
-    if bytes >= 1 << 20 {
-        format!("{} MiB", bytes >> 20)
-    } else {
-        format!("{} KiB", bytes >> 10)
-    }
-}
-
 /// What a step looked at in the workspace. Paths are relative to it, `""` is its top.
 #[derive(Clone, Debug, Default)]
 pub struct Reads {
