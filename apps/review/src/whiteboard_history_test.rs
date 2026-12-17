@@ -142,9 +142,9 @@ fn a_chain_of_snapshots_takes_ids_past_every_one_it_has_and_finds_parents() {
     h.snapshots.push(snap("s7", Some("imported"), 1));
     assert_eq!(h.next_id(), "s8", "past the largest number, not the count");
     assert_eq!(h.get("s2").map(|s| s.items_len()), Some(3));
-    assert_eq!(h.parent_of("s2").map(|s| s.id.as_str()), Some("s1"));
-    assert!(h.parent_of("s1").is_none());
-    assert!(h.parent_of("nope").is_none());
+    assert_eq!(h.parent_snapshot("s2").map(|s| s.id.as_str()), Some("s1"));
+    assert!(h.parent_snapshot("s1").is_none());
+    assert!(h.parent_snapshot("nope").is_none());
     assert_eq!(h.latest().map(|s| s.id.as_str()), Some("s7"));
     assert_eq!(h.items_held(), 7);
     // Room: not past the most snapshots and not past the most items.

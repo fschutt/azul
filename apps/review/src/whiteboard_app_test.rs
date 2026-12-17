@@ -922,7 +922,7 @@ fn the_next_snapshot_follows_the_last_and_says_what_changed_since() {
     let s2 = wb.history().get("s2").expect("s2");
     assert_eq!(s2.parent.as_deref(), Some("s1"));
     assert_eq!(s2.summary.added.iter().map(|b| b.id).collect::<Vec<_>>(), vec![second]);
-    assert_eq!(wb.history().parent_of("s2").map(|s| s.id.as_str()), Some("s1"));
+    assert_eq!(wb.history().parent_snapshot("s2").map(|s| s.id.as_str()), Some("s1"));
     assert_eq!(wb.history().next_id(), "s3");
 }
 

@@ -317,7 +317,7 @@ impl History {
 
     /// The snapshot before `id` in the chain (its parent, when that one is here).
     #[must_use]
-    pub fn parent_of(&self, id: &str) -> Option<&Snapshot> {
+    pub fn parent_snapshot(&self, id: &str) -> Option<&Snapshot> {
         self.get(id).and_then(|s| s.parent.as_deref()).and_then(|p| self.get(p))
     }
 

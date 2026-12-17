@@ -1010,7 +1010,7 @@ impl Whiteboard {
         };
         let compare = on.then(|| {
             let snapshot = self.history.get(&id);
-            let parent = self.history.parent_of(&id);
+            let parent = self.history.parent_snapshot(&id);
             let summary = history::diff(parent.map(|p| &p.data), snapshot.map_or(&BoardData::default(), |s| &s.data));
             let removed: Vec<Item> = parent
                 .map(|p| p.data.items.iter().filter(|i| summary.removed.iter().any(|b| b.id == i.id())).cloned().collect())
