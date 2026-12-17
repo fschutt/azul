@@ -82,6 +82,41 @@ fn a_value_typed_as_a_name_is_not_repeated() {
 }
 
 #[test]
+fn a_secret_across_the_cut_of_a_long_line_is_blanked_whole() {
+    let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join("azci-relay-cut-test");
+    let _ = fs::create_dir_all(&place);
+    let path = place.join("trace");
+    let hidden = hidden(&values(&[("A", "hunter2xyz")]));
+    // the piece of 1 MiB ends inside the secret: it holds 3 bytes of it
+    let mut text = vec![b'a'; (1 << 20) - 3];
+    text.extend_from_slice(b"hunter2xyz\nnext\n");
+    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None).join().unwrap();
+    let mut want = vec![b'a'; (1 << 20) - 3];
+    want.extend_from_slice(b"***\nnext\n");
+    assert_eq!(fs::read(&path).unwrap(), want);
+    // a long line that ends on the first bytes of a secret keeps them, and the end of the input writes them
+    let mut text = vec![b'b'; (1 << 20) - 3];
+    text.extend_from_slice(b"hun");
+    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None).join().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), text);
+    // a secret that spans two cuts is blanked whole
+    let long = "x".repeat(1 << 21);
+    let hidden = hidden_of(&long);
+    let mut text = vec![b'c'; (1 << 20) - 5];
+    text.extend_from_slice(long.as_bytes());
+    text.extend_from_slice(b"\n");
+    relay(std::io::Cursor::new(text), fs::File::create(&path).unwrap(), hidden, None).join().unwrap();
+    let mut want = vec![b'c'; (1 << 20) - 5];
+    want.extend_from_slice(b"***\n");
+    assert_eq!(fs::read(&path).unwrap(), want);
+    let _ = fs::remove_file(&path);
+}
+
+fn hidden_of(secret: &str) -> Vec<String> {
+    hidden(&values(&[("A", secret)]))
+}
+
+#[test]
 fn a_relay_with_a_cap_stops_at_the_cap_and_says_so_and_reads_the_rest() {
     let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join("azci-relay-cap-test");
     let _ = fs::create_dir_all(&place);
