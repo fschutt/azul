@@ -302,6 +302,38 @@ fn an_upload_is_kept_in_a_folder_only_when_asked_for() {
     assert_eq!((step.state, step.reason.contains("nothing leaves this machine")), (StepState::Skipped, true));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_collect_copies_files_and_folders_of_the_job_and_refuses_a_link_with_its_name() {
+    let work = scratch("collect-links-work");
+    let outside = scratch("collect-links-outside");
+    fs::write(outside.join("secret.txt"), "outside").unwrap();
+    fs::create_dir_all(work.join("out/deep")).unwrap();
+    fs::write(work.join("out/a.txt"), "a").unwrap();
+    fs::write(work.join("out/deep/b.txt"), "b").unwrap();
+    fs::write(work.join("plain.txt"), "plain").unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), work.join("leak")).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("leakdir")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), work.join("out/inside-link")).unwrap();
+    let paths = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    // files and folders of the job are copied, a folder as one folder
+    let into = scratch("collect-links-into");
+    let (state, said) = collect(&into, &work, "good", &paths(&["plain.txt"]));
+    assert_eq!(state, StepState::Collected, "{said}");
+    assert_eq!(fs::read_to_string(into.join("good/plain.txt")).unwrap(), "plain");
+    let (state, said) = collect(&into, &work, "dir", &paths(&["out/deep/"]));
+    assert_eq!(state, StepState::Collected, "{said}");
+    assert_eq!(fs::read_to_string(into.join("dir/b.txt")).unwrap(), "b");
+    // a link to a file, a link to a folder, a path through a link and a pattern in a link: each is refused with the link named, and no file is made
+    for (name, path, link) in [("one", "leak", "leak"), ("two", "leakdir", "leakdir"), ("three", "leakdir/secret.txt", "leakdir"), ("four", "leakdir/*", "leakdir"), ("five", "out/*", "inside-link")] {
+        let (state, said) = collect(&into, &work, name, &paths(&[path]));
+        assert_eq!(state, StepState::NotRun, "{path}: {said}");
+        assert!(said.contains("goes through the link") && said.contains(link) && said.contains("name the file itself"), "{path}: {said}");
+        assert!(fs::read_dir(into.join(name)).unwrap().next().is_none(), "{path} left a file");
+    }
+    assert!(!into.join("one/leak").exists() && !into.join("two/secret.txt").exists());
+}
+
 #[test]
 fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_is_refused() {
     let root = scratch("publisher-root");
