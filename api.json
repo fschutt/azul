@@ -9462,7 +9462,7 @@
                 ],
                 "web": "https://passwordmanager.azlin.io",
                 "description": [
-                    "AzPasswordManager stores logins, payment cards, secure notes, identities, SSH keys, and one-time codes in a locally encrypted vault.",
+                    "Passwords stores logins, payment cards, secure notes, identities, SSH keys, and one-time codes in a locally encrypted vault.",
                     "Includes a password generator, offline security audit, biometric unlock, and imports from major browsers and password managers."
                 ],
                 "sections": [
@@ -9476,7 +9476,7 @@
                             {
                                 "scene": "vault",
                                 "device": "desktop",
-                                "alt": "Unlocked AzPasswordManager vault listing logins, cards, and TOTP codes."
+                                "alt": "The unlocked vault of Passwords, listing logins, cards, and TOTP codes."
                             }
                         ]
                     }

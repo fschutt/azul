@@ -82,6 +82,9 @@ pub struct GroupApp {
     pub name: String,
     #[serde(default = "crate::docgen::serde_defaults::yes")]
     pub linked: bool,
+    /// The address of the app under `/apps`, when it is not the package name without the `Az` in lower case.
+    #[serde(default)]
+    pub slug: Option<String>,
 }
 
 /// An app with a card on the front page: its name there, its package in the demo list and the
@@ -372,9 +375,21 @@ impl SiteMap {
                 }
             }
         }
-        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        let mut paths: BTreeSet<String> = BTreeSet::new();
         for product in &self.products {
-            paths.extend(product.pages().filter(|p| !p.external).map(Page::path));
+            paths.extend(product.pages().filter(|p| !p.external).map(|p| p.path().to_string()));
+        }
+        // the pages of the apps are added to the map when the site is built: their addresses are targets of a redirect too
+        for entry in self.app_groups.iter().flat_map(|g| g.apps.iter()) {
+            paths.insert(format!("/apps/{}", self.app_slug(&entry.package)));
+            if let Some(slug) = &entry.slug {
+                let ok = !slug.is_empty()
+                    && !slug.starts_with("az")
+                    && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+                if !ok {
+                    problems.push(format!("the slug of the app `{}`, `{slug}`, is lowercase words with hyphens and has no `az` prefix", entry.name));
+                }
+            }
         }
         let mut froms: BTreeSet<&str> = BTreeSet::new();
         for redirect in &self.redirects {
@@ -433,13 +448,17 @@ impl SiteMap {
             .is_none_or(|a| a.linked)
     }
 
-    /// The address of an app under `/apps`: the slug of its front page card, else its package name without
-    /// the `Az`, in lower case (`AzReview` is `/apps/review`).
+    /// The address of an app under `/apps`: the slug of its front page card, else the slug of its entry in a
+    /// group, else its package name without the `Az`, in lower case (`AzReview` is `/apps/review`).
     pub fn app_slug(&self, package: &str) -> String {
-        self.front_apps
-            .iter()
-            .find(|f| f.package == package)
-            .map_or_else(|| super::apps::short_name(package).to_lowercase(), |f| f.slug.clone())
+        if let Some(front) = self.front_apps.iter().find(|f| f.package == package) {
+            return front.slug.clone();
+        }
+        let entry = self.app_groups.iter().flat_map(|g| g.apps.iter()).find(|a| a.package == package);
+        match entry.and_then(|a| a.slug.clone()) {
+            Some(slug) => slug,
+            None => super::apps::short_name(package).to_lowercase(),
+        }
     }
 
     /// The motif of the band on the pages of the app with this slug: that of its group. An app that is in no

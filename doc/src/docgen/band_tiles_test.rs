@@ -240,15 +240,14 @@ fn pages_and_the_ui_framework_keep_their_tiles() {
 }
 
 /// The motif of each group of apps in doc/site_map.toml, with what the group is about.
-const GROUP_MOTIFS: [(&str, &str, &str); 4] = [
+const GROUP_MOTIFS: [(&str, &str, &str); 3] = [
     ("Workspace", "vine", "app-mail"),
     ("Collaboration", "wreath", "app-calendar"),
     ("Development", "horns", "app-code"),
-    ("Personal", "flame", "app-maps"),
 ];
 
 #[test]
-fn every_app_page_has_the_motif_of_its_group_and_each_of_the_four_motifs_is_used() {
+fn every_app_page_has_the_motif_of_its_group_and_each_motif_of_a_group_is_used() {
     let map = super::apps::site_map();
     let motifs = super::site_map::APP_MOTIFS;
     assert_eq!(motifs, ["flame", "wreath", "vine", "horns"]);
@@ -265,12 +264,13 @@ fn every_app_page_has_the_motif_of_its_group_and_each_of_the_four_motifs_is_used
         }
     }
     assert!(pages >= 15, "{pages}");
-    // flame, wreath, vine and horns are each used by at least one group, and none by every page of the apps
-    for motif in motifs {
+    // wreath, vine and horns are each used by at least one group, and none by every page of the apps; the flame is a spare motif
+    for motif in motifs.iter().filter(|m| **m != "flame") {
         let n = used.get(motif).copied().unwrap_or(0);
         assert!(n >= 1, "{motif} is on no app page");
         assert!(n < pages, "{motif} is on every app page");
     }
+    assert!(!used.contains_key("flame"), "no group has the flame now");
     // the groups, as the owner's words were put into the map (a change of one is a change on purpose)
     for (title, motif, id) in GROUP_MOTIFS {
         assert_eq!(map.app_groups.iter().find(|g| g.title == title).and_then(|g| g.tile.as_deref()), Some(motif), "{title}");

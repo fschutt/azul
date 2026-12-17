@@ -193,7 +193,7 @@ fn the_suite_of_the_workspace_is_overview_workspace_apps_faq_and_blog_and_the_wo
 }
 
 #[test]
-fn the_five_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
+fn the_three_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
     let map = SiteMap::embedded();
     let groups: Vec<(&str, Vec<&str>)> = map
         .app_groups
@@ -204,14 +204,18 @@ fn the_five_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
         groups,
         vec![
             ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Present"]),
-            ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
-            ("Development", vec!["Code", "Review", "Review Companion", "Builder", "Terminal"]),
-            ("Personal", vec!["Maps", "News", "Player", "ERP"]),
+            ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "Passwords"]),
+            ("Development", vec!["Code", "Review", "Review Companion", "Builder"]),
         ]
     );
-    // the Reader is in no group, and no entry is switched off: every app of a group is linked
-    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).all(|a| a.linked && a.package != "AzReader"));
-    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).any(|a| a.package == "AzERP" && a.name == "ERP"));
+    // the Reader, the Terminal, Maps, News, Player and ERP are in no group (hidden demos), and no entry is switched off:
+    // every app of a group is linked
+    let hidden = ["AzReader", "AzTerm", "AzMaps", "AzNews", "AzPlayer", "AzERP"];
+    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).all(|a| a.linked && !hidden.contains(&a.package.as_str())));
+    // the app PasswordManager is called Passwords and has its own address, and the old address forwards to it
+    let passwords = map.app_groups.iter().flat_map(|g| g.apps.iter()).find(|a| a.package == "AzPasswordManager").unwrap();
+    assert_eq!((passwords.name.as_str(), map.app_slug("AzPasswordManager")), ("Passwords", "passwords".to_string()));
+    assert!(map.redirects.iter().any(|r| r.from == "/apps/passwordmanager" && r.to == "/apps/passwords"));
     assert!(map.validate().is_empty(), "{:?}", map.validate());
 }
 
@@ -1135,7 +1139,7 @@ fn the_old_addresses_forward_to_pages_of_the_map() {
         .iter()
         .map(|r| (r.from.as_str(), r.to.as_str()))
         .collect();
-    assert_eq!(forwards, [("/ws", "/"), ("/ui/blog", "/blog")]);
+    assert_eq!(forwards, [("/ws", "/"), ("/ui/blog", "/blog"), ("/apps/passwordmanager", "/apps/passwords")]);
 }
 
 #[test]

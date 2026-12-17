@@ -1200,10 +1200,10 @@ fn every_product_has_a_tile_of_its_own_and_every_app_the_motif_of_its_group() {
     assert_eq!(tile_for("pages-proxy").as_deref(), Some("rauten"));
     assert_eq!(tile_for("pages-proxy-docs").as_deref(), Some("rauten"));
     assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
-    // the groups of apps of the site map: Workspace, Collaboration, Personal and Development
+    // the groups of apps of the site map: Workspace, Collaboration and Development
     assert_eq!(tile_for("app-mail").as_deref(), Some("vine"));
-    assert_eq!(tile_for("app-passwordmanager").as_deref(), Some("wreath"));
-    assert_eq!(tile_for("app-maps").as_deref(), Some("flame"));
+    assert_eq!(tile_for("app-passwords").as_deref(), Some("wreath"));
+    // an app that is hidden (in no group) takes the horns
     assert_eq!(tile_for("app-code").as_deref(), Some("horns"));
     // an app in no group takes the tile of the suite; a page without a band takes none
     assert_eq!(tile_for("app-nothing-here").as_deref(), Some("horns"));

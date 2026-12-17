@@ -1714,7 +1714,7 @@ steps = [
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzPasswordManager"
-slug = "passwordmanager"
+slug = "passwords"
 name = "AzPasswordManager"
 platforms = ["desktop"]
 sample = true

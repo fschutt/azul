@@ -241,7 +241,7 @@ fn every_product_has_its_deep_color_and_the_ui_framework_and_a_page_of_no_produc
         ("guide", "blue"),
         ("overview", "blue"),
         ("workspace", "green"),
-        ("app-erp", "green"),
+        ("app-passwords", "green"),
         ("storage-docs", "pink"),
         ("sdk-docs", "red"),
         ("ci-docs", "violet"),
@@ -396,7 +396,7 @@ fn the_docs_of_storage_and_of_the_sdk_open_with_their_own_color_and_end_with_no_
 fn the_docs_of_an_app_open_in_the_color_of_the_workspace_and_have_no_trailing_name() {
     let map = crate::docgen::apps::site_map();
     let manifest = crate::dllgen::demo_apps::Manifest::embedded();
-    let app = manifest.apps.iter().find(|a| a.package == "AzPlayer").expect("AzPlayer");
+    let app = manifest.apps.iter().find(|a| a.package == "AzBuilder").expect("AzBuilder");
     let copy = crate::api::AppCopy {
         docs: vec![
             "Open the library to start.".to_string(),
@@ -411,9 +411,9 @@ fn the_docs_of_an_app_open_in_the_color_of_the_workspace_and_have_no_trailing_na
     assert_eq!(initials(&html), 1, "{html}");
     let tag = first_initial(&html);
     assert!(tag.contains("dc-O") && tag.contains("data-accent=\"green\""), "the intro is the first paragraph: {tag}");
-    assert!(!html.contains("<p><a href=\"/apps/player\">Player</a></p>"), "the product name does not trail the page: {html}");
+    assert!(!html.contains("<p><a href=\"/apps/builder\">Builder</a></p>"), "the product name does not trail the page: {html}");
     // the way back to the page of the app is in the navigation: the flyover lists it and lights it
-    assert!(html.contains("<li><a href=\"/apps/player\" aria-current=\"page\">Player</a></li>"), "{html}");
+    assert!(html.contains("<li><a href=\"/apps/builder\" aria-current=\"page\">Builder</a></li>"), "{html}");
 }
 
 #[test]

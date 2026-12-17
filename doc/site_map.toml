@@ -240,6 +240,11 @@ to = "/"
 from = "/ui/blog"
 to = "/blog"
 
+# The app PasswordManager is called Passwords; its address moved with its name.
+[[redirect]]
+from = "/apps/passwordmanager"
+to = "/apps/passwords"
+
 # ---------------------------------------------------------------------------------------------
 # The groups of apps in the flyover of the Workspace, the drawer and the list of apps, in order, and
 # the apps in each group in order. `package` is the app in scripts/demo_apps.toml, `name` the name the
@@ -256,8 +261,11 @@ to = "/blog"
 # files in doc/templates/patterns). An app in no group, and a group without a `tile`, has the horns.
 # Workspace has the vine: the daily work of mail, documents and tables, the growth of a business.
 # Collaboration has the wreath: people round one table, calendars, notes and tasks shared in a ring.
-# Development has the horns: the tools of the system, hard and angular. Personal has the flame: warm,
-# private things such as maps, news and music.
+# Development has the horns: the tools of the system, hard and angular. The flame is a spare motif (warm, private
+# things): no group uses it now.
+#
+# `slug` on an app is its address under /apps when the package name does not give the one it should have
+# (`AzPasswordManager` is the app Passwords at /apps/passwords). The old address forwards: see `[[redirect]]`.
 
 [[app_group]]
 title = "Workspace"
@@ -313,7 +321,8 @@ name = "Contacts"
 
 [[app_group.app]]
 package = "AzPasswordManager"
-name = "PasswordManager"
+name = "Passwords"
+slug = "passwords"
 
 [[app_group]]
 title = "Development"
@@ -335,32 +344,8 @@ name = "Review Companion"
 package = "AzBuilder"
 name = "Builder"
 
-[[app_group.app]]
-package = "AzTerm"
-name = "Terminal"
-
-[[app_group]]
-title = "Personal"
-tile = "flame"
-
-[[app_group.app]]
-package = "AzMaps"
-name = "Maps"
-
-[[app_group.app]]
-package = "AzNews"
-name = "News"
-
-[[app_group.app]]
-package = "AzPlayer"
-name = "Player"
-
-# The Reader is in no group: its mobile layout does not work yet, so it is a hidden demo. Its pages are
-# written with `noindex` and nothing names it. Add an entry here when the layout is fixed.
-
-[[app_group.app]]
-package = "AzERP"
-name = "ERP"
+# Hidden demos (in no group): the Reader (its mobile layout does not work yet), the Terminal, Maps, News, Player and
+# ERP. Their pages are written with `noindex` and no link points to them. Add an entry here to show one again.
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in

@@ -727,24 +727,29 @@ fn an_unlinked_page_is_plain_text_in_the_flyover_and_the_drawer() {
 }
 
 #[test]
-fn the_apps_of_the_workspace_are_in_the_flyover_and_the_drawer_with_erp_in_the_place_of_the_reader() {
+fn the_apps_of_the_workspace_are_in_the_flyover_and_the_drawer_and_the_hidden_demos_are_in_no_menu() {
     let map = crate::docgen::apps::site_map();
     for html in [tabs_html(&map, "workspace"), drawer_html(&map, "workspace")] {
-        // the group Personal lists the four apps in order, as links
-        let open = html.find("<ul aria-label=\"Personal\">").expect("the group Personal");
-        let personal = &html[open..open + html[open..].find("</ul>").unwrap()];
-        let entries: Vec<&str> = personal.split("<li>").skip(1).collect();
+        // the group Development lists its four apps in order, as links
+        let open = html.find("<ul aria-label=\"Development\">").expect("the group Development");
+        let development = &html[open..open + html[open..].find("</ul>").unwrap()];
+        let entries: Vec<&str> = development.split("<li>").skip(1).collect();
         assert_eq!(
             entries,
             [
-                "<a href=\"/apps/maps\">Maps</a></li>\n",
-                "<a href=\"/apps/news\">News</a></li>\n",
-                "<a href=\"/apps/player\">Player</a></li>\n",
-                "<a href=\"/apps/erp\">ERP</a></li>\n",
+                "<a href=\"/apps/code\">Code</a></li>\n",
+                "<a href=\"/apps/review\">Review</a></li>\n",
+                "<a href=\"/apps/companion\">Review Companion</a></li>\n",
+                "<a href=\"/apps/builder\">Builder</a></li>\n",
             ],
-            "{personal}"
+            "{development}"
         );
-        assert!(!html.contains("Reader") && !html.contains("/apps/reader"), "the Reader is in no menu");
+        assert!(!html.contains("aria-label=\"Personal\""), "the group Personal is gone");
+        for hidden in ["Reader", "Terminal", "Maps", "News", "Player", "ERP"] {
+            assert!(!html.contains(&format!(">{hidden}<")), "{hidden} is in no menu");
+        }
+        assert!(!html.contains("/apps/reader") && !html.contains("/apps/erp"), "a hidden demo is in no menu");
+        assert!(html.contains("<li><a href=\"/apps/passwords\">Passwords</a></li>"), "{html}");
         // the presentation app has the name of the app
         assert!(html.contains("<li><a href=\"/apps/present\">Present</a></li>"), "{html}");
         assert!(!html.contains(">Show<"), "{html}");

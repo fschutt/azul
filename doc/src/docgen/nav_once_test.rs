@@ -118,9 +118,9 @@ fn the_ring_is_the_same_on_every_page() {
 }
 
 #[test]
-fn a_page_names_erp_and_present_once_in_the_flyover_and_once_in_the_drawer_and_never_the_reader() {
+fn a_page_names_passwords_and_present_once_in_the_flyover_and_once_in_the_drawer_and_never_the_reader() {
     let html = page();
-    for entry in ["<li><a href=\"/apps/erp\">ERP</a></li>", "<li><a href=\"/apps/present\">Present</a></li>"] {
+    for entry in ["<li><a href=\"/apps/passwords\">Passwords</a></li>", "<li><a href=\"/apps/present\">Present</a></li>"] {
         assert_eq!(html.matches(entry).count(), 2, "{entry}: the flyover and the drawer");
     }
     assert!(!html.contains("/apps/reader") && !html.contains(">Reader<"), "the Reader is in no menu");
