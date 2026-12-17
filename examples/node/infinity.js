@@ -8,12 +8,9 @@ const azul = fs.existsSync(local)
   ? require('./azul.js')
   : require('azul');
 
-const hover = azul.HoverEventFilter;
-
 const TOTAL_ROWS = 1000000;
 const ROW_HEIGHT = 22;
-const VISIBLE_ROWS = 60;
-const PAGE = 25;
+const VISIBLE_ROWS = 48;
 
 const COL_LABELS = [
   'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L',
@@ -31,9 +28,6 @@ const REGIONS = ['North', 'South', 'East', 'West', 'Central'];
 const COL_WIDTH = 92;
 const ROW_HEAD_WIDTH = 52;
 
-const SCROLL = azul.EventFilter.hover(hover.Scroll);
-const CLICK = azul.EventFilter.hover(hover.MouseUp);
-
 const BODY_STYLE = 'display:flex;flex-direction:column;' +
   'height:100%;margin:0;padding:0;font-family:sans-serif;' +
   'background:#ffffff;';
@@ -41,26 +35,29 @@ const TITLE_STYLE = 'padding:8px 12px;background:#217346;' +
   'color:white;font-size:13px;font-weight:bold;';
 const HEADER_STYLE = 'display:flex;flex-direction:row;' +
   'background:#dfe3ea;border-bottom:1px solid #9aa2ae;';
-const VIEWPORT_STYLE = 'flex-grow:1;overflow-y:auto;' +
-  'overflow-x:hidden;background:#ffffff;';
-const STATUS_STYLE = 'display:flex;flex-direction:row;' +
-  'align-items:center;padding:4px 12px;background:#f1f3f6;' +
+const VIEWPORT_STYLE = 'display:flex;flex-grow:1;' +
+  'overflow-y:auto;overflow-x:hidden;background:#ffffff;';
+const STATUS_STYLE = 'padding:4px 12px;background:#f1f3f6;' +
   'border-top:1px solid #c9ced6;color:#55606e;' +
   'font-size:11px;';
-const PAGER_STYLE = 'padding:2px 10px;margin-right:6px;' +
-  'background:#ffffff;color:#33404f;' +
-  'border:1px solid #b6bcc6;font-size:11px;cursor:pointer;';
+const STATUS_TEXT = 'Ready   -   only the visible band of ' +
+  'cells exists in the DOM';
 
-const state = { totalRows: TOTAL_ROWS, firstRow: 0 };
+const SHEET_WIDTH =
+  ROW_HEAD_WIDTH + COL_LABELS.length * COL_WIDTH;
+
+const state = { totalRows: TOTAL_ROWS };
 
 function cornerStyle(width) {
-  return `width:${width}px;min-width:${width}px;height:24px;` +
+  return 'box-sizing:border-box;' +
+    `width:${width}px;min-width:${width}px;height:24px;` +
     'line-height:24px;border-right:1px solid #9aa2ae;' +
     'background:#d3d8e0;';
 }
 
 function headStyle(width) {
-  return `width:${width}px;min-width:${width}px;height:24px;` +
+  return 'box-sizing:border-box;' +
+    `width:${width}px;min-width:${width}px;height:24px;` +
     'line-height:24px;padding-left:6px;font-size:11px;' +
     'font-weight:bold;color:#33404f;overflow:hidden;' +
     'border-right:1px solid #9aa2ae;';
@@ -72,7 +69,8 @@ function rowStyle(height, background) {
 }
 
 function rowHeadStyle(width, height) {
-  return `width:${width}px;min-width:${width}px;` +
+  return 'box-sizing:border-box;' +
+    `width:${width}px;min-width:${width}px;` +
     `height:${height}px;line-height:${height}px;` +
     'text-align:center;font-size:11px;' +
     'color:#444444;background:#eceff4;' +
@@ -81,7 +79,8 @@ function rowHeadStyle(width, height) {
 }
 
 function cellStyle(width, height, align) {
-  return `width:${width}px;min-width:${width}px;` +
+  return 'box-sizing:border-box;' +
+    `width:${width}px;min-width:${width}px;` +
     `height:${height}px;line-height:${height}px;` +
     'padding-left:6px;padding-right:6px;' +
     `font-size:12px;color:#1f2933;text-align:${align};` +
@@ -160,72 +159,47 @@ function sheetRow(rowIdx) {
   return row;
 }
 
-function sheetRows(data) {
+function sheetRows(firstRow, count) {
   const grid = azul.Dom.createDiv();
-  const first = data.firstRow;
-  const last = Math.min(first + VISIBLE_ROWS, data.totalRows);
-  for (let rowIdx = first; rowIdx < last; rowIdx += 1) {
-    grid.addChild(sheetRow(rowIdx));
+  for (let i = 0; i < count; i += 1) {
+    grid.addChild(sheetRow(firstRow + i));
   }
   return grid;
 }
 
-function scrollBy(data, rows) {
-  const lowest = data.totalRows - VISIBLE_ROWS;
-  const target = Math.min(lowest, data.firstRow + rows);
-  const first = Math.max(0, target);
-  if (first === data.firstRow) {
-    return azul.Update.DoNothing;
-  }
-  data.firstRow = first;
-  return azul.Update.RefreshDom;
-}
-
-function onScroll(data, info) {
-  const delta = info.getScrollDelta(
-    azul.DomId.createDefault(),
-    azul.NodeId.create(0),
+function sheetRect(top, height) {
+  return azul.LogicalRect.create(
+    azul.LogicalPosition.create(0, top),
+    azul.LogicalSize.create(SHEET_WIDTH, height),
   );
-  if (delta === null) {
-    return azul.Update.DoNothing;
-  }
-  return scrollBy(data, delta.y > 0 ? -PAGE : PAGE);
 }
 
-function onPageDown(data, _info) {
-  return scrollBy(data, PAGE);
-}
-
-function onPageUp(data, _info) {
-  return scrollBy(data, -PAGE);
-}
-
-function pagerButton(text, data, callback) {
-  return cell(text, PAGER_STYLE)
-    .withCallback(CLICK, data, callback);
+function renderRows(data, info) {
+  const total = data.totalRows;
+  const scrollY = Math.max(0, info.scrollOffset.y);
+  const firstRow = Math.min(
+    Math.floor(scrollY / ROW_HEIGHT),
+    total - 1,
+  );
+  const count = Math.min(VISIBLE_ROWS, total - firstRow);
+  return azul.VirtualViewReturn.withDom(
+    sheetRows(firstRow, count),
+    sheetRect(firstRow * ROW_HEIGHT, count * ROW_HEIGHT),
+    sheetRect(0, total * ROW_HEIGHT),
+  );
 }
 
 function layout(data, _info) {
-  const total = data.totalRows;
-  const columns = COL_LABELS.length;
   const title = cell(
-    `Sheet1  -  ${total} rows x ${columns} columns`,
+    `Sheet1  -  ${data.totalRows} rows x ` +
+      `${COL_LABELS.length} columns`,
     TITLE_STYLE,
   );
 
-  const viewport = azul.Dom.createDiv()
-    .withCss(VIEWPORT_STYLE)
-    .withCallback(SCROLL, data, onScroll)
-    .addChild(sheetRows(data));
+  const viewport = azul.Dom.createVirtualView(data, renderRows)
+    .withCss(VIEWPORT_STYLE);
 
-  const firstShown = data.firstRow + 1;
-  const lastShown = data.firstRow + VISIBLE_ROWS;
-  const range = `rows ${firstShown} - ${lastShown} of ${total}`;
-  const status = azul.Dom.createDiv()
-    .withCss(STATUS_STYLE)
-    .addChild(pagerButton('Prev', data, onPageUp))
-    .addChild(pagerButton('Next', data, onPageDown))
-    .addChild(azul.Dom.createPWithText(range));
+  const status = cell(STATUS_TEXT, STATUS_STYLE);
 
   return azul.Dom.createBody()
     .withCss(BODY_STYLE)
@@ -235,6 +209,13 @@ function layout(data, _info) {
     .addChild(status);
 }
 
-const window = azul.WindowCreateOptions.create(layout);
+const window = azul.WindowCreateOptions.create(layout).with({
+  windowState: {
+    title: 'Infinity - 1M row spreadsheet',
+    size: {
+      dimensions: { width: SHEET_WIDTH + 18, height: 620 },
+    },
+  },
+});
 const app = azul.App.create(state, azul.AppConfig.create());
 app.run(window);

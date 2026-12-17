@@ -15,11 +15,40 @@ const BODY_STYLE = 'display:flex;flex-direction:column;' +
   'height:100%;margin:0;padding:0;font-family:sans-serif;';
 const CONTENT_STYLE = 'flex-grow:1;overflow:auto;' +
   'padding:20px;background:white;';
+const BROWSER_STYLE = 'display:flex;flex-direction:row;' +
+  'height:150px;margin-bottom:10px;';
+const TREE_STYLE = 'width:200px;margin-right:10px;';
+const LIST_STYLE = 'flex-grow:1;overflow-y:auto;';
+
+const COLUMNS = ['Name', 'Size', 'Type'];
+const ROWS = [
+  ['report.pdf', '120 KB', 'PDF'],
+  ['photo.png', '2.4 MB', 'Image'],
+  ['notes.txt', '4 KB', 'Text'],
+  ['archive.zip', '88 MB', 'Archive'],
+  ['slides.key', '12 MB', 'Slides'],
+  ['budget.numbers', '340 KB', 'Sheet'],
+  ['logo.svg', '18 KB', 'Vector'],
+  ['readme.md', '2 KB', 'Text'],
+];
+const TREE_LABELS = [
+  'Home',
+  'Documents',
+  'report.pdf',
+  'photo.png',
+  'notes.txt',
+  'Downloads',
+  'azul-0.2.0.tar.gz',
+];
 
 const model = {
   activeTab: 0,
   progressValue: 25.0,
   checkboxChecked: false,
+  selectedRow: 0,
+  expandedNodes: (1 << 0) | (1 << 1),
+  selectedNode: 2,
+  sortColumn: 0,
 };
 
 function onButtonClick(data, _info) {
@@ -32,6 +61,39 @@ function onButtonClick(data, _info) {
 
 function onCheckboxToggle(data, _info, state) {
   data.checkboxChecked = state.checked;
+  return azul.Update.RefreshDom;
+}
+
+function onTabClick(data, _info, index) {
+  data.activeTab = index;
+  return azul.Update.RefreshDom;
+}
+
+function onListRowClick(data, _info, _state, rowIndex) {
+  data.selectedRow = rowIndex;
+  return azul.Update.RefreshDom;
+}
+
+function onListColumnClick(data, _info, _state, columnIndex) {
+  data.sortColumn = columnIndex;
+  return azul.Update.RefreshDom;
+}
+
+function onTreeNodeClick(data, _info, nodeIndex) {
+  data.selectedNode = nodeIndex;
+  data.expandedNodes ^= 1 << nodeIndex;
+  return azul.Update.RefreshDom;
+}
+
+function onTreeNodeToggle(data, _info, nodeIndex, expand) {
+  if (nodeIndex >= 32) {
+    return azul.Update.DoNothing;
+  }
+  if (expand) {
+    data.expandedNodes |= 1 << nodeIndex;
+  } else {
+    data.expandedNodes &= ~(1 << nodeIndex);
+  }
   return azul.Update.RefreshDom;
 }
 
@@ -52,6 +114,10 @@ function large(icon, label, arrow) {
   return azul.RibbonItem.largeButton(
     azul.RibbonButton.create(icon, label).withArrow(arrow),
   );
+}
+
+function big(icon, label) {
+  return large(icon, label, Arrow.None);
 }
 
 function stack(items, container) {
@@ -140,12 +206,115 @@ function homeTab() {
     .withGroup(editingGroup());
 }
 
+function insertTab() {
+  const tables = azul.RibbonGroup.create('Tables')
+    .withItem(large('grid_on', 'Table', Arrow.Menu));
+  const illustrations = azul.RibbonGroup.create('Illustrations')
+    .withItem(big('image', 'Pictures'))
+    .withItem(big('insert_chart', 'Chart'))
+    .withItem(large('category', 'Shapes', Arrow.Menu));
+  return azul.RibbonTab.create('INSERT')
+    .withGroup(tables)
+    .withGroup(illustrations);
+}
+
+function viewTab() {
+  const views = azul.RibbonGroup.create('Views')
+    .withItem(big('article', 'Read Mode'))
+    .withItem(big('description', 'Print Layout'))
+    .withItem(big('public', 'Web Layout'));
+  const zoom = azul.RibbonGroup.create('Zoom')
+    .withItem(big('zoom_in', 'Zoom'))
+    .withItem(big('fit_screen', 'One Page'));
+  return azul.RibbonTab.create('VIEW')
+    .withGroup(views)
+    .withGroup(zoom);
+}
+
 function ribbon(data) {
-  const tabs = azul.RibbonTabVec.fromList([homeTab()]);
+  const tabs = azul.RibbonTabVec.fromList([
+    homeTab(),
+    insertTab(),
+    viewTab(),
+  ]);
   return azul.Ribbon.create(tabs)
     .withAppButton(azul.RibbonAppButton.create('FILE'))
     .withActiveTab(data.activeTab)
+    .withOnTabClick(data, onTabClick)
     .dom();
+}
+
+function compareText(a, b) {
+  if (a === b) {
+    return 0;
+  }
+  return a < b ? -1 : 1;
+}
+
+function sortedOrder(column) {
+  return Array.from(ROWS.keys()).sort((a, b) =>
+    compareText(ROWS[a][column], ROWS[b][column]),
+  );
+}
+
+function fileRow(index) {
+  const cells = ROWS[index].map((text) =>
+    azul.Dom.createSpanWithText(text),
+  );
+  return azul.ListViewRow.create(
+    azul.DomVec.fromList(cells),
+    null,
+  );
+}
+
+function fileList(data, sortColumn) {
+  const rows = sortedOrder(sortColumn).map(fileRow);
+  return azul.ListView.create(azul.StringVec.fromList(COLUMNS))
+    .withRows(azul.ListViewRowVec.fromList(rows))
+    .withSortedBy(sortColumn)
+    .withOnRowClick(data, onListRowClick)
+    .withOnColumnClick(data, onListColumnClick)
+    .dom()
+    .withCss(LIST_STYLE);
+}
+
+function isOpen(mask, index) {
+  return (mask & (1 << index)) !== 0;
+}
+
+function treeNode(index, expanded, selected) {
+  return azul.TreeViewNode.create(TREE_LABELS[index])
+    .withExpanded(isOpen(expanded, index))
+    .withSelected(index === selected);
+}
+
+function fileTree(data, expanded, selected) {
+  const node = (index) => treeNode(index, expanded, selected);
+  const documents = node(1)
+    .withChild(node(2))
+    .withChild(node(3))
+    .withChild(node(4));
+  const downloads = node(5).withChild(node(6));
+  const root = node(0)
+    .withChild(documents)
+    .withChild(downloads);
+  return azul.TreeView.create(root)
+    .withOnNodeClick(data, onTreeNodeClick)
+    .withOnNodeToggle(data, onTreeNodeToggle)
+    .dom()
+    .withCss(TREE_STYLE);
+}
+
+function browser(data) {
+  const tree = fileTree(
+    data,
+    data.expandedNodes,
+    data.selectedNode,
+  );
+  return azul.Dom.createDiv()
+    .withCss(BROWSER_STYLE)
+    .addChild(tree)
+    .addChild(fileList(data, data.sortColumn));
 }
 
 function layout(data, _info) {
@@ -192,7 +361,8 @@ function layout(data, _info) {
     .addChild(progress)
     .addChild(textInput)
     .addChild(colorInput)
-    .addChild(numberInput);
+    .addChild(numberInput)
+    .addChild(browser(data));
 
   return azul.Dom.createBody()
     .withCss(BODY_STYLE)
@@ -200,6 +370,11 @@ function layout(data, _info) {
     .addChild(content);
 }
 
-const window = azul.WindowCreateOptions.create(layout);
+const window = azul.WindowCreateOptions.create(layout).with({
+  windowState: {
+    title: 'Azul Widgets',
+    size: { dimensions: { width: 900, height: 620 } },
+  },
+});
 const app = azul.App.create(model, azul.AppConfig.create());
 app.run(window);

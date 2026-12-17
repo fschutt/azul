@@ -3,8 +3,7 @@ include Azul
 
 TOTAL_ROWS = 1000000
 ROW_HEIGHT = 22
-VISIBLE_ROWS = 60
-PAGE = 25
+VISIBLE_ROWS = 48
 
 COL_LABELS = %w[A B C D E F G H I J K L]
 COL_TITLES = %w[
@@ -27,46 +26,41 @@ TITLE_STYLE = 'padding:8px 12px;background:#217346;' +
   'color:white;font-size:13px;font-weight:bold;'
 HEADER_STYLE = 'display:flex;flex-direction:row;' +
   'background:#dfe3ea;border-bottom:1px solid #9aa2ae;'
-CORNER_STYLE = 'width:%dpx;min-width:%dpx;height:24px;' +
+CORNER_STYLE = 'box-sizing:border-box;' +
+  'width:%dpx;min-width:%dpx;height:24px;' +
   'line-height:24px;border-right:1px solid #9aa2ae;' +
   'background:#d3d8e0;'
-HEAD_STYLE = 'width:%dpx;min-width:%dpx;height:24px;' +
+HEAD_STYLE = 'box-sizing:border-box;' +
+  'width:%dpx;min-width:%dpx;height:24px;' +
   'line-height:24px;padding-left:6px;font-size:11px;' +
   'font-weight:bold;color:#33404f;overflow:hidden;' +
   'border-right:1px solid #9aa2ae;'
 ROW_STYLE = 'display:flex;flex-direction:row;height:%dpx;' +
   'background:%s;'
-ROW_HEAD_STYLE = 'width:%dpx;min-width:%dpx;height:%dpx;' +
+ROW_HEAD_STYLE = 'box-sizing:border-box;' +
+  'width:%dpx;min-width:%dpx;height:%dpx;' +
   'line-height:%dpx;text-align:center;font-size:11px;' +
   'color:#444444;background:#eceff4;' +
   'border-right:1px solid #b6bcc6;' +
   'border-bottom:1px solid #d7dbe2;'
-CELL_STYLE = 'width:%dpx;min-width:%dpx;height:%dpx;' +
+CELL_STYLE = 'box-sizing:border-box;' +
+  'width:%dpx;min-width:%dpx;height:%dpx;' +
   'line-height:%dpx;padding-left:6px;padding-right:6px;' +
   'font-size:12px;color:#1f2933;text-align:%s;' +
   'overflow:hidden;border-right:1px solid #d7dbe2;' +
   'border-bottom:1px solid #d7dbe2;'
-VIEWPORT_STYLE = 'flex-grow:1;overflow-y:auto;' +
-  'overflow-x:hidden;background:#ffffff;'
-STATUS_STYLE = 'display:flex;flex-direction:row;' +
-  'align-items:center;padding:4px 12px;background:#f1f3f6;' +
+VIEWPORT_STYLE = 'display:flex;flex-grow:1;' +
+  'overflow-y:auto;overflow-x:hidden;background:#ffffff;'
+STATUS_STYLE = 'padding:4px 12px;background:#f1f3f6;' +
   'border-top:1px solid #c9ced6;color:#55606e;' +
   'font-size:11px;'
-PAGER_STYLE = 'padding:2px 10px;margin-right:6px;' +
-  'background:#ffffff;color:#33404f;' +
-  'border:1px solid #b6bcc6;font-size:11px;cursor:pointer;'
 TITLE_TEXT = 'Sheet1  -  %d rows x %d columns'
-RANGE_TEXT = 'rows %d - %d of %d'
+STATUS_TEXT = 'Ready   -   only the visible band of ' +
+  'cells exists in the DOM'
 
-SheetState = Struct.new(:total_rows, :first_row)
+SHEET_WIDTH = ROW_HEAD_WIDTH + COL_LABELS.length * COL_WIDTH
 
-def scroll
-  EventFilter.hover(HoverEventFilter::Scroll)
-end
-
-def click
-  EventFilter.hover(HoverEventFilter::MouseUp)
-end
+SheetState = Struct.new(:total_rows)
 
 def hash2(row, col)
   h = ((row * 2654435761) ^ (col * 40503)) & 0xFFFFFFFF
@@ -139,45 +133,32 @@ def sheet_row(row_idx)
   end
 end
 
-def sheet_rows(model)
-  first = model.first_row
-  last = [first + VISIBLE_ROWS, model.total_rows].min
-  (first...last).reduce(Dom.create_div) do |grid, row_idx|
+def sheet_rows(first_row, count)
+  rows = first_row...(first_row + count)
+  rows.reduce(Dom.create_div) do |grid, row_idx|
     grid.with_child(sheet_row(row_idx))
   end
 end
 
-def scroll_by(model, rows)
-  return Update::DoNothing if model.nil?
-
-  lowest = model.total_rows - VISIBLE_ROWS
-  first = [0, [lowest, model.first_row + rows].min].max
-  return Update::DoNothing if first == model.first_row
-
-  model.first_row = first
-  Update::RefreshDom
-end
-
-def on_scroll(model, info)
-  delta = info.get_scroll_delta(
-    DomId.create_default, NodeId.create(0)
+def sheet_rect(top, height)
+  LogicalRect.create(
+    LogicalPosition.create(0.0, top),
+    LogicalSize.create(SHEET_WIDTH, height)
   )
-  return Update::DoNothing if delta.nil?
-
-  scroll_by(model, delta[:y].positive? ? -PAGE : PAGE)
 end
 
-def on_page_down(model, _info)
-  scroll_by(model, PAGE)
-end
+def render_rows(model, info)
+  return VirtualViewReturn.create_default if model.nil?
 
-def on_page_up(model, _info)
-  scroll_by(model, -PAGE)
-end
-
-def pager_button(text, model, name)
-  cell(text, PAGER_STYLE)
-    .with_callback(click, model, method(name))
+  total = model.total_rows
+  scroll_y = [0.0, info.scroll_offset.y].max
+  first_row = [(scroll_y / ROW_HEIGHT).floor, total - 1].min
+  count = [VISIBLE_ROWS, total - first_row].min
+  VirtualViewReturn.with_dom(
+    sheet_rows(first_row, count),
+    sheet_rect(first_row * ROW_HEIGHT, count * ROW_HEIGHT),
+    sheet_rect(0, total * ROW_HEIGHT)
+  )
 end
 
 def layout(model, _info)
@@ -188,21 +169,11 @@ def layout(model, _info)
     TITLE_STYLE
   )
 
-  viewport = Dom.create_div
+  viewport = Dom
+    .create_virtual_view(model, method(:render_rows))
     .with_css(VIEWPORT_STYLE)
-    .with_callback(scroll, model, method(:on_scroll))
-    .with_child(sheet_rows(model))
 
-  first_shown = model.first_row + 1
-  last_shown = model.first_row + VISIBLE_ROWS
-  range = format(
-    RANGE_TEXT, first_shown, last_shown, model.total_rows
-  )
-  status = Dom.create_div
-    .with_css(STATUS_STYLE)
-    .with_child(pager_button('Prev', model, :on_page_up))
-    .with_child(pager_button('Next', model, :on_page_down))
-    .with_child(Dom.create_p_with_text(range))
+  status = cell(STATUS_TEXT, STATUS_STYLE)
 
   Dom.create_body
     .with_css(BODY_STYLE)
@@ -212,8 +183,17 @@ def layout(model, _info)
     .with_child(status)
 end
 
-model = SheetState.new(TOTAL_ROWS, 0)
+WINDOW_STATE = {
+  title: 'Infinity - 1M row spreadsheet',
+  size: {
+    dimensions: { width: SHEET_WIDTH + 18, height: 620 },
+  },
+}
+
+model = SheetState.new(TOTAL_ROWS)
 data = RefAny.wrap(model)
-window = WindowCreateOptions.create_with_layout(method(:layout))
+window = WindowCreateOptions
+  .create_with_layout(method(:layout))
+  .with(window_state: WINDOW_STATE)
 app = App.create(data, AppConfig.create)
 app.run(window)

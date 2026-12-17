@@ -2,7 +2,7 @@ from azul import *
 
 TOTAL_ROWS = 1000000
 ROW_HEIGHT = 22.0
-VISIBLE_ROWS = 60
+VISIBLE_ROWS = 48
 
 COL_LABELS = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"
@@ -20,14 +20,11 @@ REGIONS = ["North", "South", "East", "West", "Central"]
 COL_WIDTH = 92
 ROW_HEAD_WIDTH = 52
 
-SCROLL = EventFilter.Hover(HoverEventFilter.Scroll)
-CLICK = EventFilter.Hover(HoverEventFilter.MouseUp)
-PAGE = 25
+SHEET_WIDTH = ROW_HEAD_WIDTH + len(COL_LABELS) * COL_WIDTH
 
 class SheetState:
     def __init__(self):
         self.total_rows = TOTAL_ROWS
-        self.first_row = 0
 
 def hash2(row, col):
     h = (row * 2654435761 ^ col * 40503) & 0xFFFFFFFF
@@ -56,6 +53,7 @@ def cell(text, css):
 
 def corner_cell():
     css = (
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:24px;"
         "line-height:24px;border-right:1px solid #9aa2ae;"
         "background:#d3d8e0;"
@@ -64,6 +62,7 @@ def corner_cell():
 
 def title_cell(label, title):
     css = (
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:24px;"
         "line-height:24px;padding-left:6px;font-size:11px;"
         "font-weight:bold;color:#33404f;overflow:hidden;"
@@ -87,6 +86,7 @@ def column_header():
 
 def number_cell(row_idx):
     css = (
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:%dpx;"
         "line-height:%dpx;text-align:center;font-size:11px;"
         "color:#444444;background:#eceff4;"
@@ -98,6 +98,7 @@ def number_cell(row_idx):
 def data_cell(row_idx, col):
     align = "right" if col >= 3 else "left"
     css = (
+        "box-sizing:border-box;"
         "width:%dpx;min-width:%dpx;height:%dpx;"
         "line-height:%dpx;padding-left:6px;padding-right:6px;"
         "font-size:12px;color:#1f2933;text-align:%s;"
@@ -121,46 +122,27 @@ def sheet_row(row_idx):
         row = row.with_child(data_cell(row_idx, col))
     return row
 
-def sheet_rows(data):
+def sheet_rows(first_row, count):
     grid = Dom.create_div()
-    end = min(data.first_row + VISIBLE_ROWS, data.total_rows)
-    for row_idx in range(data.first_row, end):
+    for row_idx in range(first_row, first_row + count):
         grid = grid.with_child(sheet_row(row_idx))
     return grid
 
-def scroll_by(data, rows):
-    last_first = data.total_rows - VISIBLE_ROWS
-    new_first = max(0, min(last_first, data.first_row + rows))
-    if new_first == data.first_row:
-        return Update.DoNothing
-    data.first_row = new_first
-    return Update.RefreshDom
-
-def on_scroll(data, info):
-    delta = info.get_scroll_delta(
-        DomId.default(), NodeId.create(0)
+def sheet_rect(top, height):
+    return LogicalRect.create(
+        LogicalPosition.create(0.0, top),
+        LogicalSize.create(SHEET_WIDTH, height),
     )
-    if delta is None:
-        return Update.DoNothing
-    return scroll_by(data, -PAGE if delta.y > 0 else PAGE)
 
-def on_page_down(data, info):
-    return scroll_by(data, PAGE)
-
-def on_page_up(data, info):
-    return scroll_by(data, -PAGE)
-
-def pager_button(text, data, callback):
-    return (
-        Dom.create_div()
-        .with_css(
-            "padding:2px 10px;margin-right:6px;"
-            "background:#ffffff;color:#33404f;"
-            "border:1px solid #b6bcc6;font-size:11px;"
-            "cursor:pointer;"
-        )
-        .with_child(Dom.create_p_with_text(text))
-        .with_callback(CLICK, data, callback)
+def render_rows(data, info):
+    total = data.total_rows
+    scroll_y = max(0.0, info.scroll_offset.y)
+    first_row = min(int(scroll_y / ROW_HEIGHT), total - 1)
+    count = min(VISIBLE_ROWS, total - first_row)
+    return VirtualViewReturn.with_dom(
+        sheet_rows(first_row, count),
+        sheet_rect(first_row * ROW_HEIGHT, count * ROW_HEIGHT),
+        sheet_rect(0.0, total * ROW_HEIGHT),
     )
 
 def layout(data, info):
@@ -178,32 +160,24 @@ def layout(data, info):
         )
     )
 
-    viewport = (
-        Dom.create_div()
-        .with_css(
-            "flex-grow:1;overflow-y:auto;overflow-x:hidden;"
-            "background:#ffffff;"
-        )
-        .with_callback(SCROLL, data, on_scroll)
-        .with_child(sheet_rows(data))
+    viewport = Dom.create_virtual_view(
+        data, render_rows
+    ).with_css(
+        "display:flex;flex-grow:1;overflow-y:auto;"
+        "overflow-x:hidden;background:#ffffff;"
     )
 
-    first_shown = data.first_row + 1
-    last_shown = data.first_row + VISIBLE_ROWS
     status = (
         Dom.create_div()
         .with_css(
-            "display:flex;flex-direction:row;"
-            "align-items:center;padding:4px 12px;"
-            "background:#f1f3f6;border-top:1px solid #c9ced6;"
+            "padding:4px 12px;background:#f1f3f6;"
+            "border-top:1px solid #c9ced6;"
             "color:#55606e;font-size:11px;"
         )
-        .with_child(pager_button("Prev", data, on_page_up))
-        .with_child(pager_button("Next", data, on_page_down))
         .with_child(
             Dom.create_p_with_text(
-                "rows %d - %d of %d"
-                % (first_shown, last_shown, data.total_rows)
+                "Ready   -   only the visible band of cells "
+                "exists in the DOM"
             )
         )
     )
@@ -221,7 +195,19 @@ def layout(data, info):
         .with_child(status)
     )
 
+def window_options():
+    window = WindowCreateOptions.create(layout)
+    state = window.window_state
+    state.title = "Infinity - 1M row spreadsheet"
+    size = state.size
+    dimensions = size.dimensions
+    dimensions.width = SHEET_WIDTH + 18.0
+    dimensions.height = 620.0
+    size.dimensions = dimensions
+    state.size = size
+    window.window_state = state
+    return window
+
 state = SheetState()
-window = WindowCreateOptions.create(layout)
 app = App.create(state, AppConfig.create())
-app.run(window)
+app.run(window_options())
