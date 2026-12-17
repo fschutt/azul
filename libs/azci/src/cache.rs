@@ -621,6 +621,38 @@ impl LocalStore {
         }
     }
 
+    /// Whether an entry of this key is kept here.
+    pub fn holds(&self, key: &str) -> bool {
+        valid_id(key) && self.entry_path(key).is_file()
+    }
+
+    /// Removes the entries `gone` names, and the files that no entry that stays uses. Returns how many entries went.
+    pub fn remove_where(&self, gone: &dyn Fn(&Entry) -> bool) -> usize {
+        let mut users: BTreeMap<String, usize> = BTreeMap::new();
+        let mut doomed: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for (path, _, _) in Self::files_of(&self.root.join("entries")).into_iter().take(MOST_LISTED) {
+            let Some(entry) = fs::read_to_string(&path).ok().and_then(|t| Entry::parse(&t).ok()) else { continue };
+            let names: Vec<String> = entry.outputs.iter().map(|o| o.blob.clone()).collect();
+            if gone(&entry) {
+                doomed.push((path, names));
+            } else {
+                for name in names {
+                    *users.entry(name).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut removed = 0;
+        for (path, names) in doomed {
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+            for name in names.into_iter().filter(|n| valid_id(n) && users.get(n).copied().unwrap_or(0) == 0) {
+                let _ = fs::remove_file(self.blob_path(&name));
+            }
+        }
+        removed
+    }
+
     /// Removes everything in the store; the folder stays.
     pub fn purge(&self) -> usize {
         let mut count = 0;

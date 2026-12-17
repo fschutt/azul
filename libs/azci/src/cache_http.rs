@@ -53,6 +53,8 @@ pub const PRESSURE_PERCENT: u64 = 80;
 pub const PRESSURE_QUIET_S: u64 = 600;
 /// The most bytes of the answer to a request for entries.
 const MOST_ENTRIES_BYTES: u64 = 4 << 20;
+/// The most bytes of one page of the list of entries (`/v2/index`, at most 1000 rows).
+const MOST_INDEX_BYTES: u64 = 8 << 20;
 /// A part of a file is at most this long (the Worker cuts at 1 MiB): plain bytes, stored it is not longer.
 const PART_BYTES: u64 = cache_encoding::PART_BYTES as u64;
 /// The most parts of one file: a file is at most [`cache::MOST_BLOB_BYTES`].
@@ -232,6 +234,9 @@ pub struct HttpStore {
     /// microseconds the decoding of the parts took (the parts decode side by side, so this is the work, not the wait).
     laps: Laps,
     decode_us: AtomicU64,
+    /// The reader copies the entries of the host (`azci cache pull`): its requests for entries carry `pull=1`, which leaves the counts of the
+    /// entries as they are, and an entry is taken however long its files take to fetch.
+    pull: bool,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -265,7 +270,28 @@ impl HttpStore {
             limited_said: Cell::new(false),
             laps: Laps::default(),
             decode_us: AtomicU64::new(0),
+            pull: false,
         }
+    }
+
+    /// The same store for a reader that copies the entries of the host.
+    pub fn for_pull(mut self) -> HttpStore {
+        self.pull = true;
+        self
+    }
+
+    /// Brings the pool list of the cache folder up to date (once for this process, as a lookup does first).
+    pub fn pool_ready(&self) {
+        self.ensure_pool_list();
+    }
+
+    /// One page of the list of entries: the text the host sent after the entry `after` (the `next` of the page before; the first page when
+    /// it is `None`), at most `limit` rows. `None` when the host has no such route.
+    pub fn index_text(&self, after: Option<&str>, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        let cursor = after.map(|a| format!("&after={a}")).unwrap_or_default();
+        let result = self.get(&format!("/v2/index?limit={limit}{cursor}"), MOST_INDEX_BYTES);
+        let reply = self.soft(result)?;
+        Ok(reply.map(|r| r.body))
     }
 
     /// The same store, its requests sent by `sender` (the helper of the cache folder).
@@ -475,7 +501,8 @@ impl HttpStore {
         }
         self.ensure_pool_list();
         let asked = Instant::now();
-        let got = self.get(&format!("/v2/entries/pool/{key}"), MOST_ENTRIES_BYTES);
+        let flag = if self.pull { "?pull=1" } else { "" };
+        let got = self.get(&format!("/v2/entries/pool/{key}{flag}"), MOST_ENTRIES_BYTES);
         self.laps.add("entries_request", asked);
         let Some(reply) = got? else { return Ok(Vec::new()) };
         let docs: Vec<Value> = serde_json::from_slice(&reply.body).map_err(|e| format!("the entries of {key} are not a JSON list: {e}"))?;
@@ -487,7 +514,7 @@ impl HttpStore {
         let mut entries: Vec<Entry> = Vec::new();
         for (at, doc) in docs.iter().enumerate().take(MOST_CANDIDATES) {
             let Ok(entry) = Entry::parse(&doc.to_string()) else { continue };
-            if let Some(&bytes) = stored.get(at) {
+            if let Some(&bytes) = stored.get(at).filter(|_| !self.pull) {
                 let parts: u64 = entry.outputs.iter().map(|o| o.size.div_ceil(PART_BYTES).max(1)).sum();
                 let rate = self.bytes_per_s();
                 let estimate = fetch_estimate_ms(bytes, parts, rate);
