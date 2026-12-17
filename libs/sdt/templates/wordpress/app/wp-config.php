@@ -36,7 +36,7 @@ if ($azrun_secret === '' && is_readable('/run/secrets/WP_SECRET')) {
 }
 if (strlen($azrun_secret) < 16) {
     // Keys made from an empty secret would be the same on every site, so the site does not start without it.
-    error_log('WP_SECRET is not set: run azproxy set --site HOST --secret WP_SECRET --generate');
+    error_log('WP_SECRET is not set: the proxy gives the runner a value for each name in [run] secrets, so check that sdt.toml names WP_SECRET there and in [run.env]');
     http_response_code(500);
     exit(1);
 }
