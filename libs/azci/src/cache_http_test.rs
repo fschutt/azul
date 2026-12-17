@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -54,6 +54,10 @@ struct Content {
     failing_first: usize,
     /// Added to every answer for a part of a file.
     part_delay: Duration,
+    /// The answers for the parts 1 to this number wait until all of those requests have arrived: the test counts the overlap and
+    /// reads a count where it read a clock. A client that asks for fewer at a time ends the wait after a minute and the count shows it.
+    part_gate: usize,
+    gated: AtomicUsize,
     status: Option<u16>,
     /// The Worker's `x-azci-stored` header on the entries: the bytes stored for each entry.
     send_stored: bool,
@@ -62,8 +66,6 @@ struct Content {
     parts_answered: AtomicUsize,
     in_flight: AtomicUsize,
     most_in_flight: AtomicUsize,
-    /// The time the server spent on all the parts together, from the request to the end of the answer, in milliseconds.
-    parts_busy_ms: AtomicU64,
 }
 
 struct Server {
@@ -147,22 +149,28 @@ fn serve(content: Content) -> Server {
                 } else if let Some(rest) = path.strip_prefix("/v2/blobs/") {
                     let (id, seq) = rest.split_once('/').unwrap_or((rest, "0"));
                     let seq: usize = seq.parse().unwrap_or(0);
-                    let began = Instant::now();
                     let now = content.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                     content.most_in_flight.fetch_max(now, Ordering::SeqCst);
+                    if (1..=content.part_gate).contains(&seq) {
+                        content.gated.fetch_add(1, Ordering::SeqCst);
+                        let give_up = Instant::now() + Duration::from_secs(60);
+                        while content.gated.load(Ordering::SeqCst) < content.part_gate && Instant::now() < give_up {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    }
                     thread::sleep(content.part_delay);
                     let answered = content.parts_answered.fetch_add(1, Ordering::SeqCst);
-                    if content.limit_parts_after.is_some_and(|after| answered >= after) {
-                        answer(&mut stream, 429, &headers, b"too many requests\n");
+                    let (status, body): (u16, Vec<u8>) = if content.limit_parts_after.is_some_and(|after| answered >= after) {
+                        (429, b"too many requests\n".to_vec())
                     } else if let Some(parts) = content.parts.get(id) {
                         headers.push(("x-azci-parts", parts.len().to_string()));
                         match parts.get(seq) {
                             Some(part) => {
                                 headers.push(("x-azci-encoding", part.encoding.clone()));
                                 headers.push(("x-azci-plain-size", part.plain.to_string()));
-                                answer(&mut stream, 200, &headers, &part.bytes)
+                                (200, part.bytes.clone())
                             }
-                            None => answer(&mut stream, 404, &headers, b"no\n"),
+                            None => (404, b"no\n".to_vec()),
                         }
                     } else {
                         match content.blobs.get(id) {
@@ -170,15 +178,16 @@ fn serve(content: Content) -> Server {
                                 let parts = data.chunks(PART).count().max(1);
                                 headers.push(("x-azci-parts", parts.to_string()));
                                 match data.chunks(PART).nth(seq) {
-                                    Some(part) => answer(&mut stream, 200, &headers, part),
-                                    None => answer(&mut stream, 404, &headers, b"no\n"),
+                                    Some(part) => (200, part.to_vec()),
+                                    None => (404, b"no\n".to_vec()),
                                 }
                             }
-                            None => answer(&mut stream, 404, &headers, b"no\n"),
+                            None => (404, b"no\n".to_vec()),
                         }
-                    }
+                    };
+                    // the request has left the count when the client reads the answer, so a client that keeps to its limit is counted at that limit
                     content.in_flight.fetch_sub(1, Ordering::SeqCst);
-                    content.parts_busy_ms.fetch_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX), Ordering::SeqCst);
+                    answer(&mut stream, status, &headers, &body)
                 } else if path == "/v2/pool-list" || path == "/v2/pool-list.sig" {
                     match &content.pool_list {
                         Some((text, sig)) => answer(&mut stream, 200, &headers, if path.ends_with(".sig") { sig } else { text.as_bytes() }),
@@ -613,21 +622,14 @@ fn a_part_with_a_size_the_file_does_not_have_or_an_encoding_nobody_knows_is_refu
 fn parts_are_fetched_side_by_side_but_never_more_than_eight_at_a_time() {
     let w = world("parallel", 20 * PART);
     let mut content = served_content(&w, encoded(&w.data));
-    content.part_delay = Duration::from_millis(250);
+    content.part_gate = 8;
     let server = serve(content);
     let keep11 = folder("parallel");
     let chain = w.chain("parallel", store(&server.url, &keep11, 10));
-    let started = Instant::now();
     let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
-    let ms = started.elapsed().as_millis();
     assert_eq!(found.blobs[0], w.data);
-    let most = server.content.most_in_flight.load(Ordering::SeqCst);
-    // one after the other the fetch takes as long as the server was busy; the server counts that time in the same run, so a loaded machine
-    // moves both numbers
-    let busy = server.content.parts_busy_ms.load(Ordering::SeqCst);
-    eprintln!("20 parts, the server takes 250 ms for each: {ms} ms in all, {busy} ms of service (one after the other: that long); at most {most} requests were in flight");
-    assert!((4..=8).contains(&most), "{most}");
-    assert!(u128::from(busy) > ms, "{ms} ms for {busy} ms of service");
+    // the server holds the parts 1 to 8 until all eight have arrived, so the count reaches eight; a ninth at a time would show too
+    assert_eq!(server.content.most_in_flight.load(Ordering::SeqCst), 8);
     assert_eq!(server.requests.load(Ordering::SeqCst), 21);
 }
 
