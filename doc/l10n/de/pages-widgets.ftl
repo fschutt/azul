@@ -1,0 +1,40 @@
+# The texts of the pages widgets, keyed by their English (the key is a hash of the value).
+# `azul-doc l10n sync-pages --site <folder>` writes this file from a built site. Change the English at its source and write the file again.
+
+t-061c286701 = Diagramme und Anzeigen
+t-098701c6b7 = Tasten und Text
+t-19172ed383 = Link kopieren
+t-1a90e57e63 = Ereignisse anschließen
+t-203f7c87f1 = Hinweis: Kopieren Sie die JSON-Definitionen, und sehen Sie in AzBuilder eine Live-Vorschau mit Code-Export
+t-21905715d9 = Fokus
+t-2932040781 = Geräte und System
+t-2ff4ffb132 = Text- und Zahleneingabe
+t-380b1b681c = Die äußere Variante legt den Geltungsbereich fest, die innere Aufzählung benennt das Ereignis: <code>MouseDown</code> gibt es als Hover-, Fokus- und Fensterereignis.
+t-3f1831bf86 = Ereignisfilter
+t-4d1fe77d90 = Datum und Uhrzeit
+t-4d8e0c4f14 = Webansichten
+t-5b53310136 = Listen und Tabellen
+t-6021b70975 = Unter einem Ereignis: die <code>CallbackInfo</code>-Funktionen, die seine Daten verarbeiten.
+t-72f2a02e2a = Medien
+t-7e75b0b189 = Lebenslauf eines Knotens
+t-845356c668 = Gerüste
+t-92c6af8b8e = Dialoge und Overlays
+t-95fbaed746 = Widgets - { -azul } UI-Framework
+t-a19c24ab6b = Assistenten-Steuerelemente
+t-a1b9eaeb43 = Design, Sprache, Widgets und Ereignisse
+t-a3b6d53b60 = Widgets
+t-a3d6c61623 = Formulare
+t-aab875d8cf = Design
+t-b20f85b66b = Ziehen und Ablegen
+t-b5be8bd385 = Grundlegende Steuerelemente
+t-b6895d0acc = Flora
+t-ba280f8703 = AzBuilder-Anleitung
+t-c0067165dc = Medien und Live-Ansichten
+t-c2536e0775 = Scrollen
+t-c265a3e29e = Ereignisse
+t-c4881b924b = Navigation und Menüs
+t-c64050384d = Klick und Zeiger
+t-cbdf07e44f = Das Fenster
+t-efcf950b3c = Sprache
+t-f225d5adb2 = Touch, Stift und Gesten
+t-fd1ae28507 = Flat

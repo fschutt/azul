@@ -1,8 +1,31 @@
 # The pages that are offered in the released languages.
 #
-# A page is listed when every text and every label of it is a key (or sits in an element marked
-# `data-i18n-en`, a text that stays English). The build refuses a listed page that still has an
-# unmarked text. A page that is not listed gets no switcher and no script: it is shown in English.
-# Paths are the addresses of the site, without a trailing slash (the front page is "/").
+# A page is listed when every text and every label of it is a key (or sits in an element marked `data-i18n-en`, a text
+# that stays English: a long document, the prose of the API). The build refuses a listed page that still has a text that no
+# key covers, and says `azul-doc l10n sync-pages --site <folder>` writes the key. A page that is not listed gets no switcher
+# and no script: it is shown in English. Addresses are those of the site, without a trailing slash (the front page is "/").
+#
+# `pages` are the pages that are translated: every key of such a page has its text in every released language, and the build
+# refuses a page that lacks one.
+# `below` is an address and every page under it, and `prepared` is one page alone. These pages are prepared: every text is a key,
+# and a key that a language does not have yet shows its English. `azul-doc l10n report` counts what is missing.
+#
+# Not listed, because the pages of the releases are written by the full build only: /ui/release, the blog (English), and the
+# hidden demo apps.
 
 pages = ["/", "/ci", "/pages", "/sdk", "/storage"]
+
+prepared = ["/ui", "/notify"]
+
+below = [
+  "/apps",
+  "/ci",
+  "/pages",
+  "/sdk",
+  "/storage",
+  "/ui/api",
+  "/ui/donate",
+  "/ui/guide",
+  "/ui/releases",
+  "/ui/widgets",
+]

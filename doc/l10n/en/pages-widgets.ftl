@@ -1,0 +1,40 @@
+# The texts of the pages widgets, keyed by their English (the key is a hash of the value).
+# `azul-doc l10n sync-pages --site <folder>` writes this file from a built site. Change the English at its source and write the file again.
+
+t-061c286701 = Charts and meters
+t-098701c6b7 = Keys and text
+t-19172ed383 = Copy link
+t-1a90e57e63 = Wiring up
+t-203f7c87f1 = Note: Copy the JSON definitions and get a live preview with code exporting in AzBuilder
+t-21905715d9 = Focus
+t-2932040781 = Devices and system
+t-2ff4ffb132 = Text and number input
+t-380b1b681c = The outer variant sets the scope, the inner enum names the event: <code>MouseDown</code> exists as a hover, a focus and a window event.
+t-3f1831bf86 = Event filters
+t-4d1fe77d90 = Date and time
+t-4d8e0c4f14 = Web views
+t-5b53310136 = Lists and tables
+t-6021b70975 = Under an event: the <code>CallbackInfo</code> functions that handle its data.
+t-72f2a02e2a = Media
+t-7e75b0b189 = Life of a node
+t-845356c668 = Scaffolds
+t-92c6af8b8e = Dialogs and overlays
+t-95fbaed746 = Widgets - { -azul } UI Framework
+t-a19c24ab6b = Wizard controls
+t-a1b9eaeb43 = Theme, language, widgets and events
+t-a3b6d53b60 = Widgets
+t-a3d6c61623 = Forms
+t-aab875d8cf = Theme
+t-b20f85b66b = Drag and drop
+t-b5be8bd385 = Basic controls
+t-b6895d0acc = Flora
+t-ba280f8703 = AzBuilder Guide
+t-c0067165dc = Media and live views
+t-c2536e0775 = Scrolling
+t-c265a3e29e = Events
+t-c4881b924b = Navigation and menus
+t-c64050384d = Click and pointer
+t-cbdf07e44f = The window
+t-efcf950b3c = Language
+t-f225d5adb2 = Touch, pen and gestures
+t-fd1ae28507 = Flat

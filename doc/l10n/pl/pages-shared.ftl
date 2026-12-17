@@ -1,0 +1,11 @@
+t-175d37c8eb = Pliki do pobrania
+t-3b68978599 = Ufa TLS i hostowi, który udostępnia skrypt i program.
+t-3cb20b3450 = Workspace
+t-74cb3d66f6 = Dokumentacja
+t-9db6b6933a = Storage Server
+t-a69fcff923 = W każdym innym systemie zgłasza to i kończy działanie.
+t-b51bab5a5f = Obsługuje Linux x86-64, Linux arm64 i macOS Apple Silicon.
+t-d3386a2ef4 = Pobierz
+t-d4ad53de0c = Nigdy nie używa sudo, nie uruchamia żadnej usługi i nie zmienia profilu powłoki.
+t-fa65507cbf = Wypisuje wybraną wersję, położenie pliku i sposób ustawienia PATH.
+t-fd6e8e774e = Sync SDK

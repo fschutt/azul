@@ -1,0 +1,11 @@
+t-175d37c8eb = Téléchargements
+t-3b68978599 = Il fait confiance à TLS et à l’hôte qui fournit le script et le programme.
+t-3cb20b3450 = Workspace
+t-74cb3d66f6 = Documentation
+t-9db6b6933a = Storage Server
+t-a69fcff923 = Sur tout autre système, il le signale et s’arrête.
+t-b51bab5a5f = Il prend en charge Linux x86-64, Linux arm64 et macOS Apple Silicon.
+t-d3386a2ef4 = Télécharger
+t-d4ad53de0c = Il n’utilise jamais sudo, ne démarre aucun service et laisse le profil du shell intact.
+t-fa65507cbf = Il affiche la version choisie, l’emplacement du fichier et la façon de définir PATH.
+t-fd6e8e774e = Sync SDK

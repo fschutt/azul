@@ -35,7 +35,7 @@ source = "storage"
 platforms = ["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
 files = { linux-x86_64 = "AzCtl-linux-x86_64.tar.gz", macos-arm64 = "AzCtl-macos-arm64.tar.gz", macos-x86_64 = "AzCtl-macos-x86_64.tar.gz", windows-x86_64 = "AzCtl-windows-x86_64.zip", android-arm64 = "AzCtl-android-arm64.apk" }
 install = """
-Download the file of your system. Azlin Control is one file with nothing else to install. On Linux, unpack it and run it:
+Download the file of your system. Azlin Control is one file and needs no other install. On Linux, unpack it and run it:
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
@@ -61,7 +61,7 @@ azctl status
 azctl check
 ```
 
-A command that spends money or deletes data shows its plan first. `--dry-run` shows the plan and changes nothing.
+A command that spends money or deletes data shows its plan first. `--dry-run` shows the plan and changes no data.
 """
 fits = """
 Azlin Control runs the cluster of a [Storage Server](/storage). The [documentation](/storage/docs) lists every command.
@@ -77,7 +77,7 @@ release = { repo = "fschutt/azul", tag = "azlin-ci-latest", checksums = "SHA256S
 platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"]
 files = { linux-x86_64 = "AzCI-linux-x86_64.tar.gz", linux-arm64 = "AzCI-linux-arm64.tar.gz", macos-arm64 = "AzCI-macos-arm64.tar.gz", macos-x86_64 = "AzCI-macos-x86_64.tar.gz" }
 install = """
-To install by hand, download the file of your system. Azlin CI is one file with nothing else to install. On Linux, unpack it and put it on your path with sudo:
+To install by hand, download the file of your system. Azlin CI is one file and needs no other install. On Linux, unpack it and put it on your path with sudo:
 
 ```bash
 tar -xzf AzCI-linux-x86_64.tar.gz
@@ -123,7 +123,7 @@ name = "Install with one command"
 text = "The first command installs azci on this machine. To read the script first, type the three commands under it."
 items = [
   "It picks the build for the CPU of this machine.",
-  "A wrong size or sha384 stops it with exit code 1, and nothing changes.",
+  "A wrong size or sha384 stops it, and the old version stays.",
   "It never uses sudo, starts no service and leaves the shell profile alone.",
   "The file goes to $HOME/.local/bin/azci. The old one stays as azci.prev.",
   "It prints the chosen build, where the file is, and how to set PATH.",
@@ -157,7 +157,7 @@ text = "One command installs azproxy on this computer. To read the script first,
 items = [
   "It is the script that installs azci. The program name is its argument.",
   "It picks the build for the CPU of this computer.",
-  "A wrong size or sha384 stops it with exit code 1, and nothing changes.",
+  "A wrong size or sha384 stops it, and the old version stays.",
   "It never uses sudo, starts no service and leaves the shell profile alone.",
   "It prints the chosen build, where the file is, and how to set PATH.",
   "It covers Linux x86-64, Linux arm64 and macOS Apple Silicon.",
@@ -182,7 +182,7 @@ source = "server-tools"
 platforms = ["linux-x86_64", "linux-arm64"]
 files = { linux-x86_64 = "azdrive-x86_64-unknown-linux-musl", linux-arm64 = "azdrive-aarch64-unknown-linux-musl" }
 install = """
-Download the file for your computer. Both files run on any Linux, with nothing else to install. Put the file on your path and look at its help:
+Download the file for your computer. Both files run on any Linux and need no other install. Put the file on your path and look at its help:
 
 ```bash
 sudo install -m 0755 azdrive-x86_64-unknown-linux-musl /usr/local/bin/azdrive

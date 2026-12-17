@@ -69,3 +69,21 @@ This file is plain ASCII, so the umlauts are written ae, oe and ue here. The cat
 - beta: Beta
 
 Drive, Mail, Meet, Chat, Code, Review, Builder, Blog, Widgets, Reftests, FAQ and Releases stay as they are.
+
+## German slots that run long
+
+German text is about a third longer than English. These slots grow the most (characters of the English, then of the German), so
+a design with a fixed width has to give them room. 77 of the 495 German keys are more than 30 percent longer. The list is made
+by comparing the two catalogs, tags and variables left out.
+
+- `pp-sdk-uc-estimate-sync-name`: 22 to 48
+- `pp-sdk-uc-list-sync-files-name`: 17 to 33
+- `pp-sdk-uc-sync-problems-name`: 19 to 35
+- `pp-sdk-uc-move-copy-name`: 19 to 32
+- `pp-storage-headline`: 38 to 65
+- `pp-storage-intro`: 113 to 176
+- `pp-ci-f1-name`: 13 to 22
+- `pp-ci-cta`: 50 to 80
+- `nav-short-workspace`, `nav-product-workspace`, `nav-page-app-workspace`: 9 to 14
+- the widgets page: the group names "Wiring up" (9 to 22), "Basic controls" (14 to 27), "Wizard controls" (15 to 26) and "Life of a node" (14 to 24)
+- the notify page: "Get notified" (12 to 21), the button "Notify me" (9 to 15) and the error line (52 to 83)
