@@ -124,8 +124,8 @@ fn the_config_and_the_updaters_files_are_put_in_place_durably() {
         "write_json does not put the file in place durably: {write}"
     );
     assert!(
-        write.contains("Mode::Shared"),
-        "the app and the manager write beside each other: the file is shared, not private: {write}"
+        write.contains("Mode::Private"),
+        "the app and the manager write the file of one user: it is private, owner-only: {write}"
     );
     // The config can hold an OAuth client secret: this user alone reads it.
     let config = source("azlin_config.rs");
