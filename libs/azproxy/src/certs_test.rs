@@ -379,7 +379,7 @@ mod remote {
         assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN CERTIFICATE-----"), "{script}");
         assert!(script.contains(&String::from_utf8(pki.key_pem.clone()).unwrap()));
         assert!(script.contains("AZPROXY_END_ABABABABABABABAB\n"));
-        for line in ["cert-check --site \"$SITE\" <", "install -m 0600 -o azproxy -g azproxy", "mv -f \"$ROOT/sites/$SITE/tls/.bundle.new\" \"$ROOT/sites/$SITE/tls/bundle.pem\"", "status --root \"$ROOT\" --site \"$SITE\"", "AZ-ERROR=not-installed", "*0123456789abcdef*"] {
+        for line in ["cert-check --site \"$SITE\" <", "az_put 0600 \"$ROOT/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"", "az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"", "status --root \"$ROOT\" --site \"$SITE\"", "AZ-ERROR=not-installed", "*0123456789abcdef*"] {
             assert!(script.contains(line), "{line}\n{script}");
         }
         assert!(script.find("cert-check").unwrap() < script.find("bundle.pem").unwrap(), "the pair is checked before it is put in place");
@@ -487,7 +487,7 @@ mod instance {
     fn the_script_of_an_instance_puts_the_certificate_in_its_own_folder_and_asks_its_own_settings() {
         let two = Instance::new(Some("two")).unwrap();
         let script = cert_script(&bundle_of(&pki_of(&["a.test"])), "ab", Some("a.test"), &two, &mut SeqRng::new(&[1; 64])).unwrap();
-        for line in ["ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+        for line in ["ROOT=/var/lib/azproxy-two\n", "AS='runuser -u azproxy-two --'", "az_dir \"$ROOT/sites\"", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
         for never in ["-o azproxy -g", "ROOT=/var/lib/azproxy\n", "azproxy.conf"] {

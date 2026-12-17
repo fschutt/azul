@@ -124,7 +124,7 @@ pub(crate) mod remote_push {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         unit::{Instance, BINARY_PATH},
     };
 
@@ -151,22 +151,23 @@ pub(crate) mod remote_push {
         let chosen = site_fragment(site)?;
         let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
         Ok(format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\n\
+            "set -eu\n{privilege}\
              STAGE={stage}\nROOT={root}\nBIN={BINARY_PATH}\n\
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
-             {chosen}\
-             $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
-             $SUDO install -m 0600 -o {user} -g {user} \"$STAGE/push.sdt\" \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
+             {chosen}{FILE_FUNCTIONS}\
+             az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
+             az_put 0600 \"$ROOT/sites/$SITE/incoming/{incoming}\" < \"$STAGE/push.sdt\"\n\
              RC=0\n\
              OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/{incoming}\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
-             $SUDO rm -f \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
+             az_rm \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             stage = sh_quote(stage),
             root = sh_quote(&root),
+            privilege = privilege_line(&user),
         ))
     }
 

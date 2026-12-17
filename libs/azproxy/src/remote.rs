@@ -76,6 +76,10 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         "stop" => ("stop-failed", "the service could not be stopped (systemctl disable --now failed)".to_string()),
         "trust" => ("trust", "the proxy could not take the public control key of this computer (azproxy trust failed on the server)".to_string()),
         "site-needed" => ("site-needed", "the proxy has no site yet, or has more than one: say which with --site HOST (azproxy status --proxy NAME lists the sites)".to_string()),
+        "link" => {
+            let path = output.stderr.lines().find_map(|line| line.strip_prefix("AZ-LINK=")).unwrap_or("a folder");
+            ("link", format!("{path} on the server is a link, and a folder of the proxy is never a link: the service user made it, or something else did. Look at it on the server (ls -ld {path}), and take the link away if it is not yours"))
+        }
         "sites-full" => ("sites-full", format!("the proxy serves {} sites already, the most it takes (setting sites): take one away first", crate::limits::Limits::default().sites)),
         other if !other.is_empty() => ("script", format!("the script said {other}")),
         _ => {
@@ -86,24 +90,50 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
     Failure::new(exit::FAILED, code, format!("{step}: {why}"))
 }
 
+/// The lines of a script that set `SUDO`, what the steps outside the folder of the proxy run through (the unit, the program, the
+/// settings, the user), and `AS`, what every step inside the folder runs through: the user the proxy runs as, so that a link that
+/// the service user made in its own folder leads to no place that the service user could not reach already; then the folder `/`, so that
+/// no step starts in a folder that the service user cannot enter.
+#[must_use]
+pub fn privilege_line(user: &str) -> String {
+    format!("if [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\ncd /\n")
+}
+
+/// The shell functions for what a script does inside the folder of the proxy (`ROOT`); each runs as `AS`.
+/// `az_dir DIR...` makes the folders (mode 0700). `az_put MODE FILE` makes FILE from the standard input, whole or not at all, with mode
+/// MODE. `az_rm FILE...` takes files away.
+pub static FILE_FUNCTIONS: &str = "az_dir() { $AS install -d -m 0700 -- \"$@\"; }\n\
+az_put() { $AS sh -c 'umask 077; cat > \"$2.part\" && chmod \"$1\" \"$2.part\" && mv -f -- \"$2.part\" \"$2\"' sh \"$1\" \"$2\"; }\n\
+az_rm() { $AS rm -f -- \"$@\"; }\n";
+
+/// The shell that stops a script (`AZ-ERROR=link`, status 46) when one of the folders `paths` (words of the shell, for example
+/// `\"$ROOT\"`) is a link. The test is made as `SUDO`, so a folder that only the service user can enter is looked at too.
+#[must_use]
+pub fn link_guard(paths: &str) -> String {
+    format!("for P in {paths}; do\n  if $SUDO test -L \"$P\"; then echo \"AZ-LINK=$P\" >&2; echo 'AZ-ERROR=link' >&2; exit 46; fi\ndone\n")
+}
+
 /// The lines of a script that set `SITE` to the site it works on: the one that was named (a host name that is checked here,
 /// so it can be put in a script), or the only site the proxy has. A script that names none and finds no site or several
 /// ends with `AZ-ERROR=site-needed`; one that names a new site on a proxy that has as many sites as the setting `sites`
-/// allows ends with `AZ-ERROR=sites-full`. `ROOT` must be set before.
+/// allows ends with `AZ-ERROR=sites-full`. A script that finds the folder of the proxy, its `sites` or the folder of the site
+/// to be a link ends with `AZ-ERROR=link`. `ROOT` and `SUDO` must be set before.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for a name that cannot be the name of a site.
 pub fn site_fragment(site: Option<&str>) -> Result<String, Failure> {
     let most = crate::limits::Limits::default().sites;
+    let before = link_guard("\"$ROOT\" \"$ROOT/sites\"");
+    let after = link_guard("\"$ROOT/sites/$SITE\"");
     match site {
         Some(host) => {
             if !crate::store::valid_site_name(host) {
                 return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
             }
-            Ok(format!("SITE={host}\nif [ ! -d \"$ROOT/sites/$SITE\" ] && [ \"$(ls -1 \"$ROOT/sites\" 2>/dev/null | wc -l)\" -ge {most} ]; then echo 'AZ-ERROR=sites-full' >&2; exit 45; fi\n"))
+            Ok(format!("{before}SITE={host}\nif [ ! -d \"$ROOT/sites/$SITE\" ] && [ \"$(ls -1 \"$ROOT/sites\" 2>/dev/null | wc -l)\" -ge {most} ]; then echo 'AZ-ERROR=sites-full' >&2; exit 45; fi\n{after}"))
         }
-        None => Ok("SITE=''\nfor D in \"$ROOT\"/sites/*; do\n  [ -d \"$D\" ] || continue\n  if [ -n \"$SITE\" ]; then echo 'AZ-ERROR=site-needed' >&2; exit 44; fi\n  SITE=$(basename \"$D\")\ndone\nif [ -z \"$SITE\" ]; then echo 'AZ-ERROR=site-needed' >&2; exit 44; fi\n".to_string()),
+        None => Ok(format!("{before}SITE=''\nfor D in \"$ROOT\"/sites/*; do\n  [ -d \"$D\" ] || continue\n  if [ -n \"$SITE\" ]; then echo 'AZ-ERROR=site-needed' >&2; exit 44; fi\n  SITE=$(basename \"$D\")\ndone\nif [ -z \"$SITE\" ]; then echo 'AZ-ERROR=site-needed' >&2; exit 44; fi\n{after}")),
     }
 }
 

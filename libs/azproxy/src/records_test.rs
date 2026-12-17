@@ -105,6 +105,26 @@ fn a_record_signed_by_the_owner_opens_and_nothing_else_does() {
     assert_eq!(open(&owner, 1_800_000_000, &nonsense).unwrap_err().code, "record-malformed");
 }
 
+#[test]
+fn hexadecimal_text_is_lower_case_digits_and_nothing_else_in_a_signature_and_in_a_key() {
+    let (owner, secret) = keys();
+    let entry = sign(&secret, &page(7, "pages.example.org", PageState::Removed), 1_800_000_000, &mut OsRng).unwrap();
+    assert!(entry.signature.bytes().any(|b| b.is_ascii_lowercase()), "a signature of this size has letters in it");
+    let plus = format!("+f{}", &entry.signature[2..]);
+    for signature in [entry.signature.to_uppercase(), plus] {
+        let broken = Entry { signature: signature.clone(), ..entry.clone() };
+        let error = open(&owner, 1_800_000_000, &broken).unwrap_err();
+        assert_eq!((error.code, error.text.contains("not hexadecimal text")), ("record-signature", true), "{signature:.20}");
+    }
+    let text = public_text(&owner);
+    let key = text.lines().find_map(|line| line.strip_prefix("key ")).unwrap();
+    for bad in [key.to_uppercase(), format!("+f{}", &key[2..])] {
+        let error = public_from_text(&text.replace(key, &bad)).unwrap_err();
+        assert_eq!((error.code, error.text.contains("not hexadecimal text")), ("record-malformed", true), "{bad:.20}");
+    }
+    assert_eq!(public_from_text(&text).unwrap(), owner);
+}
+
 fn sign_line_for_test(secret: &SigningKeys, line: &str) -> Entry {
     let set = azul_crypto::sig::sign(&azul_crypto::Policy::strongest().at(1_800_000_000), secret, DOMAIN, line.as_bytes(), &mut OsRng).unwrap();
     Entry { line: line.to_string(), signature: hex(&set.to_bytes()) }

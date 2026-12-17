@@ -341,7 +341,7 @@ mod remote {
         home::{split_login, Home},
         networks,
         random::hex_token,
-        remote::{site_fragment, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         unit::{Instance, BINARY_PATH},
     };
     use azdrive_cli::tools::exit::{self, Failure};
@@ -390,7 +390,8 @@ mod remote {
         Ok(text
             .replace("@ROOT@", &instance.root())
             .replace("@BIN@", BINARY_PATH)
-            .replace("@USER@", &instance.user())
+            .replace("@PRIVILEGE@", &privilege_line(&instance.user()))
+            .replace("@FUNCTIONS@", FILE_FUNCTIONS)
             .replace("@CONFIG@", &instance.config_flag())
             .replace("@SITE@", &site_fragment(Some(&plan.host))?)
             .replace("@MARKER@", &marker)
@@ -401,11 +402,10 @@ mod remote {
     }
 
     const PRELUDE: &str = r##"set -eu
-if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
-ROOT=@ROOT@
+@PRIVILEGE@ROOT=@ROOT@
 BIN=@BIN@
 if [ ! -x "$BIN" ] || [ ! -d "$ROOT" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
-@SITE@START=$(date +%s)
+@SITE@@FUNCTIONS@START=$(date +%s)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 chmod 0700 "$TMP"
@@ -430,17 +430,13 @@ else
 fi
 "##;
 
-    const ARM: &str = r##"$SUDO install -d -m 0700 -o @USER@ -g @USER@ "$ROOT/sites" "$ROOT/sites/$SITE" "$ROOT/sites/$SITE/state" "$ROOT/sites/$SITE/tls" "$ROOT/acme"
+    const ARM: &str = r##"az_dir "$ROOT/sites" "$ROOT/sites/$SITE" "$ROOT/sites/$SITE/state" "$ROOT/sites/$SITE/tls" "$ROOT/acme"
 printf '%s\n' "$START" > "$TMP/hold"
-$SUDO install -m 0600 -o @USER@ -g @USER@ "$TMP/hold" "$ROOT/sites/$SITE/state/.acme-hold.new"
-$SUDO mv -f "$ROOT/sites/$SITE/state/.acme-hold.new" "$ROOT/sites/$SITE/state/acme-hold"
-$SUDO install -m 0600 -o @USER@ -g @USER@ "$TMP/key" "$ROOT/acme/.account.key.new"
-$SUDO mv -f "$ROOT/acme/.account.key.new" "$ROOT/acme/account.key"
+az_put 0600 "$ROOT/sites/$SITE/state/acme-hold" < "$TMP/hold"
+az_put 0600 "$ROOT/acme/account.key" < "$TMP/key"
 sed -n 's/^AZ-ACME-THUMBPRINT=//p' "$TMP/check" > "$TMP/thumb"
-$SUDO install -m 0600 -o @USER@ -g @USER@ "$TMP/thumb" "$ROOT/acme/.account.thumbprint.new"
-$SUDO mv -f "$ROOT/acme/.account.thumbprint.new" "$ROOT/acme/account.thumbprint"
-$SUDO install -m 0600 -o @USER@ -g @USER@ "$TMP/settings" "$ROOT/sites/$SITE/.acme.txt.new"
-$SUDO mv -f "$ROOT/sites/$SITE/.acme.txt.new" "$ROOT/sites/$SITE/acme.txt"
+az_put 0600 "$ROOT/acme/account.thumbprint" < "$TMP/thumb"
+az_put 0600 "$ROOT/sites/$SITE/acme.txt" < "$TMP/settings"
 echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=armed'
 "##;
@@ -449,22 +445,22 @@ echo 'AZ-STATE=armed'
 if [ @RENEW@ = 0 ] && [ -f "$ROOT/sites/$SITE/tls/bundle.pem" ]; then NEED=0; fi
 if [ @RENEW@ = 1 ]; then
   : > "$TMP/empty"
-  $SUDO install -m 0600 -o @USER@ -g @USER@ "$TMP/empty" "$ROOT/sites/$SITE/state/acme-now"
+  az_put 0600 "$ROOT/sites/$SITE/state/acme-now" < "$TMP/empty"
 fi
-$SUDO rm -f "$ROOT/sites/$SITE/state/acme-hold"
+az_rm "$ROOT/sites/$SITE/state/acme-hold"
 if [ "$NEED" = 1 ]; then
   for _ in $(seq 1 @TRIES@); do
-    TRIED=$($SUDO sed -n 's/^tried //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || TRIED=0
+    TRIED=$($AS sed -n 's/^tried //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || TRIED=0
     case "$TRIED" in ''|*[!0-9]*) TRIED=0 ;; esac
     if [ "$TRIED" -ge "$START" ]; then break; fi
     sleep 2
   done
   sleep 3
 fi
-OUT=$($SUDO "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
+OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
 echo "AZ-ACME-NOTE=$(printf '%s\n' "$OUT" | sed -n 's/^cert note  *//p' | head -n 1)"
-echo "AZ-ACME-OUTCOME=$($SUDO sed -n 's/^outcome //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1)"
+echo "AZ-ACME-OUTCOME=$($AS sed -n 's/^outcome //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1)"
 echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=changed'
 "##;

@@ -37,7 +37,7 @@ use crate::{
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
-    remote::{pick, pick_key, state, trust_host, Remote, SCRIPT_SECONDS},
+    remote::{link_guard, pick, pick_key, privilege_line, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
     tls::Policy,
     unit::{Instance, BINARY_PATH},
 };
@@ -377,8 +377,7 @@ pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_co
     let (service, user, root, config, instance_flag) = (instance.service(), instance.user(), instance.root(), instance.config_path(), instance.instance_flag());
     format!(
         r#"set -eu
-if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
-STAGE={stage}
+{privilege}{functions}STAGE={stage}
 WANT={sha256}
 BIN={BINARY_PATH}
 CONF={config}
@@ -402,7 +401,7 @@ if ! id {user} >/dev/null 2>&1; then
   $SUDO useradd --system --user-group --home-dir "$ROOT" --no-create-home --shell /usr/sbin/nologin {user}
   CHANGED=1
 fi
-$SUDO install -d -m 0700 -o {user} -g {user} "$ROOT"
+{guard}$SUDO install -d -m 0700 -o {user} -g {user} "$ROOT"
 $SUDO install -d -m 0755 /etc/azproxy
 if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
   $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"
@@ -428,18 +427,21 @@ if ! $SUDO test -f "$CONF" || [ "$FORCE" = 1 ]; then
     CHANGED=1
   fi
 fi
-KEYS=$($SUDO "$BIN" keygen --root "$ROOT")
+KEYS=$($AS "$BIN" keygen --root "$ROOT")
 cat > "$STAGE/owner-control.pub" <<'AZPROXY_CONTROL_KEY_END'
 {control}AZPROXY_CONTROL_KEY_END
+az_dir "$ROOT/control"
+az_put 0600 "$ROOT/control/owner-control.pub" < "$STAGE/owner-control.pub"
 CONTROL_RC=0
-CONTROL_OUT=$($SUDO "$BIN" trust "$STAGE/owner-control.pub" --root "$ROOT" 2>&1) || CONTROL_RC=$?
+CONTROL_OUT=$($AS "$BIN" trust "$ROOT/control/owner-control.pub" --root "$ROOT" 2>&1) || CONTROL_RC=$?
+az_rm "$ROOT/control/owner-control.pub"
 case "$CONTROL_RC:$CONTROL_OUT" in
   0:*"nothing changed"*) echo 'CONTROL=unchanged' ;;
   0:*) echo 'CONTROL=set'; CHANGED=1 ;;
   2:*) echo 'CONTROL=other' ;;
   *) echo 'AZ-ERROR=trust' >&2; exit 43 ;;
 esac
-$SUDO chown -R {user}:{user} "$ROOT"
+$SUDO chown -R -h {user}:{user} "$ROOT"
 printf '%s\n' "$KEYS" | grep '^BRIDGE_PUBLIC='
 case "$KEYS" in *AZ-STATE=changed*) CHANGED=1 ;; esac
 $SUDO "$BIN" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit"
@@ -468,6 +470,9 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         https_given = u8::from(https.is_some()),
         poll = Config::default().poll_seconds,
         control = if control_public.ends_with('\n') { control_public.to_string() } else { format!("{control_public}\n") },
+        privilege = privilege_line(&user),
+        functions = FILE_FUNCTIONS,
+        guard = link_guard("\"$ROOT\""),
     )
 }
 

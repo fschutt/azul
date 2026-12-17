@@ -322,7 +322,7 @@ mod remote {
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
         assert!(script.contains("SITE=pages.test\n"), "{script}");
         assert!(script.contains("accept \"$ROOT/sites/$SITE/incoming/push-1.sdt\" --root \"$ROOT\" --site \"$SITE\" --limit 'container-bytes=1000000'") || script.contains("--limit container-bytes=1000000"), "{script}");
-        assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("rm -f \"$ROOT/sites/$SITE/incoming/push-1.sdt\""), "{script}");
+        assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("az_rm \"$ROOT/sites/$SITE/incoming/push-1.sdt\""), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed"));
         let only = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), None, &[], false).unwrap();
         assert!(only.contains("AZ-ERROR=site-needed") && only.contains("sites/*"), "without a name it is the only folder of the proxy: {only}");
@@ -453,7 +453,7 @@ mod instance {
     #[test]
     fn the_script_of_an_instance_runs_accept_as_its_own_user_in_its_own_folder_with_its_own_settings() {
         let script = accept_script("/tmp/azlin-stage.azproxy-1", &two(), Some("pages.test"), &[], false).unwrap();
-        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push-1.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "az_dir \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push-1.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
         for never in ["u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n", "azproxy.conf"] {

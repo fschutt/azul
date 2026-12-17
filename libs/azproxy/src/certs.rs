@@ -361,7 +361,7 @@ pub(crate) mod remote_cert {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         unit::{Instance, BINARY_PATH},
     };
 
@@ -387,20 +387,20 @@ pub(crate) mod remote_cert {
         let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
         let chosen = site_fragment(site)?;
         Ok(format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
+            "set -eu\n{privilege}ROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
              if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
-             $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
-             $SUDO install -m 0600 -o {user} -g {user} \"$TMP/bundle\" \"$ROOT/sites/$SITE/tls/.bundle.new\"\n\
-             $SUDO mv -f \"$ROOT/sites/$SITE/tls/.bundle.new\" \"$ROOT/sites/$SITE/tls/bundle.pem\"\n\
+             az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
+             az_put 0600 \"$ROOT/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"\n\
              cat \"$TMP/check\"\n\
              LINE=''\n\
-             for _ in $(seq 1 {tries}); do\n  LINE=$($SUDO \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
+             for _ in $(seq 1 {tries}); do\n  LINE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
              case \"$LINE\" in *{short}*) echo 'AZ-TAKEN=yes' ;; *) echo 'AZ-TAKEN=no' ;; esac\n\
              echo \"AZ-CERTIFICATE=$LINE\"\n\
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             newline = if text.ends_with('\n') { "" } else { "\n" },
             tries = TAKE_SECONDS / 2,
+            privilege = privilege_line(&user),
         ))
     }
 

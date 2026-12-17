@@ -178,7 +178,7 @@ pub(crate) mod remote_connect {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         unit::{Instance, BINARY_PATH},
     };
 
@@ -201,23 +201,24 @@ pub(crate) mod remote_connect {
             }
         };
         let mut script = format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n$SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n"
+            "set -eu\n{privilege}ROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\naz_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n",
+            privilege = privilege_line(&user),
         );
         let word = marker(&place, rng)?;
         script.push_str(&format!("cat > \"$TMP/place\" <<'{word}'\n{place}{word}\n"));
         if let Some(json) = &bundle.drive_json {
             let word = marker(json, rng)?;
             script.push_str(&format!("cat > \"$TMP/drive\" <<'{word}'\n{}\n{word}\n", json.as_str()));
-            script.push_str(&format!("$SUDO install -m 0600 -o {user} -g {user} \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\"\n"));
+            script.push_str("az_put 0600 \"$ROOT/sites/$SITE/drive.json\" < \"$TMP/drive\"\n");
         }
         script.push_str(&format!(
-            "$SUDO install -m 0600 -o {user} -g {user} \"$TMP/place\" \"$ROOT/sites/$SITE/place.txt\"\n\
-             $SUDO rm -f \"$ROOT/sites/$SITE/state/seen.txt\" \"$ROOT/sites/$SITE/state/status.txt\"\n\
+            "az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\"\n\
+             az_rm \"$ROOT/sites/$SITE/state/seen.txt\" \"$ROOT/sites/$SITE/state/status.txt\"\n\
              $SUDO systemctl restart {service}\n\
              LINE=''\n\
-             for _ in $(seq 1 30); do\n  LINE=$($SUDO \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
+             for _ in $(seq 1 30); do\n  LINE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
              echo \"AZ-STATUS=$LINE\"\n\
-             echo \"AZ-NOTE=$($SUDO \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
+             echo \"AZ-NOTE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n"
         ));

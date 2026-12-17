@@ -224,7 +224,7 @@ mod remote {
         assert!(script.contains("'AZPROXY_END_1111111111111111'\nazproxy-records 1\n{\"v\":1}\nsig 00ff\nAZPROXY_END_1111111111111111\n"), "{script}");
         assert!(script.contains("<<'AZPROXY_END_1111111111111111'"), "the end word is quoted, so nothing in the bundle is expanded: {script}");
         assert!(script.contains("apply \"$ROOT/control/incoming.txt\" --root \"$ROOT\" </dev/null"), "{script}");
-        assert!(script.contains("trap 'rm -rf \"$TMP\"' EXIT") && script.contains("rm -f \"$ROOT/control/incoming.txt\""), "{script}");
+        assert!(script.contains("trap 'rm -rf \"$TMP\"' EXIT") && script.contains("az_rm \"$ROOT/control/incoming.txt\""), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed") && !script.contains("systemctl"), "no restart unless it was asked for: {script}");
         let with = apply_script(bundle, &Instance::default(), true, &mut SeqRng::new(&[0x11; 16])).unwrap();
         assert!(with.contains("grep -qF 'sudo systemctl restart azproxy'") && with.contains("$SUDO systemctl restart azproxy.service"), "{with}");
@@ -311,7 +311,7 @@ mod instance {
     fn the_apply_script_of_an_instance_uses_its_own_user_folder_and_service() {
         let two = Instance::new(Some("two")).unwrap();
         let script = apply_script("azproxy-records 1\n{\"v\":1}\nsig 00ff\n", &two, true, &mut SeqRng::new(&[0x11; 16])).unwrap();
-        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "-o azproxy-two -g azproxy-two \"$ROOT/control\"", "$SUDO systemctl restart azproxy-two.service"] {
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "az_dir \"$ROOT/control\"", "$SUDO systemctl restart azproxy-two.service"] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
         for never in ["azproxy.service", "u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n"] {

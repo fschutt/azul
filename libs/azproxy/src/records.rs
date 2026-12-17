@@ -386,14 +386,6 @@ pub fn parse_bundle(text: &str) -> Result<Vec<Entry>, Refusal> {
     Ok(entries)
 }
 
-/// The bytes of hexadecimal text.
-fn unhex_all(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect()
-}
-
 /// Signs a record with the control key.
 ///
 /// # Errors
@@ -413,7 +405,7 @@ pub fn sign(keys: &SigningKeys, record: &Record, now: u64, rng: &mut dyn Rng) ->
 /// verify; then the errors of [`Record::from_line`].
 pub fn open(owner: &VerifyKeys, now: u64, entry: &Entry) -> Result<Record, Refusal> {
     let policy = Policy::strongest().at(now);
-    let bytes = unhex_all(&entry.signature).ok_or_else(|| Refusal::new("record-signature", "the signature is not hexadecimal text"))?;
+    let bytes = azlin_sdt::text::unhex_vec(&entry.signature).ok_or_else(|| Refusal::new("record-signature", "the signature is not hexadecimal text"))?;
     let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|_| Refusal::new("record-signature", "the signature is not a signature set"))?;
     if set.suite != owner.suite || !sig::verify(&policy, owner, DOMAIN, entry.line.as_bytes(), &set).is_verified() {
         return Err(Refusal::new("record-signature", "the signature does not verify against the owner key this proxy trusts"));
@@ -444,7 +436,7 @@ pub fn public_text(keys: &VerifyKeys) -> String {
 pub fn public_from_text(text: &str) -> Result<VerifyKeys, Refusal> {
     let (suite, key) = two_lines(text, PUBLIC_HEADER, "suite", "key")?;
     let suite = suite_of(suite)?;
-    let bytes = unhex_all(key).ok_or_else(|| Refusal::malformed("the key is not hexadecimal text"))?;
+    let bytes = azlin_sdt::text::unhex_vec(key).ok_or_else(|| Refusal::malformed("the key is not hexadecimal text"))?;
     VerifyKeys::from_bytes(suite, &bytes).map_err(|_| Refusal::malformed("the key has not the size of a key of its suite"))
 }
 
@@ -462,7 +454,7 @@ pub fn secret_text(keys: &SigningKeys) -> Zeroizing<String> {
 pub fn secret_from_text(text: &str) -> Result<SigningKeys, Refusal> {
     let (suite, seed) = two_lines(text, SECRET_HEADER, "suite", "seed")?;
     let suite = suite_of(suite)?;
-    let bytes = Zeroizing::new(unhex_all(seed).ok_or_else(|| Refusal::malformed("the seed is not hexadecimal text"))?);
+    let bytes = Zeroizing::new(azlin_sdt::text::unhex_vec(seed).ok_or_else(|| Refusal::malformed("the seed is not hexadecimal text"))?);
     SigningKeys::from_bytes(suite, &bytes).map_err(|_| Refusal::malformed("the seed has not the size of a key of its suite"))
 }
 
