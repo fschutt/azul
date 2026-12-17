@@ -117,7 +117,7 @@ fn collect(command: &shell::Command, depth: usize, found: &mut Vec<Found>) {
         }
         return;
     }
-    let name = command.program.rsplit('/').next().unwrap_or(&command.program);
+    let name = shell::program_base(&command.program);
     if let Some(script) = inline_script(name, &command.args) {
         if depth < DEEPEST_INLINE {
             for inner in shell::commands(&script, Shell::Bash) {

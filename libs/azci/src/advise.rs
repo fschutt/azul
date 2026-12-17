@@ -160,7 +160,7 @@ fn pipes_to_shell(line: &str) -> bool {
 }
 
 fn runs_apt_update(command: &Command) -> bool {
-    let program = command.program.rsplit('/').next().unwrap_or(&command.program);
+    let program = crate::shell::program_base(&command.program);
     (program == "apt-get" || program == "apt") && command.args.iter().any(|a| a == "update")
 }
 

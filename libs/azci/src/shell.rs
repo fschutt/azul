@@ -180,6 +180,11 @@ pub fn broken_argument(command: &Command) -> Option<&str> {
     command.args.iter().map(String::as_str).find(|arg| has_line_break(arg))
 }
 
+/// The name of a program, the last part of its path: `/usr/bin/cargo` is `cargo`.
+pub fn program_base(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
 /// The commands of a script, in the order they stand.
 pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
     if script.len() > LARGEST_SCRIPT {

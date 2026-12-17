@@ -28,7 +28,7 @@ use crate::{
     lanes::Reason,
     native_linux,
     ready::{self, Ask, Demand, Readiness, Scope},
-    shell::{self, Command, Kind, Shell},
+    shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
     verdict,
     workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
@@ -487,7 +487,7 @@ pub static GEM_INSTALL_NOTE: &str = "gem install needs a ruby with sockets; this
 
 /// Whether a command is `gem install ...`: the first argument that begins with a character other than a dash is `install`.
 fn is_gem_install(command: &Command) -> bool {
-    base(&command.program) == "gem" && command.args.iter().find(|word| !word.starts_with('-')).is_some_and(|word| word == "install")
+    program_base(&command.program) == "gem" && command.args.iter().find(|word| !word.starts_with('-')).is_some_and(|word| word == "install")
 }
 
 /// Words of a native finding that say it needs a display or a browser.
@@ -501,7 +501,7 @@ static BROWSERS: [&str; 7] = ["google-chrome", "chromium", "chrome", "chromedriv
 
 /// The reason a program of a script cannot run in a guest, by its name: for a step of a job that is run.
 pub fn reason_of_program(program: &str) -> Option<(Reason, String)> {
-    let name = base(program);
+    let name = program_base(program);
     if let Some((_, note)) = NATIVE.iter().find(|(p, _)| *p == name) {
         return reason_of(Verdict::Native, name, note).map(|r| (r, format!("{name}: {note}")));
     }
@@ -519,10 +519,6 @@ pub fn reason_of_command(command: &Command) -> Option<(Reason, String)> {
         None if is_gem_install(command) => Some((Reason::Kernel, GEM_INSTALL_NOTE.to_string())),
         None => reason_of_program(&command.program),
     }
-}
-
-fn base(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
 }
 
 /// The text of a file of the checkout, if it is a text file of a sane size. A path that leaves the
@@ -712,7 +708,7 @@ impl Checker<'_> {
     }
 
     fn program_verdict(&self, name: &str) -> (Verdict, String) {
-        let name = base(name);
+        let name = program_base(name);
         if let Some((_, note)) = NATIVE.iter().find(|(program, _)| *program == name) {
             return (Verdict::Native, note.to_string());
         }
@@ -735,7 +731,7 @@ impl Checker<'_> {
 
     fn program(&mut self, site: &Site, name: &str) {
         let (verdict, note) = self.program_verdict(name);
-        self.add(site, Need::Program, base(name), verdict, note);
+        self.add(site, Need::Program, program_base(name), verdict, note);
     }
 
     fn cargo(&mut self, site: &Site, command: &Command) {
@@ -989,7 +985,7 @@ impl Checker<'_> {
             Kind::Program => {
                 let name = command.program.as_str();
                 if shell::broken_argument(command).is_some() {
-                    let program = base(name);
+                    let program = program_base(name);
                     self.add(site, Need::Script, program, Verdict::Missing, line_break_note(program, None));
                 }
                 if is_script_path(name) {
@@ -1009,7 +1005,7 @@ impl Checker<'_> {
                     }
                     return;
                 }
-                let name = base(name);
+                let name = program_base(name);
                 // `qemu-system-x86_64 -enable-kvm`, `bash -c 'qemu-kvm ...'`: the device is the reason, not a missing tool
                 let mut explained = false;
                 for found in kvm::needs(command) {
@@ -1583,7 +1579,7 @@ pub fn read_trace(text: &str) -> BTreeSet<String> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| line.rsplit('\t').next().unwrap_or(line).trim())
-        .map(|name| base(name).to_string())
+        .map(|name| program_base(name).to_string())
         .filter(|name| !name.is_empty())
         .collect()
 }

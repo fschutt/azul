@@ -401,3 +401,12 @@ fn an_argument_with_a_line_break_inside_its_quotes_is_found_and_a_joined_or_made
     assert!(found("python3 - <<'PY'\nprint(1)\nPY").is_none());
     assert!(found("python3 -c 'print(1)'\npython3 -c 'print(2)'").is_none());
 }
+
+#[test]
+fn a_program_is_named_by_the_last_part_of_its_path() {
+    assert_eq!(program_base("/usr/bin/cargo"), "cargo");
+    assert_eq!(program_base("./tools/run.sh"), "run.sh");
+    assert_eq!(program_base("cargo"), "cargo");
+    assert_eq!(program_base(""), "");
+    assert_eq!(program_base("dir/"), "");
+}

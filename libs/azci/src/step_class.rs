@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::shell::{Command, Kind};
+use crate::shell::{program_base, Command, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
@@ -109,10 +109,6 @@ pub struct Evidence {
     pub via: Option<String>,
     pub text: String,
     pub judgement: Judgement,
-}
-
-fn base(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
 }
 
 /// Programs that write or read data and are portable: the shell's own tools, archives, text tools.
@@ -764,7 +760,7 @@ pub fn judge(command: &Command, cx: &Context<'_>) -> Option<Judgement> {
     if cx.functions.contains(program) || is_redirect_word(program) {
         return None;
     }
-    let name = base(program);
+    let name = program_base(program);
     let is_path = program.contains('/') && !program.starts_with(['/', '~']);
     if is_path && !GENERATOR_TOOLS.contains(&name) {
         return match (cx.path_state)(program) {

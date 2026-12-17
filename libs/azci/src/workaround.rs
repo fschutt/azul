@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::{
     apt,
     inventory::job_commands,
+    shell::program_base,
     workflow::{Job, Options, What, Workflow},
 };
 
@@ -739,10 +740,6 @@ pub struct Subject {
     pub error: Option<String>,
 }
 
-fn base(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
-}
-
 fn assigned_name(assignment: &str) -> &str {
     assignment.split('=').next().unwrap_or(assignment)
 }
@@ -854,7 +851,7 @@ fn cxx_of(subject: &Subject) -> Option<String> {
     if args.iter().any(|a| matches!(*a, "-c" | "-S" | "-E" | "-fsyntax-only" | "-M" | "-MM")) {
         return None;
     }
-    let program = base(&subject.program);
+    let program = program_base(&subject.program);
     if matches!(program, "c++" | "g++" | "clang++") {
         return Some(format!("the program is {program}"));
     }
@@ -892,7 +889,7 @@ pub fn matches(entry: &Workaround, subject: &Subject, facts: &Facts) -> Option<V
     let mut why = Vec::new();
     let has = |word: &String| subject.args.iter().any(|a| a.trim_matches(|c| c == '"' || c == '\'') == word);
     if !w.programs.is_empty() {
-        let program = base(&subject.program);
+        let program = program_base(&subject.program);
         // `sh -c` is the program with a word among its arguments. A wrapper in front (`timeout 5 make`) is a program of the command too.
         let named = |p: &&String| match p.split_once(' ') {
             Some((name, word)) => name == program && has(&word.trim().to_string()),
@@ -970,7 +967,7 @@ pub fn matches(entry: &Workaround, subject: &Subject, facts: &Facts) -> Option<V
     if let Some(mode) = w.lto.as_deref() {
         if let Some(flag) = lto_flag(&subject.args).filter(|_| mode == "on") {
             why.push(format!("its arguments have {flag}"));
-        } else if base(&subject.program) == "cargo" {
+        } else if program_base(&subject.program) == "cargo" {
             let profile = profile_of(&subject.args);
             let lto = facts.profile_lto(&profile).filter(|l| lto_value_is_on(l))?;
             why.push(format!("the profile {profile} has lto = {lto}"));
@@ -994,7 +991,7 @@ pub fn matches(entry: &Workaround, subject: &Subject, facts: &Facts) -> Option<V
         why.push(format!("it builds {found}"));
     }
     if let Some(below) = w.codegen_units_below {
-        if base(&subject.program) != "cargo" {
+        if program_base(&subject.program) != "cargo" {
             return None;
         }
         let profile = profile_of(&subject.args);

@@ -13,7 +13,7 @@ use serde_json::{json, Value as Json};
 
 use crate::{
     expr::Tri,
-    shell::{self, Command, Kind, Shell},
+    shell::{self, program_base, Command, Kind, Shell},
     workflow::{ActionKind, Job, Os, Step, What, Workflow},
 };
 
@@ -88,10 +88,6 @@ pub struct Inventory {
     pub diagnostics: Vec<String>,
 }
 
-fn base(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
-}
-
 /// The options of cargo itself that take the next word.
 static CARGO_TAKES_VALUE: [&str; 5] = ["-Z", "-C", "--config", "--color", "--manifest-path"];
 
@@ -109,7 +105,7 @@ pub fn cargo_subcommand(command: &Command) -> Option<&str> {
 }
 
 pub fn is_cargo(command: &Command) -> bool {
-    command.kind == Kind::Program && base(&command.program) == "cargo"
+    command.kind == Kind::Program && program_base(&command.program) == "cargo"
 }
 
 /// The commands of the run steps of a job.

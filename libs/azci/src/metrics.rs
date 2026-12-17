@@ -562,7 +562,7 @@ pub fn program_name(command: &str, hidden: &[String]) -> String {
         .split_whitespace()
         .find(|w| !w.contains('=') && !matches!(*w, "exec" | "env" | "time" | "sudo" | "nice"))
         .unwrap_or("");
-    let name = word.rsplit('/').next().unwrap_or("");
+    let name = crate::shell::program_base(word);
     let plain_word = word.chars().all(|c| c.is_ascii_alphanumeric() || "._+-/".contains(c));
     let plain = plain_word && !name.is_empty() && name.len() <= 40 && !name.starts_with('-');
     if plain && !hidden.iter().any(|h| h == name) {

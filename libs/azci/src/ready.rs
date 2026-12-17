@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::{
     expr::{self, Context, Tri, Value as Expr},
     inventory,
-    shell::{Command, Kind},
+    shell::{program_base, Command, Kind},
     workflow::{self, Job, LocalAction, What, Workflow},
 };
 
@@ -181,10 +181,6 @@ impl Scope {
     }
 }
 
-fn base(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
-}
-
 /// What a name in `${{ }}` asks of the run, if it is not something the job has itself. `None` for what is known: `env`,
 /// `matrix`, `runner`, `steps` (an earlier step of the job), the repository, the commit and the ref.
 pub fn classify(reference: &str) -> Option<(Ask, String)> {
@@ -304,7 +300,7 @@ pub fn network_of(command: &Command) -> Option<String> {
     if command.kind != Kind::Program {
         return None;
     }
-    let program = base(&command.program);
+    let program = program_base(&command.program);
     let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
     let has = |words: &[&str]| args.iter().any(|a| words.contains(a));
     let named = |sub: &str| Some(format!("{program} {sub}"));

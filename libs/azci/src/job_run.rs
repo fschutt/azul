@@ -956,7 +956,7 @@ pub fn packages_wanted(plan: &Plan, named: &[String]) -> Vec<(&'static str, usiz
         let Act::Run { script, interpreter, .. } = &step.act else { continue };
         let kind = kind_of(interpreter);
         for command in shell::commands(script, kind) {
-            let program = command.program.rsplit('/').next().unwrap_or("");
+            let program = shell::program_base(&command.program);
             for (name, package) in PACKAGES {
                 let wanted = program == name || command.wrappers.iter().any(|w| w == name);
                 if wanted && !named.iter().any(|n| n == package) && !found.iter().any(|(p, _)| *p == package) {
@@ -989,7 +989,7 @@ pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Rea
 
 /// The program of the first command of a script that has a multi-line argument.
 fn line_break_in(script: &str, kind: Shell) -> Option<String> {
-    shell::commands(script, kind).iter().find(|command| shell::broken_argument(command).is_some()).map(|command| command.program.rsplit('/').next().unwrap_or(&command.program).to_string())
+    shell::commands(script, kind).iter().find(|command| shell::broken_argument(command).is_some()).map(|command| shell::program_base(&command.program).to_string())
 }
 
 /// The sentence for a step over the memory of a guest: the step, the heap it needs, the crate, and the two ways out: a native node, or the step

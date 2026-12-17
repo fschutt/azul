@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::shell::{self, Command, Kind, Shell};
+use crate::shell::{self, program_base, Command, Kind, Shell};
 
 /// How deep a script that starts a script is read.
 const DEEPEST: usize = 3;
@@ -36,10 +36,6 @@ const COPIERS: [&str; 5] = ["cp", "mv", "ln", "install", "rsync"];
 /// Programs that do nothing to the files, whatever they are given.
 const QUIET: [&str; 14] = ["true", "false", "sleep", "date", "which", "env", "id", "uname", "nproc", "pwd", "echo", "printf", "command", "type"];
 const INTERPRETERS: [&str; 7] = ["bash", "sh", "python", "python3", "node", "ruby", "perl"];
-
-fn base(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
-}
 
 /// The path a word names, if it is one of the checkout: no variable, no option, not absolute, not outside.
 fn path_of(word: &str, strict: bool) -> Option<String> {
@@ -110,7 +106,7 @@ fn one(command: &Command, root: &Path, depth: usize, fx: &mut Effects) {
         fx.opaque.insert(command.program.clone());
         return;
     }
-    let name = base(&command.program);
+    let name = program_base(&command.program);
     let mut words: Vec<&str> = Vec::new();
     let mut it = command.args.iter();
     while let Some(arg) = it.next() {

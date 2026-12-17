@@ -2666,7 +2666,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
             continue;
         }
         let wants = crate::kvm::needs(item);
-        let name = item.program.rsplit('/').next().unwrap_or(&item.program);
+        let name = crate::shell::program_base(&item.program);
         kvm |= wants.iter().any(|w| w.want == crate::kvm::Want::Kvm);
         for want in wants.iter().filter(|w| w.want == crate::kvm::Want::Kernel) {
             blocked.push(format!("{}: {}", want.program, want.note));

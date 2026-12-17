@@ -226,7 +226,7 @@ fn program(command: &str) -> &str {
         .split_whitespace()
         .find(|w| !w.contains('='))
         .unwrap_or("");
-    word.rsplit('/').next().unwrap_or(word)
+    crate::shell::program_base(word)
 }
 
 /// Only what is named, when every program of the command line reads only that.
