@@ -23,6 +23,8 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The shared app skeleton: switches, data root, settings.json, About.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
+azlin-start-mode = { path = "../../libs/start-mode" }
 
 [lib]
 name = "azsetup"

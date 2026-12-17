@@ -26,6 +26,7 @@
 //! `AZSETUP_SETTINGS <event>` from the settings window.
 
 pub mod model;
+mod usage;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
@@ -73,7 +74,7 @@ use crate::model::{Copier, Frame, Logged, Screen, Step, COMPONENTS, MB, SCREENS,
 pub const SPEC: AppSpec = AppSpec {
     name: "AzSetup",
     binary: "AzSetup",
-    summary: "a fake installer for AzOffice (installs nothing)",
+    summary: "a demonstration installer for AzOffice with the wizard pages, a settings window and the standard dialogs",
     screens: &SCREENS,
     files_help: "",
 };
@@ -1171,8 +1172,14 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 }
 
 pub fn start() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand.
+    if azlin_start_mode::asks_for_help(&argv) {
+        azlin_start_mode::print_help(&usage::usage(&SPEC));
+        std::process::exit(azlin_start_mode::EXIT_HELP);
+    }
     // AzSetup's own switches first (--frame, --step), then azlin-appkit's.
-    let (own, rest) = match model::split_switches(std::env::args().skip(1)) {
+    let (own, rest) = match model::split_switches(argv) {
         Ok(split) => split,
         Err(why) => {
             eprintln!("{why}");
@@ -1182,6 +1189,7 @@ pub fn start() {
     let args = match AppArgs::parse(&SPEC, rest) {
         Ok(a) => a,
         Err(why) => {
+            // A switch nobody knows: what was wrong, on stderr, with the usage under it.
             eprintln!("{why}");
             std::process::exit(2);
         }

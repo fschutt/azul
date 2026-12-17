@@ -2032,6 +2032,7 @@ name = "azlin-setup"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-start-mode",
  "azul-dll",
 ]
 
