@@ -1366,6 +1366,7 @@ version = "0.1.0"
 dependencies = [
  "aegis",
  "azlin-appkit",
+ "azlin-storage",
  "serde",
  "serde_json",
  "turso-azul",

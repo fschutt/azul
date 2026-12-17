@@ -334,3 +334,30 @@ fn the_integrity_check_finds_nothing_in_a_healthy_database() {
     db.run("pets__insert", &[("id", Val::from("x-1")), ("owner_id", Val::from("p-1"))]).expect("inserts");
     db.integrity_check().expect("healthy");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_database_folder_and_every_file_the_engine_makes_are_private_under_umask_002() {
+    use azul_storage::testing::{assert_private_tree, under_umask_002};
+
+    under_umask_002(
+        module_path!(),
+        "the_database_folder_and_every_file_the_engine_makes_are_private_under_umask_002",
+        |base| {
+            let path = base.join("erp").join("data.db");
+            let folder = path.parent().unwrap();
+            {
+                let db = LocalDb::open(&path, Registry::from_parts(vec![people()], Vec::new())).expect("opens");
+                person(&db, "p-1", "Ada");
+                assert_private_tree(folder);
+            }
+            assert!(folder.join("data.db-wal").exists(), "the log of the database is in the folder");
+            assert_private_tree(folder);
+            let again = LocalDb::open(&path, Registry::from_parts(vec![people()], Vec::new())).expect("opens again");
+            let rows = again.run("people__get", &[("id", Val::from("p-1"))]).expect("reads");
+            assert_eq!(rows.get(0, "name"), Some(&Val::from("Ada")));
+            person(&again, "p-2", "Bob");
+            assert_private_tree(folder);
+        },
+    );
+}
