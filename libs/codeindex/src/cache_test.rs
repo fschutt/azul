@@ -148,3 +148,21 @@ fn the_identifier_filter_round_trips_and_a_cut_filter_is_dropped() {
         assert!(decode(&bytes[..cut], Path::new("/r"), &Limits::default()).is_err());
     }
 }
+
+#[cfg(unix)]
+#[path = "../../storage/src/umask_child.rs"]
+mod umask_child;
+
+#[cfg(unix)]
+#[test]
+fn a_cache_file_is_0600_in_folders_of_0700_under_umask_002() {
+    use umask_child::{mode_bits, under_umask_002};
+
+    under_umask_002(module_path!(), "a_cache_file_is_0600_in_folders_of_0700_under_umask_002", |base| {
+        let path = base.join("cache").join("deep").join("index.azci");
+        write_atomic(&path, b"bytes", 1).unwrap();
+        assert_eq!(mode_bits(&path), 0o600, "the cache file");
+        assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
+        assert_eq!(mode_bits(path.parent().unwrap().parent().unwrap()), 0o700, "the folder above it");
+    });
+}
