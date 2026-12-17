@@ -278,9 +278,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "wait",
-        "ms": 900,
-        "real": true
+        "op": "wait_settled",
+        "timeout_ms": 10000
       },
       {
         "op": "wait_frame"

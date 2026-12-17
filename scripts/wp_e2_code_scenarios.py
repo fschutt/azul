@@ -66,6 +66,20 @@ def rest(ms):
     return [op("wait", ms=ms, real=True)] + frames(3)
 
 
+# How long a step waits for a worker thread of the app (the engine's `wait_settled` waits for the window's own jobs, `timeout_ms` of
+# real time at most): far more than a job takes on a loaded runner, so that a slow runner is a slow run and not a red one.
+JOB_WAIT_MS = 10000
+
+
+def written():
+    """The save is done. A click on Save starts a worker thread that writes the files of the root, and its answer clears the changes of the
+    file: the top bar loses its Save button when the answer is in. The step waits for that job (`wait_settled` waits for the window's
+    running jobs and for an answer not yet delivered), then the window is rebuilt for the answer. A fixed real wait of 900 ms was the
+    time a quiet machine needs: on a loaded one the answer came later and `assert_not_exists` on the button failed (phone_pixel8 and
+    phone_iphone on 2026-12-17, phone_landscape with the same step on the engine before the wait for jobs)."""
+    return [op("wait_settled", timeout_ms=JOB_WAIT_MS)] + frames(3)
+
+
 def window(width, height, preset):
     """The window at a size of the brief and the bars of a device. The preset comes FIRST and the size after it: a preset alone (a window
     flag) asks for no layout pass, so the bars it stands for reach the root with the pass the resize asks for (the shells of a phone ask
@@ -216,7 +230,7 @@ def phone_steps(first_start, width=None, height=None, bars=None, terminal=False)
     s += missing("#__azcode_save-button")
     s += click("#__azcode_key-2") + exists("#__azcode_save-button")
     s += shot()                                                        # 5 an edit: the key row typed braces, the top bar has Save
-    s += click("#__azcode_save-button") + rest(900) + missing("#__azcode_save-button")   # written: the button goes
+    s += click("#__azcode_save-button") + written() + missing("#__azcode_save-button")   # written: the button goes
     if first_start:
         # On a device the soft keyboard has been up since the editor was tapped, and it covers the status bar's place: with it up the bar is not
         # in the tree (the key row stands above the keyboard instead; the iPhone Simulator's first run clicked a bar that was not there). The
