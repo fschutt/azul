@@ -1,0 +1,208 @@
+WASIX call fd_chmod(fd, mode) and VirtualFile::set_mode: a program can mark a file it made on a host directory as executable.
+fschutt/wasmer feat/wasix-fd-chmod at 497d80aac665 (draft PR of the fork). Applies to wasmer v7.6.0 (5684dea91d).
+
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index ba28b08..2c24e12 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -111,6 +111,10 @@ impl VirtualFile for ArcBoxFile {
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_len(new_size)
+     }
++    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
++        let mut inner = self.inner.lock().unwrap();
++        inner.set_mode(mode)
++    }
+     fn unlink(&mut self) -> crate::Result<()> {
+         let mut inner = self.inner.lock().unwrap();
+         inner.unlink()
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index c3b0fa9..3833faf 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -127,6 +127,10 @@ where
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_len(new_size)
+     }
++    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
++        let mut inner = self.inner.lock().unwrap();
++        inner.set_mode(mode)
++    }
+     fn unlink(&mut self) -> crate::Result<()> {
+         let mut inner = self.inner.lock().unwrap();
+         inner.unlink()
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 8d2b7fd..18ce8b3 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -439,6 +439,14 @@ impl VirtualFile for File {
+         fs::File::set_len(&self.inner_std, new_size).map_err(Into::into)
+     }
+ 
++    #[cfg(unix)]
++    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
++        use std::os::unix::fs::PermissionsExt;
++        self.inner_std
++            .set_permissions(fs::Permissions::from_mode(mode & 0o7777))
++            .map_err(Into::into)
++    }
++
+     fn unlink(&mut self) -> Result<()> {
+         fs::remove_file(&self.host_path).map_err(Into::into)
+     }
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 5336a0c..af38c93 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -367,6 +367,12 @@ pub trait VirtualFile:
+     /// the extra bytes will be allocated and zeroed
+     fn set_len(&mut self, new_size: u64) -> Result<()>;
+ 
++    /// Change the permission bits of the file (`fchmod`). The default says no:
++    /// only a file of the host filesystem has permission bits to change.
++    fn set_mode(&mut self, _mode: u32) -> Result<()> {
++        Err(FsError::Unsupported)
++    }
++
+     /// Remove the file from the filesystem namespace.
+     ///
+     /// Existing open handles may continue to operate after this call.
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index de9366b..6b941b4 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -81,6 +81,10 @@ where
+         self.inner.set_len(new_size)
+     }
+ 
++    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
++        self.inner.set_mode(mode)
++    }
++
+     fn unlink(&mut self) -> crate::Result<()> {
+         // A SecondaryFile is only created when the primary has no binding for
+         // this path at open time. Any file currently at this path in primary is
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 667bc84..e23fa38 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -144,6 +144,10 @@ impl VirtualFile for TraceFile {
+         self.file.set_len(new_size)
+     }
+ 
++    fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
++        self.file.set_mode(mode)
++    }
++
+     fn unlink(&mut self) -> crate::Result<()> {
+         self.file.unlink()
+     }
+diff --git a/lib/wasix/src/fs/inode_guard.rs b/lib/wasix/src/fs/inode_guard.rs
+index f1a36d7..c45be31 100644
+--- a/lib/wasix/src/fs/inode_guard.rs
++++ b/lib/wasix/src/fs/inode_guard.rs
+@@ -540,6 +540,15 @@ impl VirtualFile for WasiStateFileGuard {
+         }
+     }
+ 
++    fn set_mode(&mut self, mode: u32) -> Result<(), FsError> {
++        let mut guard = self.lock_write();
++        if let Some(file) = guard.as_mut() {
++            file.set_mode(mode)
++        } else {
++            Err(FsError::IOError)
++        }
++    }
++
+     fn unlink(&mut self) -> Result<(), FsError> {
+         let mut guard = self.lock_write();
+         if let Some(file) = guard.as_mut() {
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 734bca2..6fba1c9 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -553,6 +553,7 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "fd_readdir" => Function::new_typed_with_env(&mut store, env, fd_readdir::<Memory32>),
+         "fd_renumber" => Function::new_typed_with_env(&mut store, env, fd_renumber),
+         "fd_dup" => Function::new_typed_with_env(&mut store, env, fd_dup::<Memory32>),
++        "fd_chmod" => Function::new_typed_with_env(&mut store, env, fd_chmod),
+         "fd_dup2" => Function::new_typed_with_env(&mut store, env, fd_dup2::<Memory32>),
+         "fd_fdflags_get" => Function::new_typed_with_env(&mut store, env, fd_fdflags_get::<Memory32>),
+         "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
+@@ -702,6 +703,7 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "fd_readdir" => Function::new_typed_with_env(&mut store, env, fd_readdir::<Memory64>),
+         "fd_renumber" => Function::new_typed_with_env(&mut store, env, fd_renumber),
+         "fd_dup" => Function::new_typed_with_env(&mut store, env, fd_dup::<Memory64>),
++        "fd_chmod" => Function::new_typed_with_env(&mut store, env, fd_chmod),
+         "fd_dup2" => Function::new_typed_with_env(&mut store, env, fd_dup2::<Memory64>),
+         "fd_fdflags_get" => Function::new_typed_with_env(&mut store, env, fd_fdflags_get::<Memory64>),
+         "fd_fdflags_set" => Function::new_typed_with_env(&mut store, env, fd_fdflags_set),
+diff --git a/lib/wasix/src/syscalls/wasix/fd_chmod.rs b/lib/wasix/src/syscalls/wasix/fd_chmod.rs
+new file mode 100644
+index 0000000..09fcfd1
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/fd_chmod.rs
+@@ -0,0 +1,43 @@
++use super::*;
++use crate::syscalls::*;
++
++/// ### `fd_chmod()`
++/// Change the permission bits of an open file, as `fchmod` does. WASI has no
++/// such call, so a program that creates an executable (a linker) could not
++/// mark it as one.
++/// Inputs:
++/// - `Fd fd`
++///     File descriptor of a file opened for writing
++/// - `u32 mode`
++///     The new permission bits, for example 0o755
++#[instrument(level = "trace", skip_all, fields(%fd, mode), ret)]
++pub fn fd_chmod(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    fd: WasiFd,
++    mode: u32,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let env = ctx.data();
++    let (_, state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
++    let fd_entry = wasi_try_ok!(state.fs.get_fd(fd));
++    if !fd_entry.inner.rights.contains(Rights::FD_WRITE) {
++        return Ok(Errno::Access);
++    }
++
++    let inode = fd_entry.inode;
++    let mut guard = inode.write();
++    match guard.deref_mut() {
++        Kind::File {
++            handle: Some(handle),
++            ..
++        } => {
++            let mut handle = handle.write().unwrap();
++            wasi_try_ok!(handle.set_mode(mode).map_err(fs_error_into_wasi_err));
++            Ok(Errno::Success)
++        }
++        Kind::File { handle: None, .. } => Ok(Errno::Badf),
++        Kind::Dir { .. } | Kind::Root { .. } => Ok(Errno::Isdir),
++        _ => Ok(Errno::Badf),
++    }
++}
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index 30aa2f7..19f21d5 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -15,6 +15,7 @@ mod dlsym;
+ mod epoll_create;
+ mod epoll_ctl;
+ mod epoll_wait;
++mod fd_chmod;
+ mod fd_dup2;
+ mod fd_fdflags_get;
+ mod fd_fdflags_set;
+@@ -109,6 +110,7 @@ pub use dlsym::*;
+ pub use epoll_create::*;
+ pub use epoll_ctl::*;
+ pub use epoll_wait::*;
++pub use fd_chmod::*;
+ pub use fd_dup2::*;
+ pub use fd_fdflags_get::*;
+ pub use fd_fdflags_set::*;
