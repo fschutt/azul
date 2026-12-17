@@ -65,7 +65,7 @@ const WARM_CRON = "*/5 * * * *";
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
-const PRIVACY = "this host answers read requests, and for each entry that is asked for it adds one to a count that is kept for the key of the entry and the day.";
+const PRIVACY = "this host answers read requests, and for each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, once for each visitor and day (a one-way hash of the address stays for one day in the cache of the edge, and the databases hold the count only).";
 
 export default {
   async fetch(request, env, ctx) {
@@ -150,7 +150,7 @@ async function entries(request, env, ctx, ecosystem, key) {
   if (cached) {
     fromEdge(env);
     if (cached.status !== 200) return plain(404, MISSING);
-    if (!pull) countHit(env, ctx, key);
+    if (!pull) countHit(request, env, ctx, key);
     return conditional(request, cached);
   }
   const select = "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1";
@@ -165,7 +165,7 @@ async function entries(request, env, ctx, ecosystem, key) {
     ctx.waitUntil(caches.default.put(copy, new Response(`${MISSING}\n`, { status: 404, headers: { "cache-control": `public, max-age=${ENTRY_SECONDS}` } })));
     return plain(404, MISSING);
   }
-  if (!pull) countHit(env, ctx, key);
+  if (!pull) countHit(request, env, ctx, key);
   // x-azci-stored: the bytes the database keeps for each entry (its files as stored, and its document), in the order of the documents.
   // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and skips the files.
   const documents = `[${rows.map((row) => row.doc).join(",")}]`;
@@ -239,14 +239,29 @@ function conditional(request, response) {
 // ctx.waitUntil after the answer is made and its failure is swallowed (one log line): the answer leaves first.
 // `azci cache evict` reads the sums of the last 90 days, on the machine of the owner; the cron below
 // takes the rows older than that out.
-async function countHit(env, ctx, key) {
+//
+// A visitor counts once for each entry and day: its address (cf-connecting-ip, which the edge sets on every request) is hashed with the
+// key and the day, and the hash is kept for a day in the cache of the edge as the mark "counted". A visitor that asks a thousand times
+// raises the count by one, so the count says how many visitors used an entry, and one address raises it by one at most for a day. The
+// mark is a one-way hash of the day, the key and the address; it lives in the cache of the edge only (the hit database gets the count).
+// A request that lacks the address header (a test, a local run) is counted as it comes.
+const DAY_SECONDS = 86400;
+
+function countHit(request, env, ctx, key) {
   if (!env.TURSO_HITS_URL || !env.TURSO_HITS_TOKEN) return;
+  ctx.waitUntil(countOnce(request, env, ctx, key).catch((error) => console.log(`hits: ${error.message}`)));
+}
+
+async function countOnce(request, env, ctx, key) {
   const day = new Date().toISOString().slice(0, 10);
-  ctx.waitUntil(
-    hitsExecute(env, "INSERT INTO hits (day, key, n) VALUES (?1, ?2, 1) ON CONFLICT(day, key) DO UPDATE SET n = n + 1", [day, key]).catch((error) =>
-      console.log(`hits: ${error.message}`),
-    ),
-  );
+  const address = request.headers.get("cf-connecting-ip");
+  if (address) {
+    const visitor = Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(`${day} ${key} ${address.trim()}`, "utf8"))).toString("hex");
+    const mark = new Request(`https://cache.azlin.io/v2/counted/${day}/${visitor}`);
+    if (await caches.default.match(mark)) return;
+    ctx.waitUntil(caches.default.put(mark, new Response("", { headers: { "cache-control": `public, max-age=${DAY_SECONDS}` } })));
+  }
+  await hitsExecute(env, "INSERT INTO hits (day, key, n) VALUES (?1, ?2, 1) ON CONFLICT(day, key) DO UPDATE SET n = n + 1", [day, key]);
 }
 
 async function hitsExecute(env, sql, args) {
@@ -468,7 +483,7 @@ async function status(env, ctx) {
     return kept(cached);
   }
   const { data, percent } = await numbers(env, ctx);
-  const response = new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "counted for each entry key and day in a second database; azci cache evict reads the sums", ...data }), {
+  const response = new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "counted for each entry key and day, once for each visitor, in a second database; azci cache evict reads the sums", ...data }), {
     headers: { "content-type": "application/json", "cache-control": `public, max-age=${FRONT_SECONDS}` },
   });
   keep(ctx, key, response);

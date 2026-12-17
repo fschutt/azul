@@ -133,8 +133,8 @@ assert.equal((await get(`/v2/entries/team/${key}`)).status, 404, "a namespace ot
 assert.equal((await get(`/v2/entries/pool/${key}%27%20OR%201=1`)).status, 404, "a key with a quote is no key");
 await settle();
 
-// the hits: one row for (day, key) that is counted up, for the one entry that was found; none for a miss or a part of a file; the
-// row holds the key, the day and a number, and no trace of the visitor
+// the hits: one row for (day, key) that is counted up, for the one entry that was found; a miss or a part of a file adds none; the
+// row holds the key, the day and a number (a request here lacks the address header, and each one is counted as it comes)
 assert.deepEqual(await hitRows(), [[today, key, "1"]]);
 await get(`/v2/entries/pool/${key}`);
 await settle();
@@ -700,6 +700,46 @@ const attempt = await sql("read-token", [["INSERT INTO settings (name, value) VA
 assert.equal(attempt[0].type, "error", "the read token wrote");
 assert.match(attempt[0].error.message, /readonly/i);
 assert.equal((await get("/v2/anything")).status, 404);
+
+// one visitor, one entry, one day: the count goes up once. The edge sets the address of the visitor in cf-connecting-ip.
+{
+  const visitedKey = "33-" + "dd".repeat(24);
+  await sql("write-token", [["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, 'signer-v', ?2, 'serde', '1.0.0', 5000, 10, 100, 1, 1)", visitedKey, JSON.stringify({ format: 2, key: visitedKey, crate: "serde", version: "1.0.0" })]]);
+  const countOf = async (k) => Number((await sql("write-token", [["SELECT COALESCE(SUM(n), 0) FROM hits WHERE key = ?1", k]], hitsUrl))[0].response.result.rows[0][0].value);
+  const visit = async (address) => {
+    const answer = await get(`/v2/entries/pool/${visitedKey}`, { headers: { "cf-connecting-ip": address } });
+    assert.equal(answer.status, 200);
+    await answer.arrayBuffer();
+    await settle();
+  };
+  store.clear();
+  clock = 0;
+  for (let i = 0; i < 1000; i++) await visit("203.0.113.7");
+  assert.equal(await countOf(visitedKey), 1, "1,000 requests of one address add one");
+  await visit("203.0.113.8");
+  assert.equal(await countOf(visitedKey), 2, "another address is another visitor");
+  await visit("2001:db8::1");
+  assert.equal(await countOf(visitedKey), 3, "an address of the other family is another visitor");
+  await visit("203.0.113.7");
+  assert.equal(await countOf(visitedKey), 3, "the first visitor is counted already");
+  // the mark holds a hash: every key of the cache is free of the address
+  assert.ok([...store.keys()].every((url) => !url.includes("203.0.113") && !url.includes("2001:db8")), "the cache of the edge holds hashes only");
+  // a day later the mark has run out and the same visitor counts again
+  clock += (86400 + 1) * 1000;
+  await visit("203.0.113.7");
+  assert.equal(await countOf(visitedKey), 4, "the same visitor counts again on the next day");
+  // the entry that another key names is counted for its own visitors
+  await visit("203.0.113.9");
+  assert.equal(await countOf(visitedKey), 5);
+  // a pull leaves the count as it is
+  const before = await countOf(visitedKey);
+  const pulled = await get(`/v2/entries/pool/${visitedKey}?pull=1`, { headers: { "cf-connecting-ip": "203.0.113.200" } });
+  await pulled.arrayBuffer();
+  await settle();
+  assert.equal(await countOf(visitedKey), before, "a pull leaves the count");
+  await sql("write-token", [["DELETE FROM hits WHERE key = ?1", visitedKey]], hitsUrl);
+  console.log("hits: one visitor counts once for each entry and day");
+}
 
 // the limiter, and a database that does not answer
 allowed = false;
