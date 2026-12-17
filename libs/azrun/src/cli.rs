@@ -22,7 +22,7 @@ use crate::{
     plan::{Announce, Mode},
     ports::PortPool,
     runner::Runner,
-    server, sys, VERSION,
+    server, sys, unit, VERSION,
 };
 
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
@@ -79,6 +79,7 @@ Start here
   azrun switch --socket PATH --site HOST --version N               make a ready version the live one
   azrun stop --socket PATH --site HOST --version N                 stop a version
   azrun restart --socket PATH --site HOST --version N              end the process of a version and start it again
+  azrun print-unit                      the systemd unit of the runner, as the install of azproxy writes it
   azrun version                         the version of this build
   azrun help COMMAND                    the sentence, the usage, the examples and the flags of one command
 ";
@@ -149,6 +150,20 @@ usage
 examples
   azrun switch --socket /run/azrun/azrun.sock --site blog.example.org --version 4
 ",
+        "print-unit" => "Prints the systemd unit of the runner: its own user, only the loopback network for the apps, the folders it may write, and the socket the proxy connects to.
+
+usage
+  azrun print-unit [--instance NAME] [--binary PATH] [--engine PATH]
+
+examples
+  azrun print-unit
+  azrun print-unit --instance shop --engine /var/lib/azrun-shop/engine/wasmer
+
+flags
+  --instance NAME       the runner that goes with the proxy of that instance name; the default runner without it
+  --binary PATH         where azrun is installed; /usr/local/bin/azrun by default
+  --engine PATH         the wasmer of the tools store; HOME/engine/wasmer by default
+",
         "version" => "Prints the version of this build.\n\nusage\n  azrun version\n",
         _ => return None,
     };
@@ -174,7 +189,7 @@ pub fn run(args: &[String]) -> i32 {
                     let _ = write!(out, "{text}");
                     Ok(())
                 }
-                None => Err(format!("azrun help: {name} is no command. The commands are serve, state, logs, health, announce, switch, stop, restart and version.")),
+                None => Err(format!("azrun help: {name} is no command. The commands are serve, state, logs, health, announce, switch, stop, restart, print-unit and version.")),
             },
         },
         "version" | "--version" => {
@@ -182,6 +197,7 @@ pub fn run(args: &[String]) -> i32 {
             Ok(())
         }
         "serve" => serve(rest, &mut out),
+        "print-unit" => print_unit(rest, &mut out),
         "state" => call_state(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),
@@ -279,6 +295,18 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     server.wait();
     // The accept loop ended: the thread that ended it stops the apps. This call waits for the same end, so the process ends after the apps do.
     runner.shutdown();
+    Ok(())
+}
+
+fn print_unit(args: &[String], out: &mut dyn Write) -> Result<(), String> {
+    if wants_help("print-unit", args, out) {
+        return Ok(());
+    }
+    let flags = Flags::parse("print-unit", args, &["--instance", "--binary", "--engine"], &[])?;
+    let names = unit::Names::new(flags.one("--instance"))?;
+    let engine = flags.one("--engine").map_or_else(|| format!("{}/engine/wasmer", names.home()), str::to_string);
+    let text = unit::unit_text(&names, flags.one("--binary").unwrap_or(unit::BINARY_PATH), &engine)?;
+    let _ = write!(out, "{text}");
     Ok(())
 }
 

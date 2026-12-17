@@ -1,0 +1,58 @@
+use super::*;
+
+#[test]
+fn the_default_names_are_the_plain_ones_and_an_instance_has_names_of_its_own() {
+    let default = Names::new(None).unwrap();
+    assert_eq!((default.service().as_str(), default.user().as_str(), default.home().as_str(), default.socket().as_str(), default.proxy_root().as_str()), ("azrun.service", "azrun", "/var/lib/azrun", "/run/azrun/azrun.sock", "/var/lib/azproxy"));
+    let named = Names::new(Some("shop")).unwrap();
+    assert_eq!((named.service().as_str(), named.user().as_str(), named.home().as_str(), named.socket().as_str(), named.proxy_root().as_str()), ("azrun-shop.service", "azrun-shop", "/var/lib/azrun-shop", "/run/azrun-shop/azrun.sock", "/var/lib/azproxy-shop"));
+}
+
+#[test]
+fn a_name_that_could_change_a_path_is_refused_with_the_rule() {
+    for bad in ["", "Shop", "a b", "../x", "a--b", "-a", "a-", "x/y", &"a".repeat(25)] {
+        let error = Names::new(Some(bad)).unwrap_err();
+        assert!(error.contains("an instance name is from 1 to 24"), "{bad}: {error}");
+    }
+}
+
+#[test]
+fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_needs() {
+    let text = unit_text(&Names::new(None).unwrap(), BINARY_PATH, "/var/lib/azrun/engine/wasmer").unwrap();
+    for line in [
+        "User=azrun",
+        "ExecStart=/usr/local/bin/azrun serve --home /var/lib/azrun --engine /var/lib/azrun/engine/wasmer --socket /run/azrun/azrun.sock",
+        "RuntimeDirectory=azrun",
+        "PrivateNetwork=yes",
+        "MemoryDenyWriteExecute=no",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ReadOnlyPaths=/var/lib/azproxy",
+        "ReadWritePaths=/var/lib/azrun",
+        "UMask=0027",
+        "LimitCORE=0",
+        "KillMode=control-group",
+        "Restart=on-failure",
+    ] {
+        assert!(text.lines().any(|have| have == line), "{line}: {text}");
+    }
+    assert!(text.is_ascii() && !text.contains('\t'));
+}
+
+#[test]
+fn the_unit_of_an_instance_has_its_own_user_runtime_folder_and_proxy_state() {
+    let text = unit_text(&Names::new(Some("shop")).unwrap(), BINARY_PATH, "/var/lib/azrun-shop/engine/wasmer").unwrap();
+    for line in ["User=azrun-shop", "Group=azrun-shop", "RuntimeDirectory=azrun-shop", "ReadOnlyPaths=/var/lib/azproxy-shop", "ReadWritePaths=/var/lib/azrun-shop"] {
+        assert!(text.lines().any(|have| have == line), "{line}: {text}");
+    }
+    assert!(text.contains("(instance shop)"));
+}
+
+#[test]
+fn a_path_with_a_space_or_a_percent_is_refused_before_it_reaches_a_line_of_the_unit() {
+    let names = Names::new(None).unwrap();
+    for bad in ["relative/azrun", "/opt/my azrun", "/opt/%h/azrun", "/opt/../azrun", "/opt/a;b"] {
+        assert!(unit_text(&names, bad, "/e").unwrap_err().contains("must be an absolute path"), "{bad}");
+        assert!(unit_text(&names, BINARY_PATH, bad).unwrap_err().contains("must be an absolute path"), "{bad}");
+    }
+}

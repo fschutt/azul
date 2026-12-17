@@ -1,45 +1,12 @@
 use std::{io::Write, time::Duration};
 
-use azlin_sdt::sitemeta::Mode as SdtMode;
-
 use super::*;
 use crate::{
     client,
     limits::Limits,
     plan::Announce,
-    testkit::{rig, test_limits, version_dir, Rig, Scratch},
+    testkit::{live, running, test_limits, version_dir, Running, Scratch},
 };
-
-struct Running {
-    rig: Rig,
-    runner: Arc<Runner>,
-    server: Server,
-    socket: PathBuf,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.server.stop();
-        self.runner.shutdown();
-        self.server.wait();
-    }
-}
-
-fn running(limits: Limits) -> Running {
-    let rig = rig(limits);
-    let runner = Runner::start(Arc::clone(&rig.ctx), SdtMode::Author);
-    let socket = rig.scratch.path().join("s");
-    let listener = bind(&socket).unwrap();
-    let server = Server::spawn(Arc::clone(&runner), listener, socket.clone());
-    Running { rig, runner, server, socket }
-}
-
-fn announce(running: &Running, version: u64, mode: &str) {
-    let dir = version_dir(&running.rig, version, "memory_mb = 64", "", "");
-    let body = serde_json::json!({ "site": "blog.test", "version": version, "dir": dir.display().to_string(), "mode": mode, "secrets": { "APP_SECRET": "s3cret-value" } }).to_string();
-    let reply = client::post_json(&running.socket, "/v1/version", &body).unwrap();
-    assert_eq!(reply.status, 200, "{}", reply.text());
-}
 
 fn visitor(running: &Running, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> client::Reply {
     let mut all = vec![("X-Azrun-Site", "blog.test")];
@@ -47,21 +14,10 @@ fn visitor(running: &Running, method: &str, target: &str, headers: &[(&str, &str
     client::call(&running.socket, method, target, &all, body, Duration::from_secs(30)).unwrap()
 }
 
-fn live(running: &Running, version: u64) {
-    announce(running, version, "live");
-    for _ in 0..400 {
-        if running.runner.lookup("blog.test", None).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the version did not become live");
-}
-
 #[test]
 fn a_visitor_request_goes_through_the_socket_to_the_app_and_back() {
     let running = running(test_limits());
-    live(&running, 1);
+    live(&running, 1, "memory_mb = 64");
     let reply = visitor(&running, "GET", "/echo?a=1", &[("Host", "blog.test"), ("X-Forwarded-Proto", "https")], b"");
     assert_eq!(reply.status, 200);
     assert!(reply.text().contains("X-Forwarded-Proto: https"), "{}", reply.text());
@@ -76,7 +32,7 @@ fn a_visitor_request_goes_through_the_socket_to_the_app_and_back() {
 #[test]
 fn the_calls_work_over_the_socket_and_the_state_names_the_live_version() {
     let running = running(test_limits());
-    live(&running, 1);
+    live(&running, 1, "memory_mb = 64");
     let state = client::get(&running.socket, "/v1/state").unwrap().json().unwrap();
     assert_eq!(state["sites"]["blog.test"]["live"], 1);
     let logs = client::get(&running.socket, "/v1/logs?site=blog.test&lines=50").unwrap();

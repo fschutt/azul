@@ -1,0 +1,454 @@
+//! The side of the proxy: what azproxy does with the runner, in one place that is tested with the runner itself.
+//!
+//! - [`materialize_tree`] makes `tree/PATH` of a version folder, as hard links of the decoded files `f/NUMBER` (the bytes exist once),
+//!   in the order of the `[files]` table of its `sdt.toml`. The files get mode 0640 and the group of the runner, so the runner reads
+//!   them and nobody else does.
+//! - [`Link`] is the call side of the socket: announce a version, switch, stop, restart, ask for the state and the log.
+//! - [`relay`] passes one request of a visitor to the runner and the answer back. It sets the headers the app needs from what the
+//!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide (`X-Forwarded-*`,
+//!   `Forwarded`, `X-Real-IP`, `Range`, `If-*`, the cookies `azp-bucket` and `azp-preview`), streams the body (a chunked body is
+//!   sent on in chunks, counted against the limit of the site), and shows the page of the site for an answer that the runner made
+//!   itself (it carries `X-Azrun-Refusal`).
+
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::IpAddr,
+    os::unix::{
+        fs::{chown, DirBuilderExt, PermissionsExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use azlin_sdt::{
+    limits::Limits as SdtLimits,
+    rng::{OsRng, Rng},
+    sitemeta::{self, Mode as SdtMode, Options},
+};
+use serde_json::Value;
+
+use crate::{
+    client::{self, Reply},
+    forward::REFUSAL_HEADER,
+    http::{self, Framing, ReadError, Request},
+    plan::Announce,
+};
+
+/// The most files `tree/` is made of.
+const MAX_FILES: usize = 500_000;
+/// The marker that says `tree/` is complete: a file next to it with the number of files.
+const DONE_FILE: &str = "tree.done";
+
+/// The group id of a group name, read from `/etc/group`.
+#[must_use]
+pub fn group_id(name: &str) -> Option<u32> {
+    let text = fs::read_to_string("/etc/group").ok()?;
+    text.lines().filter_map(|line| line.split(':').collect::<Vec<_>>().get(..3).map(<[&str]>::to_vec)).find(|parts| parts[0] == name).and_then(|parts| parts[2].parse().ok())
+}
+
+fn plain_components(path: &str) -> Result<Vec<&str>, String> {
+    let parts: Vec<&str> = path.strip_prefix('/').ok_or_else(|| format!("the path {path:?} does not start with /"))?.split('/').collect();
+    if parts.iter().any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains('\0') || part.contains('\\')) {
+        return Err(format!("the path {path:?} has an empty, . or .. part"));
+    }
+    Ok(parts)
+}
+
+/// Makes `tree/` of a version folder from the decoded files `f/N`: `names` are the entries of `[files]` that start with `files`, in
+/// the order of the table, so the N-th name is the file `f/N`. A folder that has its tree already is left as it is. With `group` the
+/// folders get mode 0750 and the files 0640 in that group. Returns the number of files.
+///
+/// # Errors
+///
+/// A sentence for a name that is no plain path, a file `f/N` that is missing, or a folder that cannot be written.
+pub fn materialize(version_dir: &Path, names: &[String], group: Option<u32>) -> Result<usize, String> {
+    let tree = version_dir.join("tree");
+    let done = version_dir.join(DONE_FILE);
+    if tree.is_dir() && done.is_file() {
+        return Ok(names.len());
+    }
+    if names.len() > MAX_FILES {
+        return Err(format!("the version has {} files and tree/ is made of at most {MAX_FILES}", names.len()));
+    }
+    let partial = version_dir.join("tree.partial");
+    if partial.exists() {
+        fs::remove_dir_all(&partial).map_err(|error| format!("{}: {error}", partial.display()))?;
+    }
+    if tree.exists() {
+        fs::remove_dir_all(&tree).map_err(|error| format!("{}: {error}", tree.display()))?;
+    }
+    let share = |path: &Path, mode: u32| -> Result<(), String> {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| format!("{}: {error}", path.display()))?;
+        if let Some(gid) = group {
+            chown(path, None, Some(gid)).map_err(|error| format!("{}: the group cannot be set: {error}", path.display()))?;
+        }
+        Ok(())
+    };
+    fs::DirBuilder::new().recursive(true).mode(0o750).create(&partial).map_err(|error| format!("{}: {error}", partial.display()))?;
+    share(&partial, 0o750)?;
+    let mut made: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for (number, name) in names.iter().enumerate() {
+        let path = name.strip_prefix("files").ok_or_else(|| format!("the entry {name:?} of [files] is no file of the site"))?;
+        let parts = plain_components(path)?;
+        let source = version_dir.join("f").join(number.to_string());
+        if !source.is_file() {
+            return Err(format!("{} is missing: the version was not decoded to the end", source.display()));
+        }
+        let mut folder = partial.clone();
+        for part in &parts[..parts.len() - 1] {
+            folder.push(part);
+            if made.insert(folder.clone()) {
+                fs::DirBuilder::new().mode(0o750).create(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+                share(&folder, 0o750)?;
+            }
+        }
+        let target = folder.join(parts[parts.len() - 1]);
+        if fs::hard_link(&source, &target).is_err() {
+            fs::copy(&source, &target).map_err(|error| format!("{}: {error}", target.display()))?;
+        }
+        share(&target, 0o640)?;
+    }
+    fs::rename(&partial, &tree).map_err(|error| format!("{}: {error}", tree.display()))?;
+    let meta = version_dir.join("sdt.toml");
+    if meta.is_file() {
+        share(&meta, 0o640)?;
+    }
+    share(version_dir, 0o750)?;
+    fs::write(&done, format!("{}\n", names.len())).map_err(|error| format!("{}: {error}", done.display()))?;
+    Ok(names.len())
+}
+
+/// [`materialize`] for a version folder that has its `sdt.toml` (a file made by `azproxy package`): the names come from its `[files]`.
+///
+/// # Errors
+///
+/// A sentence when the `sdt.toml` cannot be read, is not the built form, or [`materialize`] fails.
+pub fn materialize_tree(version_dir: &Path, program_version: &str, group: Option<u32>) -> Result<usize, String> {
+    let file = version_dir.join("sdt.toml");
+    let text = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Built, program_version: program_version.to_string() }, &SdtLimits::default()).map_err(|error| error.to_string())?;
+    let generated = meta.generated.ok_or("sdt.toml has no tables of azproxy package")?;
+    let names: Vec<String> = generated.files.iter().filter(|(name, _)| name.starts_with("files")).map(|(name, _)| name.clone()).collect();
+    materialize(version_dir, &names, group)
+}
+
+/// The calls to a runner.
+#[derive(Clone, Debug)]
+pub struct Link {
+    socket: PathBuf,
+}
+
+fn checked(reply: &Reply) -> Result<Value, String> {
+    if reply.status == 200 {
+        return reply.json();
+    }
+    let sentence = reply.json().ok().and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| reply.text().trim().to_string());
+    Err(format!("the runner answered {}: {sentence}", reply.status))
+}
+
+impl Link {
+    #[must_use]
+    pub fn new(socket: impl Into<PathBuf>) -> Link {
+        Link { socket: socket.into() }
+    }
+
+    #[must_use]
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Whether the runner takes calls.
+    #[must_use]
+    pub fn alive(&self) -> bool {
+        client::get(&self.socket, "/v1/health").is_ok_and(|reply| reply.status == 200)
+    }
+
+    /// Announces a version.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn announce(&self, call: &Announce) -> Result<Value, String> {
+        checked(&client::post_json(&self.socket, "/v1/version", &call.to_json())?)
+    }
+
+    fn target(&self, verb: &str, site: &str, version: u64) -> Result<Value, String> {
+        let body = serde_json::json!({ "site": site, "version": version }).to_string();
+        checked(&client::post_json(&self.socket, &format!("/v1/{verb}"), &body)?)
+    }
+
+    /// Makes a ready version the live one.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn switch(&self, site: &str, version: u64) -> Result<Value, String> {
+        self.target("switch", site, version)
+    }
+
+    /// Stops a version.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn stop(&self, site: &str, version: u64) -> Result<Value, String> {
+        self.target("stop", site, version)
+    }
+
+    /// Ends the process of a version and starts it again.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn restart(&self, site: &str, version: u64) -> Result<Value, String> {
+        self.target("restart", site, version)
+    }
+
+    /// The state of the runner, or of one site.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn state(&self, site: Option<&str>) -> Result<Value, String> {
+        checked(&client::get(&self.socket, &site.map_or_else(|| "/v1/state".to_string(), |site| format!("/v1/state?site={site}")))?)
+    }
+
+    /// The last lines of the log of a site.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn logs(&self, site: &str, lines: usize) -> Result<String, String> {
+        let reply = client::get(&self.socket, &format!("/v1/logs?site={site}&lines={lines}"))?;
+        if reply.status == 200 {
+            Ok(reply.text())
+        } else {
+            checked(&reply).map(|_| String::new())
+        }
+    }
+}
+
+/// What the proxy knows about one request of a visitor.
+pub struct Visit<'a> {
+    pub site: &'a str,
+    /// The version to ask for (a preview), or the live one.
+    pub version: Option<u64>,
+    pub peer: IpAddr,
+    pub https: bool,
+    /// The most bytes of the request body (`body_mb` of the site).
+    pub body_cap: u64,
+    /// How long the proxy waits for the runner to answer (`request_seconds` of the site and a margin).
+    pub wait: Duration,
+    /// Headers of the site that are added to the answer (`[[header]]`).
+    pub add_headers: &'a [(String, String)],
+    /// The page the site shows when the runner cannot serve (its `error_503`).
+    pub error_page: Option<&'a [u8]>,
+}
+
+/// How a relayed request ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relayed {
+    pub status: u16,
+    /// The bytes of the answer body that went to the visitor.
+    pub bytes: u64,
+    /// The answer was made by the runner (a refusal), not by the app.
+    pub refused: bool,
+    /// The body of the request was read to its end.
+    pub body_read: bool,
+}
+
+fn drop_from_request(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "host", "cookie", "accept-encoding", "forwarded", "x-real-ip", "via", "range", "x-request-id"]
+        .contains(&lower.as_str())
+        || lower.starts_with("x-forwarded-")
+        || lower.starts_with("x-azrun-")
+        || lower.starts_with("if-")
+        || lower.starts_with("proxy-")
+}
+
+/// The Cookie header without the cookies of the proxy; `None` when none is left.
+fn clean_cookies(request: &Request) -> Option<String> {
+    let kept: Vec<&str> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        .flat_map(|(_, value)| value.split(';'))
+        .map(str::trim)
+        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-preview"].contains(&cookie.split('=').next().unwrap_or("").trim()))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join("; "))
+    }
+}
+
+fn new_request_id() -> String {
+    let mut bytes = [0u8; 16];
+    let mut random = OsRng;
+    if random.fill(&mut bytes).is_err() {
+        bytes[..8].copy_from_slice(&crate::logs::now().to_le_bytes());
+        bytes[8..12].copy_from_slice(&std::process::id().to_le_bytes());
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The head of the request that goes to the runner. `body` is the framing of the body that follows.
+fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
+    let host = request.header("Host").unwrap_or("").to_string();
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.target);
+    head.push_str(&format!("Host: {host}\r\n"));
+    for (name, value) in &request.headers {
+        if !drop_from_request(name) && !value.contains(['\r', '\n', '\0']) {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    if let Some(cookies) = clean_cookies(request) {
+        head.push_str(&format!("Cookie: {cookies}\r\n"));
+    }
+    let accepts_gzip = request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding")).any(|(_, value)| value.split(',').any(|item| item.trim().split(';').next().is_some_and(|coding| coding.trim().eq_ignore_ascii_case("gzip"))));
+    if accepts_gzip {
+        head.push_str("Accept-Encoding: gzip\r\n");
+    }
+    head.push_str(&format!("X-Forwarded-Proto: {}\r\nX-Forwarded-For: {}\r\nX-Forwarded-Host: {host}\r\n", if visit.https { "https" } else { "http" }, visit.peer));
+    head.push_str(&format!("X-Request-Id: {}\r\nX-Azrun-Site: {}\r\n", new_request_id(), visit.site));
+    if let Some(version) = visit.version {
+        head.push_str(&format!("X-Azrun-Version: {version}\r\n"));
+    }
+    match body {
+        Framing::None => {}
+        Framing::Fixed(length) => head.push_str(&format!("Content-Length: {length}\r\n")),
+        Framing::Chunked => head.push_str("Transfer-Encoding: chunked\r\n"),
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    head
+}
+
+/// Writes what it is given as chunks of a chunked body.
+struct Chunker<'a> {
+    inner: &'a mut dyn Write,
+}
+
+impl Write for Chunker<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if !buffer.is_empty() {
+            write!(self.inner, "{:x}\r\n", buffer.len())?;
+            self.inner.write_all(buffer)?;
+            self.inner.write_all(b"\r\n")?;
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
+    match visit.error_page {
+        Some(page) if matches!(status, 502..=504) => {
+            let mut headers = vec![("Content-Type", "text/html; charset=utf-8".to_string()), ("Cache-Control", "no-store".to_string())];
+            if let Some(seconds) = retry_after {
+                headers.push(("Retry-After", seconds.to_string()));
+            }
+            let _ = http::write_answer(writer, status, &headers, page);
+        }
+        _ => {
+            let _ = http::write_text(writer, status, text, retry_after);
+        }
+    }
+    Relayed { status, bytes: 0, refused: true, body_read: false }
+}
+
+/// Passes one request of a visitor to the runner and writes the answer to `writer`. `reader` holds the body of the request.
+pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
+    if !crate::plan::host_ok(visit.site) || request.target.bytes().any(|byte| byte <= b' ' || byte == 0x7f) || request.method.is_empty() || !request.method.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return refuse(writer, 400, "the request has a method, a target or a site that cannot be passed on", None, visit);
+    }
+    let framing = match http::framing(&request.headers) {
+        Ok(framing) => framing,
+        Err(why) => return refuse(writer, 400, why, None, visit),
+    };
+    if matches!(framing, Framing::Fixed(length) if length > visit.body_cap) {
+        return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit);
+    }
+    let Ok(stream) = UnixStream::connect(link.socket()) else {
+        return refuse(writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit);
+    };
+    let _ = stream.set_read_timeout(Some(visit.wait));
+    let _ = stream.set_write_timeout(Some(visit.wait));
+    let Ok(mut out) = stream.try_clone() else { return refuse(writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit) };
+    if framing != Framing::None && request.header("Expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
+        let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = writer.flush();
+    }
+    if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
+        return refuse(writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit);
+    }
+    let sent = match framing {
+        Framing::None => Ok(()),
+        Framing::Fixed(length) => http::copy_fixed(reader, length, &mut out),
+        Framing::Chunked => {
+            let mut chunker = Chunker { inner: &mut out };
+            http::read_chunked(reader, visit.body_cap, &mut chunker).and_then(|_| out.write_all(b"0\r\n\r\n").map_err(ReadError::Io))
+        }
+    };
+    match sent {
+        Ok(()) => {}
+        Err(ReadError::BodyTooLarge) => return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit),
+        Err(ReadError::Bad(why)) => return refuse(writer, 400, why, None, visit),
+        Err(error) if error.is_timeout() => return refuse(writer, 408, "the body of the request did not arrive in time", None, visit),
+        Err(_) => return refuse(writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit),
+    }
+    let mut answers = BufReader::new(stream);
+    let answer = match http::read_answer(&mut answers, 64 * 1024) {
+        Ok(answer) => answer,
+        Err(error) if error.is_timeout() => return refuse(writer, 504, "the app did not answer in time", Some(30), visit),
+        Err(_) => return refuse(writer, 502, "the app runner gave no answer", Some(5), visit),
+    };
+    let refused = answer.header(REFUSAL_HEADER).is_some();
+    if refused && visit.error_page.is_some() && matches!(answer.status, 502..=504) {
+        let retry = answer.header("Retry-After").and_then(|value| value.parse().ok());
+        let mut relayed = refuse(writer, answer.status, "", retry, visit);
+        relayed.body_read = true;
+        return relayed;
+    }
+    let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", answer.status, if answer.reason.is_empty() { http::reason(answer.status) } else { &answer.reason });
+    for (name, value) in &answer.headers {
+        if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") || name.eq_ignore_ascii_case(REFUSAL_HEADER) {
+            continue;
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    for (name, value) in visit.add_headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    if writer.write_all(head.as_bytes()).is_err() {
+        return Relayed { status: answer.status, bytes: 0, refused, body_read: true };
+    }
+    let mut bytes = 0u64;
+    if request.method != "HEAD" && !matches!(answer.status, 204 | 304) {
+        let mut buffer = [0u8; 16 * 1024];
+        loop {
+            match answers.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if writer.write_all(&buffer[..count]).is_err() {
+                        break;
+                    }
+                    bytes += count as u64;
+                }
+            }
+        }
+    }
+    let _ = writer.flush();
+    Relayed { status: answer.status, bytes, refused, body_read: true }
+}
+
+#[cfg(test)]
+#[path = "bridge_test.rs"]
+mod tests;

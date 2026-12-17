@@ -7,7 +7,7 @@ fn words(text: &str) -> Vec<String> {
 
 #[test]
 fn every_command_of_the_help_has_its_own_help_with_a_usage_line_and_an_example() {
-    for command in ["serve", "state", "logs", "health", "announce", "switch", "stop", "restart", "version"] {
+    for command in ["serve", "state", "logs", "health", "announce", "switch", "stop", "restart", "print-unit", "version"] {
         let text = help_for(command).unwrap_or_else(|| panic!("{command} has no help"));
         assert!(text.contains("usage"), "{command}: {text}");
         assert!(HELP.contains(&format!("azrun {command}")), "{command} is in the list of commands");
@@ -69,4 +69,19 @@ fn help_flag_prints_the_help_of_the_command_and_nothing_else_happens() {
     let mut out = Vec::new();
     call_state(&words("--help"), &mut out).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("usage\n  azrun state --socket PATH"));
+}
+
+#[test]
+fn print_unit_prints_the_unit_of_the_default_runner_or_of_an_instance_and_refuses_a_bad_path() {
+    let mut out = Vec::new();
+    print_unit(&[], &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("ExecStart=/usr/local/bin/azrun serve --home /var/lib/azrun --engine /var/lib/azrun/engine/wasmer"), "{text}");
+    let mut out = Vec::new();
+    print_unit(&words("--instance shop"), &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("User=azrun-shop"));
+    let error = print_unit(&words("--binary /opt/a%b"), &mut Vec::new()).unwrap_err();
+    assert!(error.contains("must be an absolute path"), "{error}");
+    let error = print_unit(&words("--instance Bad"), &mut Vec::new()).unwrap_err();
+    assert!(error.contains("an instance name is from 1 to 24"), "{error}");
 }

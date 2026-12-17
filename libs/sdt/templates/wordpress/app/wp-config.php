@@ -28,12 +28,27 @@ define('DB_HOST', '');
 define('DB_CHARSET', 'utf8');
 define('DB_COLLATE', '');
 
-// The eight keys and salts are made from the one secret WP_SECRET, each under its own name.
+// The eight keys and salts are made from the one secret WP_SECRET, each under its own name. The runner passes the secret in the
+// environment and as the file /run/secrets/WP_SECRET; the file is read when the environment of the guest does not have it.
 $azrun_secret = (string) getenv('WP_SECRET');
+if ($azrun_secret === '' && is_readable('/run/secrets/WP_SECRET')) {
+    $azrun_secret = trim((string) file_get_contents('/run/secrets/WP_SECRET'));
+}
+if (strlen($azrun_secret) < 16) {
+    // Keys made from an empty secret would be the same on every site, so the site does not start without it.
+    error_log('WP_SECRET is not set: run azproxy set --site HOST --secret WP_SECRET --generate');
+    http_response_code(500);
+    exit(1);
+}
 foreach (['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT'] as $azrun_name) {
     define($azrun_name, hash_hmac('sha256', $azrun_name, $azrun_secret));
 }
 unset($azrun_secret, $azrun_name);
+
+// The folder of the files that visitors upload before PHP moves them (upload_tmp_dir in azrun.ini) lies on the folder that stays.
+if (!is_dir('/data/cache/tmp') && is_dir('/data/cache')) {
+    @mkdir('/data/cache/tmp', 0750, true);
+}
 
 $table_prefix = 'wp_';
 

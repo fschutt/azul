@@ -30,6 +30,7 @@ use crate::{
     plan::{Announce, Mode, Plan},
     ports::PortPool,
     runner::Runner,
+    server::Server,
 };
 
 /// A folder that is removed when this is dropped.
@@ -232,6 +233,51 @@ pub fn start(rig: &Rig, plan: Plan) -> Arc<Instance> {
     Instance::start(plan, &rig.ctx, &rig.site, mounts).unwrap()
 }
 
+
+/// A runner that listens on a socket, with the fake app as its site `blog.test`; the server and the runner stop when this is dropped.
+pub struct Running {
+    pub rig: Rig,
+    pub runner: Arc<Runner>,
+    pub server: Server,
+    pub socket: PathBuf,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.server.stop();
+        self.runner.shutdown();
+        self.server.wait();
+    }
+}
+
+pub fn running(limits: Limits) -> Running {
+    let rig = rig(limits);
+    let runner = Runner::start(Arc::clone(&rig.ctx), SdtMode::Author);
+    let socket = rig.scratch.path().join("s");
+    let listener = crate::server::bind(&socket).unwrap();
+    let server = Server::spawn(Arc::clone(&runner), listener, socket.clone());
+    Running { rig, runner, server, socket }
+}
+
+/// Announces version `version` of `blog.test` over the socket, as the proxy does.
+pub fn announce(running: &Running, version: u64, mode: &str, limits_toml: &str) {
+    let dir = version_dir(&running.rig, version, limits_toml, "", "");
+    let body = serde_json::json!({ "site": "blog.test", "version": version, "dir": dir.display().to_string(), "mode": mode, "secrets": { "APP_SECRET": "s3cret-value" } }).to_string();
+    let reply = crate::client::post_json(&running.socket, "/v1/version", &body).unwrap();
+    assert_eq!(reply.status, 200, "{}", reply.text());
+}
+
+/// Announces a live version and waits until it is the live one.
+pub fn live(running: &Running, version: u64, limits_toml: &str) {
+    announce(running, version, "live", limits_toml);
+    for _ in 0..400 {
+        if running.runner.lookup("blog.test", None).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the version did not become live");
+}
 
 /// Runs only when the test program was started as the fake app (`AZRUN_FAKE_APP_PORT` is set); a plain test run returns at once.
 #[test]
