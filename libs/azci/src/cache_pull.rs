@@ -7,7 +7,7 @@
 //!   every file), so a pull believes an entry by the rules a build does. The files are written first and the entry last, so a pull that
 //!   stops leaves whole entries behind, and the next call goes on from what is kept here.
 //! * Requests ride the pooled connections of the helper, at most [`PER_SECOND`] a second for the whole pull, and [`WORKERS`] entries
-//!   are fetched at a time. An answer of 429 ends the pull with a line; the next call goes on.
+//!   are fetched at a time (one by default). An answer of 429 ends the pull with a line; the next call goes on.
 //! * The pull stops before the folder passes 90 percent of its limit, before the disk has less free space than `--keep-free-mb`, and
 //!   when `--max-mb` stored megabytes were fetched. The entries of the largest compile time come first.
 //! * At the end the entries of this folder whose signer left the pool list are removed (the entries of this machine's own key stay),
@@ -35,10 +35,10 @@ use crate::{
     rustc_toolchain,
 };
 
-/// The most requests that start in one second, for the whole pull. The host allows 2400 a minute for one address.
-pub const PER_SECOND: u32 = 25;
-/// Entries fetched at a time.
-pub const WORKERS: usize = 3;
+/// The most requests that start in one second, for the whole pull: 900 a minute where the host allows 2400 a minute for one address.
+pub const PER_SECOND: u32 = 15;
+/// Entries fetched at a time: one after the other.
+pub const WORKERS: usize = 1;
 /// Rows in a page of the list.
 const PAGE_ROWS: usize = 500;
 /// The most pages and rows read from the list.
@@ -525,6 +525,15 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
     }
 }
 
+/// The line that names the pace of the pull, printed before it starts.
+pub fn pace_line(per_second: u32, workers: usize) -> String {
+    format!(
+        "pull: at most {per_second} requests a second ({} a minute) for the whole pull, {workers} {} at a time; the host allows 2400 requests a minute for one address",
+        u64::from(per_second) * 60,
+        if workers == 1 { "entry" } else { "entries" }
+    )
+}
+
 /// The lines that end a pull.
 pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, free_bytes: Option<u64>) -> Vec<String> {
     let mut lines = Vec::new();
@@ -712,6 +721,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         Ok(ChainStore::new(chain_local, peers, true).with_trust(Trust::from_get(&get, dir)))
     };
     let index = HttpIndex { store: &lister, limited: &limited };
+    crate::say(&pace_line(PER_SECOND, settings.workers));
     let report = pull(&settings, &machine, &index, &local, &make_chain)?;
     let usage = local.usage().bytes;
     for line in summary_lines(&report, &settings, usage, (machine.free_bytes)()) {

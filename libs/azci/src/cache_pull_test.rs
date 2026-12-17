@@ -459,6 +459,21 @@ fn the_requests_start_at_most_once_in_a_gap_and_a_gap_that_passed_is_not_owed() 
     assert_eq!(last, Duration::from_millis(960));
 }
 
+#[test]
+fn the_pace_of_a_pull_stays_under_1000_requests_a_minute_and_the_pull_names_it() {
+    assert!(u64::from(PER_SECOND) * 60 < 1000, "{PER_SECOND} requests a second");
+    // 1000 requests that are all ready at once: the last waits more than a minute, so fewer than 1000 start in a minute
+    let pace = Pace::new(PER_SECOND);
+    let last = (0..1000).map(|_| pace.slot(Duration::ZERO)).last().unwrap();
+    assert!(last >= Duration::from_secs(60), "{last:?}");
+    assert_eq!(WORKERS, 1, "the entries are fetched one after the other");
+    assert_eq!(
+        pace_line(PER_SECOND, WORKERS),
+        "pull: at most 15 requests a second (900 a minute) for the whole pull, 1 entry at a time; the host allows 2400 requests a minute for one address"
+    );
+    assert!(pace_line(15, 3).contains("3 entries at a time"));
+}
+
 struct Canned(u16);
 
 impl Sender for Canned {
