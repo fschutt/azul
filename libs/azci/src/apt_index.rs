@@ -20,6 +20,8 @@ use std::{
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -762,6 +764,8 @@ const MOST_INDEX_BYTES: u64 = 256 << 20;
 /// A download takes at most this long.
 const MOST_DOWNLOAD_SECONDS: u64 = 900;
 
+/// A download that fails halfway starts again from its first byte, at most this many times in all.
+const DOWNLOAD_TRIES: u64 = 3;
 /// The exit code of curl when a transfer passes its time.
 const CURL_TIMED_OUT: i32 = 28;
 /// The words of the line of a download that passed its time: the library of the call reads them as the limit of the apt step.
@@ -772,9 +776,8 @@ pub const DOWNLOAD_TOO_LONG: &str = "the download took longer than";
 /// standard output.
 fn download_arguments(url: &str, seconds: u64) -> Vec<String> {
     let seconds = seconds.min(MOST_DOWNLOAD_SECONDS).to_string();
-    let mut arguments: Vec<String> = ["-q", "-fsSL", "--retry", "3", "--proto", "=https", "--proto-redir", "=https", "--max-time"].map(str::to_string).to_vec();
-    arguments.push(seconds.clone());
-    arguments.extend(["--retry-max-time".to_string(), seconds]);
+    let mut arguments: Vec<String> = ["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time"].map(str::to_string).to_vec();
+    arguments.push(seconds);
     arguments.extend(["--max-filesize".to_string(), MOST_INDEX_BYTES.to_string(), "-o".to_string(), "-".to_string(), url.to_string()]);
     arguments
 }
@@ -785,9 +788,12 @@ fn download(url: &str, to: &Path, seconds: u64) -> Result<(), String> {
     download_with("curl", url, to, MOST_INDEX_BYTES, seconds)
 }
 
-/// [`download`] with the program that fetches an https address and the longest body named.
+/// [`download`] with the program that fetches an https address and the longest body named. The `.part` file is named by the process, so
+/// that two processes that fetch one index at once write two files. A transfer that fails starts again from its first byte in a new
+/// `.part` file (curl with `--retry` and `-o -` writes the bytes of a failed try and then the whole body to the same stream).
 pub(crate) fn download_with(program: &str, url: &str, to: &Path, most: u64, seconds: u64) -> Result<(), String> {
-    let partial = to.with_extension("part");
+    let name = to.file_name().map_or_else(|| "download".to_string(), |n| n.to_string_lossy().into_owned());
+    let partial = to.with_file_name(format!("{name}.{}.part", std::process::id()));
     let failed = |e: std::io::Error| format!("{}: {e}", partial.display());
     if let Some(path) = url.strip_prefix("file://") {
         // the part is a new file with mode 0600, whatever the mode of the file it copies
@@ -801,46 +807,68 @@ pub(crate) fn download_with(program: &str, url: &str, to: &Path, most: u64, seco
             return Err(copied.err().unwrap_or_else(|| format!("{url}: the answer is longer than {most} bytes and was cut")));
         }
     } else if url.starts_with("https://") {
-        let mut file = crate::private::create(&partial).map_err(failed)?;
-        let spawned = Command::new(program).args(download_arguments(url, seconds)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = spawned.map_err(|e| {
-            let _ = fs::remove_file(&partial);
-            format!("{program}: {e}")
-        })?;
-        let mut body = child.stdout.take().ok_or_else(|| format!("{program}: no output"))?;
-        let copied = std::io::copy(&mut (&mut body).take(most + 1), &mut file).map_err(failed);
-        let too_long = copied.as_ref().is_ok_and(|bytes| *bytes > most);
-        if too_long || copied.is_err() {
-            let _ = child.kill();
-        }
-        drop(body);
-        let status = child.wait().map_err(|e| format!("{program}: {e}"));
-        let mut said = String::new();
-        if let Some(mut errors) = child.stderr.take() {
-            let _ = errors.take(4096).read_to_string(&mut said);
-        }
-        drop(file);
-        if too_long {
-            let _ = fs::remove_file(&partial);
-            return Err(format!("{url}: the answer is longer than {most} bytes and was cut"));
-        }
-        if let Err(e) = copied {
-            let _ = fs::remove_file(&partial);
-            return Err(e);
-        }
-        let status = status?;
-        if status.code() == Some(CURL_TIMED_OUT) {
-            let _ = fs::remove_file(&partial);
-            return Err(format!("{url}: {DOWNLOAD_TOO_LONG} the {seconds} s that the apt step has left"));
-        }
-        if !status.success() {
-            let _ = fs::remove_file(&partial);
-            return Err(format!("{url}: {program} failed: {}", said.trim()));
+        let began = Instant::now();
+        for attempt in 1..=DOWNLOAD_TRIES {
+            let left = seconds.saturating_sub(began.elapsed().as_secs()).max(1);
+            match download_once(program, url, &partial, most, left, seconds) {
+                Ok(()) => break,
+                Err((why, again)) => {
+                    if !again || attempt == DOWNLOAD_TRIES || began.elapsed().as_secs() >= seconds {
+                        return Err(why);
+                    }
+                    thread::sleep(Duration::from_millis(500 * attempt));
+                }
+            }
         }
     } else {
         return Err(format!("{url}: only https:// and file:// addresses are downloaded"));
     }
     fs::rename(&partial, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// One try of an https download into `partial`. The error says whether another try can help: a body that is too long, a transfer that
+/// passed its time and a program that fails to start are final.
+fn download_once(program: &str, url: &str, partial: &Path, most: u64, left: u64, seconds: u64) -> Result<(), (String, bool)> {
+    let failed = |e: std::io::Error| (format!("{}: {e}", partial.display()), false);
+    let mut file = crate::private::create(partial).map_err(failed)?;
+    let spawned = Command::new(program).args(download_arguments(url, left)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = spawned.map_err(|e| {
+        let _ = fs::remove_file(partial);
+        (format!("{program}: {e}"), false)
+    })?;
+    let mut body = child.stdout.take().ok_or_else(|| (format!("{program}: no output"), false))?;
+    let copied = std::io::copy(&mut (&mut body).take(most + 1), &mut file).map_err(failed);
+    let too_long = copied.as_ref().is_ok_and(|bytes| *bytes > most);
+    if too_long || copied.is_err() {
+        let _ = child.kill();
+    }
+    drop(body);
+    let status = child.wait().map_err(|e| (format!("{program}: {e}"), false));
+    let mut said = String::new();
+    if let Some(mut errors) = child.stderr.take() {
+        let _ = errors.take(4096).read_to_string(&mut said);
+    }
+    drop(file);
+    if too_long {
+        let _ = fs::remove_file(partial);
+        return Err((format!("{url}: the answer is longer than {most} bytes and was cut"), false));
+    }
+    if let Err(e) = copied {
+        let _ = fs::remove_file(partial);
+        return Err(e);
+    }
+    let status = status.inspect_err(|_| {
+        let _ = fs::remove_file(partial);
+    })?;
+    if status.code() == Some(CURL_TIMED_OUT) {
+        let _ = fs::remove_file(partial);
+        return Err((format!("{url}: {DOWNLOAD_TOO_LONG} the {seconds} s that the apt step has left"), false));
+    }
+    if !status.success() {
+        let _ = fs::remove_file(partial);
+        return Err((format!("{url}: {program} failed: {}", said.trim()), true));
+    }
+    Ok(())
 }
 
 /// One index file of a release: where it is, and the digest that the `Release` file gives it.

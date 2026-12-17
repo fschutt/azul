@@ -390,6 +390,42 @@ fn every_line_is_read_with_either_line_break_and_an_error_of_the_reader_is_the_a
     assert_eq!(why.to_string(), "cut");
 }
 
+/// How many `.part` files lie in the folder.
+fn parts_in(folder: &Path) -> usize {
+    fs::read_dir(folder).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_transfer_that_fails_halfway_starts_again_into_a_new_file_and_the_part_is_named_by_the_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-retry-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    // the first run writes a prefix and ends with curl's code for a transfer cut short; the second writes the whole body
+    let flaky = folder.join("flaky.sh");
+    let script = format!(
+        "#!/bin/sh\nls '{0}' > '{0}/seen.txt'\nif [ -f '{0}/second' ]; then printf 'whole body'; exit 0; fi\n: > '{0}/second'\nprintf 'prefix'\necho 'curl: (18) transfer closed' >&2\nexit 18\n",
+        folder.display()
+    );
+    fs::write(&flaky, script).unwrap();
+    fs::set_permissions(&flaky, fs::Permissions::from_mode(0o755)).unwrap();
+    let to = folder.join("Release");
+    download_with(flaky.to_str().unwrap(), "https://archive.example/Release", &to, 1000, MOST_DOWNLOAD_SECONDS).unwrap();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "whole body", "the prefix of the failed try is gone");
+    assert_eq!(parts_in(&folder), 0);
+    let seen = fs::read_to_string(folder.join("seen.txt")).unwrap();
+    assert!(seen.lines().any(|l| l == format!("Release.{}.part", std::process::id())), "{seen}");
+    // a program that fails every time ends after three tries with its message
+    let always = folder.join("always.sh");
+    fs::write(&always, format!("#!/bin/sh\necho x >> '{0}/tries'\necho 'curl: (35) the handshake failed' >&2\nexit 35\n", folder.display())).unwrap();
+    fs::set_permissions(&always, fs::Permissions::from_mode(0o755)).unwrap();
+    let why = download_with(always.to_str().unwrap(), "https://archive.example/Packages.gz", &folder.join("Packages.gz"), 1000, MOST_DOWNLOAD_SECONDS).unwrap_err();
+    assert!(why.contains("the handshake failed"), "{why}");
+    assert_eq!(fs::read_to_string(folder.join("tries")).unwrap().lines().count(), 3);
+    assert_eq!(parts_in(&folder), 0);
+    let _ = fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn a_download_takes_https_only_and_stops_at_the_size_limit() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-download-{}", std::process::id()));
@@ -405,7 +441,7 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         let to = folder.join("refused");
         let why = download_with("false", url, &to, 1024, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains(url) && why.contains("only https:// and file://"), "{why}");
-        assert!(!to.exists() && !to.with_extension("part").exists());
+        assert!(!to.exists() && parts_in(&folder) == 0);
     }
     // a program whose body runs on: the download stops at the limit, says so and leaves no .part file
     let endless = folder.join("endless.sh");
@@ -418,7 +454,7 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         let began = std::time::Instant::now();
         let why = download_with(endless.to_str().unwrap(), "https://archive.example/big.gz", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains("longer than 100000 bytes"), "{why}");
-        assert!(!to.exists() && !to.with_extension("part").exists());
+        assert!(!to.exists() && parts_in(&folder) == 0);
         assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
         // a program that fails: its message comes back, and no .part file stays
         let fails = folder.join("fails.sh");
@@ -426,7 +462,7 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         fs::set_permissions(&fails, fs::Permissions::from_mode(0o755)).unwrap();
         let why = download_with(fails.to_str().unwrap(), "https://archive.example/x", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains("the handshake failed"), "{why}");
-        assert!(!to.exists() && !to.with_extension("part").exists());
+        assert!(!to.exists() && parts_in(&folder) == 0);
         // a body within the limit arrives whole
         let fine = folder.join("fine.sh");
         fs::write(&fine, "#!/bin/sh\nprintf 'index body'\n").unwrap();
@@ -450,10 +486,11 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         let to = folder.join("late.gz");
         let why = download_with(late.to_str().unwrap(), "https://archive.example/x", &to, 100_000, 7).unwrap_err();
         assert!(why.contains(DOWNLOAD_TOO_LONG) && why.contains("the 7 s"), "{why}");
-        assert!(!to.exists() && !to.with_extension("part").exists());
+        assert!(!to.exists() && parts_in(&folder) == 0);
     }
     let args = download_arguments("https://archive.example/x", 40);
     let pair = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
-    assert!(pair("--max-time", "40") && pair("--retry-max-time", "40"), "{args:?}");
+    assert!(pair("--max-time", "40"), "{args:?}");
+    assert!(!args.iter().any(|a| a.starts_with("--retry")), "the retry is the job of download_with: {args:?}");
     let _ = fs::remove_dir_all(&folder);
 }
