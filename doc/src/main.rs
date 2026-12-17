@@ -2072,23 +2072,9 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         ["codegen", rest @ ..] => {
-            // `codegen [all] [--only rust] [--out <dir>]`: the arguments are checked before api.json is read
-            let options = match codegen::v2::CodegenOptions::parse(rest) {
-                Ok(options) => options,
-                Err(message) => anyhow::bail!("{message}"),
-            };
-            let api_data = load_api_json(&api_path)?;
-            if options.rust_only {
-                println!("[codegen] Generating the Rust bindings using v2...\n");
-            } else {
-                println!("[codegen] Generating all language bindings using v2...\n");
-            }
-
-            codegen::v2::generate_all_v2_with(&api_data, &project_root, &options)?;
-
-            if !options.rust_only {
-                println!("\nAll language bindings generated successfully.");
-            }
+            // `codegen [all] [--only rust] [--out <dir>] [--force] [--jobs <n>]`: the arguments are checked before api.json is read,
+            // and api.json is read through the one reading function of the command (codegen/v2/inputs.rs)
+            codegen::v2::run::run_command(&project_root, &api_path, rest)?;
             return Ok(());
         }
         ["l10n", rest @ ..] => {
@@ -3164,12 +3150,18 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!();
     println!("  code generation:");
     println!("    codegen                       - Generate every binding + DLL API + memtest");
-    println!("                                    into target/codegen (alias: codegen all)");
+    println!("                                    into target/codegen (alias: codegen all). Files are");
+    println!("                                    written only when they changed; inputs.json, outputs.json");
+    println!("                                    and .key describe the run, and a folder that holds the");
+    println!("                                    output of the same key is left as it is");
+    println!("    codegen --force               - Run even when the folder holds the output of the same key");
+    println!("    codegen --jobs <n>            - Run the steps on <n> threads (default: one per core)");
     println!("    codegen --only rust           - Only the three Rust files (dll_api_internal.rs,");
     println!("                                    dll_api_external.rs, reexports.rs: 38 MB, nothing");
     println!("                                    else is written or replaced)");
     println!("    codegen ... --out <dir>       - Write into <dir> instead of target/codegen; a full");
-    println!("                                    run takes only a missing or empty <dir>");
+    println!("                                    run takes a missing or empty <dir>, or one that holds");
+    println!("                                    the outputs.json of an earlier full run");
     println!("                                    Other per-language forms (codegen c, ..) were");
     println!("                                    removed.");
     println!();
