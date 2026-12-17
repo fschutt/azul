@@ -845,3 +845,53 @@ fn a_job_with_a_native_command_runs_the_program_of_the_list_and_a_program_off_th
     assert_eq!(supervise(&store, &nameless, &[]).0, Status::Passed);
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=unrecorded"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// what a node says about its list, and what the plan and the check say about a step
+
+#[test]
+fn the_facts_line_holds_the_names_in_order_and_is_read_back() {
+    let names: BTreeSet<String> = ["qemu-system-x86_64", "qemu-img"].iter().map(|n| n.to_string()).collect();
+    assert_eq!(facts_line(&names), "native_linux=qemu-img,qemu-system-x86_64\n");
+    assert_eq!(names_in_facts(&format!("kvm=no\n{}update=1\n", facts_line(&names))), names);
+    assert_eq!(facts_line(&BTreeSet::new()), "native_linux=\n");
+    assert!(names_in_facts(&facts_line(&BTreeSet::new())).is_empty());
+    assert!(names_in_facts("cores=4\nkvm=yes\n").is_empty());
+    // the line is read at the start of a line; refused and malformed names are left out
+    assert!(names_in_facts("tools=native_linux=qemu-img\n").is_empty());
+    assert_eq!(names_of_facts("qemu-img, sh ,,python3,a b,-x,../x,qemu-nbd").into_iter().collect::<Vec<_>>(), ["qemu-img", "qemu-nbd"]);
+}
+
+#[test]
+fn the_program_of_a_step_is_the_first_word_after_its_flags() {
+    assert_eq!(program_in(&strings(&["--until-line", "ok", "--timeout", "5", "qemu-img", "info"])).as_deref(), Some("qemu-img"));
+    assert_eq!(program_in(&strings(&["qemu-img", "--timeout", "5"])).as_deref(), Some("qemu-img"));
+    for words in [&["--bogus", "x"][..], &["/usr/bin/qemu-img"], &["$PROGRAM"], &["--timeout"], &[]] {
+        assert_eq!(program_in(&strings(words)), None, "{words:?}");
+    }
+    assert_eq!(program_of("@linux --timeout 9 qemu-img info x").as_deref(), Some("qemu-img"));
+    assert_eq!(program_of("qemu-img info x"), None);
+    assert_eq!(program_of("@linux $X"), None);
+}
+
+#[test]
+fn the_notes_name_the_program_and_the_line_to_type() {
+    let line = "azci native allow linux qemu-img";
+    assert_eq!(check_note("qemu-img"), format!("linux program qemu-img: {NOTE_MARK}: {line}"));
+    assert!(plan_note("qemu-img").starts_with("a step runs @linux qemu-img: only a node that listed qemu-img takes the job"), "{}", plan_note("qemu-img"));
+    assert!(plan_note("qemu-img").ends_with(&format!("({line})")));
+    assert_eq!(split_note("qemu-img"), format!("no node listed qemu-img: on a node, run {line}"));
+    // the check reads the reason from the words of the note, in lower case
+    assert_eq!(NOTE_MARK, NOTE_MARK.to_lowercase());
+}
+
+#[test]
+fn the_names_of_a_store_are_the_names_of_its_list_and_a_refused_list_gives_an_empty_set() {
+    let base = folder("names");
+    let (a, b) = (entry("qemu-img"), entry("qemu-nbd"));
+    write(&base, &List { macos: None, linux: vec![b.clone(), a.clone()] }).unwrap();
+    assert_eq!(names(&base).into_iter().collect::<Vec<_>>(), ["qemu-img", "qemu-nbd"]);
+    set_mode(&list_path(&base), 0o664);
+    assert!(names(&base).is_empty());
+    assert!(names(&base.join("missing")).is_empty());
+}
