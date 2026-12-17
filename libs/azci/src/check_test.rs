@@ -1116,3 +1116,21 @@ fn only_a_linux_step_carries_the_program_of_a_list_in_its_finding() {
     let report = of("      - run: qemu-system-x86_64 -enable-kvm -m 1G disk.img\n      - run: git status\n");
     assert!(report.findings.iter().all(|f| f.linux.is_none()), "{:?}", report.findings);
 }
+
+#[test]
+fn the_files_of_one_call_read_the_indexes_of_their_image_once() {
+    use crate::apt_library::tests::{library, mirror, root_of};
+    let root = root_of("check-once");
+    let base = mirror(&root, "amd64");
+    let mut shared = Some(library(&root, &base).0);
+    let (catalogue, table) = (sample(), apt::Table::builtin());
+    let report = of("      - run: sudo apt-get install -y curl libc6\n");
+    assert!(!report.packages.is_empty());
+    for file in 0..4 {
+        let summary = deep_apt(&mut shared, &report, &catalogue, &table, "ubuntu-22.04", false).unwrap_or_else(|e| panic!("file {file}: {e}"));
+        assert!(summary.packages.iter().any(|p| p.name == "curl"), "file {file}");
+        assert!(summary.index.starts_with("Release "), "{}", summary.index);
+    }
+    let counts = shared.map(|library| library.counts).unwrap_or_default();
+    assert_eq!((counts.releases, counts.package_indexes_parsed, counts.contents_indexes_parsed), (2, 1, 2), "four files, one parse of each index");
+}

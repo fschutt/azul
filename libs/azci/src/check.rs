@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     apt::{self, PackageUse},
-    apt_index,
+    apt_index, apt_library,
     catalogue::{Catalogue, State},
     ci_files,
     event::Event,
@@ -1778,34 +1778,41 @@ fn image_label(workflow: &Workflow, report: &Report) -> &'static str {
     }
 }
 
-/// The package and contents indexes of the image: fetched, or found by digest in the folder. The closures are read and the
-/// contents index gives the files.
+/// A line of the apt step: on the output, or on the error output when the output is the one JSON document of `--json`.
+fn apt_say(json: bool, line: &str) {
+    if json {
+        eprintln!("apt: {line}");
+    } else {
+        crate::say(&format!("apt: {line}"));
+    }
+}
+
+/// The package and contents indexes of the image, from the library of the call: it reads them at the first ask (or reads their parsed
+/// forms from the folder of the indexes) and answers every later file from memory. The closures and the files of the packages are in them.
 fn deep_apt(
+    library: &mut Option<apt_library::Library>,
     report: &Report,
     catalogue: &Catalogue,
     table: &apt::Table,
     label: &str,
+    json: bool,
 ) -> Result<apt_index::DeepSummary, String> {
     let image = apt_index::image_of(label).ok_or_else(|| format!("{label}: no index for this image"))?;
-    let folder = apt_folder()?;
-    let mirror = apt_index::load_mirror(image, &folder, &mut |line| crate::say(&format!("apt: {line}")))?;
-    let index = apt_index::read_packages(&mirror.packages)?;
-    let roots = |recommends: bool| -> BTreeSet<String> {
-        report
-            .packages
-            .iter()
-            .filter(|p| !p.dynamic && p.recommends == recommends)
-            .map(|p| p.package.clone())
-            .collect()
+    if library.is_none() {
+        let (seconds, note) = apt_library::limit_of(std::env::var(apt_library::LIMIT_VARIABLE).ok().as_deref());
+        if let Some(note) = note {
+            apt_say(json, &note);
+        }
+        let say: std::rc::Rc<dyn Fn(&str)> = std::rc::Rc::new(move |line: &str| apt_say(json, line));
+        *library = Some(apt_library::Library::new(apt_folder()?, seconds, say));
+    }
+    let Some(library) = library.as_mut() else {
+        return Err("the library of the package indexes is gone".to_string());
     };
-    let with = roots(true);
-    let mut wanted = apt_index::Deep::wanted(&index, &with, true);
-    wanted.extend(apt_index::Deep::wanted(&index, &roots(false), false));
-    let files = apt_index::read_contents_files(&mirror.contents, &wanted)?;
+    let loaded = library.load(label)?;
     let any_with = report.packages.iter().any(|p| p.recommends);
-    let deep = apt_index::Deep { index: &index, files, catalogue, table, recommends: any_with };
-    let release: Vec<&str> = mirror.release.split('+').map(|d| d.get(..12).unwrap_or(d)).collect();
-    Ok(apt_index::DeepSummary::of(&deep, &report.packages, image.name, &format!("Release {}", release.join("+"))))
+    let deep = apt_index::Deep { index: &loaded.index, files: &loaded.files, catalogue, table, recommends: any_with };
+    Ok(apt_index::DeepSummary::of(&deep, &report.packages, image.name, &loaded.release))
 }
 
 /// A workflow file read for a run: the event, the branch of a push, and the called workflows when `called` says so. The folder of the
@@ -1870,6 +1877,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let (mut code, mut documents) = (0u8, Vec::new());
     let mut step_cache = crate::step_plan::open_cache();
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    // the package indexes of the call: read at the first file that installs packages, shared by the files after it
+    let mut library: Option<apt_library::Library> = None;
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), branch.as_deref(), options.called)?;
         let report = check(&workflow, &catalogue, root.as_deref());
@@ -1882,7 +1891,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let deep = if report.packages.is_empty() {
             None
         } else {
-            match deep_apt(&report, &catalogue, &table, image_label(&workflow, &report)) {
+            match deep_apt(&mut library, &report, &catalogue, &table, image_label(&workflow, &report), options.json) {
                 Ok(deep) => {
                     document["apt_deep"] = deep.json();
                     Some(deep)
@@ -1950,6 +1959,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         if !options.json {
             crate::say(&text);
         }
+    }
+    if let Some(library) = &library {
+        apt_say(options.json, &library.summary());
     }
     if !options.json && !lacking_all.is_empty() {
         let mut rows: Vec<(&String, &(usize, String))> = lacking_all.iter().collect();
