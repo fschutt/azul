@@ -27,7 +27,8 @@ use azul_srcgate::workspace;
 const SCRIPT: &str = "scripts/conformance.sh";
 const MATRIX: &str = "scripts/e2e_language_matrix.sh";
 const LEDGER: &str = "scripts/conformance_pending.txt";
-const GENERATOR: &str = "doc/src/codegen/v2/generator.rs";
+/// The codegen step that writes the `conformance/<lang>/` files of each renderer.
+const GENERATOR: &str = "doc/src/codegen/v2/steps.rs";
 
 fn read(rel: &str) -> String {
     let path = workspace().join(rel);
