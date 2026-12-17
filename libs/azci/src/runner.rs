@@ -231,7 +231,7 @@ pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err(format!("packing the outputs of job {} failed", job.code))
+        Err(format!("packing the outputs of job {} failed: tar ended with {status}", job.code))
     }
 }
 

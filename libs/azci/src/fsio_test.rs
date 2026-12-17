@@ -45,3 +45,11 @@ fn a_whole_write_names_the_file_when_the_folder_is_missing() {
     let why = write_whole(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-fsio-missing-folder/x/y"), "text").unwrap_err();
     assert!(why.contains("azci-fsio-missing-folder"), "{why}");
 }
+
+#[test]
+fn the_error_of_a_file_call_names_the_path() {
+    let missing = Path::new("/this/folder/is/missing/at/all/file.txt");
+    let error = fs::read_to_string(missing).unwrap_err();
+    let text = io_error(missing, &error);
+    assert!(text.starts_with("/this/folder/is/missing/at/all/file.txt: ") && text.contains("os error"), "{text}");
+}

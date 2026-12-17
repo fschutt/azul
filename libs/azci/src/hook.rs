@@ -128,7 +128,7 @@ pub fn ask(command_text: &str, message: &str, job: Code, event: &str, timeout: D
         // a hook that does not read its input is not an error
         let _ = stdin.write_all(message.as_bytes());
     }
-    let mut stdout = child.stdout.take().ok_or_else(|| "the hook has no output".to_string())?;
+    let mut stdout = child.stdout.take().ok_or_else(|| "the output pipe of the hook is missing".to_string())?;
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut kept = Vec::new();
@@ -164,7 +164,7 @@ pub fn parse_answer(text: &str) -> Result<Answer, String> {
         return Ok(Answer::default());
     }
     let value: Value = serde_json::from_str(text).map_err(|e| format!("the answer is no JSON: {e}"))?;
-    let object = value.as_object().ok_or_else(|| "the answer is not a JSON object".to_string())?;
+    let object = value.as_object().ok_or_else(|| format!("the answer is not a JSON object: it begins with {:?}", text.chars().take(80).collect::<String>()))?;
     let say: String = object
         .get("say")
         .and_then(Value::as_str)

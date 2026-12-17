@@ -219,17 +219,18 @@ impl Device {
     }
 
     fn from_json(entry: &Value) -> Result<Device, String> {
-        let text = |key: &str| entry.get(key).and_then(Value::as_str).ok_or_else(|| format!("no {key}"));
+        let device = entry.get("name").and_then(Value::as_str).unwrap_or("unnamed").to_string();
+        let text = |key: &str| entry.get(key).and_then(Value::as_str).ok_or_else(|| format!("device {device}: {key} is missing from the entry"));
         let pairs: Vec<(String, String)> = entry
             .get("txt")
             .and_then(Value::as_object)
-            .ok_or("no txt")?
+            .ok_or_else(|| format!("device {device}: txt is missing from the entry"))?
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
             .collect();
-        let address: IpAddr = text("address")?.parse().map_err(|_| "no address".to_string())?;
+        let address: IpAddr = text("address")?.parse().map_err(|e| format!("device {device}: the address is unreadable: {e}"))?;
         let announced = Announcement::parse(text("name")?, &pairs)?;
-        let seen_ms = entry.get("seen_ms").and_then(Value::as_u64).ok_or("no seen_ms")?;
+        let seen_ms = entry.get("seen_ms").and_then(Value::as_u64).ok_or_else(|| format!("device {device}: seen_ms is missing from the entry"))?;
         Ok(Device { announced, address, seen_ms })
     }
 }
