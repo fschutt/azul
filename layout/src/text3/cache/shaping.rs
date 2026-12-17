@@ -576,25 +576,45 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
                 resolved = resolve_chain_on_miss(&cache_key, fc_cache, &settings);
                 &resolved
             };
-            // v1: the FIRST loaded face of the chain shapes the whole prompt
-            // (a prompt is app-authored, single-script text; per-glyph
-            // fallback can come later if a real prompt ever needs it).
+            // Every character is drawn by the face of the chain that has it,
+            // the way a run of real text is (`split_text_by_font_coverage`):
+            // the prompt "type / for commands" in a family that has no slash
+            // (Calmet UI) draws the slash in the next family of the stack and
+            // not as the .notdef box of the first one.
             //
-            // If none of the chain's faces is loaded YET, shape with whatever
-            // face this frame does have. The prompt is not laid out like real
-            // text — nothing loads fonts on its behalf — so on a frame that
-            // resolves the chain before its faces arrive, insisting on the
-            // chain paints NOTHING and the prompt blinks out for that frame.
-            // One frame in a neighbouring face is invisible next to that.
-            let Some(font) = font_chain
+            // A face of the chain that is not loaded YET draws no glyph. The
+            // prompt is not laid out like real text (no step loads fonts on
+            // its behalf), so on a frame that resolves the chain before its
+            // faces arrive, insisting on the chain paints no glyph and the
+            // prompt blinks out for that frame. The segment then takes the
+            // first loaded face of the chain, or whatever face this frame
+            // does have: one frame in a neighbouring face is invisible next
+            // to that.
+            let mut tally = ShapingTally::under(settings);
+            let segments = split_text_by_font_coverage(text, font_chain, loaded_fonts, &mut tally);
+            let stand_in = font_chain
                 .fonts()
                 .find_map(|m| loaded_fonts.get(&m.id))
-                .or_else(|| loaded_fonts.iter().next().map(|(_, f)| f))
-            else {
-                return Vec::new();
-            };
-            font.shape_text_with(text, script, language, BidiDirection::Ltr, style, &settings)
-                .unwrap_or_default()
+                .or_else(|| loaded_fonts.iter().next().map(|(_, f)| f));
+            let mut glyphs = Vec::new();
+            for (start, end, font_id) in segments {
+                let Some(font) = loaded_fonts.get(&font_id).or(stand_in) else {
+                    continue;
+                };
+                let mut shaped = font
+                    .shape_text_with(&text[start..end], script, language, BidiDirection::Ltr, style, &settings)
+                    .unwrap_or_default();
+                // the offsets of a segment count from its own start: from the start of the prompt's text they are what a run of real
+                // text has (`shape_text_with_font_fallback` does the same)
+                if start > 0 {
+                    for g in &mut shaped {
+                        g.logical_byte_index += start;
+                        g.cluster += u32::try_from(start).unwrap_or(u32::MAX);
+                    }
+                }
+                glyphs.extend(shaped);
+            }
+            glyphs
         }
     }
 }
@@ -2119,3 +2139,7 @@ mod audit_a8_tests {
         assert_eq!(shaped.concat(), "abcdefghijkl");
     }
 }
+
+#[cfg(test)]
+#[path = "shaping_test.rs"]
+mod shaping_test;
