@@ -561,23 +561,22 @@ impl AppState {
         turn.engine
     }
 
-    /// The message `self.seq` is on its way and makes `steps` steps of the engine's undo stack; when it moves the charts (`edit`) they
-    /// follow now, and the history keeps the charts as they were.
-    pub(crate) fn charts_follow(&mut self, steps: usize, edit: Option<charts::Edit>) {
-        if steps == 0 {
-            return;
-        }
+    /// The message `self.seq` is on its way and can push steps to the engine's undo stack. It is written down as one step now, so an
+    /// Undo sent after it finds it, and the reply says how many it made ([`AppState::charts_settled`]). When it moves the charts
+    /// (`edit`) they follow now, and the history keeps the charts as they were.
+    pub(crate) fn charts_follow(&mut self, edit: Option<charts::Edit>) {
         let before = self.charts.clone();
         if let Some(edit) = edit {
             charts::shift_all(&mut self.charts, edit);
             forget_closed_chart(self);
         }
-        self.chart_log.engine_steps(self.seq, steps, &before, &self.charts);
+        self.chart_log.engine_steps(self.seq, 1, &before, &self.charts);
     }
 
-    /// The engine refused message `seq`: the charts it moved come back, when no other change touched them since.
-    pub(crate) fn charts_refused(&mut self, seq: u64) {
-        if let Some(back) = self.chart_log.rejected(seq, &self.charts) {
+    /// The engine answered message `seq` and made `steps` steps (what it counted itself): the history has as many entries for it. With
+    /// no step, the charts it moved come back, when no other change touched them since.
+    pub(crate) fn charts_settled(&mut self, seq: u64, steps: usize) {
+        if let Some(back) = self.chart_log.settled(seq, steps, &self.charts) {
             self.charts = back;
             forget_closed_chart(self);
         }
@@ -977,8 +976,8 @@ fn send(
     if !s.chart_turn(&command) {
         return;
     }
-    // what the engine's steps and the charts have to know of this command once it is on its way
-    let steps = engine_steps(&command);
+    // what the charts have to know of this command once it is on its way
+    let may_push = may_push_steps(&command);
     let edit = chart_edit(&command, s.cache.snapshot.sheets.len());
     s.seq += 1;
     // a save or an export takes a while on the engine's thread, and so may an edit of a heavy workbook (every edit calculates the whole
@@ -1009,8 +1008,10 @@ fn send(
     s.in_flight += 1;
     s.pending.insert(s.seq, pending);
     // The charts are anchored to cells: rows and columns inserted or deleted, a sheet deleted, moved or copied move them with it. The
-    // message is in order with the ones before it, so the charts follow at once; a reply that refuses it puts them back.
-    s.charts_follow(steps, edit);
+    // message is in order with the ones before it, so the charts follow at once; a reply that says the engine made no step puts them back.
+    if may_push {
+        s.charts_follow(edit);
+    }
     info.add_thread(
         ThreadId::unique(),
         Thread::create(
@@ -1060,24 +1061,23 @@ fn chart_edit(command: &Command, sheets: usize) -> Option<charts::Edit> {
     })
 }
 
-/// How many steps of its own undo stack the engine makes for `command`: none for what changes no cell and for the commands that start
-/// the workbook over, one for a change, and one for each area of a command that works on areas one by one.
-fn engine_steps(command: &Command) -> usize {
-    match command {
+/// Whether `command` can push steps to the engine's undo stack: not what only looks at the workbook or writes it out, not Undo and
+/// Redo, and not the commands that start the workbook over. How many it pushed is the reply's (`Reply::steps`).
+const fn may_push_steps(command: &Command) -> bool {
+    !matches!(
+        command,
         Command::Fetch
-        | Command::Save
-        | Command::ExportCsv { .. }
-        | Command::Find { .. }
-        | Command::SumRange { .. }
-        | Command::Evaluate
-        | Command::Undo
-        | Command::Redo
-        | Command::New { .. }
-        | Command::Load { .. }
-        | Command::Sample => 0,
-        Command::Clear { areas } | Command::ClearFormats { areas } | Command::Styles { areas, .. } => areas.len(),
-        _ => 1,
-    }
+            | Command::Save
+            | Command::ExportCsv { .. }
+            | Command::Find { .. }
+            | Command::SumRange { .. }
+            | Command::Evaluate
+            | Command::Undo
+            | Command::Redo
+            | Command::New { .. }
+            | Command::Load { .. }
+            | Command::Sample
+    )
 }
 
 /// The charts are these now (Undo or Redo put them back): the workbook has unwritten changes, and the view of a chart that is gone closes.
@@ -1190,10 +1190,10 @@ fn apply_reply(
         Ok(()) => {}
         Err(e) => {
             s.message = t_text(&engine::error_text(e));
-            // a command the engine refused moved no cell: the charts it moved on its way come back
-            s.charts_refused(reply.seq);
         }
     }
+    // the history of the charts has as many entries for the command as the engine made steps (a refused command can have made some)
+    s.charts_settled(reply.seq, reply.steps);
     match io {
         Some(Ok(text)) => match pending {
             Pending::Saved => {

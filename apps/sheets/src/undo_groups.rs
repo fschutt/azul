@@ -6,6 +6,9 @@
 //!
 //! What is known is the top of the undo stack. A change that is not a group may push any number of steps, so it ends the groups
 //! ([`UndoGroups::clear`]): Undo goes back to one step at a time for what lies below, as it was before.
+//!
+//! The groups also count the steps made, as Undo takes them back ([`UndoGroups::made`]): the app reads the number before and after a
+//! command and knows how many entries the command adds to its own history of the charts.
 
 /// The groups at the top of an engine's undo stack and the groups on its redo stack. A step that is not named here is one raw step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -14,6 +17,8 @@ pub struct UndoGroups {
     undo: Vec<usize>,
     /// The sizes of the steps on the redo stack, the top last: all of them.
     redo: Vec<usize>,
+    /// The steps pushed so far, a group counted as one. Undo and Redo leave it as it is.
+    made: u64,
 }
 
 impl UndoGroups {
@@ -21,7 +26,24 @@ impl UndoGroups {
     pub fn group(&mut self, steps: usize) {
         if steps > 0 {
             self.undo.push(steps);
+            self.made = self.made.saturating_sub(steps as u64 - 1);
         }
+    }
+
+    /// The engine pushed `steps` raw steps to its undo stack.
+    pub fn pushed(&mut self, steps: u64) {
+        self.made += steps;
+    }
+
+    /// The engine took back `steps` of the steps it pushed itself, within the command that pushed them.
+    pub fn retracted(&mut self, steps: u64) {
+        self.made = self.made.saturating_sub(steps);
+    }
+
+    /// The steps made so far, as Undo takes them back: the difference over a command is how many steps it made.
+    #[must_use]
+    pub const fn made(&self) -> u64 {
+        self.made
     }
 
     /// A change was made that is no group: what is known of the undo stack is no longer its top, and the redo stack is gone.

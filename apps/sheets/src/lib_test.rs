@@ -210,7 +210,9 @@ fn state_with_chart_at(row: i32) -> AppState {
 /// What `send` does for `command` once the engine has the message `seq`.
 fn on_its_way(s: &mut AppState, command: &Command, seq: u64) {
     s.seq = seq;
-    s.charts_follow(engine_steps(command), chart_edit(command, 3));
+    if may_push_steps(command) {
+        s.charts_follow(chart_edit(command, 3));
+    }
 }
 
 #[test]
@@ -226,14 +228,14 @@ fn rows_inserted_above_a_chart_move_it_and_undo_puts_it_back_and_redo_moves_it_a
 }
 
 #[test]
-fn a_command_the_engine_refuses_leaves_the_charts_where_they_were() {
+fn a_command_that_made_no_step_leaves_the_charts_where_they_were() {
     let mut s = state_with_chart_at(8);
     let insert = Command::InsertRows { sheet: 0, row: 2, count: 3 };
     on_its_way(&mut s, &insert, 7);
-    s.charts_refused(7);
+    s.charts_settled(7, 0);
     assert_eq!(s.charts[0].row, 8);
-    s.charts_refused(7);
-    assert_eq!(s.charts[0].row, 8, "a second refusal of the same message leaves the chart where it is");
+    s.charts_settled(7, 0);
+    assert_eq!(s.charts[0].row, 8, "a second answer for the same message leaves the chart where it is");
     assert_eq!(s.chart_log.depth(), (0, 0));
 }
 
@@ -243,7 +245,7 @@ fn a_refusal_leaves_charts_the_person_changed_since() {
     let insert = Command::InsertRows { sheet: 0, row: 2, count: 3 };
     on_its_way(&mut s, &insert, 7);
     s.edit_charts(|charts| charts[0].legend = false);
-    s.charts_refused(7);
+    s.charts_settled(7, 0);
     assert_eq!(s.charts[0].row, 11, "the chart stays where the later change found it");
 }
 
@@ -306,15 +308,27 @@ fn deleting_moving_and_copying_a_sheet_are_what_the_charts_follow() {
 }
 
 #[test]
-fn the_engine_makes_one_step_for_a_change_none_for_a_view_and_one_for_each_area() {
+fn a_command_can_push_steps_unless_it_only_looks_writes_or_starts_the_workbook_over() {
     let area = CellArea::spanning(0, 1, 1, 2, 2);
-    assert_eq!(engine_steps(&Command::Fetch), 0);
-    assert_eq!(engine_steps(&Command::Undo), 0);
-    assert_eq!(engine_steps(&Command::Redo), 0);
-    assert_eq!(engine_steps(&Command::Save), 0);
-    assert_eq!(engine_steps(&Command::AddSheet), 1);
-    assert_eq!(engine_steps(&Command::Clear { areas: vec![area, area, area] }), 3);
-    assert_eq!(engine_steps(&Command::ClearFormats { areas: vec![area] }), 1);
+    assert!(!may_push_steps(&Command::Fetch));
+    assert!(!may_push_steps(&Command::Undo));
+    assert!(!may_push_steps(&Command::Redo));
+    assert!(!may_push_steps(&Command::Save));
+    assert!(may_push_steps(&Command::AddSheet));
+    assert!(may_push_steps(&Command::Clear { areas: vec![area, area, area] }));
+}
+
+#[test]
+fn the_history_of_a_command_has_as_many_entries_as_the_engine_counted_in_its_reply() {
+    let mut s = state_with_chart_at(8);
+    let area = CellArea::spanning(0, 1, 1, 2, 2);
+    on_its_way(&mut s, &Command::Clear { areas: vec![area, area, area] }, 4);
+    assert_eq!(s.chart_log.depth(), (1, 0), "one entry while the engine has not answered");
+    s.charts_settled(4, 3);
+    assert_eq!(s.chart_log.depth(), (3, 0), "one for each step the engine made");
+    on_its_way(&mut s, &Command::ClearFormats { areas: vec![area] }, 5);
+    s.charts_settled(5, 0);
+    assert_eq!(s.chart_log.depth(), (3, 0), "a command that changed no cell leaves no entry");
 }
 
 #[test]

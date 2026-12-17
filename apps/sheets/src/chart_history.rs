@@ -112,24 +112,56 @@ impl History {
         }
     }
 
-    /// The engine refused message `seq`: its entries go, and the charts it moved come back when they are still as it left them
-    /// (`current`).
-    pub fn rejected(&mut self, seq: u64, current: &[ChartSpec]) -> Option<Vec<ChartSpec>> {
+    /// The engine answered message `seq`, which was written down as one step ([`History::engine_steps`] with one) before it was
+    /// answered: it made `steps` steps. With none (it refused the message, or it changed no cell) the entry goes, and the charts it
+    /// moved come back when they are still as it left them (`current`). With several, the entries after the first one are added
+    /// (the first holds the charts, so Undo puts them back with the last step it takes). A refused message that made some steps
+    /// keeps exactly those.
+    pub fn settled(&mut self, seq: u64, steps: usize, current: &[ChartSpec]) -> Option<Vec<ChartSpec>> {
         if seq == 0 {
             return None;
         }
+        if steps == 0 {
+            return self.dropped(seq, current);
+        }
+        let have = self.undo.iter().chain(self.redo.iter()).filter(|entry| entry.seq == seq).count();
+        let more = steps.saturating_sub(have);
+        if more == 0 {
+            return None;
+        }
+        let extra = Entry { seq, engine: true, charts: None };
+        if let Some(at) = self.undo.iter().rposition(|entry| entry.seq == seq) {
+            // made after the first one, so Undo takes them first
+            for _ in 0..more {
+                self.undo.insert(at + 1, extra.clone());
+            }
+            self.undo.drain(..self.undo.len().saturating_sub(MAX_ENTRIES));
+        } else if let Some(at) = self.redo.iter().position(|entry| entry.seq == seq) {
+            // taken back already: Redo does the first one again before these
+            for _ in 0..more {
+                self.redo.insert(at, extra.clone());
+            }
+            self.redo.drain(..self.redo.len().saturating_sub(MAX_ENTRIES));
+        }
+        None
+    }
+
+    /// The entries of message `seq` go; the charts it moved come back when they are still `current`.
+    fn dropped(&mut self, seq: u64, current: &[ChartSpec]) -> Option<Vec<ChartSpec>> {
         let mut back = None;
-        self.undo.retain(|entry| {
-            if entry.seq != seq {
-                return true;
-            }
-            if let Some((before, after)) = &entry.charts {
-                if after.as_slice() == current {
-                    back = Some(before.clone());
+        for list in [&mut self.undo, &mut self.redo] {
+            list.retain(|entry| {
+                if entry.seq != seq {
+                    return true;
                 }
-            }
-            false
-        });
+                if let Some((before, after)) = &entry.charts {
+                    if after.as_slice() == current {
+                        back = Some(before.clone());
+                    }
+                }
+                false
+            });
+        }
         back
     }
 

@@ -387,6 +387,9 @@ pub trait SheetEngine: Send {
     fn group_undo(&mut self, steps: usize);
     /// A change that is no group was made, or the workbook was replaced: the groups are forgotten, and Undo is one step at a time again.
     fn end_undo_groups(&mut self);
+    /// The undo steps the workbook has made so far, as Undo takes them back: a group counts once, Undo and Redo leave the number as it
+    /// is, and a new or loaded workbook starts it over. A command made as many steps as the number grew by.
+    fn undo_steps_made(&self) -> u64;
 
     // ---- sheets ----
 

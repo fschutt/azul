@@ -52,8 +52,11 @@ const LANGUAGE: &str = "en";
 /// The real engine.
 pub struct IronCalcEngine {
     model: UserModel<'static>,
-    /// The undo steps that Undo and Redo take together.
+    /// The undo steps that Undo and Redo take together, and the steps made so far.
     groups: UndoGroups,
+    /// The length of the model's send queue when it holds no step. The model queues every step it pushes (and every Undo and Redo)
+    /// for a second model to take over, and that is how the steps are counted: after each call the queue is read and emptied.
+    idle: usize,
 }
 
 impl Default for IronCalcEngine {
@@ -70,10 +73,30 @@ impl IronCalcEngine {
     /// own built-ins.
     #[must_use]
     pub fn new_empty() -> Self {
-        Self {
-            model: empty_model("Book1").expect("the built-in locale, time zone and language"),
-            groups: UndoGroups::default(),
-        }
+        Self::with_model(empty_model("Book1").expect("the built-in locale, time zone and language"))
+    }
+
+    /// An engine for `model`, which has no step in its send queue.
+    fn with_model(mut model: UserModel<'static>) -> Self {
+        let idle = model.flush_send_queue().len();
+        Self { model, groups: UndoGroups::default(), idle }
+    }
+
+    /// Runs `call` on the model and counts the undo steps it pushed (none when the model refuses before it changes anything, one for
+    /// a change; one change is one step). Every call that can push a step goes through here.
+    fn tracked<T>(&mut self, call: impl FnOnce(&mut UserModel<'static>) -> Result<T, EngineError>) -> Result<T, EngineError> {
+        let result = call(&mut self.model);
+        let queued = self.model.flush_send_queue().len();
+        self.groups.pushed(u64::from(queued > self.idle));
+        result
+    }
+
+    /// Takes back the step this command pushed last, before the command ends (its own work was refused).
+    fn take_back(&mut self) -> Result<(), EngineError> {
+        let result = self.model.undo();
+        self.model.flush_send_queue();
+        self.groups.retracted(1);
+        result
     }
 
     /// The model of an `.xlsx` file, evaluated.
@@ -110,7 +133,7 @@ impl IronCalcEngine {
         token.working("kit-job-word-calculating");
         model.evaluate();
         token.check().map_err(stopped)?;
-        Ok(Self { model, groups: UndoGroups::default() })
+        Ok(Self::with_model(model))
     }
 
     /// `Ok` when the workbook has a sheet at index `sheet`.
@@ -429,8 +452,7 @@ impl IronCalcEngine {
 
 impl SheetEngine for IronCalcEngine {
     fn new_workbook(&mut self, name: &str) -> Result<(), EngineError> {
-        self.model = empty_model(name)?;
-        self.groups.clear();
+        *self = Self::with_model(empty_model(name)?);
         Ok(())
     }
 
@@ -452,17 +474,27 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
+        let mut result = Ok(());
         for _ in 0..self.groups.undo_steps(self.model.can_undo()) {
-            self.model.undo()?;
+            result = self.model.undo();
+            if result.is_err() {
+                break;
+            }
         }
-        Ok(())
+        self.model.flush_send_queue();
+        result
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
+        let mut result = Ok(());
         for _ in 0..self.groups.redo_steps(self.model.can_redo()) {
-            self.model.redo()?;
+            result = self.model.redo();
+            if result.is_err() {
+                break;
+            }
         }
-        Ok(())
+        self.model.flush_send_queue();
+        result
     }
 
     fn group_undo(&mut self, steps: usize) {
@@ -471,6 +503,10 @@ impl SheetEngine for IronCalcEngine {
 
     fn end_undo_groups(&mut self) {
         self.groups.clear();
+    }
+
+    fn undo_steps_made(&self) -> u64 {
+        self.groups.made()
     }
 
     fn can_undo(&self) -> bool {
@@ -494,29 +530,28 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn add_sheet(&mut self) -> Result<(), EngineError> {
-        self.model.new_sheet()
+        self.tracked(|m| m.new_sheet())
     }
 
     fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), EngineError> {
-        self.model.rename_sheet(sheet, name)
+        self.tracked(|m| m.rename_sheet(sheet, name))
     }
 
     fn delete_sheet(&mut self, sheet: u32) -> Result<(), EngineError> {
-        self.model.delete_sheet(sheet)
+        self.tracked(|m| m.delete_sheet(sheet))
     }
 
     fn move_sheet(&mut self, sheet: u32, to: u32) -> Result<(), EngineError> {
-        self.model.move_sheet(sheet, to)
+        self.tracked(|m| m.move_sheet(sheet, to))
     }
 
     fn set_sheet_color(&mut self, sheet: u32, color: Option<&str>) -> Result<(), EngineError> {
         let color = Color::from_param(color.unwrap_or(""))?;
-        self.model.set_sheet_color(sheet, &color)
+        self.tracked(|m| m.set_sheet_color(sheet, &color))
     }
 
     fn set_cell_input(&mut self, at: CellAddr, input: &str) -> Result<(), EngineError> {
-        self.model
-            .set_user_input(at.sheet, at.row, at.column, input)
+        self.tracked(|m| m.set_user_input(at.sheet, at.row, at.column, input))
     }
 
     fn set_inputs(&mut self, top_left: CellAddr, rows: &[Vec<String>]) -> Result<(), EngineError> {
@@ -529,8 +564,7 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn paste_tsv(&mut self, top_left: CellAddr, tsv: &str) -> Result<(), EngineError> {
-        self.model
-            .paste_csv_string(&area(CellArea::cell(top_left)), tsv)
+        self.tracked(|m| m.paste_csv_string(&area(CellArea::cell(top_left)), tsv))
     }
 
     fn cell_input(&self, at: CellAddr) -> String {
@@ -582,10 +616,10 @@ impl SheetEngine for IronCalcEngine {
     fn update_style(&mut self, a: CellArea, patch: &StylePatch) -> Result<(), EngineError> {
         if let StylePatch::Borders { preset, color } = patch {
             let border = border_area(*preset, color)?;
-            return self.model.set_area_with_border(&area(a), &border);
+            return self.tracked(|m| m.set_area_with_border(&area(a), &border));
         }
         match style_path(patch) {
-            Some((path, value)) => self.model.update_range_style(&area(a), path, &value),
+            Some((path, value)) => self.tracked(|m| m.update_range_style(&area(a), path, &value)),
             None => Ok(()),
         }
     }
@@ -610,20 +644,19 @@ impl SheetEngine for IronCalcEngine {
             (a.column + a.width).min(LAST_COLUMN),
         );
         let before = self.styles_of(ring)?;
-        let mut applied = 0;
+        let first = self.groups.made();
         let mut failed = None;
         for patch in patches {
-            match self.update_style(a, patch) {
-                Ok(()) => applied += 1,
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
+            if let Err(e) = self.update_style(a, patch) {
+                failed = Some(e);
+                break;
             }
         }
+        // the steps the calls really pushed: a call can leave none
+        let applied = self.groups.made().saturating_sub(first);
         let after = self.styles_of(ring);
         for _ in 0..applied {
-            self.model.undo()?;
+            self.take_back()?;
         }
         if let Some(e) = failed {
             return Err(e);
@@ -640,38 +673,38 @@ impl SheetEngine for IronCalcEngine {
             ring.row + ring.height - 1,
             ring.column + ring.width - 1,
         )?;
-        self.model.on_paste_styles(&after)
+        self.tracked(|m| m.on_paste_styles(&after))
     }
 
     fn clear_contents(&mut self, a: CellArea) -> Result<(), EngineError> {
-        self.model.range_clear_contents(&area(a))
+        self.tracked(|m| m.range_clear_contents(&area(a)))
     }
 
     fn clear_formats(&mut self, a: CellArea) -> Result<(), EngineError> {
-        self.model.range_clear_formatting(&area(a))
+        self.tracked(|m| m.range_clear_formatting(&area(a)))
     }
 
     fn auto_fill(&mut self, source: CellArea, to: FillTo) -> Result<(), EngineError> {
         match to {
-            FillTo::Row(row) => self.model.auto_fill_rows(&area(source), row),
-            FillTo::Column(column) => self.model.auto_fill_columns(&area(source), column),
+            FillTo::Row(row) => self.tracked(|m| m.auto_fill_rows(&area(source), row)),
+            FillTo::Column(column) => self.tracked(|m| m.auto_fill_columns(&area(source), column)),
         }
     }
 
     fn insert_rows(&mut self, sheet: u32, row: i32, count: i32) -> Result<(), EngineError> {
-        self.model.insert_rows(sheet, row, count)
+        self.tracked(|m| m.insert_rows(sheet, row, count))
     }
 
     fn delete_rows(&mut self, sheet: u32, row: i32, count: i32) -> Result<(), EngineError> {
-        self.model.delete_rows(sheet, row, count)
+        self.tracked(|m| m.delete_rows(sheet, row, count))
     }
 
     fn insert_columns(&mut self, sheet: u32, column: i32, count: i32) -> Result<(), EngineError> {
-        self.model.insert_columns(sheet, column, count)
+        self.tracked(|m| m.insert_columns(sheet, column, count))
     }
 
     fn delete_columns(&mut self, sheet: u32, column: i32, count: i32) -> Result<(), EngineError> {
-        self.model.delete_columns(sheet, column, count)
+        self.tracked(|m| m.delete_columns(sheet, column, count))
     }
 
     fn column_width(&self, sheet: u32, column: i32) -> f64 {
@@ -687,7 +720,7 @@ impl SheetEngine for IronCalcEngine {
         last: i32,
         px: f64,
     ) -> Result<(), EngineError> {
-        self.model.set_columns_width(sheet, first, last, px)
+        self.tracked(|m| m.set_columns_width(sheet, first, last, px))
     }
 
     fn row_height(&self, sheet: u32, row: i32) -> f64 {
@@ -703,7 +736,7 @@ impl SheetEngine for IronCalcEngine {
         last: i32,
         px: f64,
     ) -> Result<(), EngineError> {
-        self.model.set_rows_height(sheet, first, last, px)
+        self.tracked(|m| m.set_rows_height(sheet, first, last, px))
     }
 
     fn set_rows_hidden(
@@ -713,7 +746,7 @@ impl SheetEngine for IronCalcEngine {
         last: i32,
         hidden: bool,
     ) -> Result<(), EngineError> {
-        self.model.set_rows_hidden(sheet, first, last, hidden)
+        self.tracked(|m| m.set_rows_hidden(sheet, first, last, hidden))
     }
 
     fn row_hidden(&self, sheet: u32, row: i32) -> bool {
@@ -730,10 +763,10 @@ impl SheetEngine for IronCalcEngine {
     fn set_frozen(&mut self, sheet: u32, rows: i32, columns: i32) -> Result<(), EngineError> {
         let (old_rows, old_columns) = self.frozen(sheet);
         if rows != old_rows {
-            self.model.set_frozen_rows_count(sheet, rows)?;
+            self.tracked(|m| m.set_frozen_rows_count(sheet, rows))?;
         }
         if columns != old_columns {
-            self.model.set_frozen_columns_count(sheet, columns)?;
+            self.tracked(|m| m.set_frozen_columns_count(sheet, columns))?;
         }
         Ok(())
     }
@@ -743,7 +776,7 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn set_show_grid_lines(&mut self, sheet: u32, show: bool) -> Result<(), EngineError> {
-        self.model.set_show_grid_lines(sheet, show)
+        self.tracked(|m| m.set_show_grid_lines(sheet, show))
     }
 
     fn extent(&self, sheet: u32) -> (i32, i32) {
@@ -775,11 +808,11 @@ impl SheetEngine for IronCalcEngine {
         scope: Option<u32>,
         formula: &str,
     ) -> Result<(), EngineError> {
-        self.model.new_defined_name(name, scope, formula)
+        self.tracked(|m| m.new_defined_name(name, scope, formula))
     }
 
     fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), EngineError> {
-        self.model.delete_defined_name(name, scope)
+        self.tracked(|m| m.delete_defined_name(name, scope))
     }
 
     fn merges(&self, sheet: u32) -> Vec<CellArea> {
@@ -811,11 +844,11 @@ impl SheetEngine for IronCalcEngine {
         // puts them back.
         let replaces = self.merges(a.sheet).iter().any(|m| m.overlaps(&a));
         if replaces {
-            self.model.unmerge_cells(&area(a))?;
+            self.tracked(|m| m.unmerge_cells(&area(a)))?;
         }
-        if let Err(e) = self.model.merge_cells(&area(a)) {
+        if let Err(e) = self.tracked(|m| m.merge_cells(&area(a))) {
             if replaces {
-                self.model.undo()?;
+                self.take_back()?;
             }
             return Err(e);
         }
@@ -824,7 +857,7 @@ impl SheetEngine for IronCalcEngine {
 
     fn unmerge(&mut self, a: CellArea) -> Result<(), EngineError> {
         self.check_sheet(a.sheet)?;
-        self.model.unmerge_cells(&area(a))
+        self.tracked(|m| m.unmerge_cells(&area(a)))
     }
 
     fn conditional_formats(&self, sheet: u32) -> Vec<ConditionalFormat> {
@@ -845,7 +878,7 @@ impl SheetEngine for IronCalcEngine {
 
     fn add_conditional_format(&mut self, area: CellArea, rule: &CondRule, look: CondLook) -> Result<(), EngineError> {
         let range = ref_of_area(&area).ok_or_else(|| keyed_error("azsheets-range-outside", ""))?;
-        self.model.add_conditional_formatting(area.sheet, &range, rule_input(rule, look))
+        self.tracked(|m| m.add_conditional_formatting(area.sheet, &range, rule_input(rule, look)))
     }
 
     fn clear_conditional_formats(&mut self, area: CellArea) -> Result<(), EngineError> {
@@ -859,7 +892,7 @@ impl SheetEngine for IronCalcEngine {
         doomed.sort_unstable_by(|a, b| b.cmp(a));
         for index in doomed {
             let index = u32::try_from(index).map_err(|_| keyed_error("azsheets-too-many-rules", ""))?;
-            self.model.delete_conditional_formatting(area.sheet, index)?;
+            self.tracked(|m| m.delete_conditional_formatting(area.sheet, index))?;
         }
         Ok(())
     }

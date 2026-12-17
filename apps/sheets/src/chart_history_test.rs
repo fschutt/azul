@@ -138,26 +138,66 @@ fn a_redo_beyond_the_history_is_written_down_only_when_the_engine_has_a_step() {
 }
 
 #[test]
-fn a_refused_command_takes_its_step_away_and_the_charts_it_moved_come_back() {
+fn a_command_that_made_no_step_loses_its_entry_and_the_charts_it_moved_come_back() {
     let mut history = History::default();
     let before = charts_at(2);
     let mut after = before.clone();
     crate::charts::shift_all(&mut after, Edit::InsertRows { sheet: 0, at: 1, count: 2 });
     assert_ne!(before, after);
     history.engine_steps(9, 1, &before, &after);
-    assert_eq!(history.rejected(9, &after), Some(before));
+    assert_eq!(history.settled(9, 0, &after), Some(before));
     assert_eq!(history.depth(), (0, 0));
 }
 
 #[test]
-fn a_refused_command_leaves_charts_that_were_changed_since() {
+fn a_command_that_made_no_step_leaves_charts_that_were_changed_since() {
     let mut history = History::default();
     let before = charts_at(2);
     let after = charts_at(4);
     history.engine_steps(9, 1, &before, &after);
-    assert_eq!(history.rejected(9, &charts_at(8)), None);
+    assert_eq!(history.settled(9, 0, &charts_at(8)), None);
     assert_eq!(history.depth(), (0, 0));
-    assert_eq!(history.rejected(0, &after), None);
+    assert_eq!(history.settled(0, 0, &after), None);
+}
+
+#[test]
+fn a_command_that_made_several_steps_ends_with_that_many_entries_and_the_charts_come_back_with_the_last_undo() {
+    let mut history = History::default();
+    let before = charts_at(2);
+    let after = charts_at(5);
+    history.engine_steps(4, 1, &before, &after);
+    assert_eq!(history.settled(4, 3, &after), None);
+    assert_eq!(history.depth(), (3, 0));
+    assert_eq!(history.settled(4, 3, &after), None, "a second answer for the same message adds no entry");
+    assert_eq!(history.depth(), (3, 0));
+    assert_eq!(history.undo(true), Turn { engine: true, charts: None });
+    assert_eq!(history.undo(true), Turn { engine: true, charts: None });
+    assert_eq!(history.undo(true), Turn { engine: true, charts: Some(before) });
+}
+
+#[test]
+fn a_refused_command_that_made_some_steps_keeps_exactly_those() {
+    let mut history = History::default();
+    let before = charts_at(2);
+    let after = charts_at(4);
+    history.engine_steps(9, 1, &before, &after);
+    assert_eq!(history.settled(9, 2, &after), None, "the charts stay where the steps left them");
+    assert_eq!(history.depth(), (2, 0));
+}
+
+#[test]
+fn a_command_taken_back_before_its_answer_is_completed_on_the_redo_side() {
+    let mut history = History::default();
+    let before = charts_at(2);
+    let after = charts_at(5);
+    history.engine_steps(5, 1, &before, &after);
+    assert_eq!(history.undo(true).charts, Some(before.clone()));
+    assert_eq!(history.settled(5, 3, &before), None);
+    assert_eq!(history.depth(), (0, 3));
+    assert_eq!(history.redo(true).charts, Some(after));
+    assert_eq!(history.redo(true), Turn { engine: true, charts: None });
+    assert_eq!(history.redo(true), Turn { engine: true, charts: None });
+    assert_eq!(history.depth(), (3, 0));
 }
 
 #[test]

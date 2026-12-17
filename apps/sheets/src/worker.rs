@@ -333,6 +333,9 @@ pub struct Reply {
     pub count: Option<usize>,
     /// `Command::SumRange` (`None`: no numbers next to the cell).
     pub area: Option<CellArea>,
+    /// The steps the command pushed to the engine's undo stack, as Undo takes them back (a group is one). A refused command can have
+    /// pushed some before it was refused.
+    pub steps: usize,
     /// The command and the snapshot on the engine thread, ms.
     pub elapsed_ms: f64,
     /// A view answered from the first picture while the workbook was still being built. The answer to the load is the workbook: this
@@ -620,6 +623,7 @@ pub fn handle_with(engine: &mut dyn SheetEngine, msg: &EngineMsg, origin: &mut O
     let started = Instant::now();
     let mut extras = Extras::default();
     origin.before(&msg.command, &*engine);
+    let made = engine.undo_steps_made();
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(engine, &msg.command, &mut extras, origin)
     })) {
@@ -637,7 +641,8 @@ pub fn handle_with(engine: &mut dyn SheetEngine, msg: &EngineMsg, origin: &mut O
             _ => {}
         }
     }
-    reply_of(engine, msg.seq, result, extras, &msg.view, started)
+    let steps = usize::try_from(engine.undo_steps_made().saturating_sub(made)).unwrap_or(usize::MAX);
+    reply_of(engine, msg.seq, result, extras, &msg.view, started, steps)
 }
 
 /// The reply to message `seq`: its outcome and the view of the workbook as it stands.
@@ -648,6 +653,7 @@ fn reply_of(
     extras: Extras,
     view: &ViewRequest,
     started: Instant,
+    steps: usize,
 ) -> Reply {
     Reply {
         seq,
@@ -659,6 +665,7 @@ fn reply_of(
         found: extras.found,
         count: extras.count,
         area: extras.area,
+        steps,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         provisional: false,
     }
@@ -700,6 +707,7 @@ fn picture_reply(msg: &EngineMsg, peek: &Peek, name: &str) -> Reply {
         found: None,
         count: None,
         area: None,
+        steps: 0,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         provisional: true,
     }
@@ -758,7 +766,7 @@ fn run_load(
         }
         Err(e) => Err(e),
     };
-    let answer = reply_of(engine.as_ref(), seq, result, Extras::default(), &view, started);
+    let answer = reply_of(engine.as_ref(), seq, result, Extras::default(), &view, started, 0);
     let _ = reply.send(answer);
     Some(waiting)
 }

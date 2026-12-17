@@ -109,6 +109,7 @@ impl FakeEngine {
     fn checkpoint(&mut self) {
         self.undo.push(self.book.clone());
         self.redo.clear();
+        self.groups.pushed(1);
     }
 
     fn sheet(&self, sheet: u32) -> Option<&FakeSheet> {
@@ -551,6 +552,10 @@ impl SheetEngine for FakeEngine {
 
     fn end_undo_groups(&mut self) {
         self.groups.clear();
+    }
+
+    fn undo_steps_made(&self) -> u64 {
+        self.groups.made()
     }
 
     fn can_undo(&self) -> bool {

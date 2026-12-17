@@ -642,3 +642,7 @@ mod filter_save_test;
 #[cfg(test)]
 #[path = "filter_undo_test.rs"]
 mod filter_undo_test;
+
+#[cfg(test)]
+#[path = "undo_steps_test.rs"]
+mod undo_steps_test;

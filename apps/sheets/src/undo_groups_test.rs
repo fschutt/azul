@@ -65,3 +65,28 @@ fn a_change_after_a_group_ends_the_groups_and_the_redo_stack() {
     assert_eq!(groups, UndoGroups::default());
     assert_eq!(groups.undo_steps(true), 1, "what lies below is one step at a time again");
 }
+
+#[test]
+fn the_steps_made_count_a_group_once_and_leave_undo_and_redo_alone() {
+    let mut groups = UndoGroups::default();
+    groups.pushed(5);
+    groups.group(5);
+    assert_eq!(groups.made(), 1, "five runs of a filter are one step for Undo");
+    groups.pushed(1);
+    assert_eq!(groups.made(), 2);
+    groups.undo_steps(true);
+    groups.redo_steps(true);
+    assert_eq!(groups.made(), 2, "Undo and Redo make no step");
+    groups.clear();
+    assert_eq!(groups.made(), 2, "ending the groups keeps the count of the steps that were made");
+}
+
+#[test]
+fn steps_the_engine_took_back_itself_are_not_counted_and_the_count_does_not_go_below_none() {
+    let mut groups = UndoGroups::default();
+    groups.pushed(3);
+    groups.retracted(2);
+    assert_eq!(groups.made(), 1);
+    groups.retracted(4);
+    assert_eq!(groups.made(), 0);
+}
