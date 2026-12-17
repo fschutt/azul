@@ -105,6 +105,13 @@ else
   grep -E '^RG run: ' "$OUT/regress.txt" | tail -n 8 | sed 's/^/PLATPROOF /'
   # a Mac as a node: an sshd of this runner on the loopback, the program of this build on it (the runner is thrown away after the run)
   if [ "$KIND" = Darwin ]; then
+    # the node takes a program with the record that the release key signed: this Mac block runs a build with the public half of a test
+    # key made for this run, and the program it sends gets the record of that key
+    bash libs/azci/release-record.sh key "$W/release-key" > "$OUT/mac-release-key.txt" 2>&1 || { note "test release key failed"; cat "$OUT/mac-release-key.txt"; exit 1; }
+    ( export AZCI_RELEASE_PUBLIC_KEY="$(cat "$W/release-key/release.pub")"; build headless-key -p azlin-azci --no-default-features --features metrics-db,mesh ) || exit 1
+    AZCIK="$W/azci-key"
+    cp "$HERE/target/$PROFILE/$EXE" "$AZCIK"
+    bash libs/azci/release-record.sh sign --key "$W/release-key" "$AZCIK" > "$OUT/mac-release-record.txt" 2>&1 || { note "record of the node program failed"; cat "$OUT/mac-release-record.txt"; exit 1; }
     mkdir -p ~/.ssh
     ssh-keygen -q -t ed25519 -N '' -f "$W/key"
     ssh-keygen -q -t ed25519 -N '' -f "$W/hostkey"
@@ -116,13 +123,13 @@ else
       "PasswordAuthentication no" "UsePAM no" "StrictModes no" > "$W/sshd_config"
     sudo -n /usr/sbin/sshd -f "$W/sshd_config" > "$OUT/mac-sshd.txt" 2>&1
     note "sshd of the loopback exit $?"
-    cap 900 "$AZCI" node add "$(id -un)@127.0.0.1:2412" --key "$W/key" --name mac --binary "$AZCI" > "$OUT/mac-node-add.txt" 2>&1
+    cap 900 "$AZCIK" node add "$(id -un)@127.0.0.1:2412" --key "$W/key" --name mac --binary "$AZCIK" > "$OUT/mac-node-add.txt" 2>&1
     note "node add of a Mac exit $?: $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
-    cap 300 "$AZCI" run --node mac -- 'echo hello from a Mac node' > "$OUT/mac-run.txt" 2>&1
+    cap 300 "$AZCIK" run --node mac -- 'echo hello from a Mac node' > "$OUT/mac-run.txt" 2>&1
     note "run --node mac exit $?: $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"
-    cap 120 "$AZCI" node ls > "$OUT/mac-node-ls.txt" 2>&1
+    cap 120 "$AZCIK" node ls > "$OUT/mac-node-ls.txt" 2>&1
     note "node ls exit $?: $(tr '\n' ' ' < "$OUT/mac-node-ls.txt" | sed 's/  */ /g' | cut -c1-300)"
-    cap 300 "$AZCI" node update mac --dry-run > "$OUT/mac-node-update.txt" 2>&1
+    cap 300 "$AZCIK" node update mac --dry-run > "$OUT/mac-node-update.txt" 2>&1
     note "node update --dry-run exit $?: $(tr '\n' ' ' < "$OUT/mac-node-update.txt" | sed 's/  */ /g' | cut -c1-300)"
   fi
 fi
