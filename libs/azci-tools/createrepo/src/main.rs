@@ -4,8 +4,9 @@
 //!
 //! The program reads every `.rpm` file below DIR (the folder `repodata` is left out) with rpmrepo_metadata 0.9.1 and writes
 //! `DIR/repodata/` with primary.xml, filelists.xml, other.xml and repomd.xml. The checksums are sha256, the compression of the
-//! metadata files is zstd unless `--general-compress-type` names another one. The metadata files carry the simple names
-//! (primary.xml.zst and so on); repomd.xml lists each one with its checksum, which dnf and zypper follow. The old metadata files of `DIR/repodata` are replaced.
+//! metadata files is zstd unless `--general-compress-type` names another one. The metadata files carry their sha256 in the name
+//! (`<sha256>-primary.xml.zst` and so on) and `--simple-md-filenames` keeps the bare names (`primary.xml.zst`); repomd.xml lists
+//! each file with its checksum and its name, which dnf and zypper follow. The old metadata files of `DIR/repodata` are replaced.
 
 use std::{
     env, fs,
@@ -28,6 +29,7 @@ fn help() -> String {
     format!(
         "usage: {NAME} [-q] [--general-compress-type gz|bz2|xz|zstd] [--simple-md-filenames] DIR\n\
          DIR is a folder with rpm files; the program writes DIR/repodata (primary, filelists, other, repomd) with sha256 checksums, zstd by default.\n\
+         The metadata files are named <sha256>-primary.xml.zst and so on; --simple-md-filenames names them primary.xml.zst.\n\
          {NAME} --version prints the version."
     )
 }
@@ -77,7 +79,7 @@ fn parse(args: &[String]) -> Result<Asked, String> {
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
-            "-q" | "--quiet" | "-v" | "--verbose" | "--no-database" | "--database" => asked.quiet |= arg == "-q" || arg == "--quiet",
+            "-q" | "--quiet" | "-v" | "--verbose" | "--no-database" => asked.quiet |= arg == "-q" || arg == "--quiet",
             "--simple-md-filenames" => asked.simple_names = true,
             "--version" => asked.version = true,
             "--help" | "-h" => asked.help = true,
@@ -88,7 +90,7 @@ fn parse(args: &[String]) -> Result<Asked, String> {
             }
             _ if arg.starts_with("--general-compress-type=") => asked.compression = compression_named(&arg["--general-compress-type=".len()..])?,
             _ if arg.starts_with('-') => {
-                return Err(format!("{NAME}: the option {arg} is not part of this tool; the options are -q, --general-compress-type and --simple-md-filenames"));
+                return Err(format!("{NAME}: the option {arg} is not part of this tool; the options are -q, --no-database, --general-compress-type and --simple-md-filenames (the tool writes no database)"));
             }
             _ if asked.dir.is_some() => return Err(format!("{NAME}: one folder at a time, got {} and {arg}", asked.dir.as_deref().unwrap_or(""))),
             _ => asked.dir = Some(arg.to_string()),
@@ -140,6 +142,52 @@ fn clear_old_metadata(repodata: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The metadata files of `repomd` renamed to `<sha256>-<name>`: the new text of repomd.xml and the pairs (old name, new name) of the
+/// files in repodata. Each `<data>` block holds the checksum of its file and its `<location href="repodata/NAME"/>`.
+fn prefix_with_checksums(repomd: &str) -> Result<(String, Vec<(String, String)>), String> {
+    let mut text = String::with_capacity(repomd.len() + 256);
+    let mut renames = Vec::new();
+    let mut rest = repomd;
+    while let Some(start) = rest.find("<data ") {
+        let end = rest[start..].find("</data>").map_or(rest.len(), |e| start + e);
+        let block = &rest[start..end];
+        let (open, close) = ("<checksum type=\"sha256\">", "</checksum>");
+        let sum = block
+            .find(open)
+            .and_then(|at| block[at + open.len()..].find(close).map(|len| &block[at + open.len()..at + open.len() + len]))
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| format!("{NAME}: repomd.xml holds a data block without a sha256 checksum"))?;
+        let marker = "<location href=\"";
+        let href_at = block.find(marker).ok_or_else(|| format!("{NAME}: repomd.xml holds a data block without a location"))? + marker.len();
+        let href_len = block[href_at..].find('"').ok_or_else(|| format!("{NAME}: repomd.xml holds a location that does not end"))?;
+        let href = &block[href_at..href_at + href_len];
+        let (folder, name) = href.rsplit_once('/').unwrap_or(("", href));
+        let new_name = if name.starts_with(&format!("{sum}-")) { name.to_string() } else { format!("{sum}-{name}") };
+        let new_href = if folder.is_empty() { new_name.clone() } else { format!("{folder}/{new_name}") };
+        text.push_str(&rest[..start + href_at]);
+        text.push_str(&new_href);
+        text.push_str(&block[href_at + href_len..]);
+        renames.push((name.to_string(), new_name));
+        rest = &rest[end..];
+    }
+    text.push_str(rest);
+    Ok((text, renames))
+}
+
+/// Gives the metadata files of `repodata` the names that createrepo_c gives them when `--simple-md-filenames` is absent: each file is
+/// renamed to `<sha256>-<name>` and repomd.xml names the new files.
+fn name_files_by_checksum(repodata: &Path) -> Result<(), String> {
+    let repomd_path = repodata.join("repomd.xml");
+    let repomd = fs::read_to_string(&repomd_path).map_err(|e| format!("{NAME}: cannot read {}: {e}", repomd_path.display()))?;
+    let (text, renames) = prefix_with_checksums(&repomd)?;
+    for (old, new) in &renames {
+        fs::rename(repodata.join(old), repodata.join(new)).map_err(|e| format!("{NAME}: cannot rename {} to {new}: {e}", repodata.join(old).display()))?;
+    }
+    let part = repodata.join("repomd.xml.part");
+    fs::write(&part, text).map_err(|e| format!("{NAME}: cannot write {}: {e}", part.display()))?;
+    fs::rename(&part, &repomd_path).map_err(|e| format!("{NAME}: cannot replace {}: {e}", repomd_path.display()))
+}
+
 /// Writes the repodata of `dir`; the result is the number of packages.
 fn make_repo(dir: &Path, compression: CompressionType, simple_names: bool) -> Result<usize, String> {
     let rpms = find_rpms(dir)?;
@@ -153,12 +201,15 @@ fn make_repo(dir: &Path, compression: CompressionType, simple_names: bool) -> Re
         packages.push(package);
     }
     clear_old_metadata(&dir.join("repodata"))?;
-    let options = RepositoryOptions::default().compression_type(compression).simple_metadata_filenames(simple_names);
+    let options = RepositoryOptions::default().compression_type(compression);
     let mut writer = RepositoryWriter::new_with_options(dir, packages.len(), options).map_err(|e| format!("{NAME}: {e}"))?;
     for package in &packages {
         writer.add_package(package).map_err(|e| format!("{NAME}: {e}"))?;
     }
     writer.finish().map_err(|e| format!("{NAME}: {e}"))?;
+    if !simple_names {
+        name_files_by_checksum(&dir.join("repodata"))?;
+    }
     Ok(packages.len())
 }
 

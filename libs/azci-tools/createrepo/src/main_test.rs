@@ -34,6 +34,10 @@ fn the_arguments_of_the_repository_job_are_taken() {
     assert!(parse(&strings(&["--general-compress-type", "lz4", "d"])).unwrap_err().contains("gz, bz2, xz and zstd"));
     assert!(parse(&strings(&["--general-compress-type"])).unwrap_err().contains("takes a value"));
     assert!(parse(&strings(&["--update", "d"])).unwrap_err().contains("--update"));
+    // a database is not written, so the option that asks for one is named and --no-database is taken
+    let why = parse(&strings(&["--database", "d"])).unwrap_err();
+    assert!(why.contains("--database") && why.contains("writes no database"), "{why}");
+    assert_eq!(parse(&strings(&["--no-database", "d"])).unwrap().dir.as_deref(), Some("d"));
     assert!(parse(&strings(&["a", "b"])).unwrap_err().contains("one folder at a time"));
 }
 
@@ -127,8 +131,18 @@ fn the_repodata_of_two_rpm_files_names_both_with_their_place_in_the_folder() {
     write_rpm(&dir.join("Packages/world-2.1-1.noarch.rpm"), "world", "2.1");
     let said = run(&[dir.display().to_string()]).unwrap();
     assert!(said.starts_with("createrepo_c: 2 packages written to "), "{said}");
+    // the files are named by their sha256, as createrepo_c names them, and repomd.xml lists the same names
     let names = repodata_names(&dir);
-    assert_eq!(names, ["filelists.xml.zst", "other.xml.zst", "primary.xml.zst", "repomd.xml"]);
+    assert_eq!(names.len(), 4, "{names:?}");
+    let repomd = fs::read_to_string(dir.join("repodata/repomd.xml")).unwrap();
+    for kind in ["filelists", "other", "primary"] {
+        let name = names.iter().find(|n| n.ends_with(&format!("-{kind}.xml.zst"))).unwrap_or_else(|| panic!("{kind}: {names:?}"));
+        let sum = name.split('-').next().unwrap();
+        assert!(sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+        assert!(repomd.contains(&format!("<checksum type=\"sha256\">{sum}</checksum>")), "{repomd}");
+        assert!(repomd.contains(&format!("href=\"repodata/{name}\"")), "{repomd}");
+    }
+    assert!(names.contains(&"repomd.xml".to_string()) && !repomd.contains("repodata/primary.xml.zst"), "{names:?}");
     let found = names_of(&dir);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].0.contains("hello") && found[0].1 == "hello-1.0-1.noarch.rpm", "{found:?}");
@@ -145,9 +159,53 @@ fn a_second_run_replaces_the_metadata_and_the_compression_can_be_named() {
     assert_eq!(run(&strings(&["-q", "--general-compress-type", "gz", &dir.display().to_string()])), Ok(String::new()));
     let names = repodata_names(&dir);
     assert_eq!(names.len(), 4, "{names:?}");
-    assert!(names.iter().all(|n| n == "repomd.xml" || n.ends_with(".xml.gz")), "{names:?}");
+    assert!(names.iter().all(|n| n == "repomd.xml" || (n.ends_with(".xml.gz") && n.len() > 70)), "{names:?}");
     assert_eq!(names_of(&dir).len(), 2);
     run(&strings(&["--simple-md-filenames", "--general-compress-type", "xz", &dir.display().to_string()])).unwrap();
     let names = repodata_names(&dir);
     assert_eq!(names, ["filelists.xml.xz", "other.xml.xz", "primary.xml.xz", "repomd.xml"]);
+    // with the flag the bare names are listed in repomd.xml, and the reader follows them
+    let repomd = fs::read_to_string(dir.join("repodata/repomd.xml")).unwrap();
+    assert!(repomd.contains("href=\"repodata/primary.xml.xz\""), "{repomd}");
+    assert_eq!(names_of(&dir).len(), 2);
+    // the run that omits the flag after it replaces the bare names by the named ones
+    run(&strings(&["--general-compress-type", "xz", &dir.display().to_string()])).unwrap();
+    let names = repodata_names(&dir);
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(names.iter().all(|n| n == "repomd.xml" || n.len() > 64), "{names:?}");
+}
+
+#[test]
+fn the_names_in_repomd_get_the_checksum_in_front_and_a_second_pass_changes_nothing() {
+    let sum = |c: char| c.to_string().repeat(64);
+    let block = |kind: &str, c: char, name: &str| {
+        format!(
+            "  <data type=\"{kind}\">\n    <checksum type=\"sha256\">{}</checksum>\n    <open-checksum type=\"sha256\">{}</open-checksum>\n    <location href=\"repodata/{name}\"/>\n    <timestamp>1</timestamp>\n  </data>\n",
+            sum(c),
+            sum('f')
+        )
+    };
+    let repomd = format!(
+        "<?xml version=\"1.0\"?>\n<repomd>\n  <revision>1</revision>\n{}{}{}</repomd>\n",
+        block("primary", 'a', "primary.xml.zst"),
+        block("filelists", 'b', "filelists.xml.zst"),
+        block("other", 'c', "other.xml.zst")
+    );
+    let (text, renames) = prefix_with_checksums(&repomd).unwrap();
+    let expected = [("primary.xml.zst", 'a'), ("filelists.xml.zst", 'b'), ("other.xml.zst", 'c')];
+    for (name, c) in expected {
+        assert!(text.contains(&format!("<location href=\"repodata/{}-{name}\"/>", sum(c))), "{text}");
+        assert!(renames.contains(&(name.to_string(), format!("{}-{name}", sum(c)))), "{renames:?}");
+    }
+    // the text around the locations is as it was: the open-checksum is the one of the file content, not of the name
+    assert!(text.contains(&format!("<open-checksum type=\"sha256\">{}</open-checksum>", sum('f'))) && text.starts_with("<?xml"), "{text}");
+    assert_eq!(text.len(), repomd.len() + 3 * 65);
+    let (again, renames) = prefix_with_checksums(&text).unwrap();
+    assert_eq!(again, text);
+    assert!(renames.iter().all(|(old, new)| old == new), "{renames:?}");
+    // a block that lacks a sha256 checksum and a block that lacks a location are named
+    let no_sum = repomd.replace("type=\"sha256\">aaaa", "type=\"md5\">aaaa");
+    assert!(prefix_with_checksums(&no_sum).unwrap_err().contains("without a sha256 checksum"));
+    let no_location = repomd.replace("<location href", "<place href");
+    assert!(prefix_with_checksums(&no_location).unwrap_err().contains("without a location"));
 }
