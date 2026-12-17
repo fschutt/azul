@@ -111,6 +111,7 @@ mod stepwise;
 mod tool_use;
 mod trace_cmd;
 mod tools;
+mod tools_list;
 mod update;
 mod workaround;
 mod workaround_cmd;
