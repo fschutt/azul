@@ -42,12 +42,35 @@ const DEEPEST_SCRIPT: usize = 5;
 const LARGEST_SCRIPT: u64 = 1 << 20;
 /// More findings than this are not kept.
 const MOST_FINDINGS: usize = 200_000;
-/// The most calls of scripts that one job of a check follows; the calls after that are only counted.
+/// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
 const MOST_SCRIPT_CALLS: usize = 10_000;
 /// A script that one step calls this often or more is told in one diagnostic with its count.
 const MANY_CALLS: usize = 10;
 /// Diagnostics beyond this number are dropped.
 const MOST_DIAGNOSTICS: usize = 1_000;
+/// The most local composite actions that one job of a check opens, all matrix cells of the job together; the openings after that stay unread.
+const MOST_ACTION_WALKS: usize = 2_000;
+
+/// Keeps `text` once among the lines of a report: as many lines as the cap holds, then one line that says the rest are left out.
+fn keep_line(lines: &mut Vec<String>, text: String) {
+    if lines.contains(&text) {
+        return;
+    }
+    if lines.len() < MOST_DIAGNOSTICS {
+        lines.push(text);
+    } else if lines.len() == MOST_DIAGNOSTICS {
+        lines.push(format!("more than {MOST_DIAGNOSTICS} notes: the rest are left out"));
+    }
+}
+
+/// The notes that the reader of the workflow made, as many as the cap holds, and a line that says how many were left out.
+fn capped(notes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = notes.iter().take(MOST_DIAGNOSTICS).cloned().collect();
+    if notes.len() > MOST_DIAGNOSTICS {
+        out.push(format!("{} more notes of the workflow reader are left out", notes.len() - MOST_DIAGNOSTICS));
+    }
+    out
+}
 
 /// How bad a finding is. The worst of a job's findings is the job's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -224,6 +247,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         scripts: BTreeMap::new(),
         walked: BTreeMap::new(),
         script_calls: BTreeMap::new(),
+        action_walks: BTreeMap::new(),
         open_actions: Vec::new(),
         installed: BTreeSet::new(),
         packages: Vec::new(),
@@ -405,6 +429,8 @@ struct Checker<'a> {
     walked: BTreeMap<(String, String, Option<usize>, String), (usize, usize)>,
     /// How many calls of scripts each job has followed.
     script_calls: BTreeMap<String, usize>,
+    /// How many local composite actions each job has opened.
+    action_walks: BTreeMap<String, usize>,
     /// The local actions that are being read, the outermost first.
     open_actions: Vec<String>,
     /// Crates a job installs with `cargo install`, by job id.
@@ -744,9 +770,7 @@ impl Checker<'_> {
 
     /// Keeps a line for the report once.
     fn tell(&mut self, text: String) {
-        if self.diagnostics.len() < MOST_DIAGNOSTICS && !self.diagnostics.contains(&text) {
-            self.diagnostics.push(text);
-        }
+        keep_line(&mut self.diagnostics, text);
     }
 
     fn script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
@@ -758,7 +782,7 @@ impl Checker<'_> {
         *calls += 1;
         if *calls > MOST_SCRIPT_CALLS {
             if *calls == MOST_SCRIPT_CALLS + 1 {
-                self.tell(format!("{}: scripts were called more than {MOST_SCRIPT_CALLS} times: the calls after that are only counted", site.job));
+                self.tell(format!("{}: scripts were called more than {MOST_SCRIPT_CALLS} times: the calls after that stay unread", site.job));
             }
             return;
         }
@@ -1000,6 +1024,15 @@ impl Checker<'_> {
                         self.add(site, Need::Action, action, Verdict::Unsure, "nested deeper than the levels that are read".to_string());
                         return;
                     }
+                    let walks = self.action_walks.entry(site.job.clone()).or_insert(0);
+                    *walks += 1;
+                    if *walks > MOST_ACTION_WALKS {
+                        if *walks == MOST_ACTION_WALKS + 1 {
+                            self.tell(format!("{}: local actions were opened more than {MOST_ACTION_WALKS} times: the openings after that stay unread", site.job));
+                        }
+                        self.add(site, Need::Action, action, Verdict::Unsure, "the job opened more local actions than are read".to_string());
+                        return;
+                    }
                     self.add(site, Need::Action, action, Verdict::Ok, "a local composite action".to_string());
                     let inner = Site {
                         job: site.job.clone(),
@@ -1165,10 +1198,11 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
         catalogue,
         root,
         findings: Vec::new(),
-        diagnostics: workflow.diagnostics.clone(),
+        diagnostics: capped(&workflow.diagnostics),
         scripts: BTreeMap::new(),
         walked: BTreeMap::new(),
         script_calls: BTreeMap::new(),
+        action_walks: BTreeMap::new(),
         open_actions: Vec::new(),
         installed: BTreeSet::new(),
         packages: Vec::new(),

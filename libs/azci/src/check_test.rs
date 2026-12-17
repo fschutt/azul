@@ -913,7 +913,7 @@ fn five_scripts_that_each_call_the_next_one_fifty_times_are_checked_in_under_a_s
 fn the_calls_of_scripts_that_one_job_follows_are_budgeted_with_a_diagnostic() {
     let root = scripts("many-calls", &[("a.sh", "ls\n"), ("b.sh", "./a.sh\n".repeat(12_000).as_str())]);
     let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./b.sh\n", Some(&root));
-    assert!(report.diagnostics.contains(&"a: scripts were called more than 10000 times: the calls after that are only counted".to_string()), "{:?}", report.diagnostics);
+    assert!(report.diagnostics.contains(&"a: scripts were called more than 10000 times: the calls after that stay unread".to_string()), "{:?}", report.diagnostics);
     assert!(report.diagnostics.contains(&"a.sh: called 9999 times in step 1 of a: it is read once".to_string()), "{:?}", report.diagnostics);
     assert_eq!(report.findings.iter().filter(|f| f.what == "a.sh").count(), 1);
     assert_eq!(finding(&report, "ls").via.as_deref(), Some("a.sh"));
@@ -982,4 +982,46 @@ fn local_actions_are_read_three_levels_deep_and_the_next_one_is_told() {
         assert_eq!(finding(&report, &format!("./.github/actions/c{n}")).verdict, Verdict::Ok);
     }
     assert!(report.findings.iter().all(|f| f.what != "ls"), "the step of the last action is left unread");
+}
+
+#[test]
+fn a_job_opens_at_most_two_thousand_local_actions_and_the_next_opening_is_told() {
+    // 60 steps open an action that has 60 steps that open another action: 3,661 openings
+    let fan = |next: &str| format!("runs:\n  using: composite\n  steps:\n{}", format!("    - uses: ./.github/actions/{next}\n").repeat(60));
+    let files = vec![
+        (".github/actions/f0/action.yml".to_string(), fan("f1")),
+        (".github/actions/f1/action.yml".to_string(), fan("f2")),
+        (".github/actions/f2/action.yml".to_string(), "runs:\n  using: composite\n  steps:\n    - run: ls\n      shell: bash\n".to_string()),
+    ];
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let root = scripts("action-fan", &refs);
+    let began = std::time::Instant::now();
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/f0\n", Some(&root));
+    assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    assert!(report.diagnostics.iter().any(|d| d == "a: local actions were opened more than 2000 times: the openings after that stay unread"), "{:?}", report.diagnostics);
+    let read = report.findings.iter().filter(|f| f.verdict == Verdict::Ok && f.note == "a local composite action").count();
+    assert_eq!(read, 2000, "the job reads 2000 openings at most");
+}
+
+#[test]
+fn notes_beyond_the_cap_end_in_a_line_that_says_so() {
+    let mut lines = Vec::new();
+    for n in 0..1100 {
+        keep_line(&mut lines, format!("note {n}"));
+    }
+    keep_line(&mut lines, "note 3".to_string());
+    assert_eq!(lines.len(), 1001, "1000 notes and the line that says the rest are left out");
+    assert_eq!(lines[3], "note 3", "a note stands once");
+    assert_eq!(lines.last().unwrap(), "more than 1000 notes: the rest are left out");
+    keep_line(&mut lines, "note 2000".to_string());
+    assert_eq!(lines.len(), 1001, "the line that says it stands once");
+}
+
+#[test]
+fn the_notes_of_the_workflow_reader_are_capped_with_a_line() {
+    let notes: Vec<String> = (0..1005).map(|n| format!("note {n}")).collect();
+    let kept = capped(&notes);
+    assert_eq!(kept.len(), 1001);
+    assert_eq!(kept.last().unwrap(), "5 more notes of the workflow reader are left out");
+    assert_eq!(capped(&notes[..3]), notes[..3]);
 }
