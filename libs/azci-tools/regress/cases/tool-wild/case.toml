@@ -1,0 +1,21 @@
+id = "tool-wild"
+title = "the smoke test of tools.json for wild 0.11.0 still gives what it expects"
+guards = ["wild"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wild"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WILD\" --entrypoint ld -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["Wild 0.11.0 0d47817b995e520e15be98486731089770bf6623-modified"]
+
+[stock]
+result = "unknown"

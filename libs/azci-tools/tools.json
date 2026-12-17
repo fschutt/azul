@@ -1314,18 +1314,20 @@
       "get": "fork",
       "fork": {
         "repo": "https://github.com/fschutt/wild",
-        "branch": "ci-wip/wasi-pwd",
-        "commit": "743068819679ecd1459cd2da1830104112c036df",
+        "branch": "ci-wip/wasi-chmod",
+        "commit": "f6430bed7e7a1c6dd8adb48c6168199e4a29d6fb",
         "base": "https://github.com/wild-linker/wild at 0d47817b995e520e15be98486731089770bf6623"
       },
-      "patches": [
-        "743068819679ecd1459cd2da1830104112c036df: wasi: start in the directory named by PWD (wild/src/main.rs, 7 lines)"
+      "fork_commits": [
+        "743068819679ecd1459cd2da1830104112c036df: wasi: start in the directory named by PWD (wild/src/main.rs, 7 lines)",
+        "f6430bed7e7a1c6dd8adb48c6168199e4a29d6fb: wasi: a feature that marks the output executable through WASIX fd_chmod (feature wasix-chmod, 4 files, 26 lines)"
       ],
       "license": "MIT OR Apache-2.0",
-      "build": "cargo +1.100.1 build --release --target wasm32-wasip1 -p wild-linker --no-default-features --features fork,plugins,wasm",
-      "module_sha256": "1c3c64cd6eb147f2b2b7d4a7912b5e8a507d7f73e24e403169ea120c28369c34",
+      "build": "cargo +1.100.1 build --release --target wasm32-wasip1 -p wild-linker --no-default-features --features fork,plugins,wasm,wasix-chmod --locked",
+      "engine": "the Wasmer of the row wasmer with fd-chmod.patch (patch 11); an engine without the call refuses the module: unknown import wasix_32v1.fd_chmod",
+      "module_sha256": "68409b39832b4ea33251c70d203147b48d445c9ebef90297baa1fb22ecfc4f14",
       "package": "azlin/wild 0.11.0, one module wild.wasm, made by `wasmer package build` of 7.6.0",
-      "sha256": "f69d53e91c85ec0503ef1af70fd847832b30d81b4ed6a632be1da893abb2af91",
+      "sha256": "214d4c2d4519990294fdb1828903925909123ce12be04344022cc54954c304a4",
       "commands": [
         "ld",
         "ld.lld",
@@ -1337,9 +1339,9 @@
         "args": [
           "--version"
         ],
-        "expect": "Wild 0d47817b995e520e15be98486731089770bf6623"
+        "expect": "Wild 0.11.0 0d47817b995e520e15be98486731089770bf6623-modified"
       },
-      "measured": "static glibc hello linked in a bash step, 777920 bytes, sha256 1296dda9c2ecaee0e362bd44ef68850ab2564dd532284e930a06f8bcd4646d82 on two runs; the output has no execute bit until fd-chmod.patch (wild branch ci-wip/wasi-chmod, feature wasix-chmod)"
+      "measured": "2026-12-17 on the box with the test engine of the nine non-napi patch files (the store engine of the row wasmer with fd-chmod.patch is not built yet): a static glibc hello linked in a bash step has the mode -rwxr-xr-x and the sha256 92b363cc9142fdd00e8aaae7da5db664e2fd019e5707a1b165d5d7f0c751ebf3 in two runs, and runs natively with no chmod after the link (control without the feature: -rw-rw-r--). The Rust std program of the public rustc-cross.wasm (musl static-pie, 4945904 bytes, sha256 8b92f7b002b8057ea2f4af99bf0a391506a23608e2c8bafeda0264bc1c600829 in two runs) links in 0.3 s warm."
     }
   ]
 }
