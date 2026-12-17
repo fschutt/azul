@@ -473,6 +473,7 @@ fn a_module_that_the_list_lacks_is_compiled_here_and_the_cache_of_wasmer_stays_e
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
     assert_eq!(said, [format!("program: no compiled module (the signed list (serial 7) lacks a compiled module for {X86}, cpu x86-64-v3): it is compiled here")]);
+    println!("diagnostic: {}", said[0]);
     assert!(!fixture.file().exists(), "the cache of Wasmer holds a file");
     assert!(!setup.cache.exists(), "the row was copied into the cache of tools");
 }
@@ -488,6 +489,7 @@ fn a_row_with_another_digest_than_its_line_is_refused_with_the_digest_of_the_row
     done.unwrap();
     let short: String = fixture.artifact_digest.chars().take(15).collect();
     assert_eq!(said, [format!("program: no compiled module (the store row {short} is absent from the signed list (serial 7)): it is compiled here")]);
+    println!("diagnostic: {}", said[0]);
     assert!(!fixture.file().exists());
 }
 
@@ -510,6 +512,33 @@ fn an_unverified_list_leaves_every_module_to_the_local_compile() {
     done.unwrap();
     assert!(said[0].starts_with("program: no compiled module (the kept list is refused: "), "{said:?}");
     assert!(!fixture.file().exists());
+}
+
+#[test]
+fn a_node_folder_that_holds_a_secrets_store_compiles_locally_until_a_list_verifies() {
+    let fixture = Fixture::new("secrets", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let machine = Machine::new(X86, &flags(V3)).unwrap();
+    let release = Signing::generate().unwrap();
+    let setup = fixture.setup(false);
+    // the node folder is the folder of the tool database: the secrets store of the node lies beside it
+    let node = setup.cache.parent().unwrap().to_path_buf();
+    fs::create_dir_all(&node).unwrap();
+    fs::write(node.join("secrets.sqlite.db"), b"a secrets store").unwrap();
+    let guard = Guard::kept(&setup.cache, Ok(release.verify_keys()), 200, 30);
+    assert!(guard.modules_off().is_some(), "the effective setting is local until a list verified");
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    println!("diagnostic: {}", said[0]);
+    assert_eq!(said, ["program: no compiled module (the signed list of the tool store is absent from this machine): it is compiled here"]);
+    assert!(!fixture.file().exists());
+    // the first list that verifies moves the machine to signed modules
+    keep_signed(&setup.cache, &release, &List { serial: 7, issued_s: 100, tools: Vec::new(), modules: vec![module_line("x86-64-v3", &fixture.artifact_digest)] }).unwrap();
+    let guard = Guard::kept(&setup.cache, Ok(release.verify_keys()), 200, 30);
+    assert!(guard.modules_off().is_none());
+    let (done, said) = fixture.put_judged(&setup, &machine, &guard);
+    done.unwrap();
+    assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
+    assert_eq!(fs::read(fixture.file()).unwrap(), ARTIFACT);
 }
 
 #[test]
