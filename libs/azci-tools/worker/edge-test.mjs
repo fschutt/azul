@@ -124,6 +124,15 @@ async function putRelease(world, serial, files = {}) {
   return { manifest, sig };
 }
 
+// One tools list: the text and its signature as rows (azlin-tools-list, <serial>, list) and (.., list.sig). Serial 8 is the text only.
+async function putList(world, serial) {
+  const text = Buffer.from(`azlin-tools-list 1\nnamespace azlin-tools\nserial ${serial}\nissued 1781234567\ntool bash 1.2 wasm32-wasix sha384:${"ab".repeat(48)} -\n`);
+  const sig = pattern(4700, serial + 40);
+  await putTool(world, "azlin-tools-list", String(serial), "list", await putObject(world, text, {}));
+  if (serial !== 8) await putTool(world, "azlin-tools-list", String(serial), "list.sig", await putObject(world, sig, {}));
+  return { text, sig };
+}
+
 export async function seed(world) {
   const { pins } = await import("./make-install-scripts.mjs");
   const fx = { pins };
@@ -163,6 +172,9 @@ export async function seed(world) {
   fx.v7["aarch64-apple-darwin"] = { ...fx.huge, size: 70 * MIB };
   fx.release7 = await putRelease(world, 7, Object.fromEntries(Object.entries(fx.v7).map(([target, object]) => [target, object])));
   await putRelease(world, 8);
+  fx.list6 = await putList(world, 6);
+  fx.list7 = await putList(world, 7);
+  await putList(world, 8);
   return fx;
 }
 
@@ -195,6 +207,8 @@ export function routes(fx, withInstallHosts) {
     { name: "GET /install/azci/manifest", host: TOOLS, path: "/install/azci/manifest", after: 3 },
     { name: "GET /install/azci/manifest.sig", host: TOOLS, path: "/install/azci/manifest.sig", after: 3 },
     { name: "GET /install/azci/azci-x86_64-linux (3 chunks)", host: TOOLS, path: "/install/azci/azci-x86_64-linux", after: 4 },
+    { name: "GET /v1/tools-list", host: TOOLS, path: "/v1/tools-list", after: 2 },
+    { name: "GET /v1/tools-list.sig", host: TOOLS, path: "/v1/tools-list.sig", after: 2 },
     { name: "GET /install/azproxy/manifest (no release yet)", host: TOOLS, path: "/install/azproxy/manifest", after: 1 },
     { name: "GET /install/invented/manifest (no such program)", host: TOOLS, path: "/install/invented/manifest", after: 0 },
   ];
@@ -432,6 +446,36 @@ async function run(world) {
   const v3again = await counted(world, TOOLS, "/install/azci/azci-x86_64-linux-x86-64-v3");
   assert.equal(v3again.statements, 0, "a file with the same digest in the new serial is the copy that is kept");
   assert.ok(v3again.body.equals(fx.x86v3));
+
+  // the signed list of tools and modules: the pair of the highest serial that has a text and a signature, read in 2 statements
+  world.store.clear();
+  const list7 = await counted(world, TOOLS, "/v1/tools-list");
+  assert.equal(list7.answer.status, 200);
+  assert.equal(list7.statements, 2, "a cold list is read in 2 statements: the rows, then the chunks of both");
+  assert.ok(list7.body.equals(fx.list7.text), "the text of serial 7 (8 has no signature)");
+  assert.equal(list7.answer.headers.get("x-azci-serial"), "7");
+  assert.equal(list7.answer.headers.get("cache-control"), "public, max-age=60");
+  assert.equal(list7.answer.headers.get("etag"), `"${digestOf(fx.list7.text)}"`);
+  const list7sig = await counted(world, TOOLS, "/v1/tools-list.sig");
+  assert.equal(list7sig.statements, 0, "the signature comes from the pair that is kept");
+  assert.ok(list7sig.body.equals(fx.list7.sig));
+  assert.equal(list7sig.answer.headers.get("x-azci-serial"), "7");
+  const heldList = await counted(world, TOOLS, "/v1/tools-list", { "if-none-match": list7.answer.headers.get("etag") });
+  assert.equal(heldList.answer.status, 304);
+  assert.equal(heldList.statements, 0);
+  assert.equal(heldList.answer.headers.get("x-azci-serial"), "7");
+  await putList(world, 9);
+  assert.equal((await counted(world, TOOLS, "/v1/tools-list")).answer.headers.get("x-azci-serial"), "7", "a list that lands in the minute is read after it");
+  world.clock.now += 61_000;
+  const list9 = await counted(world, TOOLS, "/v1/tools-list.sig");
+  assert.equal(list9.answer.headers.get("x-azci-serial"), "9", "a new serial reaches readers after a minute");
+  assert.equal(list9.statements, 2);
+  await world.sql([["DELETE FROM tools WHERE name = 'azlin-tools-list'"]]);
+  world.clock.now += 61_000;
+  const absent = await counted(world, TOOLS, "/v1/tools-list");
+  assert.equal(absent.answer.status, 404, "a store without a list answers 404");
+  assert.equal(absent.statements, 1, "the rows of the list are asked for once");
+  assert.equal((await counted(world, TOOLS, "/v1/tools-list.sig")).statements, 0, "the answer that the store has no list is kept for the minute");
 
   // the size cap: a row that claims more than the cap is not put in the cache of the edge
   const first = await counted(world, TOOLS, "/install/azci/azci-aarch64-macos");

@@ -166,7 +166,7 @@ async function checkStore() {
   ];
   for (const command of commands) assert.ok(page.includes(`<pre>${command}</pre>`), `tools.azlin.io /: the command "${command}" is missing`);
   for (const text of [
-    "GET /v1/index.json", "GET /v1/blobs/sha384-&lt;hex&gt;", "1 MiB", "read-only", "AZCI_TOOLS", "AZCI_MASTER_URL", "AZLIN_INSTALL_SOURCE", "SHA-384",
+    "GET /v1/index.json", "GET /v1/tools-list", "GET /v1/blobs/sha384-&lt;hex&gt;", "1 MiB", "read-only", "AZCI_TOOLS", "AZCI_MASTER_URL", "AZLIN_INSTALL_SOURCE", "SHA-384",
     "downloads a tool the first time a job or a command needs it", "waits as long as the host says",
     "Use your own tool store like this:", "takes every tool from that store",
   ]) {
