@@ -277,5 +277,113 @@ fn a_relative_path_is_joined_to_the_working_folder_that_bash_sets() {
     assert_eq!(join_pwd("Release", None), PathBuf::from("Release"));
     assert_eq!(join_pwd("Release", Some(OsStr::new("relative"))), PathBuf::from("Release"));
     // this build is not WASI: the path stays as it is
-    assert_eq!(open_path("Release"), PathBuf::from("Release"));
+    let here = Place { wasi: false, pwd: Some("/w".into()), gnupghome: None, home: None };
+    assert_eq!(here.open_path("Release"), PathBuf::from("Release"));
+}
+
+/// The surroundings of a WASI run: `work` is the folder that bash sets in $PWD, and the process itself has another one.
+fn wasi_place(work: &Path, gnupghome: Option<&str>, home: Option<&str>) -> Place {
+    Place { wasi: true, pwd: Some(work.as_os_str().to_owned()), gnupghome: gnupghome.map(OsString::from), home: home.map(OsString::from) }
+}
+
+#[test]
+fn a_wasi_run_opens_the_file_names_in_the_working_folder_and_keeps_the_key_filters_as_text() {
+    let work = folder("wasi-work");
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    fs::write(work.join("key.asc"), &text).unwrap();
+    fs::write(work.join("Release"), "Origin: azci\n").unwrap();
+    let place = wasi_place(&work, None, None);
+    let said = |args: &[&str], stdin: &mut dyn Read| run_in(&strings(args), stdin, &place);
+    // every file name is relative; the process folder has none of these files
+    assert!(!Path::new("key.asc").exists() && !Path::new("Release").exists());
+    // --import FILE reads the file and leaves standard input alone
+    let said_import = said(&["--batch", "--homedir", "keys", "--import", "key.asc"], &mut io::empty()).unwrap();
+    assert!(said_import.contains(&cert.fingerprint().to_string()), "{said_import}");
+    assert!(work.join("keys").join(KEYRING).is_file());
+    // the signing verbs open FILE and -o in the working folder
+    said(&["--batch", "--yes", "--armor", "--detach-sign", "--homedir", "keys", "-o", "Release.gpg", "Release"], &mut io::empty()).unwrap();
+    verify_detached(&cert, &fs::read(work.join("Release.gpg")).unwrap(), b"Origin: azci\n").unwrap();
+    said(&["--batch", "--yes", "--clearsign", "--homedir", "keys", "-o", "InRelease", "Release"], &mut io::empty()).unwrap();
+    assert_eq!(verify_cleartext(&cert, &fs::read(work.join("InRelease")).unwrap()).unwrap(), b"Origin: azci\n");
+    // the filter of --export is the key text as it was typed, so a key id and a user id match, and a wrong one matches no key
+    let by_id = format!("0x{}", cert.keyid().to_hex());
+    let by_fingerprint = cert.fingerprint().to_hex();
+    for filter in [by_id.as_str(), "repo@example.org", by_fingerprint.as_str()] {
+        said(&["--batch", "--yes", "--armor", "--export", "--homedir", "keys", "-o", "pub.asc", filter], &mut io::empty()).unwrap();
+        assert!(fs::read_to_string(work.join("pub.asc")).unwrap().contains("BEGIN PGP PUBLIC KEY BLOCK"));
+        fs::remove_file(work.join("pub.asc")).unwrap();
+    }
+    let why = said(&["--batch", "--armor", "--export", "--homedir", "keys", "-o", "none.asc", "ABCDEF0123456789"], &mut io::empty()).unwrap_err();
+    assert!(why.contains("no public key"), "{why}");
+    assert!(!work.join("none.asc").exists());
+}
+
+#[test]
+fn the_two_home_fallbacks_are_opened_in_the_working_folder_of_a_wasi_run() {
+    let work = Path::new("/w");
+    let asked = parse(&strings(&["--export"])).unwrap();
+    let with_home = parse(&strings(&["--export", "--homedir", "own"])).unwrap();
+    assert_eq!(wasi_place(work, None, None).home_of(&with_home), PathBuf::from("/w/own"));
+    assert_eq!(wasi_place(work, Some("gnupg-home"), Some("/root")).home_of(&asked), PathBuf::from("/w/gnupg-home"));
+    assert_eq!(wasi_place(work, Some("/abs/gnupg"), None).home_of(&asked), PathBuf::from("/abs/gnupg"));
+    assert_eq!(wasi_place(work, None, Some("/root")).home_of(&asked), PathBuf::from("/root/.gnupg"));
+    assert_eq!(wasi_place(work, None, Some("home")).home_of(&asked), PathBuf::from("/w/home/.gnupg"));
+    // another target opens the names as they are
+    let other = Place { wasi: false, pwd: Some("/w".into()), gnupghome: Some("gnupg-home".into()), home: None };
+    assert_eq!(other.home_of(&asked), PathBuf::from("gnupg-home"));
+    assert_eq!(other.home_of(&with_home), PathBuf::from("own"));
+}
+
+#[test]
+fn the_values_of_the_arguments_stay_as_they_were_typed() {
+    let asked = parse(&strings(&["--export", "--homedir", "keys", "-o", "pub.asc", "0x1A2B", "repo@example.org"])).unwrap();
+    assert_eq!(asked.homedir.as_deref(), Some("keys"));
+    assert_eq!(asked.output.as_deref(), Some("pub.asc"));
+    assert_eq!(asked.files, ["0x1A2B", "repo@example.org"]);
+}
+
+#[test]
+fn an_import_reads_the_file_when_one_is_named_and_standard_input_for_a_dash_or_no_file() {
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    let home = folder("import-file");
+    let file = home.join("key.asc");
+    fs::write(&file, &text).unwrap();
+    let keys = home.join("keys-file");
+    let from_file = strings(&["--import", "--homedir", keys.to_str().unwrap(), file.to_str().unwrap()]);
+    // standard input holds text that is no key: the file is what is read
+    assert!(run(&from_file, &mut "not a key".as_bytes()).unwrap().contains(&cert.fingerprint().to_string()));
+    let keys = home.join("keys-dash");
+    let from_stdin = strings(&["--import", "--homedir", keys.to_str().unwrap(), "-"]);
+    assert!(run(&from_stdin, &mut text.as_slice()).unwrap().contains(&cert.fingerprint().to_string()));
+    let why = run(&strings(&["--import", "--homedir", keys.to_str().unwrap(), home.join("missing.asc").to_str().unwrap()]), &mut io::empty()).unwrap_err();
+    assert!(why.contains("cannot open") && why.contains("missing.asc"), "{why}");
+}
+
+#[test]
+fn a_local_user_with_0x_names_the_key_and_a_user_that_matches_no_key_is_named() {
+    let (cert, text) = key_text(CipherSuite::Cv25519, None);
+    let home = folder("local-user-0x");
+    let home_text = home.to_str().unwrap().to_string();
+    run(&strings(&["--import", "--homedir", &home_text]), &mut text.as_slice()).unwrap();
+    let release = home.join("Release");
+    fs::write(&release, "x\n").unwrap();
+    for user in [format!("0x{}", cert.keyid().to_hex()), format!("0X{}", cert.fingerprint().to_hex().to_lowercase()), cert.keyid().to_hex()] {
+        let out = home.join("Release.asc");
+        let args = strings(&["--batch", "--yes", "--armor", "--detach-sign", "--local-user", &user, "--homedir", &home_text, "-o", out.to_str().unwrap(), release.to_str().unwrap()]);
+        run(&args, &mut io::empty()).unwrap();
+        verify_detached(&cert, &fs::read(&out).unwrap(), b"x\n").unwrap();
+    }
+    let args = strings(&["--batch", "--detach-sign", "--local-user", "0xFFFFFFFFFFFFFFFF", "--homedir", &home_text, release.to_str().unwrap()]);
+    let why = run(&args, &mut io::empty()).unwrap_err();
+    assert!(why.contains("no key matches 0xFFFFFFFFFFFFFFFF"), "{why}");
+    // a bare 0x names no key at all
+    assert!(!names_cert(&cert, "0x"));
+    // a key that is in the folder but has no secret is named in another message
+    let public_only = folder("local-user-public");
+    let public_text = public_only.to_str().unwrap().to_string();
+    let public = cert.clone().strip_secret_key_material().armored().to_vec().unwrap();
+    run(&strings(&["--import", "--homedir", &public_text]), &mut public.as_slice()).unwrap();
+    let args = strings(&["--batch", "--detach-sign", "--local-user", "repo@example.org", "--homedir", &public_text, release.to_str().unwrap()]);
+    let why = run(&args, &mut io::empty()).unwrap_err();
+    assert!(why.contains("has no secret key for signing"), "{why}");
 }
