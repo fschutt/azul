@@ -27,7 +27,7 @@ export const TABLE = {
     {"name":"actions/setup-java","rule":"missing","note":"no Java for WASM"},
     {"name":"actions/setup-dotnet","rule":"missing","note":"no .NET for WASM"},
     {"name":"actions/setup-go","rule":"missing","note":"no Go for WASM"},
-    {"name":"ruby/setup-ruby","rule":"missing","note":"no Ruby for WASM"},
+    {"name":"ruby/setup-ruby","rule":"tools","tools":["ruby"]},
     {"name":"fwilhe2/setup-kotlin","rule":"missing","note":"no Kotlin for WASM"},
     {"name":"haskell-actions/setup","rule":"missing","note":"no Haskell for WASM"},
     {"name":"ocaml/setup-ocaml","rule":"missing","note":"no OCaml for WASM"},
@@ -40,7 +40,7 @@ export const TABLE = {
     {"name":"docker/login-action","rule":"missing","note":"unsupported: docker"},
     {"name":"browser-actions/setup-chrome","rule":"native","note":"a browser cannot run in WASM; run these on a node with Chrome (@native)"},
     {"name":"actions/github-script","rule":"missing","note":"needs the GitHub client library; use curl and the REST API"},
-    {"name":"actions/setup-ruby","rule":"missing","note":"no Ruby for WASM"},
+    {"name":"actions/setup-ruby","rule":"tools","tools":["ruby"]},
   ],
   native: [
     ["brew","Homebrew: a Mac node"],

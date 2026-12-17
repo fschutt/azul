@@ -341,7 +341,7 @@ static ACTIONS: [(&str, Rule); 26] = [
     ("actions/setup-java", Rule::Missing("no Java for WASM")),
     ("actions/setup-dotnet", Rule::Missing("no .NET for WASM")),
     ("actions/setup-go", Rule::Missing("no Go for WASM")),
-    ("ruby/setup-ruby", Rule::Missing("no Ruby for WASM")),
+    ("ruby/setup-ruby", Rule::Tools(&["ruby"])),
     ("fwilhe2/setup-kotlin", Rule::Missing("no Kotlin for WASM")),
     ("haskell-actions/setup", Rule::Missing("no Haskell for WASM")),
     ("ocaml/setup-ocaml", Rule::Missing("no OCaml for WASM")),
@@ -357,7 +357,7 @@ static ACTIONS: [(&str, Rule); 26] = [
         Rule::Native("a browser cannot run in WASM; run these on a node with Chrome (@native)"),
     ),
     ("actions/github-script", Rule::Missing("needs the GitHub client library; use curl and the REST API")),
-    ("actions/setup-ruby", Rule::Missing("no Ruby for WASM")),
+    ("actions/setup-ruby", Rule::Tools(&["ruby"])),
 ];
 
 /// Programs that only a node of the right system has, with the node's opt-in.

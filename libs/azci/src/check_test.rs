@@ -194,7 +194,8 @@ fn actions_are_built_in_stood_in_for_native_or_missing() {
     assert_eq!(finding(&report, "actions/cache/restore").verdict, Verdict::Ok);
     assert_eq!(finding(&report, "dtolnay/rust-toolchain").verdict, Verdict::Ok);
     assert_eq!(finding(&report, "actions/setup-python").verdict, Verdict::Ok);
-    assert_eq!(finding(&report, "ruby/setup-ruby").verdict, Verdict::Missing);
+    assert_eq!(finding(&report, "ruby/setup-ruby").verdict, Verdict::Ok);
+    assert!(finding(&report, "ruby/setup-ruby").note.starts_with("ruby "));
     assert_eq!(finding(&report, "browser-actions/setup-chrome").verdict, Verdict::Native);
     assert_eq!(finding(&report, "someone/unknown-action").verdict, Verdict::Missing);
     assert!(finding(&report, "docker/build-push-action").note.contains("docker"));
@@ -404,7 +405,8 @@ fn the_workflow_of_master_comes_out() {
     let rows = report.wanted();
     let steps = |what: &str| rows.iter().find(|r| r.what == what).map_or(0, |r| r.steps);
     // the steps of the flow note, less those that no cell of their job runs
-    assert!((1..=4).contains(&steps("ruby/setup-ruby")));
+    // ruby/setup-ruby is a tool of the store, so the wanted rows hold zero steps of it
+    assert_eq!(steps("ruby/setup-ruby"), 0);
     assert!((1..=4).contains(&steps("actions/setup-java")));
     assert!((1..=3).contains(&steps("browser-actions/setup-chrome")));
     assert!(steps("apt-get") > 10);

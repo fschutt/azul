@@ -345,6 +345,67 @@
       "sha256": "ebf0160b02f9ef7f586f6c06fc6d36824c9da6467d3e2fa29dbc84df7bbaf5d5",
       "smoke": {"entrypoint": "gzip", "args": ["--version"], "expect": "gzip"}
     },
+    {
+      "name": "ruby",
+      "version": "4.0.0",
+      "needed_by": "ruby -c on the Ruby binding and the widget snippets, gem build, the RubyGems index script of build_registry_mirrors.sh",
+      "get": "build",
+      "archive": {
+        "url": "https://github.com/ruby/ruby.wasm/releases/download/2026-12-17-a/ruby-4.0-wasm32-unknown-wasip1-full.tar.gz",
+        "sha256": "6c24914c201019e8b39ee132d02dd96ff79e50a515621a6927b44cbcde5d9766"
+      },
+      "license": {
+        "spdx": "Ruby OR BSD-2-Clause",
+        "url": "https://www.ruby-lang.org/en/about/license.txt",
+        "sha256": "f5eb1b2956d5f7a67b2e5722a3749bc2fe86f9c580f2e3f5a08519cf073b5864"
+      },
+      "added": [
+        {
+          "file": "libs/azci-tools/ruby/azci-cwd.rb",
+          "sha384": "02c2c22b4338d80444dbb089dfc3461a22560b4c8e59ca8d360ed76bc69bddc9169ef0d86958c3811aa0d2c355839779",
+          "to": "ruby-4.0-wasm32-unknown-wasip1-full/usr/local/lib/azci-cwd.rb",
+          "why": "A program of wasm32-unknown-wasip1 starts in the folder / whatever folder the shell is in; the file moves it to PWD when the job sets RUBYOPT to load it."
+        }
+      ],
+      "manifest": [
+        "[package]",
+        "name = \"azci/ruby\"",
+        "version = \"4.0.0\"",
+        "description = \"ruby 4.0 as WebAssembly (wasm32-unknown-wasip1), from the release 2026-12-17-a of ruby/ruby.wasm\"",
+        "",
+        "[fs]",
+        "\"/usr/local\" = \"ruby-4.0-wasm32-unknown-wasip1-full/usr/local\"",
+        "",
+        "[[module]]",
+        "name = \"ruby\"",
+        "source = \"ruby-4.0-wasm32-unknown-wasip1-full/usr/local/bin/ruby\"",
+        "",
+        "[[command]]",
+        "name = \"ruby\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"gem\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-rrubygems\", \"/usr/local/bin/gem\"]"
+      ],
+      "commands": [
+        "ruby",
+        "gem"
+      ],
+      "smoke": {
+        "entrypoint": "ruby",
+        "args": [
+          "-e",
+          "puts RUBY_VERSION"
+        ],
+        "expect": "4.0.0"
+      }
+    },
 
     { "name": "miri", "get": "no", "why": "Part of the Rust toolchain." },
     { "name": "azul-doc", "get": "no", "why": "Our codegen. Not tried yet: it has many dependencies, some with C code." },
