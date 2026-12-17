@@ -331,6 +331,24 @@ fn a_list_file_is_read_from_the_handle_that_was_checked_and_a_missing_one_passes
 }
 
 #[test]
+fn a_pipe_in_place_of_the_list_is_refused_at_once() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let base = folder("list-pipe");
+    fs::create_dir_all(&base).unwrap();
+    let pipe = base.join("native-allow");
+    let name = CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name ends with a zero; the call makes one file.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(open_checked(&pipe).map(|_| ()));
+    });
+    let found = answer.recv_timeout(std::time::Duration::from_secs(10)).expect("the open returned");
+    assert!(found.unwrap_err().contains("not a regular file"));
+}
+
+#[test]
 fn a_link_a_folder_or_a_file_of_another_account_stands_in_place_of_the_list_and_is_refused() {
     let base = folder("list-kinds");
     fs::create_dir_all(&base).unwrap();

@@ -216,12 +216,13 @@ pub fn check_root(root: &Path) -> Result<(), String> {
 
 /// Opens a file that holds a list the user keeps (the list of native programs): `None` when the file is missing. The file is opened
 /// first, a link where the file belongs is refused by its name, and its type, owner and mode are read from the open handle, so the
-/// text that is read from the handle is the text that was checked.
+/// text that is read from the handle is the text that was checked. The open returns at once for a pipe or a device that stands in
+/// place of the file, and the type check then refuses it.
 pub fn open_checked(path: &Path) -> Result<Option<File>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let handle = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
+        let handle = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY).open(path) {
             Ok(handle) => handle,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
