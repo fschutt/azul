@@ -127,3 +127,8 @@ fn a_markdown_file_cut_inside_a_character_or_a_line_never_splits_a_character() {
     let (head, _) = markdown_head(&text);
     assert_eq!(head.len(), MAX_MARKDOWN_BYTES - 2);
 }
+
+const _: () = assert!(MAX_TEMPLATE_BYTES as u64 <= azul_appkit::docs::MAX_OPEN_BYTES, "the kit opens every file this app reads");
+const _: () = assert!(MAX_TEMPLATE_PICTURE_BYTES * 2 <= MAX_TEMPLATE_BYTES, "a template holds more than one picture");
+const _: () = assert!(MAX_TEMPLATE_FIXED >= 4 && MAX_TEMPLATE_SPECS >= 8, "a layout with a logo, a footer and a number fits");
+const _: () = assert!(MIN_TEXT_SIZE >= 1.0 && MAX_TEXT_SIZE >= 200.0, "a title of a poster fits");

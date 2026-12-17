@@ -58,6 +58,7 @@ mod ribbon;
 mod show;
 pub mod storage;
 pub mod structure;
+pub mod template;
 pub mod text;
 mod text_edit;
 pub mod themes;

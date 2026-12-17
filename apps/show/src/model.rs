@@ -1073,8 +1073,8 @@ impl PlaceholderRole {
     }
 }
 
-/// One placeholder a layout places.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One placeholder a layout places (a template holds them as data).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PlaceholderSpec {
     pub role: PlaceholderRole,
     pub frame: Frame,
@@ -1452,6 +1452,14 @@ pub struct Deck {
     pub slides: Vec<Slide>,
     /// The next id [`Deck::mint`] hands out (slides and elements share it).
     pub next_id: u64,
+    /// The template the deck was made with or last took, by id and name (for "update from the
+    /// template"). Version 2 of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<crate::template::TemplateRef>,
+    /// A copy of the template's layouts: where each layout puts its placeholders and objects.
+    /// `None` = the layouts of the code ([`LayoutKind::placeholders`]). Version 2 of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layouts: Option<crate::template::DeckLayouts>,
 }
 
 impl Deck {
@@ -1467,6 +1475,8 @@ impl Deck {
             theme,
             slides: Vec::new(),
             next_id: 1,
+            template: None,
+            layouts: None,
         };
         deck.add_slide(0, LayoutKind::TitleSlide);
         deck
@@ -1491,6 +1501,10 @@ impl Deck {
         });
         self.next_id = next;
         self.slides.insert(at, slide);
+        if self.layouts.is_some() {
+            // the template's layouts, not the code's, place the new slide's placeholders
+            self.apply_layout(at, layout);
+        }
         at
     }
 
@@ -1579,7 +1593,7 @@ impl Deck {
         if index >= self.slides.len() {
             return;
         }
-        let specs = layout.placeholders(self.size);
+        let specs = self.layout_specs(layout);
         let elements = core::mem::take(&mut self.slides[index].elements);
         let (mut old, free): (Vec<Element>, Vec<Element>) =
             elements.into_iter().partition(|e| e.placeholder.is_some());
@@ -1629,10 +1643,11 @@ impl Deck {
 
     /// Puts slide `index`'s placeholders back where its layout puts them.
     pub fn reset_slide(&mut self, index: usize) {
-        let Some(slide) = self.slides.get_mut(index) else {
+        let Some(layout) = self.slides.get(index).map(|s| s.layout) else {
             return;
         };
-        let specs = slide.layout.placeholders(self.size);
+        let specs = self.layout_specs(layout);
+        let slide = &mut self.slides[index];
         for e in &mut slide.elements {
             let Some(role) = e.placeholder else {
                 continue;
@@ -1684,13 +1699,15 @@ impl Deck {
     }
 
     /// The `version` the deck is written as: [`DECK_BASE_VERSION`] while it holds nothing only
-    /// version 2 has (an anchor, a pinned element, an embedded block, a background picture), else 2.
+    /// version 2 has (an anchor, a pinned element, an embedded block, a background picture, a template), else 2.
     #[must_use]
     pub fn required_version(&self) -> u32 {
-        let uses_2 = self
-            .slides
-            .iter()
-            .any(|s| s.background_image.is_some() || s.elements.iter().any(Element::needs_version_2));
+        let uses_2 = self.template.is_some()
+            || self.layouts.is_some()
+            || self
+                .slides
+                .iter()
+                .any(|s| s.background_image.is_some() || s.elements.iter().any(Element::needs_version_2));
         if uses_2 {
             DECK_VERSION
         } else {
@@ -1728,7 +1745,8 @@ impl Deck {
                 ));
             }
         }
-        let deck: Deck = serde_json::from_value(value).map_err(|e| format!("deck.json: {e}"))?;
+        let mut deck: Deck = serde_json::from_value(value).map_err(|e| format!("deck.json: {e}"))?;
+        deck.make_template_safe();
         // a file is what a stranger wrote: a deck with no slide has nothing to show (the editor
         // indexes the current slide), one with more than the cap is more than a person made
         if deck.slides.is_empty() {

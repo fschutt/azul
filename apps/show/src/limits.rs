@@ -55,6 +55,27 @@ pub const MAX_SLIDE_PARTS: usize = 2_000;
 /// The most characters of a picture's path or of a directive's value in a Markdown file.
 pub const MAX_MARKDOWN_VALUE_CHARS: usize = 1_000;
 
+/// The most bytes of one template file (`.azshowtpl`, the JSON and its pictures as base64): 32 MiB, half of
+/// what the kit opens. A larger file is refused with its size told.
+pub const MAX_TEMPLATE_BYTES: usize = 32 << 20;
+
+/// The most pictures (logos, ground pictures) a template takes; the others are left out.
+pub const MAX_TEMPLATE_MEDIA: usize = 64;
+
+/// The most bytes of one picture of a template; a larger one is left out.
+pub const MAX_TEMPLATE_PICTURE_BYTES: usize = 8 << 20;
+
+/// The most fixed elements (a logo, a footer, a slide number) one layout of a template takes.
+pub const MAX_TEMPLATE_FIXED: usize = 16;
+
+/// The most placeholders, and the most object slots, one layout of a template takes.
+pub const MAX_TEMPLATE_SPECS: usize = 16;
+
+/// The font sizes a placeholder of a template takes, in slide units.
+pub const MIN_TEXT_SIZE: f32 = 4.0;
+/// See [`MIN_TEXT_SIZE`].
+pub const MAX_TEXT_SIZE: f32 = 1_000.0;
+
 /// The most a position or a size of an object may be, in slide units: ten slides wide.
 pub const MAX_FRAME: f32 = 20_000.0;
 
