@@ -1,4 +1,4 @@
-//! The initial of a long text: the Kanzlei capital that opens the first paragraph of a docs page.
+//! The initial of a long text: the capital of Capo Ecclesia that opens the first paragraph of a docs page.
 //!
 //! The generators render their text as html. [`mark_main`] finds the first paragraph of the docs
 //! content of a page and puts the initial in it:
@@ -8,9 +8,9 @@
 //! ```
 //!
 //! The stylesheet `azul-docs.css` sets the geometry. The initial is sized from the line height of the
-//! paragraph, so its ink spans exactly N lines: two on a phone, four from 650 px. The top of the ink is
-//! level with the capitals of line 1 and the bottom sits on the baseline of line N. The constants of
-//! that rule are the metrics of the two fonts, and the tests read them from the font files.
+//! paragraph, so its capital spans exactly N lines: two on a phone, four from 650 px. The top of the
+//! capital is level with the capitals of line 1 and its foot sits on the baseline of line N. The constants
+//! of that rule are the metrics of the two fonts, and the tests read them from the font files.
 //!
 //! Which paragraph gets the initial:
 //!
@@ -31,8 +31,9 @@
 //!   takes its size from the line height of the paragraph, and every initial has the same size.
 //! - A page of the reference (`docs-wide`) has no initial.
 //!
-//! The color is the one of the product of the page: `data-accent` names it, and `azul-docs.css` reads
-//! the tokens of the product. A page of no product keeps the red of `--fl-dropcap`.
+//! The color is the deep color of the product of the page, and a lighter one at night: `data-accent`
+//! names the product, and `flora.css` holds its color in `--dc-color`. The UI Framework and a page of no
+//! product have the ultramarine of `--fl-dropcap`.
 
 use super::{
     apps,
@@ -47,8 +48,17 @@ pub const LINES_WIDE: u32 = 4;
 /// The width from which the initial is four lines high, in CSS pixels.
 pub const WIDE_FROM_PX: u32 = 650;
 
-/// The height of the ink of a Kanzlei initial, in em: 0.80 for every letter.
-pub const INK: f64 = 0.8;
+/// The font file of the initials, in `doc/fonts`, and its family in `flora.css`.
+pub static FONT_FILE: &str = "CapoEcclesia.ttf";
+pub static FAMILY: &str = "Capo Ecclesia";
+
+/// The height of the capitals of the initial, in em: the median top of the ink of A to Z in Capo Ecclesia.
+pub const INK: f64 = 0.688;
+
+/// How far the letter of the initial is moved down, in em of the initial: `(INK + descent - ascent) / 2`. The
+/// face of Capo Ecclesia stands from 0.25 em below the baseline to 0.75 em above it, so its capitals stand high in
+/// it, and the shift centres them.
+pub const SHIFT: f64 = 0.094;
 
 /// The cap height of the body font (Calmet UI), in em.
 pub const CAP: f64 = 0.685;
@@ -74,15 +84,9 @@ static VOID: [&str; 14] = [
 /// The class of the paragraph that has the initial.
 pub static PARAGRAPH_CLASS: &str = "has-dropcap";
 
-/// The class of the paragraph that names the letter, `dc-R`: the family of the font is picked by it.
+/// The class of the paragraph that names the letter, `dc-R`.
 pub fn letter_class(letter: char) -> String {
     format!("dc-{letter}")
-}
-
-/// The family of the font file of a letter. Every letter is a family of its own, so that the float
-/// sits on the one face a page loads.
-pub fn family(letter: char) -> String {
-    format!("Kanzlei Initialen {letter}")
 }
 
 /// The color name of the product of a page, `None` for a page that belongs to no product.
@@ -439,13 +443,13 @@ pub mod geometry {
         ((f64::from(n) - 1.0) * line_height + leading / 2.0 + body.ascent) / line_height
     }
 
-    /// The ink of the initial. The float is one line box that is `lines` lines tall, and the font of the
-    /// initial `initial` has the size `size_factor`.
-    pub fn ink(lines: u32, line_height: f64, body: Face, initial: Face, ink_em: f64) -> Span {
+    /// The ink of the initial. The float is one line box that is `lines` lines tall, the font of the
+    /// initial `initial` has the size `size_factor`, and the letter is moved down by `shift_em` em of it.
+    pub fn ink(lines: u32, line_height: f64, body: Face, initial: Face, ink_em: f64, shift_em: f64) -> Span {
         let size = size_factor(lines, line_height, body.cap, ink_em);
         let box_height = f64::from(lines) * line_height / size;
         let leading = box_height - (initial.ascent + initial.descent);
-        let baseline = (leading / 2.0 + initial.ascent) * size / line_height;
+        let baseline = (leading / 2.0 + initial.ascent + shift_em) * size / line_height;
         Span { top: baseline - ink_em * size / line_height, bottom: baseline }
     }
 
@@ -454,8 +458,9 @@ pub mod geometry {
         baseline(1, line_height, body) - body.cap / line_height
     }
 
-    /// The left margin of the initial, in em of the initial: `margin: 0 0.06em 0 -0.02em`.
-    pub const MARGIN_LEFT: f64 = -0.02;
+    /// The left margin of the initial, in em of the initial: `margin: 0 0.06em 0 0`. The capitals of Capo Ecclesia
+    /// start at the origin, so the initial starts at the edge of the text.
+    pub const MARGIN_LEFT: f64 = 0.0;
 
     /// The right margin of the initial, in lines of the paragraph: `margin-right: calc(0.3lh / var(--dc-lines))`, and
     /// `lh` in a margin is the line height of the float, which is `--dc-lines` lines tall.

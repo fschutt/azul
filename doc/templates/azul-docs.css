@@ -109,25 +109,27 @@ body.docs {
 .docs-content ol { margin: 0 0 20px; padding-left: var(--fl-list-indent); }
 .docs-content li { margin-bottom: 0.3em; }
 
-/* The initial: the first paragraph of a text opens with a Kanzlei capital (docgen/dropcap.rs gives the paragraph
+/* The initial: the first paragraph of a text opens with a capital of Capo Ecclesia (docgen/dropcap.rs gives the paragraph
    the classes has-dropcap and dc-<letter>, the accent of the product, and a span around the letter).
 
    One rule at every width. The initial is sized from the line height of its paragraph (1lh), so its ink spans
    exactly --dc-lines lines: its top is level with the capitals of line 1 and its bottom sits on the baseline of line N.
    Two lines on a phone, four from 650 px. It holds whatever the font size and the line height of the paragraph are.
    The constants are the metrics of the two fonts:
-     --dc-ink  ink height of the initial / its font size (Kanzlei Initialen: 0.80 for every letter; the ink sits on the
-               baseline, ascent 0.806, descent 0.004)
-     --dc-cap  cap height / font size of the body font (Calmet UI: 0.685)
+     --dc-ink    height of the capitals of the initial / its font size (Capo Ecclesia: 0.688, the median top of the ink
+                 of A to Z; the capitals sit on the baseline)
+     --dc-shift  how far the letter of the initial is moved down, in em of the initial: (ink + descent - ascent) / 2
+                 (Capo Ecclesia: ascent 0.75, descent 0.25)
+     --dc-cap    cap height / font size of the body font (Calmet UI: 0.685)
    Why it lines up: in a half-leading line box the capitals of the body are centred (within 0.002 em). The float is one
-   line box that is N body lines tall, and the ink of the initial is centred in it too. That needs the strut of the
-   float to be the face of the initial. Every letter is a family of its own, `Kanzlei Initialen R` (flora.css), with one
-   face and no unicode-range, so the strut is that face. A family of 26 faces that all cover the space would not do:
-   the strut would be the face of a letter the page does not load. The ink is (N - 1) lines and one cap height tall.
-   The model is in docgen/dropcap.rs, and its test reads both fonts.
+   line box that is N body lines tall, and the line box of the face of the initial is centred in it. That needs the strut
+   of the float to be that face: one family of one face with no unicode-range (flora.css). The capitals stand from 0 to
+   0.688 em and that face from -0.25 to 0.75 em, so --dc-shift moves the letter down by the difference and the capitals
+   are centred too. A relative position moves the letter and leaves the float where it is. The ink is (N - 1) lines and
+   one cap height tall. The model is in docgen/dropcap.rs, and its test reads both fonts.
 
-   The color is the one of the product of the page: `data-accent` on the paragraph names it, and --tab-hint holds the
-   color of the product by day and its light edge at night (flora.css). A page of no product keeps the red --fl-dropcap. */
+   The color is the deep color of the product of the page: `data-accent` on the paragraph names it, and --dc-color holds
+   it by day and its lighter one at night (flora.css). A page of no product has the ultramarine of --fl-dropcap. */
 p.has-dropcap {
     --dc-lines: 2;
     --dc-cap: 0.685;
@@ -138,18 +140,21 @@ p.has-dropcap {
     p.has-dropcap { --dc-lines: 4; }
 }
 p.has-dropcap span.dropcap {
-    --dc-ink: 0.8;
+    --dc-ink: 0.688;
+    --dc-shift: 0.094;
     float: left;
-    font-family: var(--font-serif);
+    position: relative;
+    top: calc(var(--dc-shift) * 1em);
+    font-family: 'Capo Ecclesia', var(--font-serif);
     font-style: normal;
     font-weight: 400;
     color: var(--fl-dropcap);
     /* Fallback for browsers without the lh unit (Chrome < 109, Safari < 16.4, Firefox < 120). */
     font-size: calc(((var(--dc-lines) - 1) * var(--line-height) + var(--dc-cap)) / var(--dc-ink) * 1em);
     line-height: calc(var(--dc-lines) * var(--line-height) * var(--dc-ink) / ((var(--dc-lines) - 1) * var(--line-height) + var(--dc-cap)));
-    margin: 0 0.06em 0 -0.02em;
+    margin: 0 0.06em 0 0;
 }
-p.has-dropcap[data-accent] span.dropcap { color: var(--tab-hint); }
+p.has-dropcap[data-accent] span.dropcap { color: var(--dc-color); }
 /* The initial stands before a wrapper that held it (dropcap.rs). A word of one letter leaves that wrapper empty, and a
    chip of code with no text is hidden. */
 p.has-dropcap > span.dropcap + :empty { display: none; }
@@ -168,32 +173,6 @@ p.has-dropcap { min-height: calc(var(--dc-lines) * var(--line-height) * 1em); }
         margin-bottom: calc(-0.1lh / var(--dc-lines));
     }
 }
-p.dc-A span.dropcap { font-family: 'Kanzlei Initialen A', var(--font-serif); }
-p.dc-B span.dropcap { font-family: 'Kanzlei Initialen B', var(--font-serif); }
-p.dc-C span.dropcap { font-family: 'Kanzlei Initialen C', var(--font-serif); }
-p.dc-D span.dropcap { font-family: 'Kanzlei Initialen D', var(--font-serif); }
-p.dc-E span.dropcap { font-family: 'Kanzlei Initialen E', var(--font-serif); }
-p.dc-F span.dropcap { font-family: 'Kanzlei Initialen F', var(--font-serif); }
-p.dc-G span.dropcap { font-family: 'Kanzlei Initialen G', var(--font-serif); }
-p.dc-H span.dropcap { font-family: 'Kanzlei Initialen H', var(--font-serif); }
-p.dc-I span.dropcap { font-family: 'Kanzlei Initialen I', var(--font-serif); }
-p.dc-J span.dropcap { font-family: 'Kanzlei Initialen J', var(--font-serif); }
-p.dc-K span.dropcap { font-family: 'Kanzlei Initialen K', var(--font-serif); }
-p.dc-L span.dropcap { font-family: 'Kanzlei Initialen L', var(--font-serif); }
-p.dc-M span.dropcap { font-family: 'Kanzlei Initialen M', var(--font-serif); }
-p.dc-N span.dropcap { font-family: 'Kanzlei Initialen N', var(--font-serif); }
-p.dc-O span.dropcap { font-family: 'Kanzlei Initialen O', var(--font-serif); }
-p.dc-P span.dropcap { font-family: 'Kanzlei Initialen P', var(--font-serif); }
-p.dc-Q span.dropcap { font-family: 'Kanzlei Initialen Q', var(--font-serif); }
-p.dc-R span.dropcap { font-family: 'Kanzlei Initialen R', var(--font-serif); }
-p.dc-S span.dropcap { font-family: 'Kanzlei Initialen S', var(--font-serif); }
-p.dc-T span.dropcap { font-family: 'Kanzlei Initialen T', var(--font-serif); }
-p.dc-U span.dropcap { font-family: 'Kanzlei Initialen U', var(--font-serif); }
-p.dc-V span.dropcap { font-family: 'Kanzlei Initialen V', var(--font-serif); }
-p.dc-W span.dropcap { font-family: 'Kanzlei Initialen W', var(--font-serif); }
-p.dc-X span.dropcap { font-family: 'Kanzlei Initialen X', var(--font-serif); }
-p.dc-Y span.dropcap { font-family: 'Kanzlei Initialen Y', var(--font-serif); }
-p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
 /* The size, the case and the spacing of h2, h3 and h4 are the one scale of every text page: flora.css, "THE HEADINGS OF A
    TEXT". Only what a docs page adds is here: a hairline under h2. */
 .docs-content h2 {

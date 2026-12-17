@@ -2741,20 +2741,10 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
     }
 
     // The type of the site, in the same `@font-face` block: Calmet UI (Source Serif 4 under the SIL OFL, with kerning
-    // added for capital pairs by `scripts/site_style/autokern.py`) and the Kanzlei initials, one font file per letter. A page loads
-    // only the file of the letter it shows (every letter is a family of its own).
-    for f in ["CalmetUI-Regular.ttf", "CalmetUI-Italic.ttf"] {
+    // added for capital pairs by `scripts/site_style/autokern.py`) and the capitals of the initials, Capo Ecclesia (SIL OFL
+    // 1.1), all 26 in one file.
+    for f in ["CalmetUI-Regular.ttf", "CalmetUI-Italic.ttf", "CapoEcclesia.ttf"] {
         fs::copy(fonts_source_dir.join(f), fonts_dir.join(f))?;
-    }
-    let kanzlei_dir = fonts_dir.join("kanzlei");
-    fs::create_dir_all(&kanzlei_dir)?;
-    for entry in fs::read_dir(fonts_source_dir.join("kanzlei"))? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "ttf") {
-            if let Some(name) = path.file_name() {
-                fs::copy(&path, kanzlei_dir.join(name))?;
-            }
-        }
     }
 
     // The tiles of the hero bands (stamped brocade, one per product and one per app, and the fleur-de-lis of the UI

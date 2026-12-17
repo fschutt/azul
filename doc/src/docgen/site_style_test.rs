@@ -23,22 +23,18 @@ fn every_text_token_is_calmet_and_its_files_are_in_the_fonts_folder() {
 }
 
 #[test]
-fn the_initial_has_a_font_file_and_a_family_for_every_letter_and_the_red_is_the_default() {
-    for c in 'A'..='Z' {
-        let file = format!("Kanzlei-Initialen-{c}.ttf");
-        assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts/kanzlei").join(&file).exists(), "{file}");
-        let face = FLORA.lines().find(|l| l.contains(&file)).unwrap_or_else(|| panic!("no @font-face for {file}"));
-        // a family of its own for every letter, so a page asks for the one file of its letter and the float sits on it
-        assert!(face.contains(&format!("font-family: 'Kanzlei Initialen {c}'")), "{face}");
-        assert!(!face.contains("unicode-range"), "{face}");
-    }
+fn the_initial_has_one_font_file_and_ultramarine_is_the_default() {
+    let file = crate::docgen::dropcap::FONT_FILE;
+    assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts").join(file).exists(), "{file}");
+    let face = FLORA.lines().find(|l| l.contains(file)).unwrap_or_else(|| panic!("no @font-face for {file}"));
+    assert!(face.contains("font-family: 'Capo Ecclesia'") && !face.contains("unicode-range"), "{face}");
     // the rule of the initial is on the paragraph that the generator marks, not on a guess about the first child
     assert!(DOCS.contains("p.has-dropcap span.dropcap {"));
     assert!(!DOCS.contains(".docs-content > p:first-of-type"));
     assert!(DOCS.contains("var(--fl-dropcap)"));
-    // the red has a sRGB value for every screen and a P3 value for the screens that have it
-    assert!(FLORA.contains("--fl-dropcap:   #A8121F"));
-    assert!(FLORA.contains("color(display-p3 0.66 0.02 0.08)"));
+    // the ultramarine has a sRGB value for every screen and a P3 value for the screens that have it
+    assert!(FLORA.contains("--fl-dropcap:   #1A0EC1"));
+    assert!(FLORA.contains("color(display-p3 0.095 0.058 0.725)"));
 }
 
 #[test]

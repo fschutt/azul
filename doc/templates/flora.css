@@ -107,35 +107,10 @@
     src: url('/ui/fonts/CalmetUI-Italic.ttf') format('truetype');
 }
 
-/* The initial of a long text: one font file per letter, and every letter is a family of its own (`Kanzlei Initialen R`).
-   A page loads the one file of its letter. A family of one face has no unicode-range, so the float that holds the initial sits on
-   that face (docgen/dropcap.rs, azul-docs.css). */
-@font-face { font-family: 'Kanzlei Initialen A'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-A.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen B'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-B.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen C'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-C.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen D'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-D.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen E'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-E.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen F'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-F.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen G'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-G.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen H'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-H.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen I'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-I.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen J'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-J.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen K'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-K.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen L'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-L.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen M'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-M.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen N'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-N.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen O'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-O.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen P'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-P.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen Q'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Q.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen R'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-R.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen S'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-S.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen T'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-T.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen U'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-U.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen V'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-V.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen W'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-W.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen X'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-X.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen Y'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Y.ttf') format('truetype'); }
-@font-face { font-family: 'Kanzlei Initialen Z'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Z.ttf') format('truetype'); }
+/* The initial of a long text: the capitals of Capo Ecclesia (Michele Casanova, SIL OFL 1.1), all 26 in one font file. One
+   family of one face with no unicode-range, so the float that holds the initial sits on that face (docgen/dropcap.rs,
+   azul-docs.css). */
+@font-face { font-family: 'Capo Ecclesia'; font-display: block; src: url('/ui/fonts/CapoEcclesia.ttf') format('truetype'); }
 
 :root {
     color-scheme: light;
@@ -398,8 +373,8 @@
     /* Every label set in capitals says --font-caps. */
     --font-caps:    'Calmet', Georgia, 'Times New Roman', serif;
     --font-sans:    'Calmet', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    /* the red of the initial of a long text, in Display P3 where the screen has it */
-    --fl-dropcap:   #A8121F;
+    /* the ultramarine of the initial of a long text, in Display P3 where the screen has it */
+    --fl-dropcap:   #1A0EC1;
     --font-mono:    'Red Hat Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -3447,18 +3422,37 @@ h1, h2, h3, h4, h5, h6 {
 }
 .faq-answer p { line-height: 1.4 !important; }
 
-/* The red of the initial of a long text. A deep red on the paper, a bright one on the night, and in Display P3
-   where the screen has it. */
+/* The color of the initial of a long text: the deep color of the product of its page by day and a lighter one at night,
+   in Display P3 where the screen has it. The P3 colors have the hue of the product and the most chroma P3 holds at that
+   lightness (OKLCH: 0.42 by day, 0.74 at night); the hex values are the sRGB colors of the same lightness and hue. The UI
+   Framework and a page of no product (the blog) have ultramarine, --fl-dropcap. */
 @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --fl-dropcap: #FF4545; }
+    :root:not([data-theme="light"]) { --fl-dropcap: #81A0F8; }
 }
-:root[data-theme="dark"] { --fl-dropcap: #FF4545; }
+:root[data-theme="dark"] { --fl-dropcap: #81A0F8; }
+[data-accent="blue"]   { --dc-day: #1A0EC1; --dc-night: #81A0F8; }
+[data-accent="green"]  { --dc-day: #005D37; --dc-night: #00CB7D; }
+[data-accent="pink"]   { --dc-day: #8C0055; --dc-night: #FF72B5; }
+[data-accent="red"]    { --dc-day: #92002C; --dc-night: #FF7C88; }
+[data-accent="violet"] { --dc-day: #6600AF; --dc-night: #BC92F9; }
+[data-accent="black"]  { --dc-day: #212127; --dc-night: #D0D0D9; }
 @supports (color: color(display-p3 1 0 0)) {
-    :root { --fl-dropcap: color(display-p3 0.66 0.02 0.08); }
+    :root { --fl-dropcap: color(display-p3 0.095 0.058 0.725); }
     @media (prefers-color-scheme: dark) {
-        :root:not([data-theme="light"]) { --fl-dropcap: color(display-p3 1 0.22 0.22); }
+        :root:not([data-theme="light"]) { --fl-dropcap: color(display-p3 0.529 0.625 0.948); }
     }
-    :root[data-theme="dark"] { --fl-dropcap: color(display-p3 1 0.22 0.22); }
+    :root[data-theme="dark"] { --fl-dropcap: color(display-p3 0.529 0.625 0.948); }
+    [data-accent="blue"]   { --dc-day: color(display-p3 0.095 0.058 0.725); --dc-night: color(display-p3 0.529 0.625 0.948); }
+    [data-accent="green"]  { --dc-day: color(display-p3 0.035 0.373 0.200); --dc-night: color(display-p3 0.264 0.799 0.489); }
+    [data-accent="pink"]   { --dc-day: color(display-p3 0.516 0.042 0.328); --dc-night: color(display-p3 0.956 0.454 0.703); }
+    [data-accent="red"]    { --dc-day: color(display-p3 0.541 0.044 0.173); --dc-night: color(display-p3 0.956 0.494 0.533); }
+    [data-accent="violet"] { --dc-day: color(display-p3 0.365 0.053 0.659); --dc-night: color(display-p3 0.711 0.580 0.952); }
+    [data-accent="black"]  { --dc-day: color(display-p3 0.129 0.129 0.152); --dc-night: color(display-p3 0.815 0.815 0.847); }
+}
+[data-accent] { --dc-color: var(--dc-day); }
+:root[data-theme="dark"] [data-accent] { --dc-color: var(--dc-night); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) [data-accent] { --dc-color: var(--dc-night); }
 }
 
 /* --------------------------------------------------------------------------

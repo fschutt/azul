@@ -167,7 +167,7 @@
     else el.setAttribute('class', value);
   }
 
-  /* The drop cap follows the first letter of the new text: a capital A to Z has the Kanzlei initial, any other letter none. */
+  /* The drop cap follows the first letter of the new text: a capital A to Z has the initial, any other letter none. */
   function dropcap(doc, el, memo) {
     var first = el.firstChild;
     var text = first && first.nodeType === 3 ? first.nodeValue : '';

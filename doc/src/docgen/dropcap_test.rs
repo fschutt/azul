@@ -21,7 +21,7 @@ fn the_first_paragraph_gets_the_class_the_letter_and_the_color_of_the_product() 
     );
     let (plain, _) = mark("<p>Text.</p>", None).unwrap();
     assert_eq!(plain, "<p class=\"has-dropcap dc-T\"><span class=\"dropcap\">T</span>ext.</p>");
-    assert!(!plain.contains("data-accent"), "a page of no product has the red");
+    assert!(!plain.contains("data-accent"), "a page of no product has the ultramarine");
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn mark_main_marks_inside_the_docs_content_and_names_the_product_of_the_page() {
     assert!(guide.contains("<p class=\"has-dropcap dc-W\" data-accent=\"blue\"><span class=\"dropcap\">W</span>elcome here.</p>"), "{guide}");
     assert_eq!(guide.matches("has-dropcap").count(), 1);
     assert!(guide.contains("<p>More.</p>"));
-    // the blog belongs to no product: no data-accent, the red of `--fl-dropcap`
+    // the blog belongs to no product: no data-accent, the ultramarine of `--fl-dropcap`
     let blog = mark_main(main, "blog");
     assert!(blog.contains("<p class=\"has-dropcap dc-W\"><span class=\"dropcap\">W</span>elcome"), "{blog}");
 }
@@ -235,7 +235,7 @@ fn mark_main_marks_inside_the_docs_content_and_names_the_product_of_the_page() {
 // ---- the color --------------------------------------------------------------------------------------------
 
 #[test]
-fn every_product_has_the_color_of_its_pill_and_a_page_of_no_product_the_red() {
+fn every_product_has_its_deep_color_and_the_ui_framework_and_a_page_of_no_product_ultramarine() {
     let with_apps = crate::docgen::apps::site_map();
     for (page, accent) in [
         ("guide", "blue"),
@@ -254,17 +254,59 @@ fn every_product_has_the_color_of_its_pill_and_a_page_of_no_product_the_red() {
     }
     assert_eq!(accent_of("blog"), None, "the blog is no product");
     assert_eq!(accent_of("no-such-page"), None);
-    // the paragraph carries the name, and the token that holds the color of that name is in flora.css:
-    // by day the color of the pill, at night its light edge, and P3 comes from the pass over the site
-    assert!(DOCS.contains("p.has-dropcap[data-accent] span.dropcap { color: var(--tab-hint); }"));
-    assert!(DOCS.contains("color: var(--fl-dropcap);"), "the red stays the default");
+    // the paragraph carries the name of the product, and flora.css holds the color of that name in --dc-color: by
+    // day the deep one, at night the lighter one
+    assert!(DOCS.contains("p.has-dropcap[data-accent] span.dropcap { color: var(--dc-color); }"));
+    assert!(DOCS.contains("color: var(--fl-dropcap);"), "ultramarine is the default");
+    assert!(FLORA.contains("[data-accent] { --dc-color: var(--dc-day); }"));
+    assert!(FLORA.contains(":root[data-theme=\"dark\"] [data-accent] { --dc-color: var(--dc-night); }"));
+    assert!(FLORA.contains(":root:not([data-theme=\"light\"]) [data-accent] { --dc-color: var(--dc-night); }"));
+    // every product has a hex pair for every screen and a P3 pair for the screens that have it
+    let p3_block = FLORA
+        .split("@supports (color: color(display-p3 1 0 0)) {")
+        .find(|b| b.trim_start().starts_with(":root { --fl-dropcap: color(display-p3"))
+        .expect("the P3 colors");
+    let pair = |css: &str, accent: &str| -> (String, String) {
+        let selector = format!("[data-accent=\"{accent}\"]");
+        let line = css
+            .lines()
+            .find(|l| l.trim_start().starts_with(&selector) && l.contains("--dc-day:"))
+            .unwrap_or_else(|| panic!("{accent}"));
+        let value = |name: &str| line.split(name).nth(1).unwrap().split(';').next().unwrap().trim().to_string();
+        (value("--dc-day:"), value("--dc-night:"))
+    };
     for accent in ACCENTS {
-        let rule = format!("[data-accent=\"{accent}\"] {{ --tab-acc: var(--site-accent-{accent});");
-        assert!(FLORA.contains(&rule), "{accent}");
+        let (day, night) = pair(FLORA, accent);
+        assert!(day.starts_with('#') && night.starts_with('#'), "{accent}: {day} {night}");
+        let (day, night) = pair(p3_block, accent);
+        let (day, night) = (p3(&day), p3(&night));
+        // deep by day, lighter at night
+        assert!(luminance(day) < 0.12, "{accent}: {day:?}");
+        assert!(luminance(night) > 2.5 * luminance(day), "{accent}: {day:?} {night:?}");
     }
-    assert!(FLORA.contains("[data-accent] { --tab-hint: var(--tab-acc); }"));
-    assert!(FLORA.contains(":root[data-theme=\"dark\"] [data-accent] { --tab-hint: var(--tab-glow); }"));
-    assert!(FLORA.contains("--fl-dropcap:   #A8121F") && FLORA.contains("color(display-p3 0.66 0.02 0.08)"));
+    // the UI Framework (blue) has the ultramarine of a page of no product
+    let fl = |css: &str, selector: &str| -> String {
+        let at = css.find(selector).unwrap_or_else(|| panic!("{selector}"));
+        css[at..].split("--fl-dropcap:").nth(1).unwrap().split(';').next().unwrap().trim().to_string()
+    };
+    assert_eq!(pair(p3_block, "blue").0, fl(p3_block, ":root {"));
+    assert_eq!(pair(p3_block, "blue").1, fl(p3_block, ":root[data-theme=\"dark\"]"));
+    assert_eq!(pair(FLORA, "blue").0, fl(FLORA, "the ultramarine of the initial"));
+    assert_eq!(pair(FLORA, "blue").1, fl(FLORA, ":root[data-theme=\"dark\"] { --fl-dropcap"));
+    assert_eq!(pair(p3_block, "blue").0, "color(display-p3 0.095 0.058 0.725)");
+}
+
+/// The three numbers of `color(display-p3 r g b)`.
+fn p3(css: &str) -> [f64; 3] {
+    let inner = css.strip_prefix("color(display-p3 ").and_then(|c| c.strip_suffix(')')).unwrap_or_else(|| panic!("{css}"));
+    let v: Vec<f64> = inner.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    [v[0], v[1], v[2]]
+}
+
+/// The relative luminance of a Display P3 color (Y of XYZ, D65).
+fn luminance(c: [f64; 3]) -> f64 {
+    let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2289746 * lin(c[0]) + 0.6917385 * lin(c[1]) + 0.0792869 * lin(c[2])
 }
 
 // ---- the pages of the site ------------------------------------------------------------------------------
@@ -318,7 +360,7 @@ fn every_guide_chapter_has_one_initial_in_blue_and_no_other_paragraph_has_one() 
 }
 
 #[test]
-fn the_blog_has_the_red_initial_and_the_donate_page_the_blue_one() {
+fn the_blog_has_the_ultramarine_initial_and_the_donate_page_the_blue_one() {
     for post in crate::docgen::blog::get_blog_list() {
         let html = crate::docgen::blog::generate_blog_post_html(&post);
         assert_eq!(initials(&html), 1, "{}", post.file_name);
@@ -407,17 +449,49 @@ fn metrics(path: &std::path::Path) -> (geometry::Face, f64) {
     (geometry::Face { ascent, descent, cap }, y_max)
 }
 
+/// The ink of a capital of a font file, its lowest and its highest point in em: the `cmap`, `loca` and `glyf` of the file.
+fn ink_of(path: &std::path::Path, c: char) -> (f64, f64) {
+    let d = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let head = table(&d, "head");
+    let upm = be16(head, 18) as f64;
+    let long = be_i16(head, 50) == 1;
+    let glyph = Advances::read(path).glyph(c);
+    assert!(glyph != 0, "{c} has a glyph");
+    let loca = table(&d, "loca");
+    let offset = if long { be32(loca, 4 * glyph) } else { 2 * be16(loca, 2 * glyph) };
+    let glyf = &table(&d, "glyf")[offset..];
+    (f64::from(be_i16(glyf, 4)) / upm, f64::from(be_i16(glyf, 8)) / upm)
+}
+
 #[test]
 fn the_constants_of_the_stylesheet_are_the_metrics_of_the_two_fonts() {
     let (body, _) = metrics(&fonts().join("CalmetUI-Regular.ttf"));
     assert!((css_number(DOCS, "--dc-cap:") - body.cap).abs() < 0.005, "cap height of Calmet UI: {}", body.cap);
     assert!((CAP - body.cap).abs() < 0.005);
-    for letter in 'A'..='Z' {
-        let (initial, y_max) = metrics(&fonts().join(format!("kanzlei/Kanzlei-Initialen-{letter}.ttf")));
-        assert!((css_number(DOCS, "--dc-ink:") - y_max).abs() < 0.01, "{letter}: the ink is {y_max} em tall");
-        assert!(initial.ascent > 0.79 && initial.ascent < 0.82 && initial.descent < 0.01, "{letter}: {initial:?}");
-    }
+    // the height of the capitals is the median top of the ink of A to Z
+    let file = fonts().join(FONT_FILE);
+    let inks: Vec<(char, f64, f64)> = ('A'..='Z').map(|c| (c, ink_of(&file, c).0, ink_of(&file, c).1)).collect();
+    let mut tops: Vec<f64> = inks.iter().map(|i| i.2).collect();
+    tops.sort_by(f64::total_cmp);
+    let median = (tops[12] + tops[13]) / 2.0;
+    assert!((INK - median).abs() < 0.005, "the median top of the capitals is {median} em");
     assert_eq!(css_number(DOCS, "--dc-ink:"), INK);
+    // the shift centres the capitals in the face: (ink + descent - ascent) / 2
+    let (initial, _) = metrics(&file);
+    assert!((initial.ascent - 0.75).abs() < 1e-9 && (initial.descent - 0.25).abs() < 1e-9, "{initial:?}");
+    assert!((SHIFT - (INK + initial.descent - initial.ascent) / 2.0).abs() < 0.001, "{initial:?}");
+    assert_eq!(css_number(DOCS, "--dc-shift:"), SHIFT);
+    for lines in [LINES_PHONE, LINES_WIDE] {
+        let size = geometry::size_factor(lines, LINE_HEIGHT, CAP, INK);
+        for &(c, bottom, top) in &inks {
+            // no capital stands more than a fifth of a line above or below the capitals of line 1
+            let off = (top - INK) * size / LINE_HEIGHT;
+            assert!(off.abs() < 0.2, "{c} {lines}: the top is {off} lines from the capitals");
+            // the tail of a Q or a Y stays above the capitals of the line under the initial
+            let tail = -bottom * size / LINE_HEIGHT;
+            assert!(tail < (LINE_HEIGHT - CAP) / LINE_HEIGHT, "{c} {lines}: the tail hangs {tail} lines");
+        }
+    }
     assert_eq!(css_number(DOCS, "--line-height:"), LINE_HEIGHT);
     // the line height of the paragraphs of a docs page is the one the initial is sized for
     let rule = DOCS.split("/* ---- Prose ---- */").nth(1).unwrap();
@@ -432,20 +506,23 @@ fn the_constants_of_the_stylesheet_are_the_metrics_of_the_two_fonts() {
 #[test]
 fn the_ink_spans_the_lines_from_the_capitals_of_line_one_to_the_baseline_of_the_last_line() {
     let (body, _) = metrics(&fonts().join("CalmetUI-Regular.ttf"));
-    for letter in ['A', 'R', 'W'] {
-        let (initial, _) = metrics(&fonts().join(format!("kanzlei/Kanzlei-Initialen-{letter}.ttf")));
-        for lines in [LINES_PHONE, LINES_WIDE] {
-            let span = geometry::ink(lines, LINE_HEIGHT, body, initial, INK);
-            let cap_top = geometry::cap_top(LINE_HEIGHT, body);
-            let baseline = geometry::baseline(lines, LINE_HEIGHT, body);
-            // top level with the capitals of line 1, bottom on the baseline of line N: within a hundredth of a line
-            assert!((span.top - cap_top).abs() < 0.01, "{letter} {lines}: top {} against {}", span.top, cap_top);
-            assert!((span.bottom - baseline).abs() < 0.01, "{letter} {lines}: bottom {} against {}", span.bottom, baseline);
-            // the ink is N - 1 lines and one cap height tall
-            let height = span.bottom - span.top;
-            let expected = f64::from(lines - 1) + body.cap / LINE_HEIGHT;
-            assert!((height - expected).abs() < 0.01, "{letter} {lines}: {height} against {expected}");
-        }
+    let (initial, _) = metrics(&fonts().join(FONT_FILE));
+    for lines in [LINES_PHONE, LINES_WIDE] {
+        let span = geometry::ink(lines, LINE_HEIGHT, body, initial, INK, SHIFT);
+        let cap_top = geometry::cap_top(LINE_HEIGHT, body);
+        let baseline = geometry::baseline(lines, LINE_HEIGHT, body);
+        // top level with the capitals of line 1, bottom on the baseline of line N: within a hundredth of a line
+        assert!((span.top - cap_top).abs() < 0.01, "{lines}: top {} against {}", span.top, cap_top);
+        assert!((span.bottom - baseline).abs() < 0.01, "{lines}: bottom {} against {}", span.bottom, baseline);
+        // the capitals are N - 1 lines and one cap height tall
+        let height = span.bottom - span.top;
+        let expected = f64::from(lines - 1) + body.cap / LINE_HEIGHT;
+        assert!((height - expected).abs() < 0.01, "{lines}: {height} against {expected}");
+        // without the shift the capitals would stand a fifth of a line (two lines) to half a line (four lines) too high
+        let unshifted = geometry::ink(lines, LINE_HEIGHT, body, initial, INK, 0.0);
+        let moved = span.top - unshifted.top;
+        let size = geometry::size_factor(lines, LINE_HEIGHT, CAP, INK);
+        assert!((moved - SHIFT * size / LINE_HEIGHT).abs() < 1e-9 && moved > 0.15, "{lines}: the shift moves the letter {moved} lines");
     }
 }
 
@@ -455,7 +532,7 @@ fn no_extra_line_is_indented_and_no_gap_is_left_below_the_initial() {
     // of line N + 1, so line N + 1 is not indented. The ink ends on the baseline of line N, so under it is only the
     // space the descenders of line N need.
     let (body, _) = metrics(&fonts().join("CalmetUI-Regular.ttf"));
-    let (initial, _) = metrics(&fonts().join("kanzlei/Kanzlei-Initialen-R.ttf"));
+    let (initial, _) = metrics(&fonts().join(FONT_FILE));
     // `margin-bottom: calc(-0.1lh / var(--dc-lines))`: lh in a margin is the line height of the float, N body lines,
     // so the margin is that fraction of one body line
     let fraction: f64 = DOCS.split("margin-bottom: calc(-").nth(1).expect("a bottom margin").split("lh").next().unwrap().parse().unwrap();
@@ -464,7 +541,7 @@ fn no_extra_line_is_indented_and_no_gap_is_left_below_the_initial() {
         let n = f64::from(lines);
         let margin_box = n - fraction;
         assert!(margin_box < n, "{lines}: the margin box ends above line {}", lines + 1);
-        let span = geometry::ink(lines, LINE_HEIGHT, body, initial, INK);
+        let span = geometry::ink(lines, LINE_HEIGHT, body, initial, INK, SHIFT);
         let gap = n - span.bottom;
         assert!(gap > 0.0 && gap < 0.3, "{lines}: the space under the ink is {gap} lines");
         // the margin box does not end much above line N either: no gap that line N + 1 could fill by itself
@@ -485,23 +562,26 @@ fn the_fallback_for_a_browser_without_the_lh_unit_has_the_size_of_the_lh_rule() 
         // with 1lh = LINE_HEIGHT em, both rules are `geometry::size_factor`
         let by_lh = ((f64::from(lines) - 1.0) * LINE_HEIGHT + CAP) / INK;
         assert_eq!(by_lh, geometry::size_factor(lines, LINE_HEIGHT, CAP, INK));
-        assert!(by_lh > 2.5 && by_lh < 6.5, "{by_lh}");
+        assert!(by_lh > 2.5 && by_lh < 7.5, "{by_lh}");
     }
 }
 
 #[test]
-fn every_letter_is_a_family_of_its_own_with_one_face_and_one_rule() {
+fn the_initials_are_one_family_of_one_face_from_one_file_with_its_licence() {
+    let file = fonts().join(FONT_FILE);
+    assert!(fonts().join("CapoEcclesia-OFL.txt").exists(), "the SIL OFL of the font ships with it");
+    let initials = Advances::read(&file);
     for letter in 'A'..='Z' {
-        let file = format!("Kanzlei-Initialen-{letter}.ttf");
-        assert!(fonts().join("kanzlei").join(&file).exists(), "{file}");
-        let face = FLORA.lines().find(|l| l.contains(&file)).unwrap_or_else(|| panic!("no @font-face for {file}"));
-        assert!(face.contains(&format!("font-family: '{}'", family(letter))), "{face}");
-        assert!(!face.contains("unicode-range"), "a family of one face has no range, so the strut of the float is that face: {face}");
-        let rule = format!("p.{} span.dropcap {{ font-family: '{}', var(--font-serif); }}", letter_class(letter), family(letter));
-        assert!(DOCS.contains(&rule), "{rule}");
+        assert!(initials.glyph(letter) != 0, "{letter} is in {FONT_FILE}");
     }
-    assert_eq!(FLORA.matches("font-family: 'Kanzlei Initialen ").count(), 26);
-    assert!(!FLORA.contains("font-family: 'Kanzlei Initialen';"), "the family of 26 faces that all cover the space is gone");
+    let faces: Vec<&str> = FLORA.lines().filter(|l| l.contains(&format!("font-family: '{FAMILY}'"))).collect();
+    assert_eq!(faces.len(), 1, "{faces:?}");
+    assert!(faces[0].contains(&format!("url('/ui/fonts/{FONT_FILE}')")), "{}", faces[0]);
+    // a family of one face has no range, so the strut of the float is that face
+    assert!(!faces[0].contains("unicode-range"), "{}", faces[0]);
+    assert!(DOCS.contains(&format!("font-family: '{FAMILY}', var(--font-serif);")));
+    assert!(DOCS.contains("top: calc(var(--dc-shift) * 1em);") && DOCS.contains("position: relative;"));
+    assert!(!FLORA.contains("Kanzlei") && !DOCS.contains("Kanzlei"), "the old initials are gone");
 }
 
 // ---- the lines next to the initial -----------------------------------------------------------------------
@@ -641,7 +721,7 @@ fn predicted_lines(html: &str, width: u32) -> (u32, u32) {
     let (_, beside, full) = column(width);
     let (letter, words) = initial_paragraph(html);
     let body = Advances::read(&fonts().join("CalmetUI-Regular.ttf"));
-    let initial = Advances::read(&fonts().join(format!("kanzlei/Kanzlei-Initialen-{letter}.ttf")));
+    let initial = Advances::read(&fonts().join(FONT_FILE));
     let float = geometry::float_width(initial.advance(letter), beside, LINE_HEIGHT, CAP, INK);
     let widths: Vec<f64> = words.iter().map(|word| body.width(word)).collect();
     (geometry::lines_beside(&widths, body.advance(' '), full, full - float, beside), beside)
@@ -660,12 +740,12 @@ fn the_breaker_of_the_model_puts_a_word_on_a_line_while_it_fits_and_narrows_the_
 
 #[test]
 fn the_margins_of_the_initial_in_the_model_are_the_margins_of_the_stylesheet() {
-    assert!(DOCS.contains("margin: 0 0.06em 0 -0.02em;"), "the margin of the initial");
-    assert_eq!(geometry::MARGIN_LEFT, -0.02);
+    assert!(DOCS.contains("margin: 0 0.06em 0 0;"), "the margin of the initial");
+    assert_eq!(geometry::MARGIN_LEFT, 0.0);
     assert!(DOCS.contains("margin-right: calc(0.3lh / var(--dc-lines));"), "the margin on the right of the initial");
     assert_eq!(geometry::MARGIN_RIGHT_LINES, 0.3);
     // the float of a capital T is a few em wide: wide enough to be seen, narrow enough to leave the lines their words
-    let t = Advances::read(&fonts().join("kanzlei/Kanzlei-Initialen-T.ttf")).advance('T');
+    let t = Advances::read(&fonts().join(FONT_FILE)).advance('T');
     assert!(t > 0.3 && t < 1.2, "the capital T is {t} em wide");
     let float = geometry::float_width(t, LINES_WIDE, LINE_HEIGHT, CAP, INK);
     assert!(float > 2.0 && float < 8.0, "the float of a T is {float} em wide");
