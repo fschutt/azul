@@ -1,0 +1,163 @@
+//! A tar stream unpacked into a folder inside this program. The stream comes from another machine (the files of a job to a node,
+//! the files a job wrote back to the user), so every entry is read and judged first, and its bytes are written after that: the name is a plain relative
+//! path, a link points into the folder, the kinds are files, folders, links and hard links, and the counts of entries and bytes
+//! stay under their caps. A device, a pipe or a sparse file is refused by name. The files get the mode of the entry under the
+//! mask the caller gives (a umask); the owner, the group and the extended attributes of the stream are left out.
+
+use std::{
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
+
+use tar::{Archive, EntryType};
+
+/// The most entries a stream may carry.
+pub const MAX_ENTRIES: usize = 1_000_000;
+/// The most bytes of file content a stream may carry (the sum of the sizes in the headers).
+pub const MAX_BYTES: u64 = 32 << 30;
+/// The longest name or link text of an entry.
+pub const MAX_NAME_BYTES: usize = 4096;
+
+/// What a stream may carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { entries: MAX_ENTRIES, bytes: MAX_BYTES }
+    }
+}
+
+/// What an unpacked stream held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unpacked {
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+/// Whether the link `path` with the text `target` points into the tree: the text leads with as many `..` as the folder of the
+/// link has levels at most, and every `..` stands in front of the first name (a name may be a link of its own, and `name/..` then
+/// leaves the tree).
+pub fn link_stays_inside(path: &str, target: &str) -> bool {
+    let levels = path.split('/').count().saturating_sub(1);
+    let (mut up, mut named) = (0usize, false);
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if named => return false,
+            ".." => up += 1,
+            _ => named = true,
+        }
+    }
+    up <= levels
+}
+
+/// The plain relative path of an entry as text with `/`: the parts are names, a `.` is dropped, a root, a drive and a `..` are
+/// refused.
+fn plain_name(path: &Path, shown: &str) -> Result<String, String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => parts.push(name.to_str().ok_or_else(|| format!("{shown}: the name has bytes outside UTF-8"))?),
+            Component::ParentDir => return Err(format!("{shown}: the name leaves the folder with `..`")),
+            Component::RootDir | Component::Prefix(_) => return Err(format!("{shown}: the name is an absolute path")),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("{shown}: the name is empty"));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Makes the folder `rel` below `to`, one level at a time: a level that is a link or a file is refused, a level that is a folder
+/// stays as it is, a level that is missing is made with the mode `0o777` under `mask` (and always open to its owner).
+fn make_folder(to: &Path, rel: &str, mask: u32) -> Result<(), String> {
+    let mut at: PathBuf = to.to_path_buf();
+    for part in rel.split('/') {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(found) if found.file_type().is_symlink() => return Err(format!("{rel}: the path goes through a link")),
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return Err(format!("{rel}: a file stands where a folder goes")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&at).map_err(|e| format!("{rel}: {e}"))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = (0o777 & !mask) | 0o700;
+                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).map_err(|e| format!("{rel}: {e}"))?;
+                }
+                #[cfg(not(unix))]
+                let _ = mask;
+            }
+            Err(e) => return Err(format!("{rel}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// Unpacks the stream `reader` into the folder `to`. `mask` is the umask of the files and folders that come out.
+pub fn unpack(reader: impl Read, to: &Path, mask: u32, limits: Limits) -> Result<Unpacked, String> {
+    let mut archive = Archive::new(reader);
+    archive.set_preserve_permissions(false);
+    archive.set_preserve_ownerships(false);
+    archive.set_unpack_xattrs(false);
+    let mut done = Unpacked::default();
+    for entry in archive.entries().map_err(|e| format!("the stream of files reads as damaged from its first block: {e}"))? {
+        let mut entry = entry.map_err(|e| format!("the stream of files is cut or damaged: {e}"))?;
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        let shown = String::from_utf8_lossy(&entry.path_bytes()).chars().take(200).collect::<String>();
+        if entry.path_bytes().len() > MAX_NAME_BYTES {
+            return Err(format!("{shown}: the name is over {MAX_NAME_BYTES} bytes"));
+        }
+        done.entries += 1;
+        if done.entries > limits.entries {
+            return Err(format!("the stream carries more entries than its cap of {}", limits.entries));
+        }
+        done.bytes = done.bytes.saturating_add(entry.size());
+        if done.bytes > limits.bytes {
+            return Err(format!("the stream carries more bytes of files than its cap of {}", limits.bytes));
+        }
+        let name = plain_name(&entry.path().map_err(|e| format!("{shown}: {e}"))?, &shown)?;
+        if kind != EntryType::Directory && entry.path_bytes().ends_with(b"/") {
+            return Err(format!("{name}: a {kind:?} entry has the name of a folder"));
+        }
+        entry.set_mask(mask);
+        entry.set_unpack_xattrs(false);
+        match kind {
+            EntryType::Directory => make_folder(to, &name, mask)?,
+            EntryType::Regular | EntryType::Continuous | EntryType::Link | EntryType::Symlink => {
+                if kind == EntryType::Symlink || kind == EntryType::Link {
+                    let target = entry.link_name().map_err(|e| format!("{name}: {e}"))?.ok_or_else(|| format!("{name}: the target of the link is missing"))?;
+                    let text = target.to_str().ok_or_else(|| format!("{name}: the target of the link has bytes outside UTF-8"))?;
+                    let inside = if kind == EntryType::Link { plain_name(&target, &name).is_ok() } else { link_stays_inside(&name, text) };
+                    if text.is_empty() || text.len() > MAX_NAME_BYTES || text.starts_with('/') || text.contains('\0') || !inside {
+                        return Err(format!("{name}: the link points out of the folder"));
+                    }
+                }
+                if let Some((folder, _)) = name.rsplit_once('/') {
+                    make_folder(to, folder, mask)?;
+                }
+                match entry.unpack_in(to) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(format!("{name}: the entry was left out by the unpacker")),
+                    Err(e) => return Err(format!("{name}: {e}")),
+                }
+            }
+            other => return Err(format!("{name}: an entry of the kind {other:?} is refused; files, folders and links come through")),
+        }
+    }
+    Ok(done)
+}
+
+#[cfg(test)]
+#[path = "safe_tar_test.rs"]
+mod tests;

@@ -269,11 +269,24 @@ fn finish(job: &Job, record: &Record, outcome: &Outcome) {
     end(job, status, outcome.exit.and_then(|exit| i32::try_from(exit).ok()), None);
 }
 
-/// The files the job wrote, copied to the folder `--out` named.
+/// The files the job wrote, copied to the folder `--out` named. A link is left in the work folder and named in the log:
+/// the file it points at is a file of this machine, and the copy would carry its bytes into the folder.
 fn copy_out(job: &Job, dir: &Path, written: &[String]) {
     let work = job.work();
     for name in written {
         let (from, to) = (work.join(name), dir.join(name));
+        match fs::symlink_metadata(&from) {
+            Ok(found) if found.file_type().is_symlink() => {
+                end_note(job, &format!("{name}: a link stays in the work folder, its target is a file of this machine"));
+                continue;
+            }
+            Ok(found) if !found.is_file() => continue,
+            Err(e) => {
+                end_note(job, &format!("{name}: {e}"));
+                continue;
+            }
+            Ok(_) => {}
+        }
         let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::copy(&from, &to).map(|_| ()));
         if let Err(e) = copied {
             end_note(job, &format!("{}: {e}", to.display()));
@@ -287,3 +300,7 @@ fn end_note(job: &Job, line: &str) {
         let _ = std::io::Write::write_all(&mut log, format!("AzCI: {line}\n").as_bytes());
     }
 }
+
+#[cfg(test)]
+#[path = "remote_test.rs"]
+mod tests;

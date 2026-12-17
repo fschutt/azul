@@ -1,0 +1,219 @@
+use std::{fs, path::PathBuf};
+
+use tar::{Builder, EntryType, Header};
+
+use super::*;
+
+fn scratch(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-safe-tar-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+/// One entry written by hand: the name, the kind and the link text go into the header as they are, so that a name that the
+/// builder refuses can be in the stream.
+fn entry(builder: &mut Builder<Vec<u8>>, name: &str, kind: EntryType, link: Option<&str>, mode: u32, data: &[u8]) {
+    let mut header = Header::new_gnu();
+    {
+        let gnu = header.as_gnu_mut().unwrap();
+        gnu.name[..name.len()].copy_from_slice(name.as_bytes());
+        if let Some(link) = link {
+            gnu.linkname[..link.len()].copy_from_slice(link.as_bytes());
+        }
+    }
+    header.set_entry_type(kind);
+    header.set_size(data.len() as u64);
+    header.set_mode(mode);
+    header.set_cksum();
+    builder.append(&header, data).unwrap();
+}
+
+fn stream(build: impl FnOnce(&mut Builder<Vec<u8>>)) -> Vec<u8> {
+    let mut builder = Builder::new(Vec::new());
+    build(&mut builder);
+    builder.into_inner().unwrap()
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stream_of_folders_files_and_a_link_inside_comes_out_with_the_modes_under_the_mask() {
+    let bytes = stream(|b| {
+        entry(b, "src/", EntryType::Directory, None, 0o755, b"");
+        entry(b, "src/main.rs", EntryType::Regular, None, 0o644, b"fn main() {}");
+        entry(b, "run.sh", EntryType::Regular, None, 0o755, b"echo");
+        entry(b, "src/again", EntryType::Symlink, Some("main.rs"), 0o777, b"");
+        entry(b, "deep/er/file.txt", EntryType::Regular, None, 0o664, b"deep");
+        entry(b, "src/hard", EntryType::Link, Some("run.sh"), 0o755, b"");
+    });
+    let to = scratch("inside");
+    let done = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
+    assert_eq!(done.entries, 6);
+    assert_eq!(done.bytes, 12 + 4 + 4);
+    assert_eq!(fs::read_to_string(to.join("src/main.rs")).unwrap(), "fn main() {}");
+    assert_eq!(fs::read_to_string(to.join("deep/er/file.txt")).unwrap(), "deep");
+    assert_eq!(mode_of(&to.join("run.sh")), 0o755);
+    assert_eq!(mode_of(&to.join("src/main.rs")), 0o644);
+    assert_eq!(mode_of(&to.join("deep/er/file.txt")), 0o644, "the umask takes the group write bit of the entry");
+    assert_eq!(mode_of(&to.join("deep/er")), 0o755);
+    assert_eq!(fs::read_link(to.join("src/again")).unwrap(), PathBuf::from("main.rs"));
+    assert_eq!(fs::read_to_string(to.join("src/hard")).unwrap(), "echo");
+    let closed = scratch("inside-closed");
+    unpack(&bytes[..], &closed, 0o077, Limits::default()).unwrap();
+    assert_eq!(mode_of(&closed.join("run.sh")), 0o700);
+    assert_eq!(mode_of(&closed.join("src/main.rs")), 0o600);
+    assert_eq!(mode_of(&closed.join("deep")), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_points_out_of_the_folder_is_refused_by_the_name_of_the_entry() {
+    for (name, target) in [("l", "../x"), ("l", ".."), ("a/l", "../../x"), ("l", "/etc/hostname"), ("l", "a/../.."), ("l", "a/.."), ("l", "")] {
+        let bytes = stream(|b| entry(b, name, EntryType::Symlink, Some(target), 0o777, b""));
+        let to = scratch("link-out");
+        let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+        let named = error.starts_with(&format!("{name}: "));
+        assert!(named && (error.contains("the link points out of the folder") || error.contains("target of the link is missing")), "{name} -> {target:?}: {error}");
+        assert!(fs::symlink_metadata(to.join(name)).is_err(), "{name} -> {target:?} was made");
+    }
+}
+
+#[test]
+fn a_name_with_dots_or_a_root_is_refused_by_name_and_the_folder_above_is_untouched() {
+    for name in ["../evil", "a/../../evil", "a/../b", "/abs/file"] {
+        let bytes = stream(|b| entry(b, name, EntryType::Regular, None, 0o644, b"x"));
+        let to = scratch("name");
+        let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+        assert!(error.starts_with(&format!("{name}: ")), "{name}: {error}");
+        assert!(!to.parent().unwrap().join("evil").exists());
+        assert!(!to.join("b").exists());
+    }
+    let long = "d/".repeat(MAX_NAME_BYTES);
+    let mut header = Header::new_gnu();
+    header.set_size(0);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let bytes = stream(|b| b.append_data(&mut header, &long, &b""[..]).unwrap());
+    let error = unpack(&bytes[..], &scratch("name-long"), 0o022, Limits::default()).unwrap_err();
+    assert!(error.contains(&format!("the name is over {MAX_NAME_BYTES} bytes")), "{error}");
+}
+
+#[test]
+fn a_device_a_pipe_and_a_sparse_entry_are_refused_by_their_kind() {
+    for kind in [EntryType::Char, EntryType::Block, EntryType::Fifo, EntryType::GNUSparse] {
+        let bytes = stream(|b| entry(b, "thing", kind, None, 0o644, b""));
+        let to = scratch("kinds");
+        let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+        assert!(error.starts_with("thing: an entry of the kind") && error.contains("is refused"), "{kind:?}: {error}");
+        assert!(fs::symlink_metadata(to.join("thing")).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_a_file_outside_the_folder_is_refused() {
+    let elsewhere = scratch("hard-elsewhere");
+    fs::write(elsewhere.join("secret"), "the bytes of a file outside").unwrap();
+    let outside = elsewhere.join("secret").to_string_lossy().into_owned();
+    for target in [outside.as_str(), "../hard-elsewhere-missing/secret"] {
+        let bytes = stream(|b| entry(b, "h", EntryType::Link, Some(target), 0o644, b""));
+        let to = scratch("hard");
+        let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+        assert!(error.starts_with("h: "), "{target}: {error}");
+        assert!(fs::symlink_metadata(to.join("h")).is_err(), "{target}");
+    }
+}
+
+#[test]
+fn the_counts_of_entries_and_bytes_are_capped_with_a_named_error() {
+    let bytes = stream(|b| {
+        for at in 0..5 {
+            entry(b, &format!("f{at}"), EntryType::Regular, None, 0o644, b"0123456789");
+        }
+    });
+    let error = unpack(&bytes[..], &scratch("cap-entries"), 0o022, Limits { entries: 4, bytes: 1 << 20 }).unwrap_err();
+    assert_eq!(error, "the stream carries more entries than its cap of 4");
+    let error = unpack(&bytes[..], &scratch("cap-bytes"), 0o022, Limits { entries: 100, bytes: 35 }).unwrap_err();
+    assert_eq!(error, "the stream carries more bytes of files than its cap of 35");
+    let done = unpack(&bytes[..], &scratch("cap-ok"), 0o022, Limits { entries: 5, bytes: 50 }).unwrap();
+    assert_eq!(done, Unpacked { entries: 5, bytes: 50 });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_below_a_link_of_the_folder_is_refused_and_the_folder_behind_the_link_stays_empty() {
+    let elsewhere = scratch("below-elsewhere");
+    let to = scratch("below");
+    std::os::unix::fs::symlink(&elsewhere, to.join("door")).unwrap();
+    for (name, kind) in [("door/file", EntryType::Regular), ("door/sub/", EntryType::Directory), ("door/sub/file", EntryType::Regular)] {
+        let bytes = stream(|b| entry(b, name, kind, None, 0o644, b"x"));
+        let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+        assert!(error.contains("goes through a link"), "{name}: {error}");
+    }
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "the folder behind the link stays empty");
+}
+
+#[test]
+fn a_file_entry_with_the_name_of_a_folder_is_refused() {
+    let bytes = stream(|b| entry(b, "dir/", EntryType::Regular, None, 0o000, b""));
+    let to = scratch("slash");
+    let error = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+    assert_eq!(error, "dir: a Regular entry has the name of a folder");
+    assert!(!to.join("dir").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_of_the_stream_takes_the_place_of_a_link_and_the_file_behind_the_link_stays() {
+    let elsewhere = scratch("replace-elsewhere");
+    fs::write(elsewhere.join("keep"), "as it was").unwrap();
+    let to = scratch("replace");
+    std::os::unix::fs::symlink(elsewhere.join("keep"), to.join("f")).unwrap();
+    let bytes = stream(|b| entry(b, "f", EntryType::Regular, None, 0o644, b"from the stream"));
+    unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
+    assert_eq!(fs::read_to_string(elsewhere.join("keep")).unwrap(), "as it was");
+    assert!(fs::symlink_metadata(to.join("f")).unwrap().is_file());
+    assert_eq!(fs::read_to_string(to.join("f")).unwrap(), "from the stream");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_with_the_mode_zero_stays_open_to_its_owner_and_takes_its_files() {
+    let bytes = stream(|b| {
+        entry(b, "closed/", EntryType::Directory, None, 0o000, b"");
+        entry(b, "closed/file", EntryType::Regular, None, 0o644, b"in a closed folder");
+    });
+    let to = scratch("closed");
+    unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
+    assert_eq!(mode_of(&to.join("closed")) & 0o700, 0o700);
+    assert_eq!(fs::read_to_string(to.join("closed/file")).unwrap(), "in a closed folder");
+}
+
+#[test]
+fn a_stream_that_ends_inside_a_file_is_an_error_and_a_file_before_it_stays() {
+    let bytes = stream(|b| {
+        entry(b, "first", EntryType::Regular, None, 0o644, b"whole");
+        entry(b, "second", EntryType::Regular, None, 0o644, &[7u8; 4000]);
+    });
+    let cut = &bytes[..1024 + 512 + 100];
+    let to = scratch("cut");
+    let error = unpack(cut, &to, 0o022, Limits::default()).unwrap_err();
+    assert!(error.contains("second") || error.contains("cut or damaged"), "{error}");
+    assert_eq!(fs::read_to_string(to.join("first")).unwrap(), "whole");
+}
+
+#[test]
+fn the_text_of_a_link_is_judged_against_the_folder_of_the_link() {
+    for (path, target) in [("l", ".."), ("l", "../x"), ("a/l", "../../x"), ("l", "a/.."), ("l", "a/../.."), ("a/l", "b/../../..")] {
+        assert!(!link_stays_inside(path, target), "{path} -> {target}");
+    }
+    for (path, target) in [("l", "a"), ("l", "./a"), ("a/l", "../a"), ("a/b/l", "../../x/y"), ("a/b/l", ".."), ("l", "a/b/c"), ("a/l", "b//c")] {
+        assert!(link_stays_inside(path, target), "{path} -> {target}");
+    }
+}
