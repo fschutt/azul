@@ -1111,17 +1111,9 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
 pub(crate) fn log_event(config: &Config, event: &str, crate_name: &str, took_ms: u128, note: &str) {
     let now_ms = crate::clock::now_ms();
     let note: String = note.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
-    if let Some(parent) = config.log.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if fs::metadata(&config.log).is_ok_and(|m| m.len() > MOST_LOG_BYTES) {
-        let _ = fs::rename(&config.log, config.log.with_extension("log.1"));
-    }
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&config.log) {
-        // one write for the whole line: compiles that end together must not cut each other's lines
-        let line = format!("{now_ms}\t{event}\t{crate_name}\t{took_ms}\t{note}\n");
-        let _ = file.write_all(line.as_bytes());
-    }
+    // one write for the whole line: compiles that end together keep each other's lines whole
+    let line = format!("{now_ms}\t{event}\t{crate_name}\t{took_ms}\t{note}\n");
+    crate::fsio::append_rotating(&config.log, &line, MOST_LOG_BYTES);
 }
 
 /// Whether this hit is one of the sampled: one of `every`, by the key and the clock.

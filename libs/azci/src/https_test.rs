@@ -2,6 +2,7 @@ use super::*;
 use crate::scratch::Scratch;
 
 use std::{
+    fs,
     io::{Read, Write},
     net::TcpListener,
     path::Path,

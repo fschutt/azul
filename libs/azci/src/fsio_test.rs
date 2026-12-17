@@ -199,3 +199,36 @@ fn a_field_is_the_text_after_the_equals_sign_of_the_first_line_that_names_the_ke
     assert_eq!(field(text, "bo"), None);
     assert_eq!(field("", "boot"), None);
 }
+
+#[test]
+fn a_log_over_its_limit_moves_to_a_second_file_and_a_new_log_starts() {
+    let dir = folder("rotate");
+    let log = dir.join("events.log");
+    for n in 0..25 {
+        append_rotating(&log, &format!("line {n:02}\n"), 100);
+    }
+    let first = fs::read_to_string(dir.join("events.log.1")).unwrap();
+    let second = fs::read_to_string(&log).unwrap();
+    assert!(first.starts_with("line 00\n") && second.ends_with("line 24\n"), "{first:?} {second:?}");
+    assert_eq!(first.lines().count() + second.lines().count(), 25);
+    assert!(second.len() <= 100 + 8 && first.len() > 100, "{} {}", first.len(), second.len());
+}
+
+#[test]
+fn eight_writers_that_see_the_log_over_the_limit_together_move_the_older_log_once() {
+    let dir = folder("rotate-together");
+    let log = dir.join("events.log");
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let log = &log;
+            scope.spawn(move || {
+                for n in 0..20 {
+                    append_rotating(log, &format!("w{writer} line {n:02}....\n"), 1500);
+                }
+            });
+        }
+    });
+    let first = fs::read_to_string(dir.join("events.log.1")).unwrap();
+    let second = fs::read_to_string(&log).unwrap();
+    assert_eq!(first.lines().count() + second.lines().count(), 160, "every line is in one of the two logs");
+}

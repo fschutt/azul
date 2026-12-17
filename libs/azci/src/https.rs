@@ -4,8 +4,6 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    io::Write,
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -258,15 +256,7 @@ impl Client {
             ms(total),
             call.method
         );
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if fs::metadata(path).is_ok_and(|m| m.len() > MOST_LOG_BYTES) {
-            let _ = fs::rename(path, path.with_extension("log.1"));
-        }
-        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = file.write_all(line.as_bytes());
-        }
+        crate::fsio::append_rotating(path, &line, MOST_LOG_BYTES);
     }
 }
 

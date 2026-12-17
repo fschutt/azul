@@ -86,6 +86,28 @@ pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Resul
     work()
 }
 
+/// Appends `line` (with its line break) to the log at `path`, in one write, so that processes that log together keep each other's lines
+/// whole. A log over `most` bytes is moved to `<name>.1` first. Processes that find the log over the limit at the same time take turns on
+/// the lock `<name>.lock`, and the second one finds the new small log and leaves it: the log is moved once.
+pub fn append_rotating(path: &Path, line: &str, most: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let over = || fs::metadata(path).is_ok_and(|m| m.len() > most);
+    if over() {
+        let moved = path.with_file_name(format!("{}.1", name_of(path, "log")));
+        let _ = locked(path, || {
+            if over() {
+                fs::rename(path, &moved).map_err(|e| io_error(path, &e))?;
+            }
+            Ok(())
+        });
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 /// The part file of `file`: a name of this thread alone, so that each of two threads that write one file keeps its own part.
 fn part_of(file: &Path) -> PathBuf {
     let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
