@@ -837,6 +837,10 @@ fn go_param_name(field: &str) -> String {
         Some(c) => c.to_lowercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     };
+    if lower.starts_with(|c: char| c.is_ascii_digit()) {
+        // Tuple-struct fields are named `0`, `1`, ... in api.json.
+        return format!("f{lower}");
+    }
     sanitize_identifier(&lower)
 }
 
