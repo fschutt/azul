@@ -126,7 +126,7 @@ pub struct Layout {
     pub column_bands: i32,
 }
 
-/// The bands that hold `extent` (the sheet's last used row and column) and every chart's frame.
+/// The bands that hold `extent` (the sheet's last used row and column) and the top left corner of every chart's frame.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
 pub fn layout(extent: (i32, i32), charts: &[&ChartSpec]) -> Layout {
@@ -134,10 +134,11 @@ pub fn layout(extent: (i32, i32), charts: &[&ChartSpec]) -> Layout {
     let mut last_row = extent.0.max(1);
     let mut last_column = extent.1.max(1);
     for chart in charts {
-        let (x, y, w, h) = plane_rect(chart);
-        // the cell the frame's far corner lies in
-        last_row = last_row.max(((y + h) / ROW_PX).ceil() as i32);
-        last_column = last_column.max(((x + w) / COLUMN_PX).ceil() as i32);
+        let (x, y, _, _) = plane_rect(chart);
+        // the cell the frame's top left corner lies in: a chart stands on the page of that corner ([`frame_of`]) and is held inside the
+        // margins of it, so its far corner asks for no page of its own
+        last_row = last_row.max((y / ROW_PX).floor() as i32 + 1);
+        last_column = last_column.max((x / COLUMN_PX).floor() as i32 + 1);
     }
     let row_bands = ((last_row + rows - 1) / rows).clamp(1, MAX_PAGES);
     let column_bands = ((last_column + columns - 1) / columns).clamp(1, (MAX_PAGES / row_bands).max(1));

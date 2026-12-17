@@ -40,7 +40,24 @@ fn a_sheet_past_the_most_pages_is_cut_off_at_the_last() {
 fn a_chart_below_the_data_gets_the_pages_it_needs() {
     let low = ChartSpec { page_height: 300, ..chart_at(70, 2) };
     let l = layout((10, 3), &[&low]);
-    assert_eq!(l.row_bands, 4, "a chart reaching row 82 needs a fourth band of rows");
+    assert_eq!(l.row_bands, 3, "a chart that starts in row 71 needs the third band of rows");
+    let (page, frame) = frame_of(&low, &l);
+    assert_eq!(page, 2);
+    assert!(frame.y + frame.height <= PAGE_HEIGHT - MARGIN + 0.01, "its frame is held inside the margins of that page");
+}
+
+#[test]
+fn a_chart_held_inside_its_page_adds_no_blank_page() {
+    // 240 px high from row 19 on: it ends below the 27 rows of the cells, but the page holds it inside its margins
+    let low = chart_at(18, 2);
+    let l = layout((10, 3), &[&low]);
+    assert_eq!(l.count(), 1, "a held chart on a one-page sheet leaves one page");
+    assert_eq!(frame_of(&low, &l).0, 0);
+    // 360 px wide from column 9 on: past the 10 columns of the cells, inside the margins of the page
+    let right = chart_at(3, 8);
+    let l = layout((10, 3), &[&right]);
+    assert_eq!(l.count(), 1);
+    assert_eq!(frame_of(&right, &l).0, 0);
 }
 
 #[test]
