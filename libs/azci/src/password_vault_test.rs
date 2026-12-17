@@ -14,6 +14,11 @@ fn the_vault_opens_with_the_password_and_holds_the_secrets() {
     ];
     let path = write(&folder, &secrets, "a master password").expect("written");
     let bytes = fs::read(&path).expect("read");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     assert!(!bytes.windows(9).any(|w| w == b"the token"));
     let (_, vault) = file::unlock(&bytes, Unlock::Password("a master password"), &Limits::standard())
         .expect("unlocked");

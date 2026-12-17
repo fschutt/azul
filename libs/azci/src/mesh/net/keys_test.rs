@@ -43,6 +43,17 @@ fn the_owner_key_is_a_file_of_its_own() {
 }
 
 #[test]
+fn the_key_files_of_the_mesh_name_themselves_in_an_error() {
+    let identity = Identity::generate().unwrap();
+    let owner = Owner::generate().unwrap();
+    assert_eq!(Identity::parse(&identity.to_text()).unwrap().id_hex(), identity.id_hex());
+    assert!(Owner::parse(&identity.to_text()).err().unwrap().starts_with("the owner key file is not of a version"));
+    assert!(Identity::parse(&owner.to_text()).err().unwrap().starts_with("the key file is not of a version"));
+    let bare: String = identity.to_text().lines().filter(|l| !l.starts_with("iroh=")).map(|l| format!("{l}\n")).collect();
+    assert_eq!(Identity::parse(&bare).err().unwrap(), "the key file has no iroh key");
+}
+
+#[test]
 fn a_damaged_key_file_is_an_error_not_a_crash() {
     assert!(Identity::parse("").is_err());
     assert!(Identity::parse("azci-node-key 1\nsuite=3\niroh=zz\nsign=00\n").is_err());

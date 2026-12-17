@@ -622,6 +622,22 @@ fn the_key_file_of_this_machine_signs_and_is_never_made_by_a_read() {
 }
 
 #[test]
+fn a_key_file_is_read_by_its_header_and_each_fault_is_named_with_the_name_of_the_file() {
+    let key = Signing::generate().unwrap();
+    let sign = encode_hex(&key.keys.to_bytes());
+    let good = format!("{NODE_KEY_HEADER}\nsuite=3\niroh=ignored\nsign={sign}\n");
+    assert_eq!(parse_key_file(&good, NODE_KEY_HEADER, "the key file").unwrap().to_bytes(), key.keys.to_bytes());
+    assert_eq!(parse_node_key(&good).unwrap().key_id(), key.key_id());
+    let read = |text: &str| parse_key_file(text, "azci-owner-key 1", "the owner key file").unwrap_err();
+    assert_eq!(read(&good), "the owner key file is not of a version this AzCI reads (azci-owner-key 1)");
+    assert_eq!(read("azci-owner-key 1\nsign=00\n"), "the owner key file has no suite");
+    assert_eq!(read("azci-owner-key 1\nsuite=3\n"), "the owner key file has no signing key");
+    assert_eq!(read(&format!("azci-owner-key 1\nsuite=3\nsign={}\n", "a".repeat(MOST_KEY_FILE_BYTES * 2 + 1))), "the signing key is longer than any key");
+    assert_eq!(read("azci-owner-key 1\nsuite=3\nsign=zz\n"), "the signing key is not hex");
+    assert!(read("azci-owner-key 1\nsuite=3\nsign=00\n").starts_with("the signing key is not one: "));
+}
+
+#[test]
 fn save_signs_the_entry_with_the_key_of_the_machine_and_a_reader_in_the_pool_accepts_it() {
     let w = world("save", 0);
     let dir = folder("save");

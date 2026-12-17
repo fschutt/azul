@@ -27,6 +27,7 @@ use azul_crypto::{
 };
 use iroh::{EndpointId, SecretKey};
 
+use crate::cache_trust::{parse_key_file, NODE_KEY_HEADER};
 use crate::clock::now_s;
 use crate::fsio::read_capped;
 
@@ -48,6 +49,8 @@ pub const DOMAIN_LEAVE: &str = "azci-mesh-leave-v1";
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
 /// The largest bundle of public keys read from a peer or a file, in bytes.
 pub const MAX_KEYS_BYTES: usize = 16 << 10;
+/// The first line of an `owner.key` file.
+const OWNER_KEY_HEADER: &str = "azci-owner-key 1";
 /// The largest signature set read from a peer, in bytes.
 pub const MAX_SIG_BYTES: usize = 32 << 10;
 
@@ -79,7 +82,7 @@ impl Identity {
 
     pub fn to_text(&self) -> String {
         format!(
-            "azci-node-key 1\nsuite={}\niroh={}\nsign={}\n",
+            "{NODE_KEY_HEADER}\nsuite={}\niroh={}\nsign={}\n",
             self.signing.suite().0,
             hex(&self.secret.to_bytes()),
             hex(&self.signing.to_bytes())
@@ -87,23 +90,9 @@ impl Identity {
     }
 
     pub fn parse(text: &str) -> Result<Identity, String> {
-        let mut lines = text.lines();
-        if lines.next().map(str::trim) != Some("azci-node-key 1") {
-            return Err("the key file is not of a version this AzCI reads (azci-node-key 1)".to_string());
-        }
-        let (mut suite, mut iroh, mut sign) = (None, None, None);
-        for line in lines {
-            match line.split_once('=') {
-                Some(("suite", v)) => suite = v.trim().parse::<u16>().ok(),
-                Some(("iroh", v)) => iroh = Some(v.trim().to_string()),
-                Some(("sign", v)) => sign = Some(v.trim().to_string()),
-                _ => {}
-            }
-        }
-        let suite = SuiteId(suite.ok_or("the key file has no suite")?);
-        let seed = unhex32(&iroh.ok_or("the key file has no iroh key")?)?;
-        let sign = unhex(&sign.ok_or("the key file has no signing key")?, MAX_KEYS_BYTES)?;
-        let signing = SigningKeys::from_bytes(suite, &sign).map_err(s)?;
+        let signing = parse_key_file(text, NODE_KEY_HEADER, "the key file")?;
+        let iroh = text.lines().find_map(|line| line.strip_prefix("iroh=")).ok_or("the key file has no iroh key")?;
+        let seed = unhex32(iroh.trim())?;
         let verify = signing.verify_keys();
         Ok(Identity { secret: SecretKey::from_bytes(&seed), signing, verify })
     }
@@ -155,25 +144,11 @@ impl Owner {
     }
 
     pub fn to_text(&self) -> String {
-        format!("azci-owner-key 1\nsuite={}\nsign={}\n", self.signing.suite().0, hex(&self.signing.to_bytes()))
+        format!("{OWNER_KEY_HEADER}\nsuite={}\nsign={}\n", self.signing.suite().0, hex(&self.signing.to_bytes()))
     }
 
     pub fn parse(text: &str) -> Result<Owner, String> {
-        let mut lines = text.lines();
-        if lines.next().map(str::trim) != Some("azci-owner-key 1") {
-            return Err("the owner key file is not of a version this AzCI reads (azci-owner-key 1)".to_string());
-        }
-        let (mut suite, mut sign) = (None, None);
-        for line in lines {
-            match line.split_once('=') {
-                Some(("suite", v)) => suite = v.trim().parse::<u16>().ok(),
-                Some(("sign", v)) => sign = Some(v.trim().to_string()),
-                _ => {}
-            }
-        }
-        let suite = SuiteId(suite.ok_or("the owner key file has no suite")?);
-        let sign = unhex(&sign.ok_or("the owner key file has no signing key")?, MAX_KEYS_BYTES)?;
-        let signing = SigningKeys::from_bytes(suite, &sign).map_err(s)?;
+        let signing = parse_key_file(text, OWNER_KEY_HEADER, "the owner key file")?;
         let verify = signing.verify_keys();
         Ok(Owner { signing, verify })
     }

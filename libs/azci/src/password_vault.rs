@@ -65,12 +65,7 @@ pub fn write(
     let (bytes, _) = file::create(spec, &vault, &Limits::standard()).map_err(|e| e.to_string())?;
     fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let path = folder.join(format!("{}{SUFFIX}", vault.id));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&path)
+    crate::private::create_new(&path)
         .and_then(|mut file| file.write_all(&bytes))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)

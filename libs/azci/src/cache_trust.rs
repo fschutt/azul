@@ -213,12 +213,16 @@ pub fn node_key_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     home.map(|h| h.join("node.key"))
 }
 
-/// The key of a `node.key` file: the lines `suite=` and `sign=`. The file is the one the mesh writes, with more lines the
-/// cache has no use for.
-pub fn parse_node_key(text: &str) -> Result<Signing, String> {
+/// The first line of a `node.key` file.
+pub const NODE_KEY_HEADER: &str = "azci-node-key 1";
+
+/// The signing key of a key file: the first line is `header`, then the lines `suite=` and `sign=`; other lines (the secret of the id on
+/// the network, `iroh=`) are the business of the mesh. `what` names the file in an error. The cache reads `node.key` through it and the
+/// mesh reads `node.key` and `owner.key` through it.
+pub fn parse_key_file(text: &str, header: &str, what: &str) -> Result<SigningKeys, String> {
     let mut lines = text.lines();
-    if lines.next().map(str::trim) != Some("azci-node-key 1") {
-        return Err("the key file is not of a version this AzCI reads (azci-node-key 1)".to_string());
+    if lines.next().map(str::trim) != Some(header) {
+        return Err(format!("{what} is not of a version this AzCI reads ({header})"));
     }
     let (mut suite, mut sign) = (None, None);
     for line in lines {
@@ -228,13 +232,18 @@ pub fn parse_node_key(text: &str) -> Result<Signing, String> {
             _ => {}
         }
     }
-    let suite = SuiteId(suite.ok_or("the key file has no suite")?);
-    let sign = sign.ok_or("the key file has no signing key")?;
+    let suite = SuiteId(suite.ok_or_else(|| format!("{what} has no suite"))?);
+    let sign = sign.ok_or_else(|| format!("{what} has no signing key"))?;
     if sign.len() > MOST_KEY_FILE_BYTES * 2 {
         return Err("the signing key is longer than any key".to_string());
     }
     let bytes = decode_hex(&sign).ok_or("the signing key is not hex")?;
-    Signing::new(SigningKeys::from_bytes(suite, &bytes).map_err(|e| format!("the signing key is not one: {e:?}"))?)
+    SigningKeys::from_bytes(suite, &bytes).map_err(|e| format!("the signing key is not one: {e:?}"))
+}
+
+/// The key of a `node.key` file, for the cache.
+pub fn parse_node_key(text: &str) -> Result<Signing, String> {
+    Signing::new(parse_key_file(text, NODE_KEY_HEADER, "the key file")?)
 }
 
 /// The key in `path`; `None` when there is no such file (a machine that never made one signs no entry).
@@ -263,18 +272,11 @@ pub fn create_node_key(path: &Path) -> Result<Signing, String> {
     let signing = Signing::generate()?;
     let mut seed = [0u8; 32];
     azul_crypto::Rng::fill(&mut OsRng, &mut seed).map_err(|_| "the system gave no randomness".to_string())?;
-    let text = format!("azci-node-key 1\nsuite={}\niroh={}\nsign={}\n", SUITE.0, encode_hex(&seed), encode_hex(&signing.keys.to_bytes()));
+    let text = format!("{NODE_KEY_HEADER}\nsuite={}\niroh={}\nsign={}\n", SUITE.0, encode_hex(&seed), encode_hex(&signing.keys.to_bytes()));
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = crate::private::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(signing)
 }
