@@ -95,3 +95,20 @@ fn a_table_with_many_columns_is_cut_at_the_limit() {
     let columns: Vec<String> = (0..20).map(|n| format!("c{n} TEXT")).collect();
     assert!(rebuilt("t", &format!("CREATE TABLE t ({})", columns.join(", "))).is_some());
 }
+
+#[test]
+fn a_number_has_one_sign_and_at_most_one_point_and_the_other_shapes_end_the_read() {
+    for fine in ["0", "12", "-3", "+5", "1.5", "-0.25", ".5"] {
+        assert_eq!(words(fine), Some(vec![Word::Number(fine.to_string())]), "{fine}");
+    }
+    for bad in ["--1", "+-1", "1.2.3", "1.", "-", "+", ".", "-.", "1-2", "1+2", "..5", "1..5"] {
+        assert_eq!(words(bad), None, "{bad}");
+    }
+    // a word with letters is a name
+    assert_eq!(words("abc_1"), Some(vec![Word::Name("abc_1".to_string())]));
+    assert_eq!(words("1abc"), Some(vec![Word::Name("1abc".to_string())]));
+    for bad in ["create table t (a integer default --1)", "create table t (a integer default 1.2.3)"] {
+        assert_eq!(rebuilt("t", bad), None, "{bad}");
+    }
+    assert!(rebuilt("t", "create table t (a integer default -1, b integer default 15)").is_some());
+}

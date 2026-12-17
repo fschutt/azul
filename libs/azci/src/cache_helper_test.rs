@@ -502,6 +502,11 @@ fn a_request_goes_to_the_host_of_the_cache_only() {
     assert!(is_below(below, "https://cache.example/team/a/v2/pool-list"));
     assert!(is_below("https://cache.example/team/a/", "https://cache.example/team/a/v2"));
     assert!(!is_below(below, "https://cache.example/team/ab"));
+    // a path that climbs out of the base on the server is another address, whatever the spelling
+    for climbing in ["/team/a/../b", "/team/a/%2e%2e/b", "/team/a/%2E%2e/b", "/team/a/.%2e/b", "/team/a/..", "/team/a/..%2fb", "/team/a%2f..%2fb", "/team/a/b%5cc"] {
+        assert!(!is_below(below, &format!("https://cache.example{climbing}")), "{climbing}");
+    }
+    assert!(is_below(below, "https://cache.example/team/a/b.c/..d/e?x=../y"), "dots inside a name and in a query are plain text");
     assert!(!is_below(below, "https://cache.example/team"));
     assert!(!is_below(below, "https://cache.example/"));
     // a user part makes another address, also when the cache itself is named with one

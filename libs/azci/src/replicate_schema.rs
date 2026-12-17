@@ -68,9 +68,7 @@ fn words(text: &str) -> Option<Vec<Word>> {
             c if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' || c == '+' => {
                 let end = (at..chars.len()).find(|&i| !(chars[i].is_ascii_alphanumeric() || "_.-+".contains(chars[i]))).unwrap_or(chars.len());
                 let word: String = chars[at..end].iter().collect();
-                let number = word.trim_start_matches(['+', '-']);
-                let is_number = !number.is_empty() && number.chars().all(|k| k.is_ascii_digit() || k == '.') && number.chars().any(|k| k.is_ascii_digit());
-                if is_number {
+                if is_number(&word) {
                     found.push(Word::Number(word));
                 } else if word.chars().all(|k| k.is_ascii_alphanumeric() || k == '_') {
                     found.push(Word::Name(word));
@@ -83,6 +81,16 @@ fn words(text: &str) -> Option<Vec<Word>> {
         }
     }
     Some(found)
+}
+
+/// A number of the shapes that the schema text allows (an exponent is left out): an optional sign, digits, and a point with digits behind it (`-3`, `1.5`, `.5`).
+fn is_number(word: &str) -> bool {
+    let rest = word.strip_prefix(['+', '-']).unwrap_or(word);
+    let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    match rest.split_once('.') {
+        Some((whole, fraction)) => (whole.is_empty() || digits(whole)) && digits(fraction),
+        None => digits(rest),
+    }
 }
 
 /// A name of a table or a column: one or more letters, digits or underscores, and only those.

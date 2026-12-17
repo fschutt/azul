@@ -80,15 +80,20 @@ static LEAST_SERIAL: Option<&str> = option_env!("AZCI_POOL_LEAST_SERIAL");
 /// A pool list issued longer ago than this many days is shown with its age.
 pub const OLD_POOL_DAYS: u64 = 30;
 
-/// The number in `text` (`AZCI_POOL_LEAST_SERIAL`); an absent or odd text gives 0.
-fn least_serial_from(text: Option<&str>) -> u64 {
-    text.and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0)
+/// The number in `text` (`AZCI_POOL_LEAST_SERIAL`); an absent or empty text gives 0, and a text that holds other characters than digits gives the reason.
+fn least_serial_from(text: Option<&str>) -> Result<u64, String> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(0) };
+    text.parse::<u64>().map_err(|_| format!("the lowest serial of this build is {text:?}, a count in digits is expected: the floor is the serial seen on this machine"))
 }
 
 /// The serial under which a pool list is refused: the highest serial seen on this machine, or the lowest serial of this build when
-/// that is higher.
+/// that is higher. A damaged text of the build says so on the error output, and the floor is the serial seen.
 pub fn serial_floor(seen: u64) -> u64 {
-    seen.max(least_serial_from(LEAST_SERIAL))
+    let least = least_serial_from(LEAST_SERIAL).unwrap_or_else(|why| {
+        eprintln!("AzCI: {why}");
+        0
+    });
+    seen.max(least)
 }
 
 fn label(what: &str, suite: u16) -> String {

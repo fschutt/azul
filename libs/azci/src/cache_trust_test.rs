@@ -487,12 +487,14 @@ fn a_serial_that_cannot_be_kept_is_an_error_and_not_a_list_that_is_taken() {
 }
 
 #[test]
-fn the_lowest_serial_of_a_build_is_a_number_or_zero() {
-    assert_eq!(least_serial_from(None), 0);
-    assert_eq!(least_serial_from(Some("5")), 5);
-    assert_eq!(least_serial_from(Some(" 7\n")), 7);
-    for bad in ["", "x", "-1", "5 6", "1.5"] {
-        assert_eq!(least_serial_from(Some(bad)), 0, "{bad}");
+fn the_lowest_serial_of_a_build_is_a_number_or_zero_and_a_damaged_text_gives_its_reason() {
+    assert_eq!(least_serial_from(None), Ok(0));
+    assert_eq!(least_serial_from(Some("")), Ok(0));
+    assert_eq!(least_serial_from(Some("5")), Ok(5));
+    assert_eq!(least_serial_from(Some(" 7\n")), Ok(7));
+    for bad in ["x", "-1", "5 6", "1.5"] {
+        let why = least_serial_from(Some(bad)).unwrap_err();
+        assert!(why.contains(&format!("{bad:?}")) && why.contains("a count in digits"), "{why}");
     }
     // the floor is at least what this machine has seen
     assert_eq!(serial_floor(u64::MAX), u64::MAX);

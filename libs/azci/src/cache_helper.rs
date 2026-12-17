@@ -332,7 +332,8 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
 
 /// Is `url` the address `base` or an address below it? The scheme and the host are compared as a whole, so
 /// `https://cache.example.evil/` is another host than `https://cache.example`, and the path continues at a slash (`/v2` holds
-/// `/v2/pool-list`, and `/v2x` is another path). A user part, a backslash, a space or a control character is refused.
+/// `/v2/pool-list`, and `/v2x` is another path). A user part, a backslash, a space, a control character, a dot segment (`..`, `%2e%2e`) and
+/// an encoded slash or backslash (`%2f`, `%5c`) in the path are refused.
 fn is_below(base: &str, url: &str) -> bool {
     fn origin_and_path(address: &str) -> Option<(&str, &str)> {
         if address.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
@@ -342,6 +343,12 @@ fn is_below(base: &str, url: &str) -> bool {
         let end = after.find(['/', '?', '#']).unwrap_or(after.len());
         let host = &after[..end];
         if scheme.is_empty() || host.is_empty() || host.contains('@') {
+            return None;
+        }
+        // a dot segment (plain or percent-encoded) or an encoded slash in the path may lead out of the base on the server
+        let path = &after[end..];
+        let path = path[..path.find(['?', '#']).unwrap_or(path.len())].to_ascii_lowercase();
+        if path.contains("%2f") || path.contains("%5c") || path.split('/').any(|part| matches!(part, ".." | "%2e%2e" | ".%2e" | "%2e.")) {
             return None;
         }
         Some((&address[..scheme.len() + 3 + end], &after[end..]))
