@@ -1,7 +1,7 @@
 # The pages of the products, from doc/product_pages.toml, doc/page_headlines.toml and doc/page_cta.toml.
 # `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
-pp-ci-title = WASM CI - { -azlin }
+pp-ci-title = WASM-CI - { -azlin }
 pp-ci-intro = Bauen und testen Sie auf Servern, Rechnern und Telefonen, die Sie schon besitzen. Cloud-Runner springen nur ein, wenn es eng wird.
 pp-ci-btn-1 = { -azlin } CI herunterladen
 pp-ci-btn-2 = Dokumentation
@@ -18,10 +18,10 @@ pp-ci-f5-text = Ein Coding-Agent startet Jobs mit denselben Befehlen. Er bekommt
 pp-ci-f6-name = Mit AzDrive verbunden
 pp-ci-f6-text = Die Protokolle und Dateien jedes Laufs liegen verschlüsselt in Ihrem AzDrive. Ihr Team öffnet sie dort.
 pp-ci-f6-alt = Die Actions-Seite eines Repositorys auf einem Desktop und auf einem Telefon: die Workflow-Läufe, die Jobs des neuesten Laufs und das Protokoll eines Jobs.
-pp-storage-title = Storage Server - { -azlin }
-pp-sdk-title = Sync SDK - { -azlin }
+pp-storage-title = Speicherserver - { -azlin }
+pp-sdk-title = Sync-SDK - { -azlin }
 pp-sdk-intro = Fügen Sie Ihrer App verschlüsselte Backups und die Dateisynchronisierung über mehrere Geräte aus einer einzigen C-Bibliothek hinzu, mit Pauschalpreis-Speicher dahinter.
-pp-pages-title = ShareDot Pages - { -azlin }
+pp-pages-title = ShareDot Seiten - { -azlin }
 pp-pages-intro = Legen Sie statische Dateien oder eine clientseitige WebAssembly-App in AzDrive ab, um live zu gehen, ohne dass ein Server Ihren Code ausführt.
 pp-pages-btn-1 = Page Proxy herunterladen
 pp-pages-btn-2 = Dokumentation
@@ -95,7 +95,7 @@ pp-storage-f14-name = Ein eigenes Cloud-Speichergeschäft betreiben
 pp-storage-f14-text = Bieten Sie Laufwerke an, die von den Nutzern verschlüsselt werden, auf Ihrer Hardware. Behalten Sie aktive Laufwerke, Anmeldungen, Kündigungen und offene Verbindungen im Blick.
 pp-storage-f14-alt = AzCtl, Seite „Connections“: aktive Laufwerke, Anmeldungen, Kündigungen, verbundene Geräte und der Laufwerkspool.
 pp-storage-f15-name = Einen Cluster testen, bevor Hardware gekauft wird
-pp-storage-f15-text = Betreiben Sie einen Test-Cluster mit mehreren Knoten lokal. Verbinden Sie AzDrive oder das Sync SDK, um verschlüsselte Uploads zu testen.
+pp-storage-f15-text = Betreiben Sie einen Test-Cluster mit mehreren Knoten lokal. Verbinden Sie AzDrive oder das Sync-SDK, um verschlüsselte Uploads zu testen.
 pp-storage-f15-alt = Fenster des lokalen Test-Clusters mit den laufenden Komponenten und Schaltflächen für die Prüfung und den Start von AzDrive.
 pp-sdk-btn-1 = Dokumentation
 pp-sdk-price-label = Tarife und Preise von storage.azlin.io
