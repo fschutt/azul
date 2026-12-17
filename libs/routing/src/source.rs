@@ -187,10 +187,7 @@ fn tile_of_file(root: &Path, path: &Path) -> Option<TileId> {
 /// Writes a cache file. A cache that cannot be written is only slower: the
 /// route goes on.
 fn store(path: &Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, bytes);
+    let _ = crate::private_fs::write(path, bytes);
 }
 
 /// When a cache file was written, which is when its tile was fetched.
