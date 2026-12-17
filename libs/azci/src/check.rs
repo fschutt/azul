@@ -470,13 +470,24 @@ pub fn reason_of(verdict: Verdict, what: &str, note: &str) -> Option<Reason> {
     let text = format!("{what} {note}").to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     match verdict {
-        Verdict::Native if has(&[kvm::MARK, native_linux::NOTE_MARK]) => Some(Reason::Kernel),
+        Verdict::Native if has(&[kvm::MARK, native_linux::NOTE_MARK, GEM_INSTALL_MARK]) => Some(Reason::Kernel),
         Verdict::Native if has(&GRAPHICS_WORDS) => Some(Reason::Graphics),
         Verdict::Native => Some(Reason::OsSdk),
         Verdict::Missing if has(&OS_SDK_NOTES) => Some(Reason::OsSdk),
         Verdict::Missing if has(&KERNEL_NOTES) => Some(Reason::Kernel),
         _ => None,
     }
+}
+
+/// The words of the finding of `gem install` that say the step needs sockets, a feature of the kernel.
+static GEM_INSTALL_MARK: &str = "needs a ruby with sockets";
+/// The one line for a `gem install` step: the ruby of the tool store runs in WASM; fetching a gem takes a socket, so the step runs on a
+/// native node.
+pub static GEM_INSTALL_NOTE: &str = "gem install needs a ruby with sockets; this step runs on the native lane";
+
+/// Whether a command is `gem install ...`: the first argument that begins with a character other than a dash is `install`.
+fn is_gem_install(command: &Command) -> bool {
+    base(&command.program) == "gem" && command.args.iter().find(|word| !word.starts_with('-')).is_some_and(|word| word == "install")
 }
 
 /// Words of a native finding that say it needs a display or a browser.
@@ -505,6 +516,7 @@ pub fn reason_of_program(program: &str) -> Option<(Reason, String)> {
 pub fn reason_of_command(command: &Command) -> Option<(Reason, String)> {
     match kvm::needs(command).into_iter().next() {
         Some(found) => Some((Reason::Kernel, found.note)),
+        None if is_gem_install(command) => Some((Reason::Kernel, GEM_INSTALL_NOTE.to_string())),
         None => reason_of_program(&command.program),
     }
 }
@@ -1011,6 +1023,10 @@ impl Checker<'_> {
                     explained |= found.replaces && found.program == name;
                     let verdict = if found.want == kvm::Want::Kvm { Verdict::Native } else { Verdict::Missing };
                     self.add(site, Need::Program, &found.program, verdict, found.note);
+                }
+                if is_gem_install(command) {
+                    explained = true;
+                    self.add(site, Need::Program, name, Verdict::Native, GEM_INSTALL_NOTE.to_string());
                 }
                 if name == "cargo" {
                     self.cargo(site, command);

@@ -107,6 +107,28 @@ fn luajit_and_gpg_are_provided_for_the_calls_their_tools_take_and_missing_for_ot
 }
 
 #[test]
+fn a_gem_install_step_is_one_line_that_sends_the_step_to_the_native_lane() {
+    let report = of("      - run: ruby -v\n      - run: gem install azul --source https://rubygems.example/\n      - run: gem build azul.gemspec\n");
+    let line = "gem install needs a ruby with sockets; this step runs on the native lane";
+    let of_step = |step: usize| report.findings.iter().filter(|f| f.step == Some(step)).collect::<Vec<_>>();
+    assert_eq!(of_step(1).len(), 1, "{:?}", report.findings);
+    let found = of_step(1)[0];
+    assert_eq!((found.what.as_str(), found.verdict, found.note.as_str()), ("gem", Verdict::Native, line));
+    assert_eq!(found.reason, Some(Reason::Kernel));
+    let steps = &report.steps_wasm["a"];
+    assert_eq!(steps.iter().map(|s| s.wasm).collect::<Vec<_>>(), vec![Wasm::Yes, Wasm::Native, Wasm::Yes]);
+    assert_eq!(steps[1].why, format!("gem: {line}"));
+    assert_eq!(of_step(2)[0].verdict, Verdict::Ok);
+    assert_eq!(report.jobs["a"], Verdict::Native);
+    // the lane of a step that runs reads the same command: the reason is the kernel
+    let reason = |script: &str| shell::commands(script, Shell::Bash).iter().find_map(reason_of_command);
+    assert_eq!(reason("gem install --user-install azul"), Some((Reason::Kernel, line.to_string())));
+    assert_eq!(reason("gem build azul.gemspec"), None);
+    // the row of the tool ruby is unchanged
+    assert_eq!(finding(&of("      - run: ruby -e 1\n"), "ruby").verdict, Verdict::Ok);
+}
+
+#[test]
 fn a_program_nobody_knows_is_missing() {
     let report = of("      - run: frobnicate --now\n");
     assert_eq!(finding(&report, "frobnicate").verdict, Verdict::Missing);
