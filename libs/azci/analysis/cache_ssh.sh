@@ -26,7 +26,9 @@ mkdir -p "$OUT" "$W"
 HERE="$PWD"
 T=$'\t'
 
-cargo build --profile e2e-dll -p azlin-azci --no-default-features 2>&1 | tail -2
+# the nodes take the program with the record that the release key signed: AzCI holds the public half of a test key made for this run
+bash libs/azci/release-record.sh key "$W/release-key" || { echo "SSH refuses: the test release key failed"; exit 1; }
+AZCI_RELEASE_PUBLIC_KEY="$(cat "$W/release-key/release.pub")" cargo build --profile e2e-dll -p azlin-azci --no-default-features 2>&1 | tail -2
 AZCI="$HERE/target/e2e-dll/azci"
 [ -x "$AZCI" ] || { echo "no $AZCI"; exit 1; }
 
@@ -42,8 +44,11 @@ CA="$W/cache-a"; CB="$W/cache-b"; CC="$W/cache-c"; CL="$W/cache-l0"
 mkdir -p "$CA" "$CB" "$CC" "$CL"
 sudo /usr/sbin/sshd -p 2201 -o "SetEnv AZCI_CACHE_DIR=$CA"
 sudo /usr/sbin/sshd -p 2202 -o "SetEnv AZCI_CACHE_DIR=$CB"
-"$AZCI" node add "$(id -un)@127.0.0.1:2201" --key "$W/key" --name a --binary "$AZCI" > "$W/node-a.log" 2>&1
-"$AZCI" node add "$(id -un)@127.0.0.1:2202" --key "$W/key" --name b --binary "$AZCI" > "$W/node-b.log" 2>&1
+# a copy of the program gets the record of the test key; the nodes take the copy
+cp "$AZCI" "$W/azci-node"
+bash libs/azci/release-record.sh sign --key "$W/release-key" "$W/azci-node" || { echo "SSH refuses: the record of the node program failed"; exit 1; }
+"$AZCI" node add "$(id -un)@127.0.0.1:2201" --key "$W/key" --name a --binary "$W/azci-node" > "$W/node-a.log" 2>&1
+"$AZCI" node add "$(id -un)@127.0.0.1:2202" --key "$W/key" --name b --binary "$W/azci-node" > "$W/node-b.log" 2>&1
 tail -n 2 "$W/node-a.log" "$W/node-b.log" | sed 's/^/SSH node: /'
 # the proof that the two ends are two stores: a request to a does not show what b holds
 "$AZCI" cache stats --dir "$CA" 2>&1 | head -3 | sed 's/^/SSH stats a: /'
