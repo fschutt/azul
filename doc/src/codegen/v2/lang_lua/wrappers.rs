@@ -712,20 +712,23 @@ fn emit_field_accessors(
 /// per type its `_delete` / `_clone` export. Emitted in chunks of small
 /// functions so the main chunk stays under the per-function constant limit.
 fn emit_field_tables(out: &mut String, ir: &CodegenIR) {
-    use super::super::field_access::{accessible_fields, FieldShape};
+    use super::super::field_access::{accessible_fields, struct_has_field_accessors, FieldShape};
+    use super::super::ir::FieldRefKind;
     let config = super::super::config::CodegenConfig::c_header();
+    let mut options = std::collections::BTreeMap::new();
     out.push_str("-- ------------------------------------------------------------------\n");
     out.push_str("-- Field types (struct -> { field = C type }) and the _delete / _clone\n");
     out.push_str("-- export of every heap-owning type: what :with{} and set_<field>() use\n");
     out.push_str("-- to release a field's old value and deep-copy the new one in.\n");
     out.push_str("-- ------------------------------------------------------------------\n");
     out.push_str("azul._az_ft = {}\nazul._az_delete = {}\nazul._az_clone = {}\n");
+    out.push_str("azul._az_opt = {}\n");
     let mut lines: Vec<String> = Vec::new();
     for s in &ir.structs {
         if !should_emit_struct(s) {
             continue;
         }
-        let entries: Vec<String> = accessible_fields(s, ir, &config)
+        let mut entries: Vec<String> = accessible_fields(s, ir, &config)
             .into_iter()
             .filter_map(|(f, shape)| match shape {
                 FieldShape::Str { name, .. } | FieldShape::Value { name, .. } => Some(format!(
@@ -736,6 +739,22 @@ fn emit_field_tables(out: &mut String, ir: &CodegenIR) {
                 _ => None,
             })
             .collect();
+        if struct_has_field_accessors(s) {
+            for f in s.fields.iter().filter(|f| f.is_public && f.ref_kind == FieldRefKind::Owned) {
+                let Some((ct, map)) = lua_option(&f.type_name, ir) else {
+                    continue;
+                };
+                let entry = format!(
+                    "{} = '{}'",
+                    lua_key(&super::super::lang_c::escape_cpp_keyword_for_c(&f.name)),
+                    ct
+                );
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
+                options.insert(ct, map);
+            }
+        }
         if !entries.is_empty() {
             lines.push(format!(
                 "azul._az_ft.{} = {{ {} }}",
@@ -760,6 +779,10 @@ fn emit_field_tables(out: &mut String, ir: &CodegenIR) {
             lua_c_type(&f.class_name),
             f.c_name
         ));
+    }
+    for (ct, map) in &options {
+        let payload = if *map == "azul._az_string" { "string" } else { "identity" };
+        lines.push(format!("azul._az_opt.{} = '{}'", ct, payload));
     }
     for chunk in lines.chunks(200) {
         out.push_str("do (function()\n");

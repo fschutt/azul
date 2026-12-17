@@ -1296,6 +1296,11 @@ fn emit_node_memberwise(b: &mut CodeBuilder, s: &StructDef, class: &str, ir: &Co
         let param = sanitize_js_identifier(&crate::utils::string::snake_case_to_lower_camel(
             &field.name,
         ));
+        let param = if param.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("_{}", param)
+        } else {
+            param
+        };
         let value = match (node_option(&field.type_name, ir), shape) {
             (Some(o), _) => o.into_raw(&param),
             (None, FieldShape::Str { .. }) => format!("_azString({})", param),

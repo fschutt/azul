@@ -124,3 +124,15 @@ fn a_callback_argument_with_a_deep_copy_is_an_owned_clone_the_callback_may_consu
     let setup = "ffi.gc(C.AzMapSetup_clone(_arg2), C.AzMapSetup_delete)";
     assert!(call.ends_with(&format!("{setup})")), "{}", call);
 }
+
+#[test]
+fn an_option_field_takes_its_payload_in_a_with_table() {
+    let types = line("azul._az_ft.AzWindowCreateOptions");
+    assert!(types.contains("create_callback = 'AzOptionCallback'"), "{}", types);
+    let option = line("azul._az_opt.AzOptionCallback");
+    assert!(option.ends_with("= 'identity'"), "{}", option);
+    let text = line("azul._az_opt.AzOptionString");
+    assert!(text.ends_with("= 'string'"), "{}", text);
+    let set = helper("azul._set_field");
+    assert!(set.contains("azul._opt_in(tn, v, map)"), "{}", set);
+}

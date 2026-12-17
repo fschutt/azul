@@ -41,6 +41,27 @@ fn a_plain_data_struct_builds_from_its_field_values_in_declaration_order() {
 }
 
 #[test]
+fn a_tuple_struct_names_its_create_parameters_as_identifiers() {
+    let shader = item("class GlShaderPrecisionFormatReturn {");
+    assert!(shader.contains("static create(_0, _1, _2) {"), "{}", shader);
+    assert!(
+        shader.contains("_0: _moveArg(_0), _1: _moveArg(_1), _2: _moveArg(_2)"),
+        "{}",
+        shader
+    );
+    let out = output();
+    let bad: Vec<&str> = out
+        .lines()
+        .filter(|l| l.trim_start().starts_with("static create("))
+        .filter(|l| {
+            let params = l.trim_start().trim_start_matches("static create(");
+            params.starts_with(|c: char| c.is_ascii_digit())
+        })
+        .collect();
+    assert!(bad.is_empty(), "create parameters that are no identifiers: {:?}", bad);
+}
+
+#[test]
 fn a_struct_with_a_callback_field_gets_no_memberwise_create() {
     let state = item("class FullWindowState {");
     assert!(!state.contains("return new FullWindowState({"), "{}", state);

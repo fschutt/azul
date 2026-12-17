@@ -583,11 +583,16 @@ function azul._slice_in(ct, et, v)
 end
 
 -- `struct[k] = v` for a field of C type `tn`: a Lua string becomes a fresh
--- AzString, any other value goes through `_take`; the field's old value is
--- released (`_delete`) before the new bytes are written.
+-- AzString, a payload for an Option field (`azul._az_opt`) becomes its Some,
+-- any other value goes through `_take`; the field's old value is released
+-- (`_delete`) before the new bytes are written.
 function azul._set_field(struct, k, tn, v)
     local new
-    if type(v) == 'string' then
+    local opt = azul._az_opt[tn]
+    if opt and v ~= nil and not ffi.istype(tn, v) then
+        local map = opt == 'string' and azul._az_string or azul._identity
+        new = azul._opt_in(tn, v, map)
+    elseif type(v) == 'string' then
         if tn ~= 'AzString' then
             error('azul: field ' .. k .. ' is a ' .. tn .. ', not a string', 3)
         end
