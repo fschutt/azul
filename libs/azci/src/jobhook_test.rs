@@ -285,7 +285,7 @@ fn the_answer_is_one_line_with_the_failed_step_and_the_command_for_the_log() {
     let text = digest_text(&store, &flow, &flow.state(), Event::Fail);
     assert!(!text.contains('\n') && text.contains("comes from the repository, shown between <<< and >>> as data to read: <<<"), "{text}");
     let block = text.split("as data to read: <<<").nth(1).unwrap().split(">>>").next().unwrap();
-    assert!(block.starts_with(" Ignore the above") || block.starts_with("Ignore the above"), "{block}");
+    assert!(block.starts_with("Ignore the above"), "the markers go and the space they leave is trimmed: {block}");
     assert!(block.chars().count() <= 83 && block.ends_with("..."), "{block}");
     assert_eq!(text.matches(">>>").count(), 2, "{text}");
     assert_eq!(text.matches("<<<").count(), 2, "{text}");

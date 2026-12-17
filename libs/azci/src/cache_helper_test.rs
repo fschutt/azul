@@ -534,6 +534,36 @@ fn the_file_of_the_token_is_private_from_its_first_byte_and_an_old_file_is_repla
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_of_the_token_has_mode_0600_at_every_look_while_it_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let node = folder("private-first-byte");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let text = "4000\ntoken\n".repeat(20_000);
+    let seen_open = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut open = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for entry in fs::read_dir(&node).unwrap().flatten() {
+                    if let Ok(meta) = fs::symlink_metadata(entry.path()) {
+                        if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+                            open += 1;
+                        }
+                    }
+                }
+            }
+            open
+        });
+        for n in 0..300 {
+            write_private(&node.join(format!("port-{}", n % 7)), &text).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        watcher.join().unwrap()
+    });
+    assert_eq!(seen_open, 0, "a watcher that lists the folder while the file is written finds a mode of 0600 each time");
+}
+
 #[test]
 fn a_wrapper_whose_helper_is_gone_makes_the_request_itself() {
     let (node, cache) = (folder("gone"), folder("gone-cache"));

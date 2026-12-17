@@ -933,7 +933,9 @@ fn a_native_step_reads_only_the_list_in_its_environment() {
     assert!(seen_names.contains(&"PATH") && seen_names.contains(&"AZCI_STEP_RUNNING"), "{seen}");
     // every variable of this test process that is off the list is absent from the step: the variables of cargo (CARGO_MANIFEST_DIR) and the secrets
     let keep = std::env::var(KEEP_VARIABLE).ok();
-    for (name, _) in std::env::vars() {
+    for (name, _) in std::env::vars_os() {
+        // a name of invalid UTF-8 is skipped: the lists hold names of text
+        let Some(name) = name.to_str().map(str::to_string) else { continue };
         // bash sets these three itself
         if !step_gets(&name, keep.as_deref()) && !["_", "SHLVL", "OLDPWD"].contains(&name.as_str()) {
             assert!(!seen_names.contains(&name.as_str()), "{name} reached the step");
