@@ -1,18 +1,21 @@
-//! The band of the Home tab (feature `azul`): the same three rows in every document app.
+//! The band of the Home tab (feature `azul`): the same three lines in every document app, as high as the quadrant of buttons beside them
+//! (106 dp).
 //!
 //! ```text
-//! desktop                                         phone (compact)
-//! +----------------------------------------+------+   +--------------------------------+----+----+
-//! | Page 2 of 5                            | [B]  |   | Lake Sorrel weekend            | [B]| [I]|
-//! | Lake Sorrel weekend               [pen]| [I]  |   | (search) Search, or type /...  | [U]| [L]|
-//! | (search) Search, or type / for commands|      |   +--------------------------------+----+----+
-//! +----------------------------------------+------+
+//! desktop                                                    phone (compact)
+//! +----------------------------------------+----+----+      +-----------------------------+----+----+
+//! | (pen) B7                               | B  | I  |      | (pen) Lake Sorrel weekend   | B  | I  |
+//! | (pen) Lake Sorrel weekend              |    |    |      | (find) Search, or type /... |    |    |
+//! | (find) Search, or type /...  [B][I][U] | U  | L  |      |                             | U  | L  |
+//! +----------------------------------------+----+----+      +-----------------------------+----+----+
 //! ```
 //!
-//! An app says what the rows hold and the band keeps the sizes, the pencil, the grid and the room. A row is words, a line that edits, or
-//! nothing ([`Row`]). The search bar is the app's, built with [`crate::edit_line::search_line`] and its table of commands. On a phone
-//! the band is the compact form: no small line over the title (the title has its place, 255 dp wide on a 412 dp phone, the rail taken off), the four
-//! buttons in a quadrant of 48 dp cells over the whole height of the band.
+//! An app says what the lines hold and the band keeps the sizes, the pencils, the quadrant and the room. A line is words, a line that
+//! edits, or empty ([`Row`]). The pencil stands in front of a line that can be changed. The third line is the search and command bar
+//! (the app's, built with [`crate::command_bar::command_bar`]): the glyph of a magnifier, then a line of italic text with no box. On a
+//! desktop the quick actions of the document stand at its right end ([`HomeBand::with_quick_actions`]); on a phone they stand in the
+//! rail and the line is the glyph and the hint alone. The four buttons of the quadrant have a cell of 48 dp each, with a thin gold
+//! cross at their centre.
 
 use azul::{
     callbacks::{
@@ -23,8 +26,8 @@ use azul::{
 };
 
 use crate::{
-    edit_line::{button_grid, headline, home_band, where_line, wrapped_headline, EditLine},
-    edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize},
+    edit_line::{button_grid, headline, home_band_with, where_line, wrapped_headline, EditLine},
+    edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize, HEADING_WEIGHT},
     form::touch_platform,
 };
 
@@ -40,7 +43,7 @@ pub fn band_line_id(band: &str, which: &str) -> String {
 }
 
 /// The width of the band beside the groups of a desktop's Home tab, in pixels. A phone's band is the whole tab and has no width of its own.
-pub const LEAD_PX: f32 = 440.0;
+pub const LEAD_PX: f32 = 520.0;
 
 /// What a line that edits needs from its owner: the DOM id of its field, its text, its name for a screen reader, and who hears it.
 pub struct Binding {
@@ -51,6 +54,7 @@ pub struct Binding {
     on_key: Option<(RefAny, TextInputOnVirtualKeyDownCallbackType)>,
     on_focus_lost: Option<(RefAny, TextInputOnFocusLostCallbackType)>,
     pencil: bool,
+    note: String,
 }
 
 impl Binding {
@@ -65,7 +69,15 @@ impl Binding {
             on_key: None,
             on_focus_lost: None,
             pencil: true,
+            note: String::new(),
         }
+    }
+
+    /// A few words at the end of the line that the person only reads (the sums of the selected cells beside their address).
+    #[must_use]
+    pub fn with_note(mut self, text: &str) -> Self {
+        self.note = text.to_string();
+        self
     }
 
     /// Whether the pencil stands beside the text (it does by default). A line with nothing to change has none.
@@ -103,7 +115,8 @@ impl Binding {
             .with_monospace(monospace)
             .with_accent(accent)
             .with_weight(weight)
-            .with_pencil(self.pencil && pencils);
+            .with_pencil(self.pencil && pencils)
+            .with_note(&self.note);
         if let Some((data, callback)) = self.on_text {
             line = line.with_on_text(data, callback);
         }
@@ -134,11 +147,12 @@ enum Top {
     Block(Dom),
 }
 
-/// The band: two rows of what and where, the grid of four buttons at their side, and the search bar under them.
+/// The band: two lines of where and what, the search bar under them, and the quadrant of four buttons at their side.
 pub struct HomeBand {
     id: String,
     top: Top,
     buttons: Vec<Dom>,
+    quick: Vec<Dom>,
     search: Dom,
     phone: bool,
     width: Option<f32>,
@@ -149,14 +163,14 @@ impl HomeBand {
     /// `search` is the bar of row 3.
     #[must_use]
     pub fn create(id: &str, context: Row, thing: Row, search: Dom) -> Self {
-        Self { id: id.to_string(), top: Top::Rows(context, thing), buttons: Vec::new(), search, phone: false, width: None }
+        Self { id: id.to_string(), top: Top::Rows(context, thing), buttons: Vec::new(), quick: Vec::new(), search, phone: false, width: None }
     }
 
     /// A band whose two upper rows are one block the app built (a file manager's `LocationBar`: the parents of the place over the name of
     /// the open folder). The band keeps the grid, the room and the search bar.
     #[must_use]
     pub fn around(id: &str, block: Dom, search: Dom) -> Self {
-        Self { id: id.to_string(), top: Top::Block(block), buttons: Vec::new(), search, phone: false, width: None }
+        Self { id: id.to_string(), top: Top::Block(block), buttons: Vec::new(), quick: Vec::new(), search, phone: false, width: None }
     }
 
     /// The buttons of the grid, built with [`crate::edit_line::band_button`]. The band has exactly four slots (the quadrant). An app with more
@@ -168,8 +182,16 @@ impl HomeBand {
         self
     }
 
+    /// The quick actions at the right end of the search line on a desktop, built with [`crate::edit_line::quick_icon`]: at most
+    /// [`crate::edit_line_rules::QUICK_MAX`]. A phone's band leaves them out (the rail holds them).
+    #[must_use]
+    pub fn with_quick_actions(mut self, quick: Vec<Dom>) -> Self {
+        self.quick = quick;
+        self
+    }
+
     /// Whether the band is a phone's: the compact form (the title and the search bar over the whole height beside the quadrant of four
-    /// buttons, each in a cell of 48 dp, drawn 40 dp), without pencils.
+    /// buttons, each in a cell of 48 dp, drawn 40 dp), with the larger text of a phone.
     #[must_use]
     pub fn with_phone(mut self, phone: bool) -> Self {
         self.phone = phone;
@@ -203,7 +225,7 @@ impl HomeBand {
                 let thing = match thing {
                     Row::Text(text) if compact => Some(wrapped_headline(&text, lines)),
                     Row::Text(text) => Some(headline(&text, PHONE_LINES)),
-                    Row::Edit(binding) => Some(binding.line(EditLineSize::Big, false, false, 700, pencils).dom(PHONE_LINES)),
+                    Row::Edit(binding) => Some(binding.line(EditLineSize::Big, false, false, HEADING_WEIGHT, pencils).dom(PHONE_LINES)),
                     Row::Hidden => None,
                 };
                 let mut rows = Vec::new();
@@ -219,7 +241,7 @@ impl HomeBand {
         };
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
-        let band = home_band(&self.id, rows, button_grid(&self.id, cells), self.search, compact);
+        let band = home_band_with(&self.id, rows, button_grid(&self.id, cells), self.search, self.quick, compact);
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,

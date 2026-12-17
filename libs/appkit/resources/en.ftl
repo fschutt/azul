@@ -9,8 +9,7 @@ kit-close-text = Your changes will be lost if you don't save them.
 kit-close-save = Save
 kit-close-discard = Don't Save
 
-## The open documents of a document app (the sidebar's rows: the sync pie and the collaboration icon)
-kit-doc-sync = Sync
+## The open documents of a document app (the sidebar's rows: the save dot and the collaboration icon)
 kit-doc-saved = Saved
 kit-doc-saving = Saving
 kit-doc-unsaved = Unsaved changes
@@ -455,6 +454,7 @@ kit-arrive-missing = { $name } does not exist any more
 kit-arrive-not-a-file = { $name } is a folder, not a file
 kit-arrive-unreadable = { $name } could not be read: { $why }
 kit-edit-line-edit = Edit
+kit-edit-line-edit-named = Edit { $name }
 kit-job-opening = Opening { $name }
 kit-job-calculating = Calculating { $name }
 kit-job-saving = Saving { $name }

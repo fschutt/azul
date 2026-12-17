@@ -64,6 +64,8 @@ pub use crate::command_bar_rules::{
 };
 use crate::{
     command_bar_rules::{popup_height, popup_room, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
+    edit_line::bare_style,
+    edit_line_rules::{search_css, search_metrics, LABEL_CSS},
     l10n::{is_key, t_args, t_label, translate, Arg},
     shortcuts::display_keys,
 };
@@ -221,12 +223,16 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
                 "font-family: monospace; font-size: 18px; font-weight: 700; color: system:accent;",
             ))
     } else {
-        Dom::create_icon(AzString::from("search")).with_css("flex-grow: 0; flex-shrink: 0; margin-right: 6px; font-size: 18px;")
+        Dom::create_icon(AzString::from("search"))
+            .with_css("flex-grow: 0; flex-shrink: 0; margin-right: 6px; font-size: 18px; color: system:secondary-text;")
     };
+    // a line of italic text on the band with no box round it: the magnifier at its start says what it is
     let field = TextInput::create()
         .with_text(AzString::from(bar.text()))
         .with_placeholder(AzString::from(placeholder))
         .with_accessibility_name(AzString::from(t_label("kit-bar-field")))
+        .with_container_style(bare_style(&search_css(search_metrics(phone))))
+        .with_label_style(bare_style(LABEL_CSS))
         .with_on_text_input(app.clone(), on_text::<S> as TextInputOnTextInputCallbackType)
         .with_on_virtual_key_down(app.clone(), on_key::<S> as TextInputOnVirtualKeyDownCallbackType)
         .dom()

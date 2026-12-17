@@ -71,10 +71,36 @@ fn a_phone_and_a_touch_platform_have_the_compact_band_and_a_pointer_on_a_desktop
 }
 
 #[test]
-fn only_the_desktop_band_has_pencils() {
+fn every_band_has_pencils_in_front_of_the_lines_that_can_be_changed() {
     for (phone, touch) in [(false, false), (true, false), (false, true), (true, true)] {
-        assert_eq!(band_has_pencils(phone, touch), !band_is_compact(phone, touch), "phone {phone}, touch {touch}");
+        assert!(band_has_pencils(phone, touch), "phone {phone}, touch {touch}");
     }
+}
+
+#[test]
+fn the_search_line_is_a_line_of_italic_calmet_with_no_box() {
+    let css = search_css(metrics(EditLineSize::Small, false));
+    assert!(css.contains("font-style: italic") && css.contains("\"Calmet UI\""), "{css}");
+    assert!(css.contains("border: none") && css.contains("background: transparent"), "no box: {css}");
+    assert_eq!(SEARCH_FONT_CSS.matches("italic").count(), 1);
+}
+
+#[test]
+fn the_search_line_is_as_tall_as_the_third_row_of_the_band_and_a_phones_is_a_finger_tall() {
+    assert_eq!(search_metrics(false).min_height_px, 30);
+    assert_eq!(search_metrics(true).min_height_px, 40);
+    assert!(search_metrics(true).font_px > search_metrics(false).font_px);
+    let rows = metrics(EditLineSize::Small, false).min_height_px + metrics(EditLineSize::Big, false).min_height_px
+        + search_metrics(false).min_height_px;
+    assert!(rows <= BAND_PX, "the three lines of a desktop's band ({rows} dp) fit its {BAND_PX} dp");
+}
+
+#[test]
+fn the_quick_actions_at_the_end_of_the_search_line_are_at_most_six() {
+    assert_eq!(quick_cells(3), 3);
+    assert_eq!(quick_cells(QUICK_MAX), QUICK_MAX);
+    assert_eq!(quick_cells(40), QUICK_MAX, "the rest is left out");
+    assert!(QUICK_CELL_PX >= QUICK_GLYPH_PX);
 }
 
 const _: () = assert!(BAND_QUADRANT_HEIGHT_PX <= BAND_PX, "the two rows of cells fit the band");
@@ -90,11 +116,11 @@ fn the_quadrant_is_four_cells_of_48_dp_with_a_face_of_40_dp_in_a_band_of_106_dp(
 }
 
 #[test]
-fn a_412_dp_phone_leaves_the_title_255_dp_the_rail_takes_29() {
+fn a_412_dp_phone_leaves_the_title_248_dp_the_rail_takes_36() {
     assert_eq!(band_text_room(412), 284, "a band as wide as the window, which a phone's is not");
-    assert_eq!(PHONE_RAIL_PX, 29);
-    assert_eq!(phone_text_room(412), 255);
-    assert_eq!(phone_text_room(360), 203, "a narrow phone");
+    assert_eq!(PHONE_RAIL_PX, 36);
+    assert_eq!(phone_text_room(412), 248);
+    assert_eq!(phone_text_room(360), 196, "a narrow phone");
     assert_eq!(band_text_room(100), 0, "a band narrower than the quadrant leaves nothing, and does not wrap around");
     assert_eq!(phone_text_room(0), 0);
 }
@@ -132,4 +158,9 @@ fn up_to_four_commands_have_a_slot_each_and_more_than_four_put_the_rest_in_the_f
         assert!(slots.direct + usize::from(slots.in_menu > 0) <= GRID_BUTTONS, "the menu takes a slot: {n} commands");
     }
     assert_eq!(MENU_SLOT, 3, "the bottom right");
+}
+
+#[test]
+fn the_headings_of_a_band_are_calmet_uis_regular_weight() {
+    assert_eq!(HEADING_WEIGHT, 400);
 }

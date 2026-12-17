@@ -16,16 +16,27 @@ use azul::{
         ButtonOnClickCallbackType, CallbackInfo, RefAny, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType, Update,
     },
-    css::{Css, CssDeclaration, CssProperty, CssPropertyWithConditions, LayoutMinHeight, LayoutMinWidth, PixelValue},
-    dom::{Dom, DomId, DomNodeId, FocusTarget},
+    css::{
+        Css, CssDeclaration, CssPropertyWithConditions, DynamicSelector, EventFilter, FocusEventFilter, HoverEventFilter,
+        LogicalPosition, PseudoStateType,
+    },
+    dom::{
+        AccessibilityInfo, AccessibilityRole, AccessibilityState, AttributeNameValue, AttributeType, Dom, DomId, DomNodeId, FocusTarget,
+        NodeType, TabIndex,
+    },
+    option::OptionString,
     str::String as AzString,
-    vec::CssPropertyWithConditionsVec,
-    widgets::{Button, ButtonType, TextInput},
+    vec::{AccessibilityStateVec, CssPropertyWithConditionsVec},
+    widgets::TextInput,
 };
 
 pub use crate::edit_line_rules::{container_css, metrics, EditLineSize, Metrics, LABEL_CSS};
-use crate::edit_line_rules::{BAND_CELL_PX, BAND_FACE_PX, BAND_QUADRANT_GAP_PX, BAND_SIDE_PX, TITLE_LINE_HEIGHT_PERCENT};
-use crate::l10n::label;
+use crate::edit_line_rules::{
+    quick_cells, search_css, search_metrics, BAND_CELL_PX, BAND_FACE_PX, BAND_GLYPH_PX, BAND_QUADRANT_GAP_PX, BAND_SIDE_PX, CROSS_ARM_PX,
+    CROSS_GOLD, HEADING_WEIGHT, QUICK_CELL_PX, QUICK_GLYPH_PX, TITLE_LINE_HEIGHT_PERCENT,
+};
+use crate::l10n::{label, t_args, t_label, Arg};
+use crate::look::HOVER_BG;
 
 /// A part style of a text field from inline CSS, the same in light and dark: each declaration is added again as its own dark twin, so the
 /// theme adds no face of its own.
@@ -38,6 +49,25 @@ pub fn bare_style(css: &str) -> CssPropertyWithConditionsVec {
             if let CssDeclaration::Static(property) = declaration {
                 out.push(CssPropertyWithConditions::simple(property.clone()));
                 out.push(CssPropertyWithConditions::dark_mode(property.clone()));
+            }
+        }
+    }
+    out.into()
+}
+
+/// [`bare_style`], and the declarations of `hint_css` for the hint of an empty field (its placeholder) only: the hint stands in the
+/// ink the field is not typed in.
+#[must_use]
+pub fn bare_style_with_hint(css: &str, hint_css: &str) -> CssPropertyWithConditionsVec {
+    let mut out = bare_style(css).as_slice().to_vec();
+    let parsed = Css::parse_inline(hint_css);
+    for rule in parsed.rules.as_ref() {
+        for declaration in rule.declarations.as_ref() {
+            if let CssDeclaration::Static(property) = declaration {
+                out.push(CssPropertyWithConditions::with_condition(
+                    property.clone(),
+                    DynamicSelector::PseudoState(PseudoStateType::Placeholder),
+                ));
             }
         }
     }
@@ -73,6 +103,8 @@ pub struct EditLine {
     accent: bool,
     weight: u32,
     pencil: bool,
+    note: Option<String>,
+    autofocus: bool,
     on_text: Option<(RefAny, TextInputOnTextInputCallbackType)>,
     on_key: Option<(RefAny, TextInputOnVirtualKeyDownCallbackType)>,
     on_focus_lost: Option<(RefAny, TextInputOnFocusLostCallbackType)>,
@@ -92,6 +124,8 @@ impl EditLine {
             accent: false,
             weight: 600,
             pencil: true,
+            note: None,
+            autofocus: false,
             on_text: None,
             on_key: None,
             on_focus_lost: None,
@@ -133,10 +167,25 @@ impl EditLine {
         self
     }
 
+    /// The line takes the keyboard when it appears (a line that was asked for: its caret is in it at once).
+    #[must_use]
+    pub fn with_autofocus(mut self, on: bool) -> Self {
+        self.autofocus = on;
+        self
+    }
+
     /// Whether the pencil stands beside the text (it does by default).
     #[must_use]
     pub fn with_pencil(mut self, on: bool) -> Self {
         self.pencil = on;
+        self
+    }
+
+    /// A few words the person only reads, at the end of the line in the secondary ink (the sums of the selected cells beside their address).
+    /// A line with no room left cuts them with an ellipsis; an empty note is no note.
+    #[must_use]
+    pub fn with_note(mut self, text: &str) -> Self {
+        self.note = (!text.is_empty()).then(|| text.to_string());
         self
     }
 
@@ -182,28 +231,50 @@ impl EditLine {
         if let Some((data, callback)) = self.on_focus_lost {
             input = input.with_on_focus_lost(data, callback);
         }
-        let field = input
+        let mut field = input
             .dom()
             .with_id(AzString::from(self.id.as_str()))
             .with_css("flex-grow: 1; min-width: 0px;");
+        if self.autofocus {
+            field = field.with_attribute(AttributeType::Autofocus);
+        }
         let mut line = Dom::create_div()
-            .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
-            .with_child(field);
+            .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;");
+        // the pencil stands in front of the text: a glance says the text can be changed
         if self.pencil {
+            // the pencil is for the pointer: the field itself is a stop of the keyboard, and the pencil's name says which line it is for
+            let name = AzString::from(t_args("kit-edit-line-edit-named", &[("name", Arg::from(t_label(&self.name).as_str()))]));
             line.add_child(
-                Button::with_type(AzString::from(""), ButtonType::Link)
-                    .with_icon(AzString::from("edit"))
-                    .with_on_click(RefAny::new(FocusRef { id: self.id }), on_pencil as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_accessibility_name(label("kit-edit-line-edit"))
-                    .with_css(format!(
-                        "flex-grow: 0; flex-shrink: 0; margin-left: 2px; font-size: {}px; min-height: {}px;",
-                        m.pencil_px, m.min_height_px
-                    )),
+                bare_icon_button(
+                    "edit",
+                    name,
+                    RefAny::new(FocusRef { id: self.id }),
+                    on_pencil as ButtonOnClickCallbackType,
+                    false,
+                    None,
+                    m.pencil_px,
+                    &format!("flex-grow: 0; flex-shrink: 0; margin-right: 2px; min-width: {}px; min-height: {}px;", m.pencil_px + 8, m.min_height_px),
+                )
+                .with_tab_index(TabIndex::NoKeyboardFocus),
             );
+        }
+        line.add_child(field);
+        if let Some(note) = &self.note {
+            line.add_child(Dom::create_p_with_text(AzString::from(note.as_str())).with_css(note_css(m.font_px)));
         }
         line
     }
+}
+
+/// The style of the note at the end of a line: the secondary ink, a little smaller than the line's text, one line cut with an ellipsis,
+/// with room to its left from the text it follows.
+#[must_use]
+pub(crate) fn note_css(text_px: u32) -> String {
+    let size = (text_px * 4 / 5).max(11);
+    format!(
+        "flex-grow: 0; flex-shrink: 1; min-width: 0px; margin: 0px 0px 0px 10px; padding: 0px; overflow: hidden; white-space: nowrap; \
+         text-overflow: ellipsis; font-size: {size}px; color: system:secondary-text;"
+    )
 }
 
 /// Empties the text of the field with the DOM `id` (a search line after a command ran: the field keeps its own text, the owner's state does
@@ -216,8 +287,8 @@ pub fn clear_field(info: &mut CallbackInfo, id: &str) {
     }
 }
 
-/// A search line: a magnifier and a field in the default look, for a document's find. The owner hears the text and the keys (Enter finds
-/// the next match). One line for every app that searches its document.
+/// A search line: a magnifier and a line of italic text on the band, no box around it (the hint says what to type, in Calmet UI
+/// Italic). The owner hears the text and the keys (Enter finds the next match). One line for every app that searches its document.
 #[must_use]
 pub fn search_line(
     id: &str,
@@ -227,10 +298,13 @@ pub fn search_line(
     on_text: (RefAny, TextInputOnTextInputCallbackType),
     on_key: (RefAny, TextInputOnVirtualKeyDownCallbackType),
 ) -> Dom {
+    let m = search_metrics(false);
     let field = TextInput::create()
         .with_text(AzString::from(text))
         .with_placeholder(label(placeholder))
         .with_accessibility_name(label(name))
+        .with_container_style(bare_style(&search_css(m)))
+        .with_label_style(bare_style(LABEL_CSS))
         .with_on_text_input(on_text.0, on_text.1)
         .with_on_virtual_key_down(on_key.0, on_key.1)
         .dom()
@@ -240,7 +314,7 @@ pub fn search_line(
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
         .with_child(
             Dom::create_icon(AzString::from("search"))
-                .with_css("flex-grow: 0; flex-shrink: 0; margin-right: 6px; font-size: 18px;"),
+                .with_css("flex-grow: 0; flex-shrink: 0; margin-right: 6px; font-size: 18px; color: system:secondary-text;"),
         )
         .with_child(field)
 }
@@ -257,7 +331,7 @@ pub fn where_line(text: &str, phone: bool) -> Dom {
             m.min_height_px
         ))
         .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(format!(
-            "margin: 0px; font-size: {}px; font-weight: 600; color: system:accent; white-space: nowrap; overflow: hidden; \
+            "margin: 0px; font-size: {}px; font-weight: {HEADING_WEIGHT}; color: system:accent; white-space: nowrap; overflow: hidden; \
              text-overflow: ellipsis;",
             m.font_px
         )))
@@ -275,7 +349,7 @@ pub fn headline(text: &str, phone: bool) -> Dom {
             m.min_height_px
         ))
         .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(format!(
-            "margin: 0px; font-size: {}px; font-weight: 700; color: system:text; white-space: nowrap; overflow: hidden; \
+            "margin: 0px; font-size: {}px; font-weight: {HEADING_WEIGHT}; color: system:text; white-space: nowrap; overflow: hidden; \
              text-overflow: ellipsis;",
             m.font_px
         )))
@@ -295,80 +369,232 @@ pub fn wrapped_headline(text: &str, lines: u32) -> Dom {
 #[must_use]
 fn wrapped_headline_css(font_px: u32, lines: u32) -> String {
     format!(
-        "margin: 0px; min-width: 0px; font-size: {font_px}px; line-height: {TITLE_LINE_HEIGHT_PERCENT}%; font-weight: 700; \
+        "margin: 0px; min-width: 0px; font-size: {font_px}px; line-height: {TITLE_LINE_HEIGHT_PERCENT}%; font-weight: {HEADING_WEIGHT}; \
          color: system:text; white-space: normal; overflow-wrap: anywhere; line-clamp: {lines}; overflow: hidden;"
     )
 }
 
 /// The band of the first tab, the same in every document app: the text column on the left (the lines of text, then the search line) with
-/// the buttons of the band at its side. The tab strip gives the band its height.
-///
-/// A desktop's band stands in two rows (the lines of text with the buttons beside them, the search line under both). A compact band (a
-/// phone, a touch platform: `band_is_compact`) is ONE row of two blocks: the text column and the quadrant of four buttons over the whole
-/// height of the band, so that every button has a cell of 48 dp and the title has the room of the screen.
+/// the quadrant of four buttons at its side over the whole height of the band, so that every button has a cell of 48 dp and the title has
+/// the room of the screen. The tab strip gives the band its height. On a desktop the search line may end in a row of quick actions
+/// ([`home_band_with`]).
 #[must_use]
 pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, compact: bool) -> Dom {
-    let mut texts = Dom::create_div().with_css(if compact {
-        "display: flex; flex-direction: column; justify-content: center; flex-grow: 0; min-width: 0px;"
-    } else {
-        "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;"
-    });
+    home_band_with(id, rows, side, search, Vec::new(), compact)
+}
+
+/// [`home_band`] with `quick` at the end of the search line: a row of small icons (the formatting a person reaches for while writing), at
+/// most [`QUICK_MAX`](crate::edit_line_rules::QUICK_MAX), built with [`quick_icon`]. A compact band (a phone) has no room for them: its
+/// quick actions stand in the rail, and the search line is the glyph and the hint alone.
+#[must_use]
+pub fn home_band_with(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, quick: Vec<Dom>, compact: bool) -> Dom {
+    let mut texts = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 0; min-width: 0px;");
     for row in rows {
         texts.add_child(row);
     }
-    if compact {
-        let column = Dom::create_div()
-            .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px;")
-            .with_child(texts)
-            .with_child(search);
-        return Dom::create_div()
-            .with_id(AzString::from(id))
-            .with_css(format!(
-                "display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; padding: 0px {BAND_SIDE_PX}px; \
-                 box-sizing: border-box;"
-            ))
-            .with_child(column)
-            .with_child(side);
-    }
-    let top = Dom::create_div()
+    let mut third = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
+        .with_child(search);
+    if !compact {
+        let shown = quick_cells(quick.len());
+        let mut icons = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0;");
+        for icon in quick.into_iter().take(shown) {
+            icons.add_child(icon);
+        }
+        if shown > 0 {
+            third.add_child(icons);
+        }
+    }
+    let column = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px;")
         .with_child(texts)
-        .with_child(side);
+        .with_child(third);
     Dom::create_div()
         .with_id(AzString::from(id))
-        .with_css(
-            "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; padding: 4px 12px; \
-             box-sizing: border-box;",
-        )
-        .with_child(top)
-        .with_child(search)
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; padding: 0px {BAND_SIDE_PX}px; \
+             box-sizing: border-box;"
+        ))
+        .with_child(column)
+        .with_child(side)
+}
+
+/// An icon button with no face of its own: the glyph in `glyph_px`, no frame, no fill and no underline at rest (the tile of a category under
+/// the pointer), `css` for its size and place. It is a plain button node, so the theme adds no face of its own to it. A screen reader hears
+/// `name` and whether the button is on (`toggled`: a `toggled` one also takes the accent color). A button with a `reason` is dimmed, runs
+/// no command and is unavailable: the reason shows while the pointer rests on it, when it is clicked and when it takes the keyboard focus,
+/// and a screen reader reads it as the description.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn bare_icon_button(
+    icon: &str,
+    name: AzString,
+    data: RefAny,
+    callback: ButtonOnClickCallbackType,
+    toggled: bool,
+    reason: Option<AzString>,
+    glyph_px: u32,
+    css: &str,
+) -> Dom {
+    let dom = raw_button()
+        .with_css(bare_icon_css(toggled, reason.is_some(), css))
+        .with_accessibility_info(button_info(name, Some(toggled), reason.as_ref()))
+        .with_child(Dom::create_icon(icon).with_css(format!("font-size: {glyph_px}px;")));
+    match reason {
+        Some(reason) => with_reason(dom, reason),
+        None => dom.with_callback(EventFilter::Hover(HoverEventFilter::Click), data, callback),
+    }
+}
+
+/// What a screen reader is told of a button: its `name`, its role, whether it is on (`toggled`, when it is one that can be) and, when it is
+/// unavailable, that it is and why (`reason`, the description).
+#[must_use]
+pub(crate) fn button_info(name: AzString, toggled: Option<bool>, reason: Option<&AzString>) -> AccessibilityInfo {
+    let mut states = Vec::new();
+    match toggled {
+        Some(true) => states.push(AccessibilityState::CheckedTrue),
+        Some(false) => states.push(AccessibilityState::CheckedFalse),
+        None => {}
+    }
+    if reason.is_some() {
+        states.push(AccessibilityState::Unavailable);
+    }
+    AccessibilityInfo {
+        states: AccessibilityStateVec::from_vec(states),
+        description: reason.map_or(OptionString::None, |why| OptionString::Some(why.clone())),
+        ..AccessibilityInfo::named(name, AccessibilityRole::PushButton)
+    }
+}
+
+/// Why a button that is unavailable cannot run.
+struct Reason(AzString);
+
+/// The pointer rests on an unavailable button, or it was clicked: the reason shows near the pointer.
+extern "C" fn show_reason(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(reason) = data.downcast_ref::<Reason>().map(|r| r.0.clone()) {
+        info.show_tooltip(reason);
+    }
+    Update::DoNothing
+}
+
+/// An unavailable button took the keyboard focus: the reason shows under the button (a pointer may be anywhere then).
+extern "C" fn show_reason_on_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(reason) = data.downcast_ref::<Reason>().map(|r| r.0.clone()) {
+        match info.get_hit_node_rect().into_option() {
+            Some(rect) => info.show_tooltip_at(reason, LogicalPosition { x: rect.origin.x, y: rect.origin.y + rect.size.height }),
+            None => info.show_tooltip(reason),
+        }
+    }
+    Update::DoNothing
+}
+
+/// The pointer or the keyboard focus left the unavailable button.
+extern "C" fn hide_reason(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.hide_tooltip();
+    Update::DoNothing
+}
+
+/// `dom` says `reason` on hover, on a click and on the keyboard focus, and takes it away when the pointer or the focus leaves.
+#[must_use]
+fn with_reason(dom: Dom, reason: AzString) -> Dom {
+    dom.with_callback(EventFilter::Hover(HoverEventFilter::MouseEnter), RefAny::new(Reason(reason.clone())), show_reason)
+        .with_callback(EventFilter::Hover(HoverEventFilter::Click), RefAny::new(Reason(reason.clone())), show_reason)
+        .with_callback(EventFilter::Focus(FocusEventFilter::FocusReceived), RefAny::new(Reason(reason)), show_reason_on_focus)
+        .with_callback(EventFilter::Hover(HoverEventFilter::MouseLeave), RefAny::new(()), hide_reason)
+        .with_callback(EventFilter::Focus(FocusEventFilter::FocusLost), RefAny::new(()), hide_reason)
+}
+
+/// A button node that stays what it is: the window turns a raw button into the theme's button (its face, edge, lip and cast shadow), unless
+/// the node says `data-azul-widget="none"`, and this one does. Its style is the style given to it, all of it.
+#[must_use]
+fn raw_button() -> Dom {
+    Dom::create_node(NodeType::Button).with_attribute(AttributeType::Data(AttributeNameValue {
+        attr_name: AzString::from("data-azul-widget"),
+        value: AzString::from("none"),
+    }))
+}
+
+/// A plain button node: no face of the theme, `css` is all its style and `children` its content (an icon, words, a swatch). It runs `callback`
+/// with `data` on a click, a screen reader hears `name`.
+#[must_use]
+pub fn plain_key(css: &str, name: AzString, data: RefAny, callback: ButtonOnClickCallbackType, children: Vec<Dom>) -> Dom {
+    plain_toggle(css, name, None, data, callback, children)
+}
+
+/// [`plain_key`] that is one of a set (a color scheme, a type) or an on/off key: a screen reader is told whether it is `on` (`None`: it is
+/// neither).
+#[must_use]
+pub fn plain_toggle(
+    css: &str,
+    name: AzString,
+    on: Option<bool>,
+    data: RefAny,
+    callback: ButtonOnClickCallbackType,
+    children: Vec<Dom>,
+) -> Dom {
+    let mut dom = raw_button()
+        .with_css(format!("cursor: pointer; {css}"))
+        .with_accessibility_info(button_info(name, on, None))
+        .with_callback(EventFilter::Hover(HoverEventFilter::Click), data, callback);
+    for child in children {
+        dom.add_child(child);
+    }
+    dom
+}
+
+/// The style of [`bare_icon_button`]: the same in light and dark (the ink is the system's text, or its accent when lit, the tile under the
+/// pointer is the one of a category under the pointer, [`HOVER_BG`]), the layout of a centred glyph, and `css` after it.
+#[must_use]
+pub(crate) fn bare_icon_css(toggled: bool, disabled: bool, css: &str) -> String {
+    let ink = if toggled { "system:accent" } else { "system:text" };
+    let feel = if disabled {
+        "opacity: 0.4; cursor: default;".to_string()
+    } else {
+        format!("cursor: pointer; :hover {{ background: {HOVER_BG}; }} :active {{ background: rgba(0, 0, 0, 0.12); }}")
+    };
+    format!(
+        "display: flex; flex-direction: row; align-items: center; justify-content: center; padding: 0px; margin: 0px; \
+         border: 1px solid transparent; border-radius: 4px; background: transparent; color: {ink}; text-decoration: none; {css} {feel}"
+    )
+}
+
+/// One quick-action icon at the end of the search line: a small glyph on the band with no face, [`QUICK_CELL_PX`] square; a `toggled` one
+/// takes the accent color. It runs `callback` with `data`, a screen reader hears `name`; a button with a `reason` is idle and says why.
+#[must_use]
+pub fn quick_icon(
+    icon: &str,
+    name: &str,
+    data: RefAny,
+    callback: ButtonOnClickCallbackType,
+    toggled: bool,
+    reason: Option<&str>,
+) -> Dom {
+    bare_icon_button(
+        icon,
+        label(name),
+        data,
+        callback,
+        toggled,
+        reason.map(label),
+        QUICK_GLYPH_PX,
+        &format!("flex-grow: 0; flex-shrink: 0; min-width: {QUICK_CELL_PX}px; min-height: {QUICK_CELL_PX}px;"),
+    )
 }
 
 /// The width and the height of the cell of one button of the band, in pixels, at the normal text size. A phone's cell is the touch area, 48
 /// dp ([`BAND_CELL_PX`]: Material asks 48 dp, Apple 44 pt) and holds the button drawn 40 dp ([`BAND_FACE_PX`]), so the four stand apart.
-/// A desktop's cell is the button's own size. The cell is a least size, not a size of its own: it grows with the icon when the text is
-/// larger (a fixed box made the four buttons overlap at twice the text size).
+/// A desktop's cell is the same: the touch area is 48 dp wherever the band is shown. The cell is a least size, not a size of its own: it
+/// grows with the icon when the text is larger (a fixed box made the four buttons overlap at twice the text size).
 #[must_use]
-pub const fn band_button_px(phone: bool) -> (u32, u32) {
-    if phone {
-        (BAND_CELL_PX, BAND_CELL_PX)
-    } else {
-        (36, 28)
-    }
-}
-
-/// The least size of a button's face in a phone's band: [`BAND_FACE_PX`] square, set as the button's own (inline) rules, so that they come
-/// after the touch floor of the widget (48 dp on Android, 44 pt on iOS, `decl::touch_target_floor`) and replace it. The engine's touch
-/// hit-slop (`azul_layout::hit_slop`) grows the face back to the floor for the finger, so the touch area stays 48 dp.
-fn with_face_size(button: Dom) -> Dom {
-    let px = BAND_FACE_PX as f32;
-    button
-        .with_css_property(CssPropertyWithConditions::simple(CssProperty::min_width(LayoutMinWidth { inner: PixelValue::px(px) })))
-        .with_css_property(CssPropertyWithConditions::simple(CssProperty::min_height(LayoutMinHeight { inner: PixelValue::px(px) })))
+pub const fn band_button_px(_phone: bool) -> (u32, u32) {
+    (BAND_CELL_PX, BAND_CELL_PX)
 }
 
 /// One icon button of the band: it runs `callback` with `data`, a screen reader hears `name`. A button with a `reason` is idle and says why;
-/// a `toggled` one is lit.
+/// a `toggled` one is lit. The face is [`BAND_FACE_PX`] square at the least and stands in the middle of its cell of [`BAND_CELL_PX`]: the
+/// margin above and below holds it there (a flex row whose height is only a least height keeps its item at the top); the engine's touch
+/// hit-slop (`azul_layout::hit_slop`) grows the face back to the floor for the finger, so the touch area stays 48 dp.
 #[must_use]
 pub fn band_button(
     icon: &str,
@@ -379,18 +605,17 @@ pub fn band_button(
     reason: Option<&str>,
     phone: bool,
 ) -> Dom {
-    let mut button = Button::create(AzString::from(""))
-        .with_icon(AzString::from(icon))
-        .with_toggled(toggled)
-        .with_on_click(data, callback);
-    if let Some(why) = reason {
-        button = button.with_disabled(label(why));
-    }
-    // the face stands in the middle of its cell: the margin above and below holds it there (a flex row whose height is only a least
-    // height keeps its item at the top)
-    let rim = if phone { (BAND_CELL_PX - BAND_FACE_PX) / 2 } else { 0 };
-    let face = button.dom().with_accessibility_name(label(name)).with_css(format!("margin: {rim}px 0px;"));
-    let face = if phone { with_face_size(face) } else { face };
+    let rim = (BAND_CELL_PX - BAND_FACE_PX) / 2;
+    let face = bare_icon_button(
+        icon,
+        label(name),
+        data,
+        callback,
+        toggled,
+        reason.map(label),
+        BAND_GLYPH_PX,
+        &format!("margin: {rim}px 0px; min-width: {BAND_FACE_PX}px; min-height: {BAND_FACE_PX}px;"),
+    );
     Dom::create_div().with_css(band_button_css(phone)).with_child(face)
 }
 
@@ -405,13 +630,23 @@ fn band_button_css(phone: bool) -> String {
 }
 
 /// Four buttons of the band in a grid of two by two: the quadrant beside the text of the band. The two columns are as wide as the widest
-/// cell and the rows as tall as the tallest, so the buttons stand apart at every text size.
+/// cell and the rows as tall as the tallest, so the buttons stand apart at every text size. A small thin gold cross stands at the centre
+/// of the four (two lines of [`CROSS_ARM_PX`], one px thick): it says the four are one group, with no frame round any of them.
 #[must_use]
 pub fn button_grid(id: &str, cells: Vec<Dom>) -> Dom {
     let mut grid = Dom::create_div().with_id(AzString::from(button_grid_id(id))).with_css(button_grid_css());
     for cell in cells {
         grid.add_child(cell);
     }
+    let half = CROSS_ARM_PX / 2;
+    grid.add_child(Dom::create_div().with_css(format!(
+        "position: absolute; left: 50%; top: 50%; width: {CROSS_ARM_PX}px; height: 1px; margin-left: -{half}px; margin-top: 0px; \
+         background: {CROSS_GOLD};"
+    )));
+    grid.add_child(Dom::create_div().with_css(format!(
+        "position: absolute; left: 50%; top: 50%; width: 1px; height: {CROSS_ARM_PX}px; margin-left: 0px; margin-top: -{half}px; \
+         background: {CROSS_GOLD};"
+    )));
     grid
 }
 
@@ -425,7 +660,7 @@ pub fn button_grid_id(band: &str) -> String {
 #[must_use]
 fn button_grid_css() -> String {
     format!(
-        "display: grid; grid-template-columns: auto auto; flex-grow: 0; flex-shrink: 0; margin-left: {BAND_QUADRANT_GAP_PX}px;"
+        "display: grid; grid-template-columns: auto auto; position: relative; flex-grow: 0; flex-shrink: 0; margin-left: {BAND_QUADRANT_GAP_PX}px;"
     )
 }
 

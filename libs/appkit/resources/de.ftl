@@ -10,7 +10,6 @@ kit-close-save = Speichern
 kit-close-discard = Nicht speichern
 
 ## Die offenen Dokumente einer Dokument-App (Zeilen der Seitenleiste: das Sync-Kuchendiagramm und das Zusammenarbeits-Symbol)
-kit-doc-sync = Sync
 kit-doc-saved = Gespeichert
 kit-doc-saving = Speichere ...
 kit-doc-unsaved = Ungespeicherte Änderungen
@@ -446,6 +445,7 @@ kit-arrive-missing = { $name } gibt es nicht mehr
 kit-arrive-not-a-file = { $name } ist ein Ordner, keine Datei
 kit-arrive-unreadable = { $name } konnte nicht gelesen werden: { $why }
 kit-edit-line-edit = Bearbeiten
+kit-edit-line-edit-named = { $name } bearbeiten
 kit-job-opening = Öffne { $name } ...
 kit-job-calculating = Berechne { $name } ...
 kit-job-saving = Speichere { $name } ...

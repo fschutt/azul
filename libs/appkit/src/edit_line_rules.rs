@@ -34,6 +34,10 @@ pub const fn metrics(size: EditLineSize, phone: bool) -> Metrics {
     Metrics { font_px, min_height_px, pencil_px }
 }
 
+/// The weight of the headings and of the small lines of words in a band: Calmet UI's Regular. The face has no bold, so a heavier weight
+/// would be drawn as a synthesized one.
+pub const HEADING_WEIGHT: u32 = 400;
+
 /// The CSS of the line's container. It replaces the widget's own container style, so it keeps what a field needs (the position the
 /// caret is painted in, the text cursor, the box sizing, the growth) and leaves out its face: no box, no border, no background.
 #[must_use]
@@ -57,11 +61,11 @@ pub const fn band_is_compact(phone: bool, touch_platform: bool) -> bool {
     phone || touch_platform
 }
 
-/// Whether the lines of a band have a pencil: a desktop's do. A phone's and a touch platform's do not: the pencil is a button of 18 px that no
-/// finger takes, and a tap on the text of a line puts the caret in it, as in any field.
+/// Whether the lines of a band have a pencil: every band's do. The pencil stands IN FRONT of the text of a line that can be changed, on a
+/// desktop and on a phone, so that it is clear at a glance that the text is editable; a tap on the text puts the caret in it as well.
 #[must_use]
-pub const fn band_has_pencils(phone: bool, touch_platform: bool) -> bool {
-    !band_is_compact(phone, touch_platform)
+pub const fn band_has_pencils(_phone: bool, _touch_platform: bool) -> bool {
+    true
 }
 
 /// The height of the band of a Home tab, in dp: every tab's band has it (`TAB_BAND_PX` of the ribbon).
@@ -75,6 +79,9 @@ pub const BAND_CELL_PX: u32 = 48;
 /// and the cell with it.
 pub const BAND_FACE_PX: u32 = 40;
 
+/// The glyph of a button of the quadrant, in dp.
+pub const BAND_GLYPH_PX: u32 = 22;
+
 /// The room of the quadrant of a compact band beside the text column, in dp: two cells wide and the gap to the text.
 pub const BAND_QUADRANT_PX: u32 = 2 * BAND_CELL_PX + BAND_QUADRANT_GAP_PX;
 
@@ -86,7 +93,7 @@ pub const BAND_SIDE_PX: u32 = 12;
 
 /// The width of the rail on a phone, in dp (azul's `RAIL_WIDTH_PHONE`): it stands left of the band, so the band is this much narrower than
 /// the window.
-pub const PHONE_RAIL_PX: u32 = 29;
+pub const PHONE_RAIL_PX: u32 = 36;
 
 /// What a compact band leaves its text column when the band is `width` dp wide: the width, less the padding on both sides and the quadrant.
 #[must_use]
@@ -94,7 +101,7 @@ pub const fn band_text_room(width: u32) -> u32 {
     width.saturating_sub(2 * BAND_SIDE_PX + BAND_QUADRANT_PX)
 }
 
-/// What a phone window `window` dp wide leaves the title: the band is the window less the rail, 255 dp on a 412 dp phone (not the 280 dp of
+/// What a phone window `window` dp wide leaves the title: the band is the window less the rail, 248 dp on a 412 dp phone (not the 280 dp of
 /// the picture, which left the rail out).
 #[must_use]
 pub const fn phone_text_room(window: u32) -> u32 {
@@ -167,6 +174,55 @@ pub const fn grid_cells(n: usize) -> usize {
         n
     } else {
         GRID_BUTTONS
+    }
+}
+
+/// The face of the search line and of the hints: Calmet UI Italic, then the stack of the apps (`typeface::HINT_TEXT_CSS` says the same).
+pub const SEARCH_FONT_CSS: &str =
+    "font-family: \"Calmet UI\", \"EB Garamond\", \"Hoefler Text\", Georgia, serif; font-style: italic;";
+
+/// The sizes of the search line: the text 14 px on a desktop and 16 px on a phone, the line as tall as the band's third row (30 px, 40 px
+/// on a phone, where the finger needs the room).
+#[must_use]
+pub const fn search_metrics(phone: bool) -> Metrics {
+    if phone {
+        Metrics { font_px: 16, min_height_px: 40, pencil_px: 0 }
+    } else {
+        Metrics { font_px: 14, min_height_px: 30, pencil_px: 0 }
+    }
+}
+
+/// The CSS of the search line's field: a line of italic text on the band, no box, no border, no background, in the size of the
+/// small line over the title. It keeps what a field needs (the caret's position, the text cursor, the growth).
+#[must_use]
+pub fn search_css(m: Metrics) -> String {
+    format!(
+        "position: relative; cursor: text; box-sizing: border-box; min-height: {}px; min-width: 0px; flex-grow: 1; \
+         background: transparent; border: none; padding: 0px 2px; font-size: {}px; color: system:text; {SEARCH_FONT_CSS}",
+        m.min_height_px, m.font_px
+    )
+}
+
+/// How many quick-action icons the end of the search line of a desktop's band holds, at the most: six cells of [`QUICK_CELL_PX`] leave
+/// the search line more than half of the band's width at its smallest.
+pub const QUICK_MAX: usize = 6;
+
+/// The cell of one quick-action icon at the end of the search line, in px, and the size of its glyph.
+pub const QUICK_CELL_PX: u32 = 28;
+pub const QUICK_GLYPH_PX: u32 = 18;
+
+/// The arm of the small cross at the centre of the quadrant, in px, and its gold: the thin lines that tell the four buttons are one group
+/// (`#d9b866`, the gold of the golden line under the band, at 80 percent).
+pub const CROSS_ARM_PX: u32 = 30;
+pub const CROSS_GOLD: &str = "rgba(217, 184, 102, 0.8)";
+
+/// How many quick-action icons of `n` the end of the search line shows: all up to [`QUICK_MAX`], the rest are left out.
+#[must_use]
+pub const fn quick_cells(n: usize) -> usize {
+    if n < QUICK_MAX {
+        n
+    } else {
+        QUICK_MAX
     }
 }
 
