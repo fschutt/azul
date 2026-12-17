@@ -907,6 +907,21 @@ fn an_account_is_its_id_and_the_old_login_of_a_renamed_account_is_another_accoun
 }
 
 #[test]
+fn a_login_of_an_accepted_account_with_another_id_says_that_a_mismatch_leaves_the_own_pull_requests_unrun() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    let (accept, _) = accepted(&[], false, "origin", &git);
+    git.authors.borrow_mut().extend([(pull(1), "me".to_string()), (pull(2), "carol".to_string())]);
+    git.author_ids.borrow_mut().insert(pull(1), "OTHER_SPELLING".to_string());
+    let (_, lines) = changed(&git, &runs, &accept, 2);
+    assert!(runs.started.borrow().is_empty(), "{lines:?}");
+    let own = lines.iter().find(|l| l.starts_with("refs/pull/1/head: ")).unwrap();
+    assert!(own.contains("is by me, who is not one of owner, me: not run"), "{own}");
+    assert!(own.ends_with("; the login is the one of an accepted account and the id differs (id-me accepted, OTHER_SPELLING from gh for this pull request): a mismatch of the ids leaves the own pull requests unrun"), "{own}");
+    let stranger = lines.iter().find(|l| l.starts_with("refs/pull/2/head: ")).unwrap();
+    assert!(!stranger.contains("the id differs"), "a login that every accepted account lacks gets the plain line: {stranger}");
+}
+
+#[test]
 fn a_pull_request_whose_head_repository_belongs_to_another_account_is_refused() {
     let (git, runs) = (owned(), FakeRuns::default());
     let (accept, _) = accepted(&[], false, "origin", &git);

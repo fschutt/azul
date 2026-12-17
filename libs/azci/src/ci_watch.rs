@@ -480,12 +480,23 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             };
             if !watch.accept.allows(&author) {
                 if !refused_before {
-                    let (login, why) = if watch.accept.accounts.iter().any(|a| a.matches(&author.who)) {
-                        (&author.head.login, format!("has its head in a repository of {}", author.head.login))
+                    let (account, why) = if watch.accept.accounts.iter().any(|a| a.matches(&author.who)) {
+                        (&author.head, format!("has its head in a repository of {}", author.head.login))
                     } else {
-                        (&author.who.login, format!("is by {}", author.who.login))
+                        (&author.who, format!("is by {}", author.who.login))
                     };
-                    lines.push(format!("{reference}: {} {why}, who is not one of {}: not run (--accept {login} adds the account)", short(sha), watch.accept.names()));
+                    let login = &account.login;
+                    let mut line = format!("{reference}: {} {why}, who is not one of {}: not run (--accept {login} adds the account)", short(sha), watch.accept.names());
+                    // the ids come from two APIs of GitHub (the REST API for the accounts of the policy, gh for an author): the same login with
+                    // another id is a renamed or squatted account, or one account under two spellings of its id, and in both cases it stays unrun
+                    if let Some(known) = watch.accept.accounts.iter().find(|a| a.login.eq_ignore_ascii_case(login) && a.id.as_ref().is_some_and(|id| *id != account.id)) {
+                        line.push_str(&format!(
+                            "; the login is the one of an accepted account and the id differs ({} accepted, {} from gh for this pull request): a mismatch of the ids leaves the own pull requests unrun",
+                            known.id.as_deref().unwrap_or_default(),
+                            account.id
+                        ));
+                    }
+                    lines.push(line);
                 }
                 state.refused.insert(reference.clone(), sha.clone());
                 seen.insert(reference.clone(), sha.clone());
