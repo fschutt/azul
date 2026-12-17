@@ -26,6 +26,20 @@
 //! itself is any Crystal object, handed back to the closure with its static
 //! type, so application state is an ordinary Crystal class.
 //!
+//! A callback wrapper builds itself from a closure the same way
+//! (`Azul::Callback.new(->on_start(State, Azul::CallbackInfo))`): the closure
+//! travels in the wrapper's own `ctx`, so the value works wherever the API asks
+//! for that wrapper.
+//!
+//! # Native arrays and plain structs
+//!
+//! A borrowed slice argument (`U8VecRef`, `TessellatedSvgNodeVecRef`) is also
+//! accepted as a native array, next to the wrapper form. A `Bytes` (or any
+//! `Slice` or `Array` of a primitive) lends its memory for the call; an
+//! `Enumerable` of wrappers is copied into one buffer that only the call
+//! reads, and the wrappers stay valid. A plain-data struct (a `Copy` type) has
+//! a constructor over all its fields, such as `Azul::SvgLine.new(start, end_)`.
+//!
 //! # Crystal 1.21 codegen rule
 //!
 //! Every value handed to a `LibAzul` fun is first bound to a local. Passing a
@@ -37,9 +51,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     super::{
+        field_access::owning_record_fields,
         ir::{ArgRefKind, CallbackTypedefDef, FieldRefKind, FunctionDef, FunctionKind, TypeCategory},
         managed_host_invoker::{
             callback_ctx_field, has_callback_wrapper_arg, layout_callback_factory_info,
+            read_slice_element, self_callback_factory_info,
         },
     },
     enum_member_name,
@@ -656,6 +672,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
         self.emit_methods(w, c, &mut taken);
         if let Shape::Struct(fields) = &c.shape {
             self.emit_fields(w, &lib(name), "to_unsafe", fields, &taken);
+            self.emit_memberwise(w, c, fields, &taken);
         }
         w.l(0, "end");
         w.l(0, "");
@@ -952,7 +969,11 @@ impl<'m, 'a> Emitter<'m, 'a> {
 
         for (i, f) in funcs.iter().enumerate() {
             let (name, inst, arity) = names[i].clone();
-            if self.emit_method(w, c, f, &name, inst) {
+            if self.emit_method(w, c, f, &name, inst, false) {
+                // The same method again for a borrowed-slice argument taken
+                // as a native array; the call returns false and writes no line when the
+                // method has no such argument.
+                self.emit_method(w, c, f, &name, inst, true);
                 taken.insert((!inst, name, arity));
             } else {
                 self.skipped.push(f.c_name.clone());
@@ -1025,9 +1046,134 @@ impl<'m, 'a> Emitter<'m, 'a> {
         })
     }
 
+    /// A borrowed read-only slice argument (`U8VecRef`) taken as a native
+    /// array: the restriction of the parameter named `pname`, and the lines
+    /// that build the lib value `__a<i>` from it.
+    ///
+    /// A slice of primitives lends the memory of the `Slice` or `Array`; a
+    /// slice of wrapper objects copies their lib values into one contiguous
+    /// buffer, which the call only reads and the wrappers keep owning. None
+    /// for every other argument.
+    fn slice_arg(
+        &self,
+        a: &super::super::ir::FunctionArg,
+        pname: &str,
+        i: usize,
+    ) -> Option<(String, Vec<String>)> {
+        let m = self.m;
+        if a.ref_kind != ArgRefKind::Owned {
+            return None;
+        }
+        let slice = a.type_name.trim();
+        let element = read_slice_element(m.ir, slice)?;
+        let local = format!("__a{}", i);
+        let mut lines: Vec<String> = Vec::new();
+        let (restr, ptr, len) = match m.owned(&element) {
+            Ty::Prim(p) => (
+                format!("(::Slice({}) | ::Array({}))", p.crystal(), p.crystal()),
+                format!("{}.to_unsafe.as(::Pointer(::Void))", pname),
+                format!("{}.size", pname),
+            ),
+            Ty::Class(n) if m.classes.contains_key(&n) => {
+                lines.push(format!("__items{} = {}.to_a", i, pname));
+                lines.push(format!(
+                    "__buf{} = ::Pointer({}).malloc(__items{}.size)",
+                    i,
+                    lib(&n),
+                    i
+                ));
+                lines.push(format!("__items{}.each_with_index do |__e, __i|", i));
+                lines.push("  __t = __e.to_unsafe.value".to_string());
+                lines.push(format!("  __buf{}[__i] = __t", i));
+                lines.push("end".to_string());
+                (
+                    format!("::Enumerable({})", cls(&n)),
+                    format!("__buf{}.as(::Pointer(::Void))", i),
+                    format!("__items{}.size", i),
+                )
+            }
+            _ => return None,
+        };
+        lines.push(format!("{} = {}.new", local, lib(slice)));
+        lines.push(format!("{}.ptr = {}", local, ptr));
+        lines.push(format!("{}.len = ::LibC::SizeT.new({})", local, len));
+        Some((restr, lines))
+    }
+
+    /// `def self.new(field, ...)` over every field of a plain-data struct (a
+    /// `Copy` type whose fields all have a native shape), so
+    /// `Azul::SvgLine.new(start, end_)` builds the value in one call; and over
+    /// every field of a struct that owns heap memory and is only its fields
+    /// (`Azul::ListViewRow.new(cells, height)`), which takes the values over.
+    /// A constructor of the same arity that api.json declares wins.
+    fn emit_memberwise(
+        &mut self,
+        w: &mut W,
+        c: &ClassInfo,
+        fields: &[Field],
+        taken: &BTreeSet<(bool, String, usize)>,
+    ) {
+        let m = self.m;
+        let name = &c.name;
+        let owns_its_fields = m
+            .ir
+            .find_struct(name)
+            .is_some_and(|s| owning_record_fields(s, m.ir, m.config).is_some());
+        if fields.is_empty()
+            || !(m.is_copy(name) || owns_its_fields)
+            || taken.contains(&(true, "new".to_string(), fields.len()))
+        {
+            return;
+        }
+        let mut params: Vec<String> = Vec::new();
+        let mut setups: Vec<String> = Vec::new();
+        let mut assigns: Vec<String> = Vec::new();
+        for (i, f) in fields.iter().enumerate() {
+            if f.name.starts_with('_') || f.ref_kind != FieldRefKind::Owned {
+                return;
+            }
+            let ty = m.not_result(m.field(f));
+            let local = format!("__p{}", i);
+            let pname = arg_name(&f.name);
+            let (Some(r), Some(s)) = (restriction(&ty), m.in_setup(&ty, &pname, &local)) else {
+                return;
+            };
+            params.push(format!("{} : {}", pname, r));
+            setups.push(s);
+            assigns.push(format!("__v.{} = {}", sanitize_identifier(&f.name), local));
+        }
+        w.l(1, &format!("# A `{}` from every field.", name));
+        w.l(
+            1,
+            &format!("def self.new({}) : {}", params.join(", "), cls(name)),
+        );
+        for s in &setups {
+            w.l(2, s);
+        }
+        w.l(2, &format!("__v = {}.new", lib(name)));
+        for a in &assigns {
+            w.l(2, a);
+        }
+        w.l(2, &format!("{}.__own(__v)", cls(name)));
+        w.l(1, "end");
+        w.l(0, "");
+    }
+
     /// Emit one method; false if some argument or the return value has no
     /// Crystal-side shape (the raw lib fun stays available).
-    fn emit_method(&mut self, w: &mut W, c: &ClassInfo, f: &FunctionDef, name: &str, inst: bool) -> bool {
+    ///
+    /// With `slices`, emit the sibling that takes every borrowed-slice
+    /// argument as a native array instead (see `slice_arg`); false, with no
+    /// line written, when the method has no such argument.
+    fn emit_method(
+        &mut self,
+        w: &mut W,
+        c: &ClassInfo,
+        f: &FunctionDef,
+        name: &str,
+        inst: bool,
+        slices: bool,
+    ) -> bool {
         let m = self.m;
         let own = &c.name;
         let args: Vec<&super::super::ir::FunctionArg> =
@@ -1039,6 +1185,16 @@ impl<'m, 'a> Emitter<'m, 'a> {
             .enumerate()
             .filter_map(|(i, a)| self.callback_of(a).map(|cb| (i, cb)))
             .collect();
+        if slices
+            && (!cb_args.is_empty()
+                || name.ends_with('=')
+                || !args
+                    .iter()
+                    .enumerate()
+                    .any(|(i, a)| self.slice_arg(a, "x", i).is_some()))
+        {
+            return false;
+        }
         let refany_args: Vec<usize> = args
             .iter()
             .enumerate()
@@ -1048,7 +1204,10 @@ impl<'m, 'a> Emitter<'m, 'a> {
         let layout_factory_candidate = if !inst && cb_args.len() == 1 && args.len() == 1 {
             m.ir
                 .find_struct(own)
-                .and_then(|s| layout_callback_factory_info(s, m.ir))
+                .and_then(|s| {
+                    layout_callback_factory_info(s, m.ir)
+                        .or_else(|| self_callback_factory_info(s, m.ir))
+                })
                 .filter(|info| {
                     f.return_type.as_deref() == Some(own.as_str())
                         && info.callback_wrapper
@@ -1190,6 +1349,15 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 continue;
             }
 
+            if slices {
+                if let Some((restr, lines)) = self.slice_arg(a, &pname, i) {
+                    params.push(format!("{} : {}", pname, restr));
+                    setups.extend(lines);
+                    call_args.push(local);
+                    continue;
+                }
+            }
+
             let ty = if a.type_name.trim() == own.as_str() {
                 Ty::Class(own.clone())
             } else {
@@ -1283,7 +1451,11 @@ impl<'m, 'a> Emitter<'m, 'a> {
             ret_ann,
             if generic { " forall T" } else { "" }
         );
-        w.doc(1, &f.doc);
+        if slices {
+            w.l(1, "# :ditto:");
+        } else {
+            w.doc(1, &f.doc);
+        }
         w.l(1, &def_head.replace("() :", " :"));
         for s in pre_closures.iter().chain(setups_first.iter()).chain(setups.iter()) {
             w.l(2, s);

@@ -23,17 +23,31 @@
 //! callback's `ctx` (read back through the info type's `getCtx`) or in the data
 //! `RefAny` passed next to it. The data argument itself is any class instance,
 //! handed back to the closure with its static type `T`.
+//!
+//! A callback wrapper builds itself from a closure the same way
+//! (`Callback(onStart)`): the closure travels in the wrapper's own `ctx`, so the
+//! value works wherever the API asks for that wrapper.
+//!
+//! # Native arrays
+//!
+//! A borrowed slice parameter (`U8VecRef`, `TessellatedSvgNodeVecRef`) is also
+//! accepted as a Swift array, next to the class form: `[UInt8]` (or `[T]` of any
+//! primitive) is copied into a buffer that lives until the call returns, and a
+//! `[T]` of wrapper objects is copied into one buffer of their C values, which
+//! the call only reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     super::{
+        field_access::owning_record_fields,
         ir::{
             ArgRefKind, CallbackTypedefDef, ConstantDef, FunctionArg, FunctionDef, FunctionKind,
             TypeCategory,
         },
         managed_host_invoker::{
             callback_ctx_field, has_callback_wrapper_arg, layout_callback_factory_info,
+            read_slice_element, self_callback_factory_info,
         },
         upper_first,
     },
@@ -1120,7 +1134,10 @@ impl<'m, 'a> Emitter<'m, 'a> {
         self.emit_traits(w, name, Recv::Class, &mut taken);
         self.emit_methods(w, name, Recv::Class, &mut taken);
         match &c.shape {
-            Shape::Struct(fields) => self.emit_class_fields(w, c, fields, &mut taken),
+            Shape::Struct(fields) => {
+                self.emit_class_fields(w, c, fields, &mut taken);
+                self.emit_record_init(w, c, fields, &mut taken);
+            }
             // A tagged union Swift cannot hold as an enum (`classify`: a
             // payload is a raw pointer or has no Swift shape) is a class, and
             // then the exported variant constructors are the only way to
@@ -1128,6 +1145,92 @@ impl<'m, 'a> Emitter<'m, 'a> {
             Shape::Union { .. } => self.emit_union_ctors(w, c, &mut taken),
         }
         w.l(0, "}");
+        w.l(0, "");
+    }
+
+    /// `init(field:, ...)` for a class that owns heap memory and is only its
+    /// fields (`ListViewRow(cells:height:)`): the value is built from the field
+    /// values in declaration order, which is the only way to make one. A
+    /// wrapper object it is given moves in, as it does through the field's
+    /// setter. A struct that has a `create` of its own keeps that one (see
+    /// `owning_record_fields`).
+    fn emit_record_init(
+        &mut self,
+        w: &mut W,
+        c: &ClassInfo,
+        fields: &[Field],
+        taken: &mut Taken,
+    ) {
+        let m = self.m;
+        let Some(def) = m.ir.find_struct(&c.name) else {
+            return;
+        };
+        if owning_record_fields(def, m.ir, m.config).is_none() {
+            return;
+        }
+        let exposed: Vec<(&Field, Ty, String)> = fields
+            .iter()
+            .filter_map(|f| {
+                let t = m.not_result(m.field(f));
+                let ty = restriction(&t)?;
+                m.in_expr(&t, "x")?;
+                Some((f, t, ty))
+            })
+            .collect();
+        if exposed.is_empty() || exposed.len() != fields.len() {
+            return;
+        }
+        let params: Vec<Param> = exposed
+            .iter()
+            .enumerate()
+            .map(|(i, (f, _, ty))| Param {
+                label: escape(&member_name(&f.name)),
+                name: format!("__f{}", i),
+                ty: ty.clone(),
+            })
+            .collect();
+        let sel = Selector {
+            is_static: true,
+            base: "init".to_string(),
+            labels: exposed
+                .iter()
+                .map(|(f, _, _)| member_name(&f.name))
+                .collect(),
+        };
+        let sig = params
+            .iter()
+            .map(|p| p.ty.clone())
+            .collect::<Vec<_>>()
+            .join(",");
+        if !taken.is_free(&sel, Some(&sig)) {
+            return;
+        }
+        taken.take(sel, Some(sig));
+        let raw = format!("Az{}", c.name);
+        w.l(
+            1,
+            &format!("/// A `{}` from every field.", swift_type_name(&c.name)),
+        );
+        w.l(
+            1,
+            &format!(
+                "public convenience init({}) {{",
+                param_list(&params)
+            ),
+        );
+        w.l(2, &format!("var __v: {} = {}()", raw, raw));
+        for (i, (f, t, _)) in exposed.iter().enumerate() {
+            w.l(
+                2,
+                &format!(
+                    "__v.{} = {}",
+                    escape(&f.c_name),
+                    m.in_expr(t, &format!("__f{}", i)).unwrap()
+                ),
+            );
+        }
+        w.l(2, "self.init(_own: __v)");
+        w.l(1, "}");
         w.l(0, "");
     }
 
@@ -1623,9 +1726,14 @@ impl<'m, 'a> Emitter<'m, 'a> {
         // Plan every method first, so getters and setters pair up.
         let mut plans: Vec<Plan> = Vec::new();
         for f in &funcs {
-            match self.plan_method(class, recv, f) {
+            match self.plan_method(class, recv, f, false) {
                 Some(p) => plans.push(p),
                 None => self.skipped.push(f.c_name.clone()),
+            }
+            // The same method again for a borrowed-slice argument taken as a
+            // native array; none when it has no such argument.
+            if let Some(p) = self.plan_method(class, recv, f, true) {
+                plans.push(p);
             }
         }
 
@@ -1759,9 +1867,77 @@ impl<'m, 'a> Emitter<'m, 'a> {
         true
     }
 
+    /// A borrowed read-only slice argument (`U8VecRef`) taken as a native
+    /// array: the type of the parameter named `pname`, and the lines that
+    /// build the C value `__a<i>` from it.
+    ///
+    /// The elements are copied into a buffer that lives until the method
+    /// returns (`defer`). A slice of wrapper objects copies their C values,
+    /// which the call only reads and the wrappers keep owning. None for every
+    /// other argument.
+    fn slice_arg(
+        &self,
+        a: &FunctionArg,
+        pname: &str,
+        i: usize,
+    ) -> Option<(String, Vec<String>)> {
+        let m = self.m;
+        if a.ref_kind != ArgRefKind::Owned {
+            return None;
+        }
+        let slice = a.type_name.trim();
+        let element = read_slice_element(m.ir, slice)?;
+        let local = format!("__a{}", i);
+        let buf = format!("__b{}", i);
+        let mut lines: Vec<String> = Vec::new();
+        let ty = match m.owned(&element) {
+            Ty::Prim(p) => {
+                let raw = p.swift().to_string();
+                lines.push(format!(
+                    "let {}: UnsafeMutablePointer<{}> = UnsafeMutablePointer<{}>.allocate(capacity: max({}.count, 1))",
+                    buf, raw, raw, pname
+                ));
+                lines.push(format!(
+                    "{}.initialize(from: {}, count: {}.count)",
+                    buf, pname, pname
+                ));
+                format!("[{}]", raw)
+            }
+            t @ (Ty::Class(_) | Ty::Plain(_)) => {
+                let raw = c_type(&t)?;
+                let item = m.borrow_expr(&t, &format!("__e{}", i))?;
+                lines.push(format!(
+                    "let {}: UnsafeMutablePointer<{}> = UnsafeMutablePointer<{}>.allocate(capacity: max({}.count, 1))",
+                    buf, raw, raw, pname
+                ));
+                lines.push(format!(
+                    "for (__k{}, __e{}) in {}.enumerated() {{",
+                    i, i, pname
+                ));
+                lines.push(format!("    ({} + __k{}).initialize(to: {})", buf, i, item));
+                lines.push("}".to_string());
+                format!("[{}]", exact(&t)?)
+            }
+            _ => return None,
+        };
+        lines.push(format!("defer {{ {}.deallocate() }}", buf));
+        lines.push(format!("var {}: Az{} = Az{}()", local, slice, slice));
+        lines.push(format!("{}.ptr = UnsafeRawPointer({})", local, buf));
+        lines.push(format!("{}.len = {}.count", local, pname));
+        Some((ty, lines))
+    }
+
     /// Plan one method; None if some argument or the return value has no
-    /// Swift-side shape.
-    fn plan_method(&self, class: &str, recv: Recv, f: &FunctionDef) -> Option<Plan> {
+    /// Swift-side shape. With `native_slices`, plan the sibling that takes
+    /// every borrowed-slice argument as a native array instead (see
+    /// `slice_arg`); None when the method has no such argument.
+    fn plan_method(
+        &self,
+        class: &str,
+        recv: Recv,
+        f: &FunctionDef,
+        native_slices: bool,
+    ) -> Option<Plan> {
         let m = self.m;
         let inst =
             matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut) && !f.args.is_empty();
@@ -1775,6 +1951,15 @@ impl<'m, 'a> Emitter<'m, 'a> {
             .enumerate()
             .filter_map(|(i, a)| self.callback_of(a).map(|cb| (i, cb)))
             .collect();
+        if native_slices
+            && (!cb_args.is_empty()
+                || !args
+                    .iter()
+                    .enumerate()
+                    .any(|(i, a)| self.slice_arg(a, "x", i).is_some()))
+        {
+            return None;
+        }
         let refany_args: Vec<usize> = args
             .iter()
             .enumerate()
@@ -1786,7 +1971,10 @@ impl<'m, 'a> Emitter<'m, 'a> {
         let layout_factory =
             if !inst && cb_args.len() == 1 && args.len() == 1 && recv == Recv::Class {
                 m.ir.find_struct(class)
-                    .and_then(|s| layout_callback_factory_info(s, m.ir))
+                    .and_then(|s| {
+                        layout_callback_factory_info(s, m.ir)
+                            .or_else(|| self_callback_factory_info(s, m.ir))
+                    })
                     .filter(|li| {
                         f.return_type.as_deref() == Some(class)
                             && li.callback_wrapper == cb_args[0].1.td.name.trim_end_matches("Type")
@@ -1982,6 +2170,20 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 ));
                 call_args.push(local.clone());
                 continue;
+            }
+
+            if native_slices {
+                if let Some((slice_ty, lines)) = self.slice_arg(a, &ename, i) {
+                    let tyname = exact(&m.not_result(m.owned(&a.type_name))).unwrap_or_default();
+                    params.push(Param {
+                        label: label_for(&tyname),
+                        name: ename.clone(),
+                        ty: slice_ty,
+                    });
+                    body.extend(lines);
+                    call_args.push(local);
+                    continue;
+                }
             }
 
             let ty = m.not_result(m.owned(&a.type_name));
@@ -2280,6 +2482,9 @@ impl<'m, 'a> Emitter<'m, 'a> {
                     }
                 }
             }
+        }
+        if native_slices {
+            role = Role::Func;
         }
         if let Role::Getter(n) | Role::Setter(n, _) = &role {
             if reserved_member(n) || n.is_empty() {

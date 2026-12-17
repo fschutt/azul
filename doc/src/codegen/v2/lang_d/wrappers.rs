@@ -24,6 +24,14 @@
 //! converted from a native value (a `string`, an array) is a fresh C value the
 //! call either consumes or the wrapper frees right after it.
 //!
+//! # Native arrays
+//!
+//! A borrowed slice parameter (`U8VecRef`, `TessellatedSvgNodeVecRef`) is also
+//! accepted as a native array, next to the struct form. A `const(ubyte)[]` (or
+//! a `const(T)[]` of any primitive) lends its memory for the call; a
+//! `const(T)[]` of handles is copied into one buffer that only the call
+//! reads, and the handles stay valid.
+//!
 //! # Callbacks
 //!
 //! A callback parameter is a function pointer with the D parameter types
@@ -36,6 +44,10 @@
 //! type's `getCtx`) and/or in the data `RefAny` passed next to it. The data
 //! argument itself is any class object, handed back with its static type `T`.
 //!
+//! A callback wrapper builds itself from such a function the same way
+//! (`Callback(&onStart)`): the function travels in the wrapper's own `ctx`, so
+//! the value works wherever the API asks for that wrapper.
+//!
 //! The trampoline is also the containment wall: it catches `Throwable` around
 //! the application's function, reports it through the first argument that has
 //! a diagnostic channel (else to `stderr`) and returns the kind's fallback
@@ -47,11 +59,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     super::{
+        field_access::owning_record_fields,
         ir::{
             ArgRefKind, CallbackTypedefDef, FunctionArg, FunctionDef, FunctionKind, TypeCategory,
         },
         managed_host_invoker::{
             callback_ctx_field, has_callback_wrapper_arg, layout_callback_factory_info,
+            read_slice_element, self_callback_factory_info,
         },
         upper_first,
     },
@@ -962,7 +976,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
         checks.extend(self.emit_methods(w, name, recv, &mut taken));
         if let Shape::Struct(fields) = &c.shape {
             checks.extend(self.emit_fields(w, c, fields, recv, &mut taken));
-            if recv == Recv::Plain {
+            if recv == Recv::Plain || self.is_owning_record(c) {
                 checks.extend(self.emit_memberwise(w, c, fields, &mut taken));
             }
         }
@@ -1423,7 +1437,19 @@ impl<'m, 'a> Emitter<'m, 'a> {
         Some(checks)
     }
 
-    /// `static T opCall(field, ...)` over every field of a plain struct.
+    /// Is `c` a struct that owns heap memory and is only its fields
+    /// (`ListViewRow`: a `_delete`, no `create`, every field exposed)? The
+    /// handle of such a struct is built from its field values, which is the
+    /// only way to make one.
+    fn is_owning_record(&self, c: &ClassInfo) -> bool {
+        let m = self.m;
+        m.ir.find_struct(&c.name)
+            .is_some_and(|s| owning_record_fields(s, m.ir, m.config).is_some())
+    }
+
+    /// `static T opCall(field, ...)` over every field of a plain struct, or of
+    /// a handle that is only its fields: the values are converted to their C
+    /// form and the handle owns the result.
     fn emit_memberwise(
         &mut self,
         w: &mut W,
@@ -1671,9 +1697,14 @@ impl<'m, 'a> Emitter<'m, 'a> {
 
         let mut plans: Vec<Plan> = Vec::new();
         for f in &funcs {
-            match self.plan_method(class, recv, f) {
+            match self.plan_method(class, recv, f, false) {
                 Some(p) => plans.push(p),
                 None => self.skipped.push(f.c_name.clone()),
+            }
+            // The same method again for a borrowed-slice argument taken as a
+            // native array; none when it has no such argument.
+            if let Some(p) = self.plan_method(class, recv, f, true) {
+                plans.push(p);
             }
         }
 
@@ -1737,9 +1768,63 @@ impl<'m, 'a> Emitter<'m, 'a> {
         true
     }
 
+    /// A borrowed read-only slice argument (`U8VecRef`) taken as a native
+    /// array: the type of the parameter named `pname`, and the lines that
+    /// build the C value `__a<i>` from it.
+    ///
+    /// A slice of primitives lends the memory of the array; a slice of
+    /// handles copies their C values into one contiguous buffer, which the
+    /// call only reads and the handles keep owning. None for every other
+    /// argument.
+    fn slice_arg(
+        &self,
+        a: &FunctionArg,
+        pname: &str,
+        i: usize,
+    ) -> Option<(String, Vec<String>)> {
+        let m = self.m;
+        if a.ref_kind != ArgRefKind::Owned {
+            return None;
+        }
+        let slice = a.type_name.trim();
+        let element = read_slice_element(m.ir, slice)?;
+        let local = format!("__a{}", i);
+        let mut lines = vec![format!("Az{} {};", slice, local)];
+        let ty = match m.owned(&element) {
+            Ty::Prim(p) => {
+                lines.push(format!("{}.ptr = cast(void*) {}.ptr;", local, pname));
+                lines.push(format!("{}.len = {}.length;", local, pname));
+                format!("const({})[]", p.d())
+            }
+            t @ (Ty::Class(_) | Ty::Plain(_)) => {
+                let raw = c_type(&t)?;
+                let item = m.borrow_expr(&t, &format!("__e{}", i))?;
+                lines.push(format!(
+                    "auto __b{} = new {}[]({}.length ? {}.length : 1);",
+                    i, raw, pname, pname
+                ));
+                lines.push(format!("foreach (__k{}, ref __e{}; {})", i, i, pname));
+                lines.push(format!("    __b{}[__k{}] = {};", i, i, item));
+                lines.push(format!("{}.ptr = cast(void*) __b{}.ptr;", local, i));
+                lines.push(format!("{}.len = {}.length;", local, pname));
+                format!("const({})[]", exact(&t)?)
+            }
+            _ => return None,
+        };
+        Some((ty, lines))
+    }
+
     /// Plan one method; None if some argument or the return value has no
-    /// D-side shape.
-    fn plan_method(&self, class: &str, recv: Recv, f: &FunctionDef) -> Option<Plan> {
+    /// D-side shape. With `native_slices`, plan the sibling that takes every
+    /// borrowed-slice argument as a native array instead (see `slice_arg`);
+    /// None when the method has no such argument.
+    fn plan_method(
+        &self,
+        class: &str,
+        recv: Recv,
+        f: &FunctionDef,
+        native_slices: bool,
+    ) -> Option<Plan> {
         let m = self.m;
         let inst =
             matches!(f.kind, FunctionKind::Method | FunctionKind::MethodMut) && !f.args.is_empty();
@@ -1760,6 +1845,15 @@ impl<'m, 'a> Emitter<'m, 'a> {
             .enumerate()
             .filter_map(|(i, a)| self.callback_of(a).map(|cb| (i, cb)))
             .collect();
+        if native_slices
+            && (!cb_args.is_empty()
+                || !args
+                    .iter()
+                    .enumerate()
+                    .any(|(i, a)| self.slice_arg(a, "x", i).is_some()))
+        {
+            return None;
+        }
         let refany_args: Vec<usize> = args
             .iter()
             .enumerate()
@@ -1771,7 +1865,10 @@ impl<'m, 'a> Emitter<'m, 'a> {
         let layout_factory =
             if !inst && cb_args.len() == 1 && args.len() == 1 && recv == Recv::Handle {
                 m.ir.find_struct(class)
-                    .and_then(|s| layout_callback_factory_info(s, m.ir))
+                    .and_then(|s| {
+                        layout_callback_factory_info(s, m.ir)
+                            .or_else(|| self_callback_factory_info(s, m.ir))
+                    })
                     .filter(|li| {
                         f.return_type.as_deref() == Some(class)
                             && li.callback_wrapper == cb_args[0].1.td.name.trim_end_matches("Type")
@@ -1996,6 +2093,19 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 ));
                 call_args.push(local.clone());
                 continue;
+            }
+
+            if native_slices {
+                if let Some((ty, lines)) = self.slice_arg(a, &pname, i) {
+                    params.push(Param {
+                        name: pname.clone(),
+                        ty: ty.clone(),
+                        check: CheckArg::Local(ty),
+                    });
+                    body.extend(lines);
+                    call_args.push(local);
+                    continue;
+                }
             }
 
             let ty = m.not_result(m.owned(&a.type_name));

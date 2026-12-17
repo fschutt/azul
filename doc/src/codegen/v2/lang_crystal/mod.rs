@@ -560,3 +560,11 @@ pub fn should_emit_function(func: &FunctionDef, ir: &CodegenIR, config: &Codegen
     }
     true
 }
+
+#[cfg(test)]
+#[path = "arguments_test.rs"]
+mod arguments_test;
+
+#[cfg(test)]
+#[path = "plain_values_test.rs"]
+mod plain_values_test;
