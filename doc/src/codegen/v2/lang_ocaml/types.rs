@@ -547,7 +547,8 @@ fn emit_tagged_union_fields(builder: &mut CodeBuilder, e: &EnumDef, ir: &Codegen
             for positive_var in extract {
             if let super::super::ir::EnumVariantKind::Tuple(types) = &positive_var.kind {
                 if let Some((payload_ty, _)) = types.first() {
-                    // Only emit for proper struct payloads. Skip
+                    // Only emit for proper struct payloads (and, below, C
+                    // enum and Result union payloads). Skip
                     // VecRef / Boxed / Recursive / DestructorOrClone
                     // / GenericTemplate payloads — those types are
                     // either pointer-typedefs (no struct typ to
@@ -576,9 +577,14 @@ fn emit_tagged_union_fields(builder: &mut CodeBuilder, e: &EnumDef, ir: &Codegen
                     // A C enum payload is an `int`; it is read as one and
                     // the wrapper turns it into the OCaml variant.
                     let payload_is_c_enum = ir.find_enum(payload_ty).is_some_and(|p| !p.is_union);
-                    if let (true, Some(payload_offset)) =
-                        (payload_is_proper_struct || payload_is_c_enum, payload_offset)
-                    {
+                    // A tagged-union payload of a Result (`XmlError`) is read
+                    // as its `Ctypes.structure`, like a struct payload.
+                    let payload_is_union =
+                        e.name.starts_with("Result") && is_value_union(ir, payload_ty);
+                    if let (true, Some(payload_offset)) = (
+                        payload_is_proper_struct || payload_is_c_enum || payload_is_union,
+                        payload_offset,
+                    ) {
                         let (payload_typ, payload_ret) = if payload_is_c_enum {
                             ("Ctypes.int".to_string(), "int".to_string())
                         } else {
@@ -632,6 +638,26 @@ fn emit_tagged_union_fields(builder: &mut CodeBuilder, e: &EnumDef, ir: &Codegen
     }
 
     builder.blank();
+}
+
+/// A tagged union that crosses as a sealed `Ctypes.structure` of its own
+/// (`XmlError`), the shape a Result's `Ok` or `Err` payload can take besides
+/// a struct or a C enum. The same predicate decides here whether `intoOk` /
+/// `intoErr` is emitted for the payload and in `wrappers.rs` whether a
+/// wrapper may call it.
+pub(super) fn is_value_union(ir: &CodegenIR, name: &str) -> bool {
+    ir.find_enum(name.trim()).is_some_and(|p| {
+        p.is_union
+            && p.generic_params.is_empty()
+            && !matches!(
+                p.category,
+                TypeCategory::Recursive
+                    | TypeCategory::VecRef
+                    | TypeCategory::Boxed
+                    | TypeCategory::DestructorOrClone
+                    | TypeCategory::GenericTemplate
+            )
+    })
 }
 
 fn emit_byte_blob_fields(builder: &mut CodeBuilder, ffi: &str, size: usize, align: usize) {

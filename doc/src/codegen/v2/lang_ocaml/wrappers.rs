@@ -67,6 +67,7 @@ use super::{
     },
     map_type_to_ocaml_typ, ocaml_ffi_type_name, ocaml_module_name, ocaml_wrapper_type_name,
     refany_clone_binding, sanitize_doc, sanitize_identifier, string_delete_binding, to_snake_case,
+    types::is_value_union,
     unit_enum_module,
 };
 
@@ -187,6 +188,7 @@ pub fn emit_enum_modules_for(
     config: &CodegenConfig,
     belongs: &dyn Fn(&str) -> bool,
 ) -> Result<()> {
+    let records = record_types(ir, config);
     for e in ir.enums.iter().filter(|e| belongs(&e.name)) {
         if !config.should_include_type(&e.name) || !e.generic_params.is_empty() {
             continue;
@@ -207,7 +209,7 @@ pub fn emit_enum_modules_for(
         ) {
             continue;
         }
-        emit_union_enum_module(builder, e, ir);
+        emit_union_enum_module(builder, e, ir, &records);
     }
     // Monomorphized generic aliases (`CaretColorValue =
     // CssPropertyValue<CaretColor>`) are real tagged unions in azul.h with
@@ -223,7 +225,7 @@ pub fn emit_enum_modules_for(
         if !alias_is_aggregate(ir, &ta.name) {
             continue;
         }
-        emit_value_module(builder, ir, &ta.name);
+        emit_value_module(builder, ir, &ta.name, &records);
     }
     Ok(())
 }
@@ -424,6 +426,10 @@ pub(super) enum OcInner {
     Enum(String),
     /// The FFI value itself (`int`, a raw struct).
     Raw(String),
+    /// A tagged-union payload (`XmlError`): its `Ctypes.structure` of type
+    /// `ty`, deep copied out with `clone` before the Result holding it is
+    /// deleted (the payload view aliases the Result's own bytes).
+    Union { ty: String, clone: String },
 }
 
 impl OcOpt {
@@ -437,7 +443,7 @@ impl OcOpt {
             OcInner::Str => "(azul_az_string __v)".to_string(),
             OcInner::Record { .. } => "(__v.disposed <- true; __v.raw)".to_string(),
             OcInner::Enum(m) => format!("({}.to_int __v)", m),
-            OcInner::Raw(_) => "__v".to_string(),
+            OcInner::Raw(_) | OcInner::Union { .. } => "__v".to_string(),
         };
         format!(
             "(match {} with None -> {} () | Some __v -> {} {})",
@@ -484,6 +490,7 @@ fn oc_take(inner: &OcInner) -> Option<String> {
         OcInner::Record { clone: None, .. } => return None,
         OcInner::Enum(m) => format!("(fun __p -> Option.get ({}.of_int __p))", m),
         OcInner::Raw(_) => "(fun __p -> __p)".to_string(),
+        OcInner::Union { clone, .. } => format!("(fun __p -> {} (Ctypes.addr __p))", clone),
     })
 }
 
@@ -493,6 +500,7 @@ fn oc_inner_type(inner: &OcInner) -> String {
         OcInner::Record { name, .. } => name.clone(),
         OcInner::Enum(m) => format!("{}.t", m),
         OcInner::Raw(t) => t.clone(),
+        OcInner::Union { ty, .. } => ty.clone(),
     }
 }
 
@@ -531,9 +539,21 @@ impl OcRes {
     }
 }
 
-/// The payload shape of `payload` for a Result side; only struct payloads
-/// have the generated `intoOk` / `intoErr` view.
+/// The payload shape of `payload` for a Result side; only struct and
+/// tagged-union payloads have the generated `intoOk` / `intoErr` view (a
+/// union also needs a deep copy, to outlive the Result it is read from).
 fn oc_payload(payload: &str, ir: &CodegenIR, records: &BTreeSet<&str>) -> Option<OcInner> {
+    if is_value_union(ir, payload) {
+        let clone = ir
+            .functions
+            .iter()
+            .find(|f| f.class_name == payload && f.kind == FunctionKind::DeepCopy)
+            .map(|f| ocaml_binding_name(&f.c_name))?;
+        return Some(OcInner::Union {
+            ty: map_type_to_ocaml_typ(payload, ir),
+            clone,
+        });
+    }
     let s = ir.find_struct(payload)?;
     if matches!(
         s.category,
@@ -2451,8 +2471,13 @@ fn polymorphic_variant_literal(name: &str) -> String {
 /// The derive capabilities a tagged-union enum exports, as a module
 /// `type t = az_x Ctypes.structure` + `equal` / `hash` / `to_string` /
 /// `compare` / `partial_compare` / `clone` / `default`.
-fn emit_union_enum_module(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR) {
-    emit_value_module(builder, ir, &e.name);
+fn emit_union_enum_module(
+    builder: &mut CodeBuilder,
+    e: &EnumDef,
+    ir: &CodegenIR,
+    records: &BTreeSet<&str>,
+) {
+    emit_value_module(builder, ir, &e.name, records);
 }
 
 /// The module of one by-value C type that is NOT a wrapper record: a
@@ -2464,7 +2489,12 @@ fn emit_union_enum_module(builder: &mut CodeBuilder, e: &EnumDef, ir: &CodegenIR
 /// the binding wraps them, so the module carries everything azul.h
 /// exports for the type: the derives it declares, its `delete`, and its
 /// variant constructors.
-fn emit_value_module(builder: &mut CodeBuilder, ir: &CodegenIR, class: &str) {
+fn emit_value_module(
+    builder: &mut CodeBuilder,
+    ir: &CodegenIR,
+    class: &str,
+    records: &BTreeSet<&str>,
+) {
     let caps: Vec<&FunctionDef> = ir
         .functions_for_class(class)
         .filter(|f| derive_value_name(f.kind).is_some())
@@ -2556,7 +2586,7 @@ fn emit_value_module(builder: &mut CodeBuilder, ir: &CodegenIR, class: &str) {
             _ => {}
         }
     }
-    emit_variant_constructors(builder, ir, class, &mut taken);
+    emit_variant_constructors(builder, ir, class, &mut taken, records);
     emit_class_entry_points(builder, ir, class, &mut taken);
     builder.dedent();
     builder.line("end");
@@ -2579,13 +2609,14 @@ fn emit_value_module(builder: &mut CodeBuilder, ir: &CodegenIR, class: &str) {
 /// `AnimationTiming.evaluate` has, is passed as the value); an entry
 /// point without one takes no `t`.
 ///
-/// Values stay RAW here. This layer sits below `azul_records_*` and
-/// `azul_managed` (OCaml compilation units cannot be mutually
-/// recursive), so a returned wrapped struct comes back as its
-/// `Ctypes.structure` rather than a finalised record, and an argument the
-/// class layer would take as an OCaml `string` is the raw `az_string`.
-/// The caller therefore owns anything returned: free it through that
-/// type's own `delete`.
+/// Values stay RAW here. This layer sits below `azul_managed` and the
+/// class modules (OCaml compilation units cannot be mutually recursive),
+/// and the finalised records only take part where they are named
+/// explicitly (`emit_variant_constructors`): a returned wrapped struct
+/// comes back as its `Ctypes.structure` rather than a finalised record,
+/// and an argument the class layer would take as an OCaml `string` is the
+/// raw `az_string`. The caller therefore owns anything returned: free it
+/// through that type's own `delete`.
 fn emit_class_entry_points(
     builder: &mut CodeBuilder,
     ir: &CodegenIR,
@@ -2777,16 +2808,27 @@ fn emit_union_free(builder: &mut CodeBuilder, raw: &str) {
 ///
 /// Each constructor MOVES its payload into the union (the C entry point
 /// takes it by value), so the payload must not be freed or reused after the
-/// call; `delete` on the union releases the whole thing.
+/// call; `delete` on the union releases the whole thing. A payload that is a
+/// wrapped struct goes in as its record (`records`, the layer below this
+/// one): the constructor passes `.raw` and marks the record disposed, so
+/// its finaliser cannot free the moved bytes a second time:
 ///
-/// The parameters carry no type annotation on purpose: the `foreign` value
-/// they are applied to fixes every type, and this layer has no `.mli` that
-/// a hand-written annotation would have to match.
+/// ```text
+/// let small_button (p0 : ribbon_button) =
+///     let __ret = azRibbonItem_smallButton p0.raw in
+///     p0.disposed <- true;
+///     __ret
+/// ```
+///
+/// The other parameters carry no type annotation on purpose: the `foreign`
+/// value they are applied to fixes every type, and this layer has no `.mli`
+/// that a hand-written annotation would have to match.
 fn emit_variant_constructors(
     builder: &mut CodeBuilder,
     ir: &CodegenIR,
     class_name: &str,
     taken: &mut BTreeSet<String>,
+    records: &BTreeSet<&str>,
 ) {
     let mut first = true;
     for f in ir
@@ -2801,19 +2843,43 @@ fn emit_variant_constructors(
         while !taken.insert(name.clone()) {
             name.push_str("_variant");
         }
-        let params: Vec<String> = (0..f.args.len()).map(|i| format!("p{}", i)).collect();
-        let applied = if params.is_empty() {
-            "()".to_string()
-        } else {
-            params.join(" ")
-        };
+        let mut params: Vec<String> = Vec::new();
+        let mut applied: Vec<String> = Vec::new();
+        let mut consumed: Vec<String> = Vec::new();
+        for (i, a) in f.args.iter().enumerate() {
+            let id = format!("p{}", i);
+            let t = a.type_name.trim();
+            if matches!(a.ref_kind, ArgRefKind::Owned) && records.contains(t) {
+                params.push(format!("({} : {})", id, ocaml_wrapper_type_name(t)));
+                applied.push(format!("{}.raw", id));
+                consumed.push(id);
+            } else {
+                params.push(id.clone());
+                applied.push(id);
+            }
+        }
+        let binding = ocaml_binding_name(&f.c_name);
+        if consumed.is_empty() {
+            let args = if params.is_empty() {
+                "()".to_string()
+            } else {
+                params.join(" ")
+            };
+            builder.line(&format!("let {} {} = {} {}", name, args, binding, args));
+            continue;
+        }
+        builder.line(&format!("let {} {} =", name, params.join(" ")));
+        builder.indent();
         builder.line(&format!(
-            "let {} {} = {} {}",
-            name,
-            applied,
-            ocaml_binding_name(&f.c_name),
-            applied
+            "let __ret = {} {} in",
+            binding,
+            applied.join(" ")
         ));
+        for c in &consumed {
+            builder.line(&format!("{}.disposed <- true;", c));
+        }
+        builder.line("__ret");
+        builder.dedent();
     }
 }
 

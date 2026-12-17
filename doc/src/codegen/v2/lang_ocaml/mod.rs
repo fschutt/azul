@@ -17,13 +17,16 @@
 //!    `azul_types.ml` `include`s them all. See `types.rs`.
 //! 3. `azul_ffi_<module>.ml` — the `foreign "<C symbol>" (...)` bindings of one api.json module's
 //!    classes; `azul_ffi.ml` includes them all. See `functions.rs`.
-//! 4. `azul_enums_<module>.ml` — the enum modules of one api.json module: the ADT of every unit
+//! 4. `azul_records_<module>.ml` - the wrapper records with their `Gc.finalise` finalisers (`type
+//!    app = { mutable raw; mutable disposed }`, `make_app`, `dispose_app`, `raw_app`) of one
+//!    api.json module; `azul_records.ml` includes them all. They need only the types and the FFI
+//!    bindings, so they sit below the enum modules.
+//! 5. `azul_enums_<module>.ml` - the enum modules of one api.json module: the ADT of every unit
 //!    enum (`module Update = struct type t = | DoNothing | RefreshDom ... end`) and the derive
 //!    capabilities of every enum, typed on `t`. Below the class modules so any signature can name
-//!    `<Enum>.t`; `azul_enums.ml` includes them all. See `wrappers.rs`.
-//! 5. `azul_records_<module>.ml` — the wrapper records with their `Gc.finalise` finalisers (`type
-//!    app = { mutable raw; mutable disposed }`, `make_app`, `dispose_app`, `raw_app`) of one
-//!    api.json module; `azul_records.ml` includes them all.
+//!    `<Enum>.t`; above the records, which the variant constructors of a tagged union take (a
+//!    wrapped payload goes in as its record and is marked disposed); `azul_enums.ml` includes
+//!    them all. See `wrappers.rs`.
 //! 6. `azul_managed.ml` — the host-invoker runtime (handle table, typed per-kind invokers,
 //!    `azul_refany_create` / `azul_refany_get`, `azul_register_<kind>`,
 //!    `azul_<class>_with_layout`). Its helpers return records, hence below them. See `managed.rs`.
@@ -196,26 +199,8 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
         ),
     ));
 
-    // 4. Enum modules per api.json module, then the facade.
-    let mut enum_units = Vec::new();
-    for m in &api_modules {
-        let unit = format!("azul_enums_{}", m);
-        files.push((
-            format!("{}.ml", unit),
-            generate_enums_unit(ir, config, &split, m)?,
-        ));
-        enum_units.push(unit);
-    }
-    files.push((
-        "azul_enums.ml".to_string(),
-        generate_include_facade(
-            config,
-            "Every enum module of the binding: the union of the per-module units.",
-            &enum_units,
-        ),
-    ));
-
-    // 5. Wrapper records per api.json module, then the facade.
+    // 4. Wrapper records per api.json module, then the facade. They name
+    //    only types and FFI bindings, so the enum modules can take them.
     let mut record_units = Vec::new();
     for m in &api_modules {
         let unit = format!("azul_records_{}", m);
@@ -231,6 +216,26 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
             config,
             "Every wrapper record of the binding: the union of the per-module units.",
             &record_units,
+        ),
+    ));
+
+    // 5. Enum modules per api.json module (their variant constructors take
+    //    the records above), then the facade.
+    let mut enum_units = Vec::new();
+    for m in &api_modules {
+        let unit = format!("azul_enums_{}", m);
+        files.push((
+            format!("{}.ml", unit),
+            generate_enums_unit(ir, config, &split, m)?,
+        ));
+        enum_units.push(unit);
+    }
+    files.push((
+        "azul_enums.ml".to_string(),
+        generate_include_facade(
+            config,
+            "Every enum module of the binding: the union of the per-module units.",
+            &enum_units,
         ),
     ));
 
@@ -257,8 +262,8 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
             config,
             &type_units,
             &ffi_units,
-            &enum_units,
             &record_units,
+            &enum_units,
             &api_units,
         ),
     ));
@@ -299,13 +304,13 @@ pub fn unit_names(ir: &CodegenIR) -> Vec<String> {
     }
     out.push("azul_ffi".to_string());
     for m in &api_modules {
-        out.push(format!("azul_enums_{}", m));
-    }
-    out.push("azul_enums".to_string());
-    for m in &api_modules {
         out.push(format!("azul_records_{}", m));
     }
     out.push("azul_records".to_string());
+    for m in &api_modules {
+        out.push(format!("azul_enums_{}", m));
+    }
+    out.push("azul_enums".to_string());
     out.push("azul_managed".to_string());
     for m in &api_modules {
         out.push(format!("azul_api_{}", m));
@@ -457,12 +462,13 @@ fn generate_enums_unit(
     builder.line("open Ctypes");
     builder.line("open Azul_types");
     builder.line("open Azul_ffi");
+    builder.line("open Azul_records");
     builder.blank();
     let belongs = |c: &str| split.module_of(c) == api_module;
     wrappers::emit_enum_modules_for(&mut builder, ir, config, &belongs)?;
     // The api.json constants of this module. They are plain values with no
-    // dependency on anything else, and this is the lowest layer that is
-    // split per api.json module, so they ride along here.
+    // dependency on anything else, and every per-class module sees this
+    // layer, so they ride along here.
     wrappers::emit_constants_for(&mut builder, ir, api_module);
     Ok(builder.finish())
 }
@@ -557,8 +563,8 @@ fn generate_facade(
     config: &CodegenConfig,
     type_units: &[String],
     ffi_units: &[String],
-    enum_units: &[String],
     record_units: &[String],
+    enum_units: &[String],
     api_units: &[String],
 ) -> String {
     let mut b = CodeBuilder::new(&config.indent);
@@ -578,10 +584,10 @@ fn generate_facade(
     for u in ffi_units {
         b.line(&format!("include {}", unit_module(u)));
     }
-    for u in enum_units {
+    for u in record_units {
         b.line(&format!("include {}", unit_module(u)));
     }
-    for u in record_units {
+    for u in enum_units {
         b.line(&format!("include {}", unit_module(u)));
     }
     b.line("include Azul_managed");
@@ -1269,11 +1275,11 @@ mod split_tests {
                 < azul.find("include Azul_ffi_dom").unwrap()
         );
         assert!(
-            azul.find("include Azul_enums_dom").unwrap()
-                < azul.find("include Azul_records_dom").unwrap()
+            azul.find("include Azul_records_dom").unwrap()
+                < azul.find("include Azul_enums_dom").unwrap()
         );
         assert!(
-            azul.find("include Azul_records_dom").unwrap()
+            azul.find("include Azul_enums_dom").unwrap()
                 < azul.find("include Azul_managed").unwrap()
         );
         assert!(
@@ -1303,6 +1309,11 @@ mod split_tests {
         assert!(!files["azul_api_dom.mli"].contains("module Update"));
         assert!(files["azul_api_dom.ml"].contains("open Azul_records"));
         assert!(files["azul_api_dom.ml"].contains("open Azul_enums"));
+        // The records are below the enum modules, whose variant constructors
+        // take them: the enum unit opens them, the record unit cannot open
+        // an enum unit back.
+        assert!(files["azul_enums_dom.ml"].contains("open Azul_records"));
+        assert!(!files["azul_records_dom.ml"].contains("Azul_enums"));
         for unit in ["azul_ffi_dom.ml", "azul_managed.ml"] {
             assert!(
                 files[unit].contains("Azul_loader.ensure ()"),
@@ -1310,6 +1321,28 @@ mod split_tests {
                 unit
             );
         }
+    }
+
+    #[test]
+    fn the_record_units_come_before_the_enum_units() {
+        let names = unit_names(&test_fixture_ir());
+        let at = |n: &str| {
+            names
+                .iter()
+                .position(|u| u == n)
+                .unwrap_or_else(|| panic!("no unit {}", n))
+        };
+        assert!(at("azul_records_dom") < at("azul_records"));
+        assert!(at("azul_records") < at("azul_enums_dom"));
+        assert!(at("azul_enums_dom") < at("azul_enums"));
+        assert!(at("azul_enums") < at("azul_managed"));
+        let text = generate(&test_fixture_ir(), &CodegenConfig::c_header()).expect("ocaml codegen");
+        let written = |unit: &str| {
+            text.find(&format!("{}{}.ml{}", FILE_MARKER, unit, END_MARKER))
+                .unwrap_or_else(|| panic!("unit {} not written", unit))
+        };
+        assert!(written("azul_records") < written("azul_enums_dom"));
+        assert!(written("azul_enums") < written("azul_managed"));
     }
 
     #[test]
@@ -1350,6 +1383,17 @@ mod field_access_tests {
 
     fn indent(l: &str) -> usize {
         l.len() - l.trim_start().len()
+    }
+
+    /// The text of one generated unit, without its file marker.
+    fn unit(file: &str) -> &'static str {
+        let marker = format!("{}{}{}\n", super::FILE_MARKER, file, super::END_MARKER);
+        let start = out()
+            .find(&marker)
+            .unwrap_or_else(|| panic!("no unit `{}`", file))
+            + marker.len();
+        let rest = &out()[start..];
+        &rest[..rest.find(super::FILE_MARKER).unwrap_or(rest.len())]
     }
 
     /// The first generated line whose trimmed text starts with `prefix`,
@@ -1496,6 +1540,46 @@ mod field_access_tests {
             &[
                 "azLayoutCallback_delete Ctypes.(addr __lvl0 |-> az_full_window_state_field_layout_callback);",
                 "Ctypes.setf __lvl0 az_full_window_state_field_layout_callback cb;",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_union_constructor_takes_the_wrapped_record_and_consumes_it() {
+        let b = block_in("RibbonItem", "let small_button (p0 : ribbon_button) =");
+        in_order(
+            &b,
+            &[
+                "let __ret = azRibbonItem_smallButton p0.raw in",
+                "p0.disposed <- true;",
+                "__ret",
+            ],
+        );
+        let b = block_in("RibbonItem", "let separator");
+        assert_eq!(b, "let separator () = azRibbonItem_separator ()");
+        assert!(unit("azul_enums_widgets.ml").contains("open Azul_records"));
+        assert!(!unit("azul_records_widgets.ml").contains("Azul_enums"));
+    }
+
+    #[test]
+    fn a_result_with_a_union_error_comes_back_as_an_ocaml_result_with_the_error_copied_out() {
+        assert!(out().contains(
+            "let az_result_xml_xml_error_intoErr (r : az_result_xml_xml_error Ctypes.structure) \
+             : az_xml_error Ctypes.structure option ="
+        ));
+        assert!(
+            out().contains("val from_str : string -> (xml, az_xml_error Ctypes.structure) result")
+        );
+        let b = block_in("Xml", "let from_str xml_string =");
+        in_order(
+            &b,
+            &[
+                "az_result_xml_xml_error_is_ok __r",
+                "Ok ((fun __p -> make_xml (azXml_clone (Ctypes.addr __p))) \
+                 (Option.get (az_result_xml_xml_error_intoOk __r)))",
+                "Error ((fun __p -> azXmlError_clone (Ctypes.addr __p)) \
+                 (Option.get (az_result_xml_xml_error_intoErr __r)))",
+                "azResultXmlXmlError_delete (Ctypes.addr __r);",
             ],
         );
     }
