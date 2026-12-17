@@ -67,7 +67,7 @@ use super::{
     },
     map_type_to_ocaml_typ, ocaml_ffi_type_name, ocaml_module_name, ocaml_wrapper_type_name,
     refany_clone_binding, sanitize_doc, sanitize_identifier, string_delete_binding, to_snake_case,
-    types::is_value_union,
+    types::{is_scalar_payload, is_value_union},
     unit_enum_module,
 };
 
@@ -403,8 +403,8 @@ fn is_primitive(t: &str) -> bool {
 
 /// An Option mirror at the OCaml surface: `'a option` both ways. `inner`
 /// is how the payload crosses; `none` / `some` / `delete` are the FFI
-/// bindings, `into_some` the generated payload view (struct payloads only:
-/// without it a return keeps the raw option).
+/// bindings, `into_some` the generated payload view (struct, C enum, scalar
+/// and wrapped Boxed payloads: without it a return keeps the raw option).
 #[derive(Clone)]
 pub(super) struct OcOpt {
     none: String,
@@ -629,17 +629,18 @@ pub(super) fn oc_option(t: &str, ir: &CodegenIR, records: &BTreeSet<&str>) -> Op
     } else {
         OcInner::Raw(map_type_to_ocaml_typ(payload, ir))
     };
-    // The payload view types.rs generates for struct and C enum payloads.
+    // The payload view types.rs generates for struct, C enum and scalar
+    // payloads. A Boxed struct is read only when it has a wrapper record,
+    // which deep copies it out before the Option is released.
     let into_some = (c_enum
-        || ir.find_struct(payload).is_some_and(|s| {
-            !matches!(
-                s.category,
-                TypeCategory::VecRef
-                    | TypeCategory::Boxed
-                    | TypeCategory::Recursive
-                    | TypeCategory::DestructorOrClone
-                    | TypeCategory::GenericTemplate
-            )
+        || is_scalar_payload(payload)
+        || ir.find_struct(payload).is_some_and(|s| match s.category {
+            TypeCategory::VecRef
+            | TypeCategory::Recursive
+            | TypeCategory::DestructorOrClone
+            | TypeCategory::GenericTemplate => false,
+            TypeCategory::Boxed => records.contains(payload),
+            _ => true,
         }))
     .then(|| format!("{}_intoSome", ocaml_ffi_type_name(t)));
     Some(OcOpt {
@@ -1585,6 +1586,8 @@ struct ClassPlan<'a> {
     tags: Vec<TagHelper>,
     /// `get_<field>` / `set_<field>` / `update_<field>` (see `fields`).
     fields: Vec<super::fields::Accessor>,
+    /// The memberwise `create` of a record that has no constructor of its own (see `fields`).
+    record_create: Option<super::fields::Accessor>,
     /// `of_list`, when the class is a Vec an OCaml list can fill.
     of_list: Option<OfList>,
 }
@@ -1742,6 +1745,11 @@ impl<'a> ClassPlan<'a> {
             records.contains(s.name.as_str()),
             &mut taken,
         );
+        let record_create = if smart.is_some() {
+            None
+        } else {
+            super::fields::record_create(s, ir, config, records)
+        };
         ClassPlan {
             s,
             ir,
@@ -1753,6 +1761,7 @@ impl<'a> ClassPlan<'a> {
             smart,
             tags,
             fields,
+            record_create,
             of_list: OfList::build(s, ir, records),
         }
     }
@@ -1782,6 +1791,10 @@ impl<'a> ClassPlan<'a> {
         if let Some(smart) = &self.smart {
             builder.line("(* Smart constructor: optional builders, labelled composites. *)");
             builder.line(&smart.signature());
+        }
+        if let Some(create) = &self.record_create {
+            builder.line("(* Builds the value from its field values and takes them over. *)");
+            builder.line(&create.sig);
         }
         for t in &self.tags {
             builder.line(&t.signature());
@@ -1872,20 +1885,15 @@ impl<'a> ClassPlan<'a> {
             builder.line("(* Smart constructor: optional builders, labelled composites. *)");
             smart.emit_implementation(builder);
         }
+        if let Some(create) = &self.record_create {
+            builder.line("(* Builds the value from its field values and takes them over. *)");
+            emit_accessor(builder, create);
+        }
         for t in &self.tags {
             builder.line(&t.implementation());
         }
         for a in &self.fields {
-            for l in &a.body {
-                match l.strip_prefix('>') {
-                    Some(inner) => {
-                        builder.indent();
-                        builder.line(inner);
-                        builder.dedent();
-                    }
-                    None => builder.line(l),
-                }
-            }
+            emit_accessor(builder, a);
         }
         if is_refany_type(&s.name, ir) {
             for l in REFANY_IMPLEMENTATION.lines() {
@@ -1909,6 +1917,20 @@ impl<'a> ClassPlan<'a> {
         builder.dedent();
         builder.line("end");
         builder.blank();
+    }
+}
+
+/// The lines of one accessor: a leading `>` marks a body line, one level deeper than the header.
+fn emit_accessor(builder: &mut CodeBuilder, a: &super::fields::Accessor) {
+    for l in &a.body {
+        match l.strip_prefix('>') {
+            Some(inner) => {
+                builder.indent();
+                builder.line(inner);
+                builder.dedent();
+            }
+            None => builder.line(l),
+        }
     }
 }
 

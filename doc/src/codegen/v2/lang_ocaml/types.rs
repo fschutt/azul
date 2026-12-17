@@ -11,6 +11,10 @@
 //! - **Tagged-union enums** (`is_union == true`) -> the FFI-side `structure` with a `tag :
 //!   uint32_t` field plus a `payload` byte array sized for the largest variant. The OCaml-side
 //!   polymorphic variant + conversion helpers live in `wrappers.rs`.
+//! - **Option payload views**: every `Option<T>` gets `is_some` / `is_none` and an `intoSome` that
+//!   reads the payload at its ABI offset. `T` may be a struct (a Boxed one too, as `GlContextPtr`),
+//!   a C enum or a scalar such as `f64` (read as `float`), so a function returning such an Option
+//!   returns an OCaml `option`.
 //! - **Types with no public surface** (`Recursive`, `DestructorOrClone`, `GenericTemplate`) get a
 //!   one-line note saying what they are. They are not omissions: a destructor/clone union is
 //!   libazul's own plumbing and still gets its ABI placeholder above, and a generic template has
@@ -550,22 +554,23 @@ fn emit_tagged_union_fields(builder: &mut CodeBuilder, e: &EnumDef, ir: &Codegen
             if let super::super::ir::EnumVariantKind::Tuple(types) = &positive_var.kind {
                 if let Some((payload_ty, _)) = types.first() {
                     // Only emit for proper struct payloads (and, below, C
-                    // enum and Result union payloads). Skip
-                    // VecRef / Boxed / Recursive / DestructorOrClone
+                    // enum, scalar and Result union payloads). Skip
+                    // VecRef / Recursive / DestructorOrClone
                     // / GenericTemplate payloads — those types are
                     // either pointer-typedefs (no struct typ to
                     // coerce into) or codegen-internal scaffolding.
+                    // A Boxed payload is a sealed structure like any
+                    // other; an Option reads it (`GlContextPtr`), a
+                    // Result leaves it to the raw value.
                     let payload_is_proper_struct = ir
                         .find_struct(payload_ty)
-                        .map(|s| {
-                            !matches!(
-                                s.category,
-                                super::super::ir::TypeCategory::VecRef
-                                    | super::super::ir::TypeCategory::Boxed
-                                    | super::super::ir::TypeCategory::Recursive
-                                    | super::super::ir::TypeCategory::DestructorOrClone
-                                    | super::super::ir::TypeCategory::GenericTemplate
-                            )
+                        .map(|s| match s.category {
+                            TypeCategory::VecRef
+                            | TypeCategory::Recursive
+                            | TypeCategory::DestructorOrClone
+                            | TypeCategory::GenericTemplate => false,
+                            TypeCategory::Boxed => e.name.starts_with("Option"),
+                            _ => true,
                         })
                         .unwrap_or(false);
                     // Where Rust puts the payload: the tag rounded up to
@@ -583,12 +588,24 @@ fn emit_tagged_union_fields(builder: &mut CodeBuilder, e: &EnumDef, ir: &Codegen
                     // as its `Ctypes.structure`, like a struct payload.
                     let payload_is_union =
                         e.name.starts_with("Result") && is_value_union(ir, payload_ty);
+                    // A scalar payload of an Option (`Option<f64>`) is read
+                    // as the OCaml value of its Ctypes view.
+                    let payload_is_scalar =
+                        e.name.starts_with("Option") && is_scalar_payload(payload_ty);
                     if let (true, Some(payload_offset)) = (
-                        payload_is_proper_struct || payload_is_c_enum || payload_is_union,
+                        payload_is_proper_struct
+                            || payload_is_c_enum
+                            || payload_is_union
+                            || payload_is_scalar,
                         payload_offset,
                     ) {
                         let (payload_typ, payload_ret) = if payload_is_c_enum {
                             ("Ctypes.int".to_string(), "int".to_string())
+                        } else if payload_is_scalar {
+                            (
+                                format!("Ctypes.{}", map_type_to_ocaml(payload_ty, ir)),
+                                map_type_to_ocaml_typ(payload_ty, ir),
+                            )
                         } else {
                             let f = super::ocaml_ffi_type_name(payload_ty);
                             (f.clone(), format!("{} Ctypes.structure", f))
@@ -720,6 +737,15 @@ fn emit_byte_blob_fields(
             "let _{ffi}_blob_unit = field {ffi} \"blob_unit\" uint8_t"
         ));
     }
+}
+
+/// A payload the Option view reads as a plain OCaml value: a sized C
+/// primitive other than `char`, which Rust spells four bytes wide where the
+/// Ctypes `char` view is one. `types.rs` emits the view and `wrappers.rs`
+/// calls it, both through this one predicate.
+pub(super) fn is_scalar_payload(name: &str) -> bool {
+    let name = name.trim();
+    name != "char" && primitive_size(name).is_some_and(|(size, _)| size > 0)
 }
 
 /// (size, alignment) of a C primitive, or `None` when the name is not one.

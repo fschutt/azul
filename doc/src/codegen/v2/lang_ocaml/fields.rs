@@ -25,18 +25,22 @@
 //!
 //! An api.json method of the same name wins; the accessor is then spelled
 //! `<verb>_<field>_field`.
+//!
+//! A record that owns heap memory, has no constructor of its own and exposes every field
+//! (`ListViewRow`) also gets a memberwise `create ~cells ~height`, built by [`record_create`].
 
 use std::collections::BTreeSet;
 
 use super::{
     super::{
         config::CodegenConfig,
+        field_access::owning_record_fields,
         ir::{CodegenIR, FunctionDef, FunctionKind, StructDef},
-        raw_field_access::{accessible_fields, RawFieldKind},
+        raw_field_access::{accessible_fields, RawField, RawFieldKind},
     },
     functions::{ocaml_binding_name, should_emit_function},
-    map_type_to_ocaml_typ, ocaml_ffi_type_name, ocaml_wrapper_type_name, sanitize_identifier,
-    to_snake_case, unit_enum_module,
+    map_type_to_ocaml_typ, ocaml_ffi_type_name, ocaml_module_name, ocaml_wrapper_type_name,
+    sanitize_identifier, to_snake_case, unit_enum_module,
 };
 
 /// One accessor: its `.mli` signature and its implementation lines (a
@@ -301,4 +305,105 @@ pub(super) fn field_accessors(
         }
     }
     out
+}
+
+/// What one field contributes to a memberwise `create`: the OCaml type of the labelled parameter,
+/// the expression that moves its value into the new struct, and whether the value is a wrapper
+/// record the new struct takes over (so it is checked first and marked consumed after).
+struct FieldValue {
+    ty: String,
+    value: String,
+    takes_record: bool,
+}
+
+fn field_value(
+    f: &RawField,
+    ir: &CodegenIR,
+    records: &BTreeSet<&str>,
+    id: &str,
+) -> Option<FieldValue> {
+    let t = f.def.type_name.trim();
+    let plain = |ty: String, value: String| FieldValue {
+        ty,
+        value,
+        takes_record: false,
+    };
+    let structure = |ty: String| ty.ends_with("Ctypes.structure").then_some(ty);
+    if let Some(o) = super::wrappers::oc_option(t, ir, records) {
+        return Some(plain(format!("{} option", o.user_type()), o.to_ffi(id)));
+    }
+    match &f.kind {
+        RawFieldKind::Prim { .. } => Some(plain(map_type_to_ocaml_typ(t, ir), id.to_string())),
+        RawFieldKind::Pod => match unit_enum_module(t, ir) {
+            Some(m) => Some(plain(format!("{}.t", m), format!("({}.to_int {})", m, id))),
+            None => structure(map_type_to_ocaml_typ(t, ir)).map(|ty| plain(ty, id.to_string())),
+        },
+        RawFieldKind::Str { .. } => Some(plain(
+            "string".to_string(),
+            format!("(azul_az_string {})", id),
+        )),
+        RawFieldKind::Heap { .. } if records.contains(t) => Some(FieldValue {
+            ty: ocaml_wrapper_type_name(t),
+            value: format!("{}.raw", id),
+            takes_record: true,
+        }),
+        RawFieldKind::Heap { .. } => {
+            structure(map_type_to_ocaml_typ(t, ir)).map(|ty| plain(ty, id.to_string()))
+        }
+    }
+}
+
+/// The memberwise `create ~<field> ...` of a record that owns heap memory and is only its fields
+/// (see [`owning_record_fields`]): a fresh struct, every field written in declaration order, the
+/// wrapper records it was given marked consumed so that their finalisers never free what the new
+/// value now owns. A record is checked before anything is written, so a value that was consumed
+/// already raises `Invalid_argument` and leaves the others untouched. `None` for any other class,
+/// and for a class whose smart constructor already is `create`.
+pub(super) fn record_create(
+    s: &StructDef,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+    records: &BTreeSet<&str>,
+) -> Option<Accessor> {
+    if !records.contains(s.name.as_str()) {
+        return None;
+    }
+    owning_record_fields(s, ir, config)?;
+    let emitted = |f: &FunctionDef| should_emit_function(f, ir, config);
+    let fields = accessible_fields(s, ir, config, &emitted);
+    if fields.len() != s.fields.len() {
+        return None;
+    }
+    let ffi = ocaml_ffi_type_name(&s.name);
+    let module = ocaml_module_name(&s.name);
+    let mut labels = Vec::new();
+    let mut params = Vec::new();
+    let mut checks = Vec::new();
+    let mut stores = Vec::new();
+    for f in &fields {
+        let id = sanitize_identifier(&to_snake_case(&f.def.name));
+        let v = field_value(f, ir, records, &id)?;
+        labels.push(format!("{}:{}", id, v.ty));
+        params.push(format!("~({} : {})", id, v.ty));
+        stores.push(format!(
+            ">Ctypes.setf __r {}_field_{} {};",
+            ffi, id, v.value
+        ));
+        if v.takes_record {
+            checks.push(format!(
+                ">if {}.disposed then invalid_arg \"{}.create: {} was already consumed\";",
+                id, module, id
+            ));
+            stores.push(format!(">{}.disposed <- true;", id));
+        }
+    }
+    let mut body = vec![format!("let create {} : t =", params.join(" "))];
+    body.extend(checks);
+    body.push(format!(">let __r = Ctypes.make {} in", ffi));
+    body.extend(stores);
+    body.push(format!(">make_{} __r", ocaml_wrapper_type_name(&s.name)));
+    Some(Accessor {
+        sig: format!("val create : {} -> t", labels.join(" -> ")),
+        body,
+    })
 }
