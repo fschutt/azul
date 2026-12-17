@@ -271,6 +271,25 @@ pub fn start(
     Ok(job)
 }
 
+/// [`start`] for a job whose sender is known: `origin` is what the audit of a native step names as its requester (`local`, `ssh`).
+pub fn start_from(
+    store: &Store,
+    spec: &Spec,
+    secrets: &[u8],
+    origin: &str,
+    fill: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Job, String> {
+    let job = prepare(store, spec, fill)?;
+    note_origin(&job, origin)?;
+    launch(store, &job, secrets)?;
+    Ok(job)
+}
+
+/// Notes who asked for a job, before its supervisor starts.
+pub fn note_origin(job: &Job, origin: &str) -> Result<(), String> {
+    crate::private::write(&job.dir.join("origin"), origin).map_err(|e| failed(job, format!("noting the origin of the job: {e}")))
+}
+
 /// A job with its files, not yet running.
 pub fn prepare(
     store: &Store,
@@ -391,7 +410,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
     let program = metrics::program_name(&job.spec().command, &hidden);
-    let channel = (!config.off).then(|| Channel::new(Ring::open(&job.dir.join("metrics"), config.ring_bytes, hidden)));
+    let channel = (!config.off).then(|| Channel::new(Ring::open(&job.dir.join("metrics"), config.ring_bytes, hidden.clone())));
     if let (Some(channel), Some(queued)) = (&channel, job.queued_ms()) {
         channel.event_at(Event::new(Kind::Queued, queued));
     }
@@ -407,6 +426,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         .spec()
         .outputs
         .then(|| crate::speculate::scan(&job.work()));
+    // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
+    if crate::native_linux::is_step(&job.spec().command) {
+        (state.status, state.exit, state.signal) = crate::native_linux::supervise(store, job, &hidden);
+        return end_job(job, before, state);
+    }
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
     // the compiled modules of the store that an engine was given: checked when the job has ended
@@ -536,6 +560,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     for line in kept.iter().flat_map(artifact_guard::Kept::check) {
         eprintln!("tools: {line}");
     }
+    end_job(job, before, state)
+}
+
+/// What ends every job: the list of the files it wrote, the last mark of its log and its final state.
+fn end_job(job: &Job, before: Option<crate::speculate::Tree>, mut state: State) -> Result<(), String> {
     // before the state says the job has ended
     if let Some(before) = before {
         let wrote = crate::speculate::changes(&before, &crate::speculate::scan(&job.work()));
