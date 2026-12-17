@@ -241,3 +241,28 @@ fn the_heartbeat_keeps_a_job_alive_while_the_supervisor_is_busy_and_ends_with_it
     thread::sleep(Duration::from_millis(200));
     assert_eq!(last_beat(&job), last, "the thread has ended");
 }
+
+/// The state letters of the process `pid` as `ps` prints them; empty when the process is gone.
+#[cfg(unix)]
+fn process_state(pid: u32) -> String {
+    let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_ended_is_waited_for_by_the_process_that_started_it() {
+    let store = store("reap");
+    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
+    let pid = spawn_program(Path::new("true"), &store, &job, "__supervise", &[], &job.dir.join("reap.err")).unwrap();
+    // this test process stays alive: an ended child stays a defunct entry until its parent waits for it
+    let mut last = String::new();
+    for _ in 0..200 {
+        last = process_state(pid);
+        if last.is_empty() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the process {pid} ended and still shows {last:?} in the table of processes: its parent has to wait for it");
+}

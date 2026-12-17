@@ -324,12 +324,24 @@ pub fn launch(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
 /// is appended to the file `errors`.
 pub fn spawn_process(store: &Store, job: &Job, verb: &str, secrets: &[u8], errors: &Path) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    spawn_program(&me, store, job, verb, secrets, errors).map(|_| ())
+}
+
+/// Waits for `child` on a thread of its own: in a program that runs long (the listener) every ended child leaves the table of processes.
+fn reap(mut child: std::process::Child) {
+    let _ = thread::Builder::new().name("reap".to_string()).spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+/// `spawn_process` with the program named; the answer is the process id.
+fn spawn_program(program: &Path, store: &Store, job: &Job, verb: &str, secrets: &[u8], errors: &Path) -> Result<u32, String> {
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(errors)
         .map_err(|e| e.to_string())?;
-    let mut command = Command::new(me);
+    let mut command = Command::new(program);
     command
         .arg(verb)
         .arg(job.code.to_string())
@@ -343,13 +355,16 @@ pub fn spawn_process(store: &Store, job: &Job, verb: &str, secrets: &[u8], error
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     job.beat();
     let mut supervisor = command.spawn().map_err(|e| format!("starting the job: {e}"))?;
+    let pid = supervisor.id();
+    let stdin = supervisor.stdin.take();
+    reap(supervisor);
     // the supervisor reads to the end before it starts the job
-    if let Some(mut stdin) = supervisor.stdin.take() {
+    if let Some(mut stdin) = stdin {
         stdin
             .write_all(secrets)
             .map_err(|e| format!("starting the job: {e}"))?;
     }
-    Ok(())
+    Ok(pid)
 }
 
 /// Records that a job could not be started.
