@@ -341,3 +341,73 @@ fn az_w15_a_folder_of_another_device_is_a_disk_only_when_the_mount_table_lists_i
     assert!(beneath::is_disk_in(None, Some(Path::new("/data/sub"))));
     assert!(beneath::is_disk_in(Some(table), None));
 }
+
+/// S49: the probe of `held_by_another` lets its shared lock go when it has answered, so a program
+/// that takes an exclusive lock of the file is served while the file is still open and being read.
+#[cfg(unix)]
+#[test]
+fn s49_the_probe_for_a_lock_of_another_app_lets_its_own_go_once_it_has_answered() {
+    let dir = TempDir::new("beneath-probe-lets-go");
+    let path = dir.path().join("big.bin");
+    fs::write(&path, b"bytes").unwrap();
+    let reader = fs::File::open(&path).unwrap();
+    assert!(!beneath::held_by_another(&reader), "a free file");
+    let other = fs::File::open(&path).unwrap();
+    assert!(
+        other.try_lock().is_ok(),
+        "an exclusive lock of another app is granted while the reader still has the file open"
+    );
+    other.unlock().unwrap();
+}
+
+/// S49: a lock of another app is found, and the same file is free for the probe again once that
+/// lock is released.
+#[cfg(unix)]
+#[test]
+fn s49_a_lock_of_another_app_is_found_and_the_file_is_free_after_its_release() {
+    let dir = TempDir::new("beneath-probe-finds-lock");
+    let path = dir.path().join("log.txt");
+    fs::write(&path, b"line 1\n").unwrap();
+    let writer = fs::File::open(&path).unwrap();
+    writer.lock().unwrap();
+    let reader = fs::File::open(&path).unwrap();
+    assert!(
+        beneath::held_by_another(&reader),
+        "the writer's lock is found"
+    );
+    assert!(
+        beneath::held_by_another(&reader),
+        "and found again by the next probe"
+    );
+    writer.unlock().unwrap();
+    assert!(!beneath::held_by_another(&reader), "free after the release");
+}
+
+/// S49: a program that waits for an exclusive lock of a file the reader has open is served after
+/// the probe, ahead of the close of the reader's file.
+#[cfg(unix)]
+#[test]
+fn s49_an_exclusive_lock_that_waits_is_served_while_the_reader_has_the_file_open() {
+    use std::{sync::mpsc, time::Duration};
+    let dir = TempDir::new("beneath-probe-waiter");
+    let path = dir.path().join("db.sqlite");
+    fs::write(&path, b"pages").unwrap();
+    let reader = fs::File::open(&path).unwrap();
+    assert!(!beneath::held_by_another(&reader));
+    let waiter = fs::File::open(&path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let served = waiter.lock().is_ok();
+        let _ = tx.send(served);
+        let _ = waiter.unlock();
+    });
+    let served = rx.recv_timeout(Duration::from_secs(20));
+    // The reader goes on holding the file here: the answer above came while it was open.
+    assert_eq!(
+        served,
+        Ok(true),
+        "the waiting lock was granted while the reader read"
+    );
+    drop(reader);
+    handle.join().unwrap();
+}
