@@ -66,9 +66,12 @@ fn no_arguments_help_and_version_print_the_text_and_succeed() {
     let env = env(&dir);
     let (code, out, _) = go(&env, "");
     assert_eq!(code, 0);
-    assert!(out.starts_with("azproxy ") && out.contains("Commands:") && out.contains("Not in this version"), "{out}");
+    assert!(out.starts_with("azproxy ") && out.contains("The first run, in this order:") && out.contains("The seven verbs:") && out.contains("azproxy help all"), "{out}");
     assert_eq!(go(&env, "help").1, out);
     assert_eq!(go(&env, "--help").1, out);
+    let (code, all, _) = go(&env, "help all");
+    assert_eq!(code, 0);
+    assert!(all.contains("Every verb:") && all.contains("In this version:") && all.contains("  accept       "), "{all}");
     assert!(go(&env, "help install").1.starts_with("azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE]"));
     assert_eq!(go(&env, "install --help").1, go(&env, "help install").1);
     assert!(go(&env, "help limits").1.contains("header-bytes"));
@@ -549,10 +552,12 @@ fn the_help_of_the_new_commands_is_there() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     assert!(go(&env, "help follow").1.starts_with("azproxy follow LINK (--proxy NAME | --network NAME | --root DIR)"));
-    assert!(go(&env, "help deploy").1.starts_with("azproxy deploy [FOLDER | FILE.sdt]"));
+    assert!(go(&env, "help deploy").1.starts_with("azproxy deploy [FOLDER | FILE.sdt | LINK]"));
     assert!(go(&env, "accept --help").1.starts_with("azproxy accept FILE"));
     let overview = go(&env, "help").1;
-    assert!(overview.contains("azproxy follow LINK --proxy NAME"), "{overview}");
+    assert!(overview.contains("azproxy deploy my-site.sdt --proxy NAME --site HOST"), "{overview}");
+    assert!(go(&env, "help follow").1.contains("See also: azproxy deploy LINK --proxy NAME does the same"));
+    assert!(go(&env, "help deploy").1.contains("LINK is the whole link of a public page"));
 }
 
 #[test]
@@ -1377,7 +1382,7 @@ fn another_word_for_a_command_works_and_says_the_word_to_type_and_server_is_anot
     for (word, name) in [("rm", "remove"), ("upgrade", "update")] {
         assert_eq!(help::alias_of(word).map(|command| command.name), Some(name));
     }
-    assert!(go(&env, "help").1.contains("Other words: ls is list"));
+    assert!(go(&env, "help all").1.contains("Other words: ls is list"));
     // --server is --proxy, for every command that has --proxy.
     #[cfg(feature = "install")]
     {
@@ -1390,7 +1395,7 @@ fn another_word_for_a_command_works_and_says_the_word_to_type_and_server_is_anot
     // --node is --proxy as well, and --server where install lists it
     let node = args::parse(help::find("deploy").unwrap(), &words("--percent 5 --site a.test --version 2 --node web")).unwrap();
     assert_eq!(node.value("proxy"), Some("web"));
-    assert!(go(&env, "help").1.contains("--server and --node are --proxy"));
+    assert!(go(&env, "help all").1.contains("--server and --node are --proxy"));
 }
 
 #[cfg(feature = "install")]

@@ -6,7 +6,7 @@ the install copies that file; it does not copy itself. The server build follows 
 site, and serves the newest verified version of each file as static pages, over HTTPS. A file can also be put on it by
 hand. One proxy serves many sites, each by its host.
 
-Run `azproxy help` for the commands and `azproxy help limits` for every cap and how to change it. The format it reads is
+Run `azproxy help` for the first run and the seven verbs, `azproxy help all` for every verb and `azproxy help limits` for every cap and how to change it. The format it reads is
 in `libs/sdt` (`CUT.md` says which part of the specification this version has).
 
 ## From a folder to a file
@@ -193,8 +193,10 @@ azproxy status --network main
 ## A public link
 
 ```text
-azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>' --proxy NAME --site HOST
+azproxy deploy 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>' --proxy NAME --site HOST
 ```
+
+`azproxy follow` is another word for the same command.
 
 The part after the `#` is the id of the publisher: 64 hexadecimal digits, the hash of the public keys that sign the page.
 `azproxy package` prints it. The proxy keeps it and takes only files that this publisher signed. The part after the `#` is

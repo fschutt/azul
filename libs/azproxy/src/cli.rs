@@ -976,6 +976,7 @@ fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     match parsed.positionals.first().map(String::as_str) {
         None => say(out, &help::overview())?,
         Some("limits") => say(out, &help::limits_help())?,
+        Some("all") => say(out, &help::all())?,
         Some(name) => match help::find(name) {
             Some(command) => say(out, &help::command_help(command))?,
             None => return Err(Failure::usage(format!("there is no command {name:?}. Run: azproxy help"))),

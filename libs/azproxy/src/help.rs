@@ -257,12 +257,12 @@ pub static COMMANDS: [Command; 32] = [
     },
     Command {
         name: "deploy",
-        summary: "put a folder or a .sdt file on the servers and say who sees it (signed)",
-        usage: "deploy [FOLDER | FILE.sdt] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR] [--version N] [--old N] [--allow PATH] [--valid-days N] [--limit NAME=VALUE]",
-        details: "deploy puts one version of a site on the servers and says who sees it. FOLDER is packaged first, with the checks of azproxy help package; FILE.sdt is read back on this computer before anything is sent. The file goes over ssh (the host key is checked first) to every server of the network (--network, else the network this site was deployed to, else the only network there is), to the one server of --proxy, or to the proxy of this computer with --root. Each server checks the file against the key that signed the first one, and that the version is not older than the live one (refuse-older). A file that names several hosts in its sdt.toml goes to every server once for each host; --site picks one of them. The first time give the folder; azproxy remembers the site and the network for it, so the next time azproxy deploy FOLDER is enough.\n\nThen the control key signs a record that gives the new version its share. --percent N is a whole number from 0 to 100, with or without the %; without it the share is [deploy] percent of sdt.toml, else 100. At 100 everybody gets the new version. Below 100, N of every 100 visitors get it and the rest keep the version that is live (or the old one of the share that is on). At 0 the version is on the servers and nobody sees it; azproxy preview shows it to one browser.\n\nThe first version of a site is live for everybody at once. After it the site is in the mode staged: a new version is put on the servers, the version that is live keeps answering, and the share says who sees the new one. With first = \"staged\" under [deploy] in sdt.toml the first version is kept too, and nobody sees the site until azproxy deploy --percent 100. A site in the mode auto (azproxy site mode) goes live with each file at once, so a share below 100 is refused with the command that switches the mode. A site of the kind wasix needs the app runner on the proxy, and this proxy serves static sites.\n\nWith no FOLDER and no file, azproxy deploy --percent N gives the share to the version that is on the servers already: the version of the share that is on, else the newest staged one. --version N names another: the number of a build that this computer made or any number the servers name (also a build of CI); --old N names the version that the rest of the visitors keep. azproxy deploy alone is --percent 100. Run in the folder that was deployed, it has all it needs: the site is the one of the folder and the servers are its network. The servers are asked only for what was not named.\n\nA visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client that sends no cookie gets its bucket from a hash of the site, the version, the address of its connection and its User-Agent. It gets the same version every time, from every proxy of the network. Visitors behind one address with one browser share a bucket, so for them the share is uneven; a CDN in front makes it uneven for every visitor of one edge. When the share rises, nobody goes back to the old version.\n\nWhile a share is on, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private).\n\nProxies switch one after the other. A proxy that has not read the record yet answers by the old rule: the time is the next look at the control link (poll-seconds), or the loop of ssh over the members of a network. A proxy that does not have the version yet keeps serving what it served until the version is there and verified. azproxy status says what each proxy does.\n\nA server that fails is said, the others go on, and the exit status is the one of the first failure; run the same deploy again and a server that has the file takes it as it is. The file is kept in the folder of azproxy as the newest build of the site (builds/HOST.sdt); azproxy package FOLDER FILE.sdt makes the file that you publish at a link or keep.",
+        summary: "put a folder, a .sdt file or a public link of a page on the servers and say who sees it (signed)",
+        usage: "deploy [FOLDER | FILE.sdt | LINK] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR] [--version N] [--old N] [--allow PATH] [--valid-days N] [--limit NAME=VALUE]",
+        details: "deploy puts one version of a site on the servers and says who sees it. FOLDER is packaged first, with the checks of azproxy help package; FILE.sdt is read back on this computer before anything is sent. The file goes over ssh (the host key is checked first) to every server of the network (--network, else the network this site was deployed to, else the only network there is), to the one server of --proxy, or to the proxy of this computer with --root. Each server checks the file against the key that signed the first one, and that the version is not older than the live one (refuse-older). A file that names several hosts in its sdt.toml goes to every server once for each host; --site picks one of them. The first time give the folder; azproxy remembers the site and the network for it, so the next time azproxy deploy FOLDER is enough.\n\nLINK is the whole link of a public page, with the part after the #, as azproxy help follow shows it: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. Quote it in your shell. The proxy of --proxy NAME, every proxy of --network NAME (with --site HOST) or the proxy of this computer with --root DIR follows the link and takes each new file that the publisher of the link signed; the file comes from the link, and the proxy asks the link every poll-seconds.\n\nThen the control key signs a record that gives the new version its share. --percent N is a whole number from 0 to 100, with or without the %; without it the share is [deploy] percent of sdt.toml, else 100. At 100 everybody gets the new version. Below 100, N of every 100 visitors get it and the rest keep the version that is live (or the old one of the share that is on). At 0 the version is on the servers and nobody sees it; azproxy preview shows it to one browser.\n\nThe first version of a site is live for everybody at once. After it the site is in the mode staged: a new version is put on the servers, the version that is live keeps answering, and the share says who sees the new one. With first = \"staged\" under [deploy] in sdt.toml the first version is kept too, and nobody sees the site until azproxy deploy --percent 100. A site in the mode auto (azproxy site mode) goes live with each file at once, so a share below 100 is refused with the command that switches the mode. A site of the kind wasix needs the app runner on the proxy, and this proxy serves static sites.\n\nWith no FOLDER and no file, azproxy deploy --percent N gives the share to the version that is on the servers already: the version of the share that is on, else the newest staged one. --version N names another: the number of a build that this computer made or any number the servers name (also a build of CI); --old N names the version that the rest of the visitors keep. azproxy deploy alone is --percent 100. Run in the folder that was deployed, it has all it needs: the site is the one of the folder and the servers are its network. The servers are asked only for what was not named.\n\nA visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client that sends no cookie gets its bucket from a hash of the site, the version, the address of its connection and its User-Agent. It gets the same version every time, from every proxy of the network. Visitors behind one address with one browser share a bucket, so for them the share is uneven; a CDN in front makes it uneven for every visitor of one edge. When the share rises, nobody goes back to the old version.\n\nWhile a share is on, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private).\n\nProxies switch one after the other. A proxy that has not read the record yet answers by the old rule: the time is the next look at the control link (poll-seconds), or the loop of ssh over the members of a network. A proxy that does not have the version yet keeps serving what it served until the version is there and verified. azproxy status says what each proxy does.\n\nA server that fails is said, the others go on, and the exit status is the one of the first failure; run the same deploy again and a server that has the file takes it as it is. The file is kept in the folder of azproxy as the newest build of the site (builds/HOST.sdt); azproxy package FOLDER FILE.sdt makes the file that you publish at a link or keep.",
         flags: &DEPLOY_FLAGS,
         positionals: 1,
-        examples: &["azproxy deploy docs", "azproxy deploy docs.sdt --percent 10", "azproxy deploy --percent 25", "azproxy deploy docs.sdt --proxy pages --site docs.example.org"],
+        examples: &["azproxy deploy docs", "azproxy deploy 'https://drive.azlin.io/l/abcdefghijkl#pk=9f2c...' --proxy pages", "azproxy deploy docs.sdt --percent 10", "azproxy deploy --percent 25", "azproxy deploy docs.sdt --proxy pages --site docs.example.org"],
     },
     Command {
         name: "accept",
@@ -449,7 +449,7 @@ pub static COMMANDS: [Command; 32] = [
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR] [--instance NAME]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port. With --instance it is the unit of that instance: its own service, user, state folder and settings file.", flags: &PRINT_UNIT_FLAGS, positionals: 0, examples: &[] },
     Command {
         name: "acme-check",
-        summary: "check a server for cert --acme, writing nothing (cert runs it)",
+        summary: "look at a server for cert --acme and only read (cert runs it)",
         usage: "acme-check [--config FILE] [--root DIR] --site HOST --key-file FILE --settings-file FILE",
         details: "Reads the account key and the settings that cert --acme sends, checks both, and prints AZ-ACME-THUMBPRINT (the thumbprint of the key, public), AZ-ACME-HTTPS (on or off), AZ-ACME-REDIRECT (the port of the redirect listener, or none) and AZ-ACME-DIRECTORY (the host of the authority). Nothing is written and the authority is not asked.",
         flags: &ACME_CHECK_FLAGS,
@@ -468,20 +468,80 @@ pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
 }
 
-/// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority that renew by themselves with the DNS proof\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root)\n  a drive link that renews its credentials (connect again to renew)\n  Windows servers";
+/// What this version does at its edges, as the last block of `azproxy help all`.
+pub static IN_THIS_VERSION: &str = "In this version:\n  an answer is the file, the br or gzip copy that the browser lists, or one range of the file\n  a certificate that the DNS proof gets is a file on the servers: run azproxy cert again before it ends\n  the certificate and the key of a site are files of mode 0600 in its folder of the state folder\n  a site has one manifest page of about 4,000 files at most\n  a proxy follows the newest file of its place (the rule follow latest)\n  a drive link works until its credentials end: connect again to renew it\n  the servers run Linux";
 
-/// The text of `azproxy help`.
+/// The seven verbs of the first screen, in the order it lists them. Every other verb is in `azproxy help all`.
+pub static MAIN_VERBS: [&str; 7] = ["install", "deploy", "status", "remove", "template", "package", "preview"];
+
+/// The first run, one command for each line of the first screen: the command and what it does.
+pub static FIRST_RUN: [(&str, &str); 6] = [
+    ("azproxy install --ssh USER@HOST --key FILE --public", "put the program on the server over ssh and start it, with HTTPS on every address"),
+    ("azproxy cert HOST --acme --proxy NAME --accept-terms", "ask Let's Encrypt for the certificate of HOST; the server renews it by itself"),
+    ("azproxy template init static my-site", "write the folder of a template to start the site from"),
+    ("azproxy package my-site my-site.sdt", "make the signed .sdt file of the folder"),
+    ("azproxy deploy my-site.sdt --proxy NAME --site HOST", "put the file on the server so that visitors see it"),
+    ("azproxy status", "show for each server whether it answers and which version of each site it serves"),
+];
+
+/// A verb that another verb covers: the verb, and the sentence its help prints after the summary. Each sentence starts with the
+/// command to type.
+pub static INSTEAD: [(&str, &str); 13] = [
+    ("follow", "azproxy deploy LINK --proxy NAME does the same: deploy takes a public link as it takes a folder or a .sdt file, and follow stays as another word for it"),
+    ("network", "azproxy status --network NAME shows each proxy of a network with its state, and azproxy deploy --network NAME puts a site on every one of them"),
+    ("list", "azproxy status shows the same proxies with their state and the live version of each site"),
+    ("update", "azproxy install, run again on a server that has the program, brings that server to the program of this computer; update does it for every server of the list"),
+    ("site", "azproxy status --site HOST shows what each server has of one site"),
+    ("accept", "azproxy deploy puts a file on the servers and runs this on each one over ssh"),
+    ("trust", "azproxy install gives the server the public control key of this computer; this verb takes a key that came another way"),
+    ("apply", "azproxy deploy, preview, rollback and set sign records and send them over ssh, and the server applies them with this verb"),
+    ("control-key", "azproxy install puts this key on the server; this verb prints it for a server that was set up by hand"),
+    ("keygen", "azproxy install makes the key of the proxy on the server"),
+    ("print-unit", "azproxy install writes this unit on the server and starts the service"),
+    ("serve", "azproxy install starts it as a service; this verb is what the service runs"),
+    ("acme-check", "azproxy cert --acme runs this check first and prints what it found"),
+];
+
+/// The head of both screens.
+fn head() -> String {
+    format!("azproxy {}: serves the newest verified .sdt file of a drive as static pages\n\n", env!("CARGO_PKG_VERSION"))
+}
+
+/// One verb on one line.
+fn verb_line(command: &Command) -> String {
+    format!("  {:<12} {}\n", command.name, command.summary)
+}
+
+/// The text of `azproxy help`, and of `azproxy` alone: the first run and the seven verbs.
 #[must_use]
 pub fn overview() -> String {
-    let mut text = format!("azproxy {}: serves the newest verified .sdt file of a drive as static pages\n\nUsage: azproxy COMMAND [OPTIONS]\n\nCommands:\n", env!("CARGO_PKG_VERSION"));
+    let mut text = head();
+    text.push_str("The first run, in this order:\n");
+    for (command, does) in &FIRST_RUN {
+        text.push_str(&format!("  {command:<54} {does}\n"));
+    }
+    text.push_str("\nThe seven verbs:\n");
+    for name in MAIN_VERBS {
+        if let Some(command) = find(name) {
+            text.push_str(&verb_line(command));
+        }
+    }
+    text.push_str("\nazproxy help all lists every verb. azproxy help VERB tells one verb. azproxy help limits tells the caps.\n");
+    text
+}
+
+/// The text of `azproxy help all`: every verb, the other words, where the sites live and what this version does.
+#[must_use]
+pub fn all() -> String {
+    let mut text = head();
+    text.push_str("Usage: azproxy VERB [OPTIONS]\n\nEvery verb:\n");
     for command in &COMMANDS {
-        text.push_str(&format!("  {:<12} {}\n", command.name, command.summary));
+        text.push_str(&verb_line(command));
     }
     text.push_str("\nOther words: ls is list, rm is remove, upgrade is update, and --server and --node are --proxy.\n");
-    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert HOST --acme --proxy NAME --accept-terms   (for HTTPS)\n  azproxy template init static my-site\n  azproxy package my-site my-site.sdt\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy deploy FILE.sdt --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
-    text.push_str(LEFT_OUT);
-    text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
+    text.push_str("\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
+    text.push_str(IN_THIS_VERSION);
+    text.push_str("\n\nazproxy help shows the first run. azproxy help VERB tells one verb. azproxy help limits tells the caps.\n");
     text
 }
 
@@ -497,7 +557,11 @@ pub fn alias_of(word: &str) -> Option<&'static Command> {
 /// The text of `azproxy help COMMAND`.
 #[must_use]
 pub fn command_help(command: &Command) -> String {
-    let mut text = format!("azproxy {}\n\n{}\n\n{}\n", command.usage, command.summary, command.details);
+    let mut text = format!("azproxy {}\n\n{}\n", command.usage, command.summary);
+    if let Some((_, instead)) = INSTEAD.iter().find(|(name, _)| *name == command.name) {
+        text.push_str(&format!("\nSee also: {instead}\n"));
+    }
+    text.push_str(&format!("\n{}\n", command.details));
     if !command.flags.is_empty() {
         text.push_str("\nOptions:\n");
         for flag in command.flags {
@@ -517,7 +581,7 @@ pub fn command_help(command: &Command) -> String {
 /// The text of `azproxy help limits`: every cap, its value now, its range, and how to change it.
 #[must_use]
 pub fn limits_help() -> String {
-    format!("Caps. A number over its cap is refused with a sentence that names the setting; nothing crashes. Change one for a run with --limit NAME=VALUE (serve and sync).\n\n  name                         now   range               what it caps\n{}\nThe container caps take digits, or digits with k, m or g.\n\nThe service unit lets the proxy open {} files (LimitNOFILE), and each request that is answered holds one: the default of {} requests at the same moment leaves room for the files of the sites. A request over the cap gets a 503 that names the setting. One address has no cap of its own by default (per-address is {}, the most it can be), because offices and mobile carriers share one address; a lower value caps each address.\n", Limits::default().describe(), crate::limits::UNIT_OPEN_FILES, Limits::default().connections, Limits::default().per_address)
+    format!("Caps. A number over its cap is refused with a sentence that names the setting, and the program goes on. Change one for a run with --limit NAME=VALUE (serve and sync).\n\n  name                         now   range               what it caps\n{}\nThe container caps take digits, or digits with k, m or g.\n\nThe service unit lets the proxy open {} files (LimitNOFILE), and each request that is answered holds one: the default of {} requests at the same moment leaves room for the files of the sites. A request over the cap gets a 503 that names the setting. One address may use every connection by default (per-address is {}, the most it can be), because offices and mobile carriers share one address; a lower value caps each address.\n", Limits::default().describe(), crate::limits::UNIT_OPEN_FILES, Limits::default().connections, Limits::default().per_address)
 }
 
 #[cfg(test)]
