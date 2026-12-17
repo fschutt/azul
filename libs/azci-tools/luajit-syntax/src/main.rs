@@ -9,9 +9,14 @@
 //! as numbers (full_moon reports them as an error), and tokens after the last statement are reported at their line
 //! (full_moon drops them silently). The scope checks that LuaJIT makes while it generates code (`break` outside a
 //! loop, a `goto` to a missing label) belong to the code generator, and the real LuaJIT reports them.
+//!
+//! Two limits end a run with the exit status 3 and a line that starts with `luajit-syntax:`: the parser of full_moon stops at 64
+//! nested levels (a chain of `..` or a nest of parentheses, tables and blocks), which LuaJIT reads up to 200, and a source file
+//! is read up to 64 MiB. The file is not checked then, and the line names the limit.
 
 use std::{
     env, fs,
+    io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -21,6 +26,15 @@ use full_moon::{parse_fallible, LuaVersion};
 /// The version of full_moon that Cargo.toml pins with `=` (a test reads Cargo.toml and compares).
 const FULL_MOON_VERSION: &str = "3.2.0";
 const NAME: &str = "luajit-syntax";
+/// The nesting depth at which the parser of full_moon 3.2.0 stops (its `MAX_RECURSION_DEPTH`), and the text of that error.
+const PARSER_DEPTH: usize = 64;
+const DEPTH_ERROR: &str = "exceeded allowed recursion depth";
+/// The nesting depth that LuaJIT reads (`LJ_MAX_XLEVEL`).
+const LUAJIT_DEPTH: usize = 200;
+/// The largest source file that is read: 64 MiB, far above any Lua source of a package.
+const MAX_SOURCE_BYTES: u64 = 64 << 20;
+/// The exit status of a run that did not check the file because of a limit; a syntax error, an unreadable file and a wrong call give 1.
+const LIMIT_STATUS: u8 = 3;
 
 /// The one line that says which tool and which parser this is.
 fn version_line() -> String {
@@ -155,6 +169,12 @@ fn check(file: &str, text: &str) -> Result<(), String> {
     let parsed = parse_fallible(&text, LuaVersion::luajit());
     if let Some(error) = parsed.errors().first() {
         let (start, _) = error.range();
+        if error.error_message().contains(DEPTH_ERROR) {
+            return Err(format!(
+                "{NAME}: {file}:{}: the parser stops at {PARSER_DEPTH} nested levels (the limit of full_moon {FULL_MOON_VERSION}; LuaJIT reads up to {LUAJIT_DEPTH}); the file is not checked",
+                start.line()
+            ));
+        }
         return Err(format!("luajit: {file}:{}: {}", start.line(), error.error_message()));
     }
     // full_moon stops at a last statement (`return ...`) and leaves later tokens out of the tree: the tree printed
@@ -189,6 +209,30 @@ fn open_path(path: &str) -> PathBuf {
     }
 }
 
+/// The exit status for the message of a failed run: the limits say `luajit-syntax:` first, and the other failures give 1.
+fn exit_status(why: &str) -> u8 {
+    if why.starts_with(&format!("{NAME}: ")) {
+        LIMIT_STATUS
+    } else {
+        1
+    }
+}
+
+/// The bytes of the source file at `path` (shown as `file`) up to the limit; the length is compared first, so a longer file is not read.
+fn read_source(path: &Path, file: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let too_long = || format!("{NAME}: {file} is longer than {limit} bytes, the limit of this tool for a source file; the file is not checked");
+    let mut opened = fs::File::open(path).map_err(|e| format!("luajit: cannot open {file}: {e}"))?;
+    if opened.metadata().is_ok_and(|m| m.len() > limit) {
+        return Err(too_long());
+    }
+    let mut bytes = Vec::new();
+    opened.take(limit + 1).read_to_end(&mut bytes).map_err(|e| format!("luajit: cannot open {file}: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_long());
+    }
+    Ok(bytes)
+}
+
 fn usage() -> String {
     format!("usage: {NAME} -bl FILE [OUTPUT]   parse FILE as LuaJIT source, exit 0 when it parses\n       {NAME} -v            print the version")
 }
@@ -198,7 +242,7 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
     match args {
         [flag] if flag == "-v" => Ok(Some(version_line())),
         [flag, file] | [flag, file, _] if flag == "-bl" => {
-            let bytes = fs::read(open_path(file)).map_err(|e| format!("luajit: cannot open {file}: {e}"))?;
+            let bytes = read_source(&open_path(file), file, MAX_SOURCE_BYTES)?;
             check(file, &String::from_utf8_lossy(&bytes)).map(|()| Some(format!("{NAME}: {file} parses")))
         }
         _ => Err(usage()),
@@ -215,7 +259,7 @@ fn main() -> ExitCode {
         Ok(None) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("{why}");
-            ExitCode::from(1)
+            ExitCode::from(exit_status(&why))
         }
     }
 }

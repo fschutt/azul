@@ -141,3 +141,50 @@ fn a_relative_path_is_joined_to_the_working_folder_that_bash_sets() {
     // this build is not WASI: the path stays as it is
     assert_eq!(open_path("a.lua"), PathBuf::from("a.lua"));
 }
+
+/// `operands` operands joined with `..`: a chain that LuaJIT reads, and that the parser of full_moon reads up to its depth.
+fn concat_chain(operands: usize) -> String {
+    format!("local s = {}\nreturn s\n", vec!["'a'"; operands].join(" .. "))
+}
+
+/// `depth` parentheses around a number.
+fn parenthesized(depth: usize) -> String {
+    format!("return {}1{}\n", "(".repeat(depth), ")".repeat(depth))
+}
+
+#[test]
+fn a_valid_file_nested_over_the_parser_depth_is_named_as_not_checked_with_its_limit() {
+    // below the depth: the chain and the nest parse
+    assert_eq!(check("short.lua", &concat_chain(20)), Ok(()));
+    assert_eq!(check("short.lua", &parenthesized(20)), Ok(()));
+    // 70 operands of `..` and 65 parentheses are valid LuaJIT and pass the depth of the parser
+    for (name, source) in [("chain.lua", concat_chain(70)), ("nest.lua", parenthesized(65))] {
+        let why = check(name, &source).unwrap_err();
+        assert!(why.starts_with(&format!("luajit-syntax: {name}:1: the parser stops at 64 nested levels")), "{why}");
+        assert!(why.contains("full_moon 3.2.0") && why.contains("LuaJIT reads up to 200") && why.contains("the file is not checked"), "{why}");
+        assert_eq!(exit_status(&why), 3);
+    }
+    // a syntax error keeps its line and the status 1, also in a deep file
+    let why = check("bad.lua", "local a = = 1\n").unwrap_err();
+    assert!(why.starts_with("luajit: bad.lua:1:"), "{why}");
+    assert_eq!(exit_status(&why), 1);
+    assert_eq!(exit_status(&usage()), 1);
+}
+
+#[test]
+fn a_source_file_over_its_limit_is_named_before_it_is_read() {
+    let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("luajit-syntax-limit");
+    fs::create_dir_all(&place).unwrap();
+    let file = place.join("big.lua");
+    fs::write(&file, "return 1\n").unwrap();
+    let shown = file.display().to_string();
+    assert_eq!(read_source(&file, &shown, 9).unwrap(), b"return 1\n");
+    let why = read_source(&file, &shown, 8).unwrap_err();
+    assert!(why.starts_with(&format!("luajit-syntax: {shown} is longer than 8 bytes, the limit of this tool for a source file")), "{why}");
+    assert_eq!(exit_status(&why), 3);
+    // the limit of a run is 64 MiB; a sparse file one byte longer is refused from its length
+    fs::File::create(&file).unwrap().set_len(MAX_SOURCE_BYTES + 1).unwrap();
+    let why = run(&["-bl".to_string(), shown.clone()]).unwrap_err();
+    assert!(why.contains("longer than 67108864 bytes"), "{why}");
+    let _ = fs::remove_dir_all(&place);
+}
