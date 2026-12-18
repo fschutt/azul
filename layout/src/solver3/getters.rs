@@ -5862,11 +5862,13 @@ pub fn get_style_properties_for_state_with(
                 // build_font_selector_stack then resolves via Platform::current() so
                 // the names stay in lock-step with the font-loading pass.
                 let platform = system_style.map(|ss| &ss.platform);
+                let app_font = azul_core::app_theme::app_theme_font();
                 let stack = build_font_selector_stack_memo_themed(
                     memo,
                     &font_families,
                     platform,
                     structural_theme_of(styled_dom),
+                    app_font.as_deref(),
                     &request,
                 );
                 FontStack::Stack(if optical_sizing_auto {
@@ -6641,6 +6643,7 @@ fn build_font_selector_stack_memo(
         font_families,
         platform,
         None,
+        None,
         &request_of_bucket(fc_weight, fc_style),
     )
 }
@@ -6680,6 +6683,7 @@ fn build_font_selector_stack_memo_themed(
     font_families: &StyleFontFamilyVec,
     platform: Option<&azul_css::system::Platform>,
     theme: Option<&str>,
+    app_font: Option<&str>,
     request: &FontRequest,
 ) -> Vec<FontSelector> {
     use core::hash::{Hash, Hasher};
@@ -6690,7 +6694,7 @@ fn build_font_selector_stack_memo_themed(
     const MAX_ENTRIES: usize = 256;
 
     let Some(memo) = memo else {
-        return build_font_selector_stack_themed(font_families, platform, theme, request);
+        return build_font_selector_stack_themed(font_families, platform, theme, app_font, request);
     };
 
     let key = {
@@ -6715,8 +6719,10 @@ fn build_font_selector_stack_memo_themed(
             }
         }
         request.hash(&mut h);
-        // The theme decides what the `system:` text roles expand to.
+        // The theme decides what the `system:` text roles expand to, and the
+        // app's own typeface (`AppConfig::theme_font`) comes before its hand.
         theme.hash(&mut h);
+        app_font.hash(&mut h);
         h.finish()
     };
 
@@ -6726,15 +6732,17 @@ fn build_font_selector_stack_memo_themed(
     if let Some(hit) = memo
         .by_key
         .get(&key)
-        .and_then(|entry| font_stack_memo_answer(entry, font_families, platform, theme, request))
+        .and_then(|entry| {
+            font_stack_memo_answer(entry, font_families, platform, theme, app_font, request)
+        })
     {
         drop(crate::probe::Probe::span("font_stack_memo_hit"));
         return hit;
     }
 
     let _p = crate::probe::Probe::span("font_stack_build");
-    let inputs = font_stack_memo_inputs(font_families, platform, theme, request);
-    let built = build_font_selector_stack_themed(font_families, platform, theme, request);
+    let inputs = font_stack_memo_inputs(font_families, platform, theme, app_font, request);
+    let built = build_font_selector_stack_themed(font_families, platform, theme, app_font, request);
     if memo.by_key.len() >= MAX_ENTRIES {
         memo.by_key.clear();
     }
@@ -6749,6 +6757,7 @@ type FontStackMemoInputs = (
     Vec<StyleFontFamily>,
     Option<azul_css::system::Platform>,
     Option<String>,
+    Option<String>,
     FontRequest,
 );
 
@@ -6757,12 +6766,14 @@ fn font_stack_memo_inputs(
     font_families: &StyleFontFamilyVec,
     platform: Option<&azul_css::system::Platform>,
     theme: Option<&str>,
+    app_font: Option<&str>,
     request: &FontRequest,
 ) -> FontStackMemoInputs {
     (
         font_families.as_slice().to_vec(),
         platform.cloned(),
         theme.map(str::to_owned),
+        app_font.map(str::to_owned),
         request.clone(),
     )
 }
@@ -6774,13 +6785,15 @@ fn font_stack_memo_answer(
     font_families: &StyleFontFamilyVec,
     platform: Option<&azul_css::system::Platform>,
     theme: Option<&str>,
+    app_font: Option<&str>,
     request: &FontRequest,
 ) -> Option<Vec<FontSelector>> {
     let (inputs, stack) = entry;
     (inputs.0.as_slice() == font_families.as_slice()
         && inputs.1.as_ref() == platform
         && inputs.2.as_deref() == theme
-        && inputs.3 == *request)
+        && inputs.3.as_deref() == app_font
+        && inputs.4 == *request)
         .then(|| stack.clone())
 }
 
@@ -6814,12 +6827,14 @@ pub(crate) fn font_stack_for_families(
     families: &StyleFontFamilyVec,
     font_size_px: f32,
 ) -> Vec<FontSelector> {
+    let app_font = azul_core::app_theme::app_theme_font();
     at_optical_size(
         build_font_selector_stack_memo_themed(
             memo,
             families,
             None,
             structural_theme_of(styled_dom),
+            app_font.as_deref(),
             &FontRequest::default(),
         ),
         font_size_px,
@@ -6853,6 +6868,7 @@ fn build_font_selector_stack(
         font_families,
         platform,
         None,
+        None,
         &request_of_bucket(fc_weight, fc_style),
     )
 }
@@ -6869,6 +6885,21 @@ fn structural_theme_of(styled_dom: &StyledDom) -> Option<&str> {
         .dynamic_context
         .as_deref()
         .and_then(|ctx| azul_css::dynamic_selector::structural_app_theme(ctx.theme_chain.as_slice()))
+}
+
+/// The family names of the app's own typeface (`AppConfig::theme_font`, a CSS
+/// `font-family` list such as `"Calmet UI", "EB Garamond", serif`), in order:
+/// split at the commas, each name trimmed of spaces and double quotes, a name
+/// listed twice kept once. Empty where the app names no typeface.
+fn app_font_names(app_font: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in app_font.unwrap_or("").split(',') {
+        let name = name.trim().trim_matches('"').trim();
+        if !name.is_empty() && !names.iter().any(|seen| seen == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// Build a fontconfig `FontSelector` stack from a list of CSS font families,
@@ -6913,6 +6944,7 @@ fn build_font_selector_stack_themed(
     font_families: &StyleFontFamilyVec,
     platform: Option<&azul_css::system::Platform>,
     theme: Option<&str>,
+    app_font: Option<&str>,
     request: &FontRequest,
 ) -> Vec<FontSelector> {
     let mut stack = Vec::with_capacity(font_families.len() + 3);
@@ -6952,8 +6984,21 @@ fn build_font_selector_stack_themed(
                 system_request = system_request.with_style(FontStyle::Italic);
             }
             if let Some(hand) = crate::text3::ui_fonts::theme_font_families(theme, system_type) {
-                // The theme's own hand for this role (flora: Garamond).
+                // The app's own typeface (`AppConfig::theme_font`) comes first, then the
+                // theme's own hand for this role (flora: Garamond); a name in both is
+                // pushed once.
+                let app_names = app_font_names(app_font);
+                for name in &app_names {
+                    stack.push(FontSelector {
+                        family: name.clone(),
+                        request: system_request.clone(),
+                        unicode_ranges: Vec::new(),
+                    });
+                }
                 for font_name in hand {
+                    if app_names.iter().any(|name| name == font_name) {
+                        continue;
+                    }
                     stack.push(FontSelector {
                         family: (*font_name).to_string(),
                         request: system_request.clone(),
@@ -7194,6 +7239,10 @@ pub fn collect_font_stacks_from_styled_dom_in_viewport(
     let mut hash_to_index: HashMap<u64, usize> = HashMap::new();
     let mut font_refs: HashMap<usize, azul_css::props::basic::font::FontRef> = HashMap::new();
 
+    // The typeface the app sets its theme in, read once for the whole pass: the stacks
+    // built below must be the stacks `get_style_properties` builds.
+    let app_font = azul_core::app_theme::app_theme_font();
+
     let node_data = styled_dom.node_data.as_container();
     let cache = &styled_dom.css_property_cache.ptr;
     let Some(compact) = cache.compact_cache.as_ref() else {
@@ -7375,6 +7424,7 @@ pub fn collect_font_stacks_from_styled_dom_in_viewport(
             &font_families,
             Some(platform),
             structural_theme_of(styled_dom),
+            app_font.as_deref(),
             &stack_request,
         );
         // The optical size the key was collected under (see Phase 1): the
@@ -14587,48 +14637,48 @@ mod audit_a3_solver_tests {
             FontStyle::Normal,
         );
         let entry = (
-            font_stack_memo_inputs(&iosevka, None, Some("dark"), &request),
+            font_stack_memo_inputs(&iosevka, None, Some("dark"), None, &request),
             stack.clone(),
         );
 
-        let same = font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), &request);
+        let same = font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), None, &request);
         assert_eq!(same.map(|s| s.len()), Some(stack.len()), "its own inputs: the stack");
 
         assert!(
-            font_stack_memo_answer(&entry, &menlo, None, Some("dark"), &request).is_none(),
+            font_stack_memo_answer(&entry, &menlo, None, Some("dark"), None, &request).is_none(),
             "another family behind the same key must not get this stack"
         );
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, Some("light"), &request).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, Some("light"), None, &request).is_none(),
             "nor another theme"
         );
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, None, &request).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, None, None, &request).is_none(),
             "nor no theme"
         );
         let bolder = request.clone().with_weight_bucket(FcWeight::Bold);
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), &bolder).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), None, &bolder).is_none(),
             "nor another weight"
         );
         let between = request.clone().with_weight(350.0);
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), &between).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), None, &between).is_none(),
             "nor another weight of the same bucket"
         );
         let italic = request.clone().with_style(FontStyle::Italic);
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), &italic).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), None, &italic).is_none(),
             "nor another style"
         );
         let wide = request.clone().with_stretch(125.0);
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), &wide).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), None, &wide).is_none(),
             "nor another stretch"
         );
         let settings = request.with_settings(&[(*b"wght", 650.0)]);
         assert!(
-            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), &settings).is_none(),
+            font_stack_memo_answer(&entry, &iosevka, None, Some("dark"), None, &settings).is_none(),
             "nor other variation settings"
         );
     }

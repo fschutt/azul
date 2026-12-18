@@ -277,3 +277,56 @@ fn numeric_weights_build_their_own_styles_through_the_style_cache() {
     let again: Vec<FontRequest> = (0..8).map(|n| request_of_text(&mut cache, n)).collect();
     assert_eq!(again, requests);
 }
+
+/// The families of the stack the flora theme builds for `role`, with the app typeface `app_font`.
+fn flora_stack_families(role: &str, app_font: Option<&str>) -> Vec<String> {
+    let families = StyleFontFamilyVec::from_vec(vec![StyleFontFamily::System(role.into())]);
+    build_font_selector_stack_themed(&families, None, Some("flora"), app_font, &FontRequest::default())
+        .into_iter()
+        .map(|selector| selector.family)
+        .collect()
+}
+
+/// The app's typeface comes before flora's hand in every `system:` text role, name by name.
+#[test]
+fn the_app_typeface_comes_before_floras_hand() {
+    let stack = flora_stack_families("system:ui", Some("\"Calmet UI\", \"EB Garamond\""));
+    assert_eq!(stack[0], "Calmet UI");
+    assert_eq!(stack[1], "EB Garamond");
+    assert_eq!(
+        stack.iter().filter(|family| family.as_str() == "EB Garamond").count(),
+        1,
+        "a name of the hand the app lists already is pushed once: {stack:?}"
+    );
+    assert_eq!(stack[2], "Georgia", "the rest of the hand follows: {stack:?}");
+}
+
+/// An app that names no typeface keeps flora's hand first, as before.
+#[test]
+fn without_an_app_typeface_floras_hand_comes_first() {
+    assert_eq!(flora_stack_families("system:ui", None)[0], "EB Garamond");
+    assert_eq!(flora_stack_families("system:ui", Some(" , ,"))[0], "EB Garamond");
+}
+
+/// A monospace role keeps the platform's code face: the app typeface is not in its stack.
+#[test]
+fn the_app_typeface_is_not_in_a_monospace_stack() {
+    let stack = flora_stack_families("system:monospace", Some("\"Calmet UI\", serif"));
+    assert!(!stack.iter().any(|family| family == "Calmet UI"), "{stack:?}");
+}
+
+/// Two app typefaces never share a memo entry.
+#[test]
+fn the_memo_keeps_a_stack_per_app_typeface() {
+    let families = StyleFontFamilyVec::from_vec(vec![StyleFontFamily::System("system:ui".into())]);
+    let request = FontRequest::default();
+    let mut memo = FontStackMemo::default();
+    let mut first_of = |app_font: Option<&str>| {
+        build_font_selector_stack_memo_themed(Some(&mut memo), &families, None, Some("flora"), app_font, &request)[0]
+            .family
+            .clone()
+    };
+    assert_eq!(first_of(Some("Calmet UI")), "Calmet UI");
+    assert_eq!(first_of(None), "EB Garamond");
+    assert_eq!(first_of(Some("Calmet UI")), "Calmet UI");
+}
