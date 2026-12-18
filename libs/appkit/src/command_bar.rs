@@ -65,7 +65,7 @@ pub use crate::command_bar_rules::{
 use crate::{
     command_bar_rules::{popup_height, popup_room, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
     edit_line::bare_style,
-    edit_line_rules::{search_css, search_metrics, LABEL_CSS},
+    edit_line_rules::{search_css, search_metrics, BAND_ICON_COLUMN_PX, BAND_ICON_GAP_PX, LABEL_CSS},
     l10n::{is_key, t_args, t_label, translate, Arg},
     shortcuts::display_keys,
 };
@@ -218,13 +218,12 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
 
     let glyph = if command_mode {
         Dom::create_div()
-            .with_css("display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; width: 18px; margin-right: 6px;")
+            .with_css(format!("display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; width: {BAND_ICON_COLUMN_PX}px; margin-right: {BAND_ICON_GAP_PX}px;"))
             .with_child(Dom::create_span_with_text(AzString::from("/")).with_css(
                 "font-family: monospace; font-size: 18px; font-weight: 700; color: system:accent;",
             ))
     } else {
-        Dom::create_icon(AzString::from("search"))
-            .with_css("flex-grow: 0; flex-shrink: 0; margin-right: 6px; font-size: 18px; color: system:secondary-text;")
+        crate::edit_line::search_glyph()
     };
     // a line of italic text on the band with no box round it: the magnifier at its start says what it is
     let field = TextInput::create()

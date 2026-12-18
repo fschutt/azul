@@ -91,6 +91,11 @@ pub const BAND_QUADRANT_GAP_PX: u32 = 8;
 /// The side padding of a compact band, in dp.
 pub const BAND_SIDE_PX: u32 = 12;
 
+/// The column of the icon in front of a line of the band (the pencil, the magnifier), in px, and the gap to the text after it. Every
+/// line has the same column, so the first letters of the three lines stand under each other.
+pub const BAND_ICON_COLUMN_PX: u32 = 30;
+pub const BAND_ICON_GAP_PX: u32 = 6;
+
 /// The width of the rail on a phone, in dp (azul's `RAIL_WIDTH_PHONE`): it stands left of the band, so the band is this much narrower than
 /// the window.
 pub const PHONE_RAIL_PX: u32 = 36;

@@ -32,8 +32,8 @@ use azul::{
 
 pub use crate::edit_line_rules::{container_css, metrics, EditLineSize, Metrics, LABEL_CSS};
 use crate::edit_line_rules::{
-    search_css, search_metrics, BAND_CELL_PX, BAND_FACE_PX, BAND_GLYPH_PX, BAND_QUADRANT_GAP_PX, BAND_SIDE_PX, CROSS_ARM_PX, CROSS_GOLD,
-    HEADING_WEIGHT, TITLE_LINE_HEIGHT_PERCENT,
+    search_css, search_metrics, BAND_CELL_PX, BAND_FACE_PX, BAND_GLYPH_PX, BAND_ICON_COLUMN_PX, BAND_ICON_GAP_PX, BAND_QUADRANT_GAP_PX,
+    BAND_SIDE_PX, CROSS_ARM_PX, CROSS_GOLD, HEADING_WEIGHT, TITLE_LINE_HEIGHT_PERCENT,
 };
 use crate::l10n::{label, t_args, t_label, Arg};
 use crate::look::HOVER_BG;
@@ -253,7 +253,7 @@ impl EditLine {
                     None,
                     None,
                     m.pencil_px,
-                    &format!("flex-grow: 0; flex-shrink: 0; margin-right: 2px; min-width: {}px; min-height: {}px;", m.pencil_px + 8, m.min_height_px),
+                    &format!("flex-grow: 0; flex-shrink: 0; margin-right: {BAND_ICON_GAP_PX}px; min-width: {BAND_ICON_COLUMN_PX}px; min-height: {}px;", m.min_height_px),
                 )
                 .with_tab_index(TabIndex::NoKeyboardFocus),
             );
@@ -312,11 +312,19 @@ pub fn search_line(
         .with_css("flex-grow: 1; min-width: 0px;");
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
-        .with_child(
-            Dom::create_icon(AzString::from("search"))
-                .with_css("flex-grow: 0; flex-shrink: 0; margin-right: 6px; font-size: 18px; color: system:secondary-text;"),
-        )
+        .with_child(search_glyph())
         .with_child(field)
+}
+
+/// The magnifier in front of a search line, in the middle of the band's icon column.
+#[must_use]
+pub fn search_glyph() -> Dom {
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
+             width: {BAND_ICON_COLUMN_PX}px; margin-right: {BAND_ICON_GAP_PX}px;"
+        ))
+        .with_child(Dom::create_icon(AzString::from("search")).with_css("font-size: 18px; color: system:secondary-text;"))
 }
 
 /// A small line of words that says where the person is (the page of a document, the slide of a deck, the address of a selection): the
