@@ -31,14 +31,15 @@ use crate::{
 /// The name the engine process runs under (`argv[0]`).
 pub const ARG0: &str = "azci-wasmer";
 
-/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together). Its tree is v7.6.0 with the patch files of the
-/// tool store applied.
+/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together). It is the ten-patch chain of the fork plus one commit
+/// that applies `fd-chmod.patch` of the tool store. The chain was written beside the patch files, so its tree is not byte for byte v7.6.0 with
+/// the patch files applied (seven files of lib/ differ: ledger row R6 of the ELF toolchain report).
 #[cfg(test)]
-const ENGINE_REV: &str = "0bde3329eccf9757d1f9137a4dec23867c074bf9";
+const ENGINE_REV: &str = "a3b9d3f2f5b9144137ee56f4734d182acb84bb83";
 
 /// The patch set of that commit as the artifacts of the store name it: the sha384 of the sha384 of each patch file of
 /// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin.
-pub const ENGINE_PATCH_SET: &str = "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35";
+pub const ENGINE_PATCH_SET: &str = "sha384:9b7f47dbbc998c53d6dde5786c386baeb540080581ffbb6c78921fc7642151c8d4a4adf62da178e28b28b7ba1bcc32a1";
 
 /// Whether this build has Wasmer in it. Wasmer ends a guest and takes a trap by unwinding, so a build that aborts on a panic has
 /// it linked and cannot use it (`--profile azci-embedded` unwinds).
