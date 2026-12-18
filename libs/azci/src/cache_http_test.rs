@@ -726,6 +726,76 @@ fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a
 }
 
 #[test]
+fn a_small_entry_is_left_out_when_the_measured_round_time_makes_its_fetch_dearer_than_its_compile() {
+    // 20 kB stored, the compile took 233 ms. At the round time of the first run (80 ms) the files cost 2 + 80 + 10 = 92 ms and the entry is
+    // fetched; at a measured 250 ms they cost 262 ms and the crate is compiled.
+    let mut w = world("round-small", 20_000);
+    w.compile_ms = 233;
+    let mut content = w.content();
+    content.send_stored = true;
+    let server = serve(content);
+    let first = folder("round-first");
+    let chain = w.chain("round-first", store(&server.url, &first, 4));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some(), "the round time of the first run fetches the entry");
+    assert!(chain.take_notes().is_empty());
+    let measured = folder("round-measured");
+    fs::write(measured.join("remote-round-ms"), "250").unwrap();
+    let before = server.paths.lock().unwrap().len();
+    let chain = w.chain("round-measured", store(&server.url, &measured, 4));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none(), "the crate is compiled");
+    let notes = chain.take_notes();
+    eprintln!("{}", notes.join("\n"));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("dep 1.2.3: 0.0 MiB stored, about 0.3 s to fetch at 7.6 MiB/s") && notes[0].ends_with("the compile took 0.2 s"), "{notes:?}");
+    assert_eq!(server.paths.lock().unwrap()[before..], [format!("/v2/entries/pool/{}", w.key)], "no file was asked for");
+}
+
+#[test]
+fn an_entry_that_saved_more_than_the_measured_fetch_costs_is_fetched() {
+    let mut w = world("round-large", 20_000);
+    w.compile_ms = 2439;
+    let mut content = w.content();
+    content.send_stored = true;
+    let server = serve(content);
+    let measured = folder("round-large");
+    fs::write(measured.join("remote-round-ms"), "250").unwrap();
+    let chain = w.chain("round-large", store(&server.url, &measured, 4));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    assert!(chain.take_notes().is_empty());
+}
+
+#[test]
+fn the_round_time_starts_at_the_value_of_the_first_run_and_each_measure_moves_it_a_quarter_of_the_way() {
+    let dir = folder("round-marker");
+    let s = store("http://127.0.0.1:1", &dir, 1);
+    assert_eq!(s.round_ms(), ROUND_MS);
+    s.note_round(120);
+    assert_eq!(s.round_ms(), 120, "the first measure is the value");
+    fs::write(dir.join("remote-round-ms"), "400").unwrap();
+    s.note_round(100);
+    assert_eq!(s.round_ms(), 325, "(3 * 400 + 100) / 4, rounded up");
+    s.note_round(0);
+    assert_eq!(s.round_ms(), 244, "a measure of 0 ms counts as 1 ms: (3 * 325 + 1) / 4, rounded up");
+    fs::write(dir.join("remote-round-ms"), "999999").unwrap();
+    assert_eq!(s.round_ms(), MOST_ROUND_MS, "a marker that was written by hand stays inside the limit");
+    assert_eq!(fetch_estimate_ms(2_000_000, 9, 8_000_000, 100), 250 + 200 + CHECKS_MS, "bytes at the speed of the line, two rounds for nine parts, the checks");
+}
+
+#[test]
+fn the_wait_for_an_answer_of_entries_is_kept_as_the_round_time_of_this_machine() {
+    let w = world("round-measure", 1000);
+    let mut content = w.content();
+    content.delay = Duration::from_millis(120);
+    let server = serve(content);
+    let dir = folder("round-measure");
+    let chain = w.chain("round-measure", store(&server.url, &dir, 4));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    let kept = store(&server.url, &dir, 4).round_ms();
+    eprintln!("round time kept after one lookup against a server that waits 120 ms before each answer: {kept} ms");
+    assert!(kept >= 120, "{kept}");
+}
+
+#[test]
 fn a_slow_server_is_measured_on_the_first_file_and_the_next_big_entry_is_skipped_by_that_speed() {
     let mut first = world("measured-a", 3 * PART);
     first.compile_ms = 5000;

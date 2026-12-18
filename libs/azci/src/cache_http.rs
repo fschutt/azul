@@ -66,8 +66,14 @@ pub const LIMITED_BACK_OFF_S: u64 = 30;
 pub const PARALLEL_PARTS: usize = 8;
 /// What a download is taken to run at, in bytes a second, until this machine has measured one (64 Mbit/s).
 pub const DEFAULT_BYTES_PER_S: u64 = 8_000_000;
-/// What a round of parallel requests is taken to cost besides the bytes, in milliseconds.
+/// What a round of requests is taken to cost besides the bytes, in milliseconds, until this machine has measured one (the value of the first
+/// run). The reader keeps the measured round time in the cache folder (`remote-round-ms`, see [`HttpStore::round_ms`]) and uses that.
 pub const ROUND_MS: u64 = 80;
+/// The most a measured round may be taken to cost, in milliseconds: a line that is slower than this has every entry left out by the rule anyway.
+const MOST_ROUND_MS: u64 = 5_000;
+/// What the checks of one entry cost (the signature, the digest of each file, the decoding), in milliseconds. Measured (SIMPLE4, the cold pass
+/// of rust-fontconfig on vps2, 18 hits of the shared cache): 9.4 ms on average.
+pub const CHECKS_MS: u64 = 10;
 /// A download of fewer stored bytes than this tells no speed of the line.
 const MEASURE_FROM_BYTES: u64 = 256 << 10;
 /// The text the reply of a request that was not sent carries.
@@ -346,6 +352,27 @@ impl HttpStore {
         self.dir.join("remote-throughput")
     }
 
+    fn round_marker(&self) -> PathBuf {
+        self.dir.join("remote-round-ms")
+    }
+
+    /// What this machine measured for the time of one round of requests to the host, in milliseconds, or [`ROUND_MS`] before the first one.
+    pub fn round_ms(&self) -> u64 {
+        read_number(&self.round_marker()).filter(|v| *v > 0).unwrap_or(ROUND_MS).min(MOST_ROUND_MS)
+    }
+
+    /// One measured round (the wait for the answer of a request for entries) joins the value in the marker: three parts of the value before
+    /// it and one of the new one, so a single slow answer moves the value a quarter of the way.
+    fn note_round(&self, ms: u64) {
+        let ms = ms.clamp(1, MOST_ROUND_MS);
+        let next = match read_number(&self.round_marker()).filter(|v| *v > 0) {
+            Some(before) => (before * 3 + ms).div_ceil(4),
+            None => ms,
+        };
+        let _ = fs::create_dir_all(&self.dir);
+        let _ = fs::write(self.round_marker(), next.to_string());
+    }
+
     /// Whether the host answered 429 a short while ago: no request goes out and the crates are compiled.
     fn marked_limited(&self) -> bool {
         self.limited_said.get() || read_number(&self.limited_marker()).is_some_and(|until| until > self.now())
@@ -427,7 +454,15 @@ impl HttpStore {
         let ready = self.ahead.borrow_mut().remove(path);
         let sent = match ready {
             Some(sent) => sent,
-            None => self.sender.send(&call),
+            None => {
+                let asked = Instant::now();
+                let sent = self.sender.send(&call);
+                // the answer of a request for entries is small, so the wait for it is the round time of the line
+                if path.starts_with("/v2/entries/") && sent.as_ref().is_ok_and(|reply| reply.status < 500) {
+                    self.note_round(asked.elapsed().as_millis() as u64);
+                }
+                sent
+            }
         };
         let reply = match sent {
             Ok(reply) => reply,
@@ -535,6 +570,9 @@ impl HttpStore {
             running.into_iter().map(|one| one.join().unwrap_or_else(|_| Err("a request ended in a panic".to_string()))).collect()
         });
         self.laps.add("entries_request", asked);
+        if replies.iter().all(|reply| reply.as_ref().is_ok_and(|r| r.status < 500)) {
+            self.note_round(asked.elapsed().as_millis() as u64);
+        }
         let mut ahead = self.ahead.borrow_mut();
         for (path, reply) in paths.into_iter().zip(replies) {
             ahead.insert(path, reply);
@@ -565,7 +603,7 @@ impl HttpStore {
             if let Some(&bytes) = stored.get(at).filter(|_| !self.pull) {
                 let parts: u64 = entry.outputs.iter().map(|o| o.size.div_ceil(PART_BYTES).max(1)).sum();
                 let rate = self.bytes_per_s();
-                let estimate = fetch_estimate_ms(bytes, parts, rate);
+                let estimate = fetch_estimate_ms(bytes, parts, rate, self.round_ms());
                 if estimate > entry.compile_ms {
                     // a hit that takes longer than the compile it saves is no hit: the crate is compiled and the log says why
                     self.notes.borrow_mut().push(format!(
@@ -765,10 +803,10 @@ fn decode_reply_bytes(reply: &Reply, expected: Option<usize>) -> Result<Vec<u8>,
     cache_encoding::decode(encoding, &reply.body, plain)
 }
 
-/// How long a hit takes to fetch, in milliseconds: the stored bytes at the speed of the line, and a round of requests for each
-/// [`PARALLEL_PARTS`] parts.
-pub fn fetch_estimate_ms(stored_bytes: u64, parts: u64, bytes_per_s: u64) -> u64 {
-    stored_bytes.saturating_mul(1000) / bytes_per_s.max(1) + parts.div_ceil(PARALLEL_PARTS as u64) * ROUND_MS
+/// How long the files of a hit take to fetch once its entry is in hand, in milliseconds: the stored bytes at the speed of the line, a round of
+/// requests (`round_ms` each) for each [`PARALLEL_PARTS`] parts, and the checks of the entry ([`CHECKS_MS`]).
+pub fn fetch_estimate_ms(stored_bytes: u64, parts: u64, bytes_per_s: u64, round_ms: u64) -> u64 {
+    stored_bytes.saturating_mul(1000) / bytes_per_s.max(1) + parts.div_ceil(PARALLEL_PARTS as u64) * round_ms + CHECKS_MS
 }
 
 impl CacheStore for HttpStore {
