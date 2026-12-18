@@ -19,7 +19,7 @@
 //!
 //! Collapsed, the sidebar is a strip [`RAIL_WIDTH`] (18 px) wide on a desktop - "a compromise,
 //! neither too big nor too hard to hit" - with icons of [`RAIL_ICON_PX`] (13 px). On a phone
-//! it keeps the wireframe's proportion, a little enlarged, instead of its pixels: [`RAIL_WIDTH_PHONE`] (36 pt) wide
+//! it keeps the wireframe's proportion, a little enlarged, instead of its pixels: [`RAIL_WIDTH_PHONE`] (48 pt) wide
 //! with icons of [`RAIL_ICON_PX_PHONE`] (22 pt) in slots 48 pt tall, see [`PHONE_SCALE`]. What a finger or a pointer
 //! may hit is wider than what is drawn: every button of the rail reaches [`RAIL_SLOP`] (18 px)
 //! inward over the main view, invisibly, and a swipe inward from the rail opens the drawer
@@ -236,9 +236,9 @@ pub const PHONE_SCALE: f32 = 412.0 / 252.0;
 pub const RAIL_WIDTH: f32 = 18.0;
 /// The size of the icons in the rail on a desktop, px (12 to 14 in the wireframe).
 pub const RAIL_ICON_PX: f32 = 13.0;
-/// The icon rail's width on a phone, pt: a little wider than [`RAIL_WIDTH`] at [`PHONE_SCALE`] (29.4), so that
-/// the icons have room around them and the rail with its slop is a finger's 48 pt slot (the owner, 2026-12-17).
-pub const RAIL_WIDTH_PHONE: f32 = 36.0;
+/// The icon rail's width on a phone, pt: as wide as the tab row is tall (48 dp), a finger's slot, so that
+/// the icons have room around them.
+pub const RAIL_WIDTH_PHONE: f32 = 48.0;
 /// The size of the icons in the rail on a phone, pt: a little larger than [`RAIL_ICON_PX`] at [`PHONE_SCALE`] (21).
 pub const RAIL_ICON_PX_PHONE: f32 = 22.0;
 
