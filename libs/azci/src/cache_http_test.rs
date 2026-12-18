@@ -1042,3 +1042,79 @@ fn a_pull_and_a_store_of_another_ecosystem_leave_the_list_alone() {
     assert_eq!(index_requests(&server), 0, "neither of them reads the list");
     assert_eq!(entry_requests(&server), [format!("/v2/entries/pool/{}?pull=1", w.key), format!("/v2/entries/npm/{}", w.key)], "both ask for the entry, however cheap the list calls it");
 }
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Every file and folder at and below `dir` with its mode, as `(path relative to dir, mode)`.
+#[cfg(unix)]
+fn modes_below(dir: &Path) -> Vec<(String, u32)> {
+    let mut found = vec![(String::new(), mode_of(dir))];
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(folder) = todo.pop() {
+        for item in fs::read_dir(&folder).unwrap() {
+            let path = item.unwrap().path();
+            found.push((path.strip_prefix(dir).unwrap().display().to_string(), mode_of(&path)));
+            if path.is_dir() {
+                todo.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn the_markers_the_snapshot_and_the_folder_of_the_shared_cache_are_private_when_the_umask_is_002() {
+    // three hosts: one that answers like the Worker (list, pool list, a file of 300 kB, a fill of 91 percent), one that answers 429 and
+    // one that answers 503; each store starts in a folder that the store makes itself
+    let w = world("modes", 300 << 10);
+    let keys = vec![w.writer.verify_keys()];
+    let (text, sig) = make_pool_list(&w.release.signing_keys(), 2, 50, &keys).unwrap();
+    let mut content = w.content();
+    content.pool_list = Some((text, sig));
+    content.fill = Some(91);
+    content.send_stored = true;
+    content.index = Some(index_body(&[(w.key.as_str(), "dep", "1.2.3", 300_000, 5000)], None));
+    let good = serve(content);
+    let mut limited = w.content();
+    limited.status = Some(429);
+    let limited = serve(limited);
+    let mut failing = w.content();
+    failing.status = Some(503);
+    let failing = serve(failing);
+    let base = folder("modes");
+    let (dir_good, dir_limited, dir_down) = (base.join("good"), base.join("limited"), base.join("down"));
+    // SAFETY: umask sets the mask of this process; the old mask is put back below.
+    let saved = unsafe { libc::umask(0o002) };
+    let release = Some(w.release.verify_keys());
+    let reader = HttpStore::new(Remote { url: good.url.clone(), seconds: 4 }, &dir_good, false, release, true).with_index();
+    let entries = reader.entries(&w.key);
+    let file = entries.as_ref().ok().and_then(|found| found.first()).map(|entry| reader.blob(&entry.outputs[0].blob));
+    let _ = store(&limited.url, &dir_limited, 4).entries(&w.key);
+    let _ = store(&failing.url, &dir_down, 2).entries(&w.key);
+    // SAFETY: as above.
+    unsafe { libc::umask(saved) };
+    assert_eq!(entries.unwrap().len(), 1);
+    assert!(file.unwrap().unwrap().is_some_and(|data| data.len() == 300 << 10));
+    for (dir, markers) in [
+        (&dir_good, vec!["remote-index", "remote-index.checked", "remote-round-ms", "remote-throughput", "remote-pressure", "pool-list.checked", "http.log"]),
+        (&dir_limited, vec!["remote-limited"]),
+        (&dir_down, vec!["remote-down"]),
+    ] {
+        let found = modes_below(dir);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        for marker in markers {
+            assert!(names.contains(&marker), "{marker} is written in {}: {names:?}", dir.display());
+        }
+        for (name, mode) in &found {
+            let want = if name.is_empty() || dir.join(name).is_dir() { 0o700 } else { 0o600 };
+            assert_eq!(*mode, want, "{} below {}: mode {mode:o}", if name.is_empty() { "the folder" } else { name.as_str() }, dir.display());
+        }
+    }
+    assert!(cache_trust::default_pool_path(&dir_good).exists(), "the pool list is kept");
+}

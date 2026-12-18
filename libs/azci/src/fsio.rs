@@ -101,10 +101,11 @@ pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Resul
 
 /// Appends `line` (with its line break) to the log at `path`, in one write, so that processes that log together keep each other's lines
 /// whole. A log over `most` bytes is moved to `<name>.1` first. Processes that find the log over the limit at the same time take turns on
-/// the lock `<name>.lock`, and the second one finds the new small log and leaves it: the log is moved once.
+/// the lock `<name>.lock`, and the second one finds the new small log and leaves it: the log is moved once. A new log has mode 0600 and a
+/// new folder for it mode 0700, whatever the umask is.
 pub fn append_rotating(path: &Path, line: &str, most: u64) {
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = crate::private::make_folder(parent);
     }
     let over = || fs::metadata(path).is_ok_and(|m| m.len() > most);
     if over() {
@@ -116,7 +117,7 @@ pub fn append_rotating(path: &Path, line: &str, most: u64) {
             Ok(())
         });
     }
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut file) = crate::private::append(path) {
         let _ = file.write_all(line.as_bytes());
     }
 }

@@ -442,8 +442,8 @@ impl HttpStore {
         }
         let tried = read_number(&self.index_marker());
         if !tried.is_some_and(|at| now < at + INDEX_RETRY_S) {
-            let _ = fs::create_dir_all(&self.dir);
-            let _ = fs::write(self.index_marker(), now.to_string());
+            let _ = crate::private::make_folder(&self.dir);
+            let _ = crate::private::write(&self.index_marker(), now.to_string());
             if let Some(fetched) = self.fetch_index() {
                 let _ = crate::fsio::write_whole(&self.index_path(), fetched.to_text().as_bytes());
                 *self.index.borrow_mut() = Some(fetched);
@@ -532,8 +532,8 @@ impl HttpStore {
             Some(before) => (before * 3 + ms).div_ceil(4),
             None => ms,
         };
-        let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.round_marker(), next.to_string());
+        let _ = crate::private::make_folder(&self.dir);
+        let _ = crate::private::write(&self.round_marker(), next.to_string());
     }
 
     /// Whether the host answered 429 a short while ago: no request goes out and the crates are compiled.
@@ -547,8 +547,8 @@ impl HttpStore {
         let first = !self.limited_said.replace(true);
         let now = self.now();
         let said_by_other = read_number(&self.limited_marker()).is_some_and(|until| until > now);
-        let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.limited_marker(), (now + LIMITED_BACK_OFF_S).to_string());
+        let _ = crate::private::make_folder(&self.dir);
+        let _ = crate::private::write(&self.limited_marker(), (now + LIMITED_BACK_OFF_S).to_string());
         if first && !said_by_other {
             self.say_line(&format!(
                 "AzCI: {} answered 429 (too many requests): the file is not fetched and the crate is compiled; no request goes out for {LIMITED_BACK_OFF_S} seconds",
@@ -578,10 +578,10 @@ impl HttpStore {
         if read_number(&self.down_marker()).is_some_and(|until| until > now) {
             return;
         }
-        let _ = fs::create_dir_all(&self.dir);
+        let _ = crate::private::make_folder(&self.dir);
         // a helper that has seen the host fail for a while names a longer back-off than the first minute
         let seconds = self.sender.back_off_s().unwrap_or(BACK_OFF_S).max(BACK_OFF_S);
-        let _ = fs::write(self.down_marker(), (now + seconds).to_string());
+        let _ = crate::private::write(&self.down_marker(), (now + seconds).to_string());
         let why: String = why.chars().take(160).collect();
         self.say_line(&format!(
             "AzCI: {} was not reachable ({why}); the crates are compiled without it for the next {seconds} seconds",
@@ -599,8 +599,8 @@ impl HttpStore {
         if read_number(&self.pressure_marker()).is_some_and(|until| until > now) {
             return;
         }
-        let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.pressure_marker(), (now + PRESSURE_QUIET_S).to_string());
+        let _ = crate::private::make_folder(&self.dir);
+        let _ = crate::private::write(&self.pressure_marker(), (now + PRESSURE_QUIET_S).to_string());
         self.say_line(&pressure_line(&host_of(&self.remote.url), percent, cache_store::refused_count(&self.dir)));
     }
 
@@ -686,8 +686,8 @@ impl HttpStore {
         if !due {
             return;
         }
-        let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.checked_marker(), now.to_string());
+        let _ = crate::private::make_folder(&self.dir);
+        let _ = crate::private::write(&self.checked_marker(), now.to_string());
         let (Ok(Some(text)), Ok(Some(sig))) = (self.get("/v2/pool-list", MOST_POOL_LIST_BYTES as u64), self.get("/v2/pool-list.sig", 1 << 16)) else {
             return;
         };
@@ -924,8 +924,8 @@ impl HttpStore {
         // the speed of the line, for the estimate of the next entry: only a download big enough says something
         let ms = started.elapsed().as_millis().max(1) as u64;
         if stored_bytes >= MEASURE_FROM_BYTES {
-            let _ = fs::create_dir_all(&self.dir);
-            let _ = fs::write(self.rate_marker(), (stored_bytes * 1000 / ms).max(1).to_string());
+            let _ = crate::private::make_folder(&self.dir);
+            let _ = crate::private::write(&self.rate_marker(), (stored_bytes * 1000 / ms).max(1).to_string());
         }
         Ok(Some(data))
     }
