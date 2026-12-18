@@ -864,7 +864,7 @@ fn build(bar: LocationBar) -> Dom {
                 widget_p_with_text(name),
                 &format!(
                     "margin: 0px; flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; \
-                     text-overflow: ellipsis; font-size: {}; font-weight: 700; line-height: 1.15;",
+                     text-overflow: ellipsis; font-size: {}; font-weight: 400; line-height: 1.15;",
                     if compact { String::from("1rem") } else { format!("{}px", name_px(phone)) }
                 ),
             )

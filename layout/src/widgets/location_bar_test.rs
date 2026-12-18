@@ -448,3 +448,23 @@ fn at_compact_height_the_block_is_one_row_that_keeps_the_name_and_the_pen_and_ot
         assert_eq!(root_direction(&dom), Some(LayoutFlexDirection::Column), "{w} x {h} (phone {simulated_phone}): the trail over the name");
     }
 }
+
+/// The weight of the `font-weight` declaration in the node's own style, if it has one.
+fn declared_weight(dom: &Dom) -> Option<f32> {
+    use azul_css::props::{basic::font::StyleFontWeight, property::CssProperty};
+    dom.root.style.iter_inline_properties().find_map(|(property, _)| match property {
+        CssProperty::FontWeight(value) => match value.get_property() {
+            Some(StyleFontWeight::Number(weight)) => Some(weight.get()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Calmet UI has no bold face: the name is made big by its size, never heavy by its weight.
+#[test]
+fn the_name_line_has_weight_400() {
+    let dom = bar().dom();
+    let name = first(&dom, LOCATION_NAME_CLASS).expect("the name line");
+    assert_eq!(declared_weight(name), Some(400.0));
+}
