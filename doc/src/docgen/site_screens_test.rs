@@ -545,3 +545,39 @@ fn the_pages_of_the_screenshot_scan_are_the_html_files_at_the_root_and_below_app
         ]
     );
 }
+
+#[test]
+fn a_pack_of_the_shown_apps_is_accepted() {
+    let spec = data(SMALL).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let apps = load_with(root.path(), &spec, &["docs".to_string()]).expect("a hidden app may lack its folder");
+    assert!(apps.is_empty());
+    fs::create_dir_all(root.path().join("docs")).unwrap();
+    assert!(load_with(root.path(), &spec, &["docs".to_string()]).is_ok(), "an empty folder of a hidden app is accepted");
+}
+
+#[test]
+fn a_picture_of_a_hidden_app_is_refused_with_its_name() {
+    let spec = data(SMALL).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    folder(root.path());
+    let err = load_with(root.path(), &spec, &["docs".to_string()]).expect_err("pictures of a hidden app").join("\n");
+    assert!(err.contains("docs: 3 picture(s) of an app the site map hides"), "{err}");
+}
+
+#[test]
+fn an_app_that_is_shown_still_needs_its_folder() {
+    let spec = data(SMALL).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    assert!(load_with(root.path(), &spec, &[]).is_err());
+}
+
+#[test]
+fn the_apps_the_owner_hid_are_hidden_in_the_scene_data() {
+    let spec = data(DATA_TOML).unwrap();
+    let hidden = hidden_slugs(&spec);
+    for slug in ["erp", "term", "maps", "news", "player"] {
+        assert!(hidden.iter().any(|h| h == slug), "{slug} is shown: {hidden:?}");
+    }
+    assert!(!hidden.iter().any(|h| h == "docs"), "{hidden:?}");
+}
