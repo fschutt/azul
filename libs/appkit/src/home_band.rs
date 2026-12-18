@@ -217,7 +217,7 @@ impl HomeBand {
             Top::Rows(context, thing) => {
                 let context = match context {
                     Row::Text(text) => Some(where_line(&text, PHONE_LINES)),
-                    Row::Edit(binding) => Some(binding.line(EditLineSize::Small, true, true, 600, pencils).dom(PHONE_LINES)),
+                    Row::Edit(binding) => Some(binding.line(EditLineSize::Small, false, true, HEADING_WEIGHT, pencils).dom(PHONE_LINES)),
                     Row::Hidden => None,
                 };
                 // a title of a compact band wraps to two lines (one when a small line stands over it)
