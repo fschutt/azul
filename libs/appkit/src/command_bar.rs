@@ -213,7 +213,8 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
     let found = if bar.results_wanted() { host.results(RESULT_ROWS) } else { None };
     let searching = !command_mode && !needle.is_empty() && found.is_none();
     let scope = t_label(host.scope());
-    let placeholder = t_args("kit-bar-placeholder", &[("scope", Arg::from(scope.as_str()))]);
+    // a phone's line is too short for the hint about commands: it shows what the search covers
+    let placeholder = if phone { scope.clone() } else { t_args("kit-bar-placeholder", &[("scope", Arg::from(scope.as_str()))]) };
     let height = if phone { 40.0 } else { 30.0 };
 
     let glyph = if command_mode {
