@@ -97,30 +97,24 @@ fn ribbon() -> StyledDom {
     StyledDom::create(&mut dom, css)
 }
 
-/// At the default size, a larger one and the largest the text can take: the labels of the buttons stand inside the item area,
-/// the caption row stands under the item area (so under the labels), and the band holds the group whole - and at the default
-/// size the numbers are the ones the fixed boxes had (68, 18 and the band's 106).
+/// At the default size, a larger one and the largest the text can take: the labels of the buttons stand inside the item area, and the
+/// band holds the group whole - and at the default size the item area is the 68 px the fixed box had (a group has no caption row).
 #[test]
-fn the_caption_of_a_ribbon_group_stays_under_the_labels_of_its_buttons_at_every_text_size() {
+fn the_labels_of_a_ribbon_group_stay_inside_its_item_area_at_every_text_size() {
     let selectors = [
         ".__azul-native-ribbon-group-items",
         ".__azul-native-ribbon-large-label",
-        ".__azul-native-ribbon-group-footer",
-        ".__azul-native-ribbon-group-label",
         ".__azul-native-ribbon-content",
     ];
     for scale in [1.0, 1.3, 2.0] {
         let result = run("ribbon_at_text_scale", ribbon(), at_text_scale(scale, &selectors));
         assert_passes(&result);
-        let [items, label, footer, caption, band] = [0, 1, 2, 3, 4].map(|i| rect(&result, FIRST + i));
+        let [items, label, band] = [0, 1, 2].map(|i| rect(&result, FIRST + i));
         let tag = format!("text size {scale}");
         assert!(bottom(label) <= bottom(items) + 0.5, "{tag}: the label of a button stands inside the item area: {label:?} in {items:?}");
-        assert!(footer[1] >= bottom(items) - 0.5, "{tag}: the caption row starts under the item area: {footer:?} under {items:?}");
-        assert!(caption[1] >= bottom(label) - 0.5, "{tag}: the caption is under the labels: {caption:?} under {label:?}");
-        assert!(bottom(footer) <= bottom(band) + 0.5, "{tag}: the band holds the group whole: {footer:?} in {band:?}");
+        assert!(bottom(items) <= bottom(band) + 0.5, "{tag}: the band holds the group whole: {items:?} in {band:?}");
         if (scale - 1.0).abs() < f64::EPSILON {
             assert!((items[3] - 68.0).abs() < 0.5, "{tag}: the item area is 68 px tall: {items:?}");
-            assert!((footer[3] - 18.0).abs() < 0.5, "{tag}: the caption row is 18 px tall: {footer:?}");
             assert!((band[3] - 106.0).abs() < 0.5, "{tag}: the band is 106 px tall: {band:?}");
         }
     }
