@@ -623,3 +623,19 @@ fn the_pill_of_the_bottom_grip_paints_a_background_in_every_surface() {
         assert!(paints_a_background(pill), "{surface:?}: the pill's background parsed (it is the surface's ink)");
     }
 }
+
+/// Calmet UI has no bold face: the title of a drawer is made big by its size, never heavy by its weight.
+#[test]
+fn the_drawer_header_has_weight_400() {
+    use azul_css::props::{basic::font::StyleFontWeight, property::CssProperty};
+    let dom = preview().with_form(FormFactor::Desktop).dom();
+    let header = first(&dom, PREVIEW_HEADER_CLASS).expect("the header");
+    let weight = header.root.style.iter_inline_properties().find_map(|(property, _)| match property {
+        CssProperty::FontWeight(value) => match value.get_property() {
+            Some(StyleFontWeight::Number(weight)) => Some(weight.get()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(weight, Some(400.0));
+}

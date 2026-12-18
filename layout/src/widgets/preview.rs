@@ -1285,7 +1285,7 @@ fn build(i: Preview) -> Dom {
         Dom::create_div().with_children(DomVec::from_vec(header_kids)),
         &format!(
             "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 0; position: relative; \
-             box-sizing: border-box; {}: {}px; padding: {}; font-size: {}px; font-weight: 700; {}",
+             box-sizing: border-box; {}: {}px; padding: {}; font-size: {}px; font-weight: 400; {}",
             if phone { 10 } else { 6 },
             // the right dock's header is as tall as its title needs above 36 px; the bottom pane's grip bar is
             // the collapsed detent itself (a fixed height: the detents are px, see PANE_COLLAPSED)
