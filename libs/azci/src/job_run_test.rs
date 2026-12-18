@@ -1065,3 +1065,24 @@ fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native
         assert_eq!(native.commands.len(), 1, "{job}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_machine_that_lacks_a_rustup_default_runs_cargo_in_a_native_step() {
+    // the machine chooses its toolchain by RUSTUP_TOOLCHAIN and lacks a default: a rustup proxy that finds the variable runs, one that
+    // misses it ends with the message of rustup
+    let work = scratch("native-rustup-choice");
+    fs::create_dir_all(&work).unwrap();
+    let proxy = work.join("cargo");
+    crate::scratch::write_exe(
+        &proxy,
+        "#!/bin/sh\nif [ -z \"$RUSTUP_TOOLCHAIN\" ]; then echo 'error: rustup could not choose a version of cargo to run, because one wasn'\"'\"'t specified' >&2; exit 1; fi\necho \"cargo of $RUSTUP_TOOLCHAIN\"\n",
+    )
+    .unwrap();
+    let var = |name: &str, value: &str| (name.to_string(), value.to_string());
+    let vars = vec![var("PATH", "/usr/bin:/bin"), var("RUSTUP_TOOLCHAIN", "1.100.1-x86_64-unknown-linux-gnu"), var("RUSTUP_HOME", "/h/.rustup"), var("CARGO_HOME", "/h/.cargo")];
+    let (kept, left) = step_environment(vars, None, None);
+    let output = Command::new(&proxy).env_clear().envs(kept).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(output.status.success(), "the step env left out {left:?}; cargo said: {said}");
+}
