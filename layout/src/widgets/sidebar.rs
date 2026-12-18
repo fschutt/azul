@@ -3246,7 +3246,6 @@ fn build(sb: Sidebar) -> Dom {
         let group_w = ctx.rail_w() + RAIL_SLOP;
         let mut nav: Vec<Dom> = Vec::new();
         let mut index = 0usize;
-        let mut first_section = true;
         for section in &sections {
             let mut buttons: Vec<Dom> = Vec::new();
             for row in section.rows.as_ref() {
@@ -3258,10 +3257,6 @@ fn build(sb: Sidebar) -> Dom {
             if buttons.is_empty() {
                 continue;
             }
-            if !first_section {
-                nav.push(rule("width: 12px;"));
-            }
-            first_section = false;
             nav.extend(buttons);
         }
         kids.push(
@@ -3281,7 +3276,6 @@ fn build(sb: Sidebar) -> Dom {
         );
         let quick = rail_tools(&tools);
         if !quick.is_empty() {
-            kids.push(rule("width: 12px;"));
             let buttons: Vec<Dom> = quick.iter().map(|&(i, a)| quick_button(&ctx, a, i)).collect();
             kids.push(
                 styled(
@@ -3317,7 +3311,6 @@ fn build(sb: Sidebar) -> Dom {
             SIDEBAR_TOGGLE_CLASS,
             event(SidebarEventKind::StateChanged, state.toggled(handle_in_cycle)),
         ));
-        kids.push(rule("width: 12px;"));
         kids.push(
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(foot)),
