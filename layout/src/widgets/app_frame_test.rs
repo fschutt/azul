@@ -174,10 +174,11 @@ fn the_sheet_is_the_last_child_of_the_frame() {
         .dom();
     let last = dom.children.as_ref().last().expect("children");
     assert!(has_id(last, "sheet"));
-    assert_eq!(dom.children.as_ref().len(), 3);
+    // the phone's rail stands in the main column, under the header: the frame is the main column and the sheet
+    assert_eq!(dom.children.as_ref().len(), 2);
 }
 
-// ---- a phone's rail: below the tab row, beside everything else ----
+// ---- a phone's rail: under the header, beside the body and the footer ----
 
 use azul_css::props::property::CssProperty;
 
@@ -208,26 +209,31 @@ fn phone() -> AppFrame {
 }
 
 #[test]
-fn a_phones_rail_stands_below_the_tab_row_out_of_the_flow() {
+fn a_phones_rail_stands_under_the_header_out_of_the_flow() {
     let dom = phone().with_sidebar(sidebar(SidebarState::Rail)).dom();
     let slot = first(&dom, FRAME_RAIL_CLASS).expect("the rail's slot");
     assert!(first(slot, crate::widgets::sidebar::SIDEBAR_CLASS).is_some());
-    assert_eq!(top_of(slot), Some(62.0), "below the row of icon pills");
-    // the ribbon is the main column's first child, over the rail's whole width: the tab row stays full
+    // the rail is a column of what stands under the header: its top is that area's top
+    assert_eq!(top_of(slot), Some(0.0), "the top of the area under the header");
     let main = first(&dom, FRAME_MAIN_CLASS).expect("the main column");
-    assert!(has_class(&main.children.as_ref()[0], FRAME_HEADER_CLASS));
-    assert_eq!(margin_left(&main.children.as_ref()[0]), None, "the tab row is not inset");
+    let kids = main.children.as_ref();
+    assert!(has_class(&kids[0], FRAME_HEADER_CLASS), "the header is the first child of the main column");
+    assert_eq!(margin_left(&kids[0]), None, "the header is not inset: it spans the window");
+    let lower = &kids[1];
+    assert!(
+        first(lower, FRAME_RAIL_CLASS).is_some() && first(lower, FRAME_BODY_CLASS).is_some(),
+        "the rail and the body stand in the area under the header"
+    );
+    assert!(first(&kids[0], FRAME_RAIL_CLASS).is_none(), "the rail is not in the header");
     let handle = phone().with_sidebar(sidebar(SidebarState::Handle)).dom();
     assert!(first(&handle, FRAME_RAIL_CLASS).is_some());
 }
 
 #[test]
-fn an_app_with_a_taller_status_band_says_where_the_rail_starts() {
-    let dom = phone().with_rail_top(72.0).with_sidebar(sidebar(SidebarState::Rail)).dom();
-    assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(72.0));
-    for bad in [f32::NAN, -5.0, f32::INFINITY, 0.0] {
-        let dom = phone().with_rail_top(bad).with_sidebar(sidebar(SidebarState::Rail)).dom();
-        assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(62.0), "{bad}");
+fn the_rail_starts_under_the_header_whatever_an_app_says_of_the_rails_top() {
+    for top in [72.0, f32::NAN, -5.0, f32::INFINITY, 0.0] {
+        let dom = phone().with_rail_top(top).with_sidebar(sidebar(SidebarState::Rail)).dom();
+        assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(0.0), "{top}");
     }
 }
 

@@ -835,9 +835,8 @@ pub(crate) struct Strip {
     pub right: f32,
     /// The width the ribbon is laid out in, px: the window's less the sidebar's column.
     pub width: f32,
-    /// The room the ribbon's content (the location, the bands) leaves at its left, px: on a phone
-    /// the rail stands over that edge under the tab row (`Sidebar::phone_content_inset`); the tab
-    /// row itself stays the whole width.
+    /// The room the ribbon's content (the location, the bands) leaves at its left, px: 0, the
+    /// ribbon spans the window and the phone's rail stands under its gold line.
     pub inset: f32,
     /// The window is a phone's: the tab row shows the chevron that folds the band away.
     pub phone: bool,

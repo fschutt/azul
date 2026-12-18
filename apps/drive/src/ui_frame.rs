@@ -59,9 +59,9 @@ pub(crate) fn frame(s: &DriveState, app: &RefAny, look: &Look) -> Dom {
     let strip = Strip {
         left: sidebar.header_left_pad(),
         right: look.insets.right,
-        width: (look.window.0 - s.sidebar_px()).max(1.0),
-        // A phone's rail stands over the left edge under the tab row: the content clears it.
-        inset: sidebar.phone_content_inset(),
+        width: (look.window.0 - s.sidebar_px() + sidebar.phone_content_inset()).max(1.0),
+        // A phone's rail stands under the whole ribbon: the ribbon spans the window.
+        inset: 0.0,
         phone: s.phone,
     };
     let header = ui_ribbon::ribbon(s, app, &strip);

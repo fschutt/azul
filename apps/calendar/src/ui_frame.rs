@@ -205,8 +205,8 @@ pub(crate) struct Strip {
     pub width: f32,
     /// Whether the window is a phone's: the tabs are icon squares.
     pub phone: bool,
-    /// How far the ribbon's content band keeps from the window's left edge: the phone's rail
-    /// stands beside it, below the tab row (`Sidebar::phone_content_inset`); 0 elsewhere.
+    /// How far the ribbon's content band keeps from the window's left edge: 0, the ribbon spans the
+    /// window and the phone's rail stands under its gold line.
     pub content_inset: f32,
 }
 
@@ -231,9 +231,9 @@ pub(crate) fn window(s: &CalState, app: &RefAny, info: &LayoutCallbackInfo) -> D
     let strip = Strip {
         left: azul_appkit::frame::tab_row_left_pad(&sidebar),
         right: insets.right,
-        width: (width - sidebar.column().in_frame(width)).max(1.0),
+        width: (width - sidebar.column().in_frame(width) + sidebar.phone_content_inset()).max(1.0),
         phone,
-        content_inset: sidebar.phone_content_inset(),
+        content_inset: 0.0,
     };
     let header = chrome::ribbon(s, app, &strip);
     let body = views_ui::calendar_pane(s, app, phone, info.get_window_height());
