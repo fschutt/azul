@@ -49,19 +49,20 @@
 //!    window controls; the tab row keeps `Sidebar::header_left_pad()` clear at its left. The form
 //!    factor is `FormFactor::Auto` everywhere: a phone is a touch platform with a window under
 //!    600 dp, anything else is the desktop's layout.
-//! 4. On a phone the ribbon's content keeps [`AppFrame::rail_inset`] clear at its left (the rail
-//!    stands beside it); `Ribbon::with_content_inset` says so.
+//! 4. On a phone the header (the tab row, the band and the gold line) spans the whole window and the
+//!    rail stands under it, beside the body and the footer, which keep [`AppFrame::rail_inset`]
+//!    clear at their left.
 //! 5. The first tab is the location (`RibbonTab::with_location`); the Preview is opt-in: no
 //!    `with_preview`, no dock, no grip and no bottom pane.
 //! 6. SAFE AREA: the engine insets the window's root by the shell's insets (status bar, navigation
 //!    bar, camera housing) unless the app sets `WindowFlags::extend_into_safe_area`: the frame
 //!    then needs nothing. An app that extends into it (AzWriter puts its tab row into the status
-//!    bar's band) pads the frame itself from `get_safe_area_insets()` and says where the tab row
-//!    ends with [`AppFrame::with_rail_top`].
+//!    bar's band) pads the frame itself from `get_safe_area_insets()`; the rail starts under its
+//!    header whatever the height of the band.
 //! 7. TOUCH SIZES: a row of the drawer is 44 pt, a slot of the rail 40 pt and a button of the
 //!    location block 48 px tall on a touch platform (denser than Android's 48 dp on purpose: the
 //!    owner, 2026-12-05); the rail's WIDTH is the one deliberate
-//!    exception (18 px drawn and 36 px hit on a desktop, 36 pt drawn and 54 pt hit on a phone: the
+//!    exception (18 px drawn and 36 px hit on a desktop, 48 pt drawn and 66 pt hit on a phone: the
 //!    wireframe's proportion).
 //! 8. BACK AND ESCAPE: while a phone's drawer is open (the view pushed aside, the catcher over what is left of it) the Escape key,
 //!    which is what the engine's BACK runs after the popups and overlays, asks the app for the rail as a tap on the catcher does
@@ -86,7 +87,6 @@ use super::{
     preview::{Preview, OptionPreview},
     sidebar::{OptionSidebar, OptionSidebarOnEvent, Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEvent},
     sidebar_layout::{pushes_main, sidebar_edge, Edge, FormFactor, SidebarState, BUILT_FOR},
-    tabs::touch_row,
 };
 use crate::callbacks::CallbackInfo;
 
@@ -129,8 +129,8 @@ pub struct AppFrame {
     pub dom_id: AzString,
     /// Desktop or phone: `Auto` asks the window; handed to the sidebar and the Preview.
     pub form: FormFactor,
-    /// Where a phone's rail starts, px from the frame's top: below the tab row. 0 is the touch
-    /// tab row's height (48 px); an app whose tab row stands in a taller status band says so.
+    /// Kept for the apps that set it: a phone's rail starts under the whole header (the tab row, the band and the gold line),
+    /// whatever its height, so the frame no longer reads this.
     pub rail_top: f32,
 }
 
@@ -220,7 +220,7 @@ impl AppFrame {
         self
     }
 
-    /// Where a phone's rail starts, px from the top of the frame (0: below the 62 px row of a phone's icon pills).
+    /// Kept for the apps that set it; the frame does not read it (a phone's rail starts under the whole header).
     pub const fn set_rail_top(&mut self, rail_top: f32) {
         self.rail_top = rail_top;
     }
@@ -232,7 +232,7 @@ impl AppFrame {
         self
     }
 
-    /// Left horizontal inset in pixels reserved for a phone rail (`18` px) or handle (`16` px) below the tab row (`0` on desktop, with no sidebar, or when the drawer is open), suitable for aligning ribbon tab content.
+    /// Left horizontal inset in pixels the body and the footer keep for a phone rail (`48` px) or handle (`16` px) beside them (`0` on desktop, with no sidebar, or when the drawer is open). The header keeps none: it spans the window.
     #[must_use]
     pub fn rail_inset(&self) -> f32 {
         self.sidebar.as_ref().map_or(0.0, |sb| {
@@ -339,7 +339,7 @@ fn build(frame: AppFrame) -> Dom {
         sheet,
         dom_id,
         form,
-        rail_top,
+        rail_top: _,
     } = frame;
     let phone = form.is_phone();
     let mut sidebar = sidebar.into_option();
@@ -352,7 +352,7 @@ fn build(frame: AppFrame) -> Dom {
     let catcher_on_event = sidebar.as_ref().map(|sb| sb.on_event.clone());
     // the edge the sidebar stands at (the one place that decides it, `sidebar_edge`)
     let edge = sidebar_edge(BUILT_FOR);
-    // a phone's closed sidebar (the rail, the handle) stands below the tab row, beside the rest
+    // a phone's closed sidebar (the rail, the handle) stands below the whole header, beside the body and the footer
     let inset = sidebar.as_ref().map_or(0.0, Sidebar::phone_content_inset);
     let inset_css = if inset > 0.0 { format!(" {}: {inset}px;", edge.margin_outer()) } else { String::new() };
 
@@ -382,9 +382,11 @@ fn build(frame: AppFrame) -> Dom {
         )
         .with_ids_and_classes(classes(&[FRAME_HEADER_CLASS])),
     );
-    main_kids.push(body_slot);
+    // what stands under the header: the body and the footer (and a phone's rail beside them)
+    let mut lower: Vec<Dom> = Vec::with_capacity(3);
+    lower.push(body_slot);
     if let Some(f) = footer.into_option() {
-        main_kids.push(
+        lower.push(
             styled(
                 Dom::create_div().with_child(f),
                 &format!(
@@ -394,6 +396,38 @@ fn build(frame: AppFrame) -> Dom {
             )
             .with_ids_and_classes(classes(&[FRAME_FOOTER_CLASS])),
         );
+    }
+    // the sidebar's column in the row of the frame: first at the left edge, last at the right one
+    let mut sidebar_column: Option<Dom> = None;
+    let mut phone_rail = false;
+    if let Some(sb) = sidebar {
+        if inset > 0.0 {
+            // the phone's rail: out of the flow, over the left edge of what stands under the header, so it starts
+            // under the gold line whatever the header's height
+            phone_rail = true;
+            lower.push(
+                styled(
+                    Dom::create_div().with_child(sb.dom()),
+                    &format!(
+                        "position: absolute; {}: 0px; top: 0px; bottom: 0px; display: flex; \
+                         flex-direction: column; z-index: 6;",
+                        edge.offset()
+                    ),
+                )
+                .with_ids_and_classes(classes(&[FRAME_RAIL_CLASS])),
+            );
+        } else {
+            sidebar_column = Some(sb.dom());
+        }
+    }
+    if phone_rail {
+        main_kids.push(styled(
+            Dom::create_div().with_children(DomVec::from_vec(lower)),
+            "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-height: 0px; \
+             min-width: 0px; position: relative; overflow: hidden;",
+        ));
+    } else {
+        main_kids.extend(lower);
     }
     // a phone's open drawer pushed the view aside: what is left of it closes the drawer instead
     // of reaching the controls under the finger (transparent: no dim)
@@ -442,28 +476,7 @@ fn build(frame: AppFrame) -> Dom {
     let main = styled(Dom::create_div().with_children(DomVec::from_vec(main_kids)), main_css)
         .with_ids_and_classes(classes(&[FRAME_MAIN_CLASS]));
 
-    // the sidebar's column in the row of the frame: first at the left edge, last at the right one
     let mut root_kids: Vec<Dom> = Vec::with_capacity(3);
-    let mut sidebar_column: Option<Dom> = None;
-    if let Some(sb) = sidebar {
-        if inset > 0.0 {
-            // the phone's rail: out of the flow, below the tab row, over the left edge of the rest
-            let top = if rail_top.is_finite() && rail_top > 0.0 { rail_top } else { touch_row(true) };
-            root_kids.push(
-                styled(
-                    Dom::create_div().with_child(sb.dom()),
-                    &format!(
-                        "position: absolute; {}: 0px; top: {top}px; bottom: 0px; display: flex; \
-                         flex-direction: column; z-index: 6;",
-                        edge.offset()
-                    ),
-                )
-                .with_ids_and_classes(classes(&[FRAME_RAIL_CLASS])),
-            );
-        } else {
-            sidebar_column = Some(sb.dom());
-        }
-    }
     if edge == Edge::Left {
         root_kids.extend(sidebar_column.take());
         root_kids.push(main);

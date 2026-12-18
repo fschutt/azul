@@ -246,8 +246,8 @@ pub struct Strip {
     pub width: f32,
     /// Whether the window is a phone's: the tabs are icon squares, the buttons icons.
     pub phone: bool,
-    /// How far the ribbon's content band keeps from the window's left edge: the phone's rail stands beside it, below the tab row
-    /// (`Sidebar::phone_content_inset`); 0 elsewhere.
+    /// How far the ribbon's content band keeps from the window's left edge: 0, the ribbon spans the window and the phone's rail stands
+    /// under its gold line.
     pub content_inset: f32,
     /// The status bar's band the tabs stand in, beside the camera, on a phone that draws under its bars; none elsewhere (the tab row is an
     /// ordinary row then).
@@ -256,8 +256,8 @@ pub struct Strip {
 
 /// `ribbon` with the options every document app sets: the tab row is the window's title bar (no title row over it), the tabs are icon
 /// squares where they name an icon (a phone's) and text elsewhere, a button shows its words on a desktop and its icon on a phone (the
-/// words are its name and its tooltip there), the phone's rail keeps clear of the content band, the ONE chevron at the left end of the
-/// tab row folds the band away, and the strip takes the status bar's band where it has one.
+/// words are its name and its tooltip there), the ONE chevron (at the right end of the tab row, the left end on a phone) folds the band
+/// away, and the strip takes the status bar's band where it has one.
 #[must_use]
 pub fn dress_ribbon(ribbon: Ribbon, strip: &Strip) -> Ribbon {
     let platform = ui::tabs_in_titlebar();
@@ -298,9 +298,10 @@ impl Shell {
         let strip = Strip {
             left: frame::tab_row_left_pad(&sidebar),
             right: title.right,
-            width: main_width,
+            // the ribbon spans the window: the phone's rail stands under it
+            width: main_width + sidebar.phone_content_inset(),
             phone,
-            content_inset: sidebar.phone_content_inset(),
+            content_inset: 0.0,
             band,
         };
         Self { strip, main_width, pad, sidebar, phone }
@@ -324,10 +325,6 @@ impl Shell {
             .with_footer(footer)
             .with_dom_id(dom_id)
             .with_form(if self.phone { FormFactor::Phone } else { FormFactor::Desktop });
-        // where the strip ends: below the band it stands in
-        if let Some(band) = self.strip.band.as_ref() {
-            frame = frame.with_rail_top(band.height);
-        }
         if let Some(preview) = preview {
             frame = frame.with_preview(preview);
         }
