@@ -289,15 +289,26 @@ fn rests_on_a_bar(dom: &Dom) -> bool {
     })
 }
 
+/// The inline `color` the node has at rest, as CSS text.
+fn rests_in_color(dom: &Dom) -> Option<String> {
+    use azul_css::props::property::CssProperty;
+    dom.root.style.iter_inline_properties().find_map(|(property, when)| match property {
+        CssProperty::TextColor(value) if when.as_ref().is_empty() => value.get_property().map(|c| c.inner.to_hash()),
+        _ => None,
+    })
+}
+
 #[test]
-fn the_shown_row_of_the_rail_has_a_bar_at_its_edge_as_well_as_its_colour() {
+fn the_shown_row_of_the_rail_is_lit_by_its_color_alone() {
     let dom = mail().with_state(SidebarState::Rail).dom();
     let buttons = all(&dom, SIDEBAR_BUTTON_CLASS);
     let (shown, others): (Vec<_>, Vec<_>) = buttons.into_iter().partition(|b| has_class(b, SIDEBAR_SELECTED_CLASS));
     assert_eq!(shown.len(), 1);
-    assert!(rests_on_a_bar(shown[0]), "the shown row carries the bar");
+    assert!(!rests_on_a_bar(shown[0]), "the shown row has no bar at the window's edge");
     assert!(!rests_on_a_background(shown[0]), "and it has no fill");
     assert!(others.iter().all(|b| !rests_on_a_bar(b)), "a row that is not shown has none");
+    let lit = rests_in_color(shown[0]).expect("the shown row sets its ink");
+    assert!(others.iter().all(|b| rests_in_color(b).as_deref() != Some(lit.as_str())), "the others rest in the quiet ink");
 }
 
 #[test]
@@ -843,18 +854,8 @@ fn the_shown_row_of_the_rail_is_its_icon_in_the_active_colour_and_has_no_tile_be
     assert!(!rests_on_a_background(buttons[0]), "no tile behind the shown document's icon");
     assert!(!rests_on_a_background(buttons[2]));
     // ... and its glyph is the accent, the others' the quiet ink.
-    let ink_of = |button: &Dom| {
-        let glyph = first(button, SIDEBAR_ROW_PIE_CLASS).map_or_else(|| &button.children.as_ref()[0], |b| &b.children.as_ref()[0]);
-        glyph
-            .root
-            .style
-            .iter_inline_properties()
-            .filter_map(|(p, _)| match p {
-                CssProperty::TextColor(v) => v.get_property().map(|c| format!("{c:?}")),
-                _ => None,
-            })
-            .last()
-    };
+    // ... its face is the accent, the others' the quiet ink; the glyph takes the color of its face.
+    let ink_of = |button: &Dom| rests_in_color(button);
     assert_ne!(ink_of(buttons[0]), ink_of(buttons[2]), "the shown icon is coloured, the others are quiet");
 }
 
@@ -1173,7 +1174,7 @@ fn the_rail_groups_are_as_wide_as_the_face_and_its_slop_and_the_rail_itself_is_1
 #[test]
 fn the_quick_access_buttons_are_between_the_navigation_and_the_foot_in_the_app_s_order() {
     let dom = writer().with_help(AzString::from("Help")).with_state(SidebarState::Rail).dom();
-    // the root's children: the navigation list, the quick group, the foot
+    // the root's children: the navigation list, the quick group, the foot, the spacer
     let kids: Vec<&Dom> = dom.children.as_ref().iter().collect();
     let order: Vec<&str> = kids
         .iter()
@@ -1191,7 +1192,8 @@ fn the_quick_access_buttons_are_between_the_navigation_and_the_foot_in_the_app_s
             }
         })
         .collect();
-    assert_eq!(order, vec!["nav", "quick", "foot"]);
+    // the node after the foot is the spacer that takes the free height under the expand button
+    assert_eq!(order, vec!["nav", "quick", "foot", "other"]);
     // the buttons keep the order the app gave: the last is the nearest to the thumb
     let names: Vec<String> = all(&dom, SIDEBAR_QUICK_BUTTON_CLASS).into_iter().map(name_of).collect();
     assert_eq!(names, vec!["Font colour", "Bold", "Italic", "Undo"]);
@@ -1718,6 +1720,11 @@ fn the_expand_button_of_the_rail_stands_under_the_tools_not_at_the_window_foot()
         assert_ne!(flex_grow_of(list), Some(1.0), "the list does not push the foot down ({form:?})");
         let kids: Vec<&Dom> = dom.children.as_ref().iter().collect();
         let foot = kids.iter().position(|k| has_class(k, SIDEBAR_FOOT_CLASS)).expect("the foot");
-        assert_eq!(flex_grow_of(kids[foot + 1]), Some(1.0), "the free height is under the foot ({form:?})");
+        assert_eq!(
+            flex_grow_of(kids[foot + 1]),
+            Some(1.0),
+            "the free height is under the foot ({form:?}): {:?}",
+            kids[foot + 1].root.style
+        );
     }
 }
