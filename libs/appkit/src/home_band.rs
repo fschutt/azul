@@ -25,7 +25,7 @@ use azul::{
 
 use crate::{
     edit_line::{button_grid, headline, home_band, where_line, wrapped_headline, EditLine},
-    edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize, HEADING_WEIGHT},
+    edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize, BAND_ICON_COLUMN_PX, BAND_ICON_GAP_PX, HEADING_WEIGHT},
     form::touch_platform,
 };
 
@@ -155,6 +155,16 @@ pub struct HomeBand {
     width: Option<f32>,
 }
 
+/// A line with no pencil, moved in by the icon column, so that its text starts where the text of a line with a pencil starts.
+fn indented(line: Dom) -> Dom {
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: column; min-width: 0px; padding-left: {}px; box-sizing: border-box;",
+            BAND_ICON_COLUMN_PX + BAND_ICON_GAP_PX
+        ))
+        .with_child(line)
+}
+
 impl HomeBand {
     /// A band with the DOM `id`. `context` says where the person is (small, row 1), `thing` holds what the band is about (big, row 2),
     /// `search` is the bar of row 3.
@@ -205,15 +215,15 @@ impl HomeBand {
         let rows = match self.top {
             Top::Rows(context, thing) => {
                 let context = match context {
-                    Row::Text(text) => Some(where_line(&text, PHONE_LINES)),
+                    Row::Text(text) => Some(indented(where_line(&text, PHONE_LINES))),
                     Row::Edit(binding) => Some(binding.line(EditLineSize::Small, false, true, HEADING_WEIGHT, pencils).dom(PHONE_LINES)),
                     Row::Hidden => None,
                 };
                 // a title of a compact band wraps to two lines (one when a small line stands over it)
                 let lines = title_lines(context.is_some());
                 let thing = match thing {
-                    Row::Text(text) if compact => Some(wrapped_headline(&text, lines)),
-                    Row::Text(text) => Some(headline(&text, PHONE_LINES)),
+                    Row::Text(text) if compact => Some(indented(wrapped_headline(&text, lines))),
+                    Row::Text(text) => Some(indented(headline(&text, PHONE_LINES))),
                     Row::Edit(binding) => Some(binding.line(EditLineSize::Big, false, false, HEADING_WEIGHT, pencils).dom(PHONE_LINES)),
                     Row::Hidden => None,
                 };
@@ -226,7 +236,7 @@ impl HomeBand {
                 }
                 rows
             }
-            Top::Block(block) => vec![block],
+            Top::Block(block) => vec![indented(block)],
         };
         // the quadrant is a phone's: a desktop has the same commands as buttons of the tab's groups
         let side = compact.then(|| {
