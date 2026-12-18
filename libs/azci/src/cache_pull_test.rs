@@ -55,6 +55,8 @@ struct Net {
     entries: Mutex<BTreeMap<String, Vec<Entry>>>,
     blobs: Mutex<BTreeMap<String, Vec<u8>>>,
     asked: Mutex<Vec<String>>,
+    /// The ids of the files that were asked for.
+    blobs_asked: Mutex<Vec<String>>,
     /// From this request on (counting from 1) the host answers 429: no entry, and the flag the sender sets.
     limit_at: Mutex<Option<usize>>,
     limited: AtomicBool,
@@ -93,6 +95,7 @@ impl CacheStore for Handle {
     }
 
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.blobs_asked.lock().unwrap().push(id.to_string());
         Ok(self.0.blobs.lock().unwrap().get(id).cloned())
     }
 
@@ -177,7 +180,7 @@ impl World {
 }
 
 fn settings() -> Settings {
-    Settings { wanted: Wanted::All, max_stored: None, keep_free: 0, folder_limit: 1 << 40, dry: false, workers: 1 }
+    Settings { wanted: Wanted::All, max_stored: None, keep_free: 0, folder_limit: 1 << 40, dry: false, workers: 1, only: None }
 }
 
 /// A list that serves its rows in pages of `limit` rows, ordered by key and signer as the host orders them.
@@ -321,6 +324,33 @@ fn three_workers_fetch_each_entry_once() {
 }
 
 #[test]
+fn an_entry_of_another_target_or_rustc_is_left_alone_before_any_file_is_asked_for() {
+    let mut w = world("hosts", 3);
+    for (name, target, rustc) in [("mac", "aarch64-apple-darwin", "rustc 1.100.1"), ("old", "x86_64-unknown-linux-gnu", "rustc 1.99.0")] {
+        let (key, data) = (key_of(name), data_of(name));
+        let mut entry = unsigned(name, &key, &data, 500);
+        entry.target = target.to_string();
+        entry.producer.rustc = rustc.to_string();
+        let entry = sign_entry(&w.writer, &key, &entry).unwrap();
+        w.net.blobs.lock().unwrap().insert(blob_id(&data), data);
+        w.net.entries.lock().unwrap().entry(key.clone()).or_default().push(entry);
+        w.rows.push(IndexRow { key, signer: w.writer_id(), crate_name: name.to_string(), version: "1.2.3".to_string(), bytes: 1 << 20, compile_ms: 500, added: 1 });
+    }
+    let mut here = settings();
+    here.only = Some(("x86_64-unknown-linux-gnu".to_string(), "rustc 1.100.1".to_string()));
+    let report = w.pull(&here, &w.index(10), None, u64::MAX);
+    assert_eq!((report.fetched, report.other_host, report.failed, report.missing), (3, 2, 0, 0));
+    assert!(w.local().holds(&key_of("crate0")) && !w.local().holds(&key_of("mac")) && !w.local().holds(&key_of("old")));
+    let files = w.net.blobs_asked.lock().unwrap().clone();
+    assert_eq!(files.len(), 3, "one file for each entry that is taken");
+    assert!(!files.contains(&blob_id(&data_of("mac"))) && !files.contains(&blob_id(&data_of("old"))), "{files:?}");
+    // without the filter the rest comes too
+    let all = w.pull(&settings(), &w.index(10), None, u64::MAX);
+    assert_eq!((all.fetched, all.here, all.other_host), (2, 3, 0));
+    assert!(w.local().holds(&key_of("mac")) && w.local().holds(&key_of("old")));
+}
+
+#[test]
 fn a_lock_file_and_a_dependency_graph_name_the_entries_that_are_wanted() {
     let w = world("lock", 4);
     let lock = "[[package]]\nname = \"crate1\"\nversion = \"1.2.3\"\n\n[[package]]\nname = \"crate-2\"\nversion = \"1.2.3\"\n\n[[package]]\nname = \"crate3\"\nversion = \"9.9.9\"\n";
@@ -367,7 +397,7 @@ fn graph_asks_the_cargo_program_and_a_failure_of_it_is_named() {
         crate::scratch::write_exe(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         path.display().to_string()
     };
-    let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), max_mb: None, keep_free_mb: 0, dry: false };
+    let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), max_mb: None, keep_free_mb: 0, dry: false, workers: 4, all_hosts: false };
     let failing = script("failing", "echo 'error: failed to download `bit-set v0.11.1`' >&2; exit 101");
     let words = wanted_of(&asked, &failing).unwrap_err();
     assert!(words.contains("`bit-set v0.11.1`") && words.contains("failing could not download"), "{words}");
@@ -497,18 +527,19 @@ fn the_requests_start_at_most_once_in_a_gap_and_a_gap_that_passed_is_not_owed() 
 }
 
 #[test]
-fn the_pace_of_a_pull_stays_under_1000_requests_a_minute_and_the_pull_names_it() {
-    assert!(u64::from(PER_SECOND) * 60 < 1000, "{PER_SECOND} requests a second");
-    // 1000 requests that are all ready at once: the last waits more than a minute, so fewer than 1000 start in a minute
+fn the_pace_of_a_pull_stays_under_what_the_host_allows_and_the_pull_names_it() {
+    assert!(PER_SECOND * 60 <= HOST_PER_MINUTE / 4 * 3, "{PER_SECOND} requests a second leave a quarter of {HOST_PER_MINUTE} a minute free");
+    // as many requests as the host allows in a minute, all ready at once: the last waits more than a minute
     let pace = Pace::new(PER_SECOND);
-    let last = (0..1000).map(|_| pace.slot(Duration::ZERO)).last().unwrap();
+    let last = (0..HOST_PER_MINUTE).map(|_| pace.slot(Duration::ZERO)).last().unwrap();
     assert!(last >= Duration::from_secs(60), "{last:?}");
-    assert_eq!(WORKERS, 1, "the entries are fetched one after the other");
+    assert_eq!(WORKERS, 4, "four entries at a time");
     assert_eq!(
         pace_line(PER_SECOND, WORKERS),
-        "pull: at most 15 requests a second (900 a minute) for the whole pull, 1 entry at a time; the host allows 2400 requests a minute for one address"
+        "pull: at most 30 requests a second (1800 a minute) for the whole pull, 4 entries at a time; the host allows 2400 requests a minute for one address"
     );
     assert!(pace_line(15, 3).contains("3 entries at a time"));
+    assert!(pace_line(15, 1).contains("1 entry at a time"));
 }
 
 struct Canned(u16);
@@ -574,10 +605,15 @@ fn the_entry_requests_of_a_pull_carry_pull_1_and_the_list_is_asked_in_pages() {
 #[test]
 fn the_arguments_name_one_source_and_numbers_of_mebibytes() {
     let asked = parse_args(&args(&["--all"])).unwrap();
-    assert_eq!(asked, Asked { all: true, locks: Vec::new(), graph: None, max_mb: None, keep_free_mb: DEFAULT_KEEP_FREE_MB, dry: false });
+    assert_eq!(asked, Asked { all: true, locks: Vec::new(), graph: None, max_mb: None, keep_free_mb: DEFAULT_KEEP_FREE_MB, dry: false, workers: WORKERS, all_hosts: false });
     let asked = parse_args(&args(&["--lock", "a.lock", "--lock", "b.lock", "--max-mb", "2048", "--keep-free-mb", "100", "--dry"])).unwrap();
     assert_eq!((asked.locks.len(), asked.max_mb, asked.keep_free_mb, asked.dry, asked.all), (2, Some(2048), 100, true, false));
     assert_eq!(parse_args(&args(&["--graph", "azlin-azci"])).unwrap().graph.as_deref(), Some("azlin-azci"));
+    let asked = parse_args(&args(&["--all", "--workers", "2", "--all-hosts"])).unwrap();
+    assert_eq!((asked.workers, asked.all_hosts), (2, true));
+    for bad in ["0", "9", "many"] {
+        assert!(parse_args(&args(&["--all", "--workers", bad])).unwrap_err().contains("a number from 1 to 8"), "{bad}");
+    }
     assert!(parse_args(&args(&[])).unwrap_err().contains("one of --all"));
     assert!(parse_args(&args(&["--all", "--lock", "x"])).unwrap_err().contains("one of --all"));
     assert!(parse_args(&args(&["--all", "--max-mb", "many"])).unwrap_err().contains("no number"));

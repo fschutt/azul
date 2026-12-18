@@ -35,10 +35,15 @@ use crate::{
     rustc_toolchain,
 };
 
-/// The most requests that start in one second, for the whole pull: 900 a minute where the host allows 2400 a minute for one address.
-pub const PER_SECOND: u32 = 15;
-/// Entries fetched at a time: one after the other.
-pub const WORKERS: usize = 1;
+/// The requests a minute that the host allows for one address.
+pub const HOST_PER_MINUTE: u32 = 2400;
+/// The most requests that start in one second, for the whole pull: 1800 a minute, which leaves a quarter of what the host allows
+/// ([`HOST_PER_MINUTE`]) for the other clients that read the same pool from the same address.
+pub const PER_SECOND: u32 = 30;
+/// Entries fetched at a time.
+pub const WORKERS: usize = 4;
+/// The most `--workers` allows.
+const MOST_WORKERS: usize = 8;
 /// Rows in a page of the list.
 const PAGE_ROWS: usize = 500;
 /// The most pages and rows read from the list.
@@ -331,6 +336,9 @@ pub struct Settings {
     pub folder_limit: u64,
     pub dry: bool,
     pub workers: usize,
+    /// The target and the first line of `rustc -V` of this machine: an entry made for another is left alone once its document is read
+    /// (`None` copies every entry).
+    pub only: Option<(String, String)>,
 }
 
 /// What the machine is: who is in the pool, which key is its own, how much disk is free, and where a line goes.
@@ -354,6 +362,8 @@ pub struct Report {
     /// The host dropped the entry since the list was read.
     pub missing: usize,
     pub refused: usize,
+    /// Entries of another target or another rustc: the document was read, no file was asked for.
+    pub other_host: usize,
     pub refusals: Vec<String>,
     pub failed: usize,
     pub stored_bytes: u64,
@@ -373,6 +383,7 @@ struct Shared {
     fetched: AtomicUsize,
     missing: AtomicUsize,
     refused: AtomicUsize,
+    other_host: AtomicUsize,
     failed: AtomicUsize,
     failed_in_a_row: AtomicUsize,
     stored: AtomicU64,
@@ -433,6 +444,7 @@ pub fn pull(
     report.fetched = shared.fetched.load(Ordering::SeqCst);
     report.missing = shared.missing.load(Ordering::SeqCst);
     report.refused = shared.refused.load(Ordering::SeqCst);
+    report.other_host = shared.other_host.load(Ordering::SeqCst);
     report.failed = shared.failed.load(Ordering::SeqCst);
     report.stored_bytes = shared.stored.load(Ordering::SeqCst);
     report.plain_bytes = shared.plain.load(Ordering::SeqCst);
@@ -487,7 +499,11 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
         }
         let at = shared.next.fetch_add(1, Ordering::SeqCst);
         let Some(item) = plan.fetch.get(at) else { return };
-        match chain.find(&item.key, POOL_SCOPE) {
+        let leave = |entry: &Entry| -> Option<String> {
+            let (target, rustc) = settings.only.as_ref()?;
+            (entry.target != *target || entry.producer.rustc != *rustc).then(|| format!("{} with {}", entry.target, entry.producer.rustc))
+        };
+        match chain.find_unless(&item.key, POOL_SCOPE, Some(&leave)) {
             Ok(Some(found)) => {
                 let plain: u64 = if found.entry.bad { 0 } else { found.entry.outputs.iter().map(|o| o.size).sum() };
                 shared.written.fetch_add(plain + ENTRY_FILE_BYTES, Ordering::SeqCst);
@@ -509,6 +525,10 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
                     shared.missing.fetch_add(1, Ordering::SeqCst);
                 }
             }
+            Err(why) if why.contains(cache::LEFT_OUT) => {
+                shared.other_host.fetch_add(1, Ordering::SeqCst);
+                shared.failed_in_a_row.store(0, Ordering::SeqCst);
+            }
             Err(why) if why.contains("entry refused") => {
                 shared.refused.fetch_add(1, Ordering::SeqCst);
                 let mut lines = shared.refusals.lock().unwrap_or_else(|e| e.into_inner());
@@ -529,7 +549,7 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
 /// The line that names the pace of the pull, printed before it starts.
 pub fn pace_line(per_second: u32, workers: usize) -> String {
     format!(
-        "pull: at most {per_second} requests a second ({} a minute) for the whole pull, {workers} {} at a time; the host allows 2400 requests a minute for one address",
+        "pull: at most {per_second} requests a second ({} a minute) for the whole pull, {workers} {} at a time; the host allows {HOST_PER_MINUTE} requests a minute for one address",
         u64::from(per_second) * 60,
         if workers == 1 { "entry" } else { "entries" }
     )
@@ -555,12 +575,13 @@ pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, fr
     }
     let free = free_bytes.map_or(String::new(), |f| format!(", {:.1} GiB free", f as f64 / (1u64 << 30) as f64));
     lines.push(format!(
-        "pull: {} entries in {} s: {} new, {} here already, {} left out (signer not in the pool list), {} refused, {} gone from the host, {} failed; {:.2} GiB downloaded; removed {} entries of signers that left the pool; folder {} MiB of {} MiB{free}",
+        "pull: {} entries in {} s: {} new, {} here already, {} left out (signer not in the pool list), {} left out (another target or rustc), {} refused, {} gone from the host, {} failed; {:.2} GiB downloaded; removed {} entries of signers that left the pool; folder {} MiB of {} MiB{free}",
         report.fetched + report.here,
         report.seconds,
         report.fetched,
         report.here,
         report.left_out,
+        report.other_host,
         report.refused,
         report.missing,
         report.failed,
@@ -606,6 +627,8 @@ pub struct Asked {
     pub max_mb: Option<u64>,
     pub keep_free_mb: u64,
     pub dry: bool,
+    pub workers: usize,
+    pub all_hosts: bool,
 }
 
 /// The arguments after `pull`, once `--dir` is taken out.
@@ -614,9 +637,11 @@ pub fn parse_args(args: &[String]) -> Result<Asked, String> {
     let (graphs, rest) = take_values(&rest, "--graph");
     let (max, rest) = take_values(&rest, "--max-mb");
     let (keep, rest) = take_values(&rest, "--keep-free-mb");
+    let (workers, rest) = take_values(&rest, "--workers");
     let all = rest.iter().any(|a| a == "--all");
     let dry = rest.iter().any(|a| a == "--dry");
-    if let Some(other) = rest.iter().find(|a| !matches!(a.as_str(), "--all" | "--dry")) {
+    let all_hosts = rest.iter().any(|a| a == "--all-hosts");
+    if let Some(other) = rest.iter().find(|a| !matches!(a.as_str(), "--all" | "--dry" | "--all-hosts")) {
         return Err(format!("{other}: not an argument of azci cache pull"));
     }
     let sources = usize::from(all) + usize::from(!locks.is_empty()) + usize::from(!graphs.is_empty());
@@ -633,6 +658,14 @@ pub fn parse_args(args: &[String]) -> Result<Asked, String> {
         max_mb: max.last().map(|t| number(t, "--max-mb")).transpose()?,
         keep_free_mb: keep.last().map(|t| number(t, "--keep-free-mb")).transpose()?.unwrap_or(DEFAULT_KEEP_FREE_MB),
         dry,
+        workers: match workers.last() {
+            Some(t) => match t.parse::<usize>() {
+                Ok(n) if (1..=MOST_WORKERS).contains(&n) => n,
+                _ => return Err(format!("--workers {t:?}: a number from 1 to {MOST_WORKERS}")),
+            },
+            None => WORKERS,
+        },
+        all_hosts,
     })
 }
 
@@ -672,6 +705,15 @@ fn wanted_of(asked: &Asked, cargo: &str) -> Result<Wanted, String> {
         pairs.extend(pairs_of_metadata(&String::from_utf8_lossy(&out.stdout), package)?);
     }
     Ok(Wanted::Pairs(pairs))
+}
+
+/// The host target and the first line of `rustc -V` of the active toolchain; `None` when rustc does not answer.
+fn host_of(get: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let program = get("RUSTC").filter(|p| !p.is_empty()).unwrap_or_else(|| "rustc".to_string());
+    let out = Command::new(&program).arg("-vV").output().ok().filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let host = text.lines().find_map(|l| l.strip_prefix("host: "))?.trim().to_string();
+    Some((host, text.lines().next()?.trim().to_string()))
 }
 
 /// Makes the digest of the active toolchain, which a first build would make: the line to print.
@@ -733,7 +775,8 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         keep_free: asked.keep_free_mb.saturating_mul(1 << 20),
         folder_limit: limit_bytes,
         dry: asked.dry,
-        workers: WORKERS,
+        workers: asked.workers,
+        only: if asked.all_hosts { None } else { host_of(&get) },
     };
     let make_chain = || -> Result<ChainStore, String> {
         let chain_local = LocalStore::open(dir, limit_bytes)?;
@@ -743,6 +786,9 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     };
     let index = HttpIndex { store: &lister, limited: &limited };
     crate::say(&pace_line(PER_SECOND, settings.workers));
+    if let Some((target, rustc)) = &settings.only {
+        crate::say(&format!("pull: entries made for another target or rustc than {target} with {rustc} are left alone (--all-hosts copies them)"));
+    }
     let report = pull(&settings, &machine, &index, &local, &make_chain)?;
     let usage = local.usage().bytes;
     for line in summary_lines(&report, &settings, usage, (machine.free_bytes)()) {
