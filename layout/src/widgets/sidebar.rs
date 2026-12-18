@@ -1938,11 +1938,11 @@ fn icon(name: &str, px: f32, color: &str) -> Dom {
     styled(Dom::create_icon(AzString::from(name)), &css)
 }
 
-/// The icon `name` at `px` of the COLLAPSED RAIL, in `color`: chrome, a box of `px + 2` in px (the rail is 18 px
+/// The icon `name` at `px` of the COLLAPSED RAIL, in `color` (empty: the color of its face, so that the face's states change it): chrome, a box of `px + 2` in px (the rail is 18 px
 /// on a desktop and 36 pt on a phone whatever the user's text size is).
 fn rail_icon(name: &str, px: f32, color: &str) -> Dom {
     let css = if color.is_empty() {
-        format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center;", px + 2.0)
+        format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center; color: inherit;", px + 2.0)
     } else {
         format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center; color: {color};", px + 2.0)
     };
@@ -2403,7 +2403,7 @@ fn slop(ctx: &Ctx) -> Dom {
 fn face_css(ctx: &Ctx) -> String {
     format!(
         "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; \
-         position: relative; width: {}px; height: {}px; margin: 3px 0px; {}: 1px; border-radius: 6px; \
+         position: relative; width: {}px; height: {}px; margin: 3px 0px; {}: 1px; border-radius: 0px; \
          cursor: pointer; ",
         ctx.rail_w() - 2.0,
         ctx.slot_h() - 6.0,
@@ -2411,23 +2411,20 @@ fn face_css(ctx: &Ctx) -> String {
     )
 }
 
-/// The mark of a face that is lit (the shown document, a toggle that is on), beside its icon's colour ([`SurfaceLook::active`]): a bar of
-/// that colour, 3 px wide, down the side of the face at the window's edge. The state rests on the bar as well as on a colour, and the face
-/// keeps its plain fill. It comes before the pseudo-state rules of [`face_states`] in the style, and the focus ring takes its place while
-/// the face has focus.
-fn lit_bar(ctx: &Ctx) -> String {
-    let x = match ctx.edge {
-        Edge::Left => "3px",
-        Edge::Right => "-3px",
-    };
-    format!("box-shadow: inset {x} 0px 0px 0px {}; ", ctx.look.active)
+/// The ink of a face of the rail: the secondary ink at rest, the active color while the face is lit (the shown document, a tool that is
+/// on). The glyph inside takes the color of its face, so the states of [`face_states`] change it. The face has no tile and no bar.
+fn ink_css(ctx: &Ctx, lit: bool) -> String {
+    format!("color: {}; ", if lit { ctx.look.active } else { ctx.look.quiet })
 }
 
-/// The wash of a face under the pointer, and its focus ring. A face that is lit (the shown document, a toggle that is on)
-/// has no fill: its icon is coloured and its edge carries the bar of [`lit_bar`].
+/// The states of a face of the rail: under the pointer and with the keyboard on it the glyph takes the active color, pressed it takes it at
+/// opacity 0.6. No background and no outline in any state.
 fn face_states(ctx: &Ctx, css: &mut String) {
-    let _ = write!(css, ":hover {{ background: {h}; }} :active {{ background: {h}; }} ", h = ctx.look.hover);
-    css.push_str(":focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }");
+    let _ = write!(
+        css,
+        ":hover {{ color: {a}; }} :focus-visible {{ color: {a}; }} :active {{ color: {a}; opacity: 0.6; }}",
+        a = ctx.look.active
+    );
 }
 
 /// The tooltip callbacks of a rail button: the name under the pointer.
@@ -2451,21 +2448,12 @@ fn tip_callbacks(name: &AzString, long_press: bool) -> Vec<CoreCallbackData> {
 /// One navigation button of the rail (a row with an icon).
 fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let mut css = face_css(ctx);
-    if row.selected {
-        css.push_str(&lit_bar(ctx));
-    }
+    css.push_str(&ink_css(ctx, row.selected));
     face_states(ctx, &mut css);
-    let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
     // the shown row is its icon in the active colour (a row with a colour of its own keeps it)
-    let color = if !tint.is_empty() {
-        tint
-    } else if row.selected {
-        String::from(ctx.look.active)
-    } else {
-        String::from(ctx.look.quiet)
-    };
+    let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
     let name = AzString::from(row.rail_name());
-    let glyph = rail_icon(row.icon.as_str(), ctx.rail_glyph(), &color);
+    let glyph = rail_icon(row.icon.as_str(), ctx.rail_glyph(), &tint);
     // a document's state is a small dot at the corner of its icon
     let glyph = if row.has_pie() {
         icon_with_dot(ctx, Some(glyph), ctx.rail_glyph() + 2.0, row, None)
@@ -2539,16 +2527,13 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     let disabled = action.state == SidebarQuickState::Disabled;
     let on = action.state == SidebarQuickState::On;
     let mut css = face_css(ctx);
+    css.push_str(&ink_css(ctx, on));
     if disabled {
-        css.push_str("opacity: 0.38; cursor: default; ");
+        css.push_str("opacity: 0.4; cursor: default; ");
     } else {
-        if on {
-            css.push_str(&lit_bar(ctx));
-        }
         face_states(ctx, &mut css);
     }
-    let ink = if on { ctx.look.active } else { ctx.look.quiet };
-    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), ctx.rail_glyph(), ink)];
+    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), ctx.rail_glyph(), "")];
     if let Some(c) = action.swatch.as_ref() {
         face.push(styled(
             Dom::create_div(),
@@ -2618,18 +2603,15 @@ fn tool_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     let (side, glyph) = tool_sizes(ctx);
     let mut css = format!(
         "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; \
-         position: relative; width: {side}px; height: {side}px; margin: 2px; border-radius: 6px; cursor: pointer; "
+         position: relative; width: {side}px; height: {side}px; margin: 2px; border-radius: 0px; cursor: pointer; "
     );
+    css.push_str(&ink_css(ctx, on));
     if disabled {
-        css.push_str("opacity: 0.38; cursor: default; ");
+        css.push_str("opacity: 0.4; cursor: default; ");
     } else {
-        if on {
-            css.push_str(&lit_bar(ctx));
-        }
         face_states(ctx, &mut css);
     }
-    let ink = if on { ctx.look.active } else { ctx.look.quiet };
-    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), glyph, ink)];
+    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), glyph, "")];
     if let Some(c) = action.swatch.as_ref() {
         face.push(styled(
             Dom::create_div(),
@@ -2953,8 +2935,9 @@ const STATUS_BLOCK_CSS: &str = "display: block; width: 100%;";
 /// tooltip.
 fn rail_foot_button(ctx: &Ctx, icon_name: &str, name: AzString, class: &'static str, ev: SidebarEvent) -> Dom {
     let mut css = face_css(ctx);
+    css.push_str(&ink_css(ctx, false));
     face_states(ctx, &mut css);
-    let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, ctx.rail_glyph(), ctx.look.quiet), slop(ctx)];
+    let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, ctx.rail_glyph(), ""), slop(ctx)];
     let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
         .with_ids_and_classes(classes(class, &[]))
         .with_accessibility_info(AccessibilityInfo::named(name.clone(), AccessibilityRole::PushButton))
