@@ -20,7 +20,7 @@ use azlin_secrets::{
 
 use crate::{
     keychain::{self, Dialogs},
-    node::quote,
+    shell::quote,
 };
 
 /// What a job runs first: read `NAME='value'` lines from stdin and export them.

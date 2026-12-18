@@ -39,7 +39,7 @@ const INTERPRETERS: [&str; 7] = ["bash", "sh", "python", "python3", "node", "rub
 
 /// The path a word names, if it is one of the checkout: no variable, no option, not absolute, not outside.
 fn path_of(word: &str, strict: bool) -> Option<String> {
-    let w = word.trim_matches(|c| c == '"' || c == '\'');
+    let w = crate::shell::unquote(word);
     if w.is_empty() || w.starts_with(['-', '/', '~', '+']) || w.contains(['$', '`', '=', '*', '?', '{', '(', ')', '<', '>', '|', ';', '&', ' ']) {
         return None;
     }

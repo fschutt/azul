@@ -24,8 +24,8 @@ use std::{
 use crate::{
     forge::{Forge, ForgeNode, Github, Handle, RealGh, Request, Target},
     job::Store,
-    node::quote,
     ready::{self, Ask},
+    shell::quote,
     workflow::{Job, What, Workflow},
 };
 

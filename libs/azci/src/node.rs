@@ -20,6 +20,7 @@ use crate::{
     lost::{self, Health},
     profile::Back,
     runner, runtime,
+    shell::quote,
     split::Outcome,
 };
 
@@ -111,11 +112,6 @@ pub fn parse_target(target: &str) -> Result<(String, u16), String> {
         return Err(format!("{target:?} is not user@host[:port]"));
     }
     Ok((login.to_string(), port))
-}
-
-/// One word for the node's shell.
-pub fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 pub(crate) fn valid_name(name: &str) -> bool {

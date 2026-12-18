@@ -410,3 +410,19 @@ fn a_program_is_named_by_the_last_part_of_its_path() {
     assert_eq!(program_base(""), "");
     assert_eq!(program_base("dir/"), "");
 }
+
+#[test]
+fn a_quoted_word_stays_one_word_for_the_shell() {
+    assert_eq!(quote("echo $HOME"), "'echo $HOME'");
+    assert_eq!(quote("it's"), "'it'\\''s'");
+    assert_eq!(quote("a'b"), "'a'\\''b'");
+    assert_eq!(quote(""), "''");
+}
+
+#[test]
+fn the_quotes_around_a_word_are_taken_off() {
+    assert_eq!(unquote("\"cargo\""), "cargo");
+    assert_eq!(unquote("'a b'"), "a b");
+    assert_eq!(unquote("plain"), "plain");
+    assert_eq!(unquote("\"'x'\""), "x");
+}

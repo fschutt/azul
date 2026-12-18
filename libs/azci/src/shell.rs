@@ -4,6 +4,9 @@
 //!
 //! A program whose name is made up at run time (`$CMD`, `eval`) is `Kind::Dynamic`. It is
 //! never taken for a known program.
+//!
+//! The quoting of a word for a shell, and the words of a command line with their quotes taken
+//! off, are here too: `quote` and `unquote`.
 
 /// Larger scripts are not read.
 const LARGEST_SCRIPT: usize = 1 << 20;
@@ -183,6 +186,16 @@ pub fn broken_argument(command: &Command) -> Option<&str> {
 /// The name of a program, the last part of its path: `/usr/bin/cargo` is `cargo`.
 pub fn program_base(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
+}
+
+/// `'text'` for a shell, whatever the text holds.
+pub fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// A word of a command line with the single or double quotes around it taken off.
+pub fn unquote(word: &str) -> &str {
+    word.trim_matches(['"', '\''])
 }
 
 /// The commands of a script, in the order they stand.
@@ -552,9 +565,9 @@ impl Scanner<'_> {
                 at += 1;
             }
             let word: String = self.chars[start..at].iter().collect();
-            word.trim_matches(['\'', '"']).to_string()
+            unquote(&word).to_string()
         } else {
-            body.trim_matches(['\'', '"']).to_string()
+            unquote(&body).to_string()
         };
         if !delimiter.is_empty() {
             self.pending.push((delimiter, strip));
@@ -819,7 +832,7 @@ fn powershell(script: &str) -> Vec<Command> {
             if first == "&" || first == "." {
                 first = words.next().unwrap_or("");
             }
-            let first = first.trim_matches(['"', '\'']);
+            let first = unquote(first);
             let keyword = [
                 "if", "else", "elseif", "foreach", "for", "while", "switch", "try", "catch",
                 "finally", "function", "param", "return", "exit", "}", "{", "}else", "do",

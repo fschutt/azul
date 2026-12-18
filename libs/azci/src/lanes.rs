@@ -312,13 +312,13 @@ impl LaneModel {
         let mut workspace = false;
         let mut at = 0;
         while at < args.len() {
-            let arg = args[at].trim_matches(|c| c == '"' || c == '\'');
+            let arg = crate::shell::unquote(&args[at]);
             if arg == "--" {
                 break;
             }
             if arg == "-p" || arg == "--package" {
                 if let Some(value) = args.get(at + 1) {
-                    packages.push(value.trim_matches(|c| c == '"' || c == '\'').to_string());
+                    packages.push(crate::shell::unquote(value).to_string());
                 }
                 at += 1;
             } else if let Some(value) = arg.strip_prefix("--package=") {

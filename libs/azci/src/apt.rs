@@ -152,7 +152,7 @@ fn is_package_name(word: &str) -> bool {
 /// The packages `apt-get install a b=1.2 c:arm64` installs, and the words made up at run time.
 /// `None` when the command does not install. `args` are the words after the program.
 pub fn packages_of(args: &[String]) -> Option<(Vec<String>, Vec<String>)> {
-    let mut words = args.iter().map(|a| a.trim_matches(|c| c == '"' || c == '\'')).peekable();
+    let mut words = args.iter().map(|a| crate::shell::unquote(a)).peekable();
     let mut installing = false;
     while let Some(word) = words.next() {
         match word {

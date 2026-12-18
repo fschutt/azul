@@ -752,7 +752,7 @@ fn action_is(action: &str, name: &str) -> bool {
 
 /// The profile a cargo command builds with: `--release`, `--profile <name>`, or the one its subcommand uses.
 pub fn profile_of(args: &[String]) -> String {
-    let unquote = |a: &str| a.trim_matches(|c| c == '"' || c == '\'').to_string();
+    let unquote = |a: &str| crate::shell::unquote(a).to_string();
     let (mut named, mut release) = (None, false);
     let mut at = 0;
     while at < args.len() {
@@ -792,7 +792,7 @@ pub fn profile_env_name(profile: &str) -> String {
 
 /// The packages a cargo command names: `-p name`, `-pname`, `--package name`, `--package=name`.
 fn cargo_packages(args: &[String]) -> Vec<String> {
-    let unquote = |a: &str| a.trim_matches(|c| c == '"' || c == '\'').to_string();
+    let unquote = |a: &str| crate::shell::unquote(a).to_string();
     let mut out = Vec::new();
     let mut at = 0;
     while at < args.len() {
@@ -820,14 +820,14 @@ fn lto_flag(args: &[String]) -> Option<String> {
     let on = |value: &str| !matches!(value, "off" | "false" | "no" | "n" | "0");
     let mut at = 0;
     while at < args.len() {
-        let a = args[at].trim_matches(|c| c == '"' || c == '\'');
+        let a = crate::shell::unquote(&args[at]);
         if let Some(rest) = a.strip_prefix("-Clto") {
             if rest.is_empty() || (rest.starts_with('=') && on(&rest[1..])) {
                 return Some(a.to_string());
             }
         }
         if a == "-C" || a == "--codegen" {
-            let next = args.get(at + 1).map(|v| v.trim_matches(|c| c == '"' || c == '\'')).unwrap_or("");
+            let next = args.get(at + 1).map(|v| crate::shell::unquote(v)).unwrap_or("");
             if let Some(rest) = next.strip_prefix("lto") {
                 if rest.is_empty() || (rest.starts_with('=') && on(&rest[1..])) {
                     return Some(format!("-C {next}"));
@@ -847,7 +847,7 @@ fn lto_value_is_on(value: &str) -> bool {
 /// Why a command is a C++ command that links, or `None`: the name of the program, `-x c++`, or a source of C++. A command with
 /// `-c`, `-S`, `-E`, `-fsyntax-only` or `-M` makes no link line.
 fn cxx_of(subject: &Subject) -> Option<String> {
-    let args: Vec<&str> = subject.args.iter().map(|a| a.trim_matches(|c| c == '"' || c == '\'')).collect();
+    let args: Vec<&str> = subject.args.iter().map(|a| crate::shell::unquote(a)).collect();
     if args.iter().any(|a| matches!(*a, "-c" | "-S" | "-E" | "-fsyntax-only" | "-M" | "-MM")) {
         return None;
     }
@@ -887,7 +887,7 @@ pub fn matches(entry: &Workaround, subject: &Subject, facts: &Facts) -> Option<V
     }
     let w = &entry.when;
     let mut why = Vec::new();
-    let has = |word: &String| subject.args.iter().any(|a| a.trim_matches(|c| c == '"' || c == '\'') == word);
+    let has = |word: &String| subject.args.iter().any(|a| crate::shell::unquote(a) == word);
     if !w.programs.is_empty() {
         let program = program_base(&subject.program);
         // `sh -c` is the program with a word among its arguments. A wrapper in front (`timeout 5 make`) is a program of the command too.

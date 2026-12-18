@@ -246,7 +246,6 @@ fn the_steps_file_has_a_line_for_each_job() {
 #[test]
 fn names_and_folders_are_safe() {
     assert_eq!(file_name("checks[ubuntu-22.04, x]"), "checks_ubuntu-22_04__x_");
-    assert_eq!(quote("a'b"), "'a'\\''b'");
     assert!(below("out").is_ok());
     assert!(below("a/b").is_ok());
     assert!(below("../out").is_err());

@@ -750,7 +750,7 @@ fn shell_word(word: &str) -> String {
     if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {
         word.to_string()
     } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
+        crate::shell::quote(word)
     }
 }
 

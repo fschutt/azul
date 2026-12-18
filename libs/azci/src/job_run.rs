@@ -600,14 +600,14 @@ fn wrapper_text(arch: Arch, job_env: &[(String, String)], number: usize, interpr
     text.push_str(&export::prelude(arch));
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
     for (key, value) in job_env {
-        text.push_str(&format!("export {key}={}\n", export::quote(value)));
+        text.push_str(&format!("export {key}={}\n", shell::quote(value)));
     }
     text.push_str("azci_carry\n( ");
     for (key, value) in env {
-        text.push_str(&format!("export {key}={}; ", export::quote(value)));
+        text.push_str(&format!("export {key}={}; ", shell::quote(value)));
     }
     if let Some(dir) = dir {
-        text.push_str(&format!("cd {} && ", export::quote(dir)));
+        text.push_str(&format!("cd {} && ", shell::quote(dir)));
     }
     text.push_str(&format!("{interpreter} \"$AZCI_ROOT/{WORK}/script.{number}.sh\" )\n"));
     text

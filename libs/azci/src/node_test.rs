@@ -10,12 +10,6 @@ fn a_target_is_user_at_host_and_maybe_a_port() {
     }
 }
 
-#[test]
-fn a_quoted_word_stays_one_word_for_the_shell() {
-    assert_eq!(quote("echo $HOME"), "'echo $HOME'");
-    assert_eq!(quote("it's"), "'it'\\''s'");
-}
-
 #[cfg(target_os = "macos")]
 #[test]
 fn a_file_with_bsd_flags_is_packed_for_another_machine_with_the_flags_left_out() {

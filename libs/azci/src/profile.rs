@@ -292,7 +292,7 @@ pub fn files(step: &Step, tracked: &[String], checkout: &Path) -> Result<Vec<Str
         // a word that names nothing here is an option or its value
         Needs::Named => {
             for word in step.command.split_whitespace() {
-                let word = word.trim_matches(['"', '\'']);
+                let word = crate::shell::unquote(word);
                 let word = match word.split_once('=') {
                     Some((option, value)) if option.starts_with('-') => value,
                     _ => word,

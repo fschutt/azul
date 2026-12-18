@@ -17,6 +17,7 @@ use std::{
 use crate::{
     expr::{self, Tri},
     ready::Scope,
+    shell::quote,
     workflow::{self, Arch, Job, Os, Step, What, Workflow},
 };
 
@@ -47,11 +48,6 @@ pub fn file_name(id: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     name.chars().take(80).collect()
-}
-
-/// `'text'` for a shell, whatever the text holds.
-pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// The jobs of `workflow` that are named by `wanted` (the key or the id) and run on Linux.
