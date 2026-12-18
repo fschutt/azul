@@ -2079,7 +2079,7 @@ fn main() -> anyhow::Result<()> {
         }
         ["l10n", rest @ ..] => {
             // `l10n check | report | build`: the words of the site (doc/l10n/), see l10n/mod.rs.
-            return l10n::cli::run(rest, &project_root);
+            return l10n::cli::run(rest, &project_root, start_dir.as_deref());
         }
         ["marketing", rest @ ..] => {
             // `marketing [--site <dir>] [--checkout <dir>]`: the pages of the root marketing

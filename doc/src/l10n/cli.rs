@@ -13,7 +13,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::Context;
@@ -318,19 +318,29 @@ fn docs_cmd(project_root: &Path) -> anyhow::Result<()> {
 mod cli_test;
 
 /// `azul-doc l10n ...`.
-pub fn run(args: &[&str], project_root: &Path) -> anyhow::Result<()> {
+/// The folder of a built site as the command line names it: a relative folder is relative to the folder the tool was started in
+/// (`start`), because the tool enters `doc/` ahead of the command.
+pub(crate) fn site_folder(start: Option<&Path>, folder: &str) -> PathBuf {
+    match start {
+        Some(start) => start.join(folder),
+        None => PathBuf::from(folder),
+    }
+}
+
+pub fn run(args: &[&str], project_root: &Path, start: Option<&Path>) -> anyhow::Result<()> {
+    let site = |folder: &str| site_folder(start, folder);
     match args {
         ["check"] => check(project_root),
         ["report"] => report_cmd(project_root, None),
         ["report", "--lang", code] => report_cmd(project_root, Some(*code)),
-        ["build", "--site", folder] => build(project_root, Path::new(folder)),
+        ["build", "--site", folder] => build(project_root, &site(folder)),
         ["sync-mirrors"] => sync_mirrors(project_root),
-        ["sync-pages", "--site", folder] => super::pages::sync_pages(project_root, Path::new(folder), false),
-        ["sync-pages", "--site", folder, "--prune"] => super::pages::sync_pages(project_root, Path::new(folder), true),
-        ["audit", "--site", folder] => super::pages::audit(project_root, Path::new(folder), None, false),
-        ["audit", "--site", folder, "--group", group] => super::pages::audit(project_root, Path::new(folder), Some(*group), false),
+        ["sync-pages", "--site", folder] => super::pages::sync_pages(project_root, &site(folder), false),
+        ["sync-pages", "--site", folder, "--prune"] => super::pages::sync_pages(project_root, &site(folder), true),
+        ["audit", "--site", folder] => super::pages::audit(project_root, &site(folder), None, false),
+        ["audit", "--site", folder, "--group", group] => super::pages::audit(project_root, &site(folder), Some(*group), false),
         ["audit", "--site", folder, "--group", group, "--texts"] => {
-            super::pages::audit(project_root, Path::new(folder), Some(*group), true)
+            super::pages::audit(project_root, &site(folder), Some(*group), true)
         }
         ["docs"] => docs_cmd(project_root),
         _ => anyhow::bail!("{USAGE}"),

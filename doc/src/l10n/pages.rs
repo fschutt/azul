@@ -42,6 +42,7 @@ pub struct SitePage {
 
 /// The pages of `site` that are in the offer, each once (a page and its twin `x/index.html` are one page).
 pub fn read_site(site: &Path, english: &Catalog) -> anyhow::Result<Vec<SitePage>> {
+    anyhow::ensure!(site.is_dir(), "{}: the folder of the built site is missing", site.display());
     let hidden = crate::docgen::apps::hidden_paths();
     let brands = brand_words(english);
     let mut seen = BTreeSet::new();
