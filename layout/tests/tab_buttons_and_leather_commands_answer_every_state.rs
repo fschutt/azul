@@ -2,8 +2,8 @@
 //! as the design draws them:
 //!
 //! - hovered, a plain tab button's face lifts to the leather's hover face
-//!   (#FDFCF9 at 90% on top); no tab button, resting or hovered, is edged in
-//!   gold (the one gold of a strip is the line under it);
+//!   (#FDFCF9 at 90% on top); only the selected one, the stone, is edged in
+//!   gold, resting and hovered (a plain one never is);
 //! - pressed, the plain face sinks to the leather's pressed face (#E2DFD7
 //!   at 90% on top);
 //! - focused from the keyboard, a tab button rings (a `:focus-visible`
@@ -142,7 +142,7 @@ const GOLD_HOVER_TOP: ColorU = ColorU::rgb(0xE8, 0xCF, 0x8C);
 const GOLD_TOP: ColorU = ColorU::rgb(0xDC, 0xC1, 0x7C);
 
 #[test]
-fn a_hovered_tab_button_lifts_its_face_and_has_no_gold_edge() {
+fn a_hovered_tab_button_lifts_its_face_and_only_the_stone_has_a_gold_edge() {
     let mut sd = row();
     let plain = classed(&sd, NOT_ACTIVE)[0];
     assert_ne!(top_edge(&sd, plain), Some(GOLD_TOP), "premise: no gold edge at rest");
@@ -155,9 +155,9 @@ fn a_hovered_tab_button_lifts_its_face_and_has_no_gold_edge() {
     );
     let mut sd = row();
     let stone = classed(&sd, ACTIVE)[0];
-    assert_ne!(top_edge(&sd, stone), Some(GOLD_TOP), "the stone has no gold edge at rest");
+    assert_eq!(top_edge(&sd, stone), Some(GOLD_TOP), "the stone has the gold edge at rest");
     hover(&mut sd, stone);
-    assert_ne!(top_edge(&sd, stone), Some(GOLD_HOVER_TOP), "the stone has none under the pointer");
+    assert_eq!(top_edge(&sd, stone), Some(GOLD_HOVER_TOP), "the stone has the brighter one under the pointer");
 }
 
 #[test]

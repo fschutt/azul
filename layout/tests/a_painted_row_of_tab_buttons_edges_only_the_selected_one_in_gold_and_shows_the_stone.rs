@@ -1,8 +1,8 @@
-//! A row of tab buttons, PAINTED by the CPU renderer at 1x: no button has a
-//! gold edge (the one gold of the strip is the line under it); the selected
-//! one is the accent stone (blue), the others a pale face. The probes sit on
-//! the borders and beside the label, where the layout puts them - no probe
-//! depends on the fonts beyond where the buttons end.
+//! A row of tab buttons, PAINTED by the CPU renderer at 1x: the selected
+//! one is the accent stone (blue) with the gold edge, the others a pale face
+//! with none. The probes sit on the borders and beside the label, where the
+//! layout puts them - no probe depends on the fonts beyond where the buttons
+//! end.
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId},
@@ -130,16 +130,21 @@ fn gold_lean((r, _, b): (u8, u8, u8)) -> i16 {
 }
 
 #[test]
-fn no_tab_button_is_edged_in_gold() {
+fn only_the_selected_tab_button_is_edged_in_gold() {
     let p = paint();
-    for button in [p.plain, p.selected] {
+    for (button, edged) in [(p.plain, false), (p.selected, true)] {
         // The middle of the top and the bottom border, 4px in from the left
         // (clear of the 3px corner and of the label).
         let x = button.origin.x + 4.5;
         let top = p.rgb(x, button.origin.y + 0.5);
         let foot = p.rgb(x, button.origin.y + button.size.height - 0.5);
-        assert!(gold_lean(top) < 60, "the top of {button:?} has no gold: {top:?}");
-        assert!(gold_lean(foot) < 60, "the foot of {button:?} has no gold: {foot:?}");
+        if edged {
+            assert!(gold_lean(top) >= 60, "the top of {button:?} has the gold: {top:?}");
+            assert!(gold_lean(foot) >= 60, "the foot of {button:?} has the gold: {foot:?}");
+        } else {
+            assert!(gold_lean(top) < 60, "the top of {button:?} has no gold: {top:?}");
+            assert!(gold_lean(foot) < 60, "the foot of {button:?} has no gold: {foot:?}");
+        }
     }
 }
 

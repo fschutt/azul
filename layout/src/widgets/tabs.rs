@@ -3757,10 +3757,14 @@ pub(crate) fn pill_sized(
         if button_type == ButtonType::Default {
             v.extend(flora::leather_faces());
         }
-        // One fade for the whole face: the face, the edge and the shadows move together and quickly
-        // (the button's own face takes 420 ms, its stone 1200 ms - half a second of a white label on a
-        // cream face on a pill that changes with the selection: the iOS Simulator's recording, QA
-        // 2026-11-28), and the label steps where the old ink and the new one read equally well on it.
+        // The selected pill is the stone with the gold edge of an enabled command on all four sides.
+        if button_type == ButtonType::Primary {
+            v.extend(decl::border(1));
+            v.extend(flora::gold_edge());
+        }
+        // One fade for the whole face: the face, the edge and the shadows move together over the time
+        // the site's selected button takes, and the label steps where the old ink and the new one read
+        // equally well on it.
         v.extend(flora::flora_face_fade(
             flora::FloraButtonKind::of(button_type),
             PILL_FADE_MS,
@@ -3770,8 +3774,9 @@ pub(crate) fn pill_sized(
 }
 
 /// How long a pill's face, label and edge take to change with the selection, ms: the same for all of
-/// them, so that no frame shows a white label on a cream face.
-pub(crate) const PILL_FADE_MS: u32 = 180;
+/// them, so that no frame shows a white label on a cream face. The time of the site's selected button
+/// (`.lang-grid button.active`).
+pub(crate) const PILL_FADE_MS: u32 = 420;
 
 /// A touch pill: [`pill_sized`] at [`PILL_TOUCH`], which does not shrink in a row longer than
 /// the window and is the box the pill's hit area hangs on.
