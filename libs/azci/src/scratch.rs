@@ -81,3 +81,54 @@ impl Drop for Scratch {
 #[cfg(test)]
 #[path = "scratch_test.rs"]
 mod tests;
+
+/// A lock that a child keeps after its holder dropped it: a thread starts a child while another thread holds the lock, and the child
+/// holds the open file from the fork until its exec. The child waits ahead of its exec until `release`.
+#[cfg(unix)]
+pub struct Kept {
+    release: std::io::PipeWriter,
+    starter: std::thread::JoinHandle<bool>,
+}
+
+#[cfg(unix)]
+impl Kept {
+    /// Takes the lock on `path`, starts the child with the open file, and drops the lock when the child waits ahead of its exec.
+    pub fn lock(path: &Path) -> Kept {
+        use std::{
+            io::{Read, Write},
+            os::unix::process::CommandExt,
+        };
+        let held = crate::fsio::lock_file(path).unwrap().unwrap();
+        let (mut told, mut tell) = std::io::pipe().unwrap();
+        let (mut waits, release) = std::io::pipe().unwrap();
+        let starter = std::thread::spawn(move || {
+            let mut command = std::process::Command::new("true");
+            // SAFETY: the closure runs in the child ahead of the program and calls write and read only.
+            unsafe {
+                command.pre_exec(move || {
+                    tell.write_all(b"x")?;
+                    waits.read_exact(&mut [0u8])
+                });
+            }
+            command.status().unwrap().success()
+        });
+        told.read_exact(&mut [0u8]).unwrap();
+        drop(held);
+        Kept { release, starter }
+    }
+
+    /// Lets the child go on to its exec, which closes the open file and frees the lock: whether the child ended well.
+    pub fn release(mut self) -> bool {
+        use std::io::Write;
+        self.release.write_all(b"x").unwrap();
+        self.starter.join().unwrap()
+    }
+
+    /// Lets the child go on after `pause`, in a thread of its own: whether the child ended well.
+    pub fn release_after(self, pause: std::time::Duration) -> std::thread::JoinHandle<bool> {
+        std::thread::spawn(move || {
+            std::thread::sleep(pause);
+            self.release()
+        })
+    }
+}

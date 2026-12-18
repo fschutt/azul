@@ -685,7 +685,7 @@ fn local_job(name: &str, node: &str, command: &str, text: &str) -> (Store, Job, 
 }
 
 fn setup_of(home: Home, identity: Identity, give_up: Duration) -> Setup {
-    Setup { home, identity, relay: None, lan: Lan::Off, give_up }
+    Setup { home, identity, relay: None, lan: Lan::Off, give_up, alone_wait: crate::fsio::LOCK_GRACE }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -772,6 +772,20 @@ async fn a_follower_that_is_started_again_goes_on_from_the_byte_it_has() {
     assert_eq!(fs::read_to_string(job.log_path()).unwrap(), "a\nb\n", "no line twice");
     assert_eq!(job.state().status, Status::Passed);
     assert_eq!(exec.started(), 1, "the job was not sent again");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follower_waits_for_a_lock_that_a_child_keeps_and_then_follows() {
+    let kept = founder_home("loop-kept");
+    let home: Home = (*kept).clone();
+    let identity = keys::load_or_create(&home).unwrap();
+    let setup = Setup { alone_wait: Duration::from_secs(10), ..setup_of(home, identity, Duration::from_secs(60)) };
+    let (store, job, _kept) = local_job("loop-kept-job", "stranger", "echo hi", "x");
+    let freed = crate::scratch::Kept::lock(&job.dir.join("follow.lock")).release_after(Duration::from_millis(100));
+    follow_in(&setup, &store, &job).await.unwrap();
+    assert_eq!(job.state().status, Status::Failed, "the follower took the lock and followed the job to its end");
+    assert!(freed.join().unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

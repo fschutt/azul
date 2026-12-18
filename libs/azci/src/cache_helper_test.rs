@@ -7,6 +7,8 @@ use std::{
 };
 
 use super::*;
+#[cfg(unix)]
+use crate::scratch::Kept;
 use crate::scratch::Scratch;
 
 /// A helper keeps the pool list for ten minutes.
@@ -93,11 +95,16 @@ fn closed_url() -> String {
 
 /// A helper of `cache_dir` that runs in a thread of this test; `idle` is its idle time.
 fn start(node: &Path, cache: &Path, kind: Kind, remote: &Remote, idle: u64, revalidate: Duration) -> thread::JoinHandle<()> {
+    start_at(Paths::new(node, cache), cache, kind, remote, idle, revalidate)
+}
+
+/// A helper like `start` that serves at `paths`.
+fn start_at(paths: Paths, cache: &Path, kind: Kind, remote: &Remote, idle: u64, revalidate: Duration) -> thread::JoinHandle<()> {
     let settings = Settings {
         remote: remote.clone(),
         idle: Duration::from_secs(idle),
         cache_dir: cache.to_path_buf(),
-        paths: Paths::new(node, cache),
+        paths,
         kind,
         revalidate,
     };
@@ -222,6 +229,43 @@ fn a_helper_that_is_idle_ends_and_the_next_wrapper_starts_a_new_one_without_wait
     let (stream, _) = connect(&paths, kind).unwrap();
     ask_to_end(stream);
     second.lock().unwrap().take().unwrap().join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_waits_for_a_lock_that_a_child_keeps_and_then_serves() {
+    let (node, cache) = (folder("kept"), folder("kept-cache"));
+    let host = upstream();
+    let remote = Remote { url: host.url.clone(), seconds: 4 };
+    let kind = kinds()[0];
+    let mut paths = Paths::new(&node, &cache);
+    paths.prepare().unwrap();
+    paths.lock_wait = Duration::from_secs(10);
+    let freed = Kept::lock(&paths.lock).release_after(Duration::from_millis(100));
+    let helper = start_at(paths.clone(), &cache, kind, &remote, 60, LONG);
+    wait_for_helper(&paths, kind);
+    let (stream, _) = connect(&paths, kind).unwrap();
+    ask_to_end(stream);
+    helper.join().unwrap();
+    assert!(freed.join().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wrapper_waits_for_a_lock_that_a_child_keeps_and_starts_the_helper() {
+    let (node, cache) = (folder("kept-find"), folder("kept-find-cache"));
+    let remote = Remote { url: closed_url(), seconds: 4 };
+    let mut paths = Paths::new(&node, &cache);
+    paths.prepare().unwrap();
+    paths.lock_wait = Duration::from_secs(10);
+    let freed = Kept::lock(&paths.lock).release_after(Duration::from_millis(100));
+    let started = AtomicUsize::new(0);
+    let outcome = find(&paths, kinds()[0], &remote, &cache, &|| {
+        started.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(matches!(outcome, Outcome::Starting));
+    assert_eq!(started.load(Ordering::SeqCst), 1, "the lock is free when the child runs its program, so a helper is started");
+    assert!(freed.join().unwrap());
 }
 
 #[cfg(unix)]

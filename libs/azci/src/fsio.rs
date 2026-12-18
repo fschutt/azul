@@ -6,6 +6,9 @@ use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, Instant
 const MOST_LOCK_WAIT_S: u64 = 10;
 /// The pause between two tries on a lock that another holder has.
 const LOCK_POLL: Duration = Duration::from_millis(10);
+/// How long a process that takes one lock to learn whether another holder runs waits for it: more than the moment in which a child
+/// that a sibling thread starts keeps the open file.
+pub const LOCK_GRACE: Duration = Duration::from_millis(100);
 
 fn name_of(file: &Path, fallback: &str) -> String {
     file.file_name().map_or_else(|| fallback.to_string(), |n| n.to_string_lossy().into_owned())

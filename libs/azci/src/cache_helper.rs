@@ -82,6 +82,8 @@ pub struct Paths {
     pub lock: PathBuf,
     /// The port and the token of the loopback endpoint, one on each line.
     pub port: PathBuf,
+    /// How long a caller waits for the lock until it takes the holder as a helper that runs.
+    pub lock_wait: Duration,
 }
 
 impl Paths {
@@ -89,7 +91,7 @@ impl Paths {
         let id = cache::id_of(HashRole::Id, &[cache_dir.as_os_str().as_encoded_bytes()]);
         let short: String = id.rsplit('-').next().unwrap_or("").chars().take(8).collect();
         let folder = node_dir.join("run");
-        Paths { socket: folder.join(format!("{short}.sock")), lock: folder.join(format!("{short}.lock")), port: folder.join(format!("{short}.port")), folder }
+        Paths { socket: folder.join(format!("{short}.sock")), lock: folder.join(format!("{short}.lock")), port: folder.join(format!("{short}.port")), folder, lock_wait: crate::fsio::LOCK_GRACE }
     }
 
     /// The note for a system that leaves the access rights of the folder unchecked (every system but Unix). Unix gets none.
@@ -635,7 +637,7 @@ pub fn serve(settings: Settings) -> Result<(), String> {
     if let Some(note) = settings.paths.rights_note() {
         eprintln!("AzCI helper: {note}");
     }
-    let Some(_lock) = crate::fsio::lock_file(&settings.paths.lock)? else { return Ok(()) };
+    let Some(_lock) = crate::fsio::lock_file_for(&settings.paths.lock, settings.paths.lock_wait)? else { return Ok(()) };
     let (listener, token) = match settings.kind {
         #[cfg(unix)]
         Kind::Unix => {
@@ -854,7 +856,7 @@ pub fn find(paths: &Paths, kind: Kind, remote: &Remote, cache_dir: &Path, start:
         Ok(_) => Outcome::Direct,
         Err(e) => {
             // nobody answers: with the lock free the socket is stale and goes; then a helper is started
-            if matches!(crate::fsio::lock_file(&paths.lock), Ok(Some(_))) {
+            if matches!(crate::fsio::lock_file_for(&paths.lock, paths.lock_wait), Ok(Some(_))) {
                 if e.kind() != io::ErrorKind::NotFound {
                     let _ = fs::remove_file(&paths.socket);
                 }

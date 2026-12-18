@@ -75,28 +75,13 @@ fn a_lock_on_a_file_has_one_holder_and_is_free_when_the_holder_drops_it() {
 #[cfg(unix)]
 #[test]
 fn a_lock_stays_with_a_child_that_is_being_started_until_the_child_runs_its_program() {
-    use std::os::unix::process::CommandExt;
     let dir = folder("lock-child");
     let path = dir.join("child.lock");
-    let held = lock_file(&path).unwrap().unwrap();
-    let (mut told, mut tell) = std::io::pipe().unwrap();
-    let starter = std::thread::spawn(move || {
-        let mut command = std::process::Command::new("true");
-        // SAFETY: the closure runs in the child ahead of the program and calls write and sleep only.
-        unsafe {
-            command.pre_exec(move || {
-                tell.write_all(b"x")?;
-                std::thread::sleep(Duration::from_millis(300));
-                Ok(())
-            });
-        }
-        command.status().unwrap().success()
-    });
-    told.read_exact(&mut [0u8]).unwrap();
-    drop(held);
+    let kept = crate::scratch::Kept::lock(&path);
     assert!(lock_file(&path).unwrap().is_none(), "the child that was started with the open file keeps the lock");
-    assert!(lock_file_for(&path, Duration::from_secs(5)).unwrap().is_some(), "the lock is free when the child runs its program");
-    assert!(starter.join().unwrap());
+    let freed = kept.release_after(Duration::from_millis(50));
+    assert!(lock_file_for(&path, Duration::from_secs(10)).unwrap().is_some(), "the lock is free when the child runs its program");
+    assert!(freed.join().unwrap());
 }
 
 #[test]

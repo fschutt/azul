@@ -37,6 +37,8 @@ pub struct Setup {
     pub lan: Lan,
     /// How long the box may stay silent before the follower ends with no answer.
     pub give_up: Duration,
+    /// How long a second follower waits for the lock of the job until it takes the holder as a follower that runs.
+    pub alone_wait: Duration,
 }
 
 /// `azci __remote CODE`.
@@ -45,13 +47,13 @@ pub fn follow(store: &Store, job: &Job) -> Result<(), String> {
     let identity = keys::load_or_create(&home)?;
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(follow_in(&Setup { home, identity, relay, lan: Lan::Look, give_up: FOLLOW_GIVE_UP }, store, job))
+    runtime.block_on(follow_in(&Setup { home, identity, relay, lan: Lan::Look, give_up: FOLLOW_GIVE_UP, alone_wait: crate::fsio::LOCK_GRACE }, store, job))
 }
 
 /// The follower of one job folder. Only one runs for a folder: a second one ends at once. The lock on `follow.lock` goes with the
 /// process, however it ends.
 pub async fn follow_in(setup: &Setup, store: &Store, job: &Job) -> Result<(), String> {
-    let Some(_alone) = crate::fsio::lock_file(&job.dir.join("follow.lock"))? else { return Ok(()) };
+    let Some(_alone) = crate::fsio::lock_file_for(&job.dir.join("follow.lock"), setup.alone_wait)? else { return Ok(()) };
     let mut record = remote::read(job).ok_or_else(|| format!("job {} runs on no member of the mesh", job.code))?;
     let beating = tokio::spawn(beat(job.clone()));
     let result = run(setup, store, job, &mut record).await;
