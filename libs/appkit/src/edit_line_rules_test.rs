@@ -131,3 +131,9 @@ fn up_to_four_commands_have_a_slot_each_and_more_than_four_put_the_rest_in_the_f
     }
     assert_eq!(MENU_SLOT, 3, "the bottom right");
 }
+
+#[test]
+fn the_search_text_is_centered_on_the_magnifier() {
+    assert!(search_css(search_metrics(false)).contains("padding: 7px 2px 0px 2px;"));
+    assert!(search_css(search_metrics(true)).contains("padding: 10px 2px 0px 2px;"));
+}
