@@ -311,7 +311,7 @@ pub fn search_line(
         .with_id(AzString::from(id))
         .with_css("flex-grow: 1; min-width: 0px;");
     Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; box-sizing: border-box; border-bottom: 1px solid system:separator;")
         .with_child(search_glyph())
         .with_child(field)
 }
