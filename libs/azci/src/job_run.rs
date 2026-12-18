@@ -500,9 +500,9 @@ pub(crate) fn withheld(name: &str) -> bool {
 
 /// The names of the variables that reach a step of the native lane, and the beginnings of names that do ([`STEP_PREFIXES`]). The
 /// job sets the rest in the wrapper script of the step (`env:` of the workflow), and this machine names more in [`KEEP_VARIABLE`].
-static STEP_NAMES: [&str; 20] = [
+static STEP_NAMES: [&str; 21] = [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "CI", "PWD", "CARGO_HOME",
-    "RUSTUP_HOME", "SDKROOT", "DEVELOPER_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "SDKROOT", "DEVELOPER_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
 ];
 static STEP_PREFIXES: [&str; 5] = ["LC_", "GITHUB_", "RUNNER_", "AZCI_", "XDG_"];
 /// The variable of this machine that lists more names (separated by commas) that reach the steps, also a name that looks like a secret.

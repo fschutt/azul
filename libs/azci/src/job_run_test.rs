@@ -917,7 +917,7 @@ fn the_end_of_a_guest_step_is_told_by_the_limit_the_signal_or_the_loss_of_the_jo
 fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
     let var = |name: &str| (name.to_string(), "x".to_string());
     let vars: Vec<_> = [
-        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "ANTHROPIC_API_KEY",
+        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN", "ANTHROPIC_API_KEY",
         "SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "DATABASE_URL", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "NPM_AUTH", "AZCI_TURSO_TOKEN",
     ]
     .iter()
@@ -925,7 +925,7 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
     .collect();
     let (kept, left) = step_environment(vars.clone(), None, None);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path"]);
+    assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN"]);
     assert_eq!(
         left,
         ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_TOKEN", "NPM_AUTH", "SSH_AUTH_SOCK"]
