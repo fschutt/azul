@@ -1728,3 +1728,14 @@ fn the_expand_button_of_the_rail_stands_under_the_tools_not_at_the_window_foot()
         );
     }
 }
+
+#[test]
+fn a_phones_rail_shows_a_pill_at_its_inner_edge_and_a_desktops_does_not() {
+    let phone = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
+    let pill = first(&phone, SIDEBAR_RAIL_PILL_CLASS).expect("the pill that tells a drag inward opens the sidebar");
+    assert!((width_px(pill).expect("a width") - 4.0).abs() < 0.001);
+    let desktop = writer().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).dom();
+    assert!(first(&desktop, SIDEBAR_RAIL_PILL_CLASS).is_none(), "a desktop's rail has none");
+    let drawer = writer().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
+    assert!(first(&drawer, SIDEBAR_RAIL_PILL_CLASS).is_none(), "an open drawer has none");
+}
