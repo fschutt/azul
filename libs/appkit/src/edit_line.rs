@@ -36,7 +36,6 @@ use crate::edit_line_rules::{
     BAND_SIDE_PX, CROSS_ARM_PX, CROSS_GOLD, HEADING_WEIGHT, TITLE_LINE_HEIGHT_PERCENT,
 };
 use crate::l10n::{label, t_args, t_label, Arg};
-use crate::look::HOVER_BG;
 
 /// A part style of a text field from inline CSS, the same in light and dark: each declaration is added again as its own dark twin, so the
 /// theme adds no face of its own.
@@ -532,19 +531,20 @@ pub fn plain_toggle(
     dom
 }
 
-/// The style of [`bare_icon_button`]: the same in light and dark (the ink is the system's text, or its accent when lit, the tile under the
-/// pointer is the one of a category under the pointer, [`HOVER_BG`]), the layout of a centred glyph, and `css` after it.
+/// The style of [`bare_icon_button`]: the same in light and dark (the ink is the system's text, or its accent when lit; under the pointer and
+/// with the keyboard on it the glyph takes the accent color), the layout of a centred glyph, and `css` after it.
 #[must_use]
 pub(crate) fn bare_icon_css(toggled: bool, disabled: bool, css: &str) -> String {
     let ink = if toggled { "system:accent" } else { "system:text" };
     let feel = if disabled {
-        "opacity: 0.4; cursor: default;".to_string()
+        "opacity: 0.4; cursor: default;"
     } else {
-        format!("cursor: pointer; :hover {{ background: {HOVER_BG}; }} :active {{ background: rgba(0, 0, 0, 0.12); }}")
+        "cursor: pointer; :hover { color: system:accent; } :focus-visible { color: system:accent; } \
+         :active { color: system:accent; opacity: 0.6; }"
     };
     format!(
         "display: flex; flex-direction: row; align-items: center; justify-content: center; padding: 0px; margin: 0px; \
-         border: 1px solid transparent; border-radius: 4px; background: transparent; color: {ink}; text-decoration: none; {css} {feel}"
+         border: none; border-radius: 0px; background: transparent; color: {ink}; text-decoration: none; {css} {feel}"
     )
 }
 

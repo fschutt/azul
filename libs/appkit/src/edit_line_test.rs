@@ -48,10 +48,11 @@ fn a_wrapped_title_takes_the_lines_it_is_given_and_ends_in_an_ellipsis_after_the
 #[test]
 fn an_icon_of_the_band_has_no_frame_no_fill_no_underline_and_no_padding_at_rest() {
     let css = bare_icon_css(false, false, "min-width: 28px;");
-    for wanted in ["padding: 0px;", "border: 1px solid transparent;", "background: transparent;", "text-decoration: none;", "min-width: 28px;"] {
+    for wanted in ["padding: 0px;", "border: none;", "background: transparent;", "text-decoration: none;", "min-width: 28px;"] {
         assert!(css.contains(wanted), "{wanted} in {css}");
     }
-    assert!(css.contains(&format!(":hover {{ background: {HOVER_BG}; }}")), "the tile of a category under the pointer: {css}");
+    assert!(css.contains(":hover { color: system:accent; }"), "the glyph takes the accent under the pointer: {css}");
+    assert!(!css.contains("border-radius: 4px") && !css.contains(":hover { background"), "no tile: {css}");
     assert!(!css.contains("rgba(255, 255, 255"), "no fixed white wash, it would hide the ink in the dark: {css}");
     assert!(!css.contains("underline"), "{css}");
 }
