@@ -203,28 +203,10 @@ pub fn search_css(m: Metrics) -> String {
     )
 }
 
-/// How many quick-action icons the end of the search line of a desktop's band holds, at the most: six cells of [`QUICK_CELL_PX`] leave
-/// the search line more than half of the band's width at its smallest.
-pub const QUICK_MAX: usize = 6;
-
-/// The cell of one quick-action icon at the end of the search line, in px, and the size of its glyph.
-pub const QUICK_CELL_PX: u32 = 28;
-pub const QUICK_GLYPH_PX: u32 = 18;
-
 /// The arm of the small cross at the centre of the quadrant, in px, and its gold: the thin lines that tell the four buttons are one group
 /// (`#d9b866`, the gold of the golden line under the band, at 80 percent).
 pub const CROSS_ARM_PX: u32 = 30;
 pub const CROSS_GOLD: &str = "rgba(217, 184, 102, 0.8)";
-
-/// How many quick-action icons of `n` the end of the search line shows: all up to [`QUICK_MAX`], the rest are left out.
-#[must_use]
-pub const fn quick_cells(n: usize) -> usize {
-    if n < QUICK_MAX {
-        n
-    } else {
-        QUICK_MAX
-    }
-}
 
 /// The CSS of the line's text. It replaces the widget's own, so it keeps what lets a long text scroll sideways on one line.
 pub const LABEL_CSS: &str = "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; \

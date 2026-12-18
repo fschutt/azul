@@ -32,8 +32,8 @@ use azul::{
 
 pub use crate::edit_line_rules::{container_css, metrics, EditLineSize, Metrics, LABEL_CSS};
 use crate::edit_line_rules::{
-    quick_cells, search_css, search_metrics, BAND_CELL_PX, BAND_FACE_PX, BAND_GLYPH_PX, BAND_QUADRANT_GAP_PX, BAND_SIDE_PX, CROSS_ARM_PX,
-    CROSS_GOLD, HEADING_WEIGHT, QUICK_CELL_PX, QUICK_GLYPH_PX, TITLE_LINE_HEIGHT_PERCENT,
+    search_css, search_metrics, BAND_CELL_PX, BAND_FACE_PX, BAND_GLYPH_PX, BAND_QUADRANT_GAP_PX, BAND_SIDE_PX, CROSS_ARM_PX, CROSS_GOLD,
+    HEADING_WEIGHT, TITLE_LINE_HEIGHT_PERCENT,
 };
 use crate::l10n::{label, t_args, t_label, Arg};
 use crate::look::HOVER_BG;
@@ -375,37 +375,18 @@ fn wrapped_headline_css(font_px: u32, lines: u32) -> String {
 }
 
 /// The band of the first tab, the same in every document app: the text column on the left (the lines of text, then the search line) with
-/// the quadrant of four buttons at its side over the whole height of the band, so that every button has a cell of 48 dp and the title has
-/// the room of the screen. The tab strip gives the band its height. On a desktop the search line may end in a row of quick actions
-/// ([`home_band_with`]).
+/// the quadrant of four buttons at its side over the whole height of the band. The tab strip gives the band its height.
 #[must_use]
 pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, compact: bool) -> Dom {
-    home_band_with(id, rows, side, search, Vec::new(), compact)
-}
-
-/// [`home_band`] with `quick` at the end of the search line: a row of small icons (the formatting a person reaches for while writing), at
-/// most [`QUICK_MAX`](crate::edit_line_rules::QUICK_MAX), built with [`quick_icon`]. A compact band (a phone) has no room for them: its
-/// quick actions stand in the rail, and the search line is the glyph and the hint alone.
-#[must_use]
-pub fn home_band_with(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, quick: Vec<Dom>, compact: bool) -> Dom {
+    let _ = compact;
     let mut texts = Dom::create_div()
         .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 0; min-width: 0px;");
     for row in rows {
         texts.add_child(row);
     }
-    let mut third = Dom::create_div()
+    let third = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
         .with_child(search);
-    if !compact {
-        let shown = quick_cells(quick.len());
-        let mut icons = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0;");
-        for icon in quick.into_iter().take(shown) {
-            icons.add_child(icon);
-        }
-        if shown > 0 {
-            third.add_child(icons);
-        }
-    }
     let column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px;")
         .with_child(texts)
@@ -557,29 +538,6 @@ pub(crate) fn bare_icon_css(toggled: bool, disabled: bool, css: &str) -> String 
     format!(
         "display: flex; flex-direction: row; align-items: center; justify-content: center; padding: 0px; margin: 0px; \
          border: 1px solid transparent; border-radius: 4px; background: transparent; color: {ink}; text-decoration: none; {css} {feel}"
-    )
-}
-
-/// One quick-action icon at the end of the search line: a small glyph on the band with no face, [`QUICK_CELL_PX`] square; `toggled` is `None`
-/// for a command that is no toggle, else whether it is on (a `Some(true)` one takes the accent color). It runs `callback` with `data`, a screen reader hears `name`; a button with a `reason` is idle and says why.
-#[must_use]
-pub fn quick_icon(
-    icon: &str,
-    name: &str,
-    data: RefAny,
-    callback: ButtonOnClickCallbackType,
-    toggled: Option<bool>,
-    reason: Option<&str>,
-) -> Dom {
-    bare_icon_button(
-        icon,
-        label(name),
-        data,
-        callback,
-        toggled,
-        reason.map(label),
-        QUICK_GLYPH_PX,
-        &format!("flex-grow: 0; flex-shrink: 0; min-width: {QUICK_CELL_PX}px; min-height: {QUICK_CELL_PX}px;"),
     )
 }
 
