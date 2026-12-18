@@ -97,7 +97,7 @@ fn a_relative_site_folder_is_relative_to_the_folder_the_tool_started_in() {
 fn a_site_folder_that_is_missing_is_an_error_with_its_name() {
     let dir = checkout(None, None);
     let start = tempfile::tempdir().unwrap();
-    for verb in [&["sync-pages", "--site", "built"][..], &["audit", "--site", "built"][..]] {
+    for verb in [&["sync-pages", "--site", "built"][..], &["audit", "--site", "built"][..], &["build", "--site", "built"][..]] {
         let why = run(verb, dir.path(), Some(start.path())).unwrap_err().to_string();
         assert!(why.contains("built") && why.contains("is missing"), "{why}");
     }

@@ -153,6 +153,7 @@ fn report_cmd(project_root: &Path, only: Option<&str>) -> anyhow::Result<()> {
 
 /// `l10n build`.
 fn build(project_root: &Path, site: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(site.is_dir(), "{}: the folder of the built site is missing", site.display());
     let (languages, _english, others) = load(project_root)?;
     let mut count = 0;
     for other in &others {
