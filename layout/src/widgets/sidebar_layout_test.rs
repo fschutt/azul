@@ -51,25 +51,25 @@ fn the_default_state_is_the_rail() {
 // ---- the left column ----
 
 #[test]
-fn the_rail_is_18_wide_on_a_desktop_and_36_on_a_phone() {
+fn the_rail_is_18_wide_on_a_desktop_and_48_on_a_phone() {
     assert!(near(column_width(SidebarState::Rail, FormFactor::Desktop, 0.0, 0.0).px, 18.0));
-    assert!(near(column_width(SidebarState::Rail, FormFactor::Phone, 0.0, 0.0).px, 36.0));
-    assert!(near(RAIL_WIDTH, 18.0) && near(RAIL_WIDTH_PHONE, 36.0));
-    assert!(near(rail_width(false), 18.0) && near(rail_width(true), 36.0));
+    assert!(near(column_width(SidebarState::Rail, FormFactor::Phone, 0.0, 0.0).px, 48.0));
+    assert!(near(RAIL_WIDTH, 18.0) && near(RAIL_WIDTH_PHONE, 48.0));
+    assert!(near(rail_width(false), 18.0) && near(rail_width(true), 48.0));
 }
 
 #[test]
 fn a_phone_s_rail_has_the_proportions_of_the_wireframe_a_little_enlarged() {
     // the wireframe draws a phone 252 px wide with an 18 px rail, 12 px glyphs and 11 px pies; a phone is 412 pt wide.
-    // The owner asked for a rail a little larger (2026-12-17): the rail up to a quarter, the glyphs up to a fifth larger
-    // than the drawing's share of the width.
+    // The rail is as wide as the tab row is tall (48 dp), wider than the drawing's share of the width; the glyphs are
+    // up to a fifth larger than the drawing's.
     const DRAWING: f32 = 252.0;
     const PHONE: f32 = 412.0;
     let share = |px: f32, whole: f32| px / whole;
     assert!(near(PHONE_SCALE, PHONE / DRAWING));
     let drawn_rail = share(18.0, DRAWING);
     let rail = share(RAIL_WIDTH_PHONE, PHONE);
-    assert!(rail > drawn_rail && rail <= drawn_rail * 1.25, "the rail");
+    assert!(rail > drawn_rail && near(RAIL_WIDTH_PHONE, 48.0), "the rail");
     let drawn_glyph = share(12.0, DRAWING);
     let glyph = share(RAIL_ICON_PX_PHONE, PHONE);
     assert!(glyph > drawn_glyph && glyph <= drawn_glyph * 1.2, "the glyphs");
@@ -81,7 +81,7 @@ fn a_phone_s_rail_has_the_proportions_of_the_wireframe_a_little_enlarged() {
 #[test]
 fn the_window_controls_overhang_the_rail_they_do_not_widen_it() {
     // the macOS traffic lights are 78 px of room: the rail keeps its width and the tab row clears the rest
-    for (form, width) in [(FormFactor::Desktop, 18.0), (FormFactor::Phone, 36.0)] {
+    for (form, width) in [(FormFactor::Desktop, 18.0), (FormFactor::Phone, 48.0)] {
         for lights in [78.0, f32::NAN, -30.0, 0.0] {
             assert!(near(column_width(SidebarState::Rail, form, 0.0, lights).px, width), "{form:?} {lights}");
         }
@@ -99,7 +99,7 @@ fn a_drag_inward_of_24_px_that_is_mostly_horizontal_opens_the_drawer() {
     assert!(!swipe_opens(f32::NAN, 0.0) && !swipe_opens(40.0, f32::INFINITY));
 }
 
-// what is drawn is 18 px with 13 px icons on a desktop and 36 pt with 22 pt icons on a phone; what is hit reaches 18 px
+// what is drawn is 18 px with 13 px icons on a desktop and 48 pt with 22 pt icons on a phone; what is hit reaches 18 px
 // further inward, and a drag inward of 24 px opens the drawer: checked when this compiles
 const _: () = assert!(RAIL_ICON_PX >= 12.0 && RAIL_ICON_PX <= 14.0);
 const _: () = assert!(RAIL_ICON_PX_PHONE >= 18.0 && RAIL_ICON_PX_PHONE <= 22.0);

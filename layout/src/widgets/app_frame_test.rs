@@ -234,10 +234,10 @@ fn an_app_with_a_taller_status_band_says_where_the_rail_starts() {
 #[test]
 fn the_body_and_the_footer_keep_the_rails_room_and_the_tab_content_is_told_the_same_inset() {
     let rail = phone().with_sidebar(sidebar(SidebarState::Rail));
-    assert!((rail.rail_inset() - 36.0).abs() < 0.001);
+    assert!((rail.rail_inset() - 48.0).abs() < 0.001);
     let dom = rail.dom();
-    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), Some(36.0));
-    assert_eq!(margin_left(first(&dom, FRAME_FOOTER_CLASS).expect("the footer slot")), Some(36.0));
+    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), Some(48.0));
+    assert_eq!(margin_left(first(&dom, FRAME_FOOTER_CLASS).expect("the footer slot")), Some(48.0));
     let handle = phone().with_sidebar(sidebar(SidebarState::Handle));
     assert!((handle.rail_inset() - 16.0).abs() < 0.001);
 }

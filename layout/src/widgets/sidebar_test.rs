@@ -571,11 +571,11 @@ fn the_handle_column_is_16_px() {
 // ---- form factor, window controls, surface ----
 
 #[test]
-fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_36_the_desktops_18() {
+fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_48_the_desktops_18() {
     let drawer = mail().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).column();
     assert!((drawer.percent - 76.0).abs() < 0.001 && (drawer.max_px - 360.0).abs() < 0.001);
     let rail = mail().with_form(FormFactor::Phone).with_state(SidebarState::Rail).column();
-    assert!((rail.px - 36.0).abs() < 0.001);
+    assert!((rail.px - 48.0).abs() < 0.001);
     let desktop = mail().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).column();
     assert!((desktop.px - 18.0).abs() < 0.001);
     let dom = mail().with_form(FormFactor::Phone).dom();
@@ -1115,16 +1115,16 @@ fn width_px(dom: &Dom) -> Option<f32> {
 }
 
 #[test]
-fn a_phones_rail_is_36_wide_with_22_pt_glyphs_and_keeps_its_48_pt_slots() {
+fn a_phones_rail_is_48_wide_with_22_pt_glyphs_and_keeps_its_48_pt_slots() {
     let dom = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
-    assert!((width_px(&dom).expect("the rail's width") - 36.0).abs() < 0.001);
+    assert!((width_px(&dom).expect("the rail's width") - 48.0).abs() < 0.001);
     for class in [SIDEBAR_LIST_CLASS, SIDEBAR_QUICK_CLASS, SIDEBAR_FOOT_CLASS] {
         let group = first(&dom, class).expect("a group");
-        assert!((width_px(group).expect("a width") - (36.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
+        assert!((width_px(group).expect("a width") - (48.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
     }
     for class in [SIDEBAR_BUTTON_CLASS, SIDEBAR_QUICK_BUTTON_CLASS] {
         for button in all(&dom, class) {
-            assert!((width_px(button).expect("a face") - 34.0).abs() < 0.001, "{class}: the column less 2");
+            assert!((width_px(button).expect("a face") - 46.0).abs() < 0.001, "{class}: the column less 2");
             let glyph = button.children.as_ref().first().expect("the glyph");
             assert!((font_px(glyph).expect("a glyph size") - 22.0).abs() < 0.001, "{class}: 22 pt glyphs");
         }
