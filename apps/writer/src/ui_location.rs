@@ -9,8 +9,7 @@
 //! - line 1, small and in a monospace font: where the caret is (`p. 2 / 5`). A person types a page (`3`), a heading (`#2`, `#budget`) or
 //!   a line (`:40`) into it and Enter goes there (`crate::jump`);
 //! - line 2, big: the title of the document, which the person changes in place (the text of the first heading);
-//! - line 3: the search bar, which also takes `/commands` (`ui_search`), and on a desktop the quick actions of the Font and Paragraph
-//!   groups at its right end ([`BAND_ROW`]).
+//! - line 3: the search bar, which also takes `/commands` (`ui_search`).
 //!
 //! At the side of the lines stand four buttons of one size in a grid of two by two: bold, italic, underline and bullets. On a phone the
 //! quick actions that are left stand in the rail. The view switch is the first button of the rail's quick group.
@@ -28,7 +27,7 @@ use azul::{
 };
 use azul_appkit::{
     command_bar::command_bar,
-    edit_line::{band_button, quick_icon},
+    edit_line::band_button,
     flow::{self, Quick},
     home_band::{Binding, HomeBand, Row, LEAD_PX},
     l10n::t,
@@ -79,18 +78,6 @@ fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: Option
 /// The four buttons of the band's quadrant, the formatting a writer reaches for first: bold, italic, underline and the bullet list. The
 /// rail does not offer them again.
 pub(crate) static BAND_QUICK: [Quick; 4] = [Quick::Bold, Quick::Italic, Quick::Underline, Quick::Bullets];
-
-/// The quick actions at the right end of a desktop's search line, in the order of Word's Home tab: the Font group (strike-through), then
-/// the Paragraph group (numbers, checklist, quote, outdent, indent). The larger text, the marker and the ink stand in the rail and the
-/// four of the quadrant above, so that no action stands twice on one screen; the smaller text and the code stand in the Font group.
-pub(crate) static BAND_ROW: [Quick; 6] = [
-    Quick::Strike,
-    Quick::Numbers,
-    Quick::Checklist,
-    Quick::Quote,
-    Quick::Outdent,
-    Quick::Indent,
-];
 
 /// What the first line shows: the page the caret is on, of all the pages (`p. 2 / 5`). Empty with no document open.
 #[must_use]
@@ -184,9 +171,6 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         state => Some(state == SidebarQuickState::On),
     };
     let quick = |quick: Quick| band_icon(app, quick.icon(), quick.key(), Command::Quick(quick), lit(quick), phone);
-    let small = |quick: Quick| {
-        quick_icon(quick.icon(), quick.key(), command(app, Command::Quick(quick)), on_command as ButtonOnClickCallbackType, lit(quick), None)
-    };
     let (jump_row, title_row) = if st.doc().is_some() {
         let title = st.title_draft.clone().unwrap_or_else(|| place(st));
         let jump_text = st.jump_draft.clone().unwrap_or_else(|| jump_place(st));
@@ -209,7 +193,6 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
     };
     let band = HomeBand::create(ids::BAND.as_str(), jump_row, title_row, command_bar::<AppState>(app, st, window_width))
         .with_buttons(BAND_QUICK.iter().map(|q| quick(*q)).collect())
-        .with_quick_actions(BAND_ROW.iter().map(|q| small(*q)).collect())
         .with_phone(phone);
     if phone {
         band.dom()
