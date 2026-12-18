@@ -64,6 +64,8 @@ struct Content {
     entry_gate_wait: Duration,
     entry_gated: AtomicUsize,
     status: Option<u16>,
+    /// The page of the list of entries that every request for `/v2/index` gets (404 when there is none).
+    index: Option<String>,
     /// The Worker's `x-azci-stored` header on the entries: the bytes stored for each entry.
     send_stored: bool,
     /// After this many answers for parts the server answers 429 for every part.
@@ -203,6 +205,11 @@ fn serve(content: Content) -> Server {
                     // the request has left the count when the client reads the answer, so a client that keeps to its limit is counted at that limit
                     content.in_flight.fetch_sub(1, Ordering::SeqCst);
                     answer(&mut stream, status, &headers, &body)
+                } else if path.starts_with("/v2/index") {
+                    match &content.index {
+                        Some(body) => answer(&mut stream, 200, &headers, body.as_bytes()),
+                        None => answer(&mut stream, 404, &headers, b"no\n"),
+                    }
                 } else if path == "/v2/pool-list" || path == "/v2/pool-list.sig" {
                     match &content.pool_list {
                         Some((text, sig)) => answer(&mut stream, 200, &headers, if path.ends_with(".sig") { sig } else { text.as_bytes() }),
@@ -699,7 +706,7 @@ fn an_entry_that_one_of_the_keys_names_is_found_after_the_look_ahead_with_the_an
 
 #[test]
 fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a_note_and_no_file_is_asked_for() {
-    // 3 MiB stored at the default speed (8 MB a second) is about 0.5 s; the compile took 0.1 s
+    // 3 MiB stored at the default speed (8 MB a second) is about 0.4 s on a quick line; the compile took 0.1 s
     let mut w = world("slow-entry", 3 * PART);
     w.compile_ms = 100;
     let mut content = w.content();
@@ -711,7 +718,7 @@ fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a
     let notes = chain.take_notes();
     eprintln!("{}", notes.join("\n"));
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].starts_with("dep 1.2.3: 3.") && notes[0].contains(" MiB stored, about 0.5 s to fetch at 7.6 MiB/s, the compile took 0.1 s"), "{notes:?}");
+    assert!(notes[0].starts_with("dep 1.2.3: 3.") && notes[0].contains(" MiB stored, about 0.4 s to fetch at 7.6 MiB/s, the compile took 0.1 s"), "{notes:?}");
     assert_eq!(server.paths.lock().unwrap().clone(), [format!("/v2/entries/pool/{}", w.key)], "no part was asked for");
     // the same file for a compile that took 10 s is fetched
     let mut long = world("slow-entry", 3 * PART);
@@ -727,8 +734,9 @@ fn an_entry_that_takes_longer_to_fetch_than_it_took_to_compile_is_skipped_with_a
 
 #[test]
 fn a_small_entry_is_left_out_when_the_measured_round_time_makes_its_fetch_dearer_than_its_compile() {
-    // 20 kB stored, the compile took 233 ms. At the round time of the first run (80 ms) the files cost 2 + 80 + 10 = 92 ms and the entry is
-    // fetched; at a measured 250 ms they cost 262 ms and the crate is compiled.
+    // 20 kB stored, the compile took 233 ms. On a quick line (a round of a few milliseconds) the files cost about 2 + 3 + 10 ms and the entry
+    // is fetched; at a round time of 400 ms in the marker (the answer of this lookup moves it to about 300 ms) they cost about 315 ms and
+    // the crate is compiled.
     let mut w = world("round-small", 20_000);
     w.compile_ms = 233;
     let mut content = w.content();
@@ -736,10 +744,10 @@ fn a_small_entry_is_left_out_when_the_measured_round_time_makes_its_fetch_dearer
     let server = serve(content);
     let first = folder("round-first");
     let chain = w.chain("round-first", store(&server.url, &first, 4));
-    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some(), "the round time of the first run fetches the entry");
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some(), "a quick line (a measured round of a few milliseconds) fetches the entry");
     assert!(chain.take_notes().is_empty());
     let measured = folder("round-measured");
-    fs::write(measured.join("remote-round-ms"), "250").unwrap();
+    fs::write(measured.join("remote-round-ms"), "400").unwrap();
     let before = server.paths.lock().unwrap().len();
     let chain = w.chain("round-measured", store(&server.url, &measured, 4));
     assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_none(), "the crate is compiled");
@@ -888,4 +896,149 @@ fn the_stats_line_of_the_requests_says_how_many_made_a_connection_and_what_each_
     chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
     let text = fs::read_to_string(dir.join("http.log")).unwrap();
     assert_eq!(text.lines().count(), 3 + 2, "the entries and the file are two requests: {text}");
+}
+
+/// One page of the list as the Worker sends it: the rows are (key, crate, version, bytes, compile_ms), `next` is the cursor of the last row.
+fn index_body(rows: &[(&str, &str, &str, u64, u64)], next: Option<&str>) -> String {
+    let entries: Vec<String> = rows
+        .iter()
+        .map(|(key, name, version, bytes, compile_ms)| {
+            format!(r#"{{"key":"{key}","signer":"ab","crate":"{name}","version":"{version}","bytes":{bytes},"compile_ms":{compile_ms},"added":1}}"#)
+        })
+        .collect();
+    let next = next.map_or("null".to_string(), |n| format!("\"{n}\""));
+    format!(r#"{{"format":1,"count":{},"next":{next},"entries":[{}]}}"#, entries.len(), entries.join(","))
+}
+
+fn index_requests(server: &Server) -> usize {
+    server.paths.lock().unwrap().iter().filter(|p| p.starts_with("/v2/index")).count()
+}
+
+fn entry_requests(server: &Server) -> Vec<String> {
+    server.paths.lock().unwrap().iter().filter(|p| p.starts_with("/v2/entries/")).cloned().collect()
+}
+
+/// A store whose clock is the number in `now`.
+fn clocked(url: &str, dir: &Path, now: &Arc<std::sync::atomic::AtomicU64>) -> HttpStore {
+    let now = now.clone();
+    store(url, dir, 4).with_index().with_clock(Box::new(move || now.load(Ordering::SeqCst)))
+}
+
+#[test]
+fn the_list_of_the_host_is_kept_as_a_snapshot_that_the_next_process_reads_until_it_is_old() {
+    let w = world("snapshot", 1000);
+    let mut content = w.content();
+    content.index = Some(index_body(&[(w.key.as_str(), "dep", "1.2.3", 2048, 900)], None));
+    let server = serve(content);
+    let dir = folder("snapshot");
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    clocked(&server.url, &dir, &now).ensure_index();
+    assert_eq!(index_requests(&server), 1);
+    let kept = fs::read_to_string(dir.join("remote-index")).unwrap();
+    assert!(kept.starts_with("azci-index 1 1000000 1\n") && kept.contains(&format!("{}\tdep\t1.2.3\t2048\t900\n", w.key)), "{kept}");
+    // a process that starts before the refresh time reads the file
+    now.store(1_000_000 + INDEX_REFRESH_S - 1, Ordering::SeqCst);
+    let second = clocked(&server.url, &dir, &now);
+    second.ensure_index();
+    assert_eq!(index_requests(&server), 1, "read from the file");
+    assert_eq!(second.index.borrow().as_ref().unwrap().rows[&w.key], [IndexRow { crate_name: "dep".into(), version: "1.2.3".into(), bytes: 2048, compile_ms: 900 }]);
+    // one that starts at the refresh time fetches the list again
+    now.store(1_000_000 + INDEX_REFRESH_S, Ordering::SeqCst);
+    clocked(&server.url, &dir, &now).ensure_index();
+    assert_eq!(index_requests(&server), 2);
+}
+
+#[test]
+fn a_host_without_a_list_leaves_no_snapshot_and_is_asked_once_a_minute_for_all_processes() {
+    let w = world("no-list", 1000);
+    let server = serve(w.content());
+    let dir = folder("no-list");
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(5_000));
+    let first = clocked(&server.url, &dir, &now);
+    first.ensure_index();
+    assert!(first.index.borrow().is_none());
+    assert!(!dir.join("remote-index").exists());
+    assert_eq!(index_requests(&server), 1);
+    now.store(5_000 + INDEX_RETRY_S - 1, Ordering::SeqCst);
+    clocked(&server.url, &dir, &now).ensure_index();
+    assert_eq!(index_requests(&server), 1, "the marker of the first attempt holds the others back");
+    now.store(5_000 + INDEX_RETRY_S, Ordering::SeqCst);
+    clocked(&server.url, &dir, &now).ensure_index();
+    assert_eq!(index_requests(&server), 2);
+    // every key is asked for as before
+    assert!(matches!(first.index_verdict(&w.key), Verdict::Ask));
+}
+
+#[test]
+fn a_list_of_more_pages_than_the_limit_is_a_partial_snapshot_and_a_key_it_lacks_is_asked_for() {
+    let w = world("partial", 1000);
+    let lacking = world("partial-lacking", 1000);
+    let mut content = w.content();
+    content.index = Some(index_body(&[(w.key.as_str(), "dep", "1.2.3", 2048, 900)], Some("33-aa:bb")));
+    let server = serve(content);
+    let dir = folder("partial");
+    let s = store(&server.url, &dir, 4).with_index();
+    s.ensure_index();
+    assert_eq!(index_requests(&server), MOST_INDEX_PAGES, "one request for each page up to the limit");
+    assert!(!s.index.borrow().as_ref().unwrap().complete);
+    assert!(fs::read_to_string(dir.join("remote-index")).unwrap().starts_with(&format!("azci-index 1 {} 0\n", s.index.borrow().as_ref().unwrap().fetched_at)));
+    assert!(matches!(s.index_verdict(&lacking.key), Verdict::Ask), "a partial snapshot says nothing about a key it lacks");
+    assert!(s.entries(&lacking.key).unwrap().is_empty());
+    assert_eq!(entry_requests(&server), [format!("/v2/entries/pool/{}", lacking.key)]);
+}
+
+#[test]
+fn the_snapshot_text_reads_back_and_a_text_of_another_format_or_a_broken_line_is_no_snapshot() {
+    let mut index = Index { fetched_at: 77, complete: true, rows: HashMap::new() };
+    let page = index_body(&[("33-aa", "x", "1.0.0", 10, 20), ("33-aa", "x", "1.0.0", 11, 21), ("33-bb", "y", "2.0.0", 30, 40)], None);
+    // keys that are no ids are left out of the snapshot
+    assert_eq!(index.add_page(page.as_bytes()).unwrap(), None);
+    assert!(index.rows.is_empty());
+    let (a, b) = (id_of(HashRole::Id, &[b"a".as_slice()]), id_of(HashRole::Id, &[b"b".as_slice()]));
+    let page = index_body(&[(a.as_str(), "x", "1.0.0", 10, 20), (a.as_str(), "x", "1.0.0", 11, 21), (b.as_str(), "y", "2.0.0", 30, 40)], Some("33-cc:dd"));
+    assert_eq!(index.add_page(page.as_bytes()).unwrap().as_deref(), Some("33-cc:dd"));
+    assert_eq!(index.rows[&a].len(), 2);
+    assert_eq!(Index::from_text(&index.to_text()), Some(index.clone()));
+    assert_eq!(Index::from_text("azci-index 2 77 1\n"), None);
+    assert_eq!(Index::from_text(&format!("azci-index 1 77 1\n{a}\tx\t1.0.0\tmany\t20\n")), None);
+    assert!(index.add_page(b"not json").is_err());
+}
+
+#[test]
+fn with_the_list_an_absent_key_and_a_cheap_entry_send_no_request_for_entries_and_a_worthwhile_one_is_asked_for() {
+    // the entry that is worth its fetch: compile 5000 ms; the cheap one: 40 ms, 2000 bytes; the third key is not in the list
+    let mut w = world("decide", 1000);
+    w.compile_ms = 5000;
+    let cheap = id_of(HashRole::Id, &[b"decide-cheap".as_slice()]);
+    let absent = id_of(HashRole::Id, &[b"decide-absent".as_slice()]);
+    let mut content = w.content();
+    content.index = Some(index_body(&[(cheap.as_str(), "dep", "1.2.3", 2000, 40), (w.key.as_str(), "dep", "1.2.3", 2000, 5000)], None));
+    let server = serve(content);
+    let dir = folder("decide");
+    let chain = w.chain("decide", store(&server.url, &dir, 4).with_index());
+    chain.look_ahead(&[cheap.as_str(), w.key.as_str(), absent.as_str()]);
+    assert!(chain.find(&cheap, POOL_SCOPE).unwrap().is_none());
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    assert!(chain.find(&absent, POOL_SCOPE).unwrap().is_none());
+    assert_eq!(index_requests(&server), 1);
+    assert_eq!(entry_requests(&server), [format!("/v2/entries/pool/{}", w.key)], "one request for entries, for the worthwhile key");
+    let notes = chain.take_notes();
+    eprintln!("{}", notes.join("\n"));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("dep 1.2.3: 0.0 MiB stored, about 0.") && notes[0].ends_with("the compile took 0.0 s"), "{notes:?}");
+}
+
+#[test]
+fn a_pull_and_a_store_of_another_ecosystem_leave_the_list_alone() {
+    let w = world("pull-list", 1000);
+    let mut content = w.content();
+    content.index = Some(index_body(&[(w.key.as_str(), "dep", "1.2.3", 2000, 1)], None));
+    let server = serve(content);
+    let dir = folder("pull-list");
+    let pulling = store(&server.url, &dir, 4).with_index().for_pull();
+    pulling.entries(&w.key).unwrap();
+    let other = store(&server.url, &dir, 4).with_index().for_ecosystem("npm");
+    other.entries(&w.key).unwrap();
+    assert_eq!(index_requests(&server), 0, "neither of them reads the list");
+    assert_eq!(entry_requests(&server), [format!("/v2/entries/pool/{}?pull=1", w.key), format!("/v2/entries/npm/{}", w.key)], "both ask for the entry, however cheap the list calls it");
 }

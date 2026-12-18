@@ -56,6 +56,19 @@ pub const PRESSURE_QUIET_S: u64 = 600;
 const MOST_ENTRIES_BYTES: u64 = 4 << 20;
 /// The most bytes of one page of the list of entries (`/v2/index`, at most 1000 rows).
 const MOST_INDEX_BYTES: u64 = 8 << 20;
+/// The snapshot of the list of entries is fetched again when it is older than this many seconds (the Worker keeps a page for a minute).
+pub const INDEX_REFRESH_S: u64 = 300;
+/// After an attempt to fetch the list, no process makes another for this many seconds; the snapshot of before serves until it is
+/// [`INDEX_STALE_S`] old.
+pub const INDEX_RETRY_S: u64 = 60;
+/// A snapshot older than this many seconds is not used.
+pub const INDEX_STALE_S: u64 = 3600;
+/// The snapshot holds at most this many pages of [`INDEX_PAGE_ROWS`] rows; a pool with more entries makes a partial snapshot.
+pub const MOST_INDEX_PAGES: usize = 20;
+/// The rows of one page of the list that a snapshot asks for (the most the Worker gives).
+pub const INDEX_PAGE_ROWS: usize = 1000;
+/// The first line of the file of a snapshot.
+const INDEX_HEAD: &str = "azci-index 1";
 /// A part of a file is at most this long (the Worker cuts at 1 MiB): plain bytes, stored it is not longer.
 const PART_BYTES: u64 = cache_encoding::PART_BYTES as u64;
 /// The most parts of one file: a file is at most [`cache::MOST_BLOB_BYTES`].
@@ -128,7 +141,7 @@ pub fn store_from(get: &dyn Fn(&str) -> Option<String>, dir: &Path, strict: bool
     let release = cache_trust::release_key().ok();
     let remote = remote_from(get, release.is_some())?;
     let own_list = get("AZCI_CACHE_POOL_LIST").is_some_and(|v| !v.is_empty());
-    let store = HttpStore::new(remote.clone(), dir, strict, release, !own_list);
+    let store = HttpStore::new(remote.clone(), dir, strict, release, !own_list).with_index();
     // a helper of this cache folder that is running holds the connection; one that is not is started for the builds that follow
     Some(match cache_helper::sender_for(get, dir, &remote) {
         Some(via) => store.with_sender(Box::new(via)),
@@ -218,6 +231,87 @@ pub fn policy_send(client: &https::Client, call: &Call, first: bool) -> Result<R
     sent
 }
 
+/// What the list of the host says about one entry: the crate, the stored bytes and the compile time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexRow {
+    pub crate_name: String,
+    pub version: String,
+    pub bytes: u64,
+    pub compile_ms: u64,
+}
+
+/// The list of the entries of the pool (`/v2/index`) as a snapshot: the rows of each key, the second it was fetched, and whether it holds
+/// every entry of the host (`complete`) or the first pages only. The host does not sign the list, so a reader uses it to leave requests out
+/// and never to believe an entry: what a request brings still goes through the judgement of a lookup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Index {
+    pub fetched_at: u64,
+    pub complete: bool,
+    pub rows: HashMap<String, Vec<IndexRow>>,
+}
+
+impl Index {
+    /// The rows of one page of the list (the text the host sent), added to this snapshot; the `next` of the page, or `None` on the last one.
+    /// `Err` when the text is no page of the list.
+    pub fn add_page(&mut self, text: &[u8]) -> Result<Option<String>, String> {
+        let page: Value = serde_json::from_slice(text).map_err(|e| format!("the list of the shared cache is no JSON: {e}"))?;
+        let rows = page.get("entries").and_then(Value::as_array).ok_or("the list of the shared cache has no entries array")?;
+        for row in rows {
+            let (Some(key), Some(crate_name)) = (row.get("key").and_then(Value::as_str), row.get("crate").and_then(Value::as_str)) else { continue };
+            if !cache::valid_id(key) || crate_name.contains(['\t', '\n']) {
+                continue;
+            }
+            let version = row.get("version").and_then(Value::as_str).unwrap_or("");
+            if version.contains(['\t', '\n']) {
+                continue;
+            }
+            let number = |name: &str| row.get(name).and_then(Value::as_u64).unwrap_or(0);
+            self.rows.entry(key.to_string()).or_default().push(IndexRow {
+                crate_name: crate_name.to_string(),
+                version: version.to_string(),
+                bytes: number("bytes"),
+                compile_ms: number("compile_ms"),
+            });
+        }
+        Ok(page.get("next").and_then(Value::as_str).map(str::to_string))
+    }
+
+    /// The text of the snapshot file: a head line, then one line for each row, the fields separated by tabs, the rows of a key in the order
+    /// the host sent them.
+    pub fn to_text(&self) -> String {
+        let mut keys: Vec<&String> = self.rows.keys().collect();
+        keys.sort();
+        let mut text = format!("{INDEX_HEAD} {} {}\n", self.fetched_at, u8::from(self.complete));
+        for key in keys {
+            for row in &self.rows[key] {
+                text.push_str(&format!("{key}\t{}\t{}\t{}\t{}\n", row.crate_name, row.version, row.bytes, row.compile_ms));
+            }
+        }
+        text
+    }
+
+    /// The snapshot of a file; `None` for a text of another format or a line that does not read.
+    pub fn from_text(text: &str) -> Option<Index> {
+        let mut lines = text.lines();
+        let head: Vec<&str> = lines.next()?.split(' ').collect();
+        let [name, number, fetched_at, complete] = head[..] else { return None };
+        if format!("{name} {number}") != INDEX_HEAD {
+            return None;
+        }
+        let mut index = Index { fetched_at: fetched_at.parse().ok()?, complete: complete == "1", rows: HashMap::new() };
+        for line in lines {
+            let [key, crate_name, version, bytes, compile_ms] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+            index.rows.entry(key.to_string()).or_default().push(IndexRow {
+                crate_name: crate_name.to_string(),
+                version: version.to_string(),
+                bytes: bytes.parse().ok()?,
+                compile_ms: compile_ms.parse().ok()?,
+            });
+        }
+        Some(index)
+    }
+}
+
 /// The shared cache, read over HTTPS.
 pub struct HttpStore {
     remote: Remote,
@@ -248,6 +342,11 @@ pub struct HttpStore {
     ecosystem: String,
     /// The answers of requests that `look_ahead` sent at the same time, by path; a lookup takes its answer from here in place of a request.
     ahead: RefCell<HashMap<String, Result<Reply, String>>>,
+    /// The snapshot of the list of entries, read or fetched once for this process (see [`HttpStore::ensure_index`]).
+    index: RefCell<Option<Index>>,
+    index_done: Cell<bool>,
+    /// Whether the store reads the list of entries before it sends a request for entries (see [`HttpStore::with_index`]).
+    use_index: bool,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -275,7 +374,17 @@ impl HttpStore {
             pull: false,
             ecosystem: cache::RUST.to_string(),
             ahead: RefCell::new(HashMap::new()),
+            index: RefCell::new(None),
+            index_done: Cell::new(false),
+            use_index: false,
         }
+    }
+
+    /// The same store, deciding from the snapshot of the list of entries (see [`HttpStore::ensure_index`]) which requests for entries are
+    /// worth making. The stores of a build ask for it; the stores of a pull and of other ecosystems read the entries as they are.
+    pub fn with_index(mut self) -> HttpStore {
+        self.use_index = true;
+        self
     }
 
     /// The same store for a reader that copies the entries of the host.
@@ -296,6 +405,52 @@ impl HttpStore {
         let result = self.get(&format!("/v2/index?limit={limit}{cursor}"), MOST_INDEX_BYTES);
         let reply = self.soft(result)?;
         Ok(reply.map(|r| r.body))
+    }
+
+    /// The list of entries of the host as pages of one request each, up to [`MOST_INDEX_PAGES`]; `None` when the host sends no list or a page
+    /// that does not read. `complete` says whether the last page was reached.
+    fn fetch_index(&self) -> Option<Index> {
+        let mut index = Index { fetched_at: self.now(), complete: false, rows: HashMap::new() };
+        let mut after: Option<String> = None;
+        for _ in 0..MOST_INDEX_PAGES {
+            let text = self.index_text(after.as_deref(), INDEX_PAGE_ROWS).ok()??;
+            match index.add_page(&text).ok()? {
+                Some(next) => after = Some(next),
+                None => {
+                    index.complete = true;
+                    return Some(index);
+                }
+            }
+        }
+        Some(index)
+    }
+
+    /// Reads the snapshot of the list from the cache folder, or fetches the list, once for this process: a snapshot younger than
+    /// [`INDEX_REFRESH_S`] is read; an older one is fetched again, and one attempt in [`INDEX_RETRY_S`] seconds is made for all processes
+    /// (they share the marker). While no fresh snapshot is there the one of before serves until it is [`INDEX_STALE_S`] old. A reader of
+    /// another ecosystem, a pull and a host that is marked down or limited use none.
+    fn ensure_index(&self) {
+        if self.index_done.replace(true) || !self.use_index || self.pull || self.ecosystem != cache::RUST || self.marked_down() || self.marked_limited() {
+            return;
+        }
+        let now = self.now();
+        let kept = fs::read_to_string(self.index_path()).ok().and_then(|text| Index::from_text(&text));
+        let age = |index: &Index| now.saturating_sub(index.fetched_at);
+        if let Some(index) = kept.as_ref().filter(|index| age(index) < INDEX_REFRESH_S) {
+            *self.index.borrow_mut() = Some(index.clone());
+            return;
+        }
+        let tried = read_number(&self.index_marker());
+        if !tried.is_some_and(|at| now < at + INDEX_RETRY_S) {
+            let _ = fs::create_dir_all(&self.dir);
+            let _ = fs::write(self.index_marker(), now.to_string());
+            if let Some(fetched) = self.fetch_index() {
+                let _ = crate::fsio::write_whole(&self.index_path(), fetched.to_text().as_bytes());
+                *self.index.borrow_mut() = Some(fetched);
+                return;
+            }
+        }
+        *self.index.borrow_mut() = kept.filter(|index| age(index) < INDEX_STALE_S);
     }
 
     /// The same store, its requests sent by `sender` (the helper of the cache folder).
@@ -350,6 +505,14 @@ impl HttpStore {
 
     fn rate_marker(&self) -> PathBuf {
         self.dir.join("remote-throughput")
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.dir.join("remote-index")
+    }
+
+    fn index_marker(&self) -> PathBuf {
+        self.dir.join("remote-index.checked")
     }
 
     fn round_marker(&self) -> PathBuf {
@@ -548,7 +711,11 @@ impl HttpStore {
         }
         let route = if self.ecosystem == cache::RUST { "pool" } else { self.ecosystem.as_str() };
         let flag = if self.pull { "?pull=1" } else { "" };
-        let paths: Vec<String> = keys.iter().filter(|key| cache::valid_id(key)).map(|key| format!("/v2/entries/{route}/{key}{flag}")).collect();
+        let paths: Vec<String> = keys
+            .iter()
+            .filter(|key| cache::valid_id(key) && matches!(self.index_verdict(key), Verdict::Ask))
+            .map(|key| format!("/v2/entries/{route}/{key}{flag}"))
+            .collect();
         if paths.len() < 2 {
             return;
         }
@@ -579,9 +746,39 @@ impl HttpStore {
         }
     }
 
+    /// What the snapshot of the list says about a key before any request goes out: the host holds no entry under it (`Absent`, only when the
+    /// snapshot holds every entry of the host), every entry under it saved less time than its fetch costs, entries request included
+    /// (`Cheap`, with the line that says so), or the request is worth making (`Ask`, also when there is no snapshot).
+    fn index_verdict(&self, key: &str) -> Verdict {
+        self.ensure_index();
+        let index = self.index.borrow();
+        let Some(index) = index.as_ref() else { return Verdict::Ask };
+        let Some(rows) = index.rows.get(key) else { return if index.complete { Verdict::Absent } else { Verdict::Ask } };
+        let (rate, round) = (self.bytes_per_s(), self.round_ms());
+        let mut first = None;
+        for row in rows {
+            // the stored bytes are never more than the plain ones, so this count of parts is the least the entry has
+            let parts = row.bytes.div_ceil(PART_BYTES).max(1);
+            let estimate = fetch_estimate_ms(row.bytes, parts, rate, round) + round;
+            if row.compile_ms >= estimate {
+                return Verdict::Ask;
+            }
+            first.get_or_insert_with(|| slow_note(&row.crate_name, &row.version, row.bytes, estimate, rate, row.compile_ms));
+        }
+        first.map_or(Verdict::Ask, Verdict::Cheap)
+    }
+
     fn entries_of(&self, key: &str) -> Result<Vec<Entry>, String> {
         if !cache::valid_id(key) {
             return Ok(Vec::new());
+        }
+        match self.index_verdict(key) {
+            Verdict::Ask => {}
+            Verdict::Absent => return Ok(Vec::new()),
+            Verdict::Cheap(note) => {
+                self.notes.borrow_mut().push(note);
+                return Ok(Vec::new());
+            }
         }
         self.ensure_pool_list();
         // rustc entries keep the path of the pool (the alias of the ecosystem rust), so a host that was not changed yet answers them
@@ -606,15 +803,7 @@ impl HttpStore {
                 let estimate = fetch_estimate_ms(bytes, parts, rate, self.round_ms());
                 if estimate > entry.compile_ms {
                     // a hit that takes longer than the compile it saves is no hit: the crate is compiled and the log says why
-                    self.notes.borrow_mut().push(format!(
-                        "{} {}: {:.1} MiB stored, about {:.1} s to fetch at {:.1} MiB/s, the compile took {:.1} s",
-                        entry.crate_name,
-                        entry.version,
-                        bytes as f64 / 1_048_576.0,
-                        estimate as f64 / 1000.0,
-                        rate as f64 / 1_048_576.0,
-                        entry.compile_ms as f64 / 1000.0
-                    ));
+                    self.notes.borrow_mut().push(slow_note(&entry.crate_name, &entry.version, bytes, estimate, rate, entry.compile_ms));
                     continue;
                 }
             }
@@ -801,6 +990,24 @@ fn decode_reply_bytes(reply: &Reply, expected: Option<usize>) -> Result<Vec<u8>,
         }
     }
     cache_encoding::decode(encoding, &reply.body, plain)
+}
+
+/// What the snapshot of the list says about a key (see [`HttpStore::index_verdict`]).
+enum Verdict {
+    Ask,
+    Absent,
+    Cheap(String),
+}
+
+/// The line for an entry that is left out because its fetch takes longer than the compile it saves.
+fn slow_note(crate_name: &str, version: &str, bytes: u64, estimate_ms: u64, bytes_per_s: u64, compile_ms: u64) -> String {
+    format!(
+        "{crate_name} {version}: {:.1} MiB stored, about {:.1} s to fetch at {:.1} MiB/s, the compile took {:.1} s",
+        bytes as f64 / 1_048_576.0,
+        estimate_ms as f64 / 1000.0,
+        bytes_per_s as f64 / 1_048_576.0,
+        compile_ms as f64 / 1000.0
+    )
 }
 
 /// How long the files of a hit take to fetch once its entry is in hand, in milliseconds: the stored bytes at the speed of the line, a round of
