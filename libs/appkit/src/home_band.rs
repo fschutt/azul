@@ -6,16 +6,14 @@
 //! +----------------------------------------+----+----+      +-----------------------------+----+----+
 //! | (pen) B7                               | B  | I  |      | (pen) Lake Sorrel weekend   | B  | I  |
 //! | (pen) Lake Sorrel weekend              |    |    |      | (find) Search, or type /... |    |    |
-//! | (find) Search, or type /...  [B][I][U] | U  | L  |      |                             | U  | L  |
+//! | (find) Search, or type /...            | U  | L  |      |                             | U  | L  |
 //! +----------------------------------------+----+----+      +-----------------------------+----+----+
 //! ```
 //!
 //! An app says what the lines hold and the band keeps the sizes, the pencils, the quadrant and the room. A line is words, a line that
 //! edits, or empty ([`Row`]). The pencil stands in front of a line that can be changed. The third line is the search and command bar
-//! (the app's, built with [`crate::command_bar::command_bar`]): the glyph of a magnifier, then a line of italic text with no box. On a
-//! desktop the quick actions of the document stand at its right end ([`HomeBand::with_quick_actions`]); on a phone they stand in the
-//! rail and the line is the glyph and the hint alone. The four buttons of the quadrant have a cell of 48 dp each, with a thin gold
-//! cross at their centre.
+//! (the app's, built with [`crate::command_bar::command_bar`]): the glyph of a magnifier, then a line of italic text with no box.
+//! The four buttons of the quadrant have a cell of 48 dp each, with a thin gold cross at their centre.
 
 use azul::{
     callbacks::{
@@ -26,7 +24,7 @@ use azul::{
 };
 
 use crate::{
-    edit_line::{button_grid, headline, home_band_with, where_line, wrapped_headline, EditLine},
+    edit_line::{button_grid, headline, home_band, where_line, wrapped_headline, EditLine},
     edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize, HEADING_WEIGHT},
     form::touch_platform,
 };
@@ -152,7 +150,6 @@ pub struct HomeBand {
     id: String,
     top: Top,
     buttons: Vec<Dom>,
-    quick: Vec<Dom>,
     search: Dom,
     phone: bool,
     width: Option<f32>,
@@ -163,14 +160,14 @@ impl HomeBand {
     /// `search` is the bar of row 3.
     #[must_use]
     pub fn create(id: &str, context: Row, thing: Row, search: Dom) -> Self {
-        Self { id: id.to_string(), top: Top::Rows(context, thing), buttons: Vec::new(), quick: Vec::new(), search, phone: false, width: None }
+        Self { id: id.to_string(), top: Top::Rows(context, thing), buttons: Vec::new(), search, phone: false, width: None }
     }
 
     /// A band whose two upper rows are one block the app built (a file manager's `LocationBar`: the parents of the place over the name of
     /// the open folder). The band keeps the grid, the room and the search bar.
     #[must_use]
     pub fn around(id: &str, block: Dom, search: Dom) -> Self {
-        Self { id: id.to_string(), top: Top::Block(block), buttons: Vec::new(), quick: Vec::new(), search, phone: false, width: None }
+        Self { id: id.to_string(), top: Top::Block(block), buttons: Vec::new(), search, phone: false, width: None }
     }
 
     /// The buttons of the grid, built with [`crate::edit_line::band_button`]. The band has exactly four slots (the quadrant). An app with more
@@ -179,14 +176,6 @@ impl HomeBand {
     #[must_use]
     pub fn with_buttons(mut self, buttons: Vec<Dom>) -> Self {
         self.buttons = buttons;
-        self
-    }
-
-    /// The quick actions at the right end of the search line on a desktop, built with [`crate::edit_line::quick_icon`]: at most
-    /// [`crate::edit_line_rules::QUICK_MAX`]. A phone's band leaves them out (the rail holds them).
-    #[must_use]
-    pub fn with_quick_actions(mut self, quick: Vec<Dom>) -> Self {
-        self.quick = quick;
         self
     }
 
@@ -241,7 +230,7 @@ impl HomeBand {
         };
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
-        let band = home_band_with(&self.id, rows, button_grid(&self.id, cells), self.search, self.quick, compact);
+        let band = home_band(&self.id, rows, button_grid(&self.id, cells), self.search, compact);
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,

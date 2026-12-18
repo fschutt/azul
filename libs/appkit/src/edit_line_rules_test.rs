@@ -84,14 +84,6 @@ fn the_search_line_is_as_tall_as_the_third_row_of_the_band_and_a_phones_is_a_fin
     assert!(rows <= BAND_PX, "the three lines of a desktop's band ({rows} dp) fit its {BAND_PX} dp");
 }
 
-#[test]
-fn the_quick_actions_at_the_end_of_the_search_line_are_at_most_six() {
-    assert_eq!(quick_cells(3), 3);
-    assert_eq!(quick_cells(QUICK_MAX), QUICK_MAX);
-    assert_eq!(quick_cells(40), QUICK_MAX, "the rest is left out");
-    assert!(QUICK_CELL_PX >= QUICK_GLYPH_PX);
-}
-
 const _: () = assert!(BAND_QUADRANT_HEIGHT_PX <= BAND_PX, "the two rows of cells fit the band");
 const _: () = assert!(BAND_FACE_PX < BAND_CELL_PX, "the four faces stand apart");
 
