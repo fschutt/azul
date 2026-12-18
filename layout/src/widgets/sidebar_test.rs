@@ -153,10 +153,9 @@ fn the_rail_has_a_button_for_each_top_level_row_with_an_icon() {
 }
 
 #[test]
-fn the_rail_separates_the_sections_with_a_hairline_and_has_one_over_the_foot() {
+fn the_rail_has_no_hairline() {
     let dom = mail().with_state(SidebarState::Rail).dom();
-    // one between the two sections and one over the foot
-    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 2);
+    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 0);
 }
 
 #[test]
@@ -1174,7 +1173,7 @@ fn the_rail_groups_are_as_wide_as_the_face_and_its_slop_and_the_rail_itself_is_1
 #[test]
 fn the_quick_access_buttons_are_between_the_navigation_and_the_foot_in_the_app_s_order() {
     let dom = writer().with_help(AzString::from("Help")).with_state(SidebarState::Rail).dom();
-    // the root's children: the navigation list, a hairline, the quick group, a hairline, the foot
+    // the root's children: the navigation list, the quick group, the foot
     let kids: Vec<&Dom> = dom.children.as_ref().iter().collect();
     let order: Vec<&str> = kids
         .iter()
@@ -1192,7 +1191,7 @@ fn the_quick_access_buttons_are_between_the_navigation_and_the_foot_in_the_app_s
             }
         })
         .collect();
-    assert_eq!(order, vec!["nav", "rule", "quick", "rule", "foot"]);
+    assert_eq!(order, vec!["nav", "quick", "foot"]);
     // the buttons keep the order the app gave: the last is the nearest to the thumb
     let names: Vec<String> = all(&dom, SIDEBAR_QUICK_BUTTON_CLASS).into_iter().map(name_of).collect();
     assert_eq!(names, vec!["Font colour", "Bold", "Italic", "Undo"]);
@@ -1202,7 +1201,7 @@ fn the_quick_access_buttons_are_between_the_navigation_and_the_foot_in_the_app_s
 fn a_rail_without_quick_access_has_no_quick_group_and_no_extra_hairline() {
     let dom = mail().with_state(SidebarState::Rail).dom();
     assert!(first(&dom, SIDEBAR_QUICK_CLASS).is_none());
-    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 2);
+    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 0);
 }
 
 #[test]
