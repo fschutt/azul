@@ -137,3 +137,10 @@ fn the_search_text_is_centered_on_the_magnifier() {
     assert!(search_css(search_metrics(false)).contains("padding: 7px 2px 0px 2px;"));
     assert!(search_css(search_metrics(true)).contains("padding: 10px 2px 0px 2px;"));
 }
+
+#[test]
+fn the_gold_cross_of_the_quadrant_is_16_dp_across() {
+    assert_eq!(CROSS_ARM_PX, 16);
+    assert_eq!(CROSS_ARM_PX / 2, 8, "half an arm from the centre to the end of each line");
+    assert_eq!(CROSS_GOLD, "rgba(217, 184, 102, 0.8)", "the gold stays");
+}
