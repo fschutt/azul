@@ -8134,10 +8134,13 @@ pub(crate) fn titlebar_look(
     use super::decl;
     type P = CssPropertyWithConditions;
 
-    use super::system_palette::{ACCENT, TEXT};
+    use super::system_palette::{ACCENT, SECONDARY_TEXT, TEXT};
+    // The ground is the leather of the tab strip, flat (no pillow), so that no seam stands between the bar and the strip
+    // below it; the material's tint comes with the bar's `container_css`.
+    let leather = || StyleBackgroundContent::Image(AzString::from_const_str("azul-builtin:leather"));
     let band = decl::themed_layers(
-        vec![decl::face(LIGHT_CT, LIGHT_CB)],
-        vec![decl::face(DARK_CT, DARK_CB)],
+        vec![StyleBackgroundContent::Color(crate::widgets::tabs::LEATHER_BASE.0), leather()],
+        vec![StyleBackgroundContent::Color(crate::widgets::tabs::LEATHER_BASE.1), leather()],
     )
     .to_vec();
     let line = P::themed(
@@ -8145,16 +8148,18 @@ pub(crate) fn titlebar_look(
         CssProperty::const_border_bottom_color(StyleBorderBottomColor { inner: DARK_BD5 }),
     )
     .to_vec();
-    // The bar's own ink: the window controls' glyphs inherit it.
-    let ink = vec![P::simple(decl::ink(CHROME_INK))];
+    // The bar's own ink: the window controls' glyphs inherit it. The text's colour by day, the cream of a stone
+    // (`#F4F2EA`) at night, as the strip's leather is pale by day and dark at night.
+    let ink = P::themed(decl::ink(TEXT), decl::ink(LIGHT_ON_ACC)).to_vec();
     // Resting first, `:backdrop` after it: last match wins.
-    let title_ink = vec![
-        P::simple(decl::ink(CHROME_INK)),
-        P::with_single_condition(
-            decl::ink(CHROME_INK_DIM),
+    let title_ink = {
+        let mut v = ink.clone();
+        v.push(P::with_single_condition(
+            decl::ink(SECONDARY_TEXT),
             &[DynamicSelector::PseudoState(PseudoStateType::Backdrop)],
-        ),
-    ];
+        ));
+        v
+    };
 
     // A control: the engine's own glyph at 16 px, centred in a cell of 46 x 32 px, in the text's colour at rest and
     // the accent under the pointer.
@@ -8179,9 +8184,20 @@ pub(crate) fn titlebar_look(
     close.extend(decl::hover_ink(ColorU::WHITE, ColorU::WHITE));
     close.extend(decl::active_fill(STONE_CLAY.deep, STONE_CLAY.deep));
 
+    // The title in the chrome's face (the system's UI face) at 13 px, weight 400.
+    let mut title = bar.title_style_painted(show_buttons, title_ink).into_library_owned_vec();
+    title.push(P::simple(CssProperty::const_font_family(
+        StyleFontFamilyVec::from_vec(vec![
+            StyleFontFamily::SystemType(azul_css::system::SystemFontType::Ui),
+        ]),
+    )));
+    title.push(decl::font_size(13));
+    title.push(decl::weight(StyleFontWeight::NORMAL));
+
     crate::widgets::titlebar::TitlebarLook {
         container: bar.container_style_painted(show_buttons, band, line, ink),
-        title: bar.title_style_painted(show_buttons, title_ink),
+        container_css: crate::widgets::tabs::FLAT_STRIP_CSS,
+        title: CssPropertyWithConditionsVec::from_vec(title),
         button: CssPropertyWithConditionsVec::from_vec(button),
         close: CssPropertyWithConditionsVec::from_vec(close),
         marker: Some(super::style_kit::FLORA_CLASS),

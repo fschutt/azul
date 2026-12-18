@@ -4628,6 +4628,7 @@ pub(crate) fn titlebar_look(
     use crate::widgets::titlebar::{flat_control_hover, TitlebarLook};
     TitlebarLook {
         container: bar.build_container_style(show_buttons),
+        container_css: "",
         title: bar.build_title_style(show_buttons),
         button: flat_control_hover(bar.button_hover_color),
         close: flat_control_hover(bar.close_hover_color),
