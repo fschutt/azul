@@ -413,6 +413,39 @@ fn the_strip_listens_to_its_own_resize() {
 }
 
 #[test]
+fn the_leather_of_a_strip_is_lighter_at_its_top_than_at_its_foot_and_has_a_highlight_along_its_top() {
+    use azul_css::props::{
+        basic::color::ColorU,
+        property::CssProperty,
+        style::StyleBackgroundContent,
+    };
+    // the shade: white at 6 percent at the top edge to black at 18 percent at the foot
+    let StyleBackgroundContent::LinearGradient(shade) = super::leather_shade() else {
+        panic!("the shade is a gradient");
+    };
+    let stops: Vec<ColorU> = shade.stops.as_ref().iter().map(|stop| stop.color.to_color_u_default()).collect();
+    assert_eq!(stops, vec![ColorU::new(255, 255, 255, 15), ColorU::new(0, 0, 0, 46)]);
+    let look = super::pill_look(UiTheme::Flora, None);
+    let grounds: Vec<Vec<StyleBackgroundContent>> = look
+        .header
+        .as_ref()
+        .iter()
+        .filter_map(|p| match &p.property {
+            CssProperty::BackgroundContent(v) => v.get_property().map(|layers| layers.as_ref().to_vec()),
+            _ => None,
+        })
+        .collect();
+    assert!(!grounds.is_empty());
+    for layers in &grounds {
+        assert_eq!(layers.last(), Some(&super::leather_shade()), "the shade lies over the leather, by day and by night");
+    }
+    assert!(
+        look.header.as_ref().iter().any(|p| matches!(p.property, CssProperty::BoxShadowBottom(_))),
+        "a 1 px highlight along the top edge"
+    );
+}
+
+#[test]
 fn the_selected_flora_pill_has_the_gold_edge_and_the_others_have_none_and_the_change_takes_420_ms() {
     use crate::widgets::button::ButtonType;
     use azul_css::props::{basic::color::ColorU, property::CssProperty, style::StyleBorderTopColor};

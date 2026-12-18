@@ -2541,10 +2541,12 @@ fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>, how: LaneStyle) 
 
     let leather = || StyleBackgroundContent::Image(AzString::from_const_str("azul-builtin:leather"));
     let layers = decl::themed_layers(
-        vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather()],
-        vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather()],
+        vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather(), leather_shade()],
+        vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather(), leather_shade()],
     );
-    let mut lane = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(layers.to_vec()));
+    let mut props = layers.to_vec();
+    props.push(leather_highlight());
+    let mut lane = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(props));
     let place = match span {
         Some((left, right)) => format!("left: {left}px; width: {}px;", (right - left).max(0.0)),
         None => "left: 0px; width: 100%;".to_string(),
@@ -3625,6 +3627,27 @@ pub(crate) const FLAT_STRIP_CSS: &str = "--azul-material-tint: #e4e2dd; --azul-p
 /// The leather's tint, by day and by night: the colour the surface shows (the fades at the ends of a
 /// lane dissolve into it).
 pub(crate) const LEATHER_TINT: (ColorU, ColorU) = (ColorU::rgb(0xE4, 0xE2, 0xDD), ColorU::rgb(0x37, 0x36, 0x35));
+/// The shade over the leather of a strip: a little lighter at its top edge, a little darker at its foot, so that the strip reads as a
+/// rounded band. It is the top layer of the leather's background.
+pub(crate) fn leather_shade() -> StyleBackgroundContent {
+    StyleBackgroundContent::LinearGradient(LinearGradient {
+        direction: Direction::FromTo(DirectionCorners {
+            dir_from: DirectionCorner::Top,
+            dir_to: DirectionCorner::Bottom,
+        }),
+        extend_mode: ExtendMode::Clamp,
+        stops: NormalizedLinearColorStopVec::from_vec(vec![
+            NormalizedLinearColorStop::new(PercentageValue::const_new(0), ColorU::new(255, 255, 255, 15)),
+            NormalizedLinearColorStop::new(PercentageValue::const_new(100), ColorU::new(0, 0, 0, 46)),
+        ]),
+    })
+}
+
+/// The 1 px highlight along the top edge of the leather of a strip: a white at 10 percent, lit from inside the edge.
+pub(crate) fn leather_highlight() -> CssPropertyWithConditions {
+    CssPropertyWithConditions::simple(crate::widgets::themes::decl::shadow(1, 0, 0, ColorU::new(255, 255, 255, 26), true))
+}
+
 /// The colour under the leather, seen while the material renders (or without the materials feature).
 pub(crate) const LEATHER_BASE: (ColorU, ColorU) = (ColorU::rgb(0xF4, 0xF0, 0xE8), ColorU::rgb(0x3A, 0x32, 0x2C));
 /// The golden line: aluminium tinted gold, lit along its own shape by a
@@ -3920,9 +3943,10 @@ pub(crate) fn pill_look(
     header.extend(decl::padding(0, PILL_LEAD, PILL_RULE, PILL_LEAD));
     // The leather over a base of its own colour (seen while the material
     // renders, or without the materials feature).
+    header.push(leather_highlight());
     header.extend(decl::themed_layers(
-        vec![StyleBackgroundContent::Color(ColorU::rgb(0xF4, 0xF0, 0xE8)), leather()],
-        vec![StyleBackgroundContent::Color(ColorU::rgb(0x3A, 0x32, 0x2C)), leather()],
+        vec![StyleBackgroundContent::Color(ColorU::rgb(0xF4, 0xF0, 0xE8)), leather(), leather_shade()],
+        vec![StyleBackgroundContent::Color(ColorU::rgb(0x3A, 0x32, 0x2C)), leather(), leather_shade()],
     ));
 
     #[allow(clippy::cast_precision_loss)] // 2px

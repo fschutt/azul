@@ -5276,7 +5276,10 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
 /// band is `LEATHER_CONTENT_PX` tall with a few px above its groups (a desktop's groups); a touch band
 /// keeps its own height and padding (the app's location fills it). A part the caller set stays the caller's.
 fn leather_surface_style(s: &mut RibbonStyle, sized: bool) {
-    use crate::widgets::{tabs::LEATHER_BASE, themes::decl};
+    use crate::widgets::{
+        tabs::{leather_highlight, leather_shade, LEATHER_BASE},
+        themes::decl,
+    };
     let some = |v: Vec<Cond>| OptionCssPropertyWithConditionsVec::Some(CssPropertyWithConditionsVec::from_vec(v));
     if s.container_style.is_none() {
         let leather = || StyleBackgroundContent::Image(AzString::from_const_str("azul-builtin:leather"));
@@ -5285,9 +5288,10 @@ fn leather_surface_style(s: &mut RibbonStyle, sized: bool) {
         v.push(Cond::simple(P::const_border_bottom_width(LayoutBorderBottomWidth::const_px(0))));
         // The leather over a base of its own colour (seen while the
         // material renders, or without the materials feature).
+        v.push(leather_highlight());
         v.extend(decl::themed_layers(
-            vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather()],
-            vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather()],
+            vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather(), leather_shade()],
+            vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather(), leather_shade()],
         ));
         s.container_style = some(v);
     }
