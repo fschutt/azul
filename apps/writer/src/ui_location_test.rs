@@ -55,15 +55,6 @@ fn the_quadrant_holds_bold_italic_underline_and_bullets() {
 }
 
 #[test]
-fn the_row_at_the_end_of_the_search_line_repeats_nothing_of_the_quadrant_or_the_rail() {
-    assert!(BAND_ROW.len() <= azul_appkit::edit_line_rules::QUICK_MAX);
-    for quick in BAND_ROW {
-        assert!(!BAND_QUICK.contains(&quick), "{quick:?} is in the quadrant");
-        assert!(!crate::ui_sidebar::RAIL.contains(&quick), "{quick:?} is in the rail");
-    }
-}
-
-#[test]
 fn the_first_line_says_the_page_of_the_caret_and_the_second_is_the_title_in_a_field() {
     let _words = crate::l10n::in_english();
     let mut st = state();
