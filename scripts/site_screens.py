@@ -81,6 +81,9 @@ except ImportError:  # pragma: no cover  (a runner's Python 3.10; the backport h
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCENES = ROOT / "scripts" / "site_screens.toml"
 DEMO_APPS = ROOT / "scripts" / "demo_apps.toml"
+# The list of the apps the site shows: the suite app and every app of a group of this file. An app outside the groups, or in a
+# group with `linked = false`, is hidden. docgen (`is_linked` in doc/src/docgen/apps.rs) reads the same file for the same question.
+SITE_MAP = ROOT / "doc" / "site_map.toml"
 # The runner's list of ops: the steps of a scene are held to it, so that a typo fails here and not after a run.
 E2E_SOURCE = ROOT / "layout" / "src" / "e2e" / "full.rs"
 
@@ -1107,6 +1110,23 @@ def write_manifest(app, folder):
     return True
 
 
+def shown_packages(path=SITE_MAP):
+    """The packages the site map file shows: the suite app and every app of a group whose entry keeps `linked` true. The pages
+    of every other app are written with `noindex`, and the site carries no picture of it."""
+    with open(path, "rb") as fh:
+        site = tomllib.load(fh)
+    suite = {f["package"] for f in site.get("front_app", []) if f.get("suite")}
+    return suite | {a["package"] for g in site.get("app_group", []) for a in g.get("app", []) if a.get("linked", True)}
+
+
+def without_hidden_apps(m, path=SITE_MAP):
+    """The scene data without the apps the site map hides, with the slugs that were left out as the second value."""
+    shown = shown_packages(path)
+    kept = [a for a in m["app"] if a["package"] in shown]
+    left_out = [a["slug"] for a in m["app"] if a["package"] not in shown]
+    return dict(m, app=kept), left_out
+
+
 def cmd_pack(m, shots, out, only=None):
     Image = need_pillow()
     out = pathlib.Path(out)
@@ -1551,8 +1571,12 @@ def main(argv):
     if cmd == "run" and len(argv) == 5:
         return cmd_run(m, argv[2], argv[3], argv[4], jobs)
     if cmd == "pack" and len(argv) == 4:
+        m, left_out = without_hidden_apps(m)
+        if left_out:
+            print("left out, the apps the site map hides: %s" % ", ".join(left_out))
         return cmd_pack(m, argv[2], argv[3], only)
     if cmd == "check" and len(argv) == 3:
+        m, _ = without_hidden_apps(m)
         return cmd_check(m, argv[2], only)
     if cmd == "explore" and len(argv) == 4:
         return cmd_explore(m, argv[2], [p for p in argv[3].split(",") if p])
