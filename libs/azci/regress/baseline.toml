@@ -1,0 +1,320 @@
+# The reference of the cases that compare an output hash and a time. Changed only by
+#   azci regress baseline --update --yes
+# never by hand and never by a run. seconds and tolerance: a run fails when it takes longer than seconds * (1 + tolerance) + 1 s.
+format = 1
+
+[case.tool-7zz]
+hash = "4e84ad9f990d2cafdf66ac5826f9944659ad4dab21ab7666af087929299d2cb3"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-bash]
+hash = "dd7f33daaef3b01470a804a19008c477eb04301d56750c4de01da2bbf22eb794"
+seconds = 2.0
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-binutils]
+hash = "44c267c155453e7af5e4a9786f580d66c05bdc64c330c9248be2a8000d09acc2"
+seconds = 1.1
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-bzip2]
+hash = "e5b1f3b7eba19bca37d05317aa12e0faa0d7a8eaa2c744ef391dc0772ca87a25"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-clang]
+hash = "a7f1648be763ea97ca7dfa42a41e95a6af7007b8921b248cc24683fd68d14d0c"
+seconds = 5.0
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-coreutils]
+hash = "dd7f33daaef3b01470a804a19008c477eb04301d56750c4de01da2bbf22eb794"
+seconds = 1.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-curl]
+hash = "5df348bc8719cad12137ef9eaf5dd6c6ccf65ced5878354a60b4b6382f0e0528"
+seconds = 1.1
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-diffutils]
+hash = "d7ba6328a728336755b5c59150f148978f13323b8bc9bf0aa5dc39c25d5f046c"
+seconds = 1.5
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-fd]
+hash = "6847a7d4fec40bf86da65016c6a0174593a5cdb81ef47716c65965d71edf9772"
+seconds = 1.0
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-file]
+hash = "6f5fbe8a855ac314d16d0aa8681ba2a95c4f354f03abee97f07de3c5c9c56338"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-find]
+hash = "010e3611331c61f99c990b2eb070b42280de7137130a1830fc01e5eb7a9ffba8"
+seconds = 1.0
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-gawk]
+hash = "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049"
+seconds = 3.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-go]
+hash = "6433d522d312c9e155bf09c6344cf012302acfac92f2807d6dc371ab94cd12b3"
+seconds = 5.5
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-grep]
+hash = "5f691bc882b5b267f2a013a5f42b67023621e6d71d102e2145f3ead5209b231c"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-gzip]
+hash = "a809914b476d181b3df660ef05c995d17ea4bbb5b9b919b5b6b167985792b325"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-lua]
+hash = "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-luau]
+hash = "6e17fa710558d5e76710ad312590dd35ebb3a5cebd672690e55a25298c54b358"
+seconds = 1.2
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-lz4]
+hash = "43f4e80883df6cc58018a4a1e23abe873dbd977da0eb399576ee31bd4e5cee06"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-m4]
+hash = "b5ffc952c91590dcc1a582b0b2553259fc4db16380688b69e3bae5c32ae6e8e9"
+seconds = 2.2
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-make]
+hash = "3ad9838e0d1e9c68d4d6aa50f431d16818717d99f8ab9372d494a448bfe524a1"
+seconds = 2.7
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-nc]
+hash = "fe5edd2a289bb97e49dc600a862b2112d10e9ef970348ab93bffab235702c4e3"
+seconds = 2.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-node]
+hash = "dd7f33daaef3b01470a804a19008c477eb04301d56750c4de01da2bbf22eb794"
+seconds = 4.5
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-node-quickjs]
+hash = "dd7f33daaef3b01470a804a19008c477eb04301d56750c4de01da2bbf22eb794"
+seconds = 5.4
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-openssl]
+hash = "e4e9e85c4cd7996b8343ca108aa06cd2e6fb9915981bb20caf8d418d3e42297a"
+seconds = 1.1
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-pandoc]
+hash = "25b8249520940b07c83adea3491c03142590a0db4c719af1644d3da5dc5d4d9f"
+seconds = 5.2
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-patch]
+hash = "fe4d5bb847cf58a3eb3a31e35313b7873c2320aa534c44eafdf4fb6ca933b443"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-php]
+hash = "2e4c481dccc43ec2bafab1f7b09ae129a98baa7963af1eb931f76384b12374ec"
+seconds = 4.1
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-pkgconf]
+hash = "f95365c4461a3b1a0757d73d65a8efe47a8e8c63117bf009241c194fe0b32703"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-python]
+hash = "dd7f33daaef3b01470a804a19008c477eb04301d56750c4de01da2bbf22eb794"
+seconds = 4.4
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-rg]
+hash = "9d80961e28dc9e62027c3f54e9d4283973a01f9aa3c9b825318c505cd5d1e76d"
+seconds = 1.0
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-rsync]
+hash = "e19ab09662cfaecf8bec692bf3b9ecfe0e85fd11754dde677389aa200e50588f"
+seconds = 1.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-sed]
+hash = "229585170d23b167b7946de2c8039f026d280dd0ed4055ba8736d2b3cddeacf7"
+seconds = 0.7
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-sqlite3]
+hash = "71950326cb9418791180d88f5f6d66472cb523ab13a90157fea0ff983b081706"
+seconds = 1.0
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-tar]
+hash = "ca7a8c691eceaf743db5f61b9d81a131f81d922fb2c4ffc3dd31b2902b60e041"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-timeout]
+hash = "245684ee9c51fa2a88600efae30817e94428246073cf6a02407944e00cae156a"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-tree]
+hash = "101fa0550e07a93e2920bcdb335b538a24da52bdc31da7e07f78dc1eea957a0e"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-unzip]
+hash = "9e848fbedeacc740b79dd416960c9c4f08bbcbffeebfbaa2c24f2a94e3946404"
+seconds = 1.6
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-wabt]
+hash = "0bdb9ff69f584c626c77d765fc4a747640edc42224240e1ec5cf075c49553570"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-wasm-opt]
+hash = "2d89ec91ed658a3e12dd477db0e71f8beeb39074ded1f08f5aec1f785819499d"
+seconds = 2.3
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-wget]
+hash = "dac299e8291efdaf7bb95db57906e8e2273cd8246011d73d49c5266b31b5561d"
+seconds = 1.1
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-which]
+hash = "b823e273a619dfc5fd47e4824721f225371b827244ce81ef88c00b3526e7073e"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-xxd]
+hash = "9513b00ed8d31c4c0bcecf76e0e943b055296dfdacad876b80d7c005b3e89cec"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-xz]
+hash = "be824aadb043abbed0a3acd0568ee5818002edf59b4febed5b9c9c9c74ce670d"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-zip]
+hash = "60ab45d26faca2b0816264d53e6e3b8ce43bc154ebd3442eb5398b62630e7e14"
+seconds = 0.9
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
+[case.tool-zstd]
+hash = "4c7d9071f4ee29f7bb3c7ed24c97725b4f3b38cd58302bfbe2383e8126180ba3"
+seconds = 0.8
+tolerance = 1.0
+machine = "x86_64, 8 cpus, linux"
+recorded = "2026-12-18"
+
