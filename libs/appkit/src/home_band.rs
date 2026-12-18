@@ -228,9 +228,13 @@ impl HomeBand {
             }
             Top::Block(block) => vec![block],
         };
-        let mut cells = self.buttons;
-        cells.truncate(grid_cells(cells.len()));
-        let band = home_band(&self.id, rows, button_grid(&self.id, cells), self.search, compact);
+        // the quadrant is a phone's: a desktop has the same commands as buttons of the tab's groups
+        let side = compact.then(|| {
+            let mut cells = self.buttons;
+            cells.truncate(grid_cells(cells.len()));
+            button_grid(&self.id, cells)
+        });
+        let band = home_band(&self.id, rows, side, self.search);
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,
