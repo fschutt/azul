@@ -1743,7 +1743,7 @@ pub struct TabHeader {
     pub flip: crate::widgets::tab_flip::TabFlip,
     /// Label mode for phone tab pills (`with_labels`): icon squares, `Auto`, or text.
     pub labels: TabLabels,
-    /// Whether this bar draws the window's content-fold chevron at the left end of its row (`with_content_toggle`).
+    /// Whether this bar draws the window's content-fold chevron at the right end of its row, or at its left end on a phone (`with_content_toggle`).
     pub content_toggle: bool,
 }
 
@@ -1858,7 +1858,7 @@ impl TabHeader {
         self
     }
 
-    /// Enables or disables the window's fold chevron (`^` expanded, `v` collapsed) at the left end of this bar.
+    /// Enables or disables the window's fold chevron (`^` expanded, `v` collapsed) at the right end of this bar, or at its left end on a phone.
     ///
     /// - Clicking or pressing Enter/Space toggles `WindowFlags::tab_content_hidden`, hiding all `TabContent` and ribbon panels opted into `with_content_toggle` so underlying content expands.
     /// - Only the first bar built with this enabled renders the chevron; subsequent bars omit it.
@@ -2118,13 +2118,17 @@ impl TabHeader {
                         )];
                         IdOrClassVec::from_const_slice(IDS_AND_CLASSES_8360971686689797550)
                     })];
-                // The window's one chevron, at the left end of the row (the arrow keys find the tabs
-                // by their classes, so a node before them does not move them).
-                if content_toggle {
-                    if let Some(chevron) = crate::widgets::tab_content_toggle::chevron_for_row(chevron_row) {
-                        tab_items.insert(0, chevron);
-                    }
-                }
+                // The window's one chevron, the last element of the row (the arrow keys find the tabs by
+                // their classes, so a node after them does not move them).
+                let chevron = if content_toggle {
+                    crate::widgets::tab_content_toggle::chevron_for_row(
+                        chevron_row,
+                        crate::widgets::ribbon::strip_button_style(crate::widgets::themes::theme_blocks::live_theme(self.theme)),
+                        false,
+                    )
+                } else {
+                    None
+                };
 
                 let dataset = TabLocalDataset {
                     tab_idx: 0,
@@ -2220,6 +2224,8 @@ impl TabHeader {
                             IdOrClassVec::from_const_slice(IDS_AND_CLASSES_11001585590816277275)
                         }),
                 );
+
+                tab_items.extend(chevron);
 
                 // The rule along the strip's foot, last so it lies over the
                 // strip and under nothing.
@@ -2605,16 +2611,18 @@ pub(crate) fn lane_fades(
     row: f32,
     first_left_room: f32,
 ) -> Vec<Dom> {
-    lane_fades_sized(LANE_FADE_PX, band, row, first_left_room, true)
+    lane_fades_sized(LANE_FADE_PX, band, row, first_left_room, 0.0, true)
 }
 
-/// [`lane_fades`] with fades `fade_px` wide: the room the first pill keeps from the end of the row. They stop
+/// [`lane_fades`] with fades `fade_px` wide: the room the first pill keeps from the end of the row, and `last_right_room` px
+/// kept free at the right end of a row without a band (a desktop's chevron stands there). They stop
 /// above the golden line at the lane's foot where `rule` says it runs there, and reach the foot where it does not.
 pub(crate) fn lane_fades_sized(
     fade_px: f32,
     band: Option<&crate::widgets::tab_strip::StatusBarBand>,
     row: f32,
     first_left_room: f32,
+    last_right_room: f32,
     rule: bool,
 ) -> Vec<Dom> {
     use crate::widgets::themes::decl;
@@ -2637,7 +2645,7 @@ pub(crate) fn lane_fades_sized(
         let place = match (left_side, at) {
             (_, Some(x)) => format!("left: {x}px;"),
             (true, None) => "left: 0px;".to_string(),
-            (false, None) => "right: 0px;".to_string(),
+            (false, None) => format!("right: {last_right_room}px;"),
         };
         let mut node = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(layers.to_vec()));
         node.root.set_css(&format!(
@@ -2703,7 +2711,11 @@ impl TabHeader {
         // The window's one chevron, at the left end of the first lane: the pills start after it.
         #[allow(clippy::cast_precision_loss)] // 2px
         let chevron = if self.content_toggle {
-            crate::widgets::tab_content_toggle::chevron_for_row(row - PILL_RULE as f32)
+            crate::widgets::tab_content_toggle::chevron_for_row(
+                row - PILL_RULE as f32,
+                crate::widgets::ribbon::strip_button_style(theme),
+                true,
+            )
         } else {
             None
         };
@@ -3065,7 +3077,7 @@ pub(crate) fn touch_header(
     let mut children = leather_under(&look, Some(band), LaneStyle::FLAT_OPEN);
     children.push(strip);
     let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
-    children.extend(lane_fades_sized(LANE_FADE_PX, Some(band), row, chevron_room, false));
+    children.extend(lane_fades_sized(LANE_FADE_PX, Some(band), row, chevron_room, 0.0, false));
     // The window's one chevron at the first lane's left end, over the pills and their fade.
     if let Some(chevron) = chevron {
         let left = band.lane_spans().first().map_or(0.0, |lane| lane.0);

@@ -47,6 +47,11 @@ fn find_chevron(dom: &Dom) -> Option<&Dom> {
     dom.children.as_ref().iter().find_map(find_chevron)
 }
 
+/// The face of a pill that is not selected, which the chevron wears.
+fn face() -> azul_css::dynamic_selector::CssPropertyWithConditionsVec {
+    crate::widgets::ribbon::strip_button_style(UiTheme::Flora)
+}
+
 fn window() -> LogicalSize {
     LogicalSize { width: 411.0, height: 914.0 }
 }
@@ -99,7 +104,7 @@ fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
         (false, "expand_less", AccessibilityState::Expanded, "azul-tabs-content-hide"),
         (true, "expand_more", AccessibilityState::Collapsed, "azul-tabs-content-show"),
     ] {
-        let node = chevron(hidden, 28.0);
+        let node = chevron(hidden, 28.0, face(), false);
         let glyph = glyph_of(&node);
         assert!(
             matches!(glyph.root.get_node_type(), NodeType::Icon(name) if name.as_str() == icon),
@@ -132,41 +137,44 @@ fn width_of(node: &Dom) -> Option<f32> {
     })
 }
 
+fn height_of(node: &Dom) -> Option<f32> {
+    last_inline(node, |p| match p {
+        CssProperty::Height(v) => match v.get_property() {
+            Some(azul_css::props::layout::LayoutHeight::Px(px)) => Some(px.number.get()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn font_px_of(node: &Dom) -> Option<f32> {
+    last_inline(node, |p| match p {
+        CssProperty::FontSize(v) => v.get_property().map(|f| f.inner.number.get()),
+        _ => None,
+    })
+}
+
 #[test]
-fn a_chevron_is_its_glyph_in_a_column_as_wide_as_the_rail_with_no_box_edge_or_ground() {
-    use crate::widgets::sidebar_layout::{RAIL_WIDTH, RAIL_WIDTH_PHONE};
-    let desktop = chevron(false, 28.0);
-    let phone = {
-        let _scope = WindowSizeScope::enter_for_window(window(), false, true);
-        chevron(false, 60.0)
-    };
-    for (name, node, rail, cell) in [
-        ("a desktop", &desktop, RAIL_WIDTH, super::CONTENT_TOGGLE_PX),
-        ("a phone", &phone, RAIL_WIDTH_PHONE, super::CONTENT_TOGGLE_PHONE_PX),
+fn a_desktop_chevron_is_a_square_as_tall_as_a_pill_and_a_phones_is_48_wide() {
+    use crate::widgets::tabs::{PILL_HEIGHT, TOUCH_PILL_HEIGHT};
+    let desktop = chevron(false, 28.0, face(), false);
+    let phone = chevron(false, 60.0, face(), true);
+    #[allow(clippy::cast_precision_loss)] // a few px
+    for (name, node, width, height, glyph) in [
+        ("a desktop", &desktop, super::CONTENT_TOGGLE_PX, PILL_HEIGHT as f32, 20.0),
+        ("a phone", &phone, super::CONTENT_TOGGLE_PHONE_PX, TOUCH_PILL_HEIGHT as f32, 24.0),
     ] {
-        let column = &node.children.as_ref()[0];
-        assert!(!matches!(column.root.get_node_type(), NodeType::Icon(_)), "{name}: the glyph stands in a column");
         assert!(matches!(glyph_of(node).root.get_node_type(), NodeType::Icon(_)), "{name}: the glyph is in it");
-        assert_eq!(width_of(column), Some(rail), "{name}: the column is as wide as the rail, one centre line");
-        assert_eq!(width_of(node), Some(cell), "{name}: the target is the whole cell");
-        // No box of its own: neither an edge, nor a ground, nor a shadow.
-        for part in [node, column] {
-            let boxed = part.root.style.iter_inline_properties().any(|(p, _)| {
-                matches!(
-                    p,
-                    CssProperty::BorderTopWidth(_)
-                        | CssProperty::BorderTopColor(_)
-                        | CssProperty::BackgroundContent(_)
-                        | CssProperty::BoxShadowLeft(_)
-                )
-            });
-            assert!(!boxed, "{name}: no edge, ground or shadow around the glyph");
-        }
+        assert_eq!(width_of(node), Some(width), "{name}: the width of the face");
+        assert_eq!(height_of(node), Some(height), "{name}: the height of the pills");
+        assert_eq!(font_px_of(node), Some(glyph), "{name}: the glyph's size");
+        // The face of a pill that is not selected: an edge and the leather.
+        let edge = node.root.style.iter_inline_properties().any(|(p, _)| matches!(p, CssProperty::BorderTopWidth(_)));
+        let ground = node.root.style.iter_inline_properties().any(|(p, _)| matches!(p, CssProperty::BackgroundContent(_)));
+        assert!(edge && ground, "{name}: the face of a pill that is not selected");
     }
-    assert!(
-        super::CONTENT_TOGGLE_PHONE_PX >= 48.0,
-        "a finger's target on a phone is 48 dp wide"
-    );
+    assert_eq!(width_of(&desktop), height_of(&desktop), "a desktop's is a square");
+    assert!(super::CONTENT_TOGGLE_PHONE_PX >= 48.0, "a finger's target on a phone is 48 dp wide");
 }
 
 #[test]
@@ -184,19 +192,19 @@ fn the_chevron_of_the_build_is_drawn_as_the_windows_flag_says() {
 }
 
 #[test]
-fn in_a_row_the_chevron_stands_over_the_leather_and_on_a_phone_it_makes_room_for_itself() {
-    // A row of buttons: a stretch of the leather's own under the chevron and the chevron, laid over the
-    // pills at the row's left end; the row's pills start after it.
+fn a_desktops_chevron_closes_the_row_and_a_phones_leads_it_over_the_leather() {
+    // A row of pills: the chevron is the last node of the header, after the pills' row.
     let with = bar(TabStyle::Pills).dom();
     let without = TabHeader::create(labels(4)).with_style(TabStyle::Pills).with_theme(UiTheme::Flora).dom();
     assert_eq!(chevrons_in(&with), 1);
     assert_eq!(chevrons_in(&without), 0);
     assert_eq!(
         with.children.as_ref().len(),
-        without.children.as_ref().len() + 2,
-        "two nodes more in the header: a stretch of leather under the chevron, and the chevron"
+        without.children.as_ref().len() + 1,
+        "one node more in the header: the chevron"
     );
-    // The strip in the band: the first lane begins at the window's edge, the chevron stands there, and
+    assert!(has_class(with.children.as_ref().last().expect("a child"), CONTENT_TOGGLE_CLASS), "the last node of the row");
+    // A phone's strip in the band: the first lane begins at the window's edge, the chevron stands there, and
     // the pills start after it.
     let band = StatusBarBand::from_display(
         &azul_core::display_features::DisplayFeatures::simulate(
@@ -323,3 +331,20 @@ fn a_ribbon_of_a_window_of_compact_height_shows_the_chevron_whether_the_app_aske
     assert!(band_folded(&asked));
 }
 
+
+#[test]
+fn a_desktop_ribbon_has_the_chevron_last_in_its_tab_row_and_a_phones_first() {
+    use azul_core::callbacks::WindowSizeScope;
+    let size = LogicalSize { width: 1280.0, height: 800.0 };
+    let _scope = WindowSizeScope::enter_with(size, false);
+    let dom = ribbon(true).with_tab_style(TabStyle::Pills).dom_desktop();
+    let row = find_class(&dom, "__azul-native-ribbon-tabbar").expect("the tab row");
+    let kids = row.children.as_ref();
+    assert!(has_class(kids.last().expect("a child"), CONTENT_TOGGLE_CLASS), "a desktop: the last element of the row");
+    assert!(!has_class(&kids[0], CONTENT_TOGGLE_CLASS), "a desktop: not the first");
+    drop(_scope);
+    let _scope = WindowSizeScope::enter_with(LogicalSize { width: 411.0, height: 914.0 }, false);
+    let dom = ribbon(true).with_tab_style(TabStyle::TouchPills).dom_desktop();
+    let row = find_class(&dom, "__azul-native-ribbon-tabbar").expect("the tab row");
+    assert!(has_class(&row.children.as_ref()[0], CONTENT_TOGGLE_CLASS), "a phone: the first element of the row");
+}
