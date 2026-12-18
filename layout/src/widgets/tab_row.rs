@@ -26,7 +26,7 @@ use azul_core::{
 use azul_css::{AzString, OptionString};
 
 use super::{
-    chevron_over_leather, lane_fades_sized, LaneStyle, leather_under, on_tab_click, on_tab_key, pill_sized, selected_marker,
+    lane_fades_sized, LaneStyle, leather_under, on_tab_click, on_tab_key, pill_sized, selected_marker,
     strip_resized_callbacks, StripScrollData, TabHeader, TabHeaderLook, TabLocalDataset, PILL_DESKTOP, PILL_GAP,
     PILL_LEAD, PILL_ROW, PILL_RULE, TAB_ACTIVE_CLASS_NAME, TAB_NOT_ACTIVE_CLASS_NAME, TEXT_SCALE_CAP_CSS,
 };
@@ -88,14 +88,18 @@ impl TabHeader {
             (PILL_ROW + PILL_RULE) as f32,
             PILL_RULE as f32,
         );
-        // The window's one chevron, at the left end of the row: the pills start after it.
+        // The window's one chevron, the last element of the row: the pills end before it.
         let chevron = if self.content_toggle {
-            crate::widgets::tab_content_toggle::chevron_for_row(row - rule)
+            crate::widgets::tab_content_toggle::chevron_for_row(
+                row - rule,
+                crate::widgets::ribbon::strip_button_style(theme),
+                false,
+            )
         } else {
             None
         };
         let chevron_room = if chevron.is_some() {
-            crate::widgets::tab_content_toggle::toggle_px()
+            crate::widgets::tab_content_toggle::end_room_px()
         } else {
             0.0
         };
@@ -104,7 +108,7 @@ impl TabHeader {
             None,
             vec![TAB_ACTIVE_CLASS_NAME.to_string(), TAB_NOT_ACTIVE_CLASS_NAME.to_string()],
         );
-        scroll.lead = lead_px + chevron_room;
+        scroll.lead = lead_px;
         scroll.trail = lead_px;
         scroll.gap = gap_px;
         scroll.camera_room = false;
@@ -193,11 +197,13 @@ impl TabHeader {
 
         // The row: longer than the window, it scrolls sideways (the wheel, the keys, a drag) and shows
         // no scrollbar. As tall as the row of the pills: the golden line under it is the leather's.
+        // With the chevron the row shares the header with it and takes the rest of the width.
+        let width = if chevron.is_some() { "flex-grow: 1; flex-shrink: 1; min-width: 0px;" } else { "width: 100%;" };
         let strip = Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ROW_STRIP_CLASSES))
             .with_css(&format!(
                 "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
-                 width: 100%; min-height: {}px; overflow-x: auto; overflow-y: hidden; \
+                 {width} min-height: {}px; overflow-x: auto; overflow-y: hidden; \
                  scrollbar-width: none; column-gap: {gap_px}px;",
                 row - rule
             ))
@@ -214,11 +220,10 @@ impl TabHeader {
         // and the fades over them.
         let mut children = leather_under(look, None, LaneStyle::PILLOWED);
         children.push(strip);
-        children.extend(lane_fades_sized(lead_px, None, row, chevron_room, true));
-        // The window's one chevron at the left end of the row, over the pills and their fade.
-        if let Some(chevron) = chevron {
-            children.extend(chevron_over_leather(look, 0.0, chevron, LaneStyle::PILLOWED));
-        }
+        children.extend(lane_fades_sized(lead_px, None, row, 0.0, chevron_room, true));
+        // The window's one chevron after the row, on the leather.
+        let flex = chevron.is_some();
+        children.extend(chevron);
         let mut classes = vec![
             IdOrClass::Class(AzString::from_const_str("__azul-native-tabs-header")),
             IdOrClass::Class(AzString::from_const_str(ROW_HEADER_CLASS)),
@@ -230,7 +235,8 @@ impl TabHeader {
             .with_ids_and_classes(IdOrClassVec::from_vec(classes))
             .with_css(&format!(
                 "position: relative; box-sizing: border-box; width: 100%; min-height: {row}px; \
-                 flex-shrink: 0; overflow: hidden; {TEXT_SCALE_CAP_CSS}"
+                 flex-shrink: 0; overflow: hidden; {TEXT_SCALE_CAP_CSS}{}",
+                if flex { " display: flex; flex-direction: row; align-items: flex-start;" } else { "" }
             ))
             .with_children(DomVec::from_vec(children))
     }

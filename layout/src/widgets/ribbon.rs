@@ -2620,7 +2620,7 @@ pub struct Ribbon {
     pub content_inset: f32,
     /// Which interactions the ribbon handles by itself (defaults to the classic behavior).
     pub behavior: RibbonBehavior,
-    /// Whether this ribbon displays the window collapse chevron at the left end of its tab row to fold the content band (`with_content_toggle`).
+    /// Whether this ribbon displays the window collapse chevron in its tab row (at its right end, on a phone at its left end) to fold the content band (`with_content_toggle`).
     pub content_toggle: bool,
 }
 
@@ -3594,7 +3594,7 @@ impl Ribbon {
         self
     }
 
-    /// Enables or disables the single window collapse chevron at the left end of the tab row (`^` when expanded, `v` when folded via `WindowFlags::tab_content_hidden`).
+    /// Enables or disables the single window collapse chevron at the right end of the tab row, or its left end on a phone (`^` when expanded, `v` when folded via `WindowFlags::tab_content_hidden`).
     ///
     /// Clicking or pressing Enter/Space toggles the content band while keeping the tab row visible; only the first strip requesting a toggle in a window renders the chevron ([`crate::widgets::tabs::TabHeader::with_content_toggle`]).
     pub const fn set_content_toggle(&mut self, content_toggle: bool) {
@@ -3957,11 +3957,16 @@ impl Ribbon {
             } else {
                 28.0
             };
-            crate::widgets::tab_content_toggle::chevron_for_row(row)
+            crate::widgets::tab_content_toggle::chevron_for_row(
+                row,
+                as_control(strip_button_style(theme), self.tabs_in_titlebar),
+                touch,
+            )
         } else {
             None
         };
-        let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
+        // Only a phone's chevron leads the row and takes room before its first pill.
+        let chevron_px = if touch && chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
         // A phone's pills are one icon each, every one the same square, where the tabs name icons.
         let icon_pills = if touch && !matches!(mode, RibbonChromeMode::Mobile) {
             self.icon_pills(chevron_px)
@@ -4106,7 +4111,7 @@ impl Ribbon {
                 "__azul-native-ribbon-appbutton".to_string(),
             ],
         );
-        if chevron.is_some() {
+        if touch && chevron.is_some() {
             strip_scroll.lead += crate::widgets::tab_content_toggle::toggle_px();
         }
         let mut chevron = chevron;
@@ -4170,9 +4175,9 @@ impl Ribbon {
             });
 
         let mut bar_children: Vec<Dom> = Vec::with_capacity(tabs.len() + 3);
-        // The window's one chevron stands first in a row of the layout; in the status bar's band the
-        // header puts it over the first lane.
-        if band.is_none() {
+        // A phone's chevron stands first in the row; in the status bar's band the header puts it over the
+        // first lane. A desktop's is the last element of the row, further down.
+        if band.is_none() && touch {
             if let Some(chevron) = chevron.take() {
                 bar_children.push(chevron);
             }
@@ -4501,6 +4506,13 @@ impl Ribbon {
                     ]))
                     .with_children(DomVec::from_vec(end)),
             );
+        }
+
+        // A desktop's chevron closes the row, after the app's buttons.
+        if !touch {
+            if let Some(chevron) = chevron.take() {
+                bar_children.push(chevron);
+            }
         }
 
         // In the titlebar the strip runs up to the window's edges, holds its

@@ -1,5 +1,5 @@
-//! The tab strip's chevron: ONE per window, at the top-left corner of the tab row, folds the content of
-//! the tabs away (`^` while the content shows, `v` while it is folded).
+//! The tab strip's chevron: ONE per window, the last element of a desktop's tab row (the first of a
+//! phone's), folds the content of the tabs away (`^` while the content shows, `v` while it is folded).
 //!
 //! The state is the WINDOW's ([`azul_core::window::WindowFlags::tab_content_hidden`]), not a widget's: a
 //! click on the chevron flips the flag through the window's state and asks for a new `layout()`; every
@@ -19,7 +19,7 @@ use azul_core::{
     events::{EventFilter, FocusEventFilter, HoverEventFilter},
     refany::{OptionRefAny, RefAny},
 };
-use azul_css::{AzString, OptionString};
+use azul_css::{dynamic_selector::CssPropertyWithConditionsVec, AzString, OptionString};
 
 use crate::callbacks::CallbackInfo;
 
@@ -28,29 +28,27 @@ pub const CONTENT_TOGGLE_CLASS: &str = "__azul-tab-content-toggle";
 
 static CONTENT_TOGGLE_CLASSES: &[IdOrClass] = &[IdOrClass::Class(AzString::from_const_str(CONTENT_TOGGLE_CLASS))];
 
-/// The chevron's width on a desktop, px: the room a tab row keeps at its left end for it.
-pub const CONTENT_TOGGLE_PX: f32 = 32.0;
+/// The side of a desktop's chevron, px: as tall as a tab pill, and as wide.
+pub const CONTENT_TOGGLE_PX: f32 = 22.0;
 
-/// The chevron's width on a phone, px: the 48 dp a finger needs. Its glyph stands in the first
-/// [`crate::widgets::sidebar_layout::RAIL_WIDTH_PHONE`] of it, on the centre line of the rail's icons.
+/// The chevron's width on a phone, px: the 48 dp a finger needs, as wide as the rail beside it.
 pub const CONTENT_TOGGLE_PHONE_PX: f32 = 48.0;
 
-/// The room a tab row keeps at its left end for the chevron: [`CONTENT_TOGGLE_PHONE_PX`] on a phone,
-/// [`CONTENT_TOGGLE_PX`] elsewhere. The one number every strip takes its first pill's place from.
+/// The room a touch tab row keeps at its left end for the chevron, which leads it: [`CONTENT_TOGGLE_PHONE_PX`].
+/// The one number a touch strip takes its first pill's place from.
 #[must_use]
-pub(crate) fn toggle_px() -> f32 {
-    if crate::widgets::tabs::phone_build() {
-        CONTENT_TOGGLE_PHONE_PX
-    } else {
-        CONTENT_TOGGLE_PX
-    }
+pub(crate) const fn toggle_px() -> f32 {
+    CONTENT_TOGGLE_PHONE_PX
 }
 
-/// The width of the column the chevron's glyph is centred in, px: the width of the sidebar's rail
-/// (`rail_width`), so that the chevron and the rail's icons stand on one centre line.
+/// The room beside a desktop chevron, px: the gap to the pill or button before it, and the gap to the row's edge.
+const END_GAP_BEFORE_PX: f32 = 4.0;
+const END_GAP_AFTER_PX: f32 = 8.0;
+
+/// The room a desktop tab row keeps at its right end for the chevron, which closes it: its side and the gaps beside it.
 #[must_use]
-pub(crate) fn glyph_column_px() -> f32 {
-    crate::widgets::sidebar_layout::rail_width(crate::widgets::tabs::phone_build())
+pub(crate) const fn end_room_px() -> f32 {
+    CONTENT_TOGGLE_PX + END_GAP_BEFORE_PX + END_GAP_AFTER_PX
 }
 
 /// The keys of the chevron's name, words of the engine's table (`crate::engine_words`): what a press does.
@@ -60,19 +58,22 @@ pub(crate) const KEY_HIDE: &str = "azul-tabs-content-hide";
 
 /// The chevron for a tab row `row` px tall, if this strip of the build may draw it: the window's one
 /// chevron goes to the first strip that asks ([`azul_core::callbacks::build_take_tab_content_toggle`]).
+/// `face` is the style of a tab pill that is not selected (the strip button's); `touch` says the row
+/// is a phone's, where the chevron leads the row.
 #[must_use]
-pub(crate) fn chevron_for_row(row: f32) -> Option<Dom> {
+pub(crate) fn chevron_for_row(row: f32, face: CssPropertyWithConditionsVec, touch: bool) -> Option<Dom> {
     azul_core::callbacks::build_take_tab_content_toggle()
-        .then(|| chevron(azul_core::callbacks::build_tab_content_hidden(), row))
+        .then(|| chevron(azul_core::callbacks::build_tab_content_hidden(), row, face, touch))
 }
 
-/// The chevron, `row` px tall and [`toggle_px`] wide, drawn as `hidden` says (`v` while the
-/// content is folded, `^` while it shows): an icon button with the button role, the name and the
-/// expanded / collapsed state. It has no colour of its own: in a row of the layout it stands on the
-/// row's leather, and a touch strip puts a stretch of leather under it ([`tabs`'s `chevron_over_leather`])
-/// so a pill that slides under it is covered.
+/// The chevron in `row` px of a tab row, drawn as `hidden` says (`v` while the content is folded,
+/// `^` while it shows): an icon button with the button role, the name and the expanded / collapsed
+/// state, in the face of a pill that is not selected (`face`). On a desktop it is a square as tall as
+/// a pill with a 20 px glyph; on a phone (`touch`) it is [`toggle_px`] wide, as tall as a touch pill,
+/// with a 24 px glyph, and a touch strip puts a stretch of leather under it ([`tabs`'s
+/// `chevron_over_leather`]) so a pill that slides under it is covered.
 #[must_use]
-pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
+pub(crate) fn chevron(hidden: bool, row: f32, face: CssPropertyWithConditionsVec, touch: bool) -> Dom {
     // The name is a KEY of the engine's words (`engine_words`): the accessibility tree says it in the window's language.
     let name = if hidden { KEY_SHOW } else { KEY_HIDE };
     let glyph = Dom::create_icon(AzString::from_const_str(if hidden {
@@ -80,17 +81,18 @@ pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
     } else {
         "expand_less"
     }));
-    // The glyph alone, no box, no edge and no ground of its own: it stands on the strip's leather in a
-    // column as wide as the sidebar's rail, so that it and the rail's icons share one centre line.
-    let column = glyph_column_px();
-    let mut face = Dom::create_div().with_child(glyph);
-    face.root.set_css(&format!(
-        "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-         box-sizing: border-box; width: {column}px; height: {row}px;"
-    ));
+    // The pill's face on the box that takes the press, the glyph centred in it.
+    #[allow(clippy::cast_precision_loss)] // a few px
+    let (width, height, glyph_px) = if touch {
+        (toggle_px(), crate::widgets::tabs::TOUCH_PILL_HEIGHT as f32, 24)
+    } else {
+        (CONTENT_TOGGLE_PX, CONTENT_TOGGLE_PX, 20)
+    };
+    let pad = ((row - height) / 2.0).max(0.0);
     let mut node = Dom::create_div()
+        .with_css_props(face)
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CONTENT_TOGGLE_CLASSES))
-        .with_child(face)
+        .with_child(glyph)
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::PushButton,
@@ -123,12 +125,10 @@ pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
             ]
             .into(),
         );
+    let (before, after) = if touch { (0.0, 0.0) } else { (END_GAP_BEFORE_PX, END_GAP_AFTER_PX) };
     node.root.set_css(&format!(
-        "display: flex; align-items: center; justify-content: flex-start; flex-shrink: 0; \
-         position: relative; width: {}px; height: {row}px; cursor: pointer; \
-         color: system:text; font-size: {}px;",
-        toggle_px(),
-        if crate::widgets::tabs::phone_build() { 24 } else { 20 },
+        "position: relative; box-sizing: border-box; width: {width}px; height: {height}px; font-size: {glyph_px}px; \
+         margin: {pad}px {after}px {pad}px {before}px; cursor: pointer;"
     ));
     node
 }
