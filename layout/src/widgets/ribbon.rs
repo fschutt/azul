@@ -1105,8 +1105,10 @@ fn theme_content(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
     CssPropertyWithConditionsVec::from_vec(v)
 }
 
-fn theme_group(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
-    let mut v = vec![
+/// A group has no border of its own: the line between two groups is a node of the band ([`group_separator`]), which can stop short of the
+/// band's top and foot.
+fn theme_group(_t: &RibbonTheme) -> CssPropertyWithConditionsVec {
+    let v = vec![
         Cond::simple(P::const_display(LayoutDisplay::Flex)),
         Cond::simple(P::const_flex_direction(LayoutFlexDirection::Column)),
         Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(0))),
@@ -1116,14 +1118,7 @@ fn theme_group(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_padding_top(LayoutPaddingTop::const_px(3))),
         Cond::simple(P::const_padding_left(LayoutPaddingLeft::const_px(2))),
         Cond::simple(P::const_padding_right(LayoutPaddingRight::const_px(2))),
-        Cond::simple(P::const_border_right_width(
-            LayoutBorderRightWidth::const_px(1),
-        )),
-        Cond::simple(P::const_border_right_style(StyleBorderRightStyle {
-            inner: BorderStyle::Solid,
-        })),
     ];
-    push_edge_color_both(&mut v, Edge::Right, t, |p| p.separator);
     CssPropertyWithConditionsVec::from_vec(v)
 }
 
@@ -1722,6 +1717,9 @@ static CLS_CONTENT: &[IdOrClass] = &[Class(AzString::from_const_str(
 ))];
 static CLS_GROUP: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-ribbon-group",
+))];
+static CLS_GROUP_SEPARATOR: &[IdOrClass] = &[Class(AzString::from_const_str(
+    "__azul-native-ribbon-group-separator",
 ))];
 static CLS_GROUP_ITEMS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-ribbon-group-items",
@@ -4719,6 +4717,9 @@ impl Ribbon {
                 leather_details(g);
             }
         }
+        if !matches!(mode, RibbonChromeMode::Mobile) {
+            group_doms = with_group_separators(group_doms);
+        }
         let mut content_style = style.resolved_content_style().into_library_owned_vec();
         // Groups wider than the room: the band scrolls, and its clipped ends fade out.
         if overflows && !has_location && !matches!(mode, RibbonChromeMode::Mobile) {
@@ -5139,6 +5140,30 @@ fn band_surface(leather: bool, style: &[Cond]) -> Option<(ColorU, ColorU)> {
     };
     let light = face(false).filter(|c| c.a == 255)?;
     Some((light, face(true).filter(|c| c.a == 255).unwrap_or(light)))
+}
+
+/// The line between two groups of the band: 1 px wide, from 6 px below the top of the tab content to 12 px above its bottom.
+fn group_separator() -> Dom {
+    Dom::create_div()
+        .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_GROUP_SEPARATOR))
+        .with_css("width: 1px; flex-shrink: 0; align-self: stretch; margin: 6px 0px 12px 0px; background: system:separator;")
+}
+
+/// `doms` with a [`group_separator`] between every two groups (a group, or a collapsed group's button): none before the first group, none
+/// after the last, none beside the location block that leads the groups.
+fn with_group_separators(doms: Vec<Dom>) -> Vec<Dom> {
+    let is_group = |dom: &Dom| dom.root.get_ids_and_classes().as_ref().iter().any(|c| c.as_class() == Some("__azul-native-ribbon-group"));
+    let mut out = Vec::with_capacity(doms.len() * 2);
+    let mut after_group = false;
+    for dom in doms {
+        let group = is_group(&dom);
+        if group && after_group {
+            out.push(group_separator());
+        }
+        after_group = group;
+        out.push(dom);
+    }
+    out
 }
 
 /// `groups` with a fade at each end of the band: `BAND_FADE_PX` of room before the first group and

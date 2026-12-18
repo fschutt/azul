@@ -1397,24 +1397,6 @@ pub(crate) fn strip_button() -> Vec<CssPropertyWithConditions> {
     v
 }
 
-/// The seam between two of the ribbon's groups, pressed into the leather:
-/// 1px of shade and 1px of light along a group's right edge (by night the
-/// shade deeper and the light fainter).
-fn seam(dark_line: ColorU, light_line: ColorU) -> StyleBackgroundContent {
-    let stops = alloc::vec![
-        stop_after(100, -2, ColorU::TRANSPARENT),
-        stop_after(100, -2, dark_line),
-        stop_after(100, -1, dark_line),
-        stop_after(100, -1, light_line),
-        stop_after(100, 0, light_line),
-    ];
-    StyleBackgroundContent::LinearGradient(LinearGradient {
-        direction: deg(90),
-        extend_mode: ExtendMode::Clamp,
-        stops: NormalizedLinearColorStopVec::from_vec(stops),
-    })
-}
-
 /// Words pressed into the leather (the group titles): a 1px highlight on
 /// the side away from the light (the sun at the top right), by night a
 /// shade toward it.
@@ -1457,8 +1439,8 @@ fn append_part(
 /// parts [`ribbon_style`] filled. Every command is bare on the leather (its
 /// icon or words alone, [`bare_command`]), 4px from the next and 3px between
 /// rows; a toggled one is recessed into the accent's frost; the
-/// gallery is a frosted panel; the groups are parted by seams and their
-/// titles pressed in. A disabled command takes [`quiet_command`] where the
+/// gallery is a frosted panel; the groups are parted by the band's
+/// separator lines. A disabled command takes [`quiet_command`] where the
 /// ribbon builds it.
 #[must_use]
 pub(crate) fn ribbon_leather_style(
@@ -1511,10 +1493,6 @@ pub(crate) fn ribbon_leather_style(
     // the frame of a group is what the ribbon's width estimate counts (`GROUP_FRAME_PX`, 5 px): a wider one
     // pushed the last group of a tab 2 px out of a 600 px window
     group.extend(decl::padding(0, 3, 0, 2));
-    group.extend(decl::themed_layers(
-        alloc::vec![seam(ColorU::new(40, 30, 15, 20), ColorU::new(255, 255, 255, 77))],
-        alloc::vec![seam(ColorU::new(0, 0, 0, 102), ColorU::new(255, 255, 255, 10))],
-    ));
     let resolved = s.resolved_group_style();
     append_part(&mut s.group_style, resolved, group);
     let resolved = s.resolved_group_label_style();
