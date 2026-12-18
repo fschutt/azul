@@ -3263,9 +3263,8 @@ fn build(sb: Sidebar) -> Dom {
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
                 &format!(
-                    "display: flex; flex-direction: column; align-items: {}; flex-grow: 1; flex-shrink: 1; \
-                     flex-basis: 0px; min-height: {}px; width: {group_w}px; overflow-y: auto; overflow-x: hidden; \
-                     scrollbar-width: none; padding: 4px 0px;",
+                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: {}px; \
+                     width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: 4px 0px;",
                     edge.align_start(),
                     // the tools take what the window has, but the navigation keeps room for two buttons
                     2.0 * ctx.slot_h()
@@ -3315,13 +3314,15 @@ fn build(sb: Sidebar) -> Dom {
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(foot)),
                 &format!(
-                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; \
+                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; margin-top: 8px; \
                      width: {group_w}px; padding: 0px 0px 6px 0px;",
                     edge.align_start()
                 ),
             )
             .with_ids_and_classes(classes(SIDEBAR_FOOT_CLASS, &[])),
         );
+        // the free height of the window is under the expand button, not over it
+        kids.push(styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-height: 0px;"));
         let swipe_on = ctx.on_event.is_some();
         let swipe = RefAny::new(SwipeRef {
             on_event: ctx.on_event,
