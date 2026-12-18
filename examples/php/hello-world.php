@@ -30,12 +30,13 @@ function layout(int $data): \Azul\Dom
 
     $label = \Azul\Dom::createPWithText((string) $counter);
 
-    $btn = \Azul\Button::create('Increase counter');
+    $btn = \Azul\Dom::createDiv();
+    $btn->addChild(\Azul\Dom::createPWithText('Increase counter'));
     $btn->onClick($data, $GLOBALS['azul_onclick_id']);
 
     $body = \Azul\Dom::createBody();
     $body->addChild($label);
-    $body->addChild($btn->dom());
+    $body->addChild($btn);
     return $body;
 }
 
