@@ -1698,3 +1698,26 @@ fn the_handles_grab_bar_paints_a_background_in_every_surface() {
         assert!(paints_a_background(grab), "{surface:?}: the grab bar's background parsed (it is the surface's ink)");
     }
 }
+
+fn flex_grow_of(dom: &Dom) -> Option<f32> {
+    dom.root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(p, _)| match p {
+            CssProperty::FlexGrow(v) => v.get_property().map(|g| g.inner.get()),
+            _ => None,
+        })
+        .last()
+}
+
+#[test]
+fn the_expand_button_of_the_rail_stands_under_the_tools_not_at_the_window_foot() {
+    for form in [FormFactor::Desktop, FormFactor::Phone] {
+        let dom = writer().with_form(form).with_state(SidebarState::Rail).dom();
+        let list = first(&dom, SIDEBAR_LIST_CLASS).expect("the navigation list");
+        assert_ne!(flex_grow_of(list), Some(1.0), "the list does not push the foot down ({form:?})");
+        let kids: Vec<&Dom> = dom.children.as_ref().iter().collect();
+        let foot = kids.iter().position(|k| has_class(k, SIDEBAR_FOOT_CLASS)).expect("the foot");
+        assert_eq!(flex_grow_of(kids[foot + 1]), Some(1.0), "the free height is under the foot ({form:?})");
+    }
+}
