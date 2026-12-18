@@ -507,6 +507,20 @@ impl LocalStore {
         self.root.join("blobs").join(shard(id)).join(id)
     }
 
+    /// The bytes of a file as they lie in the folder, with no check and no removal: a caller that judges the file itself (`cache store
+    /// --signer pool` refuses a file that does not match its hash) reads it this way.
+    pub fn raw_blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        if !valid_id(id) {
+            return Err(format!("{id:?} is not a blob id"));
+        }
+        let path = self.blob_path(id);
+        match fs::read(&path) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, &e)),
+        }
+    }
+
     fn written_path(&self) -> PathBuf {
         self.root.join("written")
     }

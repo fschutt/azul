@@ -206,6 +206,13 @@ fn parse(verb: Verb, args: &[String]) -> Result<Options, String> {
         }
         at += 1;
     }
+    if verb == Verb::Store {
+        if let Some(word) = o.signer.as_deref() {
+            if !matches!(word, "self" | "pool") {
+                return Err(format!("--signer {word}: self (the key of this machine, the default) or pool (any key of the pool list)"));
+            }
+        }
+    }
     Ok(o)
 }
 
@@ -265,10 +272,10 @@ struct Me {
 /// What a lookup of the database says about the entries of this machine's key.
 #[derive(Default)]
 struct Known {
-    /// Keys the database holds an entry of this signer for.
-    there: HashSet<String>,
-    /// Keys evicted at the capacity epoch in force.
-    evicted: HashSet<String>,
+    /// The (signer, key) pairs the database holds an entry for.
+    there: HashSet<(String, String)>,
+    /// The (signer, key) pairs evicted at the capacity epoch in force.
+    evicted: HashSet<(String, String)>,
 }
 
 struct Context<'a> {
@@ -278,6 +285,8 @@ struct Context<'a> {
     /// The longest file, in plain bytes, an entry may hold to be sent (`MOST_FILE_BYTES` or what `--max-file-bytes` lowered it to).
     max_file_bytes: u64,
     known: &'a Known,
+    /// `--signer pool`: an entry signed by any key of the pool list is judged here; otherwise only the key of this machine.
+    pool_signers: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -329,18 +338,30 @@ fn decide(entry: &Entry, ctx: &Context) -> Outcome {
     let Some(signer) = &entry.signer else {
         return Outcome::Skip("no signature (this machine had no signing key when it was made)".to_string());
     };
-    let Some(me) = ctx.me else {
-        return Outcome::Skip("this machine has no signing key (azci cache pool-key --create makes one)".to_string());
-    };
-    if signer.key_id != me.key_id {
-        return Outcome::Skip(format!("signed by the key {}, not by the key of this machine ({})", signer.key_id, me.key_id));
-    }
-    if let Err(why) = cache_trust::check_signature(entry, &entry.key, &me.keys) {
-        return Outcome::Skip(format!("the signature is no good: {why}"));
-    }
-    if let Some(pool) = ctx.pool {
-        if pool.key(&me.key_id).is_none() {
-            return Outcome::Skip(format!("the key of this machine ({}) is not in the pool list, so readers would refuse it", me.key_id));
+    if ctx.pool_signers {
+        let Some(pool) = ctx.pool else {
+            return Outcome::Refuse("the pool list of the database is not at hand, so the signer cannot be judged".to_string());
+        };
+        let Some(keys) = pool.key(&signer.key_id) else {
+            return Outcome::Refuse(format!("signed by the key {}, which is not in the pool list (serial {}), so readers would refuse it", signer.key_id, pool.epoch));
+        };
+        if let Err(why) = cache_trust::check_signature(entry, &entry.key, keys) {
+            return Outcome::Refuse(format!("the signature of the key {} is no good: {why}", signer.key_id));
+        }
+    } else {
+        let Some(me) = ctx.me else {
+            return Outcome::Skip("this machine has no signing key (azci cache pool-key --create makes one)".to_string());
+        };
+        if signer.key_id != me.key_id {
+            return Outcome::Skip(format!("signed by the key {}, not by the key of this machine ({}); --signer pool sends the entries of every key of the pool list", signer.key_id, me.key_id));
+        }
+        if let Err(why) = cache_trust::check_signature(entry, &entry.key, &me.keys) {
+            return Outcome::Skip(format!("the signature is no good: {why}"));
+        }
+        if let Some(pool) = ctx.pool {
+            if pool.key(&me.key_id).is_none() {
+                return Outcome::Skip(format!("the key of this machine ({}) is not in the pool list, so readers would refuse it", me.key_id));
+            }
         }
     }
     if entry.verified < ctx.least_verified {
@@ -352,10 +373,11 @@ fn decide(entry: &Entry, ctx: &Context) -> Outcome {
     if let Err(why) = within_limits(entry, ctx.max_file_bytes) {
         return Outcome::Skip(format!("over the limits of the schema: {why}"));
     }
-    if ctx.known.there.contains(&entry.key) {
+    let pair = (signer.key_id.clone(), entry.key.clone());
+    if ctx.known.there.contains(&pair) {
         return Outcome::There;
     }
-    if ctx.known.evicted.contains(&entry.key) {
+    if ctx.known.evicted.contains(&pair) {
         return Outcome::Refuse("evicted at this capacity; it is sent again when azci cache set-capacity raises the capacity".to_string());
     }
     Outcome::Send
@@ -365,6 +387,8 @@ fn decide(entry: &Entry, ctx: &Context) -> Outcome {
 #[derive(Debug, Clone)]
 struct Line {
     key: String,
+    /// The id of the key that signed the entry (empty without a signature).
+    signer: String,
     name: String,
     files: usize,
     /// The plain bytes of the files.
@@ -790,6 +814,24 @@ fn evict(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
     end_of_settings(sender, o.dry, out)
 }
 
+/// The newest pool list of the database, checked with the release key of this build; the list file of this machine when there is no database.
+fn live_pool(sender: &mut Sender, release: Option<&VerifyKeys>, local: &Path, out: Out) -> Result<Option<Pool>, String> {
+    let Some(release) = release else {
+        return Err("--signer pool judges the signers by the pool list, and this build has no release key to check it with".to_string());
+    };
+    if sender.db.is_none() {
+        return Ok(pool_at(local, Some(release)));
+    }
+    let rows = sender.ask("SELECT serial, text, sig FROM pool_lists ORDER BY serial DESC LIMIT 1", vec![])?;
+    let Some(row) = rows.first() else {
+        return Err("--signer pool: the database holds no pool list (azci cache set-pool-list stores one)".to_string());
+    };
+    let signature = azul_crypto::vectors::decode_hex(&row[2].text()).ok_or("the signature of the pool list in the database is no hex")?;
+    let pool = cache_trust::verify_pool_list(row[1].text().as_bytes(), &signature, release, 0)?;
+    out(&format!("pool list of the database: serial {}, {} signers, signed by the release key", pool.epoch, pool.ids().len()));
+    Ok(Some(pool))
+}
+
 /// `store`: the only command that sends entries.
 fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, String>, get: &dyn Fn(&str) -> Option<String>, release: Option<&VerifyKeys>, now: u64, out: Out) -> Result<u8, String> {
     let dir = match &o.from {
@@ -800,21 +842,32 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
     let local = LocalStore::open(&dir, u64::MAX / 2)?;
     let me = me_of(get)?;
     let pool_path = get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| cache_trust::default_pool_path(&dir));
-    let pool = pool_at(&pool_path, release);
+    let pool_signers = o.signer.as_deref() == Some("pool");
+    let pool = if pool_signers { live_pool(sender, release, &pool_path, out)? } else { pool_at(&pool_path, release) };
     if pool.is_none() {
         out("pool list: none was read here; entries are sent, and readers refuse them until the pool list names this machine's key");
     }
     let mut known = Known::default();
-    if let (Some(me), true) = (&me, sender.db.is_some()) {
-        for row in sender.ask("SELECT key FROM entries WHERE namespace = 'pool' AND signer = ?1", vec![Arg::text(&me.key_id)])? {
-            known.there.insert(row[0].text());
+    let mut ids: Vec<String> = Vec::new();
+    if pool_signers {
+        if let Some(pool) = &pool {
+            ids = pool.ids();
         }
+    } else if let Some(me) = &me {
+        ids.push(me.key_id.clone());
+    }
+    if sender.db.is_some() {
         let epoch = setting_number(settings_map, "capacity_epoch").max(1);
-        for row in sender.ask("SELECT key FROM evicted WHERE namespace = 'pool' AND signer = ?1 AND capacity_epoch = ?2", vec![Arg::text(&me.key_id), Arg::Int(epoch as i64)])? {
-            known.evicted.insert(row[0].text());
+        for id in &ids {
+            for row in sender.ask("SELECT key FROM entries WHERE namespace = 'pool' AND signer = ?1", vec![Arg::text(id)])? {
+                known.there.insert((id.clone(), row[0].text()));
+            }
+            for row in sender.ask("SELECT key FROM evicted WHERE namespace = 'pool' AND signer = ?1 AND capacity_epoch = ?2", vec![Arg::text(id), Arg::Int(epoch as i64)])? {
+                known.evicted.insert((id.clone(), row[0].text()));
+            }
         }
     }
-    let ctx = Context { me: me.as_ref(), pool: pool.as_ref(), least_verified: o.least_verified.unwrap_or(1), max_file_bytes: o.max_file_bytes.unwrap_or(MOST_FILE_BYTES), known: &known };
+    let ctx = Context { me: me.as_ref(), pool: pool.as_ref(), least_verified: o.least_verified.unwrap_or(1), max_file_bytes: o.max_file_bytes.unwrap_or(MOST_FILE_BYTES), known: &known, pool_signers };
     let locks = lock_counts(&o.lockfiles)?;
     let mut entries = local.read_entries();
     entries.sort_by(|a, b| (&a.crate_name, &a.version, &a.key).cmp(&(&b.crate_name, &b.version, &b.key)));
@@ -822,7 +875,7 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
     for entry in entries {
         let outcome = decide(&entry, &ctx);
         let bytes = entry.outputs.iter().map(|o| o.size).sum::<u64>();
-        plan.push((Line { key: entry.key.clone(), name: names_of(&entry), files: entry.outputs.len(), bytes, stored: None, outcome }, entry));
+        plan.push((Line { key: entry.key.clone(), signer: entry.signer.as_ref().map(|s| s.key_id.clone()).unwrap_or_default(), name: names_of(&entry), files: entry.outputs.len(), bytes, stored: None, outcome }, entry));
     }
 
     // the files of what is sent are read now, so that a file that is gone here is a skip and not a half upload
@@ -832,7 +885,8 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
         }
         let mut stored = 0u64;
         for output in &entry.outputs {
-            match local.blob(&output.blob) {
+            let read = if pool_signers { local.raw_blob(&output.blob) } else { local.blob(&output.blob) };
+            match read {
                 Ok(Some(data)) if blob_matches(&output.blob, &data) => {
                     // a dry run says what the database would keep: the parts are encoded here to count them
                     if o.dry {
@@ -844,6 +898,10 @@ fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, Strin
                             }
                         }
                     }
+                }
+                Ok(Some(_)) if pool_signers => {
+                    line.outcome = Outcome::Refuse(format!("the file {} does not match its hash {}", output.name, output.blob));
+                    break;
                 }
                 _ => {
                     line.outcome = Outcome::Skip(format!("the file {} is missing or damaged here", output.name));
@@ -933,7 +991,7 @@ fn show_plan(plan: &[(Line, Entry)], o: &Options, out: Out) {
     if o.json {
         let list: Vec<Value> = plan
             .iter()
-            .map(|(l, _)| json!({ "key": l.key, "entry": l.name, "action": l.word(), "files": l.files, "bytes": l.bytes, "stored": l.stored, "reason": l.reason() }))
+            .map(|(l, _)| json!({ "key": l.key, "signer": l.signer, "entry": l.name, "action": l.word(), "files": l.files, "bytes": l.bytes, "stored": l.stored, "reason": l.reason() }))
             .collect();
         out(&Value::Array(list).to_string());
         return;
@@ -947,7 +1005,8 @@ fn show_plan(plan: &[(Line, Entry)], o: &Options, out: Out) {
             Some(stored) => format!("{} plain, {} stored", size(line.bytes), size(stored)),
             None => size(line.bytes),
         };
-        out(&format!("  {:7} {} ({} files, {sizes}){why}", line.word(), line.name, line.files));
+        let by = if o.signer.as_deref() == Some("pool") { format!(" signed by {}", line.signer.chars().take(8).collect::<String>()) } else { String::new() };
+        out(&format!("  {:7} {} ({} files, {sizes}){by}{why}", line.word(), line.name, line.files));
     }
     if plan.len() > MOST_PLAN_LINES {
         out(&format!("  and {} more (--json lists all)", plan.len() - MOST_PLAN_LINES));

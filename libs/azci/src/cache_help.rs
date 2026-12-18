@@ -145,12 +145,13 @@ pub static COMMANDS: [Command; 20] = [
     Command {
         name: "store",
         sentence: "Sends the signed entries of this machine to the cache database; it is the only command that sends entries.",
-        usages: &["--url URL --token -", "--url URL --token - --dry", "--url URL --token - --from DIR", "--url URL --token - --lockfile PATH"],
+        usages: &["--url URL --token -", "--url URL --token - --dry", "--url URL --token - --from DIR", "--url URL --token - --lockfile PATH", "--url URL --token - --signer pool --dry"],
         positional: (0, 0),
         remote: true,
         flags: &[
             flag("--from", "DIR", "the cache folder to send from (default: the one of this machine)"),
             flag("--lockfile", "PATH", "a Cargo.lock whose crates are in use, so that the entries it names are evicted last; the flag can be given again for another file"),
+            flag("--signer", "WORD", "self (default) sends the entries of the key of this machine; pool sends the entries of every key of the pool list the database holds, after checking each signature and file here"),
             flag("--least-verified", "N", "send an entry only when compiling again gave the same files at least N times (default 1)"),
             flag("--max-file-bytes", "N", "leave out an entry that has a file over N bytes"),
             flag("--json", "", "print the plan as one JSON document"),

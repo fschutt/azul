@@ -285,7 +285,7 @@ fn every_entry_that_must_not_go_has_a_reason_that_says_why() {
     let known = Known::default();
     macro_rules! ctx {
         ($pool:expr, $least:expr) => {
-            Context { me: Some(&me), pool: $pool, least_verified: $least, max_file_bytes: MOST_FILE_BYTES, known: &known }
+            Context { me: Some(&me), pool: $pool, least_verified: $least, max_file_bytes: MOST_FILE_BYTES, known: &known, pool_signers: false }
         };
     }
     let good = m.keep(&spec("good"), None);
@@ -323,11 +323,11 @@ fn every_entry_that_must_not_go_has_a_reason_that_says_why() {
     let pool = Pool::new(1, 1, &[m.signing.verify_keys()]);
     assert_eq!(decide(&good, &ctx!(Some(&pool), 1)), Outcome::Send);
     // what the database knows
-    let there = Known { there: [good.key.clone()].into(), evicted: HashSet::new() };
-    assert_eq!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &there }), Outcome::There);
-    let evicted = Known { there: HashSet::new(), evicted: [good.key.clone()].into() };
-    assert!(matches!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &evicted }), Outcome::Refuse(_)));
-    assert!(matches!(decide(&good, &Context { me: None, pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &known }), Outcome::Skip(_)));
+    let there = Known { there: [(me.key_id.clone(), good.key.clone())].into(), evicted: HashSet::new() };
+    assert_eq!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &there, pool_signers: false }), Outcome::There);
+    let evicted = Known { there: HashSet::new(), evicted: [(me.key_id.clone(), good.key.clone())].into() };
+    assert!(matches!(decide(&good, &Context { me: Some(&me), pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &evicted, pool_signers: false }), Outcome::Refuse(_)));
+    assert!(matches!(decide(&good, &Context { me: None, pool: None, least_verified: 1, max_file_bytes: MOST_FILE_BYTES, known: &known, pool_signers: false }), Outcome::Skip(_)));
 }
 
 #[test]
@@ -762,6 +762,92 @@ fn a_pool_list_is_checked_with_the_release_key_and_a_lower_serial_is_refused() {
     assert_eq!(azul_crypto::vectors::decode_hex(&row.rows[0][2].text()).unwrap(), sig);
     // the same serial again is refused: a new list has a higher one
     assert!(run_with(Some(&release.verify_keys()), &[]).0.unwrap_err().contains("serial 3"));
+}
+
+/// A database that holds a pool list (serial 5, signed by a release key) naming the key of `m` and the key `member`; the release key.
+fn with_pool_list(fake: &Fake, m: &Machine, member: &Signing, name: &str) -> VerifyKeys {
+    let release = Signing::generate().unwrap();
+    let dir = folder(name);
+    let (text, sig) = make_pool_list(release.signing_keys(), 5, 100, &[m.signing.verify_keys(), member.verify_keys()]).unwrap();
+    let path = dir.join("pool-list");
+    fs::write(&path, &text).unwrap();
+    fs::write(cache_trust::signature_path(&path), &sig).unwrap();
+    let args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--token".into(), WRITE.into(), path.display().to_string()];
+    run_ending(Verb::SetPoolList, args, &m.home, Some(release.verify_keys())).0.unwrap();
+    release.verify_keys()
+}
+
+fn store_with(fake: &Fake, m: &Machine, release: &VerifyKeys, extra: &[&str]) -> (Result<u8, String>, Vec<String>) {
+    let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--token".into(), WRITE.into(), "--from".into(), m.dir.display().to_string()];
+    args.extend(extra.iter().map(|a| a.to_string()));
+    run_ending(Verb::Store, args, &m.home, Some(release.clone()))
+}
+
+#[test]
+fn signer_pool_sends_the_entries_of_every_key_of_the_pool_list() {
+    let (fake, m) = prepared("signer-pool");
+    let member = Signing::generate().unwrap();
+    let release = with_pool_list(&fake, &m, &member, "signer-pool-list");
+    let theirs = m.keep(&spec("serde"), Some(&member));
+    let mine = m.keep(&spec("rand"), None);
+    // by default only the key of this machine is sent
+    let (result, lines) = store_with(&fake, &m, &release, &["--dry"]);
+    result.unwrap();
+    assert!(has(&lines, "serde") && has(&lines, "skip") && has(&lines, "--signer pool sends the entries of every key of the pool list"), "{lines:?}");
+    assert!(has(&lines, "dry run: 1 entries"), "{lines:?}");
+    // with --signer pool both go, and the plan names the signer of each
+    let (result, lines) = store_with(&fake, &m, &release, &["--signer", "pool", "--dry"]);
+    result.unwrap();
+    assert!(has(&lines, "dry run: 2 entries"), "{lines:?}");
+    assert!(has(&lines, &format!("signed by {}", &member.key_id()[..8])), "{lines:?}");
+    assert!(has(&lines, "pool list of the database: serial 5, 2 signers"), "{lines:?}");
+    let (result, lines) = store_with(&fake, &m, &release, &["--signer", "pool"]);
+    result.unwrap();
+    assert!(has(&lines, "sent 2 entries"), "{lines:?}");
+    let rows = fake.db(WRITE).one("SELECT key, signer FROM entries ORDER BY crate", vec![]).unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|r| r[0].text() == theirs.key && r[1].text() == member.key_id()));
+    assert!(rows.iter().any(|r| r[0].text() == mine.key && r[1].text() == m.signing.key_id()));
+    // a second run finds both there
+    let (result, lines) = store_with(&fake, &m, &release, &["--signer", "pool", "--dry"]);
+    result.unwrap();
+    assert!(has(&lines, "dry run: 0 entries") && has(&lines, "2 are there"), "{lines:?}");
+    assert!(parse(Verb::Store, &["--signer".to_string(), "everyone".to_string()]).unwrap_err().contains("self (the key of this machine"));
+}
+
+#[test]
+fn signer_pool_refuses_a_key_off_the_list_and_a_file_that_is_not_its_hash() {
+    let (fake, m) = prepared("signer-pool-refuse");
+    let member = Signing::generate().unwrap();
+    let release = with_pool_list(&fake, &m, &member, "signer-pool-refuse-list");
+    let rogue = Signing::generate().unwrap();
+    m.keep(&spec("serde"), Some(&rogue));
+    let damaged = m.keep(&spec("rand"), Some(&member));
+    let blob = &damaged.outputs[0].blob;
+    let hex = blob.split_once('-').unwrap().1;
+    let path = m.dir.join(format!("v{}", crate::cache::FORMAT)).join("blobs").join(&hex[..2]).join(blob);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 0xff;
+    fs::write(&path, bytes).unwrap();
+    let ok = m.keep(&spec("log"), Some(&member));
+    let (result, lines) = store_with(&fake, &m, &release, &["--signer", "pool", "--dry"]);
+    result.unwrap();
+    assert!(has(&lines, "which is not in the pool list (serial 5)"), "{lines:?}");
+    assert!(has(&lines, "does not match its hash"), "{lines:?}");
+    assert!(has(&lines, "dry run: 1 entries") && has(&lines, "2 refused"), "{lines:?}");
+    let (result, _) = store_with(&fake, &m, &release, &["--signer", "pool"]);
+    result.unwrap();
+    let rows = fake.db(WRITE).one("SELECT key FROM entries", vec![]).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].text(), ok.key);
+    // a signature that does not belong to the entry is refused with the key it claims
+    let mut forged = m.keep(&spec("regex"), Some(&member));
+    let mut stolen = m.keep(&spec("cfg-if"), Some(&rogue)).signer.unwrap();
+    stolen.key_id = member.key_id().to_string();
+    forged.signer = Some(stolen);
+    m.local.put_entry(&forged.key, &forged).unwrap();
+    let (_, lines) = store_with(&fake, &m, &release, &["--signer", "pool", "--dry"]);
+    assert!(has(&lines, "the signature of the key") && has(&lines, "is no good"), "{lines:?}");
 }
 
 #[test]
