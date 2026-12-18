@@ -201,17 +201,21 @@ pub fn band_in_box(band: StatusBarBand, left: f32, right: f32) -> StatusBarBand 
     }
 }
 
+/// The CSS of the box [`padded`] puts round the frame: the padding, on the ground of the body, so that the strip under the content shows
+/// the page and not the window's clear color.
+fn padding_css((left, right, bottom): (f32, f32, f32)) -> String {
+    format!(
+        "display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; min-width: 0px; \
+         box-sizing: border-box; padding: 0px {right}px {bottom}px {left}px; background: system:window-background;"
+    )
+}
+
 /// The frame's CSS padding box around it, or none while there is nothing to keep clear of.
-fn padded(frame: Dom, (left, right, bottom): (f32, f32, f32)) -> Dom {
-    if left <= 0.0 && right <= 0.0 && bottom <= 0.0 {
+fn padded(frame: Dom, pads: (f32, f32, f32)) -> Dom {
+    if pads.0 <= 0.0 && pads.1 <= 0.0 && pads.2 <= 0.0 {
         return frame;
     }
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; min-width: 0px; \
-             box-sizing: border-box; padding: 0px {right}px {bottom}px {left}px;"
-        ))
-        .with_child(frame)
+    Dom::create_div().with_css(padding_css(pads)).with_child(frame)
 }
 
 /// `content` (the settings page, the backstage) kept clear of the system bars on a window that draws under them: a box padded by the

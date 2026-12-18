@@ -177,3 +177,10 @@ fn a_window_that_starts_on_a_simulated_phone_is_a_phones_and_any_other_is_left_a
     assert_eq!(on_a_phone.window_state.flags.system_bars.status, SystemBarMode::HiddenTransient);
     assert_eq!(on_a_phone.window_state.flags.display_preset, DisplayPreset::Pixel8, "the preset is the window's own");
 }
+
+#[test]
+fn the_padding_round_a_frame_is_on_the_ground_of_the_body() {
+    let css = padding_css((0.0, 0.0, 24.0));
+    assert!(css.contains("padding: 0px 0px 24px 0px;"), "{css}");
+    assert!(css.contains("background: system:window-background;"), "{css}");
+}
