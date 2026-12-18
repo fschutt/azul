@@ -789,10 +789,35 @@ struct ScrollAxes {
     /// `(valuator number, increment)` of the vertical axis.
     vert: Option<(i32, f64)>,
     horiz: Option<(i32, f64)>,
-    /// Device reports position deltas rather than detents, so its scrolls are
-    /// `TrackpadContinuous`. Seeded from the device name and latched the first
-    /// time the device reports a fraction of a detent.
-    continuous: bool,
+    source: ScrollSource,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum ScrollSource {
+    #[default]
+    Unknown,
+    Wheel,
+    Continuous,
+}
+
+impl ScrollSource {
+    fn from_device(name: &str, touch: bool, methods: Option<&[u8]>) -> Self {
+        if touch
+            || name.contains("touchpad")
+            || name.contains("trackpad")
+            || name.contains("glidepoint")
+        {
+            return Self::Continuous;
+        }
+        // libinput Scroll Method Enabled lists two-finger, edge and
+        // button scrolling. With all three off, wheel motion can still
+        // arrive in fractions of a detent (e.g. a Logitech M705).
+        match methods {
+            Some([0, 0, 0]) => Self::Wheel,
+            None if name.contains("mouse") => Self::Wheel,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// `ModN` bit masks for Alt, Super, and AltGr on the current keyboard (refreshed on `MappingNotify`).
@@ -1063,6 +1088,11 @@ fn init_xinput2(
         let prod_id_atom =
             (xlib.XInternAtom)(display, b"Device Product ID\0".as_ptr() as *const _, 0);
         let node_atom = (xlib.XInternAtom)(display, b"Device Node\0".as_ptr() as *const _, 0);
+        let scroll_method_atom = (xlib.XInternAtom)(
+            display,
+            b"libinput Scroll Method Enabled\0".as_ptr() as *const _,
+            1,
+        );
         let mut map = HashMap::new();
         let mut scroll: HashMap<c_int, ScrollAxes> = HashMap::new();
         let mut erasers: std::collections::HashSet<c_int> = std::collections::HashSet::new();
@@ -1251,13 +1281,14 @@ fn init_xinput2(
                     pads.insert(dev.deviceid, pad_axes);
                 }
                 if axes.vert.is_some() || axes.horiz.is_some() {
-                    // Detect touchpads by device name initially; fractional scroll detents also latch continuous mode.
-                    if !dev.name.is_null() {
-                        let name = CStr::from_ptr(dev.name).to_string_lossy().to_lowercase();
-                        axes.continuous = name.contains("touchpad")
-                            || name.contains("trackpad")
-                            || name.contains("glidepoint");
-                    }
+                    let methods = xi_get_property_bytes(
+                        xlib, &xi, display, dev.deviceid, scroll_method_atom,
+                    )
+                    .filter(|(_, format)| *format == 8)
+                    .map(|(bytes, _)| bytes);
+                    axes.source = ScrollSource::from_device(
+                        &dev_name, has_touch_class, methods.as_deref(),
+                    );
                     // Events report master `deviceid` but valuators belong to slave `sourceid`.
                     scroll.insert(dev.deviceid, axes);
                 }
@@ -1291,37 +1322,31 @@ unsafe fn decode_smooth_scroll(
     let axes = *win.scroll_valuators.get(&ev.sourceid)?;
     let vert = scroll_axis_delta(win, ev, axes.vert).unwrap_or(0.0);
     let horiz = scroll_axis_delta(win, ev, axes.horiz).unwrap_or(0.0);
-    let (dx, dy, continuous) = smooth_scroll_pixels(horiz, vert, axes.continuous)?;
-
-    // A device that ever reports a fraction of a detent is a continuous
-    // scroller; latch it so the classification does not flip back on the
-    // occasional whole-detent event.
-    if continuous && !axes.continuous {
-        if let Some(a) = win.scroll_valuators.get_mut(&ev.sourceid) {
-            a.continuous = true;
-        }
-    }
-
-    Some((dx, dy, continuous))
+    let source = &mut win.scroll_valuators.get_mut(&ev.sourceid)?.source;
+    smooth_scroll_pixels(horiz, vert, source)
 }
 
 /// Convert XI2 scroll valuator deltas (in detents) to pixel deltas and detect touchpad gestures.
 ///
-/// Fractional detents distinguish touchpads from discrete wheels; deltas are negated so up/left are positive.
+/// Only infer continuous input from fractions when the source is unknown.
 fn smooth_scroll_pixels(
     horiz_detents: f64,
     vert_detents: f64,
-    device_is_continuous: bool,
+    source: &mut ScrollSource,
 ) -> Option<(f32, f32, bool)> {
     if vert_detents == 0.0 && horiz_detents == 0.0 {
         return None;
     }
-    let fractional = vert_detents.fract().abs() > 1e-3 || horiz_detents.fract().abs() > 1e-3;
+    if matches!(source, ScrollSource::Unknown)
+        && (vert_detents.fract().abs() > 1e-3 || horiz_detents.fract().abs() > 1e-3)
+    {
+        *source = ScrollSource::Continuous;
+    }
     let px = f64::from(events::X11_SCROLL_TICK_PIXELS);
     Some((
         -(horiz_detents * px) as f32,
         -(vert_detents * px) as f32,
-        device_is_continuous || fractional,
+        matches!(source, ScrollSource::Continuous),
     ))
 }
 
@@ -8228,7 +8253,8 @@ mod map_and_configure_tests {
 #[cfg(test)]
 mod x11_seam_tests {
     use super::{
-        defines, is_grab_focus_change, smooth_scroll_pixels, x11_event_name, X11_WINDOW_EVENT_MASK,
+        defines, is_grab_focus_change, smooth_scroll_pixels, x11_event_name, ScrollSource,
+        X11_WINDOW_EVENT_MASK,
     };
 
     fn focus_event(
@@ -8308,41 +8334,67 @@ mod x11_seam_tests {
     /// Verify a discrete wheel detent (`+/-1`) produces a 20 px upward/downward scroll delta.
     #[test]
     fn one_wheel_detent_is_one_scroll_tick_upward() {
-        let (dx, dy, continuous) = smooth_scroll_pixels(0.0, 1.0, false).unwrap();
+        let mut source = ScrollSource::Unknown;
+        let (dx, dy, continuous) = smooth_scroll_pixels(0.0, 1.0, &mut source).unwrap();
         assert_eq!(dx, 0.0);
         assert_eq!(dy, -20.0);
         assert!(!continuous, "whole detents are a ratcheting wheel");
 
-        let (_, up, _) = smooth_scroll_pixels(0.0, -1.0, false).unwrap();
+        let (_, up, _) = smooth_scroll_pixels(0.0, -1.0, &mut source).unwrap();
         assert_eq!(up, 20.0);
 
-        let (left, _, _) = smooth_scroll_pixels(-1.0, 0.0, false).unwrap();
+        let (left, _, _) = smooth_scroll_pixels(-1.0, 0.0, &mut source).unwrap();
         assert_eq!(left, 20.0, "button 6 (left) = +1");
     }
 
-    /// Verify fractional XI2 scroll detents are classified as continuous touchpad deltas and preserve precision.
     #[test]
-    fn a_fractional_detent_is_a_touchpad_and_keeps_its_precision() {
-        let (_, dy, continuous) = smooth_scroll_pixels(0.0, 0.25, false).unwrap();
+    fn split_wheel_detents_keep_the_wheel_glide_and_full_distance() {
+        for mut source in [
+            ScrollSource::from_device("logitech m705", false, Some(&[0, 0, 0])),
+            ScrollSource::from_device("usb mouse", false, None),
+        ] {
+            let mut total = 0.0;
+            for _ in 0..8 {
+                let (_, dy, continuous) = smooth_scroll_pixels(0.0, 0.125, &mut source).unwrap();
+                assert!(!continuous);
+                total += dy;
+            }
+            assert_eq!(total, -20.0);
+            assert_eq!(
+                smooth_scroll_pixels(-0.125, -1.0, &mut source),
+                Some((2.5, 20.0, false))
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_input_keeps_fractional_precision_and_latches_continuous() {
+        let mut source = ScrollSource::from_device("mouse", false, Some(&[0, 0, 1]));
+        let (_, dy, continuous) = smooth_scroll_pixels(0.0, 0.25, &mut source).unwrap();
         assert_eq!(
             dy, -5.0,
             "a quarter detent is a quarter tick, not a whole one"
         );
         assert!(continuous);
+        assert!(smooth_scroll_pixels(0.0, 1.0, &mut source).unwrap().2);
     }
 
     /// Verify a latched continuous touchpad device stays continuous on occasional whole-detent events.
     #[test]
     fn a_latched_touchpad_stays_continuous_on_a_whole_detent() {
-        let (_, _, continuous) = smooth_scroll_pixels(0.0, 1.0, true).unwrap();
-        assert!(continuous);
+        for mut source in [
+            ScrollSource::from_device("touchpad", false, None),
+            ScrollSource::from_device("pointer", true, Some(&[0, 0, 0])),
+        ] {
+            assert!(smooth_scroll_pixels(0.0, 1.0, &mut source).unwrap().2);
+        }
     }
 
     /// Verify zero valuator movement produces no scroll delta.
     #[test]
     fn no_valuator_movement_is_no_scroll() {
-        assert!(smooth_scroll_pixels(0.0, 0.0, false).is_none());
-        assert!(smooth_scroll_pixels(0.0, 0.0, true).is_none());
+        assert!(smooth_scroll_pixels(0.0, 0.0, &mut ScrollSource::Unknown).is_none());
+        assert!(smooth_scroll_pixels(0.0, 0.0, &mut ScrollSource::Continuous).is_none());
     }
 }
 
