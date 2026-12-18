@@ -1,15 +1,14 @@
 //! The calls to GitHub that azci made in the last hour: a file for each hour of the clock in a folder, a line (milliseconds) for each
 //! call. The watches of ghwatch and the budget of the forge keep their hour in it.
 
-use std::{fs, io::Write, path::{Path, PathBuf}, thread, time::Duration};
+use std::{fs, io::Write, path::{Path, PathBuf}, time::Duration};
 
 use crate::job::{Job, Store};
 
 /// The length of the hour that a ledger counts, in milliseconds.
 pub const HOUR_MS: u64 = 3_600_000;
 const BUSY_MS: u64 = 5_000;
-const LOCK_TRIES: u32 = 50;
-const LOCK_PAUSE: Duration = Duration::from_millis(20);
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// The looks that were made in the last hour, in a folder: a file for each hour of the clock, a line (milliseconds) for each look. The
 /// global one is shared by all the watches of the store, the one of a watch is in its job folder.
@@ -84,15 +83,7 @@ impl Ledger {
     /// The lock of the folder, waited for up to a second. The system drops it with the process, so a holder that died leaves it free.
     fn lock(&self) -> Option<fs::File> {
         fs::create_dir_all(&self.dir).ok()?;
-        let path = self.dir.join("lock");
-        for _ in 0..LOCK_TRIES {
-            match crate::fsio::lock_file(&path) {
-                Ok(Some(file)) => return Some(file),
-                Ok(None) => thread::sleep(LOCK_PAUSE),
-                Err(_) => return None,
-            }
-        }
-        None
+        crate::fsio::lock_file_for(&self.dir.join("lock"), LOCK_WAIT).ok().flatten()
     }
 
     fn append(&self, now: u64) -> Result<(), String> {

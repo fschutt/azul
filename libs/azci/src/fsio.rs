@@ -4,6 +4,8 @@ use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, Instant
 
 /// The most seconds a process waits for a lock.
 const MOST_LOCK_WAIT_S: u64 = 10;
+/// The pause between two tries on a lock that another holder has.
+const LOCK_POLL: Duration = Duration::from_millis(10);
 
 fn name_of(file: &Path, fallback: &str) -> String {
     file.file_name().map_or_else(|| fallback.to_string(), |n| n.to_string_lossy().into_owned())
@@ -66,6 +68,22 @@ pub fn lock_file(path: &Path) -> Result<Option<fs::File>, String> {
     }
 }
 
+/// Takes the lock on the file at `path` like `lock_file`, and tries again every few milliseconds while another holder has it: `None`
+/// when `wait` is over. A holder that dropped its lock can still be seen for a moment: a child that is between fork and exec keeps
+/// the open file, and the lock with it, until the exec closes the file.
+pub fn lock_file_for(path: &Path, wait: Duration) -> Result<Option<fs::File>, String> {
+    let began = Instant::now();
+    loop {
+        if let Some(file) = lock_file(path)? {
+            return Ok(Some(file));
+        }
+        if began.elapsed() >= wait {
+            return Ok(None);
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
 /// Runs `work` while this process holds the lock `<file>.lock`. Processes of one node that read a counter, change it and write it
 /// take turns, so a change is counted once. The system drops the lock with the process, however it ends.
 pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -73,16 +91,8 @@ pub fn locked<T>(file: &Path, work: impl FnOnce() -> Result<T, String>) -> Resul
     if let Some(parent) = lock_path.parent() {
         crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let began = Instant::now();
-    let _held = loop {
-        if let Some(file) = lock_file(&lock_path)? {
-            break file;
-        }
-        if began.elapsed().as_secs() >= MOST_LOCK_WAIT_S {
-            return Err(format!("{}: held by another process for {MOST_LOCK_WAIT_S} s", lock_path.display()));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let wait = Duration::from_secs(MOST_LOCK_WAIT_S);
+    let _held = lock_file_for(&lock_path, wait)?.ok_or_else(|| format!("{}: held by another process for {MOST_LOCK_WAIT_S} s", lock_path.display()))?;
     work()
 }
 

@@ -78,7 +78,7 @@ fn a_list_of_looks_that_is_in_use_is_waited_for_and_the_look_is_refused() {
     assert_eq!(ledger.count(T0), 0, "the count stays 0 while the list is in use");
     drop(held);
     assert_eq!(ledger.take(T0, 5), Ok(1));
-    assert!(crate::fsio::lock_file(&lock).unwrap().is_some(), "the lock is released when the look is taken");
+    assert!(crate::fsio::lock_file_for(&lock, Duration::from_secs(5)).unwrap().is_some(), "the lock is released when the look is taken");
 }
 
 #[test]

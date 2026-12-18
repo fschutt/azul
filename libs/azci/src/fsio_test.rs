@@ -63,13 +63,51 @@ fn a_lock_on_a_file_has_one_holder_and_is_free_when_the_holder_drops_it() {
     assert!(first.is_some(), "the first call holds the lock");
     assert!(lock_file(&path).unwrap().is_none(), "a second call finds the lock held");
     drop(first);
-    let again = lock_file(&path).unwrap();
+    let again = lock_file_for(&path, Duration::from_secs(5)).unwrap();
     assert!(again.is_some(), "the lock is free after the holder drops it");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_stays_with_a_child_that_is_being_started_until_the_child_runs_its_program() {
+    use std::os::unix::process::CommandExt;
+    let dir = folder("lock-child");
+    let path = dir.join("child.lock");
+    let held = lock_file(&path).unwrap().unwrap();
+    let (mut told, mut tell) = std::io::pipe().unwrap();
+    let starter = std::thread::spawn(move || {
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the closure runs in the child ahead of the program and calls write and sleep only.
+        unsafe {
+            command.pre_exec(move || {
+                tell.write_all(b"x")?;
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(())
+            });
+        }
+        command.status().unwrap().success()
+    });
+    told.read_exact(&mut [0u8]).unwrap();
+    drop(held);
+    assert!(lock_file(&path).unwrap().is_none(), "the child that was started with the open file keeps the lock");
+    assert!(lock_file_for(&path, Duration::from_secs(5)).unwrap().is_some(), "the lock is free when the child runs its program");
+    assert!(starter.join().unwrap());
+}
+
+#[test]
+fn a_lock_that_stays_held_is_given_up_after_the_wait() {
+    let dir = folder("lock-wait");
+    let path = dir.join("held.lock");
+    let held = lock_file(&path).unwrap();
+    assert!(held.is_some());
+    let began = Instant::now();
+    assert!(lock_file_for(&path, Duration::from_millis(100)).unwrap().is_none());
+    assert!(began.elapsed() >= Duration::from_millis(100));
 }
 
 #[test]
