@@ -903,6 +903,9 @@ impl Titlebar {
             .with_ids_and_classes(IdOrClassVec::from_vec(container_classes))
             .with_css_props(container_style)
             .with_css(&chrome_text_cap());
+        if !look.container_css.is_empty() {
+            root.root.set_css(look.container_css);
+        }
 
         // Three blocks, not two. The buttons take one end; an EMPTY block of
         // the same flex claims the other; the title sits between them. Both
@@ -1416,6 +1419,8 @@ fn window_control(key: &str) -> azul_core::a11y::AccessibilityInfo {
 pub(crate) struct TitlebarLook {
     /// The bar.
     pub(crate) container: CssPropertyWithConditionsVec,
+    /// The bar's custom properties, as css (a material's tint), after its style; empty for most looks.
+    pub(crate) container_css: &'static str,
     /// The title block.
     pub(crate) title: CssPropertyWithConditionsVec,
     /// The minimize and maximize controls.
@@ -1481,6 +1486,7 @@ fn build_button_container(
 ) -> Dom {
     let look = TitlebarLook {
         container: CssPropertyWithConditionsVec::from_vec(Vec::new()),
+        container_css: "",
         title: CssPropertyWithConditionsVec::from_vec(Vec::new()),
         button: flat_control_hover(hover),
         close: flat_control_hover(close_hover),
@@ -4800,13 +4806,12 @@ mod titlebar_centring_tests {
 }
 
 /// The titlebar's two looks (W5b). Flat is the native bar. Flora is flora's
-/// window chrome (`.azul-titlebar`, docs-guide.css): a band of `--fl-ct`
-/// over `--fl-cb` with its night values, closed by a `--fl-bd5` line where
-/// the bar has one, the title in the chrome's light ink (stepping back when
-/// the window loses focus), window controls of the engine's own glyphs that
-/// wash under the pointer and a close control that turns red. A theme
-/// changes the paint, never the platform's metrics: the 28pt band, the
-/// centred `system:title:bold` title, the padding, the line's width, the drag
+/// window chrome: the leather of the tab strip, closed by a `--fl-bd5` line
+/// where the bar has one, the title in the chrome's ink at 13 px and weight
+/// 400 (stepping back when the window loses focus), window controls of the
+/// engine's own glyphs that wash under the pointer and a close control that
+/// turns red. A theme changes the paint, never the platform's metrics: the
+/// 28pt band, the centred title, the padding, the line's width, the drag
 /// region.
 #[cfg(test)]
 mod theme_tests {
@@ -4820,7 +4825,7 @@ mod theme_tests {
     };
 
     use super::*;
-    use crate::widgets::themes::{decl, flora, theme_checks as tc, OptionUiTheme, UiTheme};
+    use crate::widgets::themes::{flora, system_palette, theme_checks as tc, OptionUiTheme, UiTheme};
 
     const FLORA: &str = "__azul-theme-flora";
 
@@ -4848,10 +4853,8 @@ mod theme_tests {
         CssPropertyType::PaddingRight,
     ];
 
-    /// The title's metrics: the platform's font, size and centring.
-    const TITLE_METRICS: [CssPropertyType; 6] = [
-        CssPropertyType::FontSize,
-        CssPropertyType::FontFamily,
+    /// The title's metrics: the platform's centring and fit (its size and face are the chrome's in flora).
+    const TITLE_METRICS: [CssPropertyType; 4] = [
         CssPropertyType::MinWidth,
         CssPropertyType::TextAlign,
         CssPropertyType::WhiteSpace,
@@ -4980,9 +4983,9 @@ mod theme_tests {
             for (shape, dom) in shapes(&bar, UiTheme::Flora) {
                 assert!(tc::has_class(&dom, FLORA), "{name} {shape}: flora's marker");
                 assert!(tc::has_class(&dom, "csd-titlebar"), "{name} {shape}: still the bar");
-                for (dark, top, foot, line) in [
-                    (false, flora::LIGHT_CT, flora::LIGHT_CB, flora::LIGHT_BD5),
-                    (true, flora::DARK_CT, flora::DARK_CB, flora::DARK_BD5),
+                for (dark, base, ink, line) in [
+                    (false, crate::widgets::tabs::LEATHER_BASE.0, system_palette::TEXT, flora::LIGHT_BD5),
+                    (true, crate::widgets::tabs::LEATHER_BASE.1, flora::LIGHT_ON_ACC, flora::DARK_BD5),
                 ] {
                     if shape.starts_with("controls-only") {
                         // the controls laid over the corner of an app's own strip have no band of their own and take the window's ink
@@ -4996,12 +4999,17 @@ mod theme_tests {
                     }
                     assert_eq!(
                         tc::background(&dom, dark).map(|p| tc::bg_layers(&p)),
-                        Some(vec![decl::face(top, foot)]),
-                        "{name} {shape} dark={dark}: the chrome band"
+                        Some(vec![
+                            azul_css::props::style::StyleBackgroundContent::Color(base),
+                            azul_css::props::style::StyleBackgroundContent::Image(AzString::from_const_str(
+                                "azul-builtin:leather"
+                            )),
+                        ]),
+                        "{name} {shape} dark={dark}: the strip's leather"
                     );
                     assert_eq!(
                         tc::text_color(&dom, dark),
-                        Some(flora::CHROME_INK),
+                        Some(ink),
                         "{name} {shape} dark={dark}: the controls' glyphs are the chrome's ink"
                     );
                     let has_line = tc::resolve(&dom, CssPropertyType::BorderBottomWidth, dark, None)
@@ -5018,7 +5026,7 @@ mod theme_tests {
                     if let Some(title) = title_of(&dom) {
                         assert_eq!(
                             tc::text_color(title, dark),
-                            Some(flora::CHROME_INK),
+                            Some(ink),
                             "{name} {shape} dark={dark}: the title"
                         );
                         assert_eq!(
@@ -5029,12 +5037,33 @@ mod theme_tests {
                                 Some(PseudoStateType::Backdrop),
                             ),
                             Some(CssProperty::const_text_color(StyleTextColor {
-                                inner: flora::CHROME_INK_DIM,
+                                inner: system_palette::SECONDARY_TEXT,
                             })),
                             "{name} {shape} dark={dark}: an unfocused window's title steps back"
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_flora_title_is_13_px_weight_400_in_the_chrome_face_on_the_leather() {
+        use azul_css::props::basic::font::StyleFontWeight;
+        for (name, bar) in bars() {
+            let dom = bar.with_theme(UiTheme::Flora).dom();
+            let title = title_of(&dom).expect("a title");
+            for dark in [false, true] {
+                assert_eq!(
+                    tc::resolve(title, CssPropertyType::FontSize, dark, None),
+                    Some(CssProperty::const_font_size(StyleFontSize::const_px(13))),
+                    "{name} dark={dark}: 13 px"
+                );
+                assert_eq!(
+                    tc::resolve(title, CssPropertyType::FontWeight, dark, None),
+                    Some(CssProperty::font_weight(StyleFontWeight::NORMAL)),
+                    "{name} dark={dark}: weight 400"
+                );
             }
         }
     }
