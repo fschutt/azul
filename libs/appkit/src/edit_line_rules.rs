@@ -201,9 +201,12 @@ pub const fn search_metrics(phone: bool) -> Metrics {
 /// small line over the title. It keeps what a field needs (the caret's position, the text cursor, the growth).
 #[must_use]
 pub fn search_css(m: Metrics) -> String {
+    // one line of text, 1.2 em tall: the room over it is half of what the line leaves of the field's height
+    let pad_top = m.min_height_px.saturating_sub(m.font_px * 6 / 5) / 2;
     format!(
         "position: relative; cursor: text; box-sizing: border-box; min-height: {}px; min-width: 0px; flex-grow: 1; \
-         background: transparent; border: none; padding: 0px 2px; font-size: {}px; color: system:text; {SEARCH_FONT_CSS}",
+         background: transparent; border: none; padding: {pad_top}px 2px 0px 2px; line-height: 1.2; font-size: {}px; color: system:text; \
+         {SEARCH_FONT_CSS}",
         m.min_height_px, m.font_px
     )
 }
