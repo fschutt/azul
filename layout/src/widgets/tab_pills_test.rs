@@ -413,6 +413,34 @@ fn the_strip_listens_to_its_own_resize() {
 }
 
 #[test]
+fn the_selected_flora_pill_has_the_gold_edge_and_the_others_have_none_and_the_change_takes_420_ms() {
+    use crate::widgets::button::ButtonType;
+    use azul_css::props::{basic::color::ColorU, property::CssProperty, style::StyleBorderTopColor};
+    assert_eq!(super::PILL_FADE_MS, 420, "the time of the site's selected button");
+    // The top of the gold edge, by day and at night.
+    let gold = [ColorU::rgb(0xDC, 0xC1, 0x7C), ColorU::rgb(0xCD, 0xB2, 0x6C)];
+    let gold_top = |button_type: ButtonType| {
+        let css = super::pill_sized(UiTheme::Flora, button_type, &super::PILL_DESKTOP);
+        css.as_ref()
+            .iter()
+            .filter_map(|p| match &p.property {
+                CssProperty::BorderTopColor(v) => v.get_property().map(|StyleBorderTopColor { inner }| *inner),
+                _ => None,
+            })
+            .filter(|c| gold.contains(c))
+            .count()
+    };
+    assert!(gold_top(ButtonType::Primary) >= 2, "the selected pill has the gold edge, by day and at night");
+    assert_eq!(gold_top(ButtonType::Default), 0, "a pill that is not selected has none");
+    let css = super::pill_sized(UiTheme::Flora, ButtonType::Primary, &super::PILL_DESKTOP);
+    let edge_width = css.as_ref().iter().rev().find_map(|p| match &p.property {
+        CssProperty::BorderTopWidth(v) => v.get_property().map(|w| w.inner.number.get()),
+        _ => None,
+    });
+    assert_eq!(edge_width, Some(1.0), "a 1 px edge");
+}
+
+#[test]
 fn a_flora_pill_fades_its_face_together_and_its_label_steps_where_both_inks_read_whatever_it_changes_to() {
     use crate::widgets::{button::ButtonType, themes::flora::FloraButtonKind};
     use azul_css::props::property::CssProperty;
