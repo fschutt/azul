@@ -971,7 +971,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let _ = release::keep(&home, &envelope, &found, Some(&blob));
     let _ = std::fs::remove_file(&blob);
     // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
-    let restarted = if crate::update::running_here(store) == 0 { listener::restart_if_installed(store, None) } else { None };
+    let restarted = if crate::update::running_here(store) == 0 { listener::restart_after_update(store, &exe) } else { None };
     if json_out {
         crate::say(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}).to_string());
     } else {

@@ -176,6 +176,41 @@ fn remove_takes_the_unit_and_the_file_of_the_listener_away() {
 }
 
 #[test]
+fn the_program_of_a_unit_is_the_file_the_caller_names() {
+    let installed = exe();
+    let replaced = PathBuf::from("/home/me/.local/bin/azci.prev");
+    assert_eq!(program_of(Some(&installed), Ok(replaced.clone())).unwrap(), installed);
+    assert_eq!(program_of(None, Ok(replaced.clone())).unwrap(), replaced);
+    let broken = std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+    assert_eq!(program_of(None, Err(broken)).unwrap_err(), "no such file");
+    let broken = std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+    assert_eq!(program_of(Some(&installed), Err(broken)).unwrap(), installed);
+}
+
+#[test]
+fn a_restart_after_update_writes_the_unit_with_the_installed_file() {
+    let dir = scratch("listener-restart");
+    let (store, home) = (store_at(&dir), Home::at(dir.join("mesh")));
+    let mut run = |_: &[String]| Ok(());
+    let mut ask = |_: &[String]| Err("none".to_string());
+    let env = env(Manager::Systemd, &dir, &store, &home);
+    let node_dir = Path::new("/home/me/.azlin/ci");
+    // a machine whose unit file is missing has nothing to start again
+    let installed = unit_of(&exe(), &store, node_dir);
+    assert_eq!(restart_unit(&env, &installed, None, &mut run, &mut ask).unwrap(), None);
+    // the listener of the old program runs from azci.prev
+    let old = unit_of(Path::new("/home/me/.local/bin/azci.prev"), &store, node_dir);
+    let file = install(&env, &old, &mut run, &mut ask).unwrap().file.unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("ExecStart=/home/me/.local/bin/azci.prev __serve\n"));
+    // the restart that follows the update names the installed file
+    let program = program_of(Some(&exe()), Ok(PathBuf::from("/home/me/.local/bin/azci.prev"))).unwrap();
+    let line = restart_unit(&env, &unit_of(&program, &store, node_dir), None, &mut run, &mut ask).unwrap().unwrap();
+    assert!(line.starts_with("the listener was started again on UDP port "), "{line}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("ExecStart=/home/me/.local/bin/azci __serve\n") && !text.contains("azci.prev"), "{text}");
+}
+
+#[test]
 fn the_status_line_says_installed_running_waiting_or_not_installed() {
     let dir = scratch("listener-state");
     let (store, home) = (store_at(&dir), Home::at(dir.join("mesh")));

@@ -250,13 +250,27 @@ fn manager_here() -> Option<Manager> {
     service::manager_here()
 }
 
+/// The program a unit runs: the file the caller names, else the file that runs now. `update` names the file it replaced,
+/// because the process that replaced it reaches that file as `azci.prev` from then on.
+fn program_of(named: Option<&Path>, running: std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+    match named {
+        Some(path) => Ok(path.to_path_buf()),
+        None => running.map_err(|e| e.to_string()),
+    }
+}
+
 /// The listener of this machine: what it is made of, and then what the caller does with it.
 fn with_here<T>(store: &Store, what: impl FnOnce(&Env, &Unit) -> Result<T, String>) -> Result<T, String> {
+    with_program(store, None, what)
+}
+
+/// The listener of this machine as the program `named` runs it, or as the file that runs now when `named` is `None`.
+fn with_program<T>(store: &Store, named: Option<&Path>, what: impl FnOnce(&Env, &Unit) -> Result<T, String>) -> Result<T, String> {
     let manager = manager_here().ok_or("no service manager here, or AZCI_SERVICE=off")?;
     let home = Home::open()?;
     let user_home = user_home()?;
     let user = user_name();
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = program_of(named, std::env::current_exe())?;
     let node_dir = crate::nodehome::node_dir()?;
     let unit = unit_of(&exe, store, &node_dir);
     let env = Env { manager, user_home: &user_home, store, home: &home, user: user.as_deref() };
@@ -388,21 +402,31 @@ pub fn firewall_json(store: &Store) -> Option<serde_json::Value> {
 /// brought to the port the listener has now (`set port`); without one the firewall is left as it is (`update`).
 pub fn restart_if_installed(store: &Store, firewall: Option<Mode>) -> Option<String> {
     manager_here()?;
-    with_here(store, |env, unit| {
-        if !service::is_installed(env.manager, env.user_home, unit, &mut service::ask_for_real) {
-            return Ok(None);
+    with_here(store, |env, unit| restart_unit(env, unit, firewall, &mut service::run_for_real, &mut service::ask_for_real))
+        .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
+}
+
+/// Starts the listener again after `update` replaced the file `program`; the unit then runs that file by its own name.
+pub fn restart_after_update(store: &Store, program: &Path) -> Option<String> {
+    manager_here()?;
+    with_program(store, Some(program), |env, unit| restart_unit(env, unit, None, &mut service::run_for_real, &mut service::ask_for_real))
+        .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
+}
+
+/// Writes the unit again and starts it when the machine has one; the line to print, or `None` when no listener is installed.
+fn restart_unit(env: &Env, unit: &Unit, firewall: Option<Mode>, run: Run, ask: Ask) -> Result<Option<String>, String> {
+    if !service::is_installed(env.manager, env.user_home, unit, ask) {
+        return Ok(None);
+    }
+    let mut done = install(env, unit, run, ask)?;
+    let mut text = format!("the listener was started again on UDP port {}", done.port);
+    if let Some(mode) = firewall {
+        with_firewall(env, unit, &mut done, mode);
+        for line in done.firewall.iter().flat_map(|r| &r.lines) {
+            text.push_str(&format!("\nNext: {line}"));
         }
-        let mut done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
-        let mut text = format!("the listener was started again on UDP port {}", done.port);
-        if let Some(mode) = firewall {
-            with_firewall(env, unit, &mut done, mode);
-            for line in done.firewall.iter().flat_map(|r| &r.lines) {
-                text.push_str(&format!("\nNext: {line}"));
-            }
-        }
-        Ok(Some(text))
-    })
-    .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
+    }
+    Ok(Some(text))
 }
 
 #[cfg(test)]
