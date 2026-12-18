@@ -8134,6 +8134,7 @@ pub(crate) fn titlebar_look(
     use super::decl;
     type P = CssPropertyWithConditions;
 
+    use super::system_palette::{ACCENT, TEXT};
     let band = decl::themed_layers(
         vec![decl::face(LIGHT_CT, LIGHT_CB)],
         vec![decl::face(DARK_CT, DARK_CB)],
@@ -8155,13 +8156,27 @@ pub(crate) fn titlebar_look(
         ),
     ];
 
-    let mut button = Vec::new();
+    // A control: the engine's own glyph at 16 px, centred in a cell of 46 x 32 px, in the text's colour at rest and
+    // the accent under the pointer.
+    let cell = || {
+        let mut v = vec![
+            P::simple(CssProperty::const_width(LayoutWidth::const_px(46))),
+            P::simple(CssProperty::const_height(LayoutHeight::const_px(32))),
+            decl::font_size(crate::widgets::titlebar::CONTROL_GLYPH_PX),
+            P::simple(decl::ink(TEXT)),
+        ];
+        v.extend(decl::hover_ink(ACCENT, ACCENT));
+        v
+    };
+    let mut button = cell();
     button.extend(decl::hover_fill(CHROME_HOVER, CHROME_HOVER));
     button.extend(decl::active_fill(LIGHT_CB, DARK_CB));
 
-    let mut close = Vec::new();
-    close.extend(decl::hover_fill(STONE_CLAY.stone, STONE_CLAY.stone));
-    close.extend(decl::hover_ink(LIGHT_ON_ACC, LIGHT_ON_ACC));
+    // Close under the pointer is white on red, as the platforms draw it.
+    let close_red = ColorU::rgb(0xC4, 0x2B, 0x1C);
+    let mut close = cell();
+    close.extend(decl::hover_fill(close_red, close_red));
+    close.extend(decl::hover_ink(ColorU::WHITE, ColorU::WHITE));
     close.extend(decl::active_fill(STONE_CLAY.deep, STONE_CLAY.deep));
 
     crate::widgets::titlebar::TitlebarLook {
@@ -8170,6 +8185,11 @@ pub(crate) fn titlebar_look(
         button: CssPropertyWithConditionsVec::from_vec(button),
         close: CssPropertyWithConditionsVec::from_vec(close),
         marker: Some(super::style_kit::FLORA_CLASS),
+        builtin_glyphs: true,
+        maximize_glyph: CssPropertyWithConditionsVec::from_vec(vec![
+            decl::font_size(crate::widgets::titlebar::CONTROL_GLYPH_PX),
+            P::simple(decl::ink(TEXT)),
+        ]),
     }
 }
 

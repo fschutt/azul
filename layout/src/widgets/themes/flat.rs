@@ -4632,6 +4632,8 @@ pub(crate) fn titlebar_look(
         button: flat_control_hover(bar.button_hover_color),
         close: flat_control_hover(bar.close_hover_color),
         marker: None,
+        builtin_glyphs: false,
+        maximize_glyph: CssPropertyWithConditionsVec::from_const_slice(&[]),
     }
 }
 

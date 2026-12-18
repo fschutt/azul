@@ -1424,6 +1424,12 @@ pub(crate) struct TitlebarLook {
     pub(crate) close: CssPropertyWithConditionsVec,
     /// The theme marker class on the bar, if the look has one.
     pub(crate) marker: Option<&'static str>,
+    /// Whether the controls draw the engine's own glyphs (`minimize`, `maximize`, `restore`, `close`) at
+    /// [`CONTROL_GLYPH_PX`] and no desktop theme's, so that the three stand at one size and one stroke weight.
+    pub(crate) builtin_glyphs: bool,
+    /// The style of the maximize control's glyph, which lives in a view of its own and so takes nothing from the
+    /// control around it.
+    pub(crate) maximize_glyph: CssPropertyWithConditionsVec,
 }
 
 impl TitlebarLook {
@@ -1479,8 +1485,22 @@ fn build_button_container(
         button: flat_control_hover(hover),
         close: flat_control_hover(close_hover),
         marker: None,
+        builtin_glyphs: false,
+        maximize_glyph: CssPropertyWithConditionsVec::from_const_slice(&[]),
     };
     button_container_painted(buttons, &look, fills_its_side)
+}
+
+/// A control's structure in every look: its glyph centred in it, as the platform's `.csd-button` rule has it. A look adds its paint
+/// and its size.
+fn control_style(paint: &CssPropertyWithConditionsVec) -> CssPropertyWithConditionsVec {
+    let mut v = vec![
+        CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
+        CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
+        CssPropertyWithConditions::simple(CssProperty::const_justify_content(LayoutJustifyContent::Center)),
+    ];
+    v.extend(paint.as_ref().iter().cloned());
+    CssPropertyWithConditionsVec::from_vec(v)
 }
 
 /// The `.csd-buttons` container with the close/min/max button DOM nodes,
@@ -1509,8 +1529,12 @@ fn button_container_painted(
         children.push(
             Dom::create_div()
                 .with_ids_and_classes(classes)
-                .with_css_props(look.button.clone())
-                .with_child(Dom::create_icon("system:window-minimize,minimize"))
+                .with_css_props(control_style(&look.button))
+                .with_child(Dom::create_icon(if look.builtin_glyphs {
+                    "minimize"
+                } else {
+                    "system:window-minimize,minimize"
+                }))
                 .with_accessibility_assign(window_control("azul-csd-minimize"))
                 .with_callbacks(
                     vec![CoreCallbackData {
@@ -1535,12 +1559,20 @@ fn button_container_painted(
         children.push(
             Dom::create_div()
                 .with_ids_and_classes(classes)
-                .with_css_props(look.button.clone())
-                .with_child(maximize_icon_view(
-                    AzString::from_const_str("system:window-maximize,maximize"),
-                    AzString::from_const_str("system:window-restore,restore"),
-                    CssPropertyWithConditionsVec::from_const_slice(&[]),
-                ))
+                .with_css_props(control_style(&look.button))
+                .with_child(if look.builtin_glyphs {
+                    maximize_icon_view(
+                        AzString::from_const_str("maximize"),
+                        AzString::from_const_str("restore"),
+                        look.maximize_glyph.clone(),
+                    )
+                } else {
+                    maximize_icon_view(
+                        AzString::from_const_str("system:window-maximize,maximize"),
+                        AzString::from_const_str("system:window-restore,restore"),
+                        CssPropertyWithConditionsVec::from_const_slice(&[]),
+                    )
+                })
                 .with_accessibility_assign(window_control("azul-csd-maximize-restore"))
                 .with_callbacks(
                     vec![CoreCallbackData {
@@ -1565,10 +1597,12 @@ fn button_container_painted(
         children.push(
             Dom::create_div()
                 .with_ids_and_classes(classes)
-                .with_css_props(look.close.clone())
-                .with_child(Dom::create_icon(
-                    "system:titlebar-close,system:window-close,close",
-                ))
+                .with_css_props(control_style(&look.close))
+                .with_child(Dom::create_icon(if look.builtin_glyphs {
+                    "close"
+                } else {
+                    "system:titlebar-close,system:window-close,close"
+                }))
                 .with_accessibility_assign(window_control("azul-csd-close"))
                 .with_callbacks(
                     vec![CoreCallbackData {
@@ -3783,6 +3817,57 @@ mod autotest_generated {
         }
     }
 
+    #[test]
+    fn under_flora_the_three_controls_are_the_builtin_glyphs_in_cells_of_46_by_32() {
+        use azul_core::window::WindowFrame;
+        use azul_css::props::{
+            layout::{LayoutHeight, LayoutWidth},
+            property::CssProperty,
+        };
+        use crate::widgets::themes::UiTheme;
+
+        let dom = tb("x")
+            .with_theme(UiTheme::Flora)
+            .dom_with_buttons(&TitlebarButtons::default(), TitlebarButtonSide::Right);
+        let kids = buttons_node(&dom).expect("the controls").children.as_ref();
+        assert_eq!(kids.len(), 3);
+        let px = |node: &Dom, pick: fn(&CssProperty) -> Option<f32>| {
+            node.root.style.iter_inline_properties().filter_map(|(p, _)| pick(p)).last()
+        };
+        for (node, id, glyph) in [
+            (&kids[0], "csd-button-minimize", "minimize"),
+            (&kids[2], "csd-button-close", "close"),
+        ] {
+            assert_eq!(ids(node), vec![id]);
+            assert_eq!(icon_of(&node.children.as_ref()[0]), Some(glyph), "{id}: the built-in glyph alone");
+        }
+        for node in kids {
+            let width = px(node, |p| match p {
+                CssProperty::Width(v) => match v.get_property() {
+                    Some(LayoutWidth::Px(w)) => Some(w.number.get()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let height = px(node, |p| match p {
+                CssProperty::Height(v) => match v.get_property() {
+                    Some(LayoutHeight::Px(h)) => Some(h.number.get()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            assert_eq!((width, height), (Some(46.0), Some(32.0)), "every control is a cell of 46 x 32");
+        }
+        assert_eq!(
+            super::glyph_drawn_by_view(&kids[1].children.as_ref()[0], WindowFrame::Normal).as_deref(),
+            Some("maximize")
+        );
+        assert_eq!(
+            super::glyph_drawn_by_view(&kids[1].children.as_ref()[0], WindowFrame::Maximized).as_deref(),
+            Some("restore")
+        );
+    }
+
     /// Runs the titlebar's maximize view under `frame` and returns the spec.
     fn maximize_glyph_under(frame: azul_core::window::WindowFrame) -> String {
         let container = build_button_container(
@@ -4718,10 +4803,11 @@ mod titlebar_centring_tests {
 /// window chrome (`.azul-titlebar`, docs-guide.css): a band of `--fl-ct`
 /// over `--fl-cb` with its night values, closed by a `--fl-bd5` line where
 /// the bar has one, the title in the chrome's light ink (stepping back when
-/// the window loses focus), window controls that wash under the pointer and
-/// a close control that turns to the clay stone. A theme changes the paint,
-/// never the platform's metrics: the 28pt band, the centred
-/// `system:title:bold` title, the padding, the line's width, the drag region.
+/// the window loses focus), window controls of the engine's own glyphs that
+/// wash under the pointer and a close control that turns red. A theme
+/// changes the paint, never the platform's metrics: the 28pt band, the
+/// centred `system:title:bold` title, the padding, the line's width, the drag
+/// region.
 #[cfg(test)]
 mod theme_tests {
     use alloc::{string::String, vec::Vec};
@@ -4954,7 +5040,7 @@ mod theme_tests {
     }
 
     #[test]
-    fn flora_window_controls_wash_under_the_pointer_and_close_turns_to_clay() {
+    fn flora_window_controls_wash_under_the_pointer_and_close_turns_red() {
         let bar = Titlebar::from_system_style_csd("Title".into(), &defaults::gnome_adwaita_light())
             .with_theme(UiTheme::Flora);
         for dom in [
@@ -4972,8 +5058,8 @@ mod theme_tests {
                 let close = control(&dom, "csd-button-close");
                 assert_eq!(
                     hover_fill(close, dark),
-                    Some(flora::STONE_CLAY.stone),
-                    "dark={dark}: close turns to the clay stone"
+                    Some(ColorU::rgb(0xC4, 0x2B, 0x1C)),
+                    "dark={dark}: close turns red, as the platforms draw it"
                 );
                 assert_eq!(
                     tc::resolve(
@@ -4983,9 +5069,9 @@ mod theme_tests {
                         Some(PseudoStateType::Hover),
                     ),
                     Some(CssProperty::const_text_color(StyleTextColor {
-                        inner: flora::LIGHT_ON_ACC,
+                        inner: ColorU::WHITE,
                     })),
-                    "dark={dark}: its glyph in the stone's ink"
+                    "dark={dark}: its glyph white"
                 );
             }
             tc::assert_theme_invariants("flora titlebar", &dom);
