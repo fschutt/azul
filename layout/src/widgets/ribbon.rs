@@ -1729,12 +1729,6 @@ static CLS_GROUP_ITEMS: &[IdOrClass] = &[Class(AzString::from_const_str(
 static CLS_GROUP_FOOTER: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-ribbon-group-footer",
 ))];
-static CLS_GROUP_LABEL: &[IdOrClass] = &[Class(AzString::from_const_str(
-    "__azul-native-ribbon-group-label",
-))];
-static CLS_FOOTER_SPACER: &[IdOrClass] = &[Class(AzString::from_const_str(
-    "__azul-native-ribbon-footer-spacer",
-))];
 static CLS_COLUMN: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-ribbon-column",
 ))];
@@ -6205,26 +6199,10 @@ fn group_dom(
         .with_css_props(s.resolved_group_items_style())
         .with_children(DomVec::from_vec(item_doms));
 
-    let has_launcher = launcher.is_some();
-    let mut footer_children: Vec<Dom> = Vec::with_capacity(3);
-    if has_launcher {
-        // Balances the launcher's width so the caption stays centered.
-        footer_children.push(
-            Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_FOOTER_SPACER))
-                .with_css_props(s.resolved_footer_spacer_style()),
-        );
-    }
-    footer_children.push(
-        crate::widgets::widget_p_chrome()
-            .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_GROUP_LABEL))
-            .with_css_props(s.resolved_group_label_style())
-            .with_children(DomVec::from_vec(vec![
-                Dom::create_text_do_not_use_without_block_level_wrapper(label),
-            ])),
-    );
-    if let Some(l) = launcher.into_option() {
-        footer_children.push(styled_button(
+    // A group has no caption: its label is its accessible name. Only a group with a launcher has a footer, and the launcher stands at its
+    // right end.
+    let footer = launcher.into_option().map(|l| {
+        let launcher_button = styled_button(
             AzString::from_const_str("south_east"),
             AzString::from_const_str(""),
             AzString::from_const_str(""),
@@ -6236,12 +6214,15 @@ fn group_dom(
             AzString::from_const_str(""),
             AzString::from_const_str("More options"),
             OptionUiTheme::Some(theme),
-        ).dom());
-    }
-    let footer = Dom::create_div()
-        .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_GROUP_FOOTER))
-        .with_css_props(s.resolved_group_footer_style())
-        .with_children(DomVec::from_vec(footer_children));
+        )
+        .dom();
+        Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_GROUP_FOOTER))
+            .with_css_props(s.resolved_group_footer_style())
+            .with_children(DomVec::from_vec(vec![Dom::create_div()
+                .with_css("display: flex; flex-direction: row; justify-content: flex-end; flex-grow: 1;")
+                .with_child(launcher_button)]))
+    });
 
     let group_style = if fills_space {
         merged_style(
@@ -6255,7 +6236,8 @@ fn group_dom(
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_GROUP))
         .with_css_props(group_style)
-        .with_children(DomVec::from_vec(vec![items_row, footer]))
+        .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Grouping))
+        .with_children(DomVec::from_vec(core::iter::once(items_row).chain(footer).collect()))
 }
 
 /// The cells the in-ribbon strip shows: the row of `visible` cells holding
@@ -6562,8 +6544,6 @@ const SPLIT_SMALL_ARROW_PX: f32 = 14.0;
 const ARROW_PX: f32 = 14.0;
 /// A button label's font size (`theme_large_label`, `theme_small_label`).
 const LABEL_FONT_PX: f32 = 12.0;
-/// A group caption's font size (`theme_group_label`).
-const CAPTION_FONT_PX: f32 = 11.0;
 /// A drop-down box's font size (the drop-down widget's own).
 const DROP_DOWN_FONT_PX: f32 = 13.0;
 /// What a drop-down box puts around its longest choice: its padding, its
@@ -6664,20 +6644,6 @@ const fn advance_milli_em(c: char) -> u32 {
 fn text_px(text: &str, font_px: f32) -> f32 {
     let milli: u64 = text.chars().map(|c| u64::from(advance_milli_em(c))).sum();
     milli as f32 / 1000.0 * font_px * TEXT_WIDTH_FACTOR
-}
-
-/// The tracking of a group caption in flora's capitals
-/// (`themes::flora::CAPS_TITLE`), in em.
-const CAPTION_CAPS_TRACKING_EM: f32 = 0.12;
-
-/// A group caption's width in the wider of the two looks, flora's capitals:
-/// every letter its capital's advance, tracked by
-/// [`CAPTION_CAPS_TRACKING_EM`]. Capitals are never narrower than flat's
-/// mixed case, so one measure still serves both looks.
-fn caption_px(caption: &str) -> f32 {
-    let capitals: String = caption.chars().flat_map(char::to_uppercase).collect();
-    let tracking = caption.chars().count() as f32 * CAPTION_CAPS_TRACKING_EM * CAPTION_FONT_PX;
-    text_px(&capitals, CAPTION_FONT_PX) + tracking
 }
 
 /// A button label's width.
@@ -6938,7 +6904,7 @@ fn items_px(items: &[RibbonItem], fit: Fit) -> f32 {
 }
 
 /// A group across at `scale`, its padding and its separator included: its
-/// item row or its caption, whichever is wider - a group that fills the
+/// item row or its launcher, whichever is wider - a group that fills the
 /// space no narrower than its floor - or its one button, collapsed.
 fn group_px(group: &RibbonGroup, scale: GroupScale) -> f32 {
     if scale.size == GroupSize::Collapsed {
@@ -6955,8 +6921,7 @@ fn group_px(group: &RibbonGroup, scale: GroupScale) -> f32 {
     } else {
         0.0
     };
-    let caption = caption_px(group.label.as_str()) + launcher;
-    let width = GROUP_FRAME_PX + items.max(caption);
+    let width = GROUP_FRAME_PX + items.max(launcher);
     if group.fills_space {
         width.max(FILL_GROUP_MIN_PX)
     } else {
@@ -8225,12 +8190,12 @@ mod tests {
         )
     }
 
-    /// `(items row, footer)` of the `n`-th rendered group.
-    fn group_parts(content: &Dom, n: usize) -> (&Dom, &Dom) {
+    /// `(items row, footer)` of the `n`-th rendered group: only a group with a launcher has a footer.
+    fn group_parts(content: &Dom, n: usize) -> (&Dom, Option<&Dom>) {
         let group = &content.children.as_ref()[n];
         let ch = group.children.as_ref();
-        assert_eq!(ch.len(), 2, "a group is exactly [items, footer]");
-        (&ch[0], &ch[1])
+        assert!(matches!(ch.len(), 1 | 2), "a group is [items] or [items, footer]");
+        (&ch[0], ch.get(1))
     }
 
     fn tabs(n: usize) -> RibbonTabVec {
@@ -8646,7 +8611,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
-    fn group_renders_items_over_a_footer_with_the_caption() {
+    fn group_renders_its_items_and_no_caption() {
         let tab = RibbonTab::new(AzString::from("HOME")).with_group(
             RibbonGroup::new(AzString::from("Clipboard"))
                 .with_item(RibbonItem::SmallButton(small_btn("content_cut", "Cut"))),
@@ -8654,22 +8619,20 @@ mod tests {
         let dom = Ribbon::new(RibbonTabVec::from_vec(vec![tab])).with_tab_style(crate::widgets::tabs::TabStyle::Rectangular).dom();
         let (_, content) = parts(&dom);
         assert_eq!(content.children.as_ref().len(), 1);
-        assert!(has_class(
-            &content.children.as_ref()[0],
-            "__azul-native-ribbon-group"
-        ));
+        let group = &content.children.as_ref()[0];
+        assert!(has_class(group, "__azul-native-ribbon-group"));
 
         let (items, footer) = group_parts(content, 0);
         assert!(has_class(items, "__azul-native-ribbon-group-items"));
         assert_eq!(items.children.as_ref().len(), 1);
-        assert!(has_class(footer, "__azul-native-ribbon-group-footer"));
-        // no launcher: the footer is exactly [caption]
-        assert_eq!(footer.children.as_ref().len(), 1);
-        assert_eq!(text_of(&footer.children.as_ref()[0]), Some("Clipboard"));
+        assert!(footer.is_none(), "no launcher: no footer, and no caption");
+        // the label is the group's accessible name
+        let name = group.root.get_accessibility_info().and_then(|info| info.accessibility_name.as_ref());
+        assert_eq!(name.map(AzString::as_str), Some("Clipboard"));
     }
 
     #[test]
-    fn group_with_launcher_renders_spacer_caption_launcher() {
+    fn group_with_launcher_renders_the_launcher_at_the_right_end_of_a_footer() {
         extern "C" fn noop(_: RefAny, _: CallbackInfo) -> Update {
             Update::DoNothing
         }
@@ -8681,18 +8644,20 @@ mod tests {
         let dom = Ribbon::new(RibbonTabVec::from_vec(vec![tab])).with_tab_style(crate::widgets::tabs::TabStyle::Rectangular).dom();
         let (_, content) = parts(&dom);
         let (_, footer) = group_parts(content, 0);
+        let footer = footer.expect("a group with a launcher has a footer");
+        assert!(has_class(footer, "__azul-native-ribbon-group-footer"));
 
-        let ch = footer.children.as_ref();
-        assert_eq!(ch.len(), 3, "[spacer, caption, launcher]");
-        assert!(has_class(&ch[0], "__azul-native-ribbon-footer-spacer"));
-        assert_eq!(text_of(&ch[1]), Some("Font"));
+        // the footer holds one row that ends in the launcher: no spacer, no caption
+        assert_eq!(footer.children.as_ref().len(), 1);
+        let ch = footer.children.as_ref()[0].children.as_ref();
+        assert_eq!(ch.len(), 1, "[launcher]");
         // the launcher is a real Button widget with the south_east icon
-        assert!(matches!(ch[2].root.get_node_type(), NodeType::Button));
+        assert!(matches!(ch[0].root.get_node_type(), NodeType::Button));
         assert_eq!(
-            icon_name_of(&ch[2].children.as_ref()[0]),
+            icon_name_of(&ch[0].children.as_ref()[0]),
             Some("south_east")
         );
-        assert_eq!(ch[2].root.get_callbacks().as_ref().len(), 1);
+        assert_eq!(ch[0].root.get_callbacks().as_ref().len(), 1);
     }
 
     // ------------------------------------------------------------------
@@ -10825,45 +10790,20 @@ mod flora_tests {
         );
     }
 
-    /// A group's caption is its title - flora.css's `.fl-label`: Garamond
-    /// capitals in the label ink (the face is the ribbon's system UI face,
-    /// Garamond in a flora window) - and the fit walk measures the
-    /// group at least as wide as those capitals (it measured the mixed-case
-    /// caption, so a flora group whose caption is its widest part overflowed
-    /// the width it was given).
+    /// A group has no caption, so the fit walk measures it by its items and its launcher alone: a long label does not widen it.
     #[test]
-    fn a_flora_group_caption_is_floras_title_in_capitals_and_the_group_is_measured_wide_enough() {
-        use azul_css::props::style::text::StyleTextTransform;
-
-        let dom = ribbon(UiTheme::Flora);
-        let caption = node(&dom, "__azul-native-ribbon-group-label");
-        assert!(
-            matches!(
-                tc::resolve(caption, CssPropertyType::TextTransform, false, None),
-                Some(P::TextTransform(v)) if v.get_property() == Some(&StyleTextTransform::Uppercase)
-            ),
-            "the caption is set in capitals"
-        );
-        assert!(
-            tc::resolve(caption, CssPropertyType::LetterSpacing, false, None).is_some()
-                && tc::resolve(caption, CssPropertyType::FontWeight, false, None).is_some(),
-            "flora's capitals are bold and tracked out"
-        );
-        assert_eq!(tc::text_color(caption, false), Some(flora::LIGHT_SOFT1));
-        assert_eq!(tc::text_color(caption, true), Some(flora::DARK_SOFT1));
-
-        // A group whose caption is wider than its one small button.
-        let caption = "Arrange and organise";
-        let group = RibbonGroup::new(caption.into()).with_item(RibbonItem::SmallButton(
+    fn a_group_is_measured_by_its_items_and_not_by_its_label() {
+        let short = RibbonGroup::new("Font".into()).with_item(RibbonItem::SmallButton(
             RibbonButton::new("format_bold".into(), "".into()),
         ));
-        let capitals = text_px(&caption.to_uppercase(), CAPTION_FONT_PX)
-            + caption.chars().count() as f32 * 0.12 * CAPTION_FONT_PX;
+        let long = RibbonGroup::new("Arrange and organise".into()).with_item(RibbonItem::SmallButton(
+            RibbonButton::new("format_bold".into(), "".into()),
+        ));
+        assert_eq!(group_px(&short, GroupScale::FULL), group_px(&long, GroupScale::FULL));
+        let dom = ribbon(UiTheme::Flora);
         assert!(
-            group_px(&group, GroupScale::FULL) >= GROUP_FRAME_PX + capitals,
-            "{} < {}",
-            group_px(&group, GroupScale::FULL),
-            GROUP_FRAME_PX + capitals
+            tc::find(&dom, "__azul-native-ribbon-group-label").is_none(),
+            "no group of the flora ribbon has a caption"
         );
     }
 
