@@ -188,6 +188,8 @@ pub const SIDEBAR_HELP_CLASS: &str = "__azul-native-sidebar-help";
 pub const SIDEBAR_TOGGLE_CLASS: &str = "__azul-native-sidebar-toggle";
 /// The handle's grab pill.
 pub const SIDEBAR_GRAB_CLASS: &str = "__azul-native-sidebar-grab";
+/// The pill at the inner edge of a phone's rail: it tells that a drag inward opens the sidebar.
+pub const SIDEBAR_RAIL_PILL_CLASS: &str = "__azul-native-sidebar-rail-pill";
 
 /// The dot at the corner of a row's icon (a document's save state, a person's presence), px: on a desktop and on a phone. It is
 /// large enough to carry a small mark of its own ([`dot_glyph`]), so the state does not rest on the colour alone.
@@ -3306,6 +3308,20 @@ fn build(sb: Sidebar) -> Dom {
         );
         // the free height of the window is under the expand button, not over it
         kids.push(styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-height: 0px;"));
+        if phone {
+            // a pill 4 wide and 36 tall, centred on the rail's inner edge and 2 inside it
+            kids.push(
+                styled(
+                    Dom::create_div(),
+                    &format!(
+                        "position: absolute; top: 50%; margin-top: -18px; {}: 2px; width: 4px; height: 36px; \
+                         border-radius: 2px; background: system:separator;",
+                        edge.inward_offset()
+                    ),
+                )
+                .with_ids_and_classes(classes(SIDEBAR_RAIL_PILL_CLASS, &[])),
+            );
+        }
         let swipe_on = ctx.on_event.is_some();
         let swipe = RefAny::new(SwipeRef {
             on_event: ctx.on_event,
