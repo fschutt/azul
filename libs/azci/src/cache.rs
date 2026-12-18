@@ -34,6 +34,8 @@ use crate::{
 /// The format of entries and of the folder layout. Another number is another folder. Format 2 entries name their key,
 /// their crate version, their target and their toolchain, and may carry a signature (see `cache_trust.rs`).
 pub const FORMAT: u32 = 2;
+/// The start of the error a lookup gives for an entry that the caller asked to leave alone (see `ChainStore::find_unless`).
+pub const LEFT_OUT: &str = "entry left out";
 /// The namespace of the pool every machine may read: the scope of its entries.
 pub const POOL_SCOPE: &str = "pool";
 /// The ecosystem of the entries that rustc made: the one an entry belongs to when its document names none.
@@ -1096,7 +1098,7 @@ impl ChainStore {
     /// The entry of `key` in `store` and the bytes of its files. With `judge` the entry is checked first (signature,
     /// signer in the pool, enough signers that agree) and every file against its digest; no file is written here, so a
     /// refusal leaves none behind.
-    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str, judge: Option<&Trust>, timing: Option<&Timing>) -> Result<Option<Found>, String> {
+    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str, judge: Option<&Trust>, timing: Option<&Timing>, leave: Option<&dyn Fn(&Entry) -> Option<String>>) -> Result<Option<Found>, String> {
         let lap = |name: fn(&Timing) -> &'static str, since: Instant| {
             if let Some(t) = timing {
                 t.laps.add(name(t), since);
@@ -1136,6 +1138,9 @@ impl ChainStore {
         if entry.scope != scope {
             return Ok(None);
         }
+        if let Some(why) = leave.and_then(|leave| leave(&entry)) {
+            return Err(format!("{LEFT_OUT}: {why}"));
+        }
         if entry.bad {
             return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label(), class: "local" }));
         }
@@ -1162,14 +1167,20 @@ impl ChainStore {
 
     /// The entry of `key` in `scope`: here, else at a peer (and then kept here).
     pub fn find(&self, key: &str, scope: &str) -> Result<Option<Found>, String> {
+        self.find_unless(key, scope, None)
+    }
+
+    /// Like `find`; `leave` names a reason to leave an entry of a peer alone once its document is read, before any file is asked for.
+    /// The answer is then an error that starts with [`LEFT_OUT`].
+    pub fn find_unless(&self, key: &str, scope: &str, leave: Option<&dyn Fn(&Entry) -> Option<String>>) -> Result<Option<Found>, String> {
         let here = Timing { laps: &self.laps, entries: "local_entries", judge: "local_judge", blobs: "local_blobs", digest: "local_digest" };
-        if let Some(found) = Self::fetch_from(&self.local, key, scope, None, Some(&here))? {
+        if let Some(found) = Self::fetch_from(&self.local, key, scope, None, Some(&here), None)? {
             return Ok(Some(found));
         }
         let there = Timing { laps: &self.laps, entries: "peer_entries", judge: "peer_judge", blobs: "peer_blobs", digest: "peer_digest" };
         for peer in &self.peers {
             let judge = (!peer.trusted() || (peer.judged_by_pool() && self.trust.pool_is_set())).then_some(&self.trust);
-            match Self::fetch_from(peer.as_ref(), key, scope, judge, Some(&there)) {
+            match Self::fetch_from(peer.as_ref(), key, scope, judge, Some(&there), leave) {
                 Ok(Some(mut found)) => {
                     let wrote = Instant::now();
                     if !found.entry.bad {
@@ -1247,7 +1258,7 @@ pub fn copy_missing(from: &dyn CacheStore, keys: &[String], to: &dyn CacheStore,
         if to.entry(key)?.is_some() {
             continue;
         }
-        let Some(found) = ChainStore::fetch_from(from, key, scope, None, None)? else { continue };
+        let Some(found) = ChainStore::fetch_from(from, key, scope, None, None, None)? else { continue };
         if !found.entry.bad {
             for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
                 to.put_blob(&output.blob, data)?;
