@@ -207,13 +207,15 @@ pub static COMMANDS: [Command; 20] = [
     Command {
         name: "pull",
         sentence: "Copies the entries of the shared cache that this folder lacks, so that the first build on this machine finds them here.",
-        usages: &["--all", "--all --dry", "--lock FILE", "--graph PACKAGE", "--all --max-mb N --keep-free-mb N"],
+        usages: &["--all", "--all --dry", "--lock FILE", "--graph PACKAGE", "--all --max-mb N --keep-free-mb N", "--lock FILE --workers 4"],
         positional: (0, 0),
         remote: false,
         flags: &[
             flag("--all", "", "every entry of the pool"),
             flag("--lock", "FILE", "the crates a Cargo.lock names; repeat the flag for more files"),
             flag("--graph", "PACKAGE", "the crates a package of the workspace here depends on, read by cargo metadata"),
+            flag("--workers", "N", "entries fetched at a time, 1 to 8 (default 4)"),
+            flag("--all-hosts", "", "copy the entries made for another target or rustc as well (default: they are left alone once their document is read)"),
             flag("--max-mb", "N", "stop after N MiB were fetched (stored size)"),
             flag("--keep-free-mb", "N", "stop before the disk has less than N MiB free (default 6144)"),
             DRY,

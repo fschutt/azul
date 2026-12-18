@@ -120,6 +120,22 @@ fn every_example_of_the_help_goes_through_the_argument_parser_and_sends_no_reque
     }
 }
 
+/// Whether a line of the help starts with the whole flag `shown` (a flag that only begins with the same letters is another flag).
+fn shows_flag(line: &str, shown: &str) -> bool {
+    line.trim_start().strip_prefix(shown).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+#[test]
+fn a_flag_that_begins_like_another_is_not_counted_as_the_other() {
+    assert!(shows_flag("  --all         every entry of the pool", "--all"));
+    assert!(!shows_flag("  --all-hosts   copy the entries made for another target", "--all"));
+    assert!(shows_flag("  --workers N   entries fetched at a time", "--workers N"));
+    let pull = find("pull").unwrap();
+    let lines = command_help(pull);
+    assert_eq!(lines.iter().filter(|l| shows_flag(l, "--all")).count(), 1);
+    assert_eq!(lines.iter().filter(|l| shows_flag(l, "--all-hosts")).count(), 1);
+}
+
 #[test]
 fn the_help_of_a_command_has_its_sentence_its_usage_its_flags_and_examples_and_no_file_name_or_token() {
     for command in COMMANDS.iter() {
@@ -132,7 +148,7 @@ fn the_help_of_a_command_has_its_sentence_its_usage_its_flags_and_examples_and_n
         // each flag of the command is in its help once, with its value named
         for f in command.all_flags() {
             let shown = if f.value.is_empty() { f.name.to_string() } else { format!("{} {}", f.name, f.value) };
-            assert_eq!(lines.iter().filter(|l| l.trim_start().starts_with(&shown)).count(), 1, "{} {shown}", command.name);
+            assert_eq!(lines.iter().filter(|l| shows_flag(l, &shown)).count(), 1, "{} {shown}", command.name);
         }
     }
     // a database is given by --url and --token, whichever database it is, and --token - is the way that the help recommends
