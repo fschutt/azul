@@ -1,0 +1,25 @@
+id = "tool-tar"
+title = "the smoke of wasmer/tar prints what tools.json expects"
+guards = ["tools.json:tar"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run wasmer/tar --entrypoint tar -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- tar | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- tar err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of tar lacks the text tar"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "tar ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["tar"]

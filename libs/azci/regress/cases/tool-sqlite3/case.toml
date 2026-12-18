@@ -1,0 +1,25 @@
+id = "tool-sqlite3"
+title = "the smoke of icedcoffee/sqlite prints what tools.json expects"
+guards = ["tools.json:sqlite3"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/sqlite --entrypoint sqlite3 -- -version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 3.54.1 | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 3.54.1 err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of sqlite3 lacks the text 3.54.1"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "sqlite3 ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["3.54.1"]

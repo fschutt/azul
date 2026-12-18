@@ -1,0 +1,25 @@
+id = "tool-python"
+title = "the smoke of python/python prints what tools.json expects"
+guards = ["tools.json:python"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run python/python --entrypoint python -- -c 'import hashlib, json; print('"'"'ok'"'"', 6 * 7)' < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'ok 42' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'ok 42' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of python lacks the text ok 42"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "python ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]

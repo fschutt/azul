@@ -1,0 +1,26 @@
+id = "tool-node"
+title = "the smoke of wasmer/edgejs prints what tools.json expects"
+guards = ["tools.json:node"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+engine_features = ["napi"]
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run --experimental-napi wasmer/edgejs --entrypoint node -- -e 'console.log('"'"'ok'"'"', 6 * 7)' < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'ok 42' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'ok 42' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of node lacks the text ok 42"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "node ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]

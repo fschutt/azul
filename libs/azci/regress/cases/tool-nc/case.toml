@@ -1,0 +1,25 @@
+id = "tool-nc"
+title = "the smoke of icedcoffee/nc prints what tools.json expects"
+guards = ["tools.json:nc"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/nc --entrypoint nc -- -h < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- '[v1.10]' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- '[v1.10]' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of nc lacks the text [v1.10]"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 1 ]; then echo "nc ended with exit $code, tools.json says 1"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["[v1.10]"]

@@ -1,0 +1,25 @@
+id = "tool-bzip2"
+title = "the smoke of icedcoffee/bzip2 prints what tools.json expects"
+guards = ["tools.json:bzip2"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/bzip2 --entrypoint bzip2 -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'Version 1.0.8' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'Version 1.0.8' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of bzip2 lacks the text Version 1.0.8"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 1 ]; then echo "bzip2 ended with exit $code, tools.json says 1"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["Version 1.0.8"]

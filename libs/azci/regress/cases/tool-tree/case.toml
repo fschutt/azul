@@ -1,0 +1,25 @@
+id = "tool-tree"
+title = "the smoke of icedcoffee/tree prints what tools.json expects"
+guards = ["tools.json:tree"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/tree --entrypoint tree -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'tree v2.2.1' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'tree v2.2.1' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of tree lacks the text tree v2.2.1"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "tree ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["tree v2.2.1"]

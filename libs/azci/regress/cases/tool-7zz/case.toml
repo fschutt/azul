@@ -1,0 +1,25 @@
+id = "tool-7zz"
+title = "the smoke of icedcoffee/sevenzz prints what tools.json expects"
+guards = ["tools.json:7zz"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/sevenzz --entrypoint 7zz --  < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- '7-Zip (z) 24.09' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- '7-Zip (z) 24.09' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of 7zz lacks the text 7-Zip (z) 24.09"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 1 ]; then echo "7zz ended with exit $code, tools.json says 1"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["7-Zip (z) 24.09"]

@@ -1,0 +1,25 @@
+id = "tool-binutils"
+title = "the smoke of icedcoffee/binutils prints what tools.json expects"
+guards = ["tools.json:binutils"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/binutils --entrypoint strings -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'GNU strings (GNU Binutils) 2.44' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'GNU strings (GNU Binutils) 2.44' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of binutils lacks the text GNU strings (GNU Binutils) 2.44"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "binutils ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["GNU strings (GNU Binutils) 2.44"]

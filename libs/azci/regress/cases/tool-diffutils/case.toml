@@ -1,0 +1,25 @@
+id = "tool-diffutils"
+title = "the smoke of icedcoffee/diff prints what tools.json expects"
+guards = ["tools.json:diffutils"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/diff --entrypoint diff -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'diff (GNU diffutils) 3.12' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'diff (GNU diffutils) 3.12' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of diffutils lacks the text diff (GNU diffutils) 3.12"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "diffutils ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["diff (GNU diffutils) 3.12"]

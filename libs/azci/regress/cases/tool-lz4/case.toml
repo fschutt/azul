@@ -1,0 +1,25 @@
+id = "tool-lz4"
+title = "the smoke of icedcoffee/lz4 prints what tools.json expects"
+guards = ["tools.json:lz4"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/lz4 --entrypoint lz4 -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 'lz4 v1.10.0' | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 'lz4 v1.10.0' err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of lz4 lacks the text lz4 v1.10.0"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "lz4 ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["lz4 v1.10.0"]

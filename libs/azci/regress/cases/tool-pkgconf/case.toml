@@ -1,0 +1,25 @@
+id = "tool-pkgconf"
+title = "the smoke of icedcoffee/pkgconf prints what tools.json expects"
+guards = ["tools.json:pkgconf"]
+kind = "tool"
+owner = "tools"
+
+[needs]
+network = true
+
+[run]
+command = '''
+out=$("$AZCI_WASMER" run icedcoffee/pkgconf --entrypoint pkgconf -- --version < /dev/null 2> err.txt)
+code=$?
+line=$(printf '%s\n' "$out" | grep -F -- 2.4.3 | head -n 1)
+[ -n "$line" ] || line=$(grep -F -- 2.4.3 err.txt | head -n 1)
+if [ -z "$line" ]; then echo "the output of pkgconf lacks the text 2.4.3"; tail -n 5 err.txt; exit 1; fi
+if [ "$code" != 0 ]; then echo "pkgconf ended with exit $code, tools.json says 0"; exit 1; fi
+echo "$line"
+printf '%s' "$line" | sha256sum | cut -d' ' -f1 | sed 's/^/HASH /'
+'''
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["2.4.3"]
