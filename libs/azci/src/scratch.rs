@@ -102,7 +102,8 @@ impl Kept {
         let (mut told, mut tell) = std::io::pipe().unwrap();
         let (mut waits, release) = std::io::pipe().unwrap();
         let starter = std::thread::spawn(move || {
-            let mut command = std::process::Command::new("true");
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.arg("--list").stdout(std::process::Stdio::null());
             // SAFETY: the closure runs in the child ahead of the program and calls write and read only.
             unsafe {
                 command.pre_exec(move || {
