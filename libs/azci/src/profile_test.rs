@@ -109,14 +109,12 @@ fn ruby_loads_the_file_that_moves_it_to_the_folder_of_the_shell_and_gets_a_funct
 #[cfg(unix)]
 #[test]
 fn the_function_for_ruby_starts_the_program_in_the_folder_of_the_shell() {
-    use std::os::unix::fs::PermissionsExt;
     let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-profile-ruby-{}", std::process::id())));
     let (bin, work) = (top.join("bin"), top.join("work dir"));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&work).unwrap();
     let stub = bin.join("ruby");
-    std::fs::write(&stub, "#!/bin/sh\necho \"$@\"\n").unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&stub, "#!/bin/sh\necho \"$@\"\n").unwrap();
     let work = std::fs::canonicalize(&work).unwrap();
     let line = format!("{}\nruby -c a.rb", defaults(["ruby"]).shell.join("\n"));
     let path = format!("{}:{}", std::fs::canonicalize(&bin).unwrap().display(), std::env::var("PATH").unwrap_or_default());

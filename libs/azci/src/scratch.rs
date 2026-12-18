@@ -133,3 +133,21 @@ impl Kept {
         })
     }
 }
+
+/// Writes the program `text` to `path` and makes it executable. A thread that starts a child holds every open file of the process in
+/// the child from the fork until the exec, and an exec of a file that a child still holds open for writing fails with "Text file
+/// busy". The writing happens in a process of its own, so the program is open for writing only in that process, which has ended when the
+/// function returns, and the program runs at once whatever the other threads of the test start.
+#[cfg(unix)]
+pub fn write_exe(path: &Path, text: &str) -> Result<(), String> {
+    use std::{io::Write, os::unix::fs::PermissionsExt, process::{Command, Stdio}};
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut writer = Command::new("sh").arg("-c").arg("cat > \"$1\"").arg("sh").arg(path).stdin(Stdio::piped()).spawn().map_err(failed)?;
+    let sent = writer.stdin.take().ok_or_else(|| format!("{}: the writer lacks a pipe", path.display()))?.write_all(text.as_bytes());
+    let status = writer.wait().map_err(failed)?;
+    sent.map_err(failed)?;
+    if !status.success() {
+        return Err(format!("{}: the writer ended with {status}", path.display()));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(failed)
+}

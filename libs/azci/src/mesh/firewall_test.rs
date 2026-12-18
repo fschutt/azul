@@ -171,7 +171,6 @@ fn a_windows_prompt_carries_the_command_and_its_exit_code() {
 #[cfg(unix)]
 mod bed {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     const SUDO: &str = r##"#!/bin/sh
 echo "sudo $*" >> "$FAKE_LOG"
@@ -364,8 +363,7 @@ if [ -e "$FAKE_DIR/ifconfig.out" ]; then while IFS= read -r l; do printf '%s\n' 
 "##;
 
     fn script(path: &Path, text: &str) {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&path, &text).unwrap();
     }
 
     pub struct Bed {

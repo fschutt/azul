@@ -826,10 +826,8 @@ fn scratch(name: &str) -> Scratch {
 /// started once when it is made: a file that was written a moment ago may be busy for a spawn that happens at the same time.
 #[cfg(unix)]
 fn dying_program(folder: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let program = folder.join("dies.sh");
-    fs::write(&program, "#!/bin/sh\nsleep 3\nexit 1\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&program, "#!/bin/sh\nsleep 3\nexit 1\n").unwrap();
     for _ in 0..50 {
         match Command::new(&program).arg("check").spawn() {
             Ok(mut child) => {

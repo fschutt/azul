@@ -361,12 +361,10 @@ fn a_graph_cargo_fails_to_read_names_the_crate_and_the_two_ways_out() {
 #[cfg(unix)]
 #[test]
 fn graph_asks_the_cargo_program_and_a_failure_of_it_is_named() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = folder("graph");
     let script = |name: &str, body: &str| {
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         path.display().to_string()
     };
     let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), max_mb: None, keep_free_mb: 0, dry: false };

@@ -8,13 +8,11 @@ use std::{
 /// A file that stands for the `wasmer` program: a shell script.
 #[cfg(unix)]
 fn fake(name: &str, script: &str) -> Held<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-engine-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("wasmer");
-    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{script}\n")).unwrap();
     Held::new(file, Scratch::new(folder))
 }
 

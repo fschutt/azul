@@ -241,9 +241,7 @@ mod swap {
     /// A program that says `azci <version>` when it is asked its version.
     fn program(dir: &Path, name: &str, says: &str) -> PathBuf {
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\necho \"azci {says}\"\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&path, &format!("#!/bin/sh\necho \"azci {says}\"\n")).unwrap();
         path
     }
 
@@ -356,9 +354,7 @@ mod swap {
         let dir = scratch("release-illegal");
         let exe = program(&dir, "azci", "0.1.0");
         let new = dir.join("downloaded");
-        fs::write(&new, "#!/bin/sh\nkill -ILL $$\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&new, "#!/bin/sh\nkill -ILL $$\n").unwrap();
         let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
         assert!(why.contains(ILLEGAL_INSTRUCTION) && why.contains("the program is unchanged"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));

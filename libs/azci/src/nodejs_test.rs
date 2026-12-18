@@ -110,7 +110,6 @@ fn write_archive(_: &Pin, to: &Path) -> Result<(), String> {
 /// made with a umask of 000) and writes down what it was asked and how many entries the folder held.
 #[cfg(unix)]
 fn rig(root: &Path) -> (Pin, Host, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let record = root.join("record");
     fs::create_dir_all(&record).unwrap();
     let script = root.join("fake-tar");
@@ -132,8 +131,7 @@ ln -s ../lib/node_modules/npm/bin/npm-cli.js "$top/bin/npm"
 "#,
         record = record.display()
     );
-    fs::write(&script, text).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&script, &text).unwrap();
     let pin = Pin {
         version: "22.24.0".to_string(),
         floor: 22,
@@ -266,11 +264,9 @@ fn the_digest_of_the_tree_follows_each_name_mode_content_and_link_of_the_unpacke
 /// A program of a test: the shell script `body` in the file `name` of `folder`.
 #[cfg(unix)]
 fn program(folder: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(folder).unwrap();
     let file = folder.join(name);
-    fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{body}\n")).unwrap();
     file
 }
 

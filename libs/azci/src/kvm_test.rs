@@ -407,12 +407,10 @@ for a in "$@"; do case "$a" in *kvm-test*) ;; *) echo "$a" >> "${dir%/*}/words.t
 
     /// A folder with a program called qemu-system-x86_64 that runs `body`; the answer is the PATH for the test.
     pub fn program(dir: &Path, body: &str) -> OsString {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let file = bin.join(QEMU);
-        fs::write(&file, format!("#!/bin/sh\n{START}{body}\n")).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{START}{body}\n")).unwrap();
         OsString::from(format!("{}:/usr/bin:/bin", bin.display()))
     }
 

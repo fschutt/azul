@@ -870,16 +870,14 @@ fn two_job_ids_have_two_names() {
 
 #[cfg(unix)]
 fn fake_azci(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dir).unwrap();
     let exe = dir.join("fake-azci");
     let code = c(99);
-    fs::write(
+    crate::scratch::write_exe(
         &exe,
-        format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho \"[$GITHUB_EVENT_NAME] [$GITHUB_REF] [$GITHUB_REF_NAME]\" > \"$AZCI_CI_CODE_FILE.env\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{{\"result\":\"passed\",\"steps\":[],\"caches\":[{{\"key\":\"k1\",\"what\":\"hit: 5 bytes restored\"}}]}}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
+        &format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho \"[$GITHUB_EVENT_NAME] [$GITHUB_REF] [$GITHUB_REF_NAME]\" > \"$AZCI_CI_CODE_FILE.env\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{{\"result\":\"passed\",\"steps\":[],\"caches\":[{{\"key\":\"k1\",\"what\":\"hit: 5 bytes restored\"}}]}}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
     )
     .unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
     exe
 }
 

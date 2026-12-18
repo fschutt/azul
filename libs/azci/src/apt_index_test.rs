@@ -399,7 +399,6 @@ fn parts_in(folder: &Path) -> usize {
 #[cfg(unix)]
 #[test]
 fn a_transfer_that_fails_halfway_starts_again_into_a_new_file_and_the_part_is_named_by_the_process() {
-    use std::os::unix::fs::PermissionsExt;
     let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-apt-retry-{}", std::process::id())));
     fs::create_dir_all(&folder).unwrap();
     // the first run writes a prefix and ends with curl's code for a transfer cut short; the second writes the whole body
@@ -408,8 +407,7 @@ fn a_transfer_that_fails_halfway_starts_again_into_a_new_file_and_the_part_is_na
         "#!/bin/sh\nls '{0}' > '{0}/seen.txt'\nif [ -f '{0}/second' ]; then printf 'whole body'; exit 0; fi\n: > '{0}/second'\nprintf 'prefix'\necho 'curl: (18) transfer closed' >&2\nexit 18\n",
         folder.display()
     );
-    fs::write(&flaky, script).unwrap();
-    fs::set_permissions(&flaky, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&flaky, &script).unwrap();
     let to = folder.join("Release");
     download_with(flaky.to_str().unwrap(), "https://archive.example/Release", &to, 1000, MOST_DOWNLOAD_SECONDS).unwrap();
     assert_eq!(fs::read_to_string(&to).unwrap(), "whole body", "the prefix of the failed try is gone");
@@ -418,8 +416,7 @@ fn a_transfer_that_fails_halfway_starts_again_into_a_new_file_and_the_part_is_na
     assert!(seen.lines().any(|l| l == format!("Release.{}.part", std::process::id())), "{seen}");
     // a program that fails every time ends after three tries with its message
     let always = folder.join("always.sh");
-    fs::write(&always, format!("#!/bin/sh\necho x >> '{0}/tries'\necho 'curl: (35) the handshake failed' >&2\nexit 35\n", folder.display())).unwrap();
-    fs::set_permissions(&always, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::scratch::write_exe(&always, &format!("#!/bin/sh\necho x >> '{0}/tries'\necho 'curl: (35) the handshake failed' >&2\nexit 35\n", folder.display())).unwrap();
     let why = download_with(always.to_str().unwrap(), "https://archive.example/Packages.gz", &folder.join("Packages.gz"), 1000, MOST_DOWNLOAD_SECONDS).unwrap_err();
     assert!(why.contains("the handshake failed"), "{why}");
     assert_eq!(fs::read_to_string(folder.join("tries")).unwrap().lines().count(), 3);
@@ -446,11 +443,9 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
     }
     // a program whose body runs on: the download stops at the limit, says so and leaves no .part file
     let endless = folder.join("endless.sh");
-    fs::write(&endless, "#!/bin/sh\nexec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n").unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&endless, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&endless, "#!/bin/sh\nexec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n").unwrap();
         let to = folder.join("endless.gz");
         let began = std::time::Instant::now();
         let why = download_with(endless.to_str().unwrap(), "https://archive.example/big.gz", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap_err();
@@ -459,15 +454,13 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
         assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
         // a program that fails: its message comes back, and no .part file stays
         let fails = folder.join("fails.sh");
-        fs::write(&fails, "#!/bin/sh\necho 'curl: (35) the handshake failed' >&2\nexit 35\n").unwrap();
-        fs::set_permissions(&fails, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&fails, "#!/bin/sh\necho 'curl: (35) the handshake failed' >&2\nexit 35\n").unwrap();
         let why = download_with(fails.to_str().unwrap(), "https://archive.example/x", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap_err();
         assert!(why.contains("the handshake failed"), "{why}");
         assert!(!to.exists() && parts_in(&folder) == 0);
         // a body within the limit arrives whole
         let fine = folder.join("fine.sh");
-        fs::write(&fine, "#!/bin/sh\nprintf 'index body'\n").unwrap();
-        fs::set_permissions(&fine, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&fine, "#!/bin/sh\nprintf 'index body'\n").unwrap();
         download_with(fine.to_str().unwrap(), "https://archive.example/x", &to, 100_000, MOST_DOWNLOAD_SECONDS).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "index body");
     }
@@ -480,10 +473,8 @@ fn a_download_takes_https_only_and_stops_at_the_size_limit() {
     // the apt step has seconds left: curl ends the transfer with its code 28, and the line names the limit
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let late = folder.join("late.sh");
-        fs::write(&late, "#!/bin/sh\nexit 28\n").unwrap();
-        fs::set_permissions(&late, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::scratch::write_exe(&late, "#!/bin/sh\nexit 28\n").unwrap();
         let to = folder.join("late.gz");
         let why = download_with(late.to_str().unwrap(), "https://archive.example/x", &to, 100_000, 7).unwrap_err();
         assert!(why.contains(DOWNLOAD_TOO_LONG) && why.contains("the 7 s"), "{why}");
