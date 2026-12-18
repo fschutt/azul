@@ -375,10 +375,9 @@ fn wrapped_headline_css(font_px: u32, lines: u32) -> String {
 }
 
 /// The band of the first tab, the same in every document app: the text column on the left (the lines of text, then the search line) with
-/// the quadrant of four buttons at its side over the whole height of the band. The tab strip gives the band its height.
+/// the quadrant of four buttons at its side on a phone. The tab strip gives the band its height.
 #[must_use]
-pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, compact: bool) -> Dom {
-    let _ = compact;
+pub fn home_band(id: &str, rows: Vec<Dom>, side: Option<Dom>, search: Dom) -> Dom {
     let mut texts = Dom::create_div()
         .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 0; min-width: 0px;");
     for row in rows {
@@ -398,7 +397,7 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, compact: bool
              box-sizing: border-box;"
         ))
         .with_child(column)
-        .with_child(side)
+        .with_children(side.into_iter().collect::<Vec<Dom>>().into())
 }
 
 /// An icon button with no face of its own: the glyph in `glyph_px`, no frame, no fill and no underline at rest (the tile of a category under
