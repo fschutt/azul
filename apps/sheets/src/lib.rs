@@ -2558,42 +2558,12 @@ fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
         band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
         band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
     ])
-    .with_quick_actions(quick_row(s, app))
     .with_phone(phone);
     if phone {
         band.dom()
     } else {
         band.with_width(azul_appkit::home_band::LEAD_PX).dom()
     }
-}
-
-/// The quick actions at the right end of a desktop's search line, in the order of Excel's Home tab: the Font group (bold, italic,
-/// underline) and the Alignment group (left, center, right); the Number group stands in the ribbon. A lit one is what the active cell has.
-fn quick_row(s: &AppState, app: &RefAny) -> Vec<Dom> {
-    let style = s
-        .cache
-        .cell(s.active().row, s.active().column)
-        .and_then(|c| s.cache.snapshot.styles.get(c.style as usize))
-        .cloned()
-        .unwrap_or_default();
-    let small = |icon: &str, key: &str, action: Action, lit: bool| {
-        azul_appkit::edit_line::quick_icon(
-            icon,
-            key,
-            action_ref(app, action),
-            on_action as ButtonOnClickCallbackType,
-            Some(lit),
-            None,
-        )
-    };
-    vec![
-        small("format_bold", "azsheets-bold", Action::Bold, style.bold),
-        small("format_italic", "azsheets-italic", Action::Italic, style.italic),
-        small("format_underlined", "azsheets-underline", Action::Underline, style.underline),
-        small("format_align_left", "azsheets-align-left", Action::AlignLeft, style.h_align == HAlign::Left),
-        small("format_align_center", "azsheets-align-center", Action::AlignCenter, style.h_align == HAlign::Center),
-        small("format_align_right", "azsheets-align-right", Action::AlignRight, style.h_align == HAlign::Right),
-    ]
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
