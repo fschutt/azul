@@ -257,7 +257,7 @@ azproxy status --network main --long
 
 The Pages section of AzWorkspace lists the pages, the Pages VMs that serve them and the share links. A page is served in one of two modes: Link, from a pasted share link, or Proxy, by your Pages VMs. The page shows the DNS lines to copy for its address.
 
-The deploy sheet takes a folder or a `.sdt` file. "Keep it back until I roll it out" stages the version. Roll out gives a share of the visitors the new version, Roll back returns them to the older one, and Preview makes a link that is shown once. Each sheet shows the same step as an `azproxy` command under "The same in a terminal".
+The deploy sheet takes a folder or a `.sdt` file. "Keep it back until I roll it out" stages the version. The sheets for Roll out, Roll back and Preview show each step as the `azproxy` command of this page, under "The same in a terminal", with a Copy button. The [Workspace documentation](/workspace/docs) describes the screens.
 
 ## Who may visit
 
