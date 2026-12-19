@@ -45,6 +45,79 @@ pub struct KeyPolicy {
     /// shown in red: an old client or any program can then use the key for anything.
     #[serde(default)]
     pub automation_any_destination: bool,
+    /// How long a question waits, in seconds. 0 is the default, [`ASK_SECONDS`]; see
+    /// [`KeyPolicy::wait_seconds`] for the bounds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ask_seconds: u32,
+    /// What a question nobody answers in time becomes. A no by default.
+    #[serde(default)]
+    pub unanswered: Unanswered,
+    /// What the agent started at login does with this key.
+    #[serde(default)]
+    pub at_login: AtLogin,
+}
+
+/// The wait of a question when the policy names none.
+pub const ASK_SECONDS: u32 = 60;
+/// The shortest and the longest wait a policy may name.
+pub const ASK_SECONDS_MIN: u32 = 10;
+pub const ASK_SECONDS_MAX: u32 = 600;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl KeyPolicy {
+    /// The wait of a question in seconds: [`ASK_SECONDS`] for 0, else capped to
+    /// [`ASK_SECONDS_MIN`]..=[`ASK_SECONDS_MAX`].
+    #[must_use]
+    pub fn wait_seconds(&self) -> u32 {
+        if self.ask_seconds == 0 { ASK_SECONDS } else { self.ask_seconds.clamp(ASK_SECONDS_MIN, ASK_SECONDS_MAX) }
+    }
+
+    /// The answer of a question nobody answered.
+    #[must_use]
+    pub fn unanswered_answer(&self) -> Answer {
+        match self.unanswered {
+            Unanswered::Deny => Answer::Deny,
+            Unanswered::AllowOnce => Answer::AllowOnce,
+        }
+    }
+
+    /// Whether the agent started at login holds this key.
+    #[must_use]
+    pub fn held_at_login(&self) -> bool {
+        match self.at_login {
+            AtLogin::Automation => self.automation || self.automation_any_destination,
+            AtLogin::Off => false,
+            AtLogin::AskInWindow => true,
+        }
+    }
+}
+
+/// What a question nobody answers in time becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unanswered {
+    /// The request is refused.
+    #[default]
+    Deny,
+    /// The request is signed once. Shown in red: a program then only has to wait.
+    AllowOnce,
+}
+
+/// What the agent started at login (no window) does with a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AtLogin {
+    /// Held only when a program may use it alone; what needs a question is refused.
+    #[default]
+    Automation,
+    /// Not held: the key works only while the window's agent runs.
+    Off,
+    /// Held; a question is refused and AzWorkspace opens, so the person can start its agent and
+    /// try again.
+    AskInWindow,
 }
 
 /// What the agent does with one request.
