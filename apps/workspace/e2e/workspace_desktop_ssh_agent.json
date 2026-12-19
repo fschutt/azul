@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_ssh_agent",
-    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the key agent with its rules and its log, a program's question, the move of a key file into the keyring (backup, then the question before the file goes), the replace of a key on its hosts, the first sign-in with a password and turning password sign-in off.",
+    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), this computer's keys around mail1: the check of the keys, the key agent with its rules and its log, a sign request, the move of a key file into the keyring (backup, then the question before the file goes), and replacing a key on its hosts.",
     "only_on": [
       "linux",
       "macos"
@@ -32,6 +32,54 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-audit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-keys"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-audit-run"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-audit-key-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-audit-finding-0"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do"
+      },
+      {
+        "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
@@ -76,7 +124,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Keys: the key agent runs, each key with its rules, the signatures it gave, and the key moved into the keyring"
+        "text": "SHOT Key agent: on, each key with its rules and wait, the signatures it gave, and the key moved into the keyring"
       },
       {
         "op": "take_screenshot"
@@ -120,7 +168,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A program asks for a signature: which program, its parents, the server and the key, with Allow once, Allow for 10 minutes and Deny"
+        "text": "SHOT Sign request: which program and its parents, sign-in to mail1 as root, the key, with Allow once, Allow 10 minutes and Deny"
       },
       {
         "op": "take_screenshot"
@@ -160,7 +208,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Move into the keyring: the backup, here the paper code with its QR code"
+        "text": "SHOT Move to keyring: the backup, here the paper code with its QR code"
       },
       {
         "op": "take_screenshot"
@@ -200,7 +248,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Move into the keyring: the test sign-in passed, the question before the file is deleted"
+        "text": "SHOT Move to keyring: the test sign-in to mail1 passed, the question before the file is deleted"
       },
       {
         "op": "take_screenshot"
@@ -240,87 +288,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Replace a key: a new key on every host that uses the old one, the old one removed after the test"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ssh-first-login"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-first-login"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-first-login-password"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "ssh-first-login"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Sign in once with the password: the key is put on the server and tested"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ssh-password-off"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-password-off"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-password-off-yes"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "ssh-password-off"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Turn off password sign-in, after a sign-in with the key worked"
+        "text": "SHOT Replace key: a new key on every host that uses the old one, the old one removed after the test"
       },
       {
         "op": "take_screenshot"

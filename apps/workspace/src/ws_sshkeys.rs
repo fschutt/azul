@@ -39,6 +39,31 @@ pub(crate) struct SshUi {
     pub(crate) upgrading: Vec<String>,
     /// The key agent, the moves into the keyring and their texts.
     pub(crate) agent: crate::ws_sshagent::AgentUi,
+    /// The public lines shown whole (by the line itself); every other long line is shortened.
+    pub(crate) whole_keys: Vec<String>,
+}
+
+/// A public line longer than this is shown shortened (a hybrid key is about 1,800 characters).
+pub(crate) const SHORT_KEY_CHARS: usize = 120;
+/// Lines shown whole at most; an older choice is forgotten first.
+const MAX_WHOLE_KEYS: usize = 8;
+
+/// The public line as the page shows it: whole when short or asked for, else the type, the start
+/// and the end of the key and the comment.
+#[must_use]
+pub(crate) fn shown_key(line: &str, whole: bool) -> String {
+    if whole || line.chars().count() <= SHORT_KEY_CHARS {
+        return line.to_string();
+    }
+    let mut parts = line.splitn(3, ' ');
+    let (kind, body, comment) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let chars: Vec<char> = body.chars().collect();
+    if chars.len() <= 48 {
+        return line.to_string();
+    }
+    let start: String = chars.iter().take(32).collect();
+    let end: String = chars.iter().skip(chars.len() - 16).collect();
+    format!("{kind} {start}\u{2026}{end} {comment}").trim_end().to_string()
 }
 
 /// The presses.
@@ -54,6 +79,8 @@ pub(crate) enum SshAct {
     RemoveClassical(String),
     /// The agent, a move, a replace, a password.
     Agent(crate::ws_sshagent::AgentAct),
+    /// "Show the whole key" / "Show less" for this public line.
+    WholeKey(String),
 }
 
 /// The sheets.
@@ -141,6 +168,17 @@ pub(crate) fn run(job: SshJob, limits: &Limits, emit: &mut dyn FnMut(SshAnswer))
 pub(crate) fn reduce(ws: &mut Ws, act: SshAct, out: &mut Vec<Effect>) {
     match act {
         SshAct::PickProvider(provider) => ws.ssh_ui.provider = provider,
+        SshAct::WholeKey(line) => {
+            let whole = &mut ws.ssh_ui.whole_keys;
+            if let Some(at) = whole.iter().position(|l| *l == line) {
+                whole.remove(at);
+            } else {
+                if whole.len() >= MAX_WHOLE_KEYS {
+                    whole.remove(0);
+                }
+                whole.push(line);
+            }
+        }
         SshAct::Agent(a) => crate::ws_sshagent::reduce(ws, a, out),
         SshAct::Audit => {
             let sample = ws.services.sample_dns.is_some();

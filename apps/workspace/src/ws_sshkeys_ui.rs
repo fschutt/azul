@@ -26,6 +26,18 @@ fn act(a: SshAct) -> Act {
     Act::Ssh(a)
 }
 
+/// A public line: shortened when long, with "Copy key" and "Show the whole key" beside it. Copy
+/// always copies the whole line.
+pub(crate) fn public_key(ws: &Ws, app: &RefAny, line: &str, id: &str) -> Vec<Dom> {
+    let whole = ws.ssh_ui.whole_keys.iter().any(|l| l == line);
+    let mut buttons = vec![button(app, "azworkspace-key-copy", &format!("workspace-key-copy{id}"), Act::CopyText(line.to_string()))];
+    if line.chars().count() > crate::ws_sshkeys::SHORT_KEY_CHARS {
+        let label = if whole { "azworkspace-key-show-less" } else { "azworkspace-key-show-whole" };
+        buttons.push(button(app, label, &format!("workspace-key-whole{id}"), act(SshAct::WholeKey(line.to_string()))));
+    }
+    vec![code(&crate::ws_sshkeys::shown_key(line, whole)), controls(buttons)]
+}
+
 /// The id of the "other company" choice.
 const OTHER: &str = "other";
 
@@ -34,7 +46,7 @@ const OTHER: &str = "other";
 pub(crate) fn paste_help(ws: &Ws, app: &RefAny, line: &str) -> Dom {
     let mut rows = Vec::new();
     if let Ok(symbol) = QrCode::encode(line.as_bytes()) {
-        rows.push(pieces::flex_row("gap: 12px; align-items: center;", vec![qr_dom(&symbol, 3), muted(&t("azworkspace-key-qr-note"))]).with_id("workspace-key-qr"));
+        rows.push(pieces::flex_row("gap: 12px; align-items: center;", vec![qr_dom(&symbol, 3)]).with_id("workspace-key-qr"));
     }
     rows.push(heading(&t("azworkspace-paste-title")));
     let chosen = ws.ssh_ui.provider.as_deref();
@@ -95,7 +107,7 @@ fn audited_key(key: &AuditedKey, index: usize) -> Dom {
 
 /// The audit's part of the Keys page: the button, and what the last audit found.
 pub(crate) fn audit_card(ws: &Ws, app: &RefAny) -> Dom {
-    let mut rows = vec![heading(&t("azworkspace-audit-title")), muted(&t("azworkspace-audit-note"))];
+    let mut rows = vec![heading(&t("azworkspace-audit-title"))];
     rows.push(controls(vec![button(app, "azworkspace-audit-run", "workspace-audit-run", act(SshAct::Audit))]));
     if let Some(report) = &ws.ssh_ui.audit {
         rows.extend(report_rows(app, report));
@@ -145,7 +157,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &SshSheet) -> (&'static str, D
                 "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
                 vec![
                     plain(&t_args("azworkspace-ssh-classical-ask", &[("server", Arg::from(name.as_str()))])),
-                    muted(&t("azworkspace-ssh-classical-ask-note")),
                     controls(vec![
                         danger(app, "azworkspace-ssh-classical-remove-yes", "workspace-classical-remove-yes", act(SshAct::RemoveClassical(server.clone()))),
                         primary(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
