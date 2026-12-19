@@ -194,7 +194,8 @@ pub const MAX_BAR_PX: f32 = 24.0;
 /// The gap between touching marks (bars of a group, stacked segments, pie
 /// wedges): the surface colour separates them, never a border.
 pub const SURFACE_GAP_PX: f32 = 2.0;
-/// The rounded data end of a bar.
+/// A rounded data end of a bar for `with_bar_radius`: the corner radius a
+/// chart that wants soft bars asks for. A bar is square by default.
 pub const BAR_RADIUS_PX: f32 = 4.0;
 /// A line's stroke.
 pub const LINE_WIDTH_PX: f32 = 2.0;
@@ -646,6 +647,11 @@ pub struct Chart {
     pub show_grid: bool,
     /// The data as a table under the chart.
     pub show_table: bool,
+    /// The corner radius in px of a bar's data end; 0 draws square bars.
+    pub bar_radius: f32,
+    /// The gap in px between the bars of a group and between the segments
+    /// of a stack.
+    pub bar_gap: f32,
     /// The x values are seconds since 1970 in the time zone the app wants
     /// shown, and the x axis is a time axis. Only a line, area or scatter
     /// chart without categories has one.
@@ -692,6 +698,8 @@ impl Chart {
             show_legend: true,
             show_grid: true,
             show_table: false,
+            bar_radius: 0.0,
+            bar_gap: SURFACE_GAP_PX,
             x_time: false,
             y_unit: AzString::from_const_str(""),
             on_legend: OptionChartOnSelect::None,
@@ -846,6 +854,40 @@ impl Chart {
     #[must_use]
     pub const fn with_show_table(mut self, show_table: bool) -> Self {
         self.set_show_table(show_table);
+        self
+    }
+
+    /// The corner radius in px of a bar's data end (0 for square bars, the
+    /// default); a negative or non-finite radius is 0.
+    pub fn set_bar_radius(&mut self, bar_radius: f32) {
+        self.bar_radius = if bar_radius.is_finite() {
+            bar_radius.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Builder method for `set_bar_radius`.
+    #[must_use]
+    pub fn with_bar_radius(mut self, bar_radius: f32) -> Self {
+        self.set_bar_radius(bar_radius);
+        self
+    }
+
+    /// The gap in px between the bars of a group and between the segments of
+    /// a stack (2 px by default); a negative or non-finite gap is 0.
+    pub fn set_bar_gap(&mut self, bar_gap: f32) {
+        self.bar_gap = if bar_gap.is_finite() {
+            bar_gap.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Builder method for `set_bar_gap`.
+    #[must_use]
+    pub fn with_bar_gap(mut self, bar_gap: f32) -> Self {
+        self.set_bar_gap(bar_gap);
         self
     }
 
@@ -2435,15 +2477,17 @@ impl BarRect {
 }
 
 /// The bars of a bar chart, per series: grouped side by side in each
-/// category (at most [`MAX_BAR_PX`] thick, [`SURFACE_GAP_PX`] apart), or
-/// stacked (positive values up, negative down, a gap between segments).
-/// The data end is rounded; a bar always grows from the zero line. A guide
-/// line and a hidden series have no bars, and take no room in a group.
+/// category (at most [`MAX_BAR_PX`] thick, `gap` px apart), or stacked
+/// (positive values up, negative down, `gap` px between segments). Each
+/// bar knows which end is its data end; a bar always grows from the zero
+/// line. A guide line and a hidden series have no bars, and take no room in
+/// a group.
 #[must_use]
 pub(crate) fn bar_rects(
     kind: ChartKind,
     series: &[ChartSeries],
     frame: &PlotFrame,
+    gap: f32,
 ) -> Vec<Vec<BarRect>> {
     let bands = frame.bands.max(1);
     let band = frame.band();
@@ -2512,9 +2556,9 @@ pub(crate) fn bar_rects(
                     BarEnd::Bottom
                 };
             } else if positive {
-                r.top = (r.top + SURFACE_GAP_PX).min(r.bottom);
+                r.top = (r.top + gap).min(r.bottom);
             } else {
-                r.bottom = (r.bottom - SURFACE_GAP_PX).max(r.top);
+                r.bottom = (r.bottom - gap).max(r.top);
             }
         }
         return out;
@@ -2523,10 +2567,10 @@ pub(crate) fn bar_rects(
     let n = series.iter().filter(|s| s.is_drawn_data()).count().max(1) as f32;
     // min/max, not clamp: a NaN band still gets a MAX_BAR_PX bar.
     #[allow(clippy::manual_clamp)]
-    let bar_w = ((band * 0.8 - (n - 1.0) * SURFACE_GAP_PX) / n)
+    let bar_w = ((band * 0.8 - (n - 1.0) * gap) / n)
         .min(MAX_BAR_PX)
         .max(1.0);
-    let group_w = n * bar_w + (n - 1.0) * SURFACE_GAP_PX;
+    let group_w = n * bar_w + (n - 1.0) * gap;
     // The place of a series in its group: the bars before it that are drawn.
     for (place, (s, ser)) in series
         .iter()
@@ -2543,7 +2587,7 @@ pub(crate) fn bar_rects(
             }
             let x0 = cat as f32 * band
                 + (band - group_w) / 2.0
-                + place as f32 * (bar_w + SURFACE_GAP_PX);
+                + place as f32 * (bar_w + gap);
             let end = frame.px_y(p.y);
             let (top, bottom, rounded) = if p.y >= 0.0 {
                 (end.min(base), base, BarEnd::Top)
@@ -2565,11 +2609,11 @@ pub(crate) fn bar_rects(
 }
 
 /// One bar's outline: a rectangle, its data end rounded with a radius of
-/// [`BAR_RADIUS_PX`] (less on a thin or short bar).
+/// `radius` px (less on a thin or short bar, none when it is 0).
 #[must_use]
-pub(crate) fn bar_ring(r: &BarRect) -> SvgPath {
+pub(crate) fn bar_ring(r: &BarRect, radius: f32) -> SvgPath {
     let (x0, x1, t, b) = (r.x0, r.x1, r.top, r.bottom);
-    let rad = BAR_RADIUS_PX.min((x1 - x0) / 2.0).min(b - t).max(0.0);
+    let rad = radius.min((x1 - x0) / 2.0).min(b - t).max(0.0);
     let line = |a: SvgPoint, z: SvgPoint| SvgPathElement::Line(SvgLine::new(a, z));
     let quad = |a: SvgPoint, c: SvgPoint, z: SvgPoint| {
         SvgPathElement::QuadraticCurve(SvgQuadraticCurve {
@@ -2607,12 +2651,12 @@ pub(crate) fn bar_ring(r: &BarRect) -> SvgPath {
 
 /// One series' bars as one shape.
 #[must_use]
-pub(crate) fn bars_shape(rects: &[BarRect]) -> SvgMultiPolygon {
+pub(crate) fn bars_shape(rects: &[BarRect], radius: f32) -> SvgMultiPolygon {
     shape_of(
         rects
             .iter()
             .filter(|r| r.bottom > r.top && r.x1 > r.x0)
-            .map(bar_ring)
+            .map(|r| bar_ring(r, radius))
             .collect(),
     )
 }
@@ -3370,10 +3414,10 @@ fn build(mut chart: Chart) -> Dom {
                 markers = series.len();
             }
             ChartKind::Bar | ChartKind::StackedBar => {
-                bars = bar_rects(chart.kind, series, &frame);
+                bars = bar_rects(chart.kind, series, &frame, chart.bar_gap);
                 for (k, s) in series.iter().enumerate().filter(|(_, s)| s.is_drawn_data()) {
                     let style = look.on_base(&over_plot(), |sk| fill_of(series_color(s, k, sk)));
-                    plot.push(shape_node(bars_shape(&bars[k]), style));
+                    plot.push(shape_node(bars_shape(&bars[k], chart.bar_radius), style));
                 }
             }
             ChartKind::Pie | ChartKind::Donut => {
@@ -4613,7 +4657,7 @@ mod geometry_tests {
             series("a", &[10.0, 20.0, 5.0]),
             series("b", &[3.0, 4.0, 30.0]),
         ];
-        let rects = bar_rects(ChartKind::Bar, &data, &f);
+        let rects = bar_rects(ChartKind::Bar, &data, &f, SURFACE_GAP_PX);
         assert_eq!(rects.len(), 2);
         assert_eq!(rects[0].len(), 3);
         let base = f.px_y(0.0);
@@ -4640,7 +4684,7 @@ mod geometry_tests {
     #[test]
     fn a_negative_bar_hangs_from_the_baseline_and_rounds_its_bottom() {
         let f = frame(1);
-        let rects = bar_rects(ChartKind::Bar, &[series("a", &[-5.0])], &f);
+        let rects = bar_rects(ChartKind::Bar, &[series("a", &[-5.0])], &f, SURFACE_GAP_PX);
         let r = rects[0][0];
         assert!((r.top - f.px_y(0.0)).abs() < 1e-3);
         assert!((r.bottom - f.px_y(-5.0)).abs() < 1e-3);
@@ -4651,7 +4695,7 @@ mod geometry_tests {
     fn stacked_segments_sit_on_each_other_with_a_gap_and_only_the_top_one_is_rounded() {
         let f = frame(1);
         let data = [series("a", &[10.0]), series("b", &[5.0])];
-        let rects = bar_rects(ChartKind::StackedBar, &data, &f);
+        let rects = bar_rects(ChartKind::StackedBar, &data, &f, SURFACE_GAP_PX);
         let (low, high) = (rects[0][0], rects[1][0]);
         assert!((low.bottom - f.px_y(0.0)).abs() < 1e-3);
         assert!((high.bottom - f.px_y(10.0)).abs() < 1e-3, "b stands on a");
@@ -4676,7 +4720,7 @@ mod geometry_tests {
             series: 0,
             index: 0,
         };
-        for e in bar_ring(&r).items.as_slice() {
+        for e in bar_ring(&r, BAR_RADIUS_PX).items.as_slice() {
             let pts: Vec<SvgPoint> = match e {
                 SvgPathElement::Line(l) => vec![l.start, l.end],
                 SvgPathElement::QuadraticCurve(q) => vec![q.start, q.ctrl, q.end],
@@ -5410,3 +5454,6 @@ mod chart_unit_test;
 #[cfg(test)]
 #[path = "chart_category_axis_test.rs"]
 mod chart_category_axis_test;
+#[cfg(test)]
+#[path = "chart_bars_test.rs"]
+mod chart_bars_test;

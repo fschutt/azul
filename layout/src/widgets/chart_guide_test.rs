@@ -320,8 +320,8 @@ fn a_guide_takes_no_room_in_a_group_of_bars() {
             .with_added_series(data[1].clone()),
     )
     .frame;
-    let plain = bar_rects(ChartKind::Bar, &data, &frame);
-    let with = bar_rects(ChartKind::Bar, &[guide("Limit", 3.0), data[0].clone(), data[1].clone()], &frame);
+    let plain = bar_rects(ChartKind::Bar, &data, &frame, SURFACE_GAP_PX);
+    let with = bar_rects(ChartKind::Bar, &[guide("Limit", 3.0), data[0].clone(), data[1].clone()], &frame, SURFACE_GAP_PX);
     assert!(with[0].is_empty(), "a guide has no bars");
     for (before, after) in plain.iter().zip(&with[1..]) {
         assert_eq!(before.len(), after.len());
