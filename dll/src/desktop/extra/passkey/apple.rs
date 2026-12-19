@@ -25,7 +25,7 @@ use objc2::{
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
 use super::{
-    answer::{apple_status, RawAssertion, RawRegistration},
+    answer::{self, apple_status, RawAssertion, RawRegistration},
     pending::{self, fill, Kind, Outcome, Slot, Started},
 };
 use crate::unified::passkey::{
@@ -354,6 +354,14 @@ struct OnMainThread(Running);
 // Its only call that needs the main thread, `cancel`, checks for it (`Running::close`).
 unsafe impl Send for OnMainThread {}
 
+impl OnMainThread {
+    /// The running request. A closure that calls this captures the whole wrapper (`Send`); one
+    /// that names `.0` captures only the `Running` inside, which is not `Send`.
+    fn get(&mut self) -> &mut Running {
+        &mut self.0
+    }
+}
+
 /// What the platform offers: passkeys where the provider class exists (macOS 12), PRF where its
 /// classes exist (macOS 15), the nearby phone where the controller can cancel (macOS 13).
 pub(super) fn capabilities() -> PasskeyCapabilities {
@@ -422,12 +430,12 @@ unsafe fn perform(request: *mut AnyObject, kind: Kind, timeout_ms: u32) -> Resul
         let outcome = match pending::take(&slot) {
             Some(outcome) => {
                 // the delegate answered: the sheet is gone
-                running.0.ended = true;
+                running.get().ended = true;
                 outcome
             }
             None if Instant::now() < deadline => return None,
             None => {
-                running.0.close();
+                running.get().close();
                 Outcome::timed_out()
             }
         };
