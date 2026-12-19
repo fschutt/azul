@@ -31,6 +31,11 @@ pub const FIND: AzString = AzString::from_const_str("__azsheets_find");
 pub fn backstage_page(name: &str) -> AzString {
     AzString::from(format!("__azsheets_backstage-{}", name.to_lowercase().replace(' ', "-")))
 }
+/// The row of the File page `name` in a desktop's list of the pages ("New" -> `__azsheets_backstage-new-row`).
+#[must_use]
+pub fn backstage_row(name: &str) -> String {
+    format!("{}-row", backstage_page(name).as_str())
+}
 /// Backstage > New > Blank workbook.
 pub const NEW_BLANK: AzString = AzString::from_const_str("__azsheets_new-blank");
 /// Backstage > New > the sample.

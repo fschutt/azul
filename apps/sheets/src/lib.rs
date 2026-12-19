@@ -2777,7 +2777,8 @@ pub(crate) fn backstage(s: &AppState, app: &RefAny, phone: bool) -> Dom {
                 backstage_page(s, app, name),
                 RefAny::new(NavRef { app: app.clone(), index }),
                 on_nav_row as ButtonOnClickCallbackType,
-            );
+            )
+            .with_row_id(&ids::backstage_row(name));
             if *name == "Options" {
                 page.with_gap_before().with_terms(SETTINGS_TERMS)
             } else {

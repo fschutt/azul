@@ -18,6 +18,7 @@
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RefAny},
     dom::Dom,
+    str::String as AzString,
 };
 
 use crate::{edit_line::plain_key, l10n::label};
@@ -44,13 +45,15 @@ pub struct Page {
     pub gap_before: bool,
     /// The names of the settings on the page (keys of the resources or plain words): a search finds the page by them too.
     pub terms: Vec<String>,
+    /// The id of the page's row in a desktop's list (a scenario clicks it by this; none: the row has no id).
+    pub row_id: Option<String>,
 }
 
 impl Page {
     /// A page named `name` with the glyph `icon` and `content`; a click on its row runs `callback` with `data`.
     #[must_use]
     pub fn create(name: &str, icon: &str, content: Dom, data: RefAny, callback: ButtonOnClickCallbackType) -> Self {
-        Self { name: name.to_string(), icon: icon.to_string(), content, open: (data, callback), gap_before: false, terms: Vec::new() }
+        Self { name: name.to_string(), icon: icon.to_string(), content, open: (data, callback), gap_before: false, terms: Vec::new(), row_id: None }
     }
 
     /// The names of the settings on the page, which a search of the settings also finds it by.
@@ -67,6 +70,13 @@ impl Page {
         let needle = needle.trim().to_lowercase();
         needle.is_empty()
             || core::iter::once(&self.name).chain(self.terms.iter()).any(|key| label(key).to_lowercase().contains(&needle))
+    }
+
+    /// The id of the page's row in a desktop's list.
+    #[must_use]
+    pub fn with_row_id(mut self, id: &str) -> Self {
+        self.row_id = Some(id.to_string());
+        self
     }
 
     /// The row stands apart from the one above it.
@@ -112,7 +122,7 @@ pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
     for (index, page) in pages.into_iter().enumerate() {
         let on = index == selected;
         let (data, callback) = page.open;
-        list.add_child(plain_key(
+        let row = plain_key(
             &row_css(on, page.gap_before),
             label(&page.name),
             data,
@@ -122,7 +132,11 @@ pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
                     .with_css("font-size: 18px; margin-right: 12px; color: system:secondary-text;"),
                 Dom::create_p_with_text(label(&page.name)).with_css("margin: 0px; font-size: 14px;"),
             ],
-        ));
+        );
+        list.add_child(match page.row_id {
+            Some(id) => row.with_id(AzString::from(id)),
+            None => row,
+        });
         if on {
             shown = Some(page.content);
         }

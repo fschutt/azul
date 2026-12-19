@@ -41,3 +41,23 @@ fn an_empty_search_keeps_every_page_and_the_selection() {
     let (found, at) = found_pages(pages, 1, "  ");
     assert_eq!((found.len(), at), (3, 1));
 }
+
+fn ids_of(dom: &Dom, out: &mut Vec<String>) {
+    for c in dom.root.get_ids_and_classes().as_ref() {
+        if let azul::dom::IdOrClass::Id(name) = c {
+            out.push(name.as_str().to_string());
+        }
+    }
+    for child in dom.children.as_ref() {
+        ids_of(child, out);
+    }
+}
+
+#[test]
+fn a_row_with_an_id_carries_it_on_a_desktop_and_a_row_without_has_none() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
+    let pages = vec![page("Info", &[]).with_row_id("pages-info"), page("New", &[])];
+    let mut ids = Vec::new();
+    ids_of(&pages_view(pages, 0, false), &mut ids);
+    assert_eq!(ids, vec!["pages-info".to_string()]);
+}
