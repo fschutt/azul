@@ -569,7 +569,8 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     let share = job.percent.unwrap_or(100);
     // [deploy] first = "staged" holds until a version of the site has been live: a site that is staged and has nothing live (its
     // first version was kept and never rolled out) keeps the next version too, so a first run that failed does not open the site.
-    let nothing_live = target.held.as_ref().and_then(|row| row.live.as_ref()).is_none();
+    // A rollout record with a share counts as live: the servers apply it on their next look, so the version is live from then on.
+    let nothing_live = !target.held.as_ref().is_some_and(|row| row.live.is_some() || row.rollout.as_ref().is_some_and(|rollout| rollout.percent > 0));
     let staged_first = job.first_staged && (target.standing == folders::Staging::New || (target.standing == folders::Staging::Staged && nothing_live));
     let status = push_all(job, target, staged_first, out, err)?;
     if status != exit::OK {
