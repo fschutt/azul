@@ -1654,6 +1654,43 @@
         {"file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch", "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b", "upstream": "https://github.com/fschutt/wasix-libc/pull/11", "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."}
       ],
       "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
+    },
+    {
+      "name": "wasix-valkey",
+      "version": "9.2.1",
+      "license": {
+        "spdx": "BSD-3-Clause AND MIT AND BSD-2-Clause AND BSL-1.0",
+        "files": "COPYING and the folder LICENSES of the release (Lua: deps/lua/COPYRIGHT)",
+        "sha256": {
+          "COPYING": "9a67d40ae9076cd60b9d228135a9c0ce5d60f84f0c54c472965d4e03fdeb8f8f",
+          "deps/lua/COPYRIGHT": "ee5e3e82af1e1b543c4f216e399d7c8cfee797711913f349e385101c4ae60a79"
+        }
+      },
+      "needed_by": "jobs that need a Redis-compatible server (caches, job queues with Lua scripts such as BullMQ and Sidekiq): valkey-server in the engine with --net; ticket VALKEYWASM9: PING, SET/GET, INCR x1000 and EVAL under Wasmer 7.6.0. Built by libs/azci-tools/valkey-wasix/build.sh with wasixcc 0.4.7 (epoll, MALLOC=libc, no TLS)",
+      "why": "flock is a no-op until the azlin wasix-libc series with patch 0009 is the pinned sysroot: the build links a flock stub that returns 0 and holds no lock, so two servers on one nodes.conf are not kept apart (ledger L-FLOCK-NOOP).",
+      "get": "build",
+      "source": {
+        "url": "https://github.com/valkey-io/valkey/archive/refs/tags/9.2.1.tar.gz",
+        "sha256": "fec5d34ac6f5c7f35cddcaae368734d8a789f1af2f7c29853e790f093d848d71"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/valkey-wasix/patches/0001-static-lua-without-dlopen.patch",
+          "sha384": "bcd2937f368a43bfca8c7ed58f3290150f4aa7a2afbcf17312eae0e81072c1a865209598fe9e222156572d29aada6766",
+          "upstream": "",
+          "why": "The server aborted at start: it found the entry point of its static Lua module with dlopen(NULL), and a static WASIX program has no dynamic symbol table. Under __wasi__ the linker resolves the two entry points."
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/valkey-wasix/build.sh\""
+      ],
+      "binary": "src/valkey-server",
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "v=9.2.1"
+      }
     }
   ]
 }
