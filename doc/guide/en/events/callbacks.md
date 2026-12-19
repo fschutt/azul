@@ -26,8 +26,8 @@ default-search-keys:
 # Callbacks
 
 [DOM](../dom.md) showed how to attach a callback to a node. The other
-side of the wire — what a callback receives, can read, can change,
-and returns — is what this page documents.
+side of the wire - what a callback receives, can read, can change,
+and returns - is what this page documents.
 
 ## The callback signature
 
@@ -40,7 +40,7 @@ extern "C" fn(data: RefAny, info: CallbackInfo) -> Update
 
 - `data` is the `RefAny` you passed to `with_callback`. Downcast it
   to your concrete type to read or mutate application state.
-- `info` is a borrowed view into the framework's frame state — the
+- `info` is a borrowed view into the framework's frame state - the
   hit node, the current input state, the layout result, and a
   handful of dispatch helpers.
 - `Update` tells the framework what to do next: nothing, re-run
@@ -62,7 +62,7 @@ extern "C" fn on_click(mut data: RefAny, _info: CallbackInfo) -> Update {
 ```
 
 The `extern "C"` is mandatory. Callbacks are C function pointers,
-which is what makes the FFI bindings (Python, JavaScript, C#, …) work
+which is what makes the FFI bindings (Python, JavaScript, C#, ...) work
 the same way.
 
 ## The Update return
@@ -73,7 +73,7 @@ the same way.
 |---|---|
 | `DoNothing` | No re-layout, no re-render. Use this when the callback only mutates internal state that doesn't show up on screen yet. |
 | `RefreshDom` | Re-run `layout()` for the window the event came from. The framework reconciles old vs new tree. |
-| `RefreshDomAllWindows` | Re-run `layout()` for every open window. Use sparingly — pick this when the change touches global state that every window's layout reads. |
+| `RefreshDomAllWindows` | Re-run `layout()` for every open window. Use sparingly - pick this when the change touches global state that every window's layout reads. |
 
 If a single event fans out to multiple callbacks (e.g. propagation
 from child to parent), the framework takes the strongest `Update`
@@ -86,7 +86,7 @@ typed payload. The downcast checks the type id, so passing the wrong
 type returns `None` rather than reinterpreting memory.
 
 ```rust,ignore
-extern "C" fn save(data: RefAny, _info: CallbackInfo) -> Update {
+extern "C" fn save(mut data: RefAny, _info: CallbackInfo) -> Update {
     let model = match data.downcast_ref::<AppModel>() {
         Some(m) => m,
         None => return Update::DoNothing,  // wrong RefAny type
@@ -101,7 +101,7 @@ borrow lasts the callback body.
 
 ## Finding the right method
 
-`CallbackInfo` has around 350 methods. They fall into groups, and most
+`CallbackInfo` has more than 400 methods. They fall into groups, and most
 of them are documented on a page of their own:
 
 | Group | Page |
@@ -140,7 +140,7 @@ snapshot from the previous one, so transitions are a diff rather than
 bookkeeping you keep yourself:
 
 ```rust,ignore
-info.get_current_keyboard_state();    // modifiers, pressed scancodes, reported chars
+info.get_current_keyboard_state();    // modifiers, pressed keys, scancodes
 info.get_previous_keyboard_state();   // the same, one event ago
 info.get_key_modifiers();             // just the modifier set
 info.get_key_locks();                 // caps / num / scroll
@@ -161,13 +161,13 @@ You don't have to return `RefreshDom` for small changes. The
 framework exposes targeted mutations on `info` that go through a
 faster path:
 
-- `info.change_node_text(node_id, text)` — replaces the text content of
+- `info.change_node_text(node_id, text)` - replaces the text content of
   a node.
-- `info.change_node_image(node_id, image_ref, ...)` — swaps an image.
+- `info.change_node_image(dom_id, node_id, image_ref, update_type)` - swaps an image.
 - `info.set_css_property(node_id, prop)` / `override_node_css_properties(...)`
-  — set or override a CSS declaration without re-running the cascade
+  - set or override a CSS declaration without re-running the cascade
   for the whole tree.
-- `info.change_node_image_mask(node_id, mask)` — update a clip mask.
+- `info.change_node_image_mask(dom_id, node_id, mask)` - update a clip mask.
 
 These produce a `CallbackChange` queued on the info; the framework
 applies them between the callback returning and the next paint. The
@@ -176,14 +176,14 @@ restyle and damage-rect machinery covered in
 to what changed.
 
 For structural edits (insert a child, delete a node), use
-`insert_child_node` and `delete_node`. Larger changes — anything
-beyond a handful of nodes — are usually clearer expressed as a fresh
+`insert_child_node` and `delete_node`. Larger changes - anything
+beyond a handful of nodes - are usually clearer expressed as a fresh
 `Dom` from `layout()` plus `Update::RefreshDom`.
 
 ## Focus
 
 ```rust,ignore
-info.set_focus(FocusTarget::Node(node_id));
+info.set_focus(FocusTarget::Id(node_id));
 info.set_focus_to_path(dom_id, css_path);     // by selector
 info.has_focus(node_id);
 info.clear_focus();
@@ -197,7 +197,7 @@ survives a rebuild without you re-focusing it.
 walk the focus order, which is what a custom key handler calls instead
 of computing the next focusable node itself.
 
-Every one of these has a `_for_seat` twin - `set_focus_for_seat()`,
+`set_focus()` and `clear_focus()` have a `_for_seat` twin - `set_focus_for_seat()`,
 `clear_focus_for_seat()` - because a window can have several
 independent cursors; see [Pointer, Pen & Touch](pointer.md).
 `is_dom_focused(dom_id)` asks the same question of a whole sub-DOM.
@@ -207,32 +207,32 @@ Accessibility rides on the same axis: `set_accessibility_state()` and
 for a node, and `perform_accessibility_action()` performs an action
 the assistive layer requested.
 
-Scrolling a node into view is `scroll_node_into_view(node)`, and
+Scrolling a node into view is `scroll_node_into_view(node, options)`, and
 `set_cursor_visibility(false)` hides the pointer - see
 [Scrolling](scrolling.md) and [Pointer, Pen & Touch](pointer.md).
 
 For text inputs and contenteditable surfaces, the cursor and
 selection helpers (`add_cursor`, `add_selection_range`,
-`get_primary_selection`, …) are documented separately in
+`get_primary_selection`, ...) are documented separately in
 [Text Selection](text-selection.md).
 
 ## Stopping propagation
 
 Events bubble from the hit node to the root by default. Two opt-outs:
 
-- `info.stop_propagation()` — finish the current node's callbacks,
+- `info.stop_propagation()` - finish the current node's callbacks,
   then stop. Other callbacks attached to *this* node still run.
-- `info.stop_immediate_propagation()` — stop right now. No further
+- `info.stop_immediate_propagation()` - stop right now. No further
   callbacks at this node, no parents.
 
 `info.prevent_default()` is the third opt-out: it tells the framework
 not to apply the built-in handling for the event (e.g. don't insert a
-character on `KeyDown` after your callback handled it). Browsers use
+character on `TextInput` after your callback handled it). Browsers use
 the same name for the same idea.
 
-Event filtering — `EventFilter::Hover(...)` vs `Focus(...)` vs
-`Window(...)`, propagation order, NotEvent — is in
-[Events and Input](..md).
+Event filtering - `EventFilter::Hover(...)` vs `Focus(...)` vs
+`Window(...)`, propagation order - is in
+[Events](../events.md).
 
 `get_current_event_id()` identifies the event being dispatched, which is
 how two callbacks on different nodes tell "the same click" from "two
@@ -255,8 +255,8 @@ Three metric recorders sit alongside them - `record_counter()`,
 and a label set. They feed the observability pipeline, so an app can be
 instrumented without a metrics crate of its own.
 
-`get_ctx()` returns the host-provided context `RefAny`, when one was
-installed.
+`get_ctx()` returns the callable context `RefAny` of a language
+binding. In a native Rust callback it returns `None`.
 
 ## Async work: timers and threads
 
@@ -264,18 +264,19 @@ The callback runs on the UI thread. Any work it does blocks the next
 frame. For anything slow, schedule it.
 
 ```rust,ignore
-let timer = Timer::new(/* interval */ 100.ms, refany.clone(), tick);
+let timer = Timer::create(refany.clone(), tick, info.get_system_time_fn())
+    .with_interval(Duration::System(SystemTimeDiff::from_millis(100)));
 info.add_timer(TimerId::unique(), timer);
 ```
 
 `add_timer` registers a recurring callback the framework drives on
 the main loop. The timer callback returns a
-`TimerCallbackReturn { update, terminate }` that controls both
+`TimerCallbackReturn { should_update, should_terminate }` that controls both
 whether to re-run layout and whether the timer fires again.
 
-For background work, `add_thread` spawns a worker thread tied to a
-`RefAny`. The thread sends messages back to a `merge_callback` on the
-main thread — the framework already understands cross-thread message
+For background work, `add_thread` registers a worker `Thread` tied to a
+`RefAny`. The thread sends messages back to a `WriteBackCallback` on the
+main thread - the framework already understands cross-thread message
 delivery, so you don't need a manual mutex. See
 [Background Tasks](../data/background-tasks.md).
 
@@ -342,15 +343,15 @@ virtual-view callback for one specific sub-DOM. Use it when the
 virtual view's source data changed but the parent layout hasn't.
 
 `info.update_image_callback(dom_id, node_id)` triggers a re-render
-of an `ImageCallback`-backed node — the GPU canvas pattern documented
+of a `RenderImageCallback`-backed node - the GPU canvas pattern documented
 in [SVG and Canvas](../images/svg.md).
 
 ## Finding another node: markers
 
-A callback sometimes needs to act on a node it did *not* fire on — a
+A callback sometimes needs to act on a node it did *not* fire on - a
 canvas callback moving a meter in the header, a timer updating a
 preview tile. The address for that jump is a **marker**: a string you
-mint at `layout()` time (use `Uuid::short()` — collision-free with no
+mint at `layout()` time (use `Uuid::short()` - collision-free with no
 coordination), stamp on the target with `Dom::with_marker`, and keep
 wherever the driving callback can see it. Resolve it back to a node
 with `get_node_id_by_marker`:
@@ -375,9 +376,9 @@ extern "C" fn on_pen_move(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 Markers are invisible to CSS matching and **excluded from node
 equality**, so minting a fresh UUID every `layout()` never makes the
-DOM diff consider a node "changed". The full pattern — when to prefer
+DOM diff consider a node "changed". The full pattern - when to prefer
 it over `RefreshDom`, and how widgets like [`ProgressBar`](https://azul.rs/ui/widgets/#w-ProgressBar) expose update
-functions for it — is the architecture guide's
+functions for it - is the architecture guide's
 ["inter-widget fast path"](../architecture.md#inter-widget-communication)
 section.
 
@@ -414,6 +415,6 @@ extern "C" fn on_delete(mut data: RefAny, _info: CallbackInfo) -> Update {
 }
 ```
 
-The pattern — a per-row dataset naming the row, a backreference to the
-model, mutate, return `RefreshDom` — works for nearly every "this
+The pattern - a per-row dataset naming the row, a backreference to the
+model, mutate, return `RefreshDom` - works for nearly every "this
 widget acts on its container" interaction.
