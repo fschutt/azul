@@ -1,7 +1,7 @@
 //! The direct handles of a table in the editor.
 //!
 //! While the document is editable, every cell of a table carries its part of the handles as islands AFTER its text (like a
-//! check item's box): the cell's text stays child 0, so the engine's `[block, row, cell]` paths hold.
+//! check item's box): the cell's text (a block of its own beside them) stays child 0, so the engine's `[block, row, cell]` paths hold.
 //!
 //! - a hit strip on the right edge of every cell that is not in the last column (6 px wide, invisible until hovered, an
 //!   accent line on hover, the cursor `col-resize`): the border of the column; the strips of one column stand one above the
@@ -62,6 +62,9 @@ pub const TABLE_ADD_COLUMN_CLASS: &str = "__azul-rich-table-add-col";
 
 /// How far a press must travel, in px, before it is a drag and the sizes follow it.
 const DRAG_SLOP: f32 = 3.0;
+/// The room an editable table keeps under it, px: the round `+` that adds a row (22 px) stands there, 4 px under the last row, so it
+/// covers no text of the table and none of the block that follows.
+pub(super) const ROOM_BELOW_PX: f32 = 30.0;
 
 /// What a handle does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,7 +228,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
             rows - 1,
             "Add row",
             TABLE_ADD_ROW_CLASS,
-            "left: 8px; bottom: -11px;",
+            "left: 8px; bottom: -26px;", // 4 px under the last row, inside ROOM_BELOW_PX
             format!("{host}-{block}-addrow"),
             data,
         ));
