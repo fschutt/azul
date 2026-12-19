@@ -97,13 +97,12 @@ fn the_log_rotates_once_and_reads_newest_first() {
 }
 
 #[test]
-fn the_wait_the_silence_and_the_login_are_per_key() {
+fn the_wait_and_the_login_are_per_key() {
     let plain = KeyPolicy::default();
-    assert_eq!((plain.wait_seconds(), plain.unanswered_answer(), plain.held_at_login()), (ASK_SECONDS, Answer::Deny, false));
+    assert_eq!((plain.wait_seconds(), plain.held_at_login()), (ASK_SECONDS, false));
     assert_eq!(KeyPolicy { ask_seconds: 1, ..KeyPolicy::default() }.wait_seconds(), ASK_SECONDS_MIN);
     assert_eq!(KeyPolicy { ask_seconds: 86_400, ..KeyPolicy::default() }.wait_seconds(), ASK_SECONDS_MAX);
     assert_eq!(KeyPolicy { ask_seconds: 300, ..KeyPolicy::default() }.wait_seconds(), 300);
-    assert_eq!(KeyPolicy { unanswered: Unanswered::AllowOnce, ..KeyPolicy::default() }.unanswered_answer(), Answer::AllowOnce);
     // the default at login: held only when a program may use it alone
     assert!(KeyPolicy { automation: true, ..KeyPolicy::default() }.held_at_login());
     assert!(KeyPolicy { automation_any_destination: true, ..KeyPolicy::default() }.held_at_login());
@@ -114,4 +113,27 @@ fn the_wait_the_silence_and_the_login_are_per_key() {
     assert!(!json.contains("ask_seconds"), "{json}");
     let read: KeyPolicy = serde_json::from_str(r#"{"confirm":"always","automation":false,"automation_any_destination":false}"#).unwrap();
     assert_eq!(read, plain);
+}
+
+#[test]
+fn no_setting_makes_an_unanswered_question_allow() {
+    // nobody answers in time, and the asking side went away: both are a no
+    let (keep, silent) = std::sync::mpsc::channel::<Answer>();
+    assert_eq!(answer_within(&silent, std::time::Duration::from_millis(20)), Answer::Deny);
+    drop(keep);
+    assert_eq!(answer_within(&silent, std::time::Duration::from_secs(5)), Answer::Deny);
+    // a workspace file that tries to name another outcome: the word is not read and not written back
+    for text in [
+        r#"{"unanswered":"allow-once"}"#,
+        r#"{"unanswered":"allow-once","automation":true,"at_login":"ask-in-window","ask_seconds":600}"#,
+        r#"{"on_timeout":"allow","confirm":{"for-minutes":10}}"#,
+    ] {
+        let policy: KeyPolicy = serde_json::from_str(text).unwrap();
+        let back = serde_json::to_string(&policy).unwrap();
+        assert!(!back.contains("unanswered") && !back.contains("allow-once") && !back.contains("on_timeout"), "{back}");
+    }
+    // a person's answer that comes in time is the answer
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Answer::AllowOnce).unwrap();
+    assert_eq!(answer_within(&rx, std::time::Duration::from_millis(20)), Answer::AllowOnce);
 }

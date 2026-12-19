@@ -10,6 +10,8 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -49,9 +51,6 @@ pub struct KeyPolicy {
     /// [`KeyPolicy::wait_seconds`] for the bounds.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ask_seconds: u32,
-    /// What a question nobody answers in time becomes. A no by default.
-    #[serde(default)]
-    pub unanswered: Unanswered,
     /// What the agent started at login does with this key.
     #[serde(default)]
     pub at_login: AtLogin,
@@ -75,15 +74,6 @@ impl KeyPolicy {
         if self.ask_seconds == 0 { ASK_SECONDS } else { self.ask_seconds.clamp(ASK_SECONDS_MIN, ASK_SECONDS_MAX) }
     }
 
-    /// The answer of a question nobody answered.
-    #[must_use]
-    pub fn unanswered_answer(&self) -> Answer {
-        match self.unanswered {
-            Unanswered::Deny => Answer::Deny,
-            Unanswered::AllowOnce => Answer::AllowOnce,
-        }
-    }
-
     /// Whether the agent started at login holds this key.
     #[must_use]
     pub fn held_at_login(&self) -> bool {
@@ -95,15 +85,12 @@ impl KeyPolicy {
     }
 }
 
-/// What a question nobody answers in time becomes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum Unanswered {
-    /// The request is refused.
-    #[default]
-    Deny,
-    /// The request is signed once. Shown in red: a program then only has to wait.
-    AllowOnce,
+/// The answer to a question: the person's, if it comes within `wait`; otherwise, and when the
+/// asking side went away, a no. No policy and no setting changes this: a program that asks while
+/// the person is away must not get a signature by waiting.
+#[must_use]
+pub fn answer_within(answers: &Receiver<Answer>, wait: Duration) -> Answer {
+    answers.recv_timeout(wait).unwrap_or(Answer::Deny)
 }
 
 /// What the agent started at login (no window) does with a key.
