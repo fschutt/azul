@@ -46,15 +46,32 @@ fn the_location_is_the_title_of_the_shown_deck() {
 }
 
 #[test]
-fn the_band_names_the_deck_and_has_no_line_of_where_the_person_is_but_the_count_is_there_on_demand() {
+fn the_band_has_the_slide_counter_over_the_title_and_the_count_in_words_is_there_on_demand() {
     let _words = crate::l10n::in_english();
     let mut st = state();
+    assert_eq!(slide_counter(&st), None, "no deck: line 1 is hidden");
     open(&mut st, "a", "Quarterly plan");
     assert_eq!(where_text(&st), "Slide 1 of 1", "what /slide count says");
+    assert_eq!(slide_counter(&st), Some("1:1sl".to_string()));
     let dom = band(&RefAny::new(()), &st, true, 400.0);
     let mut all = Vec::new();
     texts(&dom, &mut all);
-    assert!(!all.iter().any(|t| t == "Slide 1 of 1"), "no small line over the title: {all:?}");
+    assert!(all.iter().any(|t| t == "1:1sl"), "the counter stands over the title: {all:?}");
+    assert!(!all.iter().any(|t| t == "Slide 1 of 1"), "the count in words is not on the band: {all:?}");
+}
+
+#[test]
+fn the_slide_counter_reads_the_slide_shown_of_all_the_slides() {
+    let _words = crate::l10n::in_english();
+    assert_eq!(azul_appkit::edit_line_rules::counter(1, 12, "sl"), "1:12sl");
+    let mut st = state();
+    open(&mut st, "a", "Alpha");
+    let first = st.open[0].editor.deck.slides[0].clone();
+    while st.open[0].editor.deck.slides.len() < 12 {
+        st.open[0].editor.deck.slides.push(first.clone());
+    }
+    st.open[0].editor.current = 2;
+    assert_eq!(slide_counter(&st), Some("3:12sl".to_string()));
 }
 
 #[test]

@@ -6,12 +6,13 @@
 //!
 //! The Home tab shows the band, the same rows as in the other document apps:
 //!
+//! - line 1, small: the slide counter (`3:11sl`, the slide shown of all the slides of the deck); with no deck open the line is hidden;
 //! - the title of the shown deck, big and editable with a pencil, which a phone and a touch platform leave out (a tap on the title edits
 //!   it; Enter or leaving the line gives the deck the title typed, one undo step, and the sidebar's row follows; Escape gives it up);
 //! - the search bar, which also takes `/commands` (`ui_search`).
 //!
-//! There is no small line of "Slide 3 of 11" over the title: it says nothing the person needs while editing. The count is there on demand:
-//! the command `/slide count` says it in the status line ([`where_text`]), and File > Info has the number of slides.
+//! The count in words is there on demand as well: the command `/slide count` says it in the status line ([`where_text`]), and File > Info
+//! has the number of slides.
 //!
 //! At the side of the rows stand four buttons of one size in a grid of two by two: the "+" that inserts, the text, a new slide and the
 //! shapes (`insert`: the "+", the text and the shape button open a list). On a desktop the groups of the Home tab follow the band.
@@ -48,6 +49,12 @@ const PRESENTATIONS: usize = 1;
 #[must_use]
 pub(crate) fn place(st: &AppState) -> String {
     st.editor().map_or_else(|| "AzShow".to_string(), |e| e.deck.title.clone())
+}
+
+/// What line 1 of the band shows: the slide on the canvas, of all the slides of the deck, as `3:11sl`. `None` with no deck open.
+#[must_use]
+pub(crate) fn slide_counter(st: &AppState) -> Option<String> {
+    st.editor().map(|e| azul_appkit::edit_line_rules::counter(e.current + 1, e.deck.slides.len(), "sl"))
 }
 
 /// Where the person is, as `/slide count` says it: the slide on the canvas and how many there are.
@@ -159,10 +166,12 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         .with_on_text(app.clone(), on_title_text as TextInputOnTextInputCallbackType)
         .with_on_key(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
         .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType);
+    // Where the person is: the slide shown, of all the slides of the deck.
+    let place_row = slide_counter(st).map_or(Row::Hidden, Row::Text);
     // The four buttons of the grid: the "+" that inserts (its list: table, pictures, shapes and charts, text box, video), the text
     // button (its list changes the selected text), a new slide and the shapes (their list).
     let band =
-        HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Edit(title), command_bar::<AppState>(app, st, window_width))
+        HomeBand::create(ids::BAND.as_str(), place_row, Row::Edit(title), command_bar::<AppState>(app, st, window_width))
         .with_buttons(
             quadrant(st)
                 .into_iter()
