@@ -119,7 +119,7 @@ impl Keychain {
 
     /// The keyring of the system for a command the person typed: its gate is open from the start, because the
     /// whole run is one explicit action. Nothing is asked of the system here.
-    #[cfg(feature = "keyring")]
+    #[cfg(any(feature = "keyring", feature = "keyring-static"))]
     #[must_use]
     pub fn for_command(why: &'static str) -> Keychain {
         let keyrings = azul_storage_azul::azul_keyring::AppKeyrings::opened_in(OWNER_SERVICE, why);
@@ -128,7 +128,7 @@ impl Keychain {
 
     /// The keyring of the system behind a gate that stays closed: it answers `Deferred` to every call and asks
     /// the system nothing. For a caller that holds a keychain and has not run a command of the person yet.
-    #[cfg(feature = "keyring")]
+    #[cfg(any(feature = "keyring", feature = "keyring-static"))]
     #[must_use]
     pub fn closed(why: &'static str) -> Keychain {
         // The background keyring, not the person's: the person's keyring opens the gate with its first call, which is
@@ -143,7 +143,7 @@ impl Keychain {
     /// feature `keyring` has the file.
     #[must_use]
     pub fn of_this_build(arguments: &[String]) -> Keychain {
-        #[cfg(feature = "keyring")]
+        #[cfg(any(feature = "keyring", feature = "keyring-static"))]
         {
             if needs_owner_key(arguments) {
                 Keychain::for_command("an azproxy command that needs the owner key")
@@ -151,7 +151,7 @@ impl Keychain {
                 Keychain::closed("an azproxy command that needs no key")
             }
         }
-        #[cfg(not(feature = "keyring"))]
+        #[cfg(not(any(feature = "keyring", feature = "keyring-static")))]
         {
             let _ = arguments;
             Keychain::files()

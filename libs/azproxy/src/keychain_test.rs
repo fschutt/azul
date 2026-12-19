@@ -267,7 +267,7 @@ fn only_the_commands_that_need_the_owner_key_are_on_the_list_and_all_of_them_exi
     assert!(!NEEDS_OWNER_KEYS.contains(&"serve") && !NEEDS_OWNER_KEYS.contains(&"sync"), "a server never reaches for the owner key");
 }
 
-#[cfg(not(feature = "keyring"))]
+#[cfg(not(any(feature = "keyring", feature = "keyring-static")))]
 #[test]
 fn a_build_without_the_keyring_feature_keeps_a_file_for_every_command() {
     for line in ["package x", "connect y", "serve", ""] {
@@ -277,14 +277,14 @@ fn a_build_without_the_keyring_feature_keeps_a_file_for_every_command() {
 }
 
 /// The arguments of a command line, as the program gets them.
-#[cfg(feature = "keyring")]
+#[cfg(any(feature = "keyring", feature = "keyring-static"))]
 fn arguments(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
 }
 
 /// Run only with the feature `keyring`, which links libazul: one step of a runner that has built libazul (see the README). The
 /// keyring of the system is made and never asked in these two tests: no entry is read or written.
-#[cfg(feature = "keyring")]
+#[cfg(any(feature = "keyring", feature = "keyring-static"))]
 #[test]
 fn a_build_with_the_keyring_feature_has_the_keyring_of_the_system_for_every_command_and_asks_it_nothing() {
     for line in ["package x", "connect y", "status", "serve", ""] {
@@ -295,7 +295,7 @@ fn a_build_with_the_keyring_feature_has_the_keyring_of_the_system_for_every_comm
     assert_eq!(format!("{:?}", Keychain::closed("a test")), "Keychain(keyring)");
 }
 
-#[cfg(feature = "keyring")]
+#[cfg(any(feature = "keyring", feature = "keyring-static"))]
 #[test]
 fn a_command_that_needs_no_key_gets_the_keyring_of_the_system_behind_a_closed_gate_and_makes_nothing() {
     let dir = TempDir::new("azproxy-keychain");

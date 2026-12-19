@@ -22,6 +22,13 @@ install = ["dep:azlin-workspace-core"]
 # The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
 # build for a server never has it, and the tests of this crate run without it (they use a keyring in memory).
 keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
+# The same keyring with azul linked into the program, one file with nothing beside it: for the release build of the command
+# line (feature `desktop`).
+keyring-static = ["dep:azlin-storage-azul", "azlin-storage-azul/azul", "dep:azul"]
+# The release build of the command line for a desktop (macOS, Windows, a Linux desktop): `install` and the owner's keys in the
+# system keyring, the entry that AzWorkspace and AzDrive read. The keyring is asked when a command needs a key, never at start.
+# The program of a server (`--no-default-features`, musl) has no keyring: its keys are files.
+desktop = ["install", "keyring-static"]
 # `acme-test-roots`: the proxy trusts the roots in `<state>/acme/test-roots.pem` for its authority and no others: the way a test bed (Pebble) is reached in
 # `smoke-acme.sh`. The program of a server and the release builds never have it.
 acme-test-roots = ["azlin-drive-cli/acme-test-roots"]
@@ -43,6 +50,8 @@ azlin-storage = { path = "../storage" }
 azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false }
 # The system keyring through azul, behind a gate that is open for a command the person typed (feature `keyring`).
 azlin-storage-azul = { path = "../storage-azul", optional = true }
+# azul linked statically, for the keyring of the release build (feature `keyring-static`); the server build never has it.
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "link-static"], optional = true }
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
