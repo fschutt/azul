@@ -82,7 +82,6 @@ azcalendar-status-sending = { $count ->
     [one] 1 Besprechungslink wird gesendet…
    *[other] { $count } Besprechungslinks werden gesendet…
  }
-azcalendar-status-links-done = Besprechungslinks aktuell
 azcalendar-status-links-unreached = { $count ->
     [one] 1 Besprechungslink wartet: Der Server ist nicht erreichbar
    *[other] { $count } Besprechungslinks warten: Der Server ist nicht erreichbar
@@ -91,7 +90,6 @@ azcalendar-status-links-waiting = { $count ->
     [one] 1 Besprechungslink wartet auf den Server
    *[other] { $count } Besprechungslinks warten auf den Server
  }
-azcalendar-status-items = Elemente: { $count }
 azcalendar-all-day-lower = ganztägig
 azcalendar-sync-all-there = Jeder Besprechungslink ist auf dem Besprechungsserver.
 azcalendar-sync-sending = { $count ->

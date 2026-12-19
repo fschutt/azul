@@ -19,7 +19,7 @@ use azul::{
     str::String as AzString,
     widgets::{
         CheckBoxState, OnTextInputReturn, Ribbon, RibbonButtonFace, RibbonGroup, RibbonItem, RibbonTab,
-        StatusBar, StatusBarSegment, StatusBarSync, StatusBarSyncKind, TabLabels, TabStyle, TextInputState,
+        StatusBar, StatusBarSync, StatusBarSyncKind, TabLabels, TabStyle, TextInputState,
         TextInputValid,
     },
 };
@@ -34,7 +34,7 @@ use chrono::NaiveDate;
 use crate::{
     args::BackstagePage,
     calendars::{self, Calendar, Colour},
-    editor_ui, event, ics, ids, meet_rooms, print, settings, tasks, ui_frame, ui_location, views,
+    editor_ui, event, ics, ids, meet_rooms, print, settings, tasks, ui_frame, ui_location,
     views::ViewKind,
     CalState, ERROR, LABEL, PAGE, SECONDARY,
 };
@@ -163,8 +163,8 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
         .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Both })
         // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
         .with_content_inset(strip.content_inset)
-        // the window's ONE chevron at the left end of a phone's tab row folds the band away
-        .with_content_toggle(phone)
+        // the window's ONE chevron folds the band away
+        .with_content_toggle(true)
         .with_available_width(strip.width)
         .dom_desktop()
         .with_id(ids::RIBBON)
@@ -172,37 +172,47 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
 
 // ==== Status bar ====
 
-/// "Items: 12", the range shown, and the meeting links' state as the sync segment (a click
-/// sends them now).
-pub(crate) fn status_bar(s: &CalState, app: &RefAny) -> Dom {
-    let (first, last) = views::visible_range(s.view, s.anchor);
-    let items = s.occurrences(first, last).len();
-    let pending = s.pending_links();
-    let count = |key: &str, n: usize| t_args(key, &[("count", Arg::from(n))]);
-    let (sync, kind) = if !s.syncing.is_empty() {
-        (
-            count("azcalendar-status-sending", s.syncing.len()),
-            StatusBarSyncKind::Syncing,
-        )
-    } else if pending == 0 {
-        (t("azcalendar-status-links-done"), StatusBarSyncKind::Connected)
-    } else if !s.sync_error.is_empty() {
-        (
-            count("azcalendar-status-links-unreached", pending),
-            StatusBarSyncKind::Error,
-        )
+/// What the footer says about the meeting links that wait to be sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkNote {
+    /// This many links are on their way to the server now.
+    Sending(usize),
+    /// This many links wait and the server was not reached.
+    Unreached(usize),
+    /// This many links wait for the server.
+    Waiting(usize),
+}
+
+/// The note of the footer: none while no link waits to be sent, else the state of the links that
+/// wait (`syncing` of them are on their way, `failed` when the last attempt did not reach the server).
+pub(crate) fn link_note(pending: usize, syncing: usize, failed: bool) -> Option<LinkNote> {
+    if pending == 0 {
+        None
+    } else if syncing > 0 {
+        Some(LinkNote::Sending(syncing))
+    } else if failed {
+        Some(LinkNote::Unreached(pending))
     } else {
-        (
-            count("azcalendar-status-links-waiting", pending),
-            StatusBarSyncKind::Offline,
-        )
+        Some(LinkNote::Waiting(pending))
+    }
+}
+
+/// The footer: the state of the meeting links that wait to be sent (a click sends them now). No bar
+/// while none waits.
+pub(crate) fn status_bar(s: &CalState, app: &RefAny) -> Dom {
+    // the footer exists only while meeting links wait to be sent: the range shown is the heading of the band
+    let Some(note) = link_note(s.pending_links(), s.syncing.len(), !s.sync_error.is_empty()) else {
+        return Dom::create_div();
     };
-    StatusBar::create(vec![
-        StatusBarSegment::create(count("azcalendar-status-items", items)),
-        StatusBarSegment::create(views::title(s.view, s.anchor)),
-    ])
-    .with_sync(StatusBarSync::create(sync, kind).with_on_click(app.clone(), crate::on_sync_now))
-    .dom()
+    let count = |key: &str, n: usize| t_args(key, &[("count", Arg::from(n))]);
+    let (sync, kind) = match note {
+        LinkNote::Sending(n) => (count("azcalendar-status-sending", n), StatusBarSyncKind::Syncing),
+        LinkNote::Unreached(n) => (count("azcalendar-status-links-unreached", n), StatusBarSyncKind::Error),
+        LinkNote::Waiting(n) => (count("azcalendar-status-links-waiting", n), StatusBarSyncKind::Offline),
+    };
+    StatusBar::create(Vec::new())
+        .with_sync(StatusBarSync::create(sync, kind).with_on_click(app.clone(), crate::on_sync_now))
+        .dom()
 }
 
 // ==== The pages of the old FILE menu (dialogs: `ui_dialogs.rs`) ====
@@ -1379,3 +1389,7 @@ extern "C" fn on_server_save(mut data: RefAny, mut info: CallbackInfo) -> Update
         Update::RefreshDom
     })
 }
+
+#[cfg(test)]
+#[path = "chrome_test.rs"]
+mod chrome_test;

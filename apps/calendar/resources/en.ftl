@@ -82,7 +82,6 @@ azcalendar-status-sending = { $count ->
     [one] Sending 1 meeting link…
    *[other] Sending { $count } meeting links…
  }
-azcalendar-status-links-done = Meeting links up to date
 azcalendar-status-links-unreached = { $count ->
     [one] 1 meeting link waits: the server is not reached
    *[other] { $count } meeting links wait: the server is not reached
@@ -91,7 +90,6 @@ azcalendar-status-links-waiting = { $count ->
     [one] 1 meeting link waits for the server
    *[other] { $count } meeting links wait for the server
  }
-azcalendar-status-items = Items: { $count }
 azcalendar-all-day-lower = all day
 azcalendar-sync-all-there = Every meeting link is on the meeting server.
 azcalendar-sync-sending = { $count ->

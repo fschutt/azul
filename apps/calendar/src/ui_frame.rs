@@ -241,9 +241,9 @@ pub(crate) fn window(s: &CalState, app: &RefAny, info: &LayoutCallbackInfo) -> D
         .with_sidebar(sidebar)
         .with_dom_id(ids::FRAME)
         .with_form(s.form);
-    // The status bar (items, the day, "Meeting links up to date") is a desktop's: on a touch device its
-    // button gets the finger's 48 dp floor and stood half out of the row, cut at the screen's foot; the
-    // meeting links' state is the rail's pie, and File > Info has "Sync meeting links now".
+    // The status bar (the meeting links that wait to be sent, and only while some wait) is a desktop's: on a
+    // touch device its button gets the finger's 48 dp floor and stood half out of the row, cut at the screen's
+    // foot; the meeting links' state is the rail's pie, and File > Info has "Sync meeting links now".
     if !phone && !touch_platform() {
         frame = frame.with_footer(chrome::status_bar(s, app));
     }
