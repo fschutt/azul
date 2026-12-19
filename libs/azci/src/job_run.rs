@@ -484,12 +484,25 @@ pub struct NativeExec {
     count: usize,
     /// The first step has said which variables were left out.
     told: bool,
+    /// The host's pool of the research scheduler (`fifo:PATH`, `[sched] on`): the steps get it as `CARGO_MAKEFLAGS` and `MAKEFLAGS`.
+    jobserver: Option<String>,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false }
+        NativeExec { work, count: 0, told: false, jobserver: None }
     }
+
+    pub fn with_jobserver(mut self, jobserver: Option<String>) -> NativeExec {
+        self.jobserver = jobserver;
+        self
+    }
+}
+
+/// The variables that hand the host's pool to a native step: cargo reads `CARGO_MAKEFLAGS`, make and the `cc` crate `MAKEFLAGS`.
+pub(crate) fn jobserver_env(auth: &str) -> [(String, String); 2] {
+    let flags = format!("-j --jobserver-auth={auth}");
+    [("CARGO_MAKEFLAGS".to_string(), flags.clone()), ("MAKEFLAGS".to_string(), flags)]
 }
 
 /// A variable that may hold a secret is not given to a step.
@@ -566,7 +579,11 @@ impl Exec for NativeExec {
         let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
-        let (kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        if let Some(auth) = &self.jobserver {
+            kept.retain(|(name, _)| name != "CARGO_MAKEFLAGS" && name != "MAKEFLAGS");
+            kept.extend(jobserver_env(auth));
+        }
         if !self.told && !left.is_empty() {
             eprintln!("{}", left_out_text(&left));
         }
@@ -1679,7 +1696,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let found = workaround::scan(&workflow, &set, &facts);
     let uploads = ready::uploads(&workflow);
     let report = if native {
-        let mut exec = NativeExec::new(std::env::current_dir().map_err(|e| e.to_string())?);
+        // the pool of `ci run` with `[sched] on`: the machine's ci.toml is read only when a run handed one
+        let jobserver = std::env::var(crate::sched::JOBSERVER_VARIABLE)
+            .ok()
+            .and_then(|value| crate::sched::jobserver_for_job(&crate::sched::Config::load(&store.root), Some(&value)));
+        let mut exec = NativeExec::new(std::env::current_dir().map_err(|e| e.to_string())?).with_jobserver(jobserver);
         run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;

@@ -999,6 +999,28 @@ fn a_native_step_reads_only_the_list_in_its_environment() {
 
 #[cfg(unix)]
 #[test]
+fn a_native_step_gets_the_pool_only_when_the_job_was_handed_one() {
+    let work = scratch("native-jobserver");
+    fs::create_dir_all(work.join(WORK)).unwrap();
+    // without a pool (the switch off): no variable of make reaches the step from azci
+    let mut plain = NativeExec::new(work.clone());
+    assert_eq!(plain.run("printf '%s' \"${CARGO_MAKEFLAGS-unset}\" > seen-flags.txt", 60).unwrap().exit, Some(0));
+    assert_eq!(fs::read_to_string(work.join("seen-flags.txt")).unwrap(), "unset");
+    let mut pooled = NativeExec::new(work.clone()).with_jobserver(Some("fifo:/var/azci/sched/jobserver.fifo".to_string()));
+    assert_eq!(pooled.run("printf '%s|%s' \"$CARGO_MAKEFLAGS\" \"$MAKEFLAGS\" > seen-flags.txt", 60).unwrap().exit, Some(0));
+    let flags = "-j --jobserver-auth=fifo:/var/azci/sched/jobserver.fifo";
+    assert_eq!(fs::read_to_string(work.join("seen-flags.txt")).unwrap(), format!("{flags}|{flags}"));
+}
+
+#[test]
+fn the_pool_variables_name_the_fifo() {
+    let [cargo, make] = jobserver_env("fifo:/x/jobserver.fifo");
+    assert_eq!(cargo, ("CARGO_MAKEFLAGS".to_string(), "-j --jobserver-auth=fifo:/x/jobserver.fifo".to_string()));
+    assert_eq!(make.0, "MAKEFLAGS");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
     let work = scratch("native-stops");
     fs::create_dir_all(work.join(WORK)).unwrap();

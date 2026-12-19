@@ -17,6 +17,16 @@
 
 use std::{fs, path::Path};
 
+use crate::{
+    sched_admit::{Aimd, Move},
+    sched_jobserver::{tokens_for, HostJobserver},
+    sched_psi::{HostSampler, Source},
+};
+
+/// The variable through which `ci run` hands the host's pool to the `azci job` processes it starts: `fifo:PATH`. A job reads it
+/// only when the machine's `[sched] on` is set ([`jobserver_for_job`]).
+pub const JOBSERVER_VARIABLE: &str = "AZCI_JOBSERVER";
+
 /// The settings of `[sched]`. Every number is an integer, so that the TOML stays plain; a value out of range is brought into
 /// it and told on stderr.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +139,79 @@ impl Config {
             0 if mem_total_kb <= 16 * 1024 * 1024 => 1,
             0 => 2,
             n => n,
+        }
+    }
+}
+
+/// The pool a job gives its native steps: the value of [`JOBSERVER_VARIABLE`], taken only when the machine switched `[sched]` on
+/// and when it names a FIFO by an absolute path. Anything else is `None`: a variable left in an environment changes nothing.
+pub fn jobserver_for_job(config: &Config, value: Option<&str>) -> Option<String> {
+    if !config.on {
+        return None;
+    }
+    let path = value?.strip_prefix("fifo:")?;
+    (path.starts_with('/') && !path.contains('\n')).then(|| format!("fifo:{path}"))
+}
+
+/// The scheduler of `ci run` on this host while `[sched] on`: the pool, the look at the pressure and the controller of the size of
+/// the pool. Owned by the run; the FIFO goes with it.
+pub struct HostSched<S: Source> {
+    jobserver: HostJobserver,
+    sampler: HostSampler<S>,
+    aimd: Aimd,
+    cores: u32,
+    last_ms: Option<u64>,
+    told_suspend: bool,
+}
+
+impl<S: Source> HostSched<S> {
+    /// Makes the pool in `dir` for `cores` logical cores. An error when the host shows no pressure (macOS, a kernel without PSI)
+    /// or the FIFO cannot be made: the run then keeps its fixed slots.
+    pub fn start(dir: &Path, cores: u32, source: S, config: &Config) -> Result<HostSched<S>, String> {
+        let mut sampler = HostSampler::new(source);
+        if !sampler.sample().usable() {
+            return Err("this host shows no /proc/pressure/cpu or /proc/meminfo".to_string());
+        }
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let aimd = Aimd::new(config);
+        let jobserver = HostJobserver::create(dir, tokens_for(cores, aimd.cap_milli, 0)).map_err(|e| format!("the jobserver in {}: {e}", dir.display()))?;
+        Ok(HostSched { jobserver, sampler, aimd, cores: cores.max(1), last_ms: None, told_suspend: false })
+    }
+
+    /// The text of `--jobserver-auth` for the jobs.
+    pub fn auth(&self) -> String {
+        crate::sched_jobserver::auth_of(self.jobserver.path())
+    }
+
+    pub fn cap_milli(&self) -> u32 {
+        self.aimd.cap_milli
+    }
+
+    pub fn in_pool(&self) -> u32 {
+        self.jobserver.in_pool()
+    }
+
+    /// One look, at most every `sample_ms`: the controller sets the size of the pool for `running` jobs; with no job running the
+    /// pool is filled anew (tokens lost with a killed process come back). A hard memory stall is told once; suspending a job is
+    /// the next step of the research (DESIGN.md, S-12).
+    pub fn tick(&mut self, running: usize, now_ms: u64, config: &Config) {
+        if self.last_ms.is_some_and(|last| now_ms.saturating_sub(last) < u64::from(config.sample_ms)) {
+            return;
+        }
+        self.last_ms = Some(now_ms);
+        let pressure = self.sampler.sample();
+        let running = u32::try_from(running).unwrap_or(u32::MAX);
+        if running == 0 {
+            let _ = self.jobserver.refill(tokens_for(self.cores, self.aimd.cap_milli, 0));
+            return;
+        }
+        let decision = self.aimd.step(&pressure, self.cores, config);
+        if decision == Move::Suspend && !self.told_suspend {
+            eprintln!("AzCI: [sched] the memory stalls hard: the pool shrinks; no job is suspended yet");
+            self.told_suspend = true;
+        }
+        if let Err(why) = self.jobserver.resize(tokens_for(self.cores, self.aimd.cap_milli, running)) {
+            eprintln!("AzCI: [sched] the jobserver: {why}");
         }
     }
 }

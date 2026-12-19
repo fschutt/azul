@@ -116,8 +116,8 @@ mod rustc_flags;
 mod rustc_measure;
 mod rustc_toolchain;
 mod secrets;
-// The research scheduler (`[sched] on`, off by default): built and tested, not called yet; the hooks are listed in DESIGN.md of
-// the research (2026-12-19).
+// The research scheduler (`[sched] on`, off by default): `ci run` and the native lane call it only when the switch is on; parts
+// of it wait for the hooks listed in DESIGN.md of the research (2026-12-19).
 #[allow(dead_code)]
 mod sched;
 #[allow(dead_code)]

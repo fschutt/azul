@@ -365,6 +365,11 @@ fn wait_of(entries: &[Entry], state: &[State], at: usize) -> Wait {
 /// `memory` is asked first for a job with a print (when `use_memory`): one that passed unchanged is not started, and one that
 /// that passes is remembered. `pause` is called when no job has changed its state. The answers are in the order of `entries`.
 pub fn drive(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&str]) -> usize, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut()) -> Vec<Done> {
+    drive_with(entries, nodes, choose, memory, use_memory, &mut |_| pause())
+}
+
+/// [`drive`] whose `pause` is told how many jobs run: the research scheduler sizes the host's pool by it (`[sched] on`).
+pub fn drive_with(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&str]) -> usize, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut(usize)) -> Vec<Done> {
     let mut state: Vec<State> = entries
         .iter()
         .map(|entry| match &entry.fate {
@@ -453,7 +458,7 @@ pub fn drive(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&s
                 }
                 break;
             }
-            pause();
+            pause(used.iter().sum());
         }
     }
     state
@@ -818,6 +823,8 @@ pub struct Spawner {
     pub reference: Option<String>,
     /// The restore steps of the step cache that miss in this run: names, or `all` (`--bust-cache`).
     pub bust: Vec<String>,
+    /// The host's pool while `[sched] on` (`fifo:PATH`): handed to each job as `AZCI_JOBSERVER`. `None`: nothing is handed.
+    pub jobserver: Option<String>,
 }
 
 struct Child1 {
@@ -876,6 +883,9 @@ impl Launcher for Spawner {
         }
         if let Some(event) = &self.event {
             command.env("GITHUB_EVENT_NAME", event);
+        }
+        if let Some(auth) = &self.jobserver {
+            command.env(crate::sched::JOBSERVER_VARIABLE, auth);
         }
         if let Some(reference) = &self.reference {
             command.env("GITHUB_REF", reference).env("GITHUB_REF_NAME", crate::github::ref_name(reference));
@@ -1188,9 +1198,19 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
         event: event.as_ref().map(|e| e.name.clone()),
         reference: branch.as_deref().map(|name| full_ref(root, name)),
         bust: options.bust.clone(),
+        jobserver: None,
     };
+    // the research scheduler: off unless the machine's ci.toml says `[sched] on = true`; then one pool of tokens for all jobs
+    let sched = crate::sched::Config::load(&store.root);
+    let mut host = if sched.on { start_sched(&store.root, &sched) } else { None };
+    spawner.jobserver = host.as_ref().map(|h| h.auth());
     let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
-    let done = drive(&entries, &mut nodes, &choose, &memory, use_memory, &mut || std::thread::sleep(PAUSE));
+    let done = drive_with(&entries, &mut nodes, &choose, &memory, use_memory, &mut |running| {
+        if let Some(host) = host.as_mut() {
+            host.tick(running, crate::clock::now_ms(), &sched);
+        }
+        std::thread::sleep(PAUSE)
+    });
     let wall = began.elapsed().as_secs();
     let document = summary_json(run, &label, &entries, &done, wall);
     let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
@@ -1373,6 +1393,22 @@ pub fn watch_run(store: &Store, rest: &[String]) -> Result<u8, String> {
             return Ok(crate::follow::STILL_RUNNING);
         }
         std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The host's pool for a run with `[sched] on`, in the `sched` folder of the AzCI folder. A host that cannot give it (no PSI, no
+/// FIFO) is said once and the run keeps its fixed slots.
+fn start_sched(root: &Path, config: &crate::sched::Config) -> Option<crate::sched::HostSched<crate::sched_psi::Proc>> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+    match crate::sched::HostSched::start(&root.join("sched"), cores, crate::sched_psi::Proc, config) {
+        Ok(host) => {
+            eprintln!("AzCI: [sched] on: one pool of {} tokens for {cores} cores ({})", host.in_pool(), host.auth());
+            Some(host)
+        }
+        Err(why) => {
+            eprintln!("AzCI: [sched] on, but {why}: the fixed slots stay");
+            None
+        }
     }
 }
 
