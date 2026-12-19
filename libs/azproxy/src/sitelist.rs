@@ -1002,9 +1002,12 @@ mod remote_list {
              BIN={BINARY_PATH}\nROOT={root}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" site list --root \"$ROOT\" --json{only} 2>&1) || RC=$?\n\
+             ERRF=$(mktemp) || ERRF=/dev/null\n\
+             OUT=$($AS \"$BIN\" site list --root \"$ROOT\" --json{only} 2>\"$ERRF\") || RC=$?\n\
              echo \"AZ-RC=$RC\"\n\
-             printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n",
+             printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n\
+             printf 'AZ-ERR=%s\\n' \"$(head -c 2000 \"$ERRF\" | tr '\\n' ' ')\"\n\
+             [ \"$ERRF\" = /dev/null ] || rm -f -- \"$ERRF\"\n",
             root = sh_quote(&root),
         )
     }
@@ -1020,9 +1023,20 @@ mod remote_list {
         let output = remote.run_ok(&list_script(&record.server()?, None), SCRIPT_SECONDS, "listing the sites")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).into_iter().next().unwrap_or("");
+        let said = values(&output.stdout, "AZ-ERR", ANSWER_MAX).into_iter().next().unwrap_or("").trim();
+        answer_of(code, json, said)
+    }
+
+    /// The sites from the answer of [`list_script`]: the JSON on the standard output when the program ended well (a line on its
+    /// standard error, such as a warning of the loader, is not part of it and is named only when the JSON does not read), else
+    /// the words of its standard error.
+    pub(crate) fn answer_of(code: i32, json: &str, said: &str) -> Result<Vec<super::SiteInfo>, Failure> {
         match code {
-            0 => read_server_json(json),
-            _ => Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if json.is_empty() { "nothing" } else { json }))),
+            0 => super::read_server_json(json).map_err(|failure| if said.is_empty() { failure } else { Failure::new(failure.exit, &failure.code, format!("{}; the program also said: {said}", failure.message)) }),
+            _ => {
+                let words = [said, json].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("; ");
+                Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if words.is_empty() { "nothing" } else { &words })))
+            }
         }
     }
 

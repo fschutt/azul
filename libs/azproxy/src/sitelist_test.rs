@@ -444,6 +444,20 @@ mod remote {
     }
 
     #[test]
+    fn a_line_on_the_standard_error_of_the_server_does_not_spoil_the_list() {
+        // Seen on a server with an older glibc: the loader warns on the standard error and the program runs.
+        let warning = "/usr/local/bin/azproxy: /lib/x86_64-linux-gnu/libc.so.6: weak version `GLIBC_2.39' not found";
+        let json = r#"{"network":null,"proxies":[{"address":"","error":null,"name":"/var/lib/azproxy","reachable":true,"sites":[]}],"sites":[]}"#;
+        assert_eq!(super::super::remote_list::answer_of(0, json, warning).unwrap().len(), 0);
+        let broken = super::super::remote_list::answer_of(0, "", warning).unwrap_err();
+        assert!(broken.message.contains("not a list of sites") && broken.message.contains("GLIBC_2.39"), "{}", broken.message);
+        let failed = super::super::remote_list::answer_of(78, "", "azproxy: the plan file is damaged").unwrap_err();
+        assert!(failed.message.contains("plan file is damaged"), "{}", failed.message);
+        let script = list_script(&Instance::default(), None);
+        assert!(script.contains("--json 2>\"$ERRF\"") && script.contains("AZ-ERR=") && !script.contains("--json 2>&1"), "{script}");
+    }
+
+    #[test]
     fn a_root_on_this_computer_needs_no_server() {
         let bench = bench();
         let one = add(&bench, 1, "<h1>one</h1>");
