@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_login",
-    "description": "The login screen on the phone's layout (Pixel 8, 412 x 915, flora): the art is a band above the form. Create new account and Log in, the account this device knows, a refusal with its reason, and dark mode.",
+    "description": "The login screen on the phone's layout (Pixel 8, 412 x 915, flora): the art is a band above the form. Create new account and Log in, the account this device knows, a refusal with its reason, the workspace after the sign-in with Sign out, and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -224,6 +224,55 @@
       {
         "op": "print",
         "text": "SHOT The key on the device belongs to another account: the reason under the buttons"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-signed-in"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-account"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-account-sign-out"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.signed_in",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.login",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Signed in: the workspace opens on Settings, the account named with Sign out"
       },
       {
         "op": "take_screenshot"

@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 255] = [
+pub(crate) static SCENES: [&str; 256] = [
     "overview",
     "servers",
     "server-detail",
@@ -298,6 +298,7 @@ pub(crate) static SCENES: [&str; 255] = [
     "login",
     "login-returning",
     "login-refused",
+    "login-signed-in",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -404,6 +405,17 @@ fn login_scene(ws: &mut Ws, name: &str) {
     let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
     ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false) };
     ws.login_art_tried = false;
+}
+
+/// Signed in after Create new account (the key made in the sample keyring), on Settings > Services: the account
+/// named at the top with Sign out, and the notice of the sign-in.
+fn login_signed_in_scene(ws: &mut Ws) {
+    use crate::ws_login::LoginAct;
+    reset(ws, Workspace::default());
+    ws.login.required = true;
+    press(ws, Act::Login(LoginAct::Create));
+    ws.open_section(Section::Settings);
+    ws.tab = 1;
 }
 
 /// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.
@@ -947,6 +959,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.workspace.onboarding.stopped = true;
         }
         "login" | "login-returning" | "login-refused" => login_scene(ws, name),
+        "login-signed-in" => login_signed_in_scene(ws),
         "empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
