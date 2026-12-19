@@ -183,6 +183,8 @@ pub mod command_bar;
 #[cfg(feature = "azul")]
 pub mod docs_ui;
 #[cfg(feature = "azul")]
+pub mod drawer;
+#[cfg(feature = "azul")]
 pub mod edit_line;
 #[cfg(feature = "azul")]
 pub mod flow;

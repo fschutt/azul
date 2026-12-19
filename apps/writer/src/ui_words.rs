@@ -9,10 +9,7 @@ use azul::{
     str::String as AzString,
     widgets::{Preview, PreviewEvent},
 };
-use azul_appkit::{
-    edit_line::bare_icon_button,
-    l10n::{label, t},
-};
+use azul_appkit::l10n::{label, t};
 
 use crate::{app::AppState, ids, model::DocumentModel};
 
@@ -44,18 +41,9 @@ pub(crate) fn pane(st: &AppState, app: &RefAny) -> Option<Preview> {
         return None;
     }
     let c = counts(st.doc()?);
-    // the pane never closes itself: the cross is the app's, a plain glyph (no raised face)
-    let close = bare_icon_button(
-        "close",
-        label("azwriter-close"),
-        app.clone(),
-        on_close as ButtonOnClickCallbackType,
-        None,
-        None,
-        20,
-        "flex-shrink: 0; padding: 4px;",
-    )
-    .with_id(ids::WORDS_CLOSE);
+    // the pane never closes itself: the cross is the app's, the kit's bare cross of every drawer
+    let close = azul_appkit::drawer::close_button("azwriter-close", app.clone(), on_close as ButtonOnClickCallbackType, st.phone)
+        .with_id(ids::WORDS_CLOSE);
     let mut content = Dom::create_div().with_css("display: flex; flex-direction: column; padding: 8px 16px 16px 16px;");
     for (key, value) in [
         ("azwriter-words-words", c.words),
