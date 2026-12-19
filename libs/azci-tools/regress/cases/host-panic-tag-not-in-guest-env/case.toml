@@ -1,0 +1,28 @@
+id = "host-panic-tag-not-in-guest-env"
+title = "the tag a runner gives the engine for its host panics (WASMER_HOST_PANIC_TAG) never reaches the guest's environment"
+guards = ["bash"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+
+# azci and azrun put a fresh tag into the engine's environment and fail a job on a stderr line "wasmer host panic [<tag>]: ...".
+# The guest shares that stderr, so the guest must never see the tag: it gets only the variables named with --env. The guest dumps
+# its whole environment; the variable given with --env must be there (the dump works), the tag must not.
+
+[needs]
+tools = ["bash"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_BASH\" --entrypoint bash --env AZCI_GUEST_PROBE=seen -- -c 'export -p'"
+timeout = 180
+env = { WASMER_HOST_PANIC_TAG = "4f1c9a0e7b2d4c6a8e0f1a2b3c4d5e6f" }
+
+[pass]
+exit = 0
+stdout_has = ["AZCI_GUEST_PROBE=\"seen\""]
+stdout_not = ["WASMER_HOST_PANIC_TAG", "4f1c9a0e7b2d4c6a8e0f1a2b3c4d5e6f"]
+
+[stock]
+result = "unknown"
+seen = "added 2026-12-19, not yet run on a stock engine"
