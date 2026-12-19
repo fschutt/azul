@@ -485,7 +485,7 @@ fn parse_at(text: &str) -> Result<Direct, String> {
 }
 
 /// What the person is asked: the block says which network and, for a machine that is in a network, that joining
-/// moves it. A terminal is asked once; without one the short id that was typed is the answer.
+/// moves it. A terminal is asked once for the short id; without one the short id that was typed with --id is the answer.
 fn confirmation<'a>(typed_id: Option<&'a str>, current: Option<(String, String)>, json_out: bool) -> impl FnMut(&Announced) -> Result<(), String> + Send + 'a {
     move |about: &Announced| {
         let mut lines = Vec::new();
@@ -506,16 +506,21 @@ fn confirmation<'a>(typed_id: Option<&'a str>, current: Option<(String, String)>
         if !std::io::stdin().is_terminal() {
             return Err(format!("Without a terminal --id {} is the answer: azci join {} --id {}", about.id, about.name, about.id));
         }
-        eprint!("Join {}? [y/N] ", about.name);
+        eprint!("Type the id that the serving machine shows for {} to join it: ", about.name);
         let _ = std::io::stderr().flush();
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer).map_err(|e| e.to_string())?;
-        if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        if answered_with_the_id(&answer, &about.id) {
             Ok(())
         } else {
             Err(format!("Not joined: {} stays as it is", current.as_ref().map_or("this machine".to_string(), |(name, _)| name.clone())))
         }
     }
+}
+
+/// A person joins by typing the id of the network: a yes joins whatever machine answered first.
+fn answered_with_the_id(answer: &str, id: &str) -> bool {
+    answer.trim().eq_ignore_ascii_case(id)
 }
 
 /// `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE] [--json]

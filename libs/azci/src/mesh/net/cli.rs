@@ -321,7 +321,9 @@ pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
     }
     let result = home.requests_dir().join(format!("{handle}.result"));
     let _ = std::fs::remove_file(&result);
-    serve::write_decision(&home, handle, verb, "window")
+    // the window shows the code of the request and the person pressed the button next to it
+    let code = open_requests(&home).iter().find(|r| text_of(r, "handle") == handle).map(|r| text_of(r, "code")).unwrap_or_default();
+    serve::write_decision(&home, handle, verb, "window", &code)
 }
 
 /// The answer of the serving machine to a decision made with [`decide_now`], once it is there: the text, and whether it said ok.
@@ -378,13 +380,13 @@ fn requests_command(rest: &[String]) -> Result<u8, String> {
         ));
         let handle = text_of(r, "handle");
         if r.get("founder").and_then(Value::as_bool) == Some(true) {
-            crate::say(&format!("  compare both screens, then:  azci node accept {handle}   or   azci node refuse {handle}"));
-            next.get_or_insert_with(|| format!("Next: azci node accept {handle}   (after comparing the code and the fingerprint with the screen of that machine)"));
+            crate::say(&format!("  compare both screens, then:  azci node accept {handle} CODE   or   azci node refuse {handle}  (CODE: the digits that the joining machine shows)"));
+            next.get_or_insert_with(|| format!("Next: azci node accept {handle} CODE   (after comparing the code and the fingerprint with the screen of that machine)"));
         } else if r.get("asked").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!("  sent to the machine that holds the owner key ({}); its answer comes to the machine that asked", text_of(r, "founder_name")));
         } else {
-            crate::say(&format!("  only the machine that holds the owner key ({}) accepts: `azci node ask {handle}` sends it there, `azci node refuse {handle}` says no", text_of(r, "founder_name")));
-            next.get_or_insert_with(|| format!("Next: azci node ask {handle}"));
+            crate::say(&format!("  only the machine that holds the owner key ({}) accepts: `azci node ask {handle} CODE` sends it there, `azci node refuse {handle}` says no", text_of(r, "founder_name")));
+            next.get_or_insert_with(|| format!("Next: azci node ask {handle} CODE"));
         }
     }
     if let Some(line) = next {
@@ -410,7 +412,11 @@ fn release_hint(home: &Home, open: &[Value], handle: &str) -> Option<String> {
 fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
-    let [who] = args.as_slice() else { return Err(format!("usage: azci node {verb} NAME [--json] (`azci node --help` lists the verbs, `azci node requests` the names)")) };
+    let usage = if verb == "refuse" { format!("usage: azci node {verb} NAME [--json]") } else { format!("usage: azci node {verb} NAME CODE [--json] (CODE is the 6 digits that the joining machine shows)") };
+    let Some((who, code)) = args.split_first() else { return Err(format!("{usage}; `azci node requests` lists the names")) };
+    if verb != "refuse" && code.is_empty() || verb == "refuse" && !code.is_empty() {
+        return Err(usage);
+    }
     let home = Home::open()?;
     let handle = clean_name(who).replace('.', "-");
     let open = open_requests(&home);
@@ -419,7 +425,7 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     }
     let result = home.requests_dir().join(format!("{handle}.result"));
     let _ = std::fs::remove_file(&result);
-    serve::write_decision(&home, &handle, verb, "cli")?;
+    serve::write_decision(&home, &handle, verb, "cli", &code.concat())?;
     let mut waited = Duration::ZERO;
     let answer = loop {
         if let Ok(bytes) = crate::fsio::read_capped(&result, 16 << 10) {

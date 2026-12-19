@@ -440,7 +440,7 @@ async fn join_candidates(
             say(&format!("asking \"{member}\" to let this machine (\"{my_name}\") join {}.", about.name));
             say(&format!("  code:         {code}"));
             say(&format!("  fingerprint:  {fp}"));
-            say(&format!("Compare the code and the fingerprint with what \"{member}\" shows, then accept there (`azci node accept {my_name}`). The request stays open for {} minutes.", wait.as_secs() / 60));
+            say(&format!("Compare the code and the fingerprint with what \"{member}\" shows, then accept there with that code (`azci node accept {my_name} CODE`). The request stays open for {} minutes.", wait.as_secs() / 60));
         };
         let answer = pair::joiner_side(&conn, identity, my_name, Some((&about.name, &about.id)), want.listen, wait, &mut show).await;
         conn.close(0u32.into(), b"joined");

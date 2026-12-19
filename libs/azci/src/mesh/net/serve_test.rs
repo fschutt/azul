@@ -75,10 +75,12 @@ fn open_requests_are_capped_one_per_machine_and_mirrored_into_files() {
     }
     assert!(server.add_request(asking(&server, "one-too-many"), None, None, None).unwrap_err().contains("the most"));
     assert_eq!(server.waiting().len(), MAX_REQUESTS);
-    // two machines with one name are two handles
+    // a second machine with an open name is refused, the first request stays
     let again = server.take("m3").unwrap();
     assert!(!server.home.requests_dir().join("m3.json").exists());
-    assert_eq!(server.add_request(asking(&server, "m4"), None, None, None).unwrap(), "m4-2");
+    let taken = server.add_request(asking(&server, "m4"), None, None, None).unwrap_err();
+    assert!(taken.contains("\"m4\" is open"), "{taken}");
+    assert_eq!(server.waiting().iter().filter(|r| r.1 == "m4").count(), 1);
     assert_eq!(again.asking.about.name, "m3");
     server.shutdown();
     assert!(server.waiting().is_empty());
@@ -147,4 +149,33 @@ fn a_server_needs_a_list_with_its_machine_in_it() {
     devices::found(&home, &owner, &other, "elsewhere").unwrap();
     let error = Server::new(config(home, None, Duration::from_secs(1))).err().unwrap();
     assert!(error.contains("not in the list"), "{error}");
+}
+
+#[test]
+fn accept_and_ask_take_the_code_of_the_joiner_and_refuse_decides_by_name() {
+    let server = founder_server("serve-code", Duration::from_secs(60));
+    server.add_request(asking(&server, "laptop"), None, None, None).unwrap();
+    let code = server.waiting()[0].2.clone();
+    let digits = digits_of(&code);
+    assert_eq!(digits.len(), 6, "{code}");
+    assert_eq!(server.check_code("laptop", "accept", &code), Ok(()));
+    assert_eq!(server.check_code("laptop", "accept", &digits), Ok(()));
+    assert_eq!(server.check_code("laptop", "ask", &digits), Ok(()));
+    let wrong = if digits.starts_with('0') { "111111" } else { "000000" };
+    for given in [wrong, "", "abc"] {
+        let why = server.check_code("laptop", "accept", given).unwrap_err();
+        assert!(why.contains("differs") && why.contains("stays open"), "{why}");
+    }
+    assert_eq!(server.check_code("laptop", "refuse", ""), Ok(()));
+    assert!(server.check_code("nobody", "accept", &digits).unwrap_err().contains("no request"));
+    assert_eq!(server.waiting().len(), 1, "a wrong code leaves the request open");
+}
+
+#[test]
+fn a_decision_file_carries_who_wrote_it_and_the_digits_of_the_code() {
+    let server = founder_server("serve-file", Duration::from_secs(60));
+    write_decision(&server.home, "laptop", "accept", "cli", "123 456").unwrap();
+    let text = std::fs::read_to_string(server.home.requests_dir().join("laptop.accept")).unwrap();
+    assert_eq!(text, "cli\n123456");
+    assert!(write_decision(&server.home, "laptop", "dance", "cli", "1").is_err());
 }

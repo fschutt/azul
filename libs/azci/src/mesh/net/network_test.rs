@@ -106,3 +106,12 @@ fn the_machine_with_the_owner_key_may_leave_while_others_stay() {
     assert!(lines[0].contains("the other machines keep their list"), "{lines:?}");
     assert!(devices::load(&home).unwrap().is_none());
 }
+
+#[test]
+fn only_the_id_of_the_network_joins_it() {
+    assert!(answered_with_the_id("a1b2c3\n", "a1b2c3"));
+    assert!(answered_with_the_id(" A1B2C3 ", "a1b2c3"));
+    for answer in ["y", "yes\n", "", "a1b2c4"] {
+        assert!(!answered_with_the_id(answer, "a1b2c3"), "{answer}");
+    }
+}

@@ -626,12 +626,12 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "node accept",
         group: Group::Machines,
-        tops: &[("azci node accept NAME", "accept a machine after comparing both screens")],
-        sentence: "Accepts a machine into the network, after both screens show the same code and fingerprint.",
-        usages: &["azci node accept NAME", "azci node accept NAME --json"],
-        examples: &[("accept one machine", "azci node accept desktop")],
+        tops: &[("azci node accept NAME CODE", "accept a machine after comparing both screens")],
+        sentence: "Accepts a machine into the network, after both screens show the same code and fingerprint. CODE is the 6 digits that the joining machine shows.",
+        usages: &["azci node accept NAME CODE", "azci node accept NAME CODE --json"],
+        examples: &[("accept one machine", "azci node accept desktop 123456")],
         flags: &[JSON],
-        notes: &["Another member uses node ask NAME to send the request to the machine that holds the owner key."],
+        notes: &["Another member uses node ask NAME CODE to send the request to the machine that holds the owner key."],
     },
     #[cfg(feature = "mesh")]
     Cmd {
@@ -648,10 +648,10 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "node ask",
         group: Group::Machines,
-        tops: &[("azci node ask NAME", "send a request to the machine that holds the owner key")],
+        tops: &[("azci node ask NAME CODE", "send a request to the machine that holds the owner key")],
         sentence: "Sends the request of a machine from another member of the network to the machine that holds the owner key.",
-        usages: &["azci node ask NAME", "azci node ask NAME --json"],
-        examples: &[("send one request on", "azci node ask desktop")],
+        usages: &["azci node ask NAME CODE", "azci node ask NAME CODE --json"],
+        examples: &[("send one request on", "azci node ask desktop 123456")],
         flags: &[JSON],
         notes: &[],
     },

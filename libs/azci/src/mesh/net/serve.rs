@@ -171,12 +171,17 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Writes the decision of a person about the request `handle`: `verb` is `accept`, `refuse` or `ask`, `from` is `cli` (the
 /// serving machine writes the outcome to `<handle>.result`), `window` (the same) or `console`.
-pub fn write_decision(home: &Home, handle: &str, verb: &str, from: &str) -> Result<(), String> {
+pub fn write_decision(home: &Home, handle: &str, verb: &str, from: &str, code: &str) -> Result<(), String> {
     if !matches!(verb, "accept" | "refuse" | "ask") {
         return Err(format!("no decision called {verb:?}"));
     }
     let file = home.requests_dir().join(format!("{}.{verb}", devices::clean_name(handle).replace('.', "-")));
-    write_private(&file, from.as_bytes())
+    write_private(&file, format!("{from}\n{}", digits_of(code)).as_bytes())
+}
+
+/// The digits of a code as typed: `123 456` and `123456` are the same code.
+pub fn digits_of(code: &str) -> String {
+    code.chars().filter(char::is_ascii_digit).collect()
 }
 
 impl Server {
@@ -334,12 +339,9 @@ impl Server {
         if requests.iter().any(|r| r.asking.joiner_hex() == id) {
             return Err("a request of this machine is open already".to_string());
         }
-        let base = asking.about.name.replace('.', "-");
-        let mut handle = base.clone();
-        let mut number = 2;
-        while requests.iter().any(|r| r.handle == handle) {
-            handle = format!("{base}-{number}");
-            number += 1;
+        let handle = asking.about.name.replace('.', "-");
+        if requests.iter().any(|r| r.handle == handle) {
+            return Err(format!("a request of a machine called {handle:?} is open; wait until it ends or is refused, or join under another name"));
         }
         let request = Request {
             handle: handle.clone(),
@@ -413,10 +415,10 @@ impl Server {
         let via = relayed_by.map_or(String::new(), |member| format!(", forwarded by {member}"));
         self.say(&format!("machine \"{name}\" wants to join: code {code}, fingerprint {fp} ({os} {arch}, azci {azci}{via})"));
         if self.owner.is_some() {
-            self.say(&format!("  compare the code and the fingerprint with the screen of \"{name}\", then:  azci node accept {handle}   or   azci node refuse {handle}"));
+            self.say(&format!("  compare the code and the fingerprint with the screen of \"{name}\", then, with the code that \"{name}\" shows:  azci node accept {handle} CODE   or   azci node refuse {handle}"));
         } else {
             let founder = self.founder_name();
-            self.say(&format!("  only {founder}, which holds the owner key, accepts. Compare the screens, then:  azci node ask {handle}  (sends it to {founder} with the same code and fingerprint)   or   azci node refuse {handle}"));
+            self.say(&format!("  only {founder}, which holds the owner key, accepts. Compare the screens, then:  azci node ask {handle} CODE  (sends it to {founder} with the same code and fingerprint)   or   azci node refuse {handle}"));
         }
     }
 
@@ -427,10 +429,10 @@ impl Server {
         let word = word.to_ascii_lowercase();
         let rest: Vec<&str> = words.collect();
         match (word.as_str(), rest.as_slice()) {
-            ("accept" | "refuse" | "ask", [who]) => {
+            ("accept" | "refuse" | "ask", [who, code @ ..]) if word == "refuse" || !code.is_empty() => {
                 let handle = devices::clean_name(who).replace('.', "-");
                 if locked(&self.requests).iter().any(|r| r.handle == handle) {
-                    if let Err(why) = write_decision(&self.home, &handle, &word, "console") {
+                    if let Err(why) = write_decision(&self.home, &handle, &word, "console", &code.concat()) {
                         self.say(&why);
                     }
                 } else {
@@ -454,7 +456,7 @@ impl Server {
                 }
                 Err(why) => self.say(&format!("the list of members: {why}")),
             },
-            _ => self.say("type `accept NAME`, `refuse NAME`, `ask NAME` (a machine without the owner key), `requests`, `list` or `quit`"),
+            _ => self.say("type `accept NAME CODE`, `refuse NAME`, `ask NAME CODE` (a machine without the owner key), `requests`, `list` or `quit`"),
         }
     }
 
@@ -468,12 +470,18 @@ impl Server {
                 if !file.is_file() {
                     continue;
                 }
-                let from = std::fs::read_to_string(&file).unwrap_or_default();
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
                 let _ = std::fs::remove_file(&file);
+                let (from, given) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+                let from = from.to_string();
+                let given = given.to_string();
                 let me = self.clone();
                 let handle = handle.clone();
                 tokio::spawn(async move {
-                    let outcome = me.decide(&handle, verb).await;
+                    let outcome = match me.check_code(&handle, verb, &given) {
+                        Ok(()) => me.decide(&handle, verb).await,
+                        Err(why) => Err(why),
+                    };
                     let line = match &outcome {
                         Ok(done) => done.clone(),
                         Err(why) => format!("{verb} {handle}: {why}"),
@@ -496,6 +504,20 @@ impl Server {
         loop {
             self.poll();
             tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
+    /// Accept and ask need the code that the joiner shows: a name alone does not decide who joins.
+    pub fn check_code(&self, handle: &str, verb: &str, given: &str) -> Result<(), String> {
+        if verb == "refuse" {
+            return Ok(());
+        }
+        let requests = locked(&self.requests);
+        let request = requests.iter().find(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?;
+        if !given.is_empty() && digits_of(given) == digits_of(&request.code) {
+            Ok(())
+        } else {
+            Err(format!("the code differs from the one that {:?} shows; the request stays open", request.asking.about.name))
         }
     }
 
