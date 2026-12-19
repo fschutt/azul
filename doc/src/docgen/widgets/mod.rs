@@ -173,6 +173,61 @@ struct Built {
     images: Vec<(String, Vec<u8>)>,
 }
 
+/// Draws the widgets `classes` alone, in the light Flora look (`dark` adds the dark Flora look), once in their own stage and once
+/// in each of `stages` (width x height; 0 = the room the widget needs), and writes `<out>/<Class>.<stage>.<look>.png`: the
+/// pictures of one widget for a look at its stretching, without the whole site. Returns the files written.
+///
+/// # Errors
+/// A class is not on the page, or a widget cannot be built, laid out or drawn.
+pub fn shots(
+    api: &ApiData,
+    settings: &ToolSettings,
+    classes: &[String],
+    stages: &[(u32, u32)],
+    dark: bool,
+    out: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let latest = api
+        .get_latest_version_str()
+        .ok_or_else(|| "api.json has no version".to_string())?;
+    let version = api
+        .get_version(latest)
+        .ok_or_else(|| format!("api.json has no version {latest}"))?;
+    let defs = def::load_defs(&def::defs_dir())?;
+    let catalog = catalog::build(version, &defs)?;
+    let renderer = render::Renderer::new(settings)?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let looks: Vec<render::Look> = render::Look::ALL
+        .into_iter()
+        .filter(|l| l.flora && (dark || !l.dark))
+        .collect();
+    let mut written = Vec::new();
+    for class in classes {
+        let widget = catalog
+            .widgets
+            .iter()
+            .find(|w| &w.class == class)
+            .ok_or_else(|| format!("{class}: no such widget on the page"))?;
+        let module = catalog.module(widget, false)?;
+        let mut all_stages = vec![("own".to_string(), widget.stage)];
+        all_stages.extend(stages.iter().map(|&(w, h)| (format!("{w}x{h}"), (w, h))));
+        for (stage_name, stage) in &all_stages {
+            for look in &looks {
+                let rendered = renderer
+                    .render(&module, *stage, widget.surface, widget.backdrop.as_deref(), widget.frame, *look)
+                    .map_err(|e| format!("{class} {stage_name} {}: {e}", look.name()))?;
+                if let render::Rendered::Picture(shot) = rendered {
+                    let png = images::encode_png(&shot, 256)?;
+                    let path = out.join(format!("{class}.{stage_name}.{}.png", look.name()));
+                    std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+                    written.push(path);
+                }
+            }
+        }
+    }
+    Ok(written)
+}
+
 fn build_widget(
     catalog: &catalog::Catalog,
     widget: &catalog::Widget,

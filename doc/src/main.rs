@@ -2087,6 +2087,38 @@ fn main() -> anyhow::Result<()> {
             let options = marketing::parse_args(rest).map_err(anyhow::Error::msg)?;
             return marketing::run(&options, &project_root, start_dir.as_deref(), &settings);
         }
+        ["widget-shots", classes, dir, rest @ ..] => {
+            // `widget-shots <Class,Class> <dir> [--stage WxH]... [--dark]`: the pictures of a few widgets alone, in their own
+            // stage and in each stage named (a stretched or a narrow one), for a look at one widget without the whole site.
+            let api_data = load_api_json(&api_path)?;
+            let out = match &start_dir {
+                Some(start) => start.join(dir),
+                None => PathBuf::from(dir),
+            };
+            let mut stages = Vec::new();
+            let mut dark = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--dark" => dark = true,
+                    "--stage" => {
+                        let value = rest.get(i + 1).ok_or_else(|| anyhow::anyhow!("--stage needs WxH"))?;
+                        let (w, h) = value.split_once('x').ok_or_else(|| anyhow::anyhow!("--stage {value}: WxH"))?;
+                        stages.push((w.parse::<u32>()?, h.parse::<u32>()?));
+                        i += 1;
+                    }
+                    other => anyhow::bail!("widget-shots: unknown argument {other}"),
+                }
+                i += 1;
+            }
+            let classes: Vec<String> = classes.split(',').map(str::to_string).collect();
+            let written = docgen::widgets::shots(&api_data, &settings, &classes, &stages, dark, &out)
+                .map_err(|e| anyhow::anyhow!("widget-shots: {e}"))?;
+            for path in &written {
+                println!("{}", path.display());
+            }
+            return Ok(());
+        }
         ["widget-snippets", dir] => {
             // `widget-snippets <dir>`: the code of every widget in every language of the widgets page,
             // one file each, for scripts/check_widget_snippets.sh.
