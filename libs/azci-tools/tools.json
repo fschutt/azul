@@ -470,7 +470,8 @@
       "source": {"url": "https://codeload.github.com/wasix-org/bash/tar.gz/fc8096485478055f4fcf31402004fdd8ff6b72b7", "sha256": "8dc67f0d1dd04fed7f0e2a976b24ca4e915c2ea8216e1742705546780f03db41"},
       "build": ["bash \"$AZCI_TOOLS_DIR/bash-wasix/build.sh\""],
       "binary": "bash.wasm",
-      "smoke": {"args": ["-c", "echo ok $((6 * 7)); {self} -c 'printf \"[%s]\\n\" \"$1\"' x \"$(printf 'a\\nb')\""], "expect": "ok 42\n[a\nb]", "mount_self": true}
+      "smoke": {"args": ["-c", "echo ok $((6 * 7)); {self} -c 'printf \"[%s]\\n\" \"$1\"' x \"$(printf 'a\\nb')\""], "expect": "ok 42\n[a\nb]", "mount_self": true},
+      "runs": {"flags": [["--stack-size", "33554432"]], "why": "bash runs its functions on the wasm stack: with the engine's 1 MiB default a recursion of 200 to 400 shell functions ends in \"RuntimeError: call stack exhausted\"; with 8 MiB it reaches 1000 levels, with 32 MiB 3000 like native bash (ticket WASMERARGV; bash's func4.sub needs 201). The engine pin takes the flag (the cargo and rustc profiles of libs/azci/src/profile.rs pass the same); nothing reads this key yet: it moves into the RUNS of profile.rs, or profile.rs reads it, when the store holds run settings"}
     },
     {
       "name": "diff",
