@@ -788,6 +788,7 @@ static CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     )),
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    crate::widgets::hug_content(),
     // Never wider than its pane: the calendar hugs its 32 px columns where
     // there is room and, in a narrower pane (a date navigator, a To-Do bar),
     // takes the pane's width - border box, so padding and border count - and
