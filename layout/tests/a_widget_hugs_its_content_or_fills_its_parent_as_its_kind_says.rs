@@ -143,6 +143,35 @@ fn a_drop_down_fills_the_content_box_of_a_block_parent() {
 }
 
 #[test]
+fn a_time_picker_is_one_line_with_the_arrows_beside_the_numbers() {
+    for look in LOOKS {
+        let stage = stand(look, || TimePicker::create(7, 45).with_pm(true).dom());
+        let (_, _, _, height) = stage.root();
+        assert!(height < 48.0, "{look}: the picker is {height} px high, one line");
+        let displays = stage.rects_of("__azul-native-time-picker-display");
+        let arrows = stage.rects_of("__azul-native-time-picker-arrow");
+        assert_eq!(displays.len(), 2, "{look}: the hour and the minute");
+        assert_eq!(arrows.len(), 4, "{look}: an up and a down arrow for each");
+        for (n, arrow) in arrows.iter().enumerate() {
+            let number = displays[n / 2];
+            assert!(arrow.0 >= number.0 + number.2 - 1.0, "{look}: arrow {n} stands right of its number");
+        }
+        for pair in arrows.chunks(2) {
+            assert!(pair[1].1 >= pair[0].1 + pair[0].3 - 1.0, "{look}: the down arrow is under the up arrow");
+        }
+    }
+}
+
+#[test]
+fn a_date_time_picker_is_one_line_high() {
+    for look in LOOKS {
+        let stage = stand(look, || DateTimeLocalPicker::create(2026, 12, 18, 14, 30).dom());
+        let (_, _, _, height) = stage.root();
+        assert!(height < 60.0, "{look}: the field and the time are {height} px high, one line");
+    }
+}
+
+#[test]
 fn a_range_picker_shows_one_calendar() {
     for look in LOOKS {
         let stage = stand(look, || {
