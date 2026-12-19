@@ -122,6 +122,15 @@ fn a_chip_is_as_wide_as_its_label_and_cross_in_a_block_parent() {
 }
 
 #[test]
+fn a_calendar_is_as_wide_as_its_day_grid_and_no_wider_than_its_parent() {
+    for look in LOOKS {
+        let stage = stand(look, || DatePicker::create(2026, 12, 18).with_inline(true).dom());
+        let (_, _, width, _) = stage.root();
+        assert!(width > 150.0 && width < 360.0, "{look}: a calendar is {width} px wide, not the {STAGE} px of its parent");
+    }
+}
+
+#[test]
 fn a_drop_down_fills_the_content_box_of_a_block_parent() {
     for look in LOOKS {
         let stage = stand(look, || {
