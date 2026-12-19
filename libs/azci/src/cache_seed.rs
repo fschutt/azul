@@ -1111,7 +1111,7 @@ pub fn seed_command(args: &[String]) -> Result<u8, String> {
     let config = config_in(values.get("--dir"))?;
     let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let text = String::from_utf8(read_capped(Path::new(lock), MOST_LOCK_BYTES)?).map_err(|_| format!("{lock}: the lock file is no UTF-8 text"))?;
-    let signing = cache_trust::node_key_path(&get).map(|path| cache_trust::load_signing(&path)).transpose()?.flatten();
+    let signing = cache_trust::sign_key_path(&get).map(|path| cache_trust::load_signing(&path)).transpose()?.flatten();
     match &signing {
         Some(signing) => crate::say(&format!("seed: the entries are signed with the node key {}", signing.key_id())),
         None => crate::say("seed: this machine has no node key, so the entries stay unsigned and the pool takes none of them; azci cache pool-key --create makes the key"),
