@@ -5,7 +5,10 @@
 //! The versions follow the history in webauthn.h: API 1 reads make-credential options 3 and
 //! get-assertion options 4; API 3 reads 4 and 5; API 4 reads 5 and 6 (the PRF salts) and writes
 //! assertions 3 (their outputs); API 6 reads make-credential options 6 (`bEnablePrf`) and writes
-//! credential attestations 5 (`bPrfEnabled`).
+//! credential attestations 5 (`bPrfEnabled`). Checked against webauthn.h of
+//! github.com/microsoft/webauthn at 0ef86c2fe31e5b0608cc4fce4820935bd644cabb: the struct versions
+//! per API version, the PRF fields' versions and the field order up to those versions match the
+//! `windows` crate; PRF salts go in hashed with `WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG`.
 
 use azul_layout::auth_session::{base64url, sha256};
 
