@@ -65,12 +65,12 @@ pub fn generate_llms_txt(api_data: &ApiData) -> String {
 
     out.push_str("# azul\n\n");
     out.push_str(
-        "> azul is a cross-platform, MIT-licensed GUI framework for building native desktop apps \
-         (web support is in progress). It pairs a retained DOM/CSS UI model with an \
+        "> azul is a cross-platform, MIT-licensed GUI framework for desktop and mobile apps \
+         (with an experimental web backend). It pairs a retained DOM/CSS UI model with an \
          immediate-mode developer workflow: a `LayoutCallback` maps your application data to a \
          `Dom`, CSS styles it, and event callbacks update the data and request a re-layout. The \
          public API uses a stable `repr(C)` ABI, so the same concepts carry over from Rust to \
-         10+ generated language bindings (C, C++, Python, and more). It includes headless \
+         generated language bindings (C, C++, Python, and more). It includes headless \
          rendering and a JSON-driven E2E test runner for windowless verification.\n\n",
     );
 
@@ -174,8 +174,8 @@ pub fn generate_skill_md(api_data: &ApiData) -> String {
 
     s.push_str("# Building GUI applications with azul\n\n");
     s.push_str(&format!(
-        "azul is a cross-platform, MIT-licensed GUI framework for native desktop apps (web \
-         support is in progress). Full guide: {HTML_ROOT}/guide.html — API reference: \
+        "azul is a cross-platform, MIT-licensed GUI framework for native desktop and mobile apps \
+         (plus an experimental web backend). Full guide: {HTML_ROOT}/guide.html — API reference: \
          {HTML_ROOT}/api.html (latest version is `{latest}`).\n\n"
     ));
 
@@ -218,13 +218,13 @@ pub fn generate_skill_md(api_data: &ApiData) -> String {
     // --- Feature checklist ---------------------------------------------------
     s.push_str("## Feature set\n\n");
     s.push_str(
-        "- DOM construction + CSS layout (flexbox-like solver, \
+        "- DOM construction + CSS layout (block, inline, flexbox, grid, \
          `:hover`/`:focus`/`@media`/`@os`)\n- Built-in widgets (Button, TextInput, CheckBox, \
          DropDown, lists, scroll regions, ...)\n- OpenGL custom rendering surfaces\n- Images and \
          SVG\n- Text input + text selection + IME\n- Accessibility (screen-reader tree)\n- \
          Clipboard and native file dialogs\n- Networking + background tasks (threads / timers) \
          for async work\n- Real-time media\n- Routing (swap the layout callback, SPA-style)\n- \
-         Headless rendering + JSON-driven E2E testing\n- Web deployment (in progress) and mobile \
+         Headless rendering + JSON-driven E2E testing\n- Mobile deployment and experimental web \
          deployment\n\n",
     );
 
@@ -266,8 +266,9 @@ pub fn generate_skill_md(api_data: &ApiData) -> String {
         "Verify builds and UI behavior without opening a window:\n\n- **Headless render**: run \
          with `AZ_BACKEND=headless` to execute the layout/render pipeline without a display \
          (CI-friendly, lets you assert the DOM/layout was produced).\n- **E2E test runner**: set \
-         the JSON inline) to drive the app through a scripted sequence of synthetic events and \
-         state assertions. The test JSON schema lives in `tests/e2e/*.json` in the repo.\n- \
+         `AZ_E2E=<path-to-json>` (or send `{\"op\":\"run_e2e_tests\"}` to the `AZ_DEBUG` server) to drive the app \
+         through a scripted sequence of synthetic events and state assertions. The test JSON \
+         schema lives in `tests/e2e/*.json` in the repo.\n- \
          Assert application state by checking your data model after the scripted events, and \
          assert the rendered tree via the headless display list.\n\n",
     );
