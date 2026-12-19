@@ -133,6 +133,12 @@
           "sha384": "46993b86c123d71934a57a537d03519a28d5ad27b1dbedd0db389a68bbb50139dd17ae60fcdd3e9a9ea637a03455bc95",
           "upstream": null,
           "why": "A program can mark a file it made on a mounted folder as executable. Wasmer 7.6.0 has no chmod call and the chmod of the WASIX libc is a stub, so the output of a guest linker (wild.wasm as ld) came out as -rw-rw-r--. The new call fd_chmod(fd, mode) sets the permission bits of a file that is open for writing; a host folder applies the nine bits rwx (0o777) with set_permissions, so setuid, setgid and sticky stay out. It adds one syscall in lib/wasix and the method set_mode to the trait VirtualFile (default: unsupported); the compiler crates are untouched. wild.wasm built with its feature wasix-chmod links a hello program with the execute bit and the same sha256 twice (measured 2026-12-17 on the box: control -rw-rw-r-- 777744 bytes, with the call -rwxr-xr-x 777768 bytes, sha256 92b363cc9142fdd00e8aaae7da5db664e2fd019e5707a1b165d5d7f0c751ebf3 in both runs; the hello runs natively with no chmod after the link)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/rename-dir-old-parent.patch",
+          "sha384": "0df6e99bfc0e2a57f881fcd2c67254a1158780dc0cd3c924079a2e2af1cf0b4436a20f27a4bb5a3cde0ab9c524fc1d32",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7251",
+          "why": "After mv of a directory and rm -r of its old parent, every file of the moved directory failed with Permission denied while it was still on the disk, so composer install broke. The moved directory now takes the target as its parent."
         }
       ],
       "wasixcc": true,
