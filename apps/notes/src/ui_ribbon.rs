@@ -1,7 +1,8 @@
 //! The tab ribbon (azul's `Ribbon`), the title bar of the window: File, Home, Insert and View.
 //!
 //! File, the first tab, is the LOCATION (`ui_location.rs`: the notebook over the page's title, the
-//! page's info, tags and links behind a (?)); File's old items are behind its `...`. Home starts
+//! page's info, tags and links behind a (?)); File's old items are behind its `...`; a click on it shows
+//! File's page (the settings) as the body of the frame, with the bar's line under the location. Home starts
 //! with the band (`ui_location::band`: the title, four buttons and the bar). On a desktop
 //! its groups follow the band and hold what the writer does to the page - the page's own commands (new, pin, move, history, trash), undo,
 //! the formats, the styles, the lists; Insert the things that go into the text; View the sort of
@@ -30,8 +31,15 @@ use crate::{
     ids,
     look::TextSize,
     model::SortKey,
-    ui_location, with_state, AppState,
+    ui, ui_location, with_state, AppState,
 };
+
+/// The place of the File tab in the strip.
+pub(crate) const FILE_TAB: usize = 0;
+/// The place of the Home tab in the strip: where the band holds the bar.
+pub(crate) const HOME_TAB: usize = 1;
+/// The place of the last tab (View).
+const LAST_TAB: usize = 3;
 
 /// The ribbon: the tab strip and the active tab's band.
 pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
@@ -69,7 +77,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
 
     let file = RibbonTab::create(label("aznotes-tab-file"))
         .with_icon("folder")
-        .with_location(ui_location::location(s, app));
+        .with_location(ui_location::location(s, app, strip.width));
 
     // ---- Home ----
     let mut page_group = RibbonGroup::create(label("aznotes-group-page"))
@@ -185,7 +193,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
         )));
 
     let ribbon = Ribbon::create(vec![file, home, insert, view])
-        .with_active_tab(s.ribbon_tab.min(3))
+        .with_active_tab(active_tab(ui::pages_shown(s), s.ribbon_tab))
         .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
         // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text on a desktop.
         .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
@@ -194,10 +202,45 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     dress_ribbon(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
 }
 
-/// A tab was chosen: it shows its band (File's is the location).
+/// The tab shown selected: File (the first) while its page is the body; File left chosen with its page gone shows Home.
+#[must_use]
+pub(crate) fn active_tab(pages: bool, chosen: usize) -> usize {
+    if pages {
+        FILE_TAB
+    } else if chosen == FILE_TAB {
+        HOME_TAB
+    } else {
+        chosen.min(LAST_TAB)
+    }
+}
+
+/// What choosing tab `index` means: the tab kept in the state, and whether File's page is open after it (File opens it, any other tab
+/// shows its band over the note).
+#[must_use]
+pub(crate) fn tab_choice(index: usize) -> (usize, bool) {
+    let tab = index.min(LAST_TAB);
+    (tab, tab == FILE_TAB)
+}
+
+/// The state after tab `index` was chosen.
+pub(crate) fn choose_tab(s: &mut AppState, index: usize) {
+    let (tab, pages) = tab_choice(index);
+    s.ribbon_tab = tab;
+    if pages {
+        azul_appkit::ui::open_settings(&s.kit, None);
+    } else {
+        azul_appkit::ui::close_settings(&s.kit);
+    }
+}
+
+/// A tab was chosen: File shows its page (the settings), any other tab its band.
 extern "C" fn on_ribbon_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     with_state(&mut data, &mut info, |s, _, _| {
-        s.ribbon_tab = index;
+        choose_tab(s, index);
         Update::RefreshDom
     })
 }
+
+#[cfg(test)]
+#[path = "ui_ribbon_test.rs"]
+mod ui_ribbon_test;

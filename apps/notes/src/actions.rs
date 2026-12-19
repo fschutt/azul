@@ -108,6 +108,23 @@ pub(crate) extern "C" fn on_action(mut data: RefAny, mut info: CallbackInfo) -> 
     run(&mut app, &mut info, action)
 }
 
+/// Whether `action` leaves File's page (the settings) where it is: the ones that open the settings, the bar, the about box or the
+/// window's own look and size, and the one that closes the window.
+fn keeps_the_pages(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Settings
+            | Action::Shortcuts
+            | Action::About
+            | Action::Palette
+            | Action::CloseWindow
+            | Action::ToggleSidebar
+            | Action::SetTheme(_)
+            | Action::SetMode(_)
+            | Action::TextSize(_)
+    )
+}
+
 /// Runs `action` on the app `data`.
 pub(crate) fn run(data: &mut RefAny, info: &mut CallbackInfo, action: Action) -> Update {
     // An export renders with the state let go: it runs through the app handle, not inside the borrow.
@@ -125,6 +142,10 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
     // whatever a phone's sheet showed is answered now, and the status line's old notice is read
     s.sheet = None;
     s.notice.clear();
+    // File's page (the settings) stands in place of the note: a command that works on the notes shows them again
+    if !keeps_the_pages(&action) {
+        kit::close_settings(&s.kit);
+    }
     let phone = ui_frame::phone_now(s);
     match action {
         Action::NewPage => {

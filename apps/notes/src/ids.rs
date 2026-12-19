@@ -50,3 +50,9 @@ pub const SHEET_REMOVE: AzString = AzString::from_const_str("__aznotes_sheet-rem
 pub const SHEET_RENAME_NOTEBOOK: AzString = AzString::from_const_str("__aznotes_sheet-rename-notebook");
 pub const SHEET_TRASH_NOTEBOOK: AzString = AzString::from_const_str("__aznotes_sheet-trash-notebook");
 pub const TRASH_BAR: AzString = AzString::from_const_str("__aznotes_trash-bar");
+
+/// One of File's pages (`ui::pages`): `__aznotes_backstage-settings`.
+#[must_use]
+pub fn backstage_page(name: &str) -> AzString {
+    AzString::from(format!("__aznotes_backstage-{name}"))
+}

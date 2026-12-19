@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_settings_open_from_the_file_sheet_and_close_with_escape",
-    "description": "On a phone (AZNOTES_FORM=phone, 411 x 760) File's ... sheet opens the kit's settings page in the window, and Escape comes back to the frame: the page itself is azul-appkit's (stacked under 600 px since WP-E2's change) and the picture is the evidence of how it fits a phone.",
+    "description": "On a phone (AZNOTES_FORM=phone, 411 x 760) File's ... sheet opens the kit's settings page inside the frame (the strip and the tab pills stay, File is the selected pill), and Escape shows the note again: the page itself is azul-appkit's (stacked under 600 px since WP-E2's change) and the picture is the evidence of how it fits a phone.",
     "only_on": [
       "linux",
       "windows",
@@ -129,15 +129,19 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#__aznotes_backstage-settings"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#__aznotes_settings"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": ".__azul-native-app-frame-phone"
       },
       {
         "op": "print",
-        "text": "SHOT Settings from File's sheet on a phone: the kit's settings page in the same 411 dp window, stacked under 600 px (the categories as a row on top, the page under them, each label over its control)"
+        "text": "SHOT Settings from File's sheet on a phone: the kit's settings page inside the frame, under the strip and the tab pills, stacked under 600 px (the categories as a row on top, the page under them, each label over its control)"
       },
       {
         "op": "take_screenshot"
@@ -168,8 +172,12 @@
         "selector": "#__aznotes_settings"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#__aznotes_backstage-settings"
+      },
+      {
         "op": "print",
-        "text": "SHOT Escape closes the settings page: the frame again"
+        "text": "SHOT Escape closes the settings page: the note again"
       },
       {
         "op": "take_screenshot"

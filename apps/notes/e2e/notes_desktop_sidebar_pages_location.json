@@ -141,8 +141,12 @@
         "selector": ".__azul-native-location-pen"
       },
       {
+        "op": "assert_exists",
+        "selector": "#__aznotes_backstage-settings"
+      },
+      {
         "op": "print",
-        "text": "SHOT File, the first tab, is the location: the notebooks as the trail, the page title big and bold, three (?) for the page info, its tags and its links, and the ... for File's old items"
+        "text": "SHOT File, the first tab, is the location: the notebooks as the trail, the page title big and bold, three (?) for the page info, its tags and its links, and the ... for File's old items, the settings page under the band"
       },
       {
         "op": "take_screenshot"

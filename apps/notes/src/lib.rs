@@ -519,6 +519,11 @@ mod tests {
             "clamped"
         );
     }
+
+    #[test]
+    fn a_page_of_file_has_a_stable_id() {
+        assert_eq!(ids::backstage_page("settings").as_str(), "__aznotes_backstage-settings");
+    }
 }
 
 #[cfg(test)]

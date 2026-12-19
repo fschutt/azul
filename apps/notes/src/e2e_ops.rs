@@ -202,7 +202,8 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     };
     let state = &mut *guard;
     if name.as_str() == SHOW_TAB_OP_NAME {
-        state.ribbon_tab = number_of(args.as_str(), "index").min(3);
+        // File is its page: the tab is chosen the way a click chooses it
+        crate::ui_ribbon::choose_tab(state, number_of(args.as_str(), "index"));
         let tab = state.ribbon_tab;
         let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
             .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));

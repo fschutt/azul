@@ -99,8 +99,9 @@ fn place(s: &AppState) -> Place {
     place_of(open, &s.query.scope, &s.query.scope.label())
 }
 
-/// The location block of the File tab.
-pub(crate) fn location(s: &AppState, app: &RefAny) -> Dom {
+/// The location block of the File tab; while File's page is the body of the window (`window_width` wide) the bar's line stands under it
+/// and searches the page's settings.
+pub(crate) fn location(s: &AppState, app: &RefAny, window_width: f32) -> Dom {
     let place = place(s);
     let notebooks = ui_sidebar::notebook_rows(s);
     let mut bar = LocationBar::create(place.name.as_str())
@@ -122,7 +123,12 @@ pub(crate) fn location(s: &AppState, app: &RefAny) -> Dom {
             .with_detail(PreviewDetail::create(label("aznotes-page-tags"), tags_dom(note, app)).with_icon("sell"))
             .with_detail(PreviewDetail::create(label("aznotes-page-links"), links_dom(note, app)).with_icon("link"));
     }
-    bar.dom()
+    let block = bar.dom();
+    if !ui::pages_shown(s) {
+        return block;
+    }
+    // while File's page is the body, the band's line searches the names of the pages and of their settings
+    azul_appkit::pages_view::location_with_search(block, command_bar::<AppState>(app, s, window_width))
 }
 
 /// One button of the band: it runs `action`. With no page open the ones that need a page say why they are idle.

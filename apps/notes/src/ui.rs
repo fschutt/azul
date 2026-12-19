@@ -1,4 +1,4 @@
-//! The window: the notes in azul's app frame (`ui_frame.rs`), or the settings in its place, with the
+//! The window: the notes in azul's app frame (`ui_frame.rs`), the settings as File's page inside it, with the
 //! sheets (the command palette, a notebook's name, a link, a confirmation) over it. The frame's parts
 //! have their files (`ui_sidebar`, `ui_ribbon`, `ui_location`, `ui_page`, `ui_status`, `ui_sheet`,
 //! `ui_more`, `ui_history`); what runs is `actions.rs`. What stays here is the window's layout and its
@@ -31,6 +31,7 @@ use azul::{
 use azul_appkit::{
     args::{ModePref, Theme},
     l10n::{label, t, t_args, Arg},
+    pages_view::{found_pages, pages_view, Page as PageRow, SETTINGS_TERMS},
     settings::AppSettings,
     ui::{self as kit, AppSection},
 };
@@ -66,12 +67,8 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let s = &*guard;
-    // a page that is no frame (the settings) keeps clear of the system's bars itself: a phone's window draws under them
-    let content = if kit::settings_open(&s.kit) {
-        azul_appkit::shell::clear_of_bars(settings_screen(s, &app, look), &info)
-    } else {
-        ui_frame::frame(s, &app, &info, look)
-    };
+    // the frame; File's page (the settings) is its body in place of the note while it is open
+    let content = ui_frame::frame(s, &app, &info, look);
     let area = Dom::create_div()
         .with_id(ids::NOTES_AREA)
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
@@ -282,6 +279,8 @@ extern "C" fn on_file_picked(mut data: RefAny, mut info: CallbackInfo, result: R
 /// Shows `scope`; the open page stays open when the sidebar's pages hold it, else the first page
 /// opens.
 pub fn show_scope(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, scope: Scope) {
+    // a section is chosen to see its pages: File's page (the settings) gives way
+    kit::close_settings(&s.kit);
     s.query.scope = scope;
     let listed: Vec<String> = ui_sidebar::pages_listed(s)
         .into_iter()
@@ -1085,17 +1084,41 @@ fn app_sections(s: &AppState, app: &RefAny, look: &Look) -> Vec<AppSection> {
     ]
 }
 
-/// The settings page: azlin-appkit's (Outlook's Options dialog), AzNotes' categories first.
-fn settings_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
-    Dom::create_div()
+/// Whether File's pages (the settings) are the body of the frame: the kit's settings page is open.
+#[must_use]
+pub(crate) fn pages_shown(s: &AppState) -> bool {
+    kit::settings_open(&s.kit)
+}
+
+/// The names of the settings that a search of File's pages finds the Settings page by: the kit's and AzNotes' own (keys of the resources).
+static SETTING_TERMS: [&str; 5] =
+    ["aznotes-text-size", "aznotes-save-after", "aznotes-keep-version", "aznotes-markdown-shortcuts", "aznotes-files"];
+
+/// File's pages as the body of the frame, inside `azul_appkit::pages_view`: the settings page, azlin-appkit's (Outlook's Options dialog),
+/// AzNotes' categories first. While the band's line holds a word the list shows the page only if the word finds it, by its name or by the
+/// name of one of its settings.
+pub(crate) fn pages(s: &AppState, app: &RefAny, look: &Look) -> Dom {
+    let settings = Dom::create_div()
         .with_id(ids::SETTINGS)
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(kit::settings_page_with_reload(
-            &s.kit,
-            app_sections(s, app, look),
-            app,
-            reload_settings,
-        ))
+        .with_child(kit::settings_page_with_reload(&s.kit, app_sections(s, app, look), app, reload_settings));
+    let content = Dom::create_div()
+        .with_id(ids::backstage_page("settings"))
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
+        .with_child(settings);
+    let terms: Vec<&str> = SETTINGS_TERMS.iter().chain(SETTING_TERMS.iter()).copied().collect();
+    let row = PageRow::create("aznotes-settings", "settings", content, app.clone(), on_settings_row as ButtonOnClickCallbackType)
+        .with_terms(&terms);
+    let (rows, at) = found_pages(vec![row], 0, s.bar.needle());
+    pages_view(rows, at, s.phone)
+}
+
+/// The Settings row of the list: the settings page opens (it is open when its row shows; a click keeps it).
+extern "C" fn on_settings_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |s, _, _| {
+        kit::open_settings(&s.kit, None);
+        Update::RefreshDom
+    })
 }
 
 /// Cancel on the settings page put the settings back: AzNotes' copy of its values follows.

@@ -18,11 +18,11 @@ use azul_appkit::{
 
 use crate::{
     actions::{self, Action},
-    commands, jobs, ui_sidebar, AppState,
+    commands, jobs,
+    ui::pages_shown,
+    ui_ribbon::HOME_TAB,
+    ui_sidebar, AppState,
 };
-
-/// The ribbon's Home tab, where the band holds the bar.
-const HOME_TAB: usize = 1;
 
 /// What the bar says of the search: how many pages hold the words and which of them is open.
 fn status_of(s: &AppState) -> SearchStatus {
@@ -66,7 +66,12 @@ impl BarHost for AppState {
     }
 
     fn scope(&self) -> &'static str {
-        "aznotes-search"
+        // while File's page is the body the line searches it: its name and the names of its settings
+        if pages_shown(self) {
+            azul_appkit::pages_view::SEARCH_SCOPE
+        } else {
+            "aznotes-search"
+        }
     }
 
     fn phone(&self) -> bool {
@@ -74,11 +79,19 @@ impl BarHost for AppState {
     }
 
     fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        // while File's page is the body the line narrows its list, which reads the bar's text itself: no page is searched
+        if pages_shown(self) {
+            return SearchStatus::default();
+        }
         self.query.search = needle.to_string();
         status_of(self)
     }
 
     fn step(&mut self, info: &mut CallbackInfo, app: &RefAny, forward: bool) -> SearchStatus {
+        // the pages found are not in view beside File's page: there is no result to step to
+        if pages_shown(self) {
+            return SearchStatus::default();
+        }
         let listed = ui_sidebar::pages_listed(self);
         if !listed.is_empty() {
             let here = listed
