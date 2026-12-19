@@ -106,7 +106,23 @@ pub fn describe(accepted: &Accepted) -> String {
 /// As [`accept`], and (74) when the output cannot be written.
 pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let accepted = accept(store, limits, now, file, staged)?;
-    writeln!(out, "{}", describe(&accepted)).map_err(|error| Failure::io("the output", &error))
+    // "is live" is said once the running server answers with the version, not when it is named on the disk.
+    let taken = match accepted {
+        Accepted::Live { version, .. } => crate::serving::wait_for(store, version, std::time::Duration::from_secs(crate::serving::WAIT_SECONDS)),
+        _ => crate::serving::Taken::Answers,
+    };
+    writeln!(out, "{}", describe_taken(&accepted, taken)).map_err(|error| Failure::io("the output", &error))
+}
+
+/// [`describe`], for a new version the running server did not answer with in time.
+#[must_use]
+pub fn describe_taken(accepted: &Accepted, taken: crate::serving::Taken) -> String {
+    match (accepted, taken) {
+        (Accepted::Live { version, files }, crate::serving::Taken::NotYet) => {
+            format!("accepted: version {version} is in place ({files} files); the running server did not answer with it within {} seconds, and takes it at its next look", crate::serving::WAIT_SECONDS)
+        }
+        _ => describe(accepted),
+    }
 }
 
 #[cfg(feature = "install")]
