@@ -8,6 +8,7 @@ t-252ee2e36b = Ihre Adresse konnte nicht gespeichert werden. Bitte versuchen Sie
 t-38887b94b3 = E-Mail-Adresse
 t-82665b2ffa = Website
 t-8b80af6211 = Wir verwenden Ihre Adresse nur, um Ihnen Neuigkeiten zu diesem Produkt zu schicken.
+t-97b908e068 = UI-Framework
 t-b10f8762b4 = Mich benachrichtigen
 t-d62256a979 = ShareDot Seiten
 t-de1f024813 = Produkt
