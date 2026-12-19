@@ -1,0 +1,14 @@
+[package]
+name = "azlin-keyfind"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Finds private keys in bytes: OpenSSH, PEM (RSA, DSA, EC, PKCS#8), PuTTY and PGP, and says
+    whether each is encrypted, without keeping any byte of the key. Shared by the SSH key audit of
+    Azlin Workspace and the secret check of `azproxy package`. No dependencies.
+"""
+publish = false
+
+[dependencies]
