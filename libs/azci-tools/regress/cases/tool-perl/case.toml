@@ -10,12 +10,12 @@ tools = ["perl"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_PERL\" --entrypoint perl -- -e 'print 6*7'"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PERL\" --entrypoint perl -- -e 'open my $f, \"<\", \"/perl/bin/perl\" or die \"open: $!\"; flock($f, 2) or die \"flock: $!\"; flock($f, 8) or die \"unlock: $!\"; print 6*7, \" flock ok\"'"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["42"]
+stdout_has = ["42 flock ok"]
 
 [stock]
 result = "unknown"
