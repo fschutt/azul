@@ -3339,10 +3339,14 @@ mod theme_tests {
     }
 
     #[test]
-    fn a_flora_chip_is_raised_paper_with_a_hairline() {
+    fn a_flora_chip_is_flat_paper_with_a_hairline() {
         let dom = chip(ChipKind::Default, UiTheme::Flora);
         let rest = theme_probe::unconditional(&dom);
-        assert_eq!(last(&rest, bg), Some(vec![flora::RAISED_FACE_LIGHT]));
+        assert_eq!(
+            last(&rest, bg),
+            Some(vec![StyleBackgroundContent::Color(flora::LIGHT_FLD)]),
+            "W3: the paper of a field, flat - not the raised face of a button"
+        );
         assert_eq!(last(&rest, top_edge), Some(flora::LIGHT_BD2));
         assert_eq!(last(&rest, ink), Some(flora::LIGHT_INK2), "a tag is content ink");
         assert!(
@@ -3358,7 +3362,7 @@ mod theme_tests {
     #[test]
     fn a_flora_chip_at_night_uses_the_dark_face() {
         let dark = theme_probe::dark(&chip(ChipKind::Default, UiTheme::Flora));
-        assert_eq!(last(&dark, bg), Some(vec![flora::RAISED_FACE_DARK]));
+        assert_eq!(last(&dark, bg), Some(vec![StyleBackgroundContent::Color(flora::DARK_FLD)]));
         assert_eq!(last(&dark, top_edge), Some(flora::DARK_BD2));
         assert_eq!(last(&dark, ink), Some(flora::DARK_INK2));
     }

@@ -1404,13 +1404,13 @@ mod theme_tests {
     }
 
     #[test]
-    fn a_flora_badge_is_a_raised_paper_pill_with_a_hairline_border() {
+    fn a_flora_badge_is_a_flat_paper_pill_with_a_hairline_border() {
         let dom = badge(BadgeKind::Default, UiTheme::Flora);
         let rest = theme_probe::unconditional(&dom);
         assert_eq!(
             last(&rest, bg),
-            Some(vec![flora::RAISED_FACE_LIGHT]),
-            "flora.css `.pill`: linear-gradient(--fl-rT, --fl-rB)"
+            Some(vec![StyleBackgroundContent::Color(flora::LIGHT_FLD)]),
+            "W2: the paper of a field, flat - no raised face, no streak"
         );
         assert_eq!(
             last(&rest, top_edge),
@@ -1431,7 +1431,7 @@ mod theme_tests {
     #[test]
     fn a_flora_badge_in_dark_mode_uses_the_dark_surface() {
         let dark = theme_probe::dark(&badge(BadgeKind::Default, UiTheme::Flora));
-        assert_eq!(last(&dark, bg), Some(vec![flora::RAISED_FACE_DARK]));
+        assert_eq!(last(&dark, bg), Some(vec![StyleBackgroundContent::Color(flora::DARK_FLD)]));
         assert_eq!(last(&dark, top_edge), Some(flora::DARK_BD2));
         assert_eq!(last(&dark, ink), Some(flora::DARK_SOFT1));
     }
@@ -1469,11 +1469,10 @@ mod theme_tests {
             let rest = theme_probe::unconditional(&dom);
             let face = last(&rest, bg).expect("a stone has a face");
             assert_eq!(
-                face.first(),
-                Some(&StyleBackgroundContent::Color(stone)),
-                "{kind:?}: the stone's own colour is the base layer"
+                face,
+                vec![StyleBackgroundContent::Color(stone)],
+                "{kind:?}: W2: the stone's own colour, flat - no streak over it"
             );
-            assert!(face.len() > 1, "{kind:?}: the depth rig lies over it");
             assert_eq!(last(&rest, top_edge), Some(deep), "{kind:?}: a deep edge");
             assert_eq!(last(&rest, ink), Some(flora::LIGHT_ON_ACC), "{kind:?}");
             let dark = theme_probe::dark(&dom);

@@ -105,7 +105,8 @@ fn the_separator_is_the_apps_to_choose() {
 #[test]
 fn on_the_one_line_of_a_compact_window_the_last_folder_has_a_separator_before_the_name() {
     use azul_core::{callbacks::WindowSizeScope, geom::LogicalSize};
-    let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(865.0, 411.0), false, false);
+    // a landscape phone (simulated): 865 x 411 dp on a desktop keeps the two lines
+    let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(865.0, 411.0), false, true);
     let dom = bar().dom();
     let trail = first(&dom, LOCATION_CRUMBS_CLASS).expect("the trail");
     assert_eq!(trail.children.as_ref().len(), 4, "azul / assets /");
@@ -361,7 +362,7 @@ fn the_field_starts_with_the_text_the_app_gives_or_the_name() {
 
 #[test]
 fn a_block_without_a_callback_reports_to_nobody_and_does_not_fail() {
-    let dom = bar().dom();
+    let dom = unheard_bar().dom();
     let crumb = first(&dom, LOCATION_CRUMB_CLASS).expect("a link");
     let part = crumb.root.get_callbacks().as_ref()[0].refany.clone();
     let mut part = part;
