@@ -34,7 +34,7 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
 
 fn info(host: &str, live: Option<u64>) -> SiteInfo {
     let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None, publisher: None }
 }
 
 fn down(name: &str, why: &str) -> ProxySites {

@@ -28,7 +28,7 @@ fn after(home: &Home, request: &Request, proxy: &str) -> (Result<(), Failure>, S
 }
 
 fn site(host: &str) -> SiteInfo {
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None, publisher: None }
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {

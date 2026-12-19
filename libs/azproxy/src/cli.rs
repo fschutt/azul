@@ -2290,6 +2290,48 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     status_overview(parsed, env, named, network, out)
 }
 
+/// `check --site HOST`: the findings of [`crate::check`] for the site on every server of its network.
+#[cfg(feature = "install")]
+fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let host = parsed.value("site").ok_or_else(|| Failure::usage("check: say which site: azproxy check --site HOST"))?;
+    let home = home_of(env)?;
+    let network = match (parsed.value("network"), folders::read(&home, host)?) {
+        (Some(network), _) => network.to_string(),
+        (None, Some(binding)) => binding.network,
+        (None, None) => match home.network_names().as_slice() {
+            [one] => one.clone(),
+            [] => return Err(Failure::usage("check: there is no network yet; a site is checked on the servers of its network (azproxy network create main PROXY...)")),
+            many => return Err(Failure::usage(format!("check: say which network: --network NAME (the networks: {})", many.join(", ")))),
+        },
+    };
+    let net = networks::members_of(&home, &network)?;
+    let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
+    let mut servers = Vec::with_capacity(net.members.len());
+    for name in &net.members {
+        let record = home.record(name)?;
+        let (_, login_host) = crate::home::split_login(&record.login)?;
+        let bare = login_host.trim_start_matches('[').trim_end_matches(']');
+        let addresses = bare.parse::<std::net::IpAddr>().map_or_else(|_| resolve(bare), |address| vec![address]);
+        servers.push(crate::check::Server { name: name.clone(), addresses });
+    }
+    need_ssh()?;
+    let ssh = CliSsh::default();
+    let listing = sitelist::listing(&ssh, &home, &sitelist::Scope::Network(network.clone()), Some(host), env.now)?;
+    let rows: Vec<(String, Result<Option<sitelist::SiteInfo>, String>)> = listing.proxies.iter().map(|proxy| (proxy.proxy.clone(), proxy.sites.clone().map(|sites| sites.into_iter().find(|site| site.host == host)))).collect();
+    let found = resolve(host);
+    let dns = if found.is_empty() { Err("the lookup of this computer finds none".to_string()) } else { Ok(found) };
+    let built = crate::builds::read(&home, host)?.last().map(|build| (build.version, azlin_sdt::text::hex(&build.root)));
+    let facts = crate::check::Facts { host, network: &network, servers: &servers, dns, rows: &rows, built, publisher: None };
+    let (text, fine) = crate::check::render(host, &network, &servers, &crate::check::findings(&facts));
+    say(out, &text)?;
+    Ok(if fine { exit::OK } else { exit::FAILED })
+}
+
+#[cfg(not(feature = "install"))]
+fn check_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
 /// Whether this computer has installed azproxy on a server (so `status` asks them, not a proxy that runs here).
 #[cfg(feature = "install")]
 fn has_servers(env: &Env) -> bool {
@@ -2455,6 +2497,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "serve" => serve_command(&parsed, env, out, err),
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),
+        "check" => check_command(&parsed, env, out),
         "network" => networks::run(&parsed, &home_of(env)?, out),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),

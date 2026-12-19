@@ -179,6 +179,11 @@ static STATUS_FLAGS: [Flag; 7] = [
     JSON_FLAG,
 ];
 
+static CHECK_FLAGS: [Flag; 2] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site to check" },
+    Flag { name: "network", value: Some("NAME"), help: "the network of the site (default: the network the site was deployed to, else the only network there is)" },
+];
+
 static DEPLOY_FLAGS: [Flag; 15] = [
     Flag { name: "percent", value: Some("N"), help: "the share of the visitors that get the new version: a whole number from 0 to 100, with or without % (default: [deploy] percent of sdt.toml, else 100)" },
     Flag { name: "site", value: Some("HOST"), help: "the site, by its host: one of the hosts of the file, or with no file the site to give a share to (default: all the hosts of the file; the site this folder was deployed as before)" },
@@ -242,7 +247,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 32] = [
+pub static COMMANDS: [Command; 33] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -422,6 +427,15 @@ pub static COMMANDS: [Command; 32] = [
         flags: &STATUS_FLAGS,
         positionals: 1,
         examples: &["azproxy status", "azproxy status --long web1", "azproxy status --network main --json"],
+    },
+    Command {
+        name: "check",
+        summary: "whether a site stands on every server of its network, each line with what to type when it does not",
+        usage: "check --site HOST [--network NAME]",
+        details: "check asks every server of the network of the site over ssh, looks up the name of the site here, and prints one line for each finding: what the name points at (each address must be one of a server of the network), whether each server holds the site and which version is live there, whether they all serve the same version, the certificate on each server, the publisher each server pinned the site to (all must be the same), and whether the last version this computer built is live. A line starts with ok or blocked; a blocked line ends with the command or the record that sets it right. The last line is the verdict: ok, or the blockers by name. Nothing is changed. The exit status is 0 when nothing is blocked and 1 when something is.",
+        flags: &CHECK_FLAGS,
+        positionals: 0,
+        examples: &["azproxy check --site pages.example.org"],
     },
     Command { name: "list", summary: "the proxies installed from this computer", usage: "list [--json]", details: "One line for each proxy: its name, its login, its address, what it follows and the networks it is in. With --json one object, {\"machines\": [...]}, with a row for each proxy.", flags: &LIST_FLAGS, positionals: 0, examples: &["azproxy list", "azproxy list --json"] },
     Command {

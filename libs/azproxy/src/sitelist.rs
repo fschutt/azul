@@ -135,6 +135,9 @@ pub struct SiteInfo {
     pub certificate: Option<CertificateInfo>,
     /// Why part of this row is missing (a plan or a version that cannot be read).
     pub problem: Option<String>,
+    /// The key of the publisher the site is pinned to, in hexadecimal; `None` before the first version, and from a server of an
+    /// earlier version of this program.
+    pub publisher: Option<String>,
 }
 
 fn version_of_name(name: &str) -> Option<VersionRef> {
@@ -230,6 +233,7 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
         follows,
         certificate,
         problem: if problems.is_empty() { None } else { Some(problems.join("; ")) },
+        publisher: crate::status::load_publisher(store).ok().flatten().map(|key| azlin_sdt::text::hex(&key)),
     }
 }
 
@@ -260,6 +264,7 @@ impl SiteInfo {
             "follows": self.follows,
             "certificate": self.certificate.as_ref().map(|one| json!({ "state": one.state, "days_left": one.days_left, "ended": one.ended, "renewal": one.renewal, "failing": one.failing })),
             "problem": self.problem,
+            "publisher": self.publisher,
         })
     }
 
@@ -286,6 +291,7 @@ impl SiteInfo {
             follows: value.get("follows").and_then(Value::as_str).map(str::to_string),
             certificate: value.get("certificate").filter(|row| row.is_object()).and_then(|row| Some(CertificateInfo { state: row.get("state")?.as_str()?.to_string(), days_left: row.get("days_left")?.as_u64()?, ended: row.get("ended")?.as_bool()?, renewal: row.get("renewal").and_then(|text| text.as_str()).map(str::to_string), failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false) })),
             problem: value.get("problem").and_then(Value::as_str).map(str::to_string),
+            publisher: value.get("publisher").and_then(Value::as_str).filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_string),
         })
     }
 

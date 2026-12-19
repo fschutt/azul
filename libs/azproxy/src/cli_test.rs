@@ -2112,3 +2112,16 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     assert_eq!(code, 64);
     assert!(err.contains("give --yes") && !err.contains("tok-very"), "{err}");
 }
+
+#[cfg(feature = "install")]
+#[test]
+fn check_names_the_site_it_needs_and_the_network_it_cannot_guess() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(run(&words("check"), &env, &mut out, &mut err), 64);
+    assert!(String::from_utf8_lossy(&err).contains("azproxy check --site HOST"), "{}", String::from_utf8_lossy(&err));
+    let mut err = Vec::new();
+    assert_eq!(run(&words("check --site pages.test"), &env, &mut out, &mut err), 64);
+    assert!(String::from_utf8_lossy(&err).contains("there is no network yet"), "{}", String::from_utf8_lossy(&err));
+}
