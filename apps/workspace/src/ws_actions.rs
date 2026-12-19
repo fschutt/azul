@@ -142,7 +142,7 @@ pub(crate) enum Act {
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
     Mesh(crate::ws_mesh::MeshAct),
-    /// A button of the login screen: "Create new account", "Log in".
+    /// A button of the login screen: "Create Account", "Sign in".
     Login(crate::ws_login::LoginAct),
     // ---- the first setup ----
     Next,
