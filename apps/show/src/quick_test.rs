@@ -1,22 +1,41 @@
-//! The rail's quick access: its order, its tags, the going round of "next".
+//! The sidebar's tools: their order, their tags, the views the switch goes round, the going round of "next".
 
 use super::*;
 
 #[test]
-fn the_rail_has_the_theme_colour_and_the_groups_of_the_insert_tab_in_the_order_of_the_tab() {
-    assert_eq!(SHOW_QUICK.len(), 1 + crate::insert::GROUPS.len());
-    assert_eq!(SHOW_QUICK[0], Quick::ThemeColour);
-    for (quick, group) in SHOW_QUICK[1..].iter().zip(crate::insert::GROUPS) {
-        assert_eq!(*quick, Quick::Insert(group));
-    }
-    assert_eq!(SHOW_QUICK.last(), Some(&Quick::Insert(Group::Media)), "the last button is the nearest to the thumb");
+fn the_tools_are_the_view_switch_the_notes_the_zoom_and_the_theme_colour_in_that_order() {
+    assert_eq!(
+        SHOW_QUICK,
+        [Quick::ViewSwitch, Quick::Notes, Quick::ZoomOut, Quick::ZoomFit, Quick::ZoomIn, Quick::ThemeColour]
+    );
 }
 
 #[test]
-fn a_group_button_is_named_by_its_action_and_shows_the_groups_icon() {
-    assert_eq!(Quick::Insert(Group::Tables).key(), "azshow-table");
-    assert_eq!(Quick::Insert(Group::Illustrations).key(), "azshow-illustrations");
-    assert_eq!(Quick::Insert(Group::Media).icon(), "movie");
+fn the_view_switch_goes_round_normal_the_sorter_and_the_notes_page() {
+    assert_eq!(next_view(View::Normal), View::Sorter);
+    assert_eq!(next_view(View::Sorter), View::NotesPage);
+    assert_eq!(next_view(View::NotesPage), View::Normal);
+    assert_eq!(next_view(View::Outline), View::Normal, "a view the switch does not hold goes back to Normal");
+}
+
+#[test]
+fn the_view_switch_draws_and_names_the_view_the_next_tap_goes_to() {
+    assert_eq!(Quick::ViewSwitch.icon(View::Normal), View::Sorter.icon());
+    assert_eq!(Quick::ViewSwitch.icon(View::Sorter), View::NotesPage.icon());
+    assert_eq!(Quick::ViewSwitch.icon(View::NotesPage), View::Normal.icon());
+    assert_eq!(Quick::ViewSwitch.key(View::Normal), "azshow-view-slide-sorter");
+    assert_eq!(Quick::ViewSwitch.key(View::NotesPage), "azshow-view-normal");
+}
+
+#[test]
+fn the_other_tools_keep_their_glyph_and_name_in_every_view() {
+    for view in View::ALL {
+        assert_eq!(Quick::Notes.icon(view), "notes");
+        assert_eq!(Quick::ZoomOut.icon(view), "zoom_out");
+        assert_eq!(Quick::ZoomFit.icon(view), "fit_screen");
+        assert_eq!(Quick::ZoomIn.icon(view), "zoom_in");
+        assert_eq!(Quick::ThemeColour.key(view), "azshow-quick-next-theme");
+    }
 }
 
 #[test]
@@ -39,11 +58,13 @@ fn a_tag_that_is_no_quick_button_names_none() {
 
 #[test]
 fn every_button_names_an_icon_and_a_word_of_the_apps_resources() {
-    for quick in SHOW_QUICK {
-        assert!(!quick.icon().is_empty(), "{quick:?}");
-        assert!(quick.key().starts_with("azshow-"), "{quick:?}: {}", quick.key());
+    for view in View::ALL {
+        for quick in SHOW_QUICK {
+            assert!(!quick.icon(view).is_empty(), "{quick:?}");
+            assert!(quick.key(view).starts_with("azshow-"), "{quick:?}: {}", quick.key(view));
+        }
     }
-    let keys: Vec<&str> = SHOW_QUICK.iter().map(|q| q.key()).collect();
+    let keys: Vec<&str> = SHOW_QUICK.iter().map(|q| q.key(View::Normal)).collect();
     for (i, a) in keys.iter().enumerate() {
         assert!(!keys[i + 1..].contains(a), "two buttons say {a}");
     }

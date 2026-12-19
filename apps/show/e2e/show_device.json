@@ -305,7 +305,7 @@
    "android",
    "ios"
   ],
-  "description": "AzShow on a phone, as the device is: the rail holds what the Home band's quadrant has not (not the band's new slide, next layout, show and undo), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and its state is its description. Two pictures.",
+  "description": "AzShow on a phone, as the device is: the rail holds the view switch and the notes toggle (not the band's new slide, next layout, show and undo), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and its state is its description. Two pictures.",
   "steps": [
    {
     "op": "set_mode",
@@ -328,7 +328,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 1
+    "expected": 2
    },
    {
     "op": "assert_exists",
@@ -339,7 +339,11 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Next theme color\""
+    "contains": "\"name\":\"Slide Sorter\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Notes\""
    },
    {
     "op": "take_screenshot"

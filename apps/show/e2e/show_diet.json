@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow on a Pixel 8: the rail holds the next theme colour alone (a new slide, the next layout, the show and undo are the Home band's quadrant); a window under 457 px holds no quick button. The drawer shows no pie and no invitation to share on a saved deck that is not shared.",
+  "description": "AzShow on a Pixel 8: the rail holds the view switch and the notes toggle (a new slide, the next layout, the show and undo are the Home band's quadrant), and holds them at every height of the window. The drawer shows no pie and no invitation to share on a saved deck that is not shared.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -38,14 +38,18 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 1
+    "expected": 2
    },
    {
     "op": "get_accessibility_tree"
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Next theme color\""
+    "contains": "\"name\":\"Slide Sorter\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Notes\""
    },
    {
     "op": "resize",
@@ -65,7 +69,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 1
+    "expected": 2
    },
    {
     "op": "resize",
@@ -85,7 +89,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 1
+    "expected": 2
    },
    {
     "op": "resize",
@@ -103,8 +107,9 @@
     "timeout_ms": 3000
    },
    {
-    "op": "assert_not_exists",
-    "selector": ".__azul-native-sidebar-quick-button"
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-quick-button",
+    "expected": 2
    },
    {
     "op": "resize",
@@ -124,7 +129,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 1
+    "expected": 2
    },
    {
     "op": "take_screenshot"

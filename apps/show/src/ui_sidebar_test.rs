@@ -10,7 +10,6 @@ use super::*;
 use crate::{
     app::OpenDeck,
     args::Args,
-    insert::{Group, Overflow},
     model::{Deck, LayoutKind, PlaceholderRole, SlideSize, Theme},
     quick::TAG_LIMIT,
 };
@@ -132,27 +131,67 @@ fn a_deck_of_more_slides_than_the_cap_lists_the_cap_and_says_how_many_it_leaves_
 }
 
 #[test]
-fn the_rails_quick_access_ends_with_the_media_group_and_keeps_the_kits_tag_limit() {
+fn the_tools_are_the_view_switch_the_notes_the_zoom_and_the_theme_colour_and_keep_the_kits_tag_limit() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
-    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Insert(Group::Media).tag()), "the last is the nearest to the thumb");
+    let tags: Vec<usize> = quick.iter().map(|q| q.tag).collect();
+    let wanted: Vec<usize> = SHOW_QUICK.iter().map(|q| q.tag()).collect();
+    assert_eq!(tags, wanted, "in the order of the list");
+    let icons: Vec<&str> = quick.iter().map(|q| q.icon.as_str()).collect();
+    assert_eq!(icons, vec!["grid_view", "notes", "zoom_out", "fit_screen", "zoom_in", "palette"]);
     assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
     assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");
+    assert!(quick.iter().all(|q| q.group.as_str().is_empty()), "no Insert group: the Insert tab has them");
 }
 
 #[test]
-fn the_insert_groups_are_in_the_rail_and_in_the_expanded_sidebar_under_the_title_insert_and_the_theme_colour_is_in_the_rail_only() {
+fn the_rail_holds_the_view_switch_and_the_notes_and_the_zoom_and_the_theme_colour_are_in_the_tools_zone_only() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
-    assert_eq!(quick[0].place, SidebarToolPlace::Rail);
-    for tool in &quick[1..] {
-        assert_eq!(tool.place, SidebarToolPlace::Both, "{}", tool.label.as_str());
-        assert_eq!(tool.group.as_str(), "Insert");
-    }
+    let places: Vec<SidebarToolPlace> = quick.iter().map(|q| q.place).collect();
+    assert_eq!(
+        places,
+        vec![
+            SidebarToolPlace::Both,
+            SidebarToolPlace::Both,
+            SidebarToolPlace::Zone,
+            SidebarToolPlace::Zone,
+            SidebarToolPlace::Zone,
+            SidebarToolPlace::Zone
+        ]
+    );
+}
+
+#[test]
+fn the_view_switch_names_the_next_view_and_is_lit_while_another_view_than_normal_is_shown() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.open.push(deck("a", "d", &["Title"]));
+    let first = |st: &AppState| build(st, &RefAny::new(())).quick_access.as_slice()[0].clone();
+    let normal = first(&st);
+    assert_eq!(normal.label.as_str(), "Slide Sorter");
+    assert_eq!(normal.state, SidebarQuickState::Off);
+    st.view = View::Sorter;
+    let sorter = first(&st);
+    assert_eq!(sorter.label.as_str(), "Notes Page");
+    assert_eq!(sorter.icon.as_str(), View::NotesPage.icon());
+    assert_eq!(sorter.state, SidebarQuickState::On);
+    st.view = View::NotesPage;
+    assert_eq!(first(&st).label.as_str(), "Normal");
+}
+
+#[test]
+fn the_notes_tool_is_lit_while_the_pane_holds_the_notes() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.open.push(deck("a", "d", &["Title"]));
+    assert_eq!(quick_state(Quick::Notes, &st), SidebarQuickState::Off);
+    st.notes_open = true;
+    assert_eq!(quick_state(Quick::Notes, &st), SidebarQuickState::On);
 }
 
 #[test]
@@ -182,31 +221,33 @@ fn the_theme_colour_button_carries_a_bar_of_the_decks_accent() {
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
     let accent = st.open[0].editor.deck.theme.colors.accent;
-    let swatch = quick[0].swatch.into_option().expect("a bar on the theme colour button");
+    let swatch = quick[Quick::ThemeColour.tag()].swatch.into_option().expect("a bar on the theme colour button");
     assert_eq!((swatch.r, swatch.g, swatch.b), (accent.r, accent.g, accent.b));
 }
 
 #[test]
-fn the_quick_button_runs_the_command_of_the_ribbon() {
-    assert_eq!(quick_command(Quick::ThemeColour), Command::NextTheme);
-    assert_eq!(quick_command(Quick::Insert(Group::Tables)), Command::Table);
-    assert_eq!(quick_command(Quick::Insert(Group::Images)), Command::Picture);
-    assert_eq!(quick_command(Quick::Insert(Group::Media)), Command::Video);
-    assert_eq!(
-        quick_command(Quick::Insert(Group::Illustrations)),
-        Command::Overflow(Overflow::Group(Group::Illustrations)),
-        "a group with several actions opens its list"
-    );
+fn the_tool_runs_the_command_of_the_ribbon() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.open.push(deck("a", "d", &["Title"]));
+    assert_eq!(quick_command(Quick::ViewSwitch, &st), Command::View(View::Sorter));
+    st.view = View::Sorter;
+    assert_eq!(quick_command(Quick::ViewSwitch, &st), Command::View(View::NotesPage));
+    assert_eq!(quick_command(Quick::Notes, &st), Command::ToggleNotes);
+    assert_eq!(quick_command(Quick::ZoomOut, &st), Command::Zoom(-10));
+    assert_eq!(quick_command(Quick::ZoomFit, &st), Command::ZoomFit);
+    assert_eq!(quick_command(Quick::ZoomIn, &st), Command::Zoom(10));
+    assert_eq!(quick_command(Quick::ThemeColour, &st), Command::NextTheme);
 }
 
 #[test]
-fn a_short_phone_with_no_room_for_a_quick_button_has_none_and_the_rest_of_the_sidebar_is_as_it_was() {
+fn a_short_phone_keeps_every_tool_and_the_rest_of_the_sidebar_is_as_it_was() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let note = azul_appkit::rail_budget_rules::RailNote::default();
-    let sidebar = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), 0, 0, "AzShow", &note);
-    assert!(sidebar.quick_access.as_slice().is_empty());
+    let sidebar = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, 0, "AzShow", &note);
+    assert_eq!(sidebar.quick_access.as_slice().len(), SHOW_QUICK.len());
     assert_eq!(titles(&sidebar), vec!["Open documents", "Slides"]);
 }
 

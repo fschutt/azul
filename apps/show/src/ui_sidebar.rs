@@ -1,19 +1,18 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzShow shares with the other document apps:
 //! the OPEN DECKS (the tabs: a row is marked only when there is news, the sync pie of an unsaved deck and the people glyph of a
 //! shared one; a "New or open" row after them) and the SLIDES of the shown deck. Collapsed it is the 18 px rail: the
-//! open decks' icons at the top, the quick access (the next theme colour and the groups of the Insert tab: Tables, Images,
-//! Illustrations, Text, Media) at the bottom, then the toggle (the slide count stands in the status bar; the deck's save is the dot on its icon). A phone's rail holds as many
-//! quick buttons as its window's height leaves room for (`azul_appkit::rail_budget`).
+//! open decks' icons at the top, the tools at the bottom (the view switch and the notes toggle), then the toggle (the slide counter is
+//! line 1 of the Home band; the deck's save is the dot on its icon). The expanded sidebar and a phone's drawer add the zoom (out, to
+//! the window, in) and the next theme colour in their tools zone. The tools of a phone's rail stay at any height of the window.
 //!
 //! What the rows are and how their tags are told apart is `nav.rs` and azlin-appkit's `docs`; the
-//! quick access is `quick.rs`; this file turns it into widgets and runs what the sidebar
+//! tools are `quick.rs`; this file turns them into widgets and runs what the sidebar
 //! reports. UI only for the sync and the collaboration: the sync kit that would fill them is a
 //! TODO.
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
     css::ColorU,
-    str::String as AzString,
     widgets::{
         Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection, SidebarState,
         SidebarSurface, SidebarToolPlace,
@@ -25,12 +24,15 @@ use azul_appkit::{
 };
 
 use crate::{
-    app::{AppState, BackstagePage, Command},
+    app::{AppState, BackstagePage, Command, View},
     commands,
     editor::Editor,
     ids, nav,
-    quick::{Quick, SHOW_QUICK},
+    quick::{next_view, Quick, SHOW_QUICK, TOOLS},
 };
+
+/// How many buttons of the sidebar are the app's own and stay at any height of a phone's window: all six.
+const OWN_QUICK: usize = TOOLS;
 
 /// The icon of an open deck's row: with `azul-appkit/haiku-icons`, flora draws a picture frame for it.
 const DECK_ICON: &str = "slideshow";
@@ -56,37 +58,44 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(st, app), 0, st.phone, "AzShow", &st.rail_note, info);
+    let sidebar = azul_appkit::rail_budget::fit(build(st, app), OWN_QUICK, st.phone, "AzShow", &st.rail_note, info);
     azul_appkit::frame::sidebar_in_window(sidebar, info)
 }
 
-/// The state of a quick button: a plain button, disabled with no deck open.
+/// The state of a tool: dimmed with no deck open. The view switch is lit while a view other than Normal is shown, the notes toggle
+/// while the pane holds the notes; the others are plain buttons.
 #[must_use]
 pub(crate) fn quick_state(quick: Quick, st: &AppState) -> SidebarQuickState {
-    let ready = match quick {
-        Quick::ThemeColour | Quick::Insert(_) => st.editor().is_some(),
-    };
-    if ready {
-        SidebarQuickState::Plain
-    } else {
-        SidebarQuickState::Disabled
+    if st.editor().is_none() {
+        return SidebarQuickState::Disabled;
+    }
+    let lit = |on: bool| if on { SidebarQuickState::On } else { SidebarQuickState::Off };
+    match quick {
+        Quick::ViewSwitch => lit(st.view != View::Normal),
+        Quick::Notes => lit(st.pane_holds_notes()),
+        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => SidebarQuickState::Plain,
     }
 }
 
-/// The rail's quick-access buttons, in the order of [`SHOW_QUICK`] (the last is the nearest to the
-/// thumb). The theme colour's button carries a bar of the deck's accent; the groups of the Insert tab are in the expanded sidebar too,
-/// under the title "Insert".
+/// Where a tool shows: the view switch and the notes toggle in the rail and in the tools zone, the rest in the tools zone only.
+#[must_use]
+pub(crate) const fn quick_place(quick: Quick) -> SidebarToolPlace {
+    match quick {
+        Quick::ViewSwitch | Quick::Notes => SidebarToolPlace::Both,
+        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => SidebarToolPlace::Zone,
+    }
+}
+
+/// The tools of the sidebar, in the order of [`SHOW_QUICK`]. The view switch draws the view the next tap goes to; the theme colour's
+/// button carries a bar of the deck's accent.
 fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
     SHOW_QUICK
         .iter()
         .map(|quick| {
-            let action = SidebarQuickAction::create(label(quick.key()), quick.icon())
+            let action = SidebarQuickAction::create(label(quick.key(st.view)), quick.icon(st.view))
                 .with_tag(quick.tag())
-                .with_state(quick_state(*quick, st));
-            let action = match quick {
-                Quick::Insert(_) => action.with_group(AzString::from(t("azshow-quick-insert"))).with_place(SidebarToolPlace::Both),
-                Quick::ThemeColour => action,
-            };
+                .with_state(quick_state(*quick, st))
+                .with_place(quick_place(*quick));
             match (quick, st.editor()) {
                 (Quick::ThemeColour, Some(ed)) => {
                     let c = ed.deck.theme.colors.accent;
@@ -103,12 +112,16 @@ fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
         .collect()
 }
 
-/// The command a tap on a quick button runs: the very command of the ribbon's button (a group with several actions opens its list).
+/// The command a tap on a tool runs: the very command of the ribbon's button.
 #[must_use]
-pub(crate) fn quick_command(quick: Quick) -> Command {
+pub(crate) fn quick_command(quick: Quick, st: &AppState) -> Command {
     match quick {
+        Quick::ViewSwitch => Command::View(next_view(st.view)),
+        Quick::Notes => Command::ToggleNotes,
+        Quick::ZoomOut => Command::Zoom(-10),
+        Quick::ZoomFit => Command::ZoomFit,
+        Quick::ZoomIn => Command::Zoom(10),
         Quick::ThemeColour => Command::NextTheme,
-        Quick::Insert(group) => group.command(),
     }
 }
 
@@ -206,7 +219,13 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if event.kind == SidebarEventKind::QuickAction {
         return match Quick::of_tag(event.tag) {
-            Some(quick) => commands::run(&mut data, quick_command(quick), &mut info),
+            Some(quick) => {
+                let command = match data.downcast_ref::<AppState>() {
+                    Some(st) => quick_command(quick, &st),
+                    None => return Update::DoNothing,
+                };
+                commands::run(&mut data, command, &mut info)
+            }
             None => Update::DoNothing,
         };
     }

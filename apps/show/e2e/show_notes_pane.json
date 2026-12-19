@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow, the notes pane that comes on demand on a desktop (a CPU render at rest), in this order: 1 Flora light 1280 x 800 with the pane closed (the default), 2 the pane open at the right of the slide, 3 the same dark, 4 Flora light 800 x 600 with the pane open. The pane is closed again at the end.",
+    "description": "AzShow, the notes pane that comes on demand on a desktop (a CPU render at rest), in this order: 1 Flora light 1280 x 800 with the pane closed (the default), 2 the pane open at the right of the slide (the notes tool of the sidebar opens it), 3 the same dark, 4 Flora light 800 x 600 with the pane open. The pane is closed again at the end.",
     "steps": [
       {
         "op": "set_system_language",
@@ -51,7 +51,7 @@
       },
       {
         "op": "click",
-        "text": "NOTES (HIDDEN)"
+        "selector": ".__azul-native-sidebar-tool-button:nth-child(2)"
       },
       {
         "op": "wait_frame"
@@ -148,7 +148,7 @@
       },
       {
         "op": "click",
-        "text": "NOTES (HIDDEN)"
+        "selector": ".__azul-native-sidebar-tool-button:nth-child(2)"
       },
       {
         "op": "wait_frame"
