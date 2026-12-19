@@ -1589,12 +1589,10 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions, phon
             .dom()
             .with_id(ids::NEW_CHAT_ROOM)
             .with_css(touch);
-        // a phone's start field keeps room for "2026-10-09 14:00" and the row wraps when it must
-        let (schedule_row, start_basis) = if phone {
-            (format!("{ROW} flex-wrap: wrap;"), "flex-basis: 9rem; min-width: 9rem;")
-        } else {
-            (ROW.to_string(), "")
-        };
+        // the start field keeps room for "2026-10-09 14:00" (a phone's row wraps when it must);
+        // the minutes field is as wide as three digits and takes no more
+        let start_basis = "flex-basis: 9rem; min-width: 9rem;";
+        let schedule_row = if phone { format!("{ROW} flex-wrap: wrap;") } else { ROW.to_string() };
         let schedule = Dom::create_div()
             .with_css(schedule_row.as_str())
             .with_child(
@@ -1612,7 +1610,7 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions, phon
                     .with_placeholder(label("azmeet-minutes"))
                     .with_on_text_input(data.clone(), actions.schedule_minutes)
                     .dom()
-                    .with_css(format!("width: 80px; flex-shrink: 0; margin-right: 6px; {touch}").as_str())
+                    .with_css(format!("width: 80px; flex-grow: 0; flex-shrink: 0; margin-right: 6px; {touch}").as_str())
                     .with_id(ids::SCHEDULE_MINUTES),
             )
             .with_child(
