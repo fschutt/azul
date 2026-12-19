@@ -340,7 +340,7 @@ impl Rules {
                     }
                 }
                 "expiresdefault" => self.drop(&place, "ExpiresDefault would cache the pages of the app too: the rules by type are taken, this one is not"),
-                "expiresbytype" => match (args.first(), expires_seconds(&args[1..])) {
+                "expiresbytype" => match (args.first(), expires_seconds(args.get(1..).unwrap_or(&[]))) {
                     (Some(mime), Some(seconds)) => {
                         let endings = endings_of(mime);
                         if seconds == 0 {

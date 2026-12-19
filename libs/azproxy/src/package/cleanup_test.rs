@@ -74,7 +74,7 @@ fn the_commands_name_every_step_and_never_a_value() {
     let (all, values) = findings_of(dir.path());
     let findings: Vec<&Finding> = all.iter().collect();
     let private = dir.path().join("private");
-    let remote = Some(history::without_user_info(&["https://bot:", &body(12), "@forge.example.test/site.git"].concat()));
+    let remote = Some(crate::package::history::without_user_info(&["https://bot:", &body(12), "@forge.example.test/site.git"].concat()));
     for filter_repo in [true, false] {
         let input = Input { repo: dir.path(), host: "old.example.test", findings: &findings, values: &values, filter_repo, private_dir: &private, remote: remote.clone() };
         let plan = plan(&input).unwrap();

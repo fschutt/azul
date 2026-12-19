@@ -155,7 +155,8 @@ fn hostile_lines_never_panic() {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                b"'\"`=:>,(?&\\ $_.-aAsSkK0_ldefinePASSWORD"[(state % 40) as usize]
+                let bytes = b"'\"`=:>,(?&\\ $_.-aAsSkK0_ldefinePASSWORD";
+                bytes[(state % bytes.len() as u64) as usize]
             })
             .collect();
         let _ = scan_line(&line, false);

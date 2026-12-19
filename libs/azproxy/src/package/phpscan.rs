@@ -344,7 +344,7 @@ fn unescape(next: u8, after: &[u8]) -> (Vec<u8>, usize) {
         b'f' => (vec![0x0c], 1),
         b'\\' | b'$' | b'"' | b'`' => (vec![next], 1),
         b'0'..=b'7' => {
-            let digits = after.iter().take(3).take_while(|byte| (b'0'..=b'7').contains(byte)).count();
+            let digits = after.iter().take(3).take_while(|byte| (b'0'..=b'7').contains(*byte)).count();
             let value = after[..digits].iter().fold(0u32, |sum, byte| sum * 8 + u32::from(byte - b'0'));
             (vec![(value & 0xff) as u8], digits)
         }
