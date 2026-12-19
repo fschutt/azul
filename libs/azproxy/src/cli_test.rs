@@ -1687,6 +1687,37 @@ fn a_first_version_with_first_staged_in_sdt_toml_is_kept_back_until_a_share_is_g
 }
 
 #[test]
+fn first_staged_keeps_each_version_back_until_one_has_been_live() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, site) = local_proxy(&dir, &env);
+    let toml = site.join("sdt.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[deploy]\nfirst = \"staged\"\n")).unwrap();
+    let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("pages.test: version 1 is on every server and nobody sees it yet"), "{out}");
+    // v1 was never rolled out (a first run that stopped): v2 is still the first live version of the site, so it is kept back too.
+    std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
+    let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("accepted: version 2 is kept, not live"), "{out}");
+    assert!(out.contains("pages.test: version 2 is on every server and nobody sees it yet"), "{out}");
+    assert!(!out.contains("is live for everybody"), "{out}");
+    let (code, out, err) = go(&env, &format!("site list --root {}", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("nothing live"), "{out}");
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --root {}", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("pages.test: v2 is live for everybody\n"), "{out}");
+    // Once a version has been live, first = "staged" has done its work: the next version gets the share of the deploy.
+    std::fs::write(site.join("index.html"), b"<h1>three</h1>").unwrap();
+    let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("pages.test: v3 is live for everybody\n"), "{out}");
+}
+
+#[test]
 fn the_share_of_sdt_toml_is_used_when_percent_is_not_given_and_the_flag_wins_over_it() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);

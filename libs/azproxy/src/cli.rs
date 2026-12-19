@@ -567,7 +567,10 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     let scope = scope_words(scoped);
     let version = job.version;
     let share = job.percent.unwrap_or(100);
-    let staged_first = target.standing == folders::Staging::New && job.first_staged;
+    // [deploy] first = "staged" holds until a version of the site has been live: a site that is staged and has nothing live (its
+    // first version was kept and never rolled out) keeps the next version too, so a first run that failed does not open the site.
+    let nothing_live = target.held.as_ref().and_then(|row| row.live.as_ref()).is_none();
+    let staged_first = job.first_staged && (target.standing == folders::Staging::New || (target.standing == folders::Staging::Staged && nothing_live));
     let status = push_all(job, target, staged_first, out, err)?;
     if status != exit::OK {
         next_line(out, &format!("azproxy status{scope}   (then deploy again: a server that has the file takes it as it is)"))?;
@@ -576,7 +579,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     let mut standing = target.standing;
     let mut result = exit::OK;
     match target.standing {
-        folders::Staging::New if staged_first => {
+        folders::Staging::New | folders::Staging::Staged if staged_first => {
             standing = folders::Staging::Staged;
             say(out, &format!("{host}: version {version} is on every server and nobody sees it yet (sdt.toml says [deploy] first = \"staged\")\n"))?;
             next_line(out, &format!("azproxy deploy --percent 100 --site {host}{scope}"))?;
