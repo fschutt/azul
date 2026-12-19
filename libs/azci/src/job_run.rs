@@ -486,11 +486,19 @@ pub struct NativeExec {
     told: bool,
     /// The host's pool of the research scheduler (`fifo:PATH`, `[sched] on`): the steps get it as `CARGO_MAKEFLAGS` and `MAKEFLAGS`.
     jobserver: Option<String>,
+    /// Whose job the steps belong to; the caller sets it from a verified source of the repository. The jobs started from the terminal
+    /// of the owner are the owner's.
+    owner: crate::landlock::JobOwner,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false, jobserver: None }
+        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own }
+    }
+
+    pub fn with_owner(mut self, owner: crate::landlock::JobOwner) -> NativeExec {
+        self.owner = owner;
+        self
     }
 
     pub fn with_jobserver(mut self, jobserver: Option<String>) -> NativeExec {
@@ -604,7 +612,8 @@ impl Exec for NativeExec {
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
         // a third-party job runs with the folder of the signing key hidden, or the step is refused with one line
-        let jail = crate::landlock::jail_for_jobs(&|name| std::env::var(name).ok())?;
+        let accepts = self.owner == crate::landlock::JobOwner::ThirdParty && crate::mesh::settings::third_party_jobs_accepted();
+        let jail = crate::landlock::jail_for_job(self.owner, accepts, &|name| std::env::var(name).ok())?;
         if let Some(jail) = &jail {
             jail.apply(&mut process);
         }

@@ -9,7 +9,7 @@
 //!   (`ptrace_scope` 1 or more) it cannot read the memory of the process that holds it either; that process is not dumpable.
 //! * Mode B: the key folder belongs to another user (`azci-sign`, made where `azci install` runs as root).
 //!
-//! A node that has neither mode refuses third-party jobs with one line ([`require_isolation`]). The calls are direct system calls
+//! A node that has neither mode refuses a third-party job with one line ([`require_isolation`], [`jail_for_job`]). The calls are direct system calls
 //! through `libc`; no crate is added.
 
 use std::path::{Path, PathBuf};
@@ -236,15 +236,29 @@ impl Jail {
     }
 }
 
-/// The jail for the steps of a job. Off (`Ok(None)`) while `AZCI_THIRD_PARTY_JOBS` is not `1`: the jobs of the owner run as they did.
-/// With it on, the node needs a mode that keeps the key apart ([`require_isolation`]); a missing mode is the refusal sentence. In mode A the
-/// jail hides the folder of the cache signing key and `node.key`; in mode B the key folder belongs to another user already.
-pub fn jail_for_jobs(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Jail>, String> {
-    if get("AZCI_THIRD_PARTY_JOBS").as_deref() != Some("1") {
+/// Whose job it is, decided by the caller from a verified source of the repository (a signed envelope or a forge record), never from
+/// the variables of the job.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum JobOwner {
+    /// A repository of the owner of this node.
+    Own,
+    /// Any other repository.
+    ThirdParty,
+}
+
+/// The jail for the steps of one job. The jobs of the owner run as they did (`Ok(None)`). A third-party job needs a node whose `ci.toml`
+/// takes such jobs (`accepts`, `[jobs] third_party = true`), else it is refused with one line; and it needs a mode that keeps the
+/// cache signing key apart ([`require_isolation`]), else it is refused with the line that names the blocker. In mode A the job runs
+/// under a jail that hides the folder of the key and `node.key`; in mode B the key folder belongs to another user already.
+pub fn jail_for_job(owner: JobOwner, accepts: bool, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Jail>, String> {
+    if owner == JobOwner::Own {
         return Ok(None);
     }
-    let key = crate::cache_trust::sign_key_path(get).ok_or("AzCI: third-party jobs are refused: no folder for the cache signing key (set AZCI_HOME)")?;
-    match require_isolation(&key)? {
+    if !accepts {
+        return Err("AzCI: third-party job refused: this node takes third-party jobs when its ci.toml says [jobs] third_party = true".to_string());
+    }
+    let key = crate::cache_trust::sign_key_path(get).ok_or("AzCI: third-party job refused: no folder for the cache signing key (set AZCI_HOME)")?;
+    match require_isolation(&key).map_err(|line| line.replacen("third-party jobs are refused", "third-party job refused", 1))? {
         Isolation::SeparateUser => Ok(None),
         Isolation::Landlock(_) => {
             let mut hidden: Vec<PathBuf> = Vec::new();
@@ -253,7 +267,7 @@ pub fn jail_for_jobs(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Jail
             if hidden.is_empty() {
                 return Ok(None);
             }
-            Jail::new(&hidden).map(Some).map_err(|why| format!("AzCI: third-party jobs are refused: the jail of the key folder failed ({why})"))
+            Jail::new(&hidden).map(Some).map_err(|why| format!("AzCI: third-party job refused: the jail of the key folder failed ({why})"))
         }
     }
 }
