@@ -2884,23 +2884,32 @@ pub enum DebugEvent {
         /// must match exactly one node
         #[serde(default)]
         selector: Option<String>,
+        /// Moved this far right of the place (or the node's centre), px: a drag by a distance from a node, whose place the
+        /// scenario does not know (`mouse_move` to the node, `mouse_down` there, `mouse_move` to the node with `dx`, `mouse_up`)
+        #[serde(default)]
+        dx: f32,
+        /// ... and this far down
+        #[serde(default)]
+        dy: f32,
         #[serde(default)]
         seat: u64,
     },
+    /// Press a button at `x` + `y`; with no place (or `NaN`) where the pointer is
     MouseDown {
-        #[serde(deserialize_with = "crate::e2e::float_words::de::f32")]
+        #[serde(default = "pointer_here", deserialize_with = "crate::e2e::float_words::de::f32")]
         x: f32,
-        #[serde(deserialize_with = "crate::e2e::float_words::de::f32")]
+        #[serde(default = "pointer_here", deserialize_with = "crate::e2e::float_words::de::f32")]
         y: f32,
         #[serde(default)]
         button: MouseButton,
         #[serde(default)]
         seat: u64,
     },
+    /// Release a button at `x` + `y`; with no place (or `NaN`) where the pointer is
     MouseUp {
-        #[serde(deserialize_with = "crate::e2e::float_words::de::f32")]
+        #[serde(default = "pointer_here", deserialize_with = "crate::e2e::float_words::de::f32")]
         x: f32,
-        #[serde(deserialize_with = "crate::e2e::float_words::de::f32")]
+        #[serde(default = "pointer_here", deserialize_with = "crate::e2e::float_words::de::f32")]
         y: f32,
         #[serde(default)]
         button: MouseButton,
@@ -5058,6 +5067,29 @@ fn resolve_node_target(
     }
 
     None
+}
+
+/// The default place of `mouse_down` / `mouse_up`: none, which is where the pointer is ([`place_or_pointer`]).
+#[must_use]
+pub(crate) const fn pointer_here() -> f32 {
+    f32::NAN
+}
+
+/// `x` + `y`, or where the pointer of `seat` is when either is `NaN` (a press or a release that names no place); `None` when it
+/// names none and the pointer is not in the window.
+#[cfg(feature = "std")]
+fn place_or_pointer(
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    x: f32,
+    y: f32,
+    seat: u64,
+) -> Option<(f32, f32)> {
+    if !x.is_nan() && !y.is_nan() {
+        return Some((x, y));
+    }
+    let state = callback_info.get_current_window_state();
+    let at = state.pointer_seat(seat).and_then(|m| m.cursor_position.get_position())?;
+    Some((at.x, at.y))
 }
 
 /// `text` as a person reads it: a no-break space (U+00A0, U+202F) is a space.
@@ -20957,6 +20989,8 @@ fn serve_debug_event(
             x,
             y,
             selector,
+            dx,
+            dy,
             seat,
         } => {
             // Where to: a position, or the centre of the ONE node a selector
@@ -20999,7 +21033,7 @@ fn serve_debug_event(
                 (Ok(()), None, ..) => Err("mouse_move: names no place".to_string()),
             };
             let (x, y) = match to {
-                Ok(at) => at,
+                Ok((x, y)) => (x + *dx, y + *dy),
                 Err(why) => {
                     send_err(request, why);
                     return needs_update;
@@ -21024,6 +21058,11 @@ fn serve_debug_event(
         }
 
         DebugEvent::MouseDown { x, y, button, seat } => {
+            let Some((x, y)) = place_or_pointer(callback_info, *x, *y, *seat) else {
+                send_err(request, "mouse_down: names no place and the pointer is not in the window".to_string());
+                return needs_update;
+            };
+            let (x, y) = (&x, &y);
             log(
                 LogLevel::Debug,
                 EventLoop,
@@ -21058,6 +21097,11 @@ fn serve_debug_event(
         }
 
         DebugEvent::MouseUp { x, y, button, seat } => {
+            let Some((x, y)) = place_or_pointer(callback_info, *x, *y, *seat) else {
+                send_err(request, "mouse_up: names no place and the pointer is not in the window".to_string());
+                return needs_update;
+            };
+            let (x, y) = (&x, &y);
             log(
                 LogLevel::Debug,
                 EventLoop,

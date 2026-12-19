@@ -253,6 +253,10 @@ mod click_tap_tests;
 #[cfg(test)]
 mod text_read_tests;
 
+// A press and a release with no place are where the pointer is; a move can go a distance past a node.
+#[cfg(test)]
+mod pointer_place_tests;
+
 // The key names `key_down` / `key_up` accept: punctuation and the numeric
 // keypad, so a scenario can type an operator (`plus`, `numpad_multiply`).
 #[cfg(test)]
