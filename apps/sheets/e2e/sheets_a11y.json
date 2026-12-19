@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula and the FILE tab; the range and the formula keep their names while a cell is edited (a desktop commits with Enter and cancels with Escape: the tick, the cross and the sum are buttons of a phone's quadrant only). The Home band names its Editing group. The open document's row of the sidebar says the sync state in its name.",
+  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula and the FILE tab; the range and the formula keep their names while a cell is edited and a small tick (\"Enter\") and cross (\"Cancel the edit\") stand in front of the formula while a cell is edited (R-095; the keys Enter and Escape work too, and the sum is a button of a phone's quadrant only). The Home band names its Editing group. The open document's row of the sidebar says the sync state in its name.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -100,6 +100,14 @@
    {
     "op": "assert_response",
     "contains": "\"name\":\"Formula bar\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Enter\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Cancel the edit\""
    },
    {
     "op": "key_down",

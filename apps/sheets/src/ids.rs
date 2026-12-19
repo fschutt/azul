@@ -8,6 +8,10 @@ use azul::str::String as AzString;
 pub const GRID: AzString = AzString::from_const_str("__azsheets_grid");
 /// The formula bar's field.
 pub const FORMULA: AzString = AzString::from_const_str("__azsheets_formula");
+/// The ✓ in front of the formula bar of a desktop while a cell is edited: the edit goes in (R-095).
+pub const FORMULA_COMMIT: AzString = AzString::from_const_str("__azsheets_formula-commit");
+/// The ✗ beside it: the edit is dropped.
+pub const FORMULA_CANCEL: AzString = AzString::from_const_str("__azsheets_formula-cancel");
 /// The name box.
 pub const NAME_BOX: AzString = AzString::from_const_str("__azsheets_name-box");
 /// The band: the range, the formula and the search line.

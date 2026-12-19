@@ -55,6 +55,7 @@ pub struct Binding {
     pencil: bool,
     note: String,
     measure: Option<Measure>,
+    leading: Vec<Dom>,
 }
 
 impl Binding {
@@ -71,7 +72,15 @@ impl Binding {
             pencil: true,
             note: String::new(),
             measure: None,
+            leading: Vec::new(),
         }
+    }
+
+    /// Buttons in front of the field, in the pencil's place: see [`EditLine::with_leading`].
+    #[must_use]
+    pub fn with_leading(mut self, buttons: Vec<Dom>) -> Self {
+        self.leading = buttons;
+        self
     }
 
     /// A few words at the end of the line that the person only reads (the sums of the selected cells beside their address).
@@ -124,7 +133,8 @@ impl Binding {
             .with_accent(accent)
             .with_weight(weight)
             .with_pencil(self.pencil && pencils)
-            .with_note(&self.note);
+            .with_note(&self.note)
+            .with_leading(self.leading);
         if let Some(measure) = self.measure {
             line = line.with_measure(measure);
         }

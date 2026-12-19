@@ -109,6 +109,7 @@ pub struct EditLine {
     on_text: Option<(RefAny, TextInputOnTextInputCallbackType)>,
     on_key: Option<(RefAny, TextInputOnVirtualKeyDownCallbackType)>,
     on_focus_lost: Option<(RefAny, TextInputOnFocusLostCallbackType)>,
+    leading: Vec<Dom>,
 }
 
 impl EditLine {
@@ -131,7 +132,15 @@ impl EditLine {
             on_text: None,
             on_key: None,
             on_focus_lost: None,
+            leading: Vec::new(),
         }
+    }
+
+    /// Buttons in front of the field, in the pencil's place (a line with them has no pencil): AzSheets' ✓ and ✗ while a cell is edited.
+    #[must_use]
+    pub fn with_leading(mut self, buttons: Vec<Dom>) -> Self {
+        self.leading = buttons;
+        self
     }
 
     /// The size of the line.
@@ -252,8 +261,12 @@ impl EditLine {
         }
         let mut line = Dom::create_div()
             .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;");
-        // the pencil stands in front of the text: a glance says the text can be changed
-        if self.pencil {
+        // the owner's buttons stand in front of the text where it gives some, else the pencil: a glance says the text can be changed
+        if !self.leading.is_empty() {
+            for button in self.leading {
+                line.add_child(button);
+            }
+        } else if self.pencil {
             // the pencil is for the pointer: the field itself is a stop of the keyboard, and the pencil's name says which line it is for
             let name = AzString::from(t_args("kit-edit-line-edit-named", &[("name", Arg::from(t_label(&self.name).as_str()))]));
             line.add_child(

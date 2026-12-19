@@ -2494,10 +2494,15 @@ fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
             .with_on_text(reporting(which), on_field_text as TextInputOnTextInputCallbackType)
             .with_on_key(reporting(which), on_field_key as TextInputOnVirtualKeyDownCallbackType)
     };
+    let mut formula_line = binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula);
+    // a desktop's quadrant is the tab's groups: while a cell is edited the ✓ and the ✗ stand in front of the formula (R-095)
+    if editing && !phone {
+        formula_line = formula_line.with_leading(edit_keys(app));
+    }
     let band = HomeBand::create(
         ids::FORMULA_ROW.as_str(),
         Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
-        Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
+        Row::Edit(formula_line),
         azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width),
     )
     .with_buttons(quadrant(app, editing, phone))
@@ -2507,6 +2512,33 @@ fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     } else {
         band.with_width(azul_appkit::home_band::LEAD_PX).dom()
     }
+}
+
+/// The glyph of the ✓ and the ✗ in front of a desktop's formula bar, px: small beside the big line, the spreadsheet convention.
+const EDIT_KEY_GLYPH_PX: u32 = 18;
+
+/// The ✓ and the ✗ in front of a desktop's formula bar while a cell is edited: Enter and Escape for the mouse and a touch laptop
+/// (the keys, and a click away, keep working).
+pub(crate) fn edit_keys(app: &RefAny) -> Vec<Dom> {
+    [
+        (ids::FORMULA_COMMIT, "check", "azsheets-enter-edit", Action::CommitEdit),
+        (ids::FORMULA_CANCEL, "close", "azsheets-cancel-edit", Action::CancelEdit),
+    ]
+    .into_iter()
+    .map(|(id, icon, key, action)| {
+        azul_appkit::edit_line::bare_icon_button(
+            icon,
+            label(key),
+            action_ref(app, action),
+            on_action as ButtonOnClickCallbackType,
+            None,
+            None,
+            EDIT_KEY_GLYPH_PX,
+            "flex-grow: 0; flex-shrink: 0; min-width: 28px; min-height: 28px; margin-right: 2px;",
+        )
+        .with_id(id)
+    })
+    .collect()
 }
 
 /// The four buttons of a phone's quadrant. While no cell is edited: the chart of the selection, the function catalogue, the percent format
@@ -4479,6 +4511,10 @@ fn azul_android_init() {
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod lib_test;
+
+#[cfg(test)]
+#[path = "edit_keys_test.rs"]
+mod edit_keys_test;
 
 #[cfg(test)]
 #[path = "recovered_test.rs"]
