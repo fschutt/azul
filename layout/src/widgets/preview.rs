@@ -911,7 +911,7 @@ extern "C" fn on_grip_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 /// The pane a grip belongs to: the grip's parent (the right dock's strip) or its grandparent (the
-/// bottom dock's grip is a layer of the header bar).
+/// bottom dock's grip stands in the header bar).
 fn grip_pane(info: &CallbackInfo, grip: DomNodeId, bottom: bool) -> Option<DomNodeId> {
     let parent = info.get_parent(grip)?;
     if bottom {
@@ -1245,16 +1245,18 @@ fn build(i: Preview) -> Dom {
     let banner = banner.into_option();
     let banner_tone = banner.as_ref().map(|b| b.tone);
 
-    // the grab zone: a layer of the header bar of a bottom pane (the pill in the middle), the
-    // border strip at the left of a right pane (it reaches over the body's edge, so it is clear
-    // of the pane's clipped content)
+    // the grab zone: in the header bar of a bottom pane the room between the title and the buttons
+    // (the pill in its middle, so no button stands on the pill however many there are; a press
+    // anywhere on the bar grabs it, `DragState::grabs`), the border strip at the left of a right
+    // pane (it reaches over the body's edge, so it is clear of the pane's clipped content)
     let grip = if bottom {
         // the wireframe's 40 x 4 pill at the phone's scale is 62 x 6
         let (pill_w, pill_h) = if phone { (62, 6) } else { (40, 4) };
         let pill = styled(
             Dom::create_div(),
             &format!(
-                "width: {pill_w}px; height: {pill_h}px; border-radius: {}px; background: {}; opacity: 0.45;",
+                "width: {pill_w}px; min-width: 16px; flex-shrink: 1; height: {pill_h}px; border-radius: {}px; \
+                 background: {}; opacity: 0.45;",
                 pill_h / 2,
                 surface.ink()
             ),
@@ -1262,8 +1264,8 @@ fn build(i: Preview) -> Dom {
         .with_ids_and_classes(classes(&[PREVIEW_PILL_CLASS]));
         styled(
             Dom::create_div().with_child(pill),
-            "position: absolute; left: 0px; top: 0px; right: 0px; bottom: 0px; z-index: 1; display: flex; \
-             align-items: center; justify-content: center; cursor: row-resize;",
+            "position: relative; z-index: 1; flex-grow: 1; flex-shrink: 1; min-width: 24px; align-self: stretch; \
+             display: flex; align-items: center; justify-content: center; cursor: row-resize;",
         )
     } else {
         styled(
@@ -1293,7 +1295,6 @@ fn build(i: Preview) -> Dom {
     // the header: the title, the (?) buttons, what the app puts at its end
     let (bar_grip, strip_grip) = if bottom { (Some(grip), None) } else { (None, Some(grip)) };
     let mut header_kids: Vec<Dom> = Vec::new();
-    header_kids.extend(bar_grip);
     // a banner is seen even while the bar is collapsed: its tone's icon stands before the title
     if let (true, Some(tone)) = (bottom, banner_tone) {
         let (_, ink) = tone.ink();
@@ -1306,8 +1307,8 @@ fn build(i: Preview) -> Dom {
             ),
         ));
     }
-    // in a bottom pane the title stops before the pill that stands in the middle of the bar: 40 % of the bar (`calc(50% - 44px)` was
-    // written here, which is no `max-width` value the parser knows: the declaration was dropped and a long title ran under the pill)
+    // in a bottom pane the title takes at most 40 % of the bar, so the pill keeps room (`calc(50% - 44px)` was written here, which is
+    // no `max-width` value the parser knows: the declaration was dropped and a long title ran under the pill)
     if !untitled {
         header_kids.push(styled(
             widget_p_with_text(title.clone()),
@@ -1319,7 +1320,8 @@ fn build(i: Preview) -> Dom {
             },
         ));
     }
-    header_kids.push(styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-width: 0px;"));
+    // the room between the title and the buttons: the bottom pane's grip, else a spacer
+    header_kids.push(bar_grip.unwrap_or_else(|| styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-width: 0px;")));
     for detail in details {
         let PreviewDetail { content, label, icon } = detail;
         header_kids.push(help_button(&label, icon.as_str(), content, anchor, theme, phone));

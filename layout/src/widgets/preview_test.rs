@@ -657,3 +657,20 @@ fn the_drawer_header_has_weight_400() {
     });
     assert_eq!(weight, Some(400.0));
 }
+
+/// Five (?) buttons in a phone's bar (AzTasks' task drawer) ran under the pill in the bar's middle: the grip is the room between the
+/// title and the buttons, so the pill stands between them however many buttons there are.
+#[test]
+fn a_bottom_bars_grip_stands_between_the_title_and_the_buttons() {
+    let mut p = preview().with_form(FormFactor::Phone);
+    for name in ["Due", "Steps", "Notes", "Tags", "Files"] {
+        p = p.with_detail(PreviewDetail::create(AzString::from(name), Dom::create_div()));
+    }
+    let dom = p.dom();
+    let bar = first(&dom, PREVIEW_HEADER_CLASS).expect("the bar");
+    let kids = bar.children.as_ref();
+    let grip = kids.iter().position(|k| has_class(k, PREVIEW_GRIP_CLASS)).expect("the grip is a child of the bar");
+    let title = kids.iter().position(|k| text_of(k).contains("Preview")).expect("the title");
+    let button = kids.iter().position(|k| has_class(k, PREVIEW_HELP_CLASS)).expect("a button");
+    assert!(title < grip && grip < button, "title {title}, grip {grip}, first button {button}");
+}
