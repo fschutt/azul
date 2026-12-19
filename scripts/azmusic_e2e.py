@@ -151,7 +151,7 @@ def check_title_bar(app):
     region = css_of(app, selector="#__azmusic_toolbar").get("-azul-app-region")
     if region != "drag":
         raise Failure("the tool bar is not the window's drag region (-azul-app-region %r)" % region)
-    for control in ("back", "forward", "search"):
+    for control in ("back", "forward", "search-box"):
         got = css_of(app, selector="#__azmusic_%s" % control).get("-azul-app-region")
         if got != "no-drag":
             raise Failure("a press on #__azmusic_%s would move the window (%r)" % (control, got))
@@ -170,7 +170,7 @@ def check_not_selectable(app, cell_text):
     status = css_of(app, selector="#__azmusic_status").get("user-select")
     if status != "none":
         raise Failure("the status line is selectable text (user-select %r)" % status)
-    field = css_of(app, selector="#__azmusic_search").get("user-select")
+    field = css_of(app, selector="#__azmusic_search-box").get("user-select")
     if field != "text":
         raise Failure("the search field's text is not selectable (user-select %r)" % field)
     dom, text_node, cell = app.until('the cell "%s" in the page' % cell_text,

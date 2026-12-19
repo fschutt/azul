@@ -74,6 +74,8 @@ const HAND: &str = "font-family: system:ui; font-size: 12px; user-select: none; 
 /// A control in the tool bar - the window's title bar - keeps its press: the framework's walk up
 /// to the bar's `drag` stops at it.
 const NO_DRAG: &str = "-azul-app-region: no-drag;";
+/// The box of the kit's toolbar search around the field: it carries `no-drag` and `user-select: text`.
+const SEARCH_BOX: &str = "__azmusic_search-box";
 
 // ==== Small parts ====
 
@@ -311,7 +313,8 @@ fn toolbar(s: &Music, app: &RefAny, look: &Look) -> Dom {
         (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
         false,
     )
-    .with_css(format!("{NO_DRAG} user-select: text;"));
+    .with_css(format!("{NO_DRAG} user-select: text;"))
+    .with_id(AzString::from(SEARCH_BOX));
     let status = if s.status.is_empty() {
         s.with_library(|library| page::count(library.tracks.len(), "song"))
     } else {
