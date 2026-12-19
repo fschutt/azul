@@ -1,0 +1,34 @@
+Valkey 9 loads its Lua engine as a static module: module.c moduleLoadStaticSymbol finds ValkeyModule_OnLoad_lua with
+dlopen(NULL) and dlsym, and a static WASIX executable has no dynamic symbol table, so the server aborted at start ("Failed to load
+static module: lua. The current instance is not a dynamically-linked instance"). Under __wasi__ the two entry points of the
+linked-in Lua module are resolved by the linker. Ours (TOOLS-FAN VALKEYWASM9); applies to Valkey 9.2.1.
+
+--- a/src/module.c
++++ b/src/module.c
+@@ -14066,6 +14066,12 @@
+  * in the current process via dlopen(NULL)/dlsym(). On success, '*out' is set
+  * to the symbol address, '*handle' is set to the dlopen handle, and C_OK is
+  * returned. On failure C_ERR is returned and an appropriate warning is logged. */
++#if defined(__wasi__) && defined(LUA_ENABLED) && STATIC_LUA
++/* WASIX: a static executable has no dynamic symbol table, so dlopen(NULL) fails. The Lua module is linked in;
++ * its two entry points are resolved by the linker. */
++int ValkeyModule_OnLoad_lua(void *ctx, void **argv, int argc);
++int ValkeyModule_OnUnload_lua(void *ctx);
++#endif
+ static int moduleLoadStaticSymbol(void **out, void **handle, const char *symbol_name, const char *module_name) {
+     char symbol_full_name[128];
+     int n = snprintf(symbol_full_name, sizeof(symbol_full_name), "%s_%s", symbol_name, module_name);
+@@ -14074,6 +14080,13 @@
+         return C_ERR;
+     }
+ 
++#if defined(__wasi__) && defined(LUA_ENABLED) && STATIC_LUA
++    *handle = NULL;
++    if (!strcmp(symbol_full_name, "ValkeyModule_OnLoad_lua")) { *out = (void *)ValkeyModule_OnLoad_lua; return C_OK; }
++    if (!strcmp(symbol_full_name, "ValkeyModule_OnUnload_lua")) { *out = (void *)ValkeyModule_OnUnload_lua; return C_OK; }
++    serverLog(LL_WARNING, "Failed to load static module: %s. Only lua is linked in on WASIX", module_name);
++    return C_ERR;
++#endif
+     /* Open a handle to self */
+     *handle = dlopen(NULL, RTLD_NOW);
+     if (*handle == NULL) {

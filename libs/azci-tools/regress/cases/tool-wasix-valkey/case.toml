@@ -1,0 +1,21 @@
+id = "tool-wasix-valkey"
+title = "the smoke test of tools.json for wasix-valkey 9.2.1 still gives what it expects"
+guards = ["wasix-valkey"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasix-valkey"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_VALKEY\" -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["v=9.2.1"]
+
+[stock]
+result = "unknown"
