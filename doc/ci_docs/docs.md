@@ -14,10 +14,10 @@ Install it:
 curl -fsSL ci.azlin.io/install.sh | bash
 ```
 
-In PowerShell, the same address gives the script for PowerShell:
+In PowerShell:
 
 ```
-irm ci.azlin.io/install.sh | iex
+irm ci.azlin.io/install.ps1 | iex
 ```
 
 To read the script first, download it, look at it, and run it:

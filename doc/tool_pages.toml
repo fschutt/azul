@@ -122,7 +122,7 @@ name = "Install with one command"
 text = "The first command installs azci on this machine. It picks the build for your system and checks the file before it replaces your old version. To read the script first, type the three commands under it."
 terminal = [
   "$ curl -fsSL ci.azlin.io/install.sh | bash",
-  "$ irm ci.azlin.io/install.sh | iex",
+  "$ irm ci.azlin.io/install.ps1 | iex",
   "$ curl -fsSLo install.sh ci.azlin.io/install.sh",
   "$ less install.sh",
   "$ bash install.sh",
@@ -145,7 +145,7 @@ name = "Install it locally"
 text = "One command installs azproxy on this computer. It picks the build for your system and checks the file before it replaces your old version. To read the script first, type the three commands under it."
 terminal = [
   "$ curl -fsSL proxy.azlin.io/install.sh | bash",
-  "$ irm proxy.azlin.io/install.sh | iex",
+  "$ irm proxy.azlin.io/install.ps1 | iex",
   "$ curl -fsSLo install.sh proxy.azlin.io/install.sh",
   "$ less install.sh",
   "$ bash install.sh",
