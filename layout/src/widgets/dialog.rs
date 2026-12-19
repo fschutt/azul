@@ -113,6 +113,8 @@ const DIALOG_WINDOW_CLASS: &str = "__azul-native-dialog-window";
 const DIALOG_PANEL_CLASS: &str = "__azul-native-dialog-panel";
 const DIALOG_TITLE_CLASS: &str = "__azul-native-dialog-title";
 const DIALOG_CONTENT_CLASS: &str = "__azul-native-dialog-content";
+/// The scoped CSS of the content wrapper: the first paragraph has no margin above it, the last none below it.
+pub(crate) const DIALOG_CONTENT_EDGES_CSS: &str = "p:first-child { margin-top: 0px; } p:last-child { margin-bottom: 0px; }";
 const DIALOG_CLOSE_CLASS: &str = "__azul-native-dialog-close";
 
 const SYSTEM_UI_STR: AzString = AzString::from_const_str("system:ui");
@@ -1002,6 +1004,8 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
         Dom::create_div()
             .with_ids_and_classes(classes(DIALOG_CONTENT_CLASS, extra.content))
             .with_css_props(skin_content)
+            // the panel's padding is the room round the text: a paragraph's own margin does not add to it at the top or the foot
+            .with_css(DIALOG_CONTENT_EDGES_CSS)
             .with_children(DomVec::from_vec(alloc::vec![content])),
     );
     if show_close_button && !in_own_window {
@@ -2564,3 +2568,7 @@ mod invoker_face_tests {
 #[cfg(test)]
 #[path = "dialog_invoker_a11y_test.rs"]
 mod invoker_a11y_test;
+
+#[cfg(test)]
+#[path = "dialog_content_test.rs"]
+mod dialog_content_test;
