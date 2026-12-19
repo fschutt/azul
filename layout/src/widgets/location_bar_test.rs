@@ -30,7 +30,17 @@ fn first<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
     all(dom, class).into_iter().next()
 }
 
+extern "C" fn heard(_: RefAny, _: CallbackInfo, _: LocationEvent) -> Update {
+    Update::DoNothing
+}
+
+/// The block of an app that listens to it.
 fn bar() -> LocationBar {
+    unheard_bar().with_on_event(RefAny::new(()), heard as LocationOnEventCallbackType)
+}
+
+/// The block of an app that passes no hook.
+fn unheard_bar() -> LocationBar {
     LocationBar::create(AzString::from("Fonts"))
         .with_parent(LocationCrumb::create(AzString::from("azul"), 1))
         .with_parent(LocationCrumb::create(AzString::from("assets"), 2))
@@ -52,12 +62,13 @@ fn click_report(dom: &Dom) -> Option<(LocationEventKind, usize)> {
 // ---- the trail ----
 
 #[test]
-fn the_parents_are_one_line_of_links_with_a_separator_after_each() {
+fn the_parents_are_one_line_of_links_with_a_separator_between_two() {
     let dom = bar().dom();
     assert_eq!(crumb_labels(&dom), vec!["azul".to_string(), "assets".to_string()]);
-    assert_eq!(all(&dom, LOCATION_SEPARATOR_CLASS).len(), 2);
+    assert_eq!(all(&dom, LOCATION_SEPARATOR_CLASS).len(), 1);
     let trail = first(&dom, LOCATION_CRUMBS_CLASS).expect("the trail");
-    assert_eq!(trail.children.as_ref().len(), 4, "azul / assets /");
+    assert_eq!(trail.children.as_ref().len(), 3, "azul / assets");
+    assert!(has_class(trail.children.as_ref().last().expect("a last child"), LOCATION_CRUMB_CLASS), "no separator ends the line");
 }
 
 #[test]
@@ -88,7 +99,31 @@ fn a_block_without_parents_has_an_empty_trail() {
 fn the_separator_is_the_apps_to_choose() {
     let dom = bar().with_separator(AzString::from(">")).dom();
     let seps: Vec<String> = all(&dom, LOCATION_SEPARATOR_CLASS).into_iter().map(text_of).collect();
-    assert_eq!(seps, vec![">".to_string(), ">".to_string()]);
+    assert_eq!(seps, vec![">".to_string()]);
+}
+
+#[test]
+fn on_the_one_line_of_a_compact_window_the_last_folder_has_a_separator_before_the_name() {
+    use azul_core::{callbacks::WindowSizeScope, geom::LogicalSize};
+    let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(865.0, 411.0), false, false);
+    let dom = bar().dom();
+    let trail = first(&dom, LOCATION_CRUMBS_CLASS).expect("the trail");
+    assert_eq!(trail.children.as_ref().len(), 4, "azul / assets /");
+    assert!(has_class(trail.children.as_ref().last().expect("a last child"), LOCATION_SEPARATOR_CLASS));
+}
+
+#[test]
+fn a_folded_trail_has_a_separator_after_the_fold_and_between_the_folders_only() {
+    let parents: Vec<LocationCrumb> = (0..12)
+        .map(|i| LocationCrumb::create(AzString::from(format!("folder-number-{i}")), 100 + i))
+        .collect();
+    let dom = bar().with_parents(LocationCrumbVec::from_vec(parents)).dom();
+    let trail = first(&dom, LOCATION_CRUMBS_CLASS).expect("the trail");
+    let kids = trail.children.as_ref();
+    assert!(has_class(&kids[0], LOCATION_CRUMB_CLASS), "the fold leads");
+    assert!(has_class(&kids[1], LOCATION_SEPARATOR_CLASS));
+    assert!(has_class(kids.last().expect("a last child"), LOCATION_CRUMB_CLASS));
+    assert_eq!(kids.len(), 2 * all(&dom, LOCATION_CRUMB_CLASS).len() - 1);
 }
 
 #[test]
@@ -184,6 +219,16 @@ fn the_pen_is_a_named_button_that_starts_the_edit() {
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
     assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-edit"));
     assert_eq!(click_report(pen), Some((LocationEventKind::EditStarted, 0)));
+}
+
+#[test]
+fn the_pen_and_the_more_button_are_drawn_only_when_the_app_listens() {
+    let dom = unheard_bar().with_editable(true).with_more(true).dom();
+    assert!(first(&dom, LOCATION_PEN_CLASS).is_none(), "a pen no one hears does nothing");
+    assert!(first(&dom, LOCATION_MORE_CLASS).is_none(), "neither does the more button");
+    assert!(first(&dom, LOCATION_NAME_CLASS).is_some());
+    let heard = bar().with_editable(true).with_more(true).dom();
+    assert!(first(&heard, LOCATION_PEN_CLASS).is_some() && first(&heard, LOCATION_MORE_CLASS).is_some());
 }
 
 #[test]

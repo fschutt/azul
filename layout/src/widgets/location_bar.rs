@@ -1,7 +1,7 @@
 //! The LOCATION block of the first tab (tab 0, "File"): where the user is, as two lines.
 //!
 //! ```text
-//!   azul / assets / fonts /          line 1: the parent folders as ONE line of links
+//!   azul / assets / fonts            line 1: the parent folders as ONE line of links
 //!   Fonts  ✎                         line 2: the current name, big and bold, with a pen
 //! ```
 //!
@@ -9,6 +9,11 @@
 //! other tab's ribbon band ([`crate::widgets::tabs::TAB_BAND_PX`]), so flipping between File and
 //! Home (a vertical swipe on the band, the same on every app) never moves what is below. Hand the
 //! block to the tab: `RibbonTab::with_location(LocationBar::...dom())`.
+//!
+//! The separator stands between two folders, not after the last one: the name on the line below
+//! needs none. On the one line of a window of compact height the last folder gets one, because
+//! the name follows it there. The pen and the "..." button report to the app, so they are drawn
+//! when the app listens ([`LocationBar::with_on_event`]) and left out without it.
 //!
 //! The pen turns the name into a text field. The field is LIVE: every key is reported
 //! ([`LocationEventKind::EditChanged`]), so the list under the band can follow what is being
@@ -235,11 +240,11 @@ pub struct LocationBar {
     pub theme: OptionUiTheme,
     /// Desktop or phone: `Auto` asks the window.
     pub form: FormFactor,
-    /// Whether there is a pen.
+    /// Whether there is a pen (it is drawn when the app also listens through `on_event`).
     pub editable: bool,
     /// Whether the name is a text field now (the app sets it when the pen was clicked).
     pub editing: bool,
-    /// Whether to display a `"..."` overflow button beside the edit icon, emitting `LocationEventKind::MoreClicked` for secondary actions (e.g. new window, preferences, switch workspace, export, exit).
+    /// Whether to display (when the app also listens through `on_event`) a `"..."` overflow button beside the edit icon, emitting `LocationEventKind::MoreClicked` for secondary actions (e.g. new window, preferences, switch workspace, export, exit).
     pub more: bool,
     /// Whether the field OPENS EMPTY with the name as its placeholder, so that typing replaces the name (a
     /// location the user types where to go to, the list below narrowing as they type) instead of
@@ -736,6 +741,8 @@ fn build(bar: LocationBar) -> Dom {
         name_as_placeholder,
     } = bar;
     let phone = form.is_phone();
+    // the pen and the "..." button report to the app: with no one listening they would do nothing
+    let listening = matches!(on_event, OptionLocationOnEvent::Some(_));
     // a window of COMPACT HEIGHT (a phone held sideways: 865 x 411 dp keeps the desktop forms, its width is no phone's): one line
     // [trail, name, pen] instead of the trail over the big name, so that the block leaves the page its height
     let compact = crate::widgets::tabs::compact_height_build();
@@ -756,16 +763,22 @@ fn build(bar: LocationBar) -> Dom {
         sep_text,
         if phone { TRAIL_CHARS_PHONE } else { TRAIL_CHARS_DESKTOP },
     );
-    let mut trail: Vec<Dom> = Vec::with_capacity(parents.len() * 2 + 2);
+    let mut links: Vec<Dom> = Vec::with_capacity(parents.len() + 1);
     if folded > 0 {
         // the "..." goes to the nearest folder it hides
-        trail.push(crumb("...", parents[folded - 1].tag, LocationEventKind::CrumbClicked, &on_event, phone));
-        trail.push(separator(sep_text, phone));
+        links.push(crumb("...", parents[folded - 1].tag, LocationEventKind::CrumbClicked, &on_event, phone));
     }
-    for (i, p) in parents.iter().enumerate().skip(folded) {
-        trail.push(crumb(p.label.as_str(), p.tag, LocationEventKind::CrumbClicked, &on_event, phone));
-        trail.push(separator(sep_text, phone));
-        let _ = i;
+    for p in parents.iter().skip(folded) {
+        links.push(crumb(p.label.as_str(), p.tag, LocationEventKind::CrumbClicked, &on_event, phone));
+    }
+    // a separator stands between two links; on the one line of a compact window the last one leads to the name beside it
+    let last_link = links.len().saturating_sub(1);
+    let mut trail: Vec<Dom> = Vec::with_capacity(links.len() * 2);
+    for (i, link) in links.into_iter().enumerate() {
+        trail.push(link);
+        if i < last_link || compact {
+            trail.push(separator(sep_text, phone));
+        }
     }
     let crumbs = styled(
         Dom::create_div().with_children(DomVec::from_vec(trail)),
@@ -870,7 +883,7 @@ fn build(bar: LocationBar) -> Dom {
             )
             .with_ids_and_classes(classes(&[LOCATION_NAME_CLASS])),
         );
-        if editable {
+        if editable && listening {
             let pen = styled(
                 Dom::create_div().with_child(styled(
                     Dom::create_icon(AzString::from_const_str("edit")),
@@ -894,7 +907,7 @@ fn build(bar: LocationBar) -> Dom {
             row.push(click(pen, shared));
         }
         // File's old items live behind a "..." beside the pen
-        if more {
+        if more && listening {
             let button = styled(
                 Dom::create_div().with_child(styled(
                     Dom::create_icon(AzString::from_const_str("more_horiz")),

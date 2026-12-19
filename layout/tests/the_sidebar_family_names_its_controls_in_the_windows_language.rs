@@ -5,17 +5,19 @@
 #![cfg(feature = "a11y")]
 
 use azul_core::{
+    callbacks::Update,
     dom::Dom,
     geom::LogicalSize,
+    refany::RefAny,
     resources::RendererResources,
     styled_dom::StyledDom,
 };
 use azul_css::AzString;
 use azul_layout::{
-    callbacks::ExternalSystemCallbacks,
+    callbacks::{CallbackInfo, ExternalSystemCallbacks},
     widgets::{
         action_sheet::{ActionSheet, ActionSheetItem},
-        location_bar::LocationBar,
+        location_bar::{LocationBar, LocationEvent, LocationOnEventCallbackType},
         preview::Preview,
         sidebar::{Sidebar, SidebarCollab, SidebarRow, SidebarSection, SidebarState},
         sidebar_layout::FormFactor,
@@ -112,9 +114,19 @@ fn the_sidebar_says_its_toggle_and_its_rows_controls_in_the_language_of_the_wind
     assert_says(|| documents().with_state(SidebarState::Handle).dom(), &[("Show the sidebar", "Seitenleiste einblenden")]);
 }
 
+extern "C" fn listener(_: RefAny, _: CallbackInfo, _: LocationEvent) -> Update {
+    Update::DoNothing
+}
+
 #[test]
 fn the_location_block_says_its_pen_its_more_button_and_its_field_in_the_language_of_the_window() {
-    let block = || LocationBar::create(AzString::from("Fonts")).with_editable(true).with_more(true);
+    // the pen and the "..." button are drawn for an app that listens to the block
+    let block = || {
+        LocationBar::create(AzString::from("Fonts"))
+            .with_editable(true)
+            .with_more(true)
+            .with_on_event(RefAny::new(()), listener as LocationOnEventCallbackType)
+    };
     assert_says(|| block().dom(), &[("Edit the location", "Ort bearbeiten"), ("More", "Mehr")]);
     assert_says(|| block().with_editing(true, AzString::from("Fonts")).dom(), &[("Location", "Ort")]);
 }
