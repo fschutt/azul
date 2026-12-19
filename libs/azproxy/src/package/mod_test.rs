@@ -53,9 +53,17 @@ fn a_raw_php_site_is_detected_and_its_build_is_written() {
         assert!(build.join(path).is_file(), "{path}");
     }
     assert_eq!(fs::read_to_string(build.join("app/account.php")).unwrap(), SITE[1].1, "the text mode leaves the SQL as it is");
-    assert!(fs::read_to_string(build.join("app/azrun.ini")).unwrap().contains("short_open_tag = On"));
+    let ini = fs::read_to_string(build.join("app/azrun.ini")).unwrap();
+    assert!(ini.contains("short_open_tag = On") && ini.ends_with("\nauto_prepend_file = /app/azrun-prepend.php\n"), "{ini}");
     let sdt = fs::read_to_string(build.join("sdt.toml")).unwrap();
-    sitemeta::parse(&sdt, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &SdtLimits::default()).unwrap();
+    let meta = sitemeta::parse(&sdt, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &SdtLimits::default()).unwrap();
+    assert_eq!(meta.package.browser_baseline, Some(vec!["es2020".to_string()]));
+    let script = azlin_sdt::browser_check::script(&["es2020"]);
+    let name = azlin_sdt::browser_check::file_name(&script);
+    assert_eq!(fs::read_to_string(build.join("app").join(&name)).unwrap(), script, "the script is in the docroot");
+    let prepend = fs::read_to_string(build.join("app/azrun-prepend.php")).unwrap();
+    assert!(prepend.contains(&format!("'<script src=\"/{name}\" integrity=\"{}\" defer></script>'", azlin_sdt::browser_check::hash_source(&script))), "{prepend}");
+    assert!(sdt.contains("\"/azrun-*\""), "the prepend file is not served");
     assert!(sdt.contains("prefix = \"/css/\"") && sdt.contains("prefix = \"/img/\""));
     let out = &outcome.out_dir;
     let manifest = fs::read_to_string(out.join("relay/statements.toml")).unwrap();

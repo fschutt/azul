@@ -4,7 +4,7 @@
 //! The browser mode (`kind = "client-php"`, the relay and the service worker) needs the new tables of DESIGN 2.5 in `sitemeta`;
 //! until they are there, the server mode is what the packager writes, and the modes of DESIGN 3A go to `.azproxy/relay/mode.toml`.
 
-use azlin_sdt::templates;
+use azlin_sdt::{browser_check, templates};
 
 use crate::sqlgate::allowlist::toml_string;
 
@@ -72,7 +72,12 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     if laravel {
         exclude.extend(["storage/*".to_string(), "tests/*".to_string()]);
     }
-    text.push_str(&format!("[package]\n# The folder of the app; it is mounted at /app in the app runner.\nroot = \"app\"\nexclude = {}\n\n", list(&exclude)));
+    let baseline: Vec<String> = browser_check::server_baseline().iter().map(|name| (*name).to_string()).collect();
+    text.push_str(&format!(
+        "[package]\n# The folder of the app; it is mounted at /app in the app runner.\nroot = \"app\"\nexclude = {}\n# A bar for browsers without these features; browser_check = false turns it off.\nbrowser_baseline = {}\n\n",
+        list(&exclude),
+        list(&baseline)
+    ));
     let mut deny: Vec<String> = ["/azrun.ini", "/azrun-*", "/.ht*", "/_ht*", "/.env*", "/.git*"].iter().map(|item| (*item).to_string()).collect();
     if detection.docroot.is_empty() {
         deny.extend(["/composer.json", "/composer.lock", "/vendor/*"].iter().map(|item| (*item).to_string()));
@@ -157,6 +162,36 @@ pub fn ini_text(detection: &Detection, rules: &Rules) -> String {
         lines.push(format!("{key} = {value}"));
     }
     lines.join("\n") + "\n"
+}
+
+/// The file that PHP runs before each script (`auto_prepend_file`): it puts the tag of the browser check before `</head>` of a
+/// response that is HTML, then runs the prepend file of the old server, if `.htaccess` named one.
+#[must_use]
+pub fn prepend_php(tag: &str, old_prepend: Option<&str>) -> String {
+    let old = old_prepend.map_or_else(String::new, |path| format!("require {};\n", php_string(path)));
+    format!(
+        "<?php
+// Written by azproxy package: the bar for old browsers (DESIGN 5.10) in the HTML that PHP writes.
+ob_start(static function (string $azHtml): string {{
+    static $azDone = false;
+    if ($azDone) {{
+        return $azHtml;
+    }}
+    foreach (headers_list() as $azHeader) {{
+        if (stripos($azHeader, 'content-type:') === 0 && stripos($azHeader, 'text/html') === false) {{
+            return $azHtml;
+        }}
+    }}
+    $azAt = stripos($azHtml, '</head');
+    if ($azAt === false || stripos($azHtml, 'azl-check.') !== false) {{
+        return $azHtml;
+    }}
+    $azDone = true;
+    return substr($azHtml, 0, $azAt) . {} . substr($azHtml, $azAt);
+}});
+{old}",
+        php_string(tag)
+    )
 }
 
 fn php_string(text: &str) -> String {
