@@ -432,6 +432,10 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
         if let Some(found) = crate::proxylist::answer(root, &request.path) {
             return found.map_or_else(|| http::plain(404, "not found", now), |text| http::list_answer(&text, now));
         }
+        // A peer of a network that asks which versions are live here, or for the signed file of one ([`crate::catchup`]).
+        if let Some(found) = crate::catchup::answer(&crate::store::Store::new(root), &request.path, nobody.client, &mut azul_crypto::rng::OsRng, now) {
+            return found;
+        }
     }
     if let (Some(responder), http::Method::Get) = (acme, request.method) {
         match acme_site::challenge(&request.path) {

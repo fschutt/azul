@@ -395,6 +395,17 @@ pub fn html(status: u16, bytes: Vec<u8>, now: u64) -> Response {
     response
 }
 
+/// Bytes for a program, not for a browser (the sealed answer to a peer of the network).
+#[must_use]
+pub fn bytes(status: u16, bytes: Vec<u8>, now: u64) -> Response {
+    let mut response = base(status, now);
+    response.headers.push(("Content-Type", "application/octet-stream".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
+    response.body = Body::Bytes(bytes);
+    response
+}
+
 /// A short plain-text answer.
 #[must_use]
 pub fn plain(status: u16, text: &str, now: u64) -> Response {

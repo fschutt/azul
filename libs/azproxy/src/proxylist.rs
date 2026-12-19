@@ -451,6 +451,8 @@ impl ListPuller<'_> {
                 }
             }
         }
+        // Then the versions: a server that was off takes what the others went live with ([`crate::catchup`]).
+        lines.extend(crate::catchup::CatchUp { store: self.store, limits: self.limits, transport: self.transport }.look(now));
         lines
     }
 

@@ -1,0 +1,145 @@
+use std::sync::Mutex;
+
+use azul_crypto::rng::OsRng;
+use azul_storage::{testing::TempDir, HttpReply};
+
+use super::*;
+use crate::{
+    commands,
+    control::trust,
+    fixtures::{container, keyset, Keyset, SITE},
+    proxylist::{accept as take_list, sign, Member},
+    records::{generate_control_key, public_text},
+};
+
+const NOW: u64 = 1_800_000_000;
+const HOST: &str = "site.example.org";
+const A: &str = "203.0.113.1";
+const B: &str = "203.0.113.2";
+
+fn server(dir: &TempDir, name: &str, public: &azul_crypto::sig::VerifyKeys) -> Store {
+    let store = Store::new(dir.path().join(name));
+    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    trust(&store, &public_text(public), false).unwrap();
+    store
+}
+
+/// Puts version `version` of the test site, signed by `keys`, on `proxy`.
+fn deploy(dir: &TempDir, proxy: &Store, keys: &Keyset, version: u64, front: &[u8]) {
+    let site = proxy.ensure_site(HOST).unwrap();
+    let (bytes, _) = container(keys, SITE, version, &[("index.html", front)]);
+    let path = dir.path().join(format!("push-{version}.sdt"));
+    std::fs::write(&path, bytes).unwrap();
+    crate::push::accept(&site, &Limits::default(), NOW, &path, false).unwrap();
+}
+
+/// The network: the servers by address, each answering as its redirect listener does; `from` is the address the questions come from.
+struct Net {
+    servers: Vec<(IpAddr, Store)>,
+    from: IpAddr,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Transport for Net {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        self.asked.lock().unwrap().push(call.url.clone());
+        let rest = call.url.strip_prefix("http://").ok_or("not http")?;
+        let (host, path) = rest.split_once('/').ok_or("no path")?;
+        let address: IpAddr = host.parse().map_err(|_| "no address")?;
+        let (_, store) = self.servers.iter().find(|(ip, _)| *ip == address).ok_or("no route")?;
+        let answer = answer(store, &format!("/{path}"), Some(self.from), &mut OsRng, NOW).ok_or("no answer")?;
+        let body = match answer.body {
+            http::Body::Bytes(bytes) => bytes,
+            _ => Vec::new(),
+        };
+        Ok(HttpReply { status: answer.status, headers: Vec::new(), body })
+    }
+}
+
+fn two(dir: &TempDir) -> (Store, Store) {
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b) = (server(dir, "a", &public), server(dir, "b", &public));
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None };
+    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B)] };
+    let signed = sign(&list, &secret, NOW, &mut OsRng).unwrap();
+    take_list(&a, &signed, NOW).unwrap();
+    take_list(&b, &signed, NOW).unwrap();
+    (a, b)
+}
+
+#[test]
+fn a_seal_opens_only_with_its_key_and_for_its_question() {
+    let keys = keyset();
+    let other = keyset();
+    let public = keys.bridge.announced_public().unwrap();
+    let sealed = seal(&public, "main", "live", b"site.example.org 4\n", &mut OsRng).unwrap();
+    assert_eq!(open(&keys.bridge.slot_secret, "main", "live", &sealed).unwrap().as_slice(), b"site.example.org 4\n");
+    assert!(open(&other.bridge.slot_secret, "main", "live", &sealed).is_err(), "another server");
+    assert!(open(&keys.bridge.slot_secret, "other", "live", &sealed).is_err(), "another network");
+    assert!(open(&keys.bridge.slot_secret, "main", "file|x.example.org|4", &sealed).is_err(), "another question");
+    assert!(open(&keys.bridge.slot_secret, "main", "live", &sealed[..20]).is_err());
+}
+
+#[test]
+fn a_question_is_read_from_the_path_and_anything_else_is_none() {
+    let key = hex(&vec![7u8; Suite::DEFAULT.slot_public_bytes()]);
+    let live = question(&format!("{PREFIX}main/{key}/live")).unwrap();
+    assert_eq!((live.network.as_str(), live.what), ("main", What::Live));
+    let file = question(&format!("{PREFIX}main/{key}/file/{HOST}/12")).unwrap();
+    assert_eq!(file.what, What::File { host: HOST.to_string(), version: 12 });
+    for bad in [format!("{PREFIX}main/abcd/live"), format!("{PREFIX}ma in/{key}/live"), format!("{PREFIX}main/{key}/file/../12"), format!("{PREFIX}main/{key}/file/{HOST}/x"), format!("{PREFIX}main/{key}/other")] {
+        assert!(question(&bad).is_none(), "{bad}");
+    }
+    assert!(answer(&Store::new("/nonexistent"), "/index.html", None, &mut OsRng, NOW).is_none());
+}
+
+#[test]
+fn a_server_that_was_off_takes_the_newer_live_version_from_its_peer() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b) = two(&dir);
+    let keys = keyset();
+    deploy(&dir, &a, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    // b was off: the deploy of version 2 reached a only.
+    deploy(&dir, &a, &keys, 2, b"<h1>two</h1>");
+    assert!(live_text(&a).contains(&format!("{HOST} 2\n")));
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (B.parse().unwrap(), b.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let limits = Limits::default();
+    let lines = CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with(&format!("{HOST}: version 2 taken from a")), "{lines:?}");
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 2);
+    // b kept the signed file too, so a third server could take it from b.
+    assert!(live_text(&b).contains(&format!("{HOST} 2\n")));
+    // Up to date: the next round asks for the list and takes nothing.
+    assert!(CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW).is_empty());
+    assert!(net.asked.lock().unwrap().iter().all(|url| url.starts_with(&format!("http://{A}/"))), "b never asks itself");
+}
+
+#[test]
+fn a_file_of_another_publisher_is_refused_as_a_push_is() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b) = two(&dir);
+    deploy(&dir, &b, &keyset(), 1, b"<h1>mine</h1>");
+    deploy(&dir, &a, &keyset(), 5, b"<h1>stranger</h1>");
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert!(lines.len() == 1 && lines[0].contains("version 5 of a refused") && lines[0].contains("pinned"), "{lines:?}");
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1, "the site keeps its version");
+}
+
+#[test]
+fn a_question_from_a_stranger_or_from_another_address_is_refused() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b) = two(&dir);
+    deploy(&dir, &a, &keyset(), 1, b"<h1>one</h1>");
+    let member = hex(&b.bridge_public().unwrap());
+    let stranger = hex(&keyset().bridge.announced_public().unwrap());
+    let ask = |key: &str, from: &str| answer(&a, &format!("{PREFIX}main/{key}/live"), Some(from.parse().unwrap()), &mut OsRng, NOW).unwrap().status;
+    assert_eq!(ask(&member, B), 200);
+    assert_eq!(ask(&member, "198.51.100.9"), 403, "the key of b from an address that is not b's");
+    assert_eq!(ask(&stranger, B), 403, "a key that is no member");
+    assert_eq!(answer(&a, &format!("{PREFIX}nope/{member}/live"), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap().status, 404, "a network a does not hold");
+    let file = |version: u64| answer(&a, &format!("{PREFIX}main/{member}/file/{HOST}/{version}"), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap().status;
+    assert_eq!((file(1), file(2)), (200, 404), "only the live version is handed out");
+}

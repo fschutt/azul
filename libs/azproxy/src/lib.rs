@@ -29,6 +29,7 @@ pub mod appcache;
 pub mod args;
 pub mod bring;
 pub mod builds;
+pub mod catchup;
 pub mod certs;
 pub mod cli;
 pub mod clock;
