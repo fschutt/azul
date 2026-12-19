@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000 }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -2032,4 +2032,29 @@ mod deploy_acme {
         assert_eq!(code, 64);
         assert!(err.contains("add --accept-terms"), "the flags of the certificate are read first: {err}");
     }
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_done() {
+    fn token_in(_cap: usize) -> std::io::Result<Vec<u8>> {
+        Ok(b"tok-very-secret\n".to_vec())
+    }
+    let dir = TempDir::new("azproxy-cli");
+    let plain = env(&dir);
+    let (code, _, err) = go(&plain, "install --ssh root@203.0.113.7 --network main --token tok-very-secret");
+    assert_eq!(code, 64);
+    assert!(err.contains("--token takes - only") && !err.contains("tok-very"), "{err}");
+    let (code, _, err) = go(&plain, "install --ssh root@203.0.113.7 --network main --token -");
+    assert_eq!(code, 64, "{err}");
+    let with = Env { stdin: Some(token_in), ..plain.clone() };
+    let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --token -");
+    assert_eq!(code, 64);
+    assert!(err.contains("give --network NAME"), "{err}");
+    let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --network main --token -");
+    assert_eq!(code, 64);
+    assert!(err.contains("has no DNS name yet"), "{err}");
+    let (code, _, err) = go(&with, "remove web --token -");
+    assert_eq!(code, 64);
+    assert!(err.contains("give --yes") && !err.contains("tok-very"), "{err}");
 }

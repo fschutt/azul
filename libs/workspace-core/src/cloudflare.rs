@@ -394,6 +394,16 @@ impl<'a> Cloudflare<'a> {
         Ok(ours.len())
     }
 
+    /// Deletes the records `ids` (ids that [`Cloudflare::records`] gave), in as few batch calls as the cap allows. The caller picks
+    /// them: this call deletes what it is given, so a caller deletes only records of its own name that carry [`COMMENT`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Cloudflare::apply`]. A refused batch deletes nothing.
+    pub fn delete_records(&self, zone_id: &str, ids: &[String]) -> Outcome<()> {
+        self.send_batches(zone_id, ids, &[])
+    }
+
     /// Sends the deletes and the creates in as few batch calls as the cap allows: the deletes
     /// first, then the creates (Cloudflare runs a batch in that order). A short plan is ONE call.
     fn send_batches(&self, zone_id: &str, deletes: &[String], posts: &[Value]) -> Outcome<()> {

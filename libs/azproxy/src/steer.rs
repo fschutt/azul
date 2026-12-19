@@ -1,7 +1,8 @@
 //! The name of a network in DNS: one name (`main.pages.example.org`, or the name of the one site of a small network) that has an
 //! address record for each server of the network, so a browser that finds one address dead tries the next. The owner names it once
 //! with `azproxy install --network NAME --dns NAME`; it is kept on the owner's computer (`dns/NETWORK`), and after every change of the
-//! members (`install --network`, `remove`) the records the name must have are printed as one line.
+//! members (`install --network`, `remove`) the records the name must have are printed as one line, or, with `--token -`, written at
+//! Cloudflare and the line says what changed.
 //!
 //! The owner runs no DNS server: the records are ordinary records at the DNS host of the zone.
 
@@ -109,19 +110,27 @@ pub fn records_line(name: &str, wanted: &[(IpAddr, String)]) -> String {
     format!("DNS: {name} has {}; not proxied, TTL {TTL_SECONDS}\n", each.join(", "))
 }
 
+/// Writes the records of a name at the DNS host and returns the line that says what changed ([`write_records`] with a token).
+pub type Writer<'a> = &'a mut dyn FnMut(&str, &[(IpAddr, String)]) -> Result<String, Failure>;
+
 /// After the members of `network` changed: keeps the name that `ask` gives, and prints the records the name of the network must have
-/// (`list` is the list that was signed now; `None` for a network that has no server left).
+/// (`list` is the list that was signed now; `None` for a network that has no server left). With `write` the records are written at the
+/// DNS host and the line says what changed.
 ///
 /// # Errors
 ///
-/// A failure of the name file (74, 78) or of the output.
-pub fn after_change(home: &Home, network: &str, list: Option<&ProxyList>, ask: &DnsAsk, out: &mut dyn Write) -> Result<(), Failure> {
+/// A failure of the name file (74, 78), of the DNS host, or of the output.
+pub fn after_change(home: &Home, network: &str, list: Option<&ProxyList>, ask: &DnsAsk, write: Option<Writer<'_>>, out: &mut dyn Write) -> Result<(), Failure> {
     if let Some(name) = &ask.name {
         save_name(home, network, name)?;
     }
     let Some(name) = name_of(home, network)? else { return Ok(()) };
     let wanted = list.map(wanted).unwrap_or_default();
-    out.write_all(records_line(&name, &wanted).as_bytes()).map_err(|error| Failure::io("the output", &error))
+    let line = match write {
+        Some(write) => write(&name, &wanted)?,
+        None => records_line(&name, &wanted),
+    };
+    out.write_all(line.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
 /// A server of the network as `status` saw it: its name, its addresses and whether it answered.
@@ -154,7 +163,7 @@ pub fn status_line(name: &str, network: &str, found: &[IpAddr], servers: &[Seen]
         match servers.iter().find(|server| server.addresses.contains(address)) {
             Some(server) if !server.answered => {
                 parts.push(format!("has {address} of {}, which did not answer", server.name));
-                fixes.push(format!("azproxy remove {} --forget", server.name));
+                fixes.push(format!("azproxy remove {} --forget --yes --token - < TOKEN-FILE", server.name));
             }
             Some(_) => {}
             None => strangers.push(*address),
@@ -175,6 +184,150 @@ pub fn status_line(name: &str, network: &str, found: &[IpAddr], servers: &[Seen]
     }
     let fix = if fixes.is_empty() { String::new() } else { format!(". Fix: {}", fixes.join(" ; ")) };
     Some(format!("DNS: {name} {}{fix}\n", parts.join("; ")))
+}
+
+#[cfg(feature = "install")]
+pub use cloudflare_part::{read_token, write_records, Wrote, TOKEN_MAX};
+
+/// The records at the DNS host, through its API: Cloudflare, with a token that comes on the standard input (`--token -`) and lives in
+/// memory only. Only the name of the network is touched, and of its records only the ones azproxy wrote (the comment `azlin`): a
+/// record that somebody else made stays, and is named.
+#[cfg(feature = "install")]
+mod cloudflare_part {
+    use std::net::IpAddr;
+
+    use azdrive_cli::tools::exit::{self, Failure};
+    use azul_storage::Transport;
+    use azworkspace_core::{
+        cloudflare::{CfRecord, Change, Cloudflare, Endpoints},
+        dns::Kind,
+        dns_records::{Expected, Need, Role, State},
+        limits::Limits as WorkspaceLimits,
+        stalwart_plan::Secret,
+        words::Words,
+    };
+
+    use super::TTL_SECONDS;
+
+    /// The most bytes of a token on the standard input.
+    pub const TOKEN_MAX: usize = 4096;
+
+    /// The token from the bytes of the standard input: one line of printable characters with no space. The bytes are wiped.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for nothing, more than [`TOKEN_MAX`] bytes, or text that is no token. The words never hold the token.
+    pub fn read_token(mut bytes: Vec<u8>) -> Result<Secret, Failure> {
+        let result = (|| {
+            if bytes.len() > TOKEN_MAX {
+                return Err(Failure::usage(format!("--token -: the standard input has more than {TOKEN_MAX} bytes; it holds the token of the DNS host and nothing else")));
+            }
+            let text = std::str::from_utf8(&bytes).map_err(|_| Failure::usage("--token -: the standard input is not text"))?.trim();
+            if text.is_empty() {
+                return Err(Failure::usage("--token -: the standard input is empty: give the file of the token, --token - < FILE"));
+            }
+            if !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err(Failure::usage("--token -: the standard input is not one token (one line of letters, digits and signs, no space)"));
+            }
+            Ok(Secret::new(text))
+        })();
+        zeroize::Zeroize::zeroize(&mut bytes);
+        result
+    }
+
+    /// What was done to the records of the name.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Wrote {
+        pub name: String,
+        pub zone: String,
+        /// `A 203.0.113.10` of each record made now.
+        pub created: Vec<String>,
+        /// Records that were right already.
+        pub kept: Vec<String>,
+        /// Records of azproxy whose address is no server of the network any more: deleted.
+        pub deleted: Vec<String>,
+        /// Records of the name that azproxy did not write: left as they are.
+        pub foreign: Vec<String>,
+        /// Records not made, because a record that azproxy did not write holds the name.
+        pub blocked: Vec<String>,
+    }
+
+    impl Wrote {
+        /// The line that says what changed.
+        #[must_use]
+        pub fn line(&self) -> String {
+            let mut parts = Vec::new();
+            for (word, list) in [("made", &self.created), ("kept", &self.kept), ("deleted", &self.deleted)] {
+                if !list.is_empty() {
+                    parts.push(format!("{word} {}", list.join(", ")));
+                }
+            }
+            if !self.blocked.is_empty() {
+                parts.push(format!("not made {}, because the name holds a record that azproxy did not write", self.blocked.join(", ")));
+            }
+            if !self.foreign.is_empty() {
+                parts.push(format!("left as they are, because azproxy did not write them: {}", self.foreign.join(", ")));
+            }
+            if parts.is_empty() {
+                parts.push("no address record".to_string());
+            }
+            format!("DNS: {} in the zone {} at Cloudflare: {}\n", self.name, self.zone, parts.join("; "))
+        }
+    }
+
+    fn failure(words: &Words, name: &str) -> Failure {
+        let (code, status, why) = match words.key.as_str() {
+            "azworkspace-cf-token-denied" => ("dns-token-denied", exit::DENIED, format!("Cloudflare refused the token for the records of {name}: it needs the permission Zone DNS Edit on the zone")),
+            "azworkspace-cf-token-inactive" => ("dns-token-denied", exit::DENIED, "the token is not active at Cloudflare (expired or disabled)".to_string()),
+            "azworkspace-cf-unreachable" => ("dns-unreachable", exit::TRY_LATER, "Cloudflare did not answer; the records may or may not be written: run the same command again".to_string()),
+            "azworkspace-cf-rate-limited" => ("dns-rate-limited", exit::TRY_LATER, format!("Cloudflare asks to wait {} seconds", words.get("seconds").unwrap_or("?"))),
+            _ => ("dns-failed", exit::FAILED, format!("Cloudflare said: {words}")),
+        };
+        Failure::new(status, code, why)
+    }
+
+    /// Writes the address records of `name`: one for each address of `wanted`, not proxied, TTL [`TTL_SECONDS`]; deletes the records of
+    /// azproxy at that name whose address is not wanted. Nothing else of the zone is read for a change or touched.
+    ///
+    /// # Errors
+    ///
+    /// A failure when no zone of the token holds the name, the token is refused, or Cloudflare cannot be reached.
+    pub fn write_records(transport: &dyn Transport, endpoints: Endpoints, token: Secret, name: &str, wanted: &[(IpAddr, String)]) -> Result<Wrote, Failure> {
+        let cloudflare = Cloudflare::new(transport, token, endpoints, WorkspaceLimits::default());
+        let zone = cloudflare.find_zone(name).map_err(|words| failure(&words, name))?.ok_or_else(|| Failure::new(exit::REFUSED, "dns-no-zone", format!("no zone that this token sees at Cloudflare holds {name}")))?;
+        let relative = name.strip_suffix(zone.name.as_str()).map(|rest| rest.trim_end_matches('.')).filter(|rest| !rest.is_empty()).unwrap_or("@").to_string();
+        let expected: Vec<Expected> = wanted
+            .iter()
+            .map(|(address, _)| Expected { role: Role::Address, name: relative.clone(), fqdn: name.to_string(), kind: if address.is_ipv4() { Kind::A } else { Kind::Aaaa }, value: address.to_string(), need: Need::Required, ttl: TTL_SECONDS, state: State::Waiting })
+            .collect();
+        let records = cloudflare.records(&zone.id).map_err(|words| failure(&words, name))?;
+        let plan = cloudflare.plan(&expected, &records);
+        let label = |record: &Expected| format!("{} {}", record.kind.label(), record.value);
+        let mut out = Wrote { name: name.to_string(), zone: zone.name.clone(), ..Wrote::default() };
+        let mut replaced: Vec<String> = Vec::new();
+        for (change, record) in plan.iter().zip(&expected) {
+            match change {
+                Change::Keep(_) => out.kept.push(label(record)),
+                Change::Create(_) => out.created.push(label(record)),
+                Change::Replace(_, ids) => {
+                    out.created.push(label(record));
+                    replaced.extend(ids.iter().cloned());
+                }
+                Change::Conflict(..) => out.blocked.push(label(record)),
+            }
+        }
+        cloudflare.apply(&zone.id, &expected, false).map_err(|words| failure(&words, name))?;
+        let is_wanted = |content: &str| content.trim().parse::<IpAddr>().is_ok_and(|have| wanted.iter().any(|(address, _)| *address == have));
+        let here: Vec<&CfRecord> = records.iter().filter(|record| record.name == name && (record.kind == "A" || record.kind == "AAAA") && !is_wanted(&record.content)).collect();
+        let stale: Vec<String> = here.iter().filter(|record| record.is_ours() && !replaced.contains(&record.id)).map(|record| record.id.clone()).collect();
+        if !stale.is_empty() {
+            cloudflare.delete_records(&zone.id, &stale).map_err(|words| failure(&words, name))?;
+        }
+        let shown = |record: &&CfRecord| format!("{} {}", record.kind, record.content.trim());
+        out.deleted = here.iter().filter(|record| record.is_ours()).map(shown).collect();
+        out.foreign = here.iter().filter(|record| !record.is_ours()).map(shown).collect();
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

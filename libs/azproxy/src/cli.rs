@@ -66,6 +66,8 @@ pub struct Env {
     pub resolve: Option<crate::mesh::Resolve>,
     /// Seconds since 1970 now.
     pub now: u64,
+    /// Reads at most this many bytes of the standard input (`--token -`); none in the tests.
+    pub stdin: Option<fn(usize) -> std::io::Result<Vec<u8>>>,
 }
 
 /// The variables of the environment, as name and value. Kept in memory only; a printout of them shows the names.
@@ -1005,6 +1007,10 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         (false, true) => machines::How::Uninstall,
         (false, false) => machines::How::Stop,
     };
+    let token = dns_token(parsed, env)?;
+    if token.is_some() && !parsed.has("yes") {
+        return Err(Failure::usage("remove --token -: the standard input holds the token, so there is no answer to read: give --yes"));
+    }
     let home = home_of(env)?;
     let record = home.record(name)?;
     let networks = machines::networks_of(&home, name);
@@ -1035,7 +1041,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         }
         let count = members.members.len();
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
-        let done = network_changed(&home, &ssh, env, network, &crate::steer::DnsAsk::default(), &mut lines, err)?;
+        let done = network_changed(&home, &ssh, env, network, &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err)?;
         status = if status == exit::OK { done } else { status };
     }
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
@@ -1149,6 +1155,15 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let mesh_request = crate::mesh::Request::read(parsed, &home)?;
+    let token = dns_token(parsed, env)?;
+    if token.is_some() {
+        let Some(network) = &mesh_request.network else {
+            return Err(Failure::usage("install --token -: the token writes the DNS name of a network: give --network NAME"));
+        };
+        if mesh_request.dns.name.is_none() && crate::steer::name_of(&home, network)?.is_none() {
+            return Err(Failure::usage(format!("install --token -: the network {network} has no DNS name yet: give it once with --dns NAME")));
+        }
+    }
     let server = parsed.value("server").map(|name| home.server(name)).transpose()?;
     let ssh_target = match (parsed.value("ssh"), &server) {
         (Some(_), Some(_)) => return Err(Failure::usage("install: give --ssh USER@HOST or --server NAME, not both")),
@@ -1212,8 +1227,21 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
     let Some(network) = &mesh_request.network else { return Ok(exit::OK) };
     let brought = bring_sites(&home, &ssh, env, network, &installed.name, out, err)?;
-    let changed = network_changed(&home, &ssh, env, network, &mesh_request.dns, out, err)?;
+    let changed = network_changed(&home, &ssh, env, network, &mesh_request.dns, token.as_ref(), out, err)?;
     Ok(if brought == exit::OK { changed } else { brought })
+}
+
+/// The token of the DNS host from `--token -`: read from the standard input once, at the start of the command, before anything is
+/// changed. Only `-` is taken, so a token never stands in the arguments, and it is never put into the environment of another program.
+#[cfg(feature = "install")]
+fn dns_token(parsed: &Parsed, env: &Env) -> Result<Option<azworkspace_core::stalwart_plan::Secret>, Failure> {
+    let Some(value) = parsed.value("token") else { return Ok(None) };
+    if value != "-" {
+        return Err(Failure::usage("--token takes - only: the token comes on the standard input, --token - < FILE"));
+    }
+    let read = env.stdin.ok_or_else(|| Failure::usage("--token -: this program has no standard input to read"))?;
+    let bytes = read(crate::steer::TOKEN_MAX + 1).map_err(|error| Failure::io("the standard input", &error))?;
+    crate::steer::read_token(bytes).map(Some)
 }
 
 /// The sites of `network` on its new server `new` (`install --network`): a site that follows a link is followed there too, a site that
@@ -1292,7 +1320,8 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
 /// After a server joined or left `network`: the signed proxy list goes to every server of it, and the DNS line says which addresses the
 /// name of the network has to have.
 #[cfg(feature = "install")]
-fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &crate::steer::DnsAsk, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+#[allow(clippy::too_many_arguments)]
+fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let members = home.network(network)?;
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
     let published = if members.members.is_empty() {
@@ -1303,7 +1332,13 @@ fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &cr
         Some(published)
     };
     let list = published.as_ref().map(|done| &done.list);
-    crate::steer::after_change(home, network, list, dns, out)?;
+    let transport = UreqTransport::new();
+    let mut write = |name: &str, wanted: &[(std::net::IpAddr, String)]| -> Result<String, Failure> {
+        let token = token.cloned().ok_or_else(|| Failure::usage("--token -: no token"))?;
+        crate::steer::write_records(&transport, azworkspace_core::cloudflare::Endpoints::production(), token, name, wanted).map(|wrote| wrote.line())
+    };
+    let writer: Option<crate::steer::Writer<'_>> = if token.is_some() { Some(&mut write) } else { None };
+    crate::steer::after_change(home, network, list, dns, writer, out)?;
     Ok(if published.is_some_and(|done| !done.failed.is_empty()) { exit::TRY_LATER } else { exit::OK })
 }
 

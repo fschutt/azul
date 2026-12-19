@@ -21,6 +21,14 @@ fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
 }
 
+/// At most `cap` bytes of the standard input (the token of `--token -`).
+fn read_stdin(cap: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    io::stdin().take(cap as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn main() {
     let args: Result<Vec<String>, OsString> = std::env::args_os().skip(1).map(OsString::into_string).collect();
     let Ok(args) = args else {
@@ -39,6 +47,7 @@ fn main() {
         vars: Vars::new(std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect()),
         resolve: None,
         now: clock::now(),
+        stdin: Some(read_stdin),
     };
     let (mut out, mut err) = standard_streams();
     let code = cli::run(&args, &env, &mut out, &mut err);
