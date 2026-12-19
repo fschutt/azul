@@ -94,7 +94,7 @@ fn both_key_types_sign_and_the_signatures_verify() {
         let data = b"some data to sign".to_vec();
         let answer = agent.answer(Request::Sign { key: blob.clone(), data: data.clone(), flags: 0 }, &mut binds, &Peer::default());
         let signature = signature_of(&answer);
-        PublicKey::from_bytes(blob).unwrap().verify(&data, &signature).unwrap();
+        Verifier::verify(&PublicKey::from_bytes(blob).unwrap(), &data, &signature).unwrap();
     }
     assert_eq!(signature_of(&agent.answer(Request::Sign { key: blobs[0].clone(), data: b"x".to_vec(), flags: 0 }, &mut binds, &Peer::default())).algorithm().as_str(), "ssh-mldsa44-ed25519");
     assert_eq!(asker.asked.load(Ordering::SeqCst), 0);
