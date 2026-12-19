@@ -3248,11 +3248,13 @@ fn build(sb: Sidebar) -> Dom {
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
                 &format!(
-                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: {}px; \
-                     width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: 4px 0px;",
+                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; min-height: {}px; \
+                     width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: {}px 0px;",
                     edge.align_start(),
-                    // the tools take what the window has, but the navigation keeps room for two buttons
-                    2.0 * ctx.slot_h()
+                    // the navigation keeps its buttons whole: in a window too short for the rail the tools strip
+                    // below it gives way first
+                    2.0 * ctx.slot_h(),
+                    if phone { 0 } else { 4 }
                 ),
             )
             .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
@@ -3276,7 +3278,9 @@ fn build(sb: Sidebar) -> Dom {
             );
         }
         let mut foot: Vec<Dom> = Vec::new();
-        if !help.as_str().is_empty() {
+        // A phone's rail is the navigation, the view tools and the expand button: help stands in the expanded
+        // sidebar's foot, where a phone has the room for it.
+        if !help.as_str().is_empty() && !phone {
             foot.push(rail_foot_button(
                 &ctx,
                 "help",
@@ -3299,9 +3303,11 @@ fn build(sb: Sidebar) -> Dom {
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(foot)),
                 &format!(
-                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; margin-top: 8px; \
-                     width: {group_w}px; padding: 0px 0px 6px 0px;",
-                    edge.align_start()
+                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; margin-top: {}px; \
+                     width: {group_w}px; padding: 0px 0px {}px 0px;",
+                    edge.align_start(),
+                    if phone { 0 } else { 8 },
+                    if phone { 0 } else { 6 }
                 ),
             )
             .with_ids_and_classes(classes(SIDEBAR_FOOT_CLASS, &[])),
