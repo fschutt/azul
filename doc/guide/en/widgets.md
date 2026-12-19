@@ -48,8 +48,6 @@ all widgets share and walks through the most common ones.
 
 ## Overview
 
-*WIP.* Most leaf widgets (`Button`, `CheckBox`, `ColorInput`, `DropDown`, `FileInput`, `ProgressBar`, `Frame`, `Titlebar`) are usable today. Container widgets with richer state (see [Structural Widgets](widgets/structural.md)) have known gaps that are called out per widget.
-
 A widget is a value with a `dom()` method that returns a `Dom` subtree. Widgets
 carry per-platform default styles, store callbacks in their own state, and
 convert into a `Dom` exactly once. Because the output is a plain `Dom`, you can
@@ -71,12 +69,13 @@ composite widgets, see:
   [`TreeView`](https://azul.rs/ui/widgets/#w-TreeView),
   [`ListView`](https://azul.rs/ui/widgets/#w-ListView),
   [`Ribbon`](https://azul.rs/ui/widgets/#w-Ribbon).
+- [Maps](widgets/maps.md): [`MapWidget`](https://azul.rs/ui/widgets/#w-MapWidget).
 
 ## Common shape
 
 Every widget follows the same builder pattern.
 
-- Construct with `Widget::create(...)` (or `new`).
+- Construct with `Widget::create(...)`.
 - Set callbacks with `with_on_*(data, fn)` or `set_on_*(...)`.
 - Override styles with `with_*_style(css)` or `set_*_style(...)`.
 - Convert to a DOM with `widget.dom()`.
@@ -88,12 +87,13 @@ application state inside the callback.
 ## Button
 
 [`Button`](https://azul.rs/ui/widgets/#w-Button) renders as a button node with a label child. `ButtonType` selects one
-of eight variants for color and contrast.
+of nine variants for color and contrast.
 
 ```rust,ignore
 pub enum ButtonType {
     Default, Primary, Secondary, Success,
     Danger,  Warning, Info,      Link,
+    Illuminated,
 }
 ```
 
@@ -131,9 +131,13 @@ let dom = CheckBox::create(true)
 
 ## ColorInput
 
-[`ColorInput`](https://azul.rs/ui/widgets/#w-ColorInput) is a colored swatch that fires a callback when clicked. Azul does
-not ship a built-in color-picker dialog. Open one yourself in the callback (see
-[File Dialogs](system/file-dialogs.md) for `ColorPickerDialog`).
+[`ColorInput`](https://azul.rs/ui/widgets/#w-ColorInput) is a colored swatch. A click opens a color picker in a popup
+window below the swatch. The picker has a saturation and value plane, a hue
+bar, a preview with the hex value, and R/G/B fields. Every change fires
+`on_value_change` with the new color. Store the color in your data model and
+pass it back into `ColorInput::create` on the next layout. The popup closes on
+an outside click, on Escape, or on a second click on the swatch. For the system
+color dialog, see `ColorPickerDialog` in [File Dialogs](system/file-dialogs.md).
 
 ```rust,no_run
 use azul::prelude::*;
@@ -150,8 +154,10 @@ let dom = ColorInput::create(ColorU { r: 255, g: 128, b: 0, a: 255 })
 ## FileInput
 
 [`FileInput`](https://azul.rs/ui/widgets/#w-FileInput) renders as a button labelled either the placeholder text or the
-basename of the currently selected path. Like `ColorInput`, it does not show a
-native file dialog itself. Your callback owns that.
+file name of the selected path. A click opens the system file dialog. When the
+user picks a file, `on_path_change` fires once with the new `FileInputState`.
+`with_accept` limits the kinds of file that the dialog offers. `with_multiple`
+lets the user pick several files.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -256,7 +262,7 @@ let dom = Frame::create(
 
 [`Titlebar`](https://azul.rs/ui/widgets/#w-Titlebar) renders a custom window chrome bar. Use `Titlebar::dom` for a
 title-only bar (the OS still draws the close, minimize, and maximize buttons).
-Use `Titlebar::domWithButtons(...)` for a windowless mode where the app draws
+Use `Titlebar::dom_with_buttons(buttons, side)` for a windowless mode where the app draws
 its own controls.
 
 Pair the buttoned form with `WindowDecorations::None` (see
@@ -271,5 +277,7 @@ before calling `dom()`. For one-off styling, prefer adding CSS to the produced
 ```rust,no_run
 use azul::prelude::*;
 
-let dom = Button::create("Save".into()).dom();
+let dom = Button::create("Save".into())
+    .dom()
+    .with_css("min-width: 120px;".into());
 ```
