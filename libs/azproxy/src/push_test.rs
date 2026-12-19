@@ -615,3 +615,12 @@ fn a_push_that_is_refused_leaves_the_mode_of_the_site_as_it_was_and_one_that_is_
     assert_eq!(setup.live().unwrap().version, 2, "nobody sees the staged version");
     assert_eq!(setup.store.floor().unwrap(), 2, "a version that is staged is not live: the floor stays");
 }
+
+#[test]
+fn a_file_of_another_publisher_names_the_command_that_frees_the_site() {
+    let note = "the file is signed by the publisher 8c04 and this site is pinned to 1525 (sdt-reject-signer)";
+    let words = refused_words(note, "vps1", Some("static.example.org"));
+    assert!(words.starts_with("the proxy refused the file: the file is signed by the publisher 8c04"), "{words}");
+    assert!(words.contains("azproxy site remove static.example.org --proxy vps1 --yes") && words.ends_with("then deploy again"), "{words}");
+    assert_eq!(refused_words("the file is too big (sdt-reject-files)", "vps1", None), "the proxy refused the file: the file is too big (sdt-reject-files)");
+}

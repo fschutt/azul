@@ -229,10 +229,21 @@ pub(crate) mod remote_push {
                 let _ = writeln!(out, "Next: azproxy status --proxy {name}{}", served.as_ref().map_or_else(String::new, |host| format!(" --site {host}")));
                 Ok(())
             }
-            2 => Err(Failure::new(exit::REFUSED, "refused", format!("the proxy refused the file: {note}"))),
+            2 => Err(Failure::new(exit::REFUSED, "refused", super::refused_words(&note, name, site))),
             other => Err(Failure::new(exit::FAILED, "push", format!("the proxy could not take the file (status {other}): {note}"))),
         }
     }
+}
+
+/// The words of a file the proxy `name` refused. A file of another publisher than the one the site is pinned to names the command that
+/// frees the site: the pin goes with the site.
+#[must_use]
+pub fn refused_words(note: &str, name: &str, site: Option<&str>) -> String {
+    if note.contains("sdt-reject-signer") && note.contains("pinned to") {
+        let host = site.unwrap_or("HOST");
+        return format!("the proxy refused the file: {note}. The site keeps the publisher of its first file; to give it to this key, take the site off {name} with azproxy site remove {host} --proxy {name} --yes (its versions and its certificate go with it), then deploy again");
+    }
+    format!("the proxy refused the file: {note}")
 }
 
 #[cfg(test)]
