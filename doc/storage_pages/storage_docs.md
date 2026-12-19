@@ -311,6 +311,14 @@ git clone azlin::drive://d_1234 my-index
 git clone azlin::folder:///srv/bucket my-index
 ```
 
+To fetch into a repository you have, add the drive as a remote:
+
+```bash
+git remote add drive azlin::drive://d_1234
+git fetch drive
+git log drive/main
+```
+
 - `azlin::drive://ID`: A drive of your account. An empty id is the current drive. The helper runs `azdrive cloud git-remote`, so `azdrive` must be on the PATH and signed in.
 - `azlin::folder://PATH`: A bucket in a folder. The drive key comes from the file that `AZLIN_DRIVE_KEY_FILE` names: 64 hexadecimal digits.
 
