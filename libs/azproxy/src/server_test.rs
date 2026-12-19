@@ -79,24 +79,24 @@ fn a_site_is_served_over_a_socket_and_a_new_version_takes_over_without_a_restart
     let dir = TempDir::new("azproxy-server");
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start(Arc::clone(&shared), Limits::default());
-    let front = talk(running.addr, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    let front = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: x\r\n\r\n");
     assert!(front.starts_with("HTTP/1.1 200 OK\r\n"), "{front}");
     assert!(front.ends_with("<h1>front</h1>"), "{front}");
     assert!(front.contains("Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n") && front.contains("Connection: close\r\n"), "{front}");
-    let head = talk(running.addr, b"HEAD /style.css HTTP/1.1\r\n\r\n");
+    let head = talk(running.addr, b"HEAD /style.css HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(head.contains("Content-Length: 14\r\n") && head.ends_with("\r\n\r\n"), "{head}");
     assert!(talk(running.addr, b"GET /nope HTTP/1.0\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
-    assert!(talk(running.addr, b"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc").starts_with("HTTP/1.1 405 "));
+    assert!(talk(running.addr, b"POST / HTTP/1.1\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabc").starts_with("HTTP/1.1 405 "));
     assert!(talk(running.addr, b"nonsense\r\n\r\n").starts_with("HTTP/1.1 400 "));
     shared.set(decoded(&dir, "v2", 2, &[("index.html", b"<h1>second</h1>")]));
-    assert!(talk(running.addr, b"GET / HTTP/1.1\r\n\r\n").ends_with("<h1>second</h1>"));
+    assert!(talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").ends_with("<h1>second</h1>"));
     running.finish();
 }
 
 #[test]
 fn no_live_version_is_a_503() {
     let running = Running::start(Arc::new(Shared::new(None)), Limits::default());
-    let answer = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    let answer = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Retry-After: 30\r\n"), "{answer}");
     running.finish();
 }
@@ -105,10 +105,10 @@ fn no_live_version_is_a_503() {
 fn a_head_over_the_cap_is_a_431_and_a_head_under_it_is_read_in_pieces() {
     let limits = Limits { header_bytes: 1024, ..Limits::default() };
     let running = Running::start(Arc::new(Shared::new(None)), limits);
-    let long = format!("GET / HTTP/1.1\r\nX-Long: {}\r\n\r\n", "a".repeat(4000));
+    let long = format!("GET / HTTP/1.1\r\nConnection: close\r\nX-Long: {}\r\n\r\n", "a".repeat(4000));
     assert!(talk(running.addr, long.as_bytes()).starts_with("HTTP/1.1 431 "));
     let mut stream = TcpStream::connect(running.addr).unwrap();
-    for piece in [&b"GET / HT"[..], b"TP/1.1\r\nHo", b"st: x\r\n\r\n"] {
+    for piece in [&b"GET / HT"[..], b"TP/1.1\r\nHo", b"st: x\r\nConnection: close\r\n\r\n"] {
         stream.write_all(piece).unwrap();
         stream.flush().unwrap();
         thread::sleep(Duration::from_millis(50));
@@ -143,7 +143,7 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
     // comes before is served and gone (it holds no slot), so it is asked again until the count has the holder.
     let mut refused = String::new();
     for _ in 0..50 {
-        refused = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+        refused = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
         if refused.starts_with("HTTP/1.1 503 ") {
             break;
         }
@@ -153,7 +153,7 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
     drop(holder);
     let mut served = String::new();
     for _ in 0..50 {
-        served = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+        served = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
         if served.starts_with("HTTP/1.1 200 ") {
             break;
         }
@@ -171,7 +171,7 @@ fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
     let running = Running::start(shared, limits);
     let holder = TcpStream::connect(running.addr).unwrap();
     // The request has a body that the proxy never reads. Closing at once would reset the connection and could take the answer with it.
-    let mut raw = b"POST / HTTP/1.1\r\nContent-Length: 40000\r\n\r\n".to_vec();
+    let mut raw = b"POST / HTTP/1.1\r\nConnection: close\r\nContent-Length: 40000\r\n\r\n".to_vec();
     raw.extend(vec![b'x'; 40_000]);
     let mut refused = String::new();
     for _ in 0..50 {
@@ -286,23 +286,23 @@ mod https {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
         let running = secure(Arc::clone(&shared), &certificates(&pki), Limits::default());
-        let (front, leaf) = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
+        let (front, leaf) = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
         assert!(front.starts_with("HTTP/1.1 200 OK\r\n") && front.ends_with("<h1>front</h1>"), "{front}");
         assert!(front.contains("Strict-Transport-Security: max-age=15552000\r\n"), "{front}");
         assert_eq!(leaf, pki.leaf_der);
-        let (missing, _) = ask(running.addr, client(&pki), b"GET /nope HTTP/1.1\r\n\r\n").unwrap();
+        let (missing, _) = ask(running.addr, client(&pki), b"GET /nope HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap();
         assert!(missing.starts_with("HTTP/1.1 404 ") && missing.contains("Strict-Transport-Security"), "{missing}");
-        let (refused, _) = ask(running.addr, client(&pki), b"POST / HTTP/1.1\r\n\r\n").unwrap();
+        let (refused, _) = ask(running.addr, client(&pki), b"POST / HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap();
         assert!(refused.starts_with("HTTP/1.1 405 ") && refused.contains("Strict-Transport-Security"), "{refused}");
         shared.set(decoded(&dir, "v2", 2, &[("index.html", b"<h1>second</h1>")]));
-        assert!(ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").unwrap().0.ends_with("<h1>second</h1>"), "a new version is served over https at once");
+        assert!(ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap().0.ends_with("<h1>second</h1>"), "a new version is served over https at once");
         running.finish();
     }
 
     #[test]
     fn the_plain_listener_does_not_say_hsts() {
         let running = Running::start(Arc::new(Shared::new(None)), Limits::default());
-        assert!(!talk(running.addr, b"GET / HTTP/1.1\r\n\r\n").contains("Strict-Transport-Security"));
+        assert!(!talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").contains("Strict-Transport-Security"));
         running.finish();
     }
 
@@ -310,7 +310,7 @@ mod https {
     fn plain_text_sent_to_the_https_port_gets_no_answer() {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let running = secure(Arc::new(Shared::new(None)), &certificates(&pki), Limits::default());
-        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(!answer.contains("HTTP/1.1 200") && !answer.contains("<h1>"), "{answer:?}");
         running.finish();
     }
@@ -359,7 +359,7 @@ mod https {
             sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             sock.write_all(&header_v4(source)).unwrap();
             let mut stream = StreamOwned::new(ClientConnection::new(client(&pki), ServerName::try_from("example.test".to_string()).unwrap()).unwrap(), sock);
-            let _ = stream.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+            let _ = stream.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
             let mut text = Vec::new();
             let _ = stream.read_to_end(&mut text);
             String::from_utf8_lossy(&text).into_owned()
@@ -376,9 +376,9 @@ mod https {
         let second = pki::make_with(&["example.test"], pki::LONG, 1, 3);
         let certificates = certificates(&first);
         let running = secure(Arc::new(Shared::new(None)), &certificates, Limits::default());
-        assert_eq!(ask(running.addr, client(&first), b"GET / HTTP/1.1\r\n\r\n").unwrap().1, first.leaf_der);
+        assert_eq!(ask(running.addr, client(&first), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap().1, first.leaf_der);
         certificates.set("example.test", loaded(&second));
-        let (answer, leaf) = ask(running.addr, client(&first), b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let (answer, leaf) = ask(running.addr, client(&first), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap();
         assert_eq!(leaf, second.leaf_der);
         assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
         assert_eq!(certificates.handshakes("example.test").0, 2);
@@ -396,7 +396,7 @@ mod https {
         // Asked again until the listener has counted the holder (a loaded machine may take a moment).
         let mut closed = false;
         for _ in 0..50 {
-            closed = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").is_err();
+            closed = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").is_err();
             if closed {
                 break;
             }
@@ -406,7 +406,7 @@ mod https {
         drop(holder);
         let mut served = String::new();
         for _ in 0..50 {
-            served = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").map(|(text, _)| text).unwrap_or_default();
+            served = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").map(|(text, _)| text).unwrap_or_default();
             if served.starts_with("HTTP/1.1 200 ") {
                 break;
             }
@@ -439,27 +439,27 @@ mod https {
         certificates.set("shop.pages.test", loaded(&pki));
         let sites = sites_with(&[("example.test", Arc::new(Shared::new(None))), ("shop.pages.test", Arc::new(Shared::new(None)))]);
         let running = redirecting(sites, &certificates, 8443);
-        let moved = talk(running.addr, b"GET /docs/a%20b/?x=1 HTTP/1.1\r\nHost: Example.test:80\r\n\r\n");
+        let moved = talk(running.addr, b"GET /docs/a%20b/?x=1 HTTP/1.1\r\nConnection: close\r\nHost: Example.test:80\r\n\r\n");
         assert!(moved.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "{moved}");
         assert!(moved.contains("Location: https://example.test:8443/docs/a%20b/?x=1\r\n"), "{moved}");
         assert!(!moved.contains("Strict-Transport-Security"), "HSTS is for the HTTPS answers only");
-        assert!(talk(running.addr, b"GET / HTTP/1.1\r\nHost: shop.pages.test\r\n\r\n").contains("Location: https://shop.pages.test:8443/\r\n"));
+        assert!(talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: shop.pages.test\r\n\r\n").contains("Location: https://shop.pages.test:8443/\r\n"));
         // A name the certificate covers that is no site of this proxy is not served either.
         for host in ["evil.test", "a.b.pages.test", "blog.pages.test"] {
-            let answer = talk(running.addr, format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
+            let answer = talk(running.addr, format!("GET / HTTP/1.1\r\nConnection: close\r\nHost: {host}\r\n\r\n").as_bytes());
             assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("Location:"), "{host}: {answer}");
             assert!(answer.contains(&format!("<h1>No site for {host} on this server</h1>")) && answer.contains("azproxy deploy --site"), "{host}: {answer}");
             assert!(!answer.contains("example.test") && !answer.contains("shop.pages.test"), "no site of this server is named: {answer}");
         }
         // The bare address of the server, or no Host at all: the page, 200, without a lookup and without a site name.
-        for raw in [&b"GET / HTTP/1.1\r\nHost: 203.0.113.9\r\n\r\n"[..], b"GET / HTTP/1.1\r\nHost: [::1]\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
+        for raw in [&b"GET / HTTP/1.1\r\nConnection: close\r\nHost: 203.0.113.9\r\n\r\n"[..], b"GET / HTTP/1.1\r\nConnection: close\r\nHost: [::1]\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
             let answer = talk(running.addr, raw);
             assert!(answer.starts_with("HTTP/1.1 200 ") && answer.contains("No site for this address on this server") && !answer.contains("Location:"), "{answer}");
             assert!(!answer.contains("example.test") && !answer.contains("Self-check"), "{answer}");
         }
-        let head = talk(running.addr, b"HEAD /x HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let head = talk(running.addr, b"HEAD /x HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(head.starts_with("HTTP/1.1 308 ") && head.ends_with("\r\n\r\n"), "{head}");
-        assert!(talk(running.addr, b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n").starts_with("HTTP/1.1 405 "));
+        assert!(talk(running.addr, b"POST / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").starts_with("HTTP/1.1 405 "));
         running.finish();
     }
 
@@ -472,7 +472,7 @@ mod https {
         certificates.set("b.test", loaded(&a));
         let sites = sites_with(&[("b.test", Arc::new(Shared::new(None)))]);
         let running = redirecting(sites, &certificates, 443);
-        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n");
+        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: b.test\r\n\r\n");
         assert!(answer.starts_with("HTTP/1.1 503 ") && !answer.contains("Location:"), "{answer}");
         running.finish();
     }
@@ -481,9 +481,9 @@ mod https {
     fn the_redirect_says_503_for_a_site_with_no_certificate_and_421_for_a_host_that_is_no_site() {
         let sites = sites_with(&[("example.test", Arc::new(Shared::new(None)))]);
         let running = redirecting(sites, &Arc::new(Certificates::new()), 443);
-        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Retry-After: 30\r\n") && !answer.contains("Location:"), "{answer}");
-        let stranger = talk(running.addr, b"GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
+        let stranger = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: other.test\r\n\r\n");
         assert!(stranger.starts_with("HTTP/1.1 421 "), "{stranger}");
         running.finish();
     }
@@ -492,7 +492,7 @@ mod https {
     fn the_port_is_left_out_of_the_redirect_when_it_is_443() {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let running = redirecting(one_site(Arc::new(Shared::new(None))), &certificates(&pki), 443);
-        let moved = talk(running.addr, b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let moved = talk(running.addr, b"GET /a HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(moved.contains("Location: https://example.test/a\r\n"), "{moved}");
         running.finish();
     }
@@ -518,7 +518,7 @@ mod https {
         let dir = TempDir::new("azproxy-server");
         let (proxy, sites) = acme_proxy(&dir, Some(THUMB));
         let running = redirecting_acme(sites, &Arc::new(Certificates::new()), 443, Some(Arc::new(Responder::new(&proxy))));
-        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok-EN_1 HTTP/1.1\r\nHost: Example.test:80\r\n\r\n");
+        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok-EN_1 HTTP/1.1\r\nConnection: close\r\nHost: Example.test:80\r\n\r\n");
         let body = format!("tok-EN_1.{THUMB}");
         assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         assert!(answer.ends_with(&format!("\r\n\r\n{body}")) && answer.contains(&format!("Content-Length: {}\r\n", body.len())), "{answer}");
@@ -536,33 +536,33 @@ mod https {
         let dir = TempDir::new("azproxy-server");
         let (proxy, sites) = acme_proxy(&dir, Some(THUMB));
         let running = redirecting_acme(sites, &Arc::new(Certificates::new()), 443, Some(Arc::new(Responder::new(&proxy))));
-        let long = format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: example.test\r\n\r\n", "t".repeat(129));
-        let longest = format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: example.test\r\n\r\n", "t".repeat(128));
+        let long = format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n", "t".repeat(129));
+        let longest = format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n", "t".repeat(128));
         assert!(talk(running.addr, long.as_bytes()).starts_with("HTTP/1.1 404 "), "129 characters are no token");
         assert!(talk(running.addr, longest.as_bytes()).starts_with("HTTP/1.1 200 "), "128 are");
         for token in ["a.b", "..", "a%2f..", "a%20b", "a%25", ""] {
-            let answer = talk(running.addr, format!("GET /.well-known/acme-challenge/{token} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes());
+            let answer = talk(running.addr, format!("GET /.well-known/acme-challenge/{token} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes());
             assert!(answer.starts_with("HTTP/1.1 404 ") && !answer.contains(THUMB), "{token:?}: {answer}");
         }
         // A line break or any other control character in the path is not a request at all: it never reaches the responder, and nothing of it
         // is echoed (no header is made of it).
         for token in ["a%0d%0aSet-Cookie:%20x=1", "a%0a", "a%00"] {
-            let answer = talk(running.addr, format!("GET /.well-known/acme-challenge/{token} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes());
+            let answer = talk(running.addr, format!("GET /.well-known/acme-challenge/{token} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes());
             assert!(answer.starts_with("HTTP/1.1 400 ") && !answer.contains(THUMB) && !answer.to_ascii_lowercase().contains("set-cookie"), "{token:?}: {answer}");
         }
-        let queried = talk(running.addr, b"GET /.well-known/acme-challenge/tok?x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let queried = talk(running.addr, b"GET /.well-known/acme-challenge/tok?x=1 HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(queried.ends_with(&format!("\r\n\r\ntok.{THUMB}")), "the query is not part of the token: {queried}");
-        let shop = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+        let shop = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nConnection: close\r\nHost: shop.test\r\n\r\n");
         assert!(shop.starts_with("HTTP/1.1 404 ") && !shop.contains(THUMB), "a site that is not kept by ACME gives no thumbprint: {shop}");
-        let stranger = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: evil.test\r\n\r\n");
+        let stranger = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nConnection: close\r\nHost: evil.test\r\n\r\n");
         assert!(stranger.starts_with("HTTP/1.1 404 ") && !stranger.contains(THUMB), "{stranger}");
         let none = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.0\r\n\r\n");
         assert!(none.starts_with("HTTP/1.1 404 ") && !none.contains(THUMB), "{none}");
         for method in ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
-            let answer = talk(running.addr, format!("{method} /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n").as_bytes());
+            let answer = talk(running.addr, format!("{method} /.well-known/acme-challenge/tok HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n").as_bytes());
             assert!(!answer.contains(THUMB) && !answer.starts_with("HTTP/1.1 200 "), "{method}: {answer}");
         }
-        let other = talk(running.addr, b"GET /.well-known/acme-challenge HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let other = talk(running.addr, b"GET /.well-known/acme-challenge HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(other.starts_with("HTTP/1.1 503 "), "the path without a token is an ordinary path: {other}");
         running.finish();
     }
@@ -572,11 +572,11 @@ mod https {
         let dir = TempDir::new("azproxy-server");
         let (proxy, sites) = acme_proxy(&dir, None);
         let running = redirecting_acme(Arc::clone(&sites), &Arc::new(Certificates::new()), 443, Some(Arc::new(Responder::new(&proxy))));
-        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
         running.finish();
         let running = redirecting_acme(sites, &Arc::new(Certificates::new()), 443, None);
-        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(answer.starts_with("HTTP/1.1 503 "), "a proxy that has no responder treats the path as any other: {answer}");
         running.finish();
     }
@@ -597,10 +597,10 @@ mod https {
         let dir = TempDir::new("azproxy-server");
         let (sites, certificates, a, b) = two_sites(&dir);
         let running = secure_sites(sites, &certificates, Limits::default());
-        let (page, leaf) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        let (page, leaf) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nConnection: close\r\nHost: a.test\r\n\r\n").unwrap();
         assert!(page.ends_with("<h1>site A</h1>"), "{page}");
         assert_eq!(leaf, a.leaf_der);
-        let (page, leaf) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").unwrap();
+        let (page, leaf) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nConnection: close\r\nHost: b.test\r\n\r\n").unwrap();
         assert!(page.ends_with("<h1>site B</h1>"), "{page}");
         assert_eq!(leaf, b.leaf_der);
         assert_eq!(certificates.handshakes("a.test").0 + certificates.handshakes("a.test").1, 1);
@@ -612,14 +612,14 @@ mod https {
         let dir = TempDir::new("azproxy-server");
         let (sites, certificates, a, b) = two_sites(&dir);
         let running = secure_sites(sites, &certificates, Limits::default());
-        let (answer, leaf) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").unwrap();
+        let (answer, leaf) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nConnection: close\r\nHost: b.test\r\n\r\n").unwrap();
         assert_eq!(leaf, a.leaf_der, "the connection has the certificate of a.test");
         assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site B") && !answer.contains("site A"), "{answer}");
-        let (answer, _) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        let (answer, _) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nConnection: close\r\nHost: a.test\r\n\r\n").unwrap();
         assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A") && answer.contains("a.test is served here, on a connection of its own"), "{answer}");
-        let (answer, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: nobody.test\r\n\r\n").unwrap();
+        let (answer, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nConnection: close\r\nHost: nobody.test\r\n\r\n").unwrap();
         assert!(answer.starts_with("HTTP/1.1 421 ") && answer.contains("Content-Type: text/plain") && answer.contains("No site for nobody.test on this server") && answer.contains("  azproxy deploy --site nobody.test") && !answer.contains("b.test"), "{answer}");
-        let (own, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let (own, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap();
         assert!(own.ends_with("<h1>site A</h1>"), "a request with no Host is for the site of the handshake: {own}");
         running.finish();
     }
@@ -629,11 +629,11 @@ mod https {
         let dir = TempDir::new("azproxy-server");
         let (sites, certificates, a, _b) = two_sites(&dir);
         let running = secure_sites(Arc::clone(&sites), &certificates, Limits::default());
-        assert!(ask_as(running.addr, client(&a), "nobody.test", b"GET / HTTP/1.1\r\n\r\n").is_err(), "no handshake for a name that is none of the sites");
+        assert!(ask_as(running.addr, client(&a), "nobody.test", b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").is_err(), "no handshake for a name that is none of the sites");
         // The site goes: its table entries go, and the next handshake for its name ends.
         sites.remove("a.test");
         certificates.remove("a.test");
-        assert!(ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\n\r\n").is_err());
+        assert!(ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").is_err());
         running.finish();
     }
 
@@ -644,7 +644,7 @@ mod https {
         let certificates = Arc::new(Certificates::new());
         certificates.set("b.test", loaded(&a));
         let running = secure_sites(sites, &certificates, Limits::default());
-        assert!(ask_as(running.addr, client(&a), "b.test", b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").is_err());
+        assert!(ask_as(running.addr, client(&a), "b.test", b"GET / HTTP/1.1\r\nConnection: close\r\nHost: b.test\r\n\r\n").is_err());
         running.finish();
     }
 }
@@ -655,22 +655,22 @@ fn on_the_plain_listener_the_host_names_the_site_and_a_lone_site_answers_every_h
     let page_a = Arc::new(Shared::new(Some(decoded(&dir, "a", 1, &[("index.html", b"<h1>site A</h1>")]))));
     let page_b = Arc::new(Shared::new(Some(decoded(&dir, "b", 1, &[("index.html", b"<h1>site B</h1>")]))));
     let lone = Running::start_sites(sites_with(&[("a.test", Arc::clone(&page_a))]), Limits::default());
-    for raw in [&b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"[..], b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
+    for raw in [&b"GET / HTTP/1.1\r\nConnection: close\r\nHost: a.test\r\n\r\n"[..], b"GET / HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:8080\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
         assert!(talk(lone.addr, raw).ends_with("<h1>site A</h1>"));
     }
     lone.finish();
     let two = Running::start_sites(sites_with(&[("a.test", page_a), ("b.test", page_b)]), Limits::default());
-    assert!(talk(two.addr, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").ends_with("<h1>site A</h1>"));
-    assert!(talk(two.addr, b"GET / HTTP/1.1\r\nHost: B.test:8080\r\n\r\n").ends_with("<h1>site B</h1>"));
-    let answer = talk(two.addr, b"GET / HTTP/1.1\r\nHost: c.test\r\n\r\n");
+    assert!(talk(two.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: a.test\r\n\r\n").ends_with("<h1>site A</h1>"));
+    assert!(talk(two.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: B.test:8080\r\n\r\n").ends_with("<h1>site B</h1>"));
+    let answer = talk(two.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: c.test\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A") && !answer.contains("site B") && !answer.contains("a.test"), "{answer}");
-    for raw in [&b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"[..], b"GET / HTTP/1.0\r\n\r\n"] {
+    for raw in [&b"GET / HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1\r\n\r\n"[..], b"GET / HTTP/1.0\r\n\r\n"] {
         let answer = talk(two.addr, raw);
         assert!(answer.starts_with("HTTP/1.1 200 ") && answer.contains("No site for this address") && !answer.contains("site A") && !answer.contains("a.test"), "{answer}");
     }
     two.finish();
     let none = Running::start_sites(Arc::new(Sites::new()), Limits::default());
-    assert!(talk(none.addr, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").starts_with("HTTP/1.1 503 "), "no site yet: the answer for no live version");
+    assert!(talk(none.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: a.test\r\n\r\n").starts_with("HTTP/1.1 503 "), "no site yet: the answer for no live version");
     none.finish();
 }
 
@@ -689,19 +689,19 @@ fn rollout_running(dir: &TempDir, percent: u8) -> (Running, String) {
 fn a_site_in_a_rollout_answers_by_the_bucket_of_the_cookie_and_is_private_to_a_cache() {
     let dir = TempDir::new("azproxy-server");
     let (running, tag) = rollout_running(&dir, 50);
-    let low = talk(running.addr, format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: azp-bucket=0.{tag}\r\n\r\n").as_bytes());
+    let low = talk(running.addr, format!("GET / HTTP/1.1\r\nConnection: close\r\nHost: x\r\nCookie: azp-bucket=0.{tag}\r\n\r\n").as_bytes());
     assert!(low.starts_with("HTTP/1.1 200 OK\r\n") && low.ends_with("<h1>new</h1>"), "{low}");
     assert!(low.contains("Vary: Cookie\r\n") && low.contains("Cache-Control: private"), "{low}");
     assert!(!low.contains("Set-Cookie:"), "a visitor that holds its bucket gets no new cookie: {low}");
-    let high = talk(running.addr, format!("GET / HTTP/1.1\r\nCookie: a=b; azp-bucket=9999.{tag}\r\n\r\n").as_bytes());
+    let high = talk(running.addr, format!("GET / HTTP/1.1\r\nConnection: close\r\nCookie: a=b; azp-bucket=9999.{tag}\r\n\r\n").as_bytes());
     assert!(high.ends_with("<h1>old</h1>"), "{high}");
     // No cookie: the bucket is made of the address and the User-Agent, and the answer sets the cookie that keeps it.
-    let first = talk(running.addr, b"GET / HTTP/1.1\r\nUser-Agent: one visitor\r\n\r\n");
+    let first = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nUser-Agent: one visitor\r\n\r\n");
     let cookie = first.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap_or_else(|| panic!("no cookie: {first}"));
     assert!(cookie.starts_with("azp-bucket=") && cookie.contains(&format!(".{tag}; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax")) && !cookie.contains("Secure"), "{cookie}");
-    let again = talk(running.addr, b"GET / HTTP/1.1\r\nUser-Agent: one visitor\r\n\r\n");
+    let again = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nUser-Agent: one visitor\r\n\r\n");
     assert_eq!(first.rsplit("\r\n\r\n").next(), again.rsplit("\r\n\r\n").next(), "the same client gets the same version every time");
-    let head = talk(running.addr, format!("HEAD / HTTP/1.1\r\nCookie: azp-bucket=0.{tag}\r\n\r\n").as_bytes());
+    let head = talk(running.addr, format!("HEAD / HTTP/1.1\r\nConnection: close\r\nCookie: azp-bucket=0.{tag}\r\n\r\n").as_bytes());
     assert!(head.contains("Vary: Cookie\r\n") && head.ends_with("\r\n\r\n"), "{head}");
     running.finish();
 }
@@ -716,12 +716,12 @@ fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its
     let grant = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "abc123"), until: 784_111_777 + 600, site: draft };
     shared.set_picture(Picture { complete: true, host: "example.test".to_string(), previews: vec![grant], ..Picture::default() });
     let running = Running::start(shared, Limits::default());
-    let link = talk(running.addr, b"GET /?azp-preview=abc123&x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    let link = talk(running.addr, b"GET /?azp-preview=abc123&x=1 HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
     assert!(link.starts_with("HTTP/1.1 302 Found\r\n"), "{link}");
     assert!(link.contains("Location: /?x=1\r\n") && link.contains("Set-Cookie: azp-preview=abc123; Max-Age=600; Path=/; HttpOnly; SameSite=Lax\r\n") && link.contains("Cache-Control: no-store\r\n"), "{link}");
-    let seen = talk(running.addr, b"GET / HTTP/1.1\r\nCookie: azp-preview=abc123\r\n\r\n");
+    let seen = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nCookie: azp-preview=abc123\r\n\r\n");
     assert!(seen.starts_with("HTTP/1.1 200 OK\r\n") && seen.ends_with("<h1>draft</h1>") && seen.contains("Vary: Cookie\r\n"), "{seen}");
-    let other = talk(running.addr, b"GET /?azp-preview=wrong HTTP/1.1\r\n\r\n");
+    let other = talk(running.addr, b"GET /?azp-preview=wrong HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(other.starts_with("HTTP/1.1 200 OK\r\n") && other.ends_with("<h1>live</h1>") && !other.contains("azp-preview"), "{other}");
     running.finish();
 }
@@ -731,13 +731,13 @@ fn a_staged_site_with_nothing_released_says_so_and_a_site_in_the_mode_auto_says_
     let staged = Arc::new(Shared::new(None));
     staged.set_picture(Picture { complete: true, staged: true, ..Picture::default() });
     let running = Running::start(staged, Limits::default());
-    let answer = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    let answer = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Retry-After: 30\r\n") && answer.contains("has no released version yet") && answer.contains("(mode staged)"), "{answer}");
-    let head = talk(running.addr, b"HEAD / HTTP/1.1\r\n\r\n");
+    let head = talk(running.addr, b"HEAD / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(head.starts_with("HTTP/1.1 503 ") && head.ends_with("\r\n\r\n"), "{head}");
     running.finish();
     let auto = Running::start(Arc::new(Shared::new(None)), Limits::default());
-    let answer = talk(auto.addr, b"GET / HTTP/1.1\r\n\r\n");
+    let answer = talk(auto.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 503 ") && !answer.contains("released"), "{answer}");
     auto.finish();
 }
@@ -839,7 +839,7 @@ fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_aga
     let first = TcpStream::connect(running.addr).unwrap();
     let second = TcpStream::connect(running.addr).unwrap();
     // The listener takes the connections in the order they came, so the third is met when both are counted.
-    let refused = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    let refused = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address") && refused.contains("at most 2 for one address (its setting per-address)"), "{refused}");
     // The refused connection leaves the count a moment after its answer was sent.
     for _ in 0..50 {
@@ -852,7 +852,7 @@ fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_aga
     drop(first);
     let mut served = String::new();
     for _ in 0..50 {
-        served = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+        served = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
         if served.starts_with("HTTP/1.1 200 ") {
             break;
         }
@@ -894,9 +894,9 @@ fn behind_a_balancer_the_cap_per_address_counts_the_visitor_and_not_the_balancer
         thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(running.watch.addresses(), vec![("203.0.113.7".to_string(), 1)], "the address of the header is counted, and 127.0.0.1 is not");
-    let refused = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\n\r\n"));
+    let refused = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n"));
     assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address") && refused.contains("its setting per-address"), "{refused}");
-    let served = talk(running.addr, &with_header([203, 0, 113, 8], b"GET / HTTP/1.1\r\n\r\n"));
+    let served = talk(running.addr, &with_header([203, 0, 113, 8], b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n"));
     assert!(served.starts_with("HTTP/1.1 200 ") && served.ends_with("<h1>front</h1>"), "another visitor behind the same balancer is served: {served}");
     drop(held);
     for _ in 0..50 {
@@ -906,7 +906,7 @@ fn behind_a_balancer_the_cap_per_address_counts_the_visitor_and_not_the_balancer
         thread::sleep(Duration::from_millis(100));
     }
     assert!(running.watch.addresses().is_empty(), "{:?}", running.watch.addresses());
-    let again = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\n\r\n"));
+    let again = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n"));
     assert!(again.starts_with("HTTP/1.1 200 "), "the visitor is served again when its connection is closed: {again}");
     running.finish();
 }
@@ -925,19 +925,19 @@ fn behind_a_balancer_the_rollout_bucket_is_made_of_the_address_of_the_visitor() 
     let behind = Running::start_behind(one_site(Arc::clone(&shared)), Limits::default(), "127.0.0.1");
     let mut versions = Vec::new();
     for last in 1..=40u8 {
-        let answer = talk(behind.addr, &with_header([203, 0, 113, last], b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n"));
+        let answer = talk(behind.addr, &with_header([203, 0, 113, last], b"GET / HTTP/1.1\r\nConnection: close\r\nUser-Agent: one browser\r\n\r\n"));
         versions.push(answer.ends_with("<h1>new</h1>"));
     }
     assert!(versions.iter().any(|new| *new) && versions.iter().any(|new| !*new), "visitors behind one balancer, with one User-Agent, see both versions of a 50 percent rollout: {versions:?}");
-    let first = talk(behind.addr, &with_header([203, 0, 113, 5], b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n"));
-    let second = talk(behind.addr, &with_header([203, 0, 113, 5], b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n"));
+    let first = talk(behind.addr, &with_header([203, 0, 113, 5], b"GET / HTTP/1.1\r\nConnection: close\r\nUser-Agent: one browser\r\n\r\n"));
+    let second = talk(behind.addr, &with_header([203, 0, 113, 5], b"GET / HTTP/1.1\r\nConnection: close\r\nUser-Agent: one browser\r\n\r\n"));
     assert_eq!(first.rsplit("\r\n\r\n").next(), second.rsplit("\r\n\r\n").next(), "one visitor gets one version");
     behind.finish();
     // The same visitors through a listener with no balancer are all the address of the connection: one bucket for all of them.
     let plain = Running::start_behind(one_site(shared), Limits::default(), "");
     let mut same = std::collections::HashSet::new();
     for _ in 0..10 {
-        same.insert(talk(plain.addr, b"GET / HTTP/1.1\r\nUser-Agent: one browser\r\n\r\n").ends_with("<h1>new</h1>"));
+        same.insert(talk(plain.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nUser-Agent: one browser\r\n\r\n").ends_with("<h1>new</h1>"));
     }
     assert_eq!(same.len(), 1, "{same:?}");
     plain.finish();
@@ -948,10 +948,10 @@ fn an_address_that_is_not_listed_cannot_write_its_address_into_a_header() {
     let dir = TempDir::new("azproxy-server");
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start_behind(one_site(shared), Limits::default(), "10.9.9.9");
-    let answer = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\n\r\n"));
+    let answer = talk(running.addr, &with_header([203, 0, 113, 7], b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n"));
     assert!(answer.starts_with("HTTP/1.1 400 ") && answer.contains("not in proxy-from"), "{answer}");
     assert!(!answer.contains("<h1>"), "{answer}");
-    let plain = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    let plain = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(plain.starts_with("HTTP/1.1 200 "), "a visitor that is no balancer is served as before: {plain}");
     running.finish();
 }
@@ -962,7 +962,7 @@ fn a_listed_address_that_sends_no_header_or_a_bad_one_is_told_what_to_change() {
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let limits = Limits { read_seconds: 1, ..Limits::default() };
     let running = Running::start_behind(one_site(shared), limits, "127.0.0.0/8");
-    let none = talk(running.addr, b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    let none = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
     assert!(none.starts_with("HTTP/1.1 400 ") && none.contains("listed in proxy-from") && none.contains("PROXY protocol v2 header"), "{none}");
     let mut version_one = header_v4([1, 2, 3, 4]);
     version_one[12] = 0x11;
@@ -986,7 +986,7 @@ fn a_check_of_the_balancer_keeps_the_address_of_the_connection() {
     let running = Running::start_behind(one_site(shared), Limits::default(), "127.0.0.1");
     let mut local = crate::proxy_protocol::SIGNATURE.to_vec();
     local.extend_from_slice(&[0x20, 0x00, 0x00, 0x00]);
-    local.extend_from_slice(b"GET / HTTP/1.1\r\n\r\n");
+    local.extend_from_slice(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     let served = talk(running.addr, &local);
     assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
     running.finish();
@@ -996,7 +996,7 @@ const OLD_ASSET: &str = "/app.3f9c1e2a.js";
 const NEW_ASSET: &str = "/app.7d41b9c0.js";
 
 fn get(running: &Running, path: &str) -> String {
-    talk(running.addr, format!("GET {path} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes())
+    talk(running.addr, format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes())
 }
 
 #[test]
@@ -1015,10 +1015,10 @@ fn a_hashed_file_that_the_live_version_has_not_is_answered_from_the_version_befo
     assert!(plain.starts_with("HTTP/1.1 404 "), "a file without a hash in its name is not looked for in the version before: {plain}");
     let nowhere = get(&running, "/app.0a1b2c3d4e.js");
     assert!(nowhere.starts_with("HTTP/1.1 404 "), "{nowhere}");
-    let head = talk(running.addr, format!("HEAD {OLD_ASSET} HTTP/1.1\r\n\r\n").as_bytes());
+    let head = talk(running.addr, format!("HEAD {OLD_ASSET} HTTP/1.1\r\nConnection: close\r\n\r\n").as_bytes());
     assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("Content-Length: 8"), "{head}");
     let tag = old.lines().find_map(|line| line.strip_prefix("ETag: ")).expect("an ETag").to_string();
-    let again = talk(running.addr, format!("GET {OLD_ASSET} HTTP/1.1\r\nIf-None-Match: {tag}\r\n\r\n").as_bytes());
+    let again = talk(running.addr, format!("GET {OLD_ASSET} HTTP/1.1\r\nConnection: close\r\nIf-None-Match: {tag}\r\n\r\n").as_bytes());
     assert!(again.starts_with("HTTP/1.1 304 "), "{again}");
     // One version more: the first one is two versions back and is not looked in.
     shared.set(decoded(&dir, "v3", 3, &[("index.html", b"<h1>three</h1>")]));
@@ -1069,4 +1069,74 @@ fn the_write_timeout_of_a_socket_is_set_once_and_again_only_when_the_time_that_i
         }
     }
     assert!(calls <= 35, "{calls} calls for 24,000 pieces");
+}
+
+/// Reads one response (a head with a Content-Length and its body) from a connection that stays open.
+fn one_response(stream: &mut TcpStream) -> String {
+    let mut bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    while !bytes.ends_with(b"\r\n\r\n") {
+        assert_eq!(stream.read(&mut byte).unwrap(), 1, "the connection closed in a head: {}", String::from_utf8_lossy(&bytes));
+        bytes.push(byte[0]);
+    }
+    let head = String::from_utf8(bytes).unwrap();
+    let length: usize = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).unwrap();
+    head + &String::from_utf8_lossy(&body)
+}
+
+#[test]
+fn a_connection_carries_one_request_after_the_other_until_the_client_says_close() {
+    let dir = TempDir::new("azproxy-server");
+    let running = Running::start(Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site())))), Limits::default());
+    let mut stream = TcpStream::connect(running.addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let first = one_response(&mut stream);
+    assert!(first.starts_with("HTTP/1.1 200 ") && first.contains("Connection: keep-alive\r\n") && first.ends_with("<h1>front</h1>"), "{first}");
+    // Two at once (one after the other in one write): both are answered, in order.
+    stream.write_all(b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\nHEAD /style.css HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    assert!(one_response(&mut stream).starts_with("HTTP/1.1 404 "));
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200 "));
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    let mut last = String::new();
+    stream.read_to_string(&mut last).unwrap();
+    assert!(last.starts_with("HTTP/1.1 200 ") && last.contains("Connection: close\r\n") && last.ends_with("<h1>front</h1>"), "{last}");
+    running.finish();
+}
+
+#[test]
+fn a_request_that_announces_a_body_closes_the_connection_so_the_body_is_never_a_request() {
+    let dir = TempDir::new("azproxy-server");
+    let running = Running::start(Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site())))), Limits::default());
+    for announced in ["Content-Length: 37", "Transfer-Encoding: chunked"] {
+        let raw = format!("GET / HTTP/1.1\r\nHost: x\r\n{announced}\r\n\r\nGET /style.css HTTP/1.1\r\nHost: x\r\n\r\n");
+        let out = talk(running.addr, raw.as_bytes());
+        assert_eq!(out.matches("HTTP/1.1 ").count(), 1, "{out}");
+        assert!(out.contains("Connection: close\r\n") && out.ends_with("<h1>front</h1>"), "{out}");
+    }
+    running.finish();
+}
+
+#[test]
+fn a_kept_connection_that_sends_nothing_more_is_closed_after_the_keep_alive_time() {
+    let dir = TempDir::new("azproxy-server");
+    let limits = Limits { read_seconds: 1, ..Limits::default() };
+    let running = Running::start(Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site())))), limits);
+    let mut stream = TcpStream::connect(running.addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    assert!(one_response(&mut stream).contains("Connection: keep-alive\r\n"));
+    let started = std::time::Instant::now();
+    let mut rest = Vec::new();
+    let _ = stream.read_to_end(&mut rest);
+    assert!(rest.is_empty() && started.elapsed() < Duration::from_secs(5), "{} bytes after {:?}", rest.len(), started.elapsed());
+    running.finish();
 }

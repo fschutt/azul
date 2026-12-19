@@ -332,7 +332,7 @@ mod https {
         let sock = TcpStream::connect(addr).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(host.to_string()).unwrap()).unwrap(), sock);
-        let _ = stream.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
+        let _ = stream.write_all(format!("GET / HTTP/1.1\r\nConnection: close\r\nHost: {host}\r\n\r\n").as_bytes());
         let mut text = Vec::new();
         let _ = stream.read_to_end(&mut text);
         (String::from_utf8_lossy(&text).into_owned(), stream.conn.peer_certificates().map(|chain| chain[0].as_ref().to_vec()).unwrap_or_default())
@@ -361,7 +361,7 @@ mod https {
         assert!(moved.starts_with("HTTP/1.1 200 ") && moved.contains("No site for this address") && !moved.contains("Location:"), "the redirect needs a Host that is a site: {moved}");
         let mut raw = TcpStream::connect(redirect).unwrap();
         raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        raw.write_all(b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
+        raw.write_all(b"GET /a HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
         let mut text = String::new();
         let _ = raw.read_to_string(&mut text);
         assert!(text.contains(&format!("Location: https://example.test:{}/a\r\n", https.port())), "{text}");
@@ -436,7 +436,7 @@ mod https {
         assert!(status.note.contains("azproxy cert --site example.test"), "{}", status.note);
         let mut raw = TcpStream::connect(started.redirect_addr.unwrap()).unwrap();
         raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        raw.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
+        raw.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
         let mut text = String::new();
         let _ = raw.read_to_string(&mut text);
         assert!(text.starts_with("HTTP/1.1 503 "), "{text}");

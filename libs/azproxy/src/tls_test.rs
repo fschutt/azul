@@ -479,7 +479,7 @@ fn fetch(addr: std::net::SocketAddr, config: Arc<ClientConfig>) -> std::io::Resu
     let sock = TcpStream::connect(addr)?;
     sock.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut stream = StreamOwned::new(ClientConnection::new(config, name()).unwrap(), sock);
-    stream.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")?;
+    stream.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n")?;
     let mut text = String::new();
     match stream.read_to_string(&mut text) {
         Ok(_) => {}
@@ -574,7 +574,7 @@ fn text_that_is_not_tls_is_refused_at_once() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut plain = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (sock, _) = listener.accept().unwrap();
-    plain.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
+    plain.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
     let error = TlsStream::accept(&config, &Certificates::new(), sock, Instant::now() + Duration::from_secs(5)).err().unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }

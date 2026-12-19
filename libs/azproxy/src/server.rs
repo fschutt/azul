@@ -394,11 +394,18 @@ impl Write for Wire {
     }
 }
 
-/// Reads the head of a request. What the client sent after the head (the start of a body) is put in `rest`.
-fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>) -> Result<Vec<u8>, HeadError> {
-    let deadline = Instant::now() + Duration::from_secs(limits.read_seconds);
-    let mut buffer: Vec<u8> = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
+/// The seconds a kept connection waits for the start of its next request.
+pub const KEEP_ALIVE_SECONDS: u64 = 5;
+/// The requests one connection carries at most; the response to the last one closes it.
+pub const MOST_REQUESTS_PER_CONNECTION: usize = 1000;
+
+/// Reads the head of a request within `seconds`. `rest` holds what the client sent after the head before (the next request of a
+/// client that sends them one after the other); it is read first, and what comes after this head is put back in it.
+fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>, seconds: u64) -> Result<Vec<u8>, HeadError> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut buffer: Vec<u8> = std::mem::take(rest);
+    buffer.reserve(1024);
+    let mut chunk = [0u8; 4096];
     let mut seen = 0usize;
     loop {
         if proxy_protocol::is_header(&buffer) {
@@ -593,44 +600,63 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         _ => Wire::Plain(stream),
     };
     let mut rest = Vec::new();
-    let head = match early {
-        Some(response) => Err(HeadError::Early(response)),
-        None => read_head(&mut wire, limits, &mut rest),
-    };
-    // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
-    if let Ok(head) = &head {
-        if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
-            crate::app::serve(&claim, head, rest, &mut wire, address, mode.is_tls(), limits.read_seconds, now);
-            wire.finish();
+    // The write timeout the socket has now, kept from one response to the next so that it is set again only when it changes.
+    let mut set = None;
+    let mut served = 0usize;
+    loop {
+        let now = if served == 0 { now } else { clock() };
+        // The first request has `read-seconds`; the next one has to start within the keep-alive time, or the connection closes.
+        let wait = if served == 0 { limits.read_seconds } else { limits.read_seconds.min(KEEP_ALIVE_SECONDS) };
+        let head = match early.take() {
+            Some(response) => Err(HeadError::Early(response)),
+            None => read_head(&mut wire, limits, &mut rest, wait),
+        };
+        // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
+        if let Ok(head) = &head {
+            if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
+                crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
+                wire.finish();
+                return;
+            }
+        }
+        let mut keep = false;
+        let (mut response, site) = match head {
+            // The client closed, or said nothing in time (after a response that kept the connection open, the normal end).
+            Err(HeadError::Gone) => return,
+            Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
+            Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
+            Err(HeadError::Early(response)) => (response, None),
+            Ok(head) => match http::parse(&head) {
+                Ok(request) => {
+                    keep = request.keep_alive && served + 1 < MOST_REQUESTS_PER_CONNECTION;
+                    let extras = http::extras(&head);
+                    let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
+                    let nobody = Nobody { check, local, client: address };
+                    match mode {
+                        Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
+                        Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
+                        Mode::Plain => plain_site(sites, &request, &visit, &nobody, now),
+                    }
+                }
+                Err(refusal) => (http::refuse(&refusal, now), None),
+            },
+        };
+        if mode.is_tls() {
+            http::add_hsts(&mut response);
+        }
+        http::set_connection(&mut response, keep);
+        let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
+        let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds), set };
+        let written = http::write_response(&mut paced, &response, site.as_deref()).and_then(|()| paced.flush());
+        set = paced.set;
+        if written.is_err() {
             return;
         }
+        if !keep {
+            break;
+        }
+        served += 1;
     }
-    let (mut response, site) = match head {
-        Err(HeadError::Gone) => return,
-        Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
-        Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
-        Err(HeadError::Early(response)) => (response, None),
-        Ok(head) => match http::parse(&head) {
-            Ok(request) => {
-                let extras = http::extras(&head);
-                let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
-                let nobody = Nobody { check, local, client: address };
-                match mode {
-                    Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
-                    Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
-                    Mode::Plain => plain_site(sites, &request, &visit, &nobody, now),
-                }
-            }
-            Err(refusal) => (http::refuse(&refusal, now), None),
-        },
-    };
-    if mode.is_tls() {
-        http::add_hsts(&mut response);
-    }
-    let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
-    let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds), set: None };
-    let _ = http::write_response(&mut paced, &response, site.as_deref());
-    let _ = wire.flush();
     wire.finish();
     // Whatever else the client sent is read and dropped for a moment, so that closing does not reset the
     // connection under an answer that is still on its way.
