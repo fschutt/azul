@@ -79,6 +79,31 @@ steps = [
   { op = "wait", ms = 1500, real = true },
 ]
 
+# The table of the sample (block 4) with its handles: the pointer over the row grip of row 2. The drag of the first column border
+# by 40 px is added with the coordinates the first render measures (the e2e ops press and release at a position only).
+[[app.scene]]
+platform = "desktop"
+name = "Table"
+key = "table"
+alt = "The itinerary table with its handles: the borders to drag, the grip of a row and the two plus buttons."
+steps = [
+  { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
+  { op = "wait", ms = 300, real = true },
+  { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Table"
+key = "table"
+alt = "The itinerary table on a phone with its handles, the grip of the second row under the finger."
+steps = [
+  { op = "click", selector = ".__azul-tab-content-toggle" },
+  { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
+  { op = "wait", ms = 300, real = true },
+  { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzSheets"
