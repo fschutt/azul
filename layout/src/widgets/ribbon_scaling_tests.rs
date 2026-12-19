@@ -607,7 +607,7 @@ fn small_shows_every_button_as_its_icon_alone_named_by_its_label() {
     for b in &buttons {
         assert!(texts(b).is_empty(), "{:?}: its icon alone", name_of(b));
     }
-    assert_eq!(texts(group), vec!["Panes"], "the caption stays");
+    assert!(texts(group).is_empty(), "a group has no caption: {:?}", texts(group));
 }
 
 #[test]

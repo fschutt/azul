@@ -304,7 +304,7 @@ fn every_control_of_azwriters_home_tab_stays_inside_its_window() {
 }
 
 /// Explorer's View tab fits a 1280 px window as AzDrive built it (its
-/// Show/hide check boxes over each other); at 600 px a group is one button.
+/// Show/hide check boxes over each other); at 400 px a group is one button.
 #[test]
 fn a_wide_window_shows_the_tab_as_built_and_a_narrow_one_collapses_groups() {
     assert_eq!(
@@ -313,7 +313,7 @@ fn a_wide_window_shows_the_tab_as_built_and_a_narrow_one_collapses_groups() {
         "at 1280 px nothing collapses"
     );
     assert!(
-        collapsed(&laid_out(explorer_view(), UiTheme::Flat, 600.0)) > 0,
-        "at 600 px a group is one button that opens it"
+        collapsed(&laid_out(explorer_view(), UiTheme::Flat, 400.0)) > 0,
+        "at 400 px a group is one button that opens it"
     );
 }
