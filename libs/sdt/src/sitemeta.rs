@@ -840,7 +840,8 @@ fn check_kind(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
                 return Err(root.fail("sdt-toml-kind", "routes", format!("kind = \"{word}\" has no folder that keeps its files: from = \"mount:NAME\" is for kind = \"wasix\"")));
             }
             if !meta.routes.deny.is_empty() || !meta.routes.preview_only.is_empty() {
-                return Err(root.fail("sdt-toml-kind", "routes", format!("deny and preview_only are for kind = \"wasix\"; a {word} site lists what to leave out in [package] exclude")));
+                let key = if meta.routes.deny.is_empty() { "preview_only" } else { "deny" };
+                return Err(root.fail("sdt-toml-kind", "routes", format!("{key} is for kind = \"wasix\"; a {word} site lists what to leave out in [package] exclude")));
             }
             if kind == Kind::Static && meta.client.is_some() {
                 return Err(refuse("client", "remove it, or set kind = \"client-run\""));

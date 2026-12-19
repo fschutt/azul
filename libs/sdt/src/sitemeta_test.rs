@@ -300,6 +300,7 @@ fn the_tables_of_the_kind_are_there_and_no_other() {
     refused(&site("", "[app_cache]\nttl = \"1m\"\n"), "sdt-toml-kind", "has no [app_cache] table");
     refused(&site("", "[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"1/s\"\n"), "sdt-toml-kind", "has no app");
     refused(&site("", "[routes]\ndeny = [\"/x\"]\n"), "sdt-toml-kind", "deny is for kind = \"wasix\"");
+    refused(&site("", "[routes]\npreview_only = [\"/x\"]\n"), "sdt-toml-kind", "preview_only is for kind = \"wasix\"");
     refused(&site("", "").replace("\"static\"", "\"client-run\""), "sdt-toml-kind", "needs a [client.app] table");
     let wasix = WORDPRESS_EXAMPLE.replace("[health]\n", "[client]\nrequires = []\n[health]\n");
     refused(&wasix, "sdt-toml-kind", "has no [client] table");
