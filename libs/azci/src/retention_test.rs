@@ -1,6 +1,6 @@
 use super::*;
 use crate::scratch::{Held, Scratch};
-use crate::job::{Spec, State};
+use crate::job::{Spec, State, Status};
 
 const MB: u64 = 1 << 20;
 
@@ -20,7 +20,20 @@ fn job(store: &Store, status: Status, bytes: usize) -> Job {
 }
 
 fn policy(keep_failed: usize, max_mb: u64) -> Policy {
-    Policy { keep_failed, max_bytes: max_mb * MB }
+    Policy { keep_failed, max_bytes: max_mb * MB, when_full: WhenFull::Evict }
+}
+
+/// A job that ended with `status` and has a log of `bytes` bytes and zero work folder.
+fn job_with_log(store: &Store, status: Status, bytes: usize, ended_ms: u64) -> Job {
+    let job = store.create(&Spec::default()).expect("a job");
+    fs::remove_dir(job.work()).expect("the empty work folder goes");
+    fs::write(job.log_path(), vec![b'x'; bytes]).expect("a log of the job");
+    job.write_state(&State { ended_ms, ..State::new(status) }).expect("its state");
+    job
+}
+
+fn has_log(job: &Job) -> bool {
+    job.log_path().is_file()
 }
 
 fn has_work(job: &Job) -> bool {
@@ -168,7 +181,7 @@ fn the_policy_reads_ci_toml_and_brings_values_into_range() {
     let store = store("policy");
     fs::create_dir_all(&store.root).expect("a folder");
     let (defaults, notes) = Policy::load(&store);
-    assert_eq!(defaults, Policy { keep_failed: 3, max_bytes: MAX_MB * MB });
+    assert_eq!(defaults, Policy { keep_failed: 3, max_bytes: MAX_MB * MB, when_full: WhenFull::Evict });
     assert!(notes.is_empty());
     fs::write(store.root.join("ci.toml"), "[jobs]\nkeep_failed = 500\nmax_mb = 100\n").expect("settings");
     let (capped, notes) = Policy::load(&store);
@@ -181,6 +194,102 @@ fn the_policy_reads_ci_toml_and_brings_values_into_range() {
 
 #[test]
 fn sizes_are_told_in_mebibytes_and_gibibytes() {
-    let one = Swept { folders: 1, bytes: 2 * MB, over: None };
+    let one = Swept { folders: 1, bytes: 2 * MB, ..Swept::default() };
     assert_eq!(one.line().as_deref(), Some("removed 1 job folder of finished runs, 2.0 MiB"));
+}
+
+#[test]
+fn over_the_maximum_the_logs_go_after_the_folders_and_a_log_that_was_read_goes_last() {
+    let store = store("logs-cap");
+    let read = job_with_log(&store, Status::Failed, 2 * MB as usize, 0);
+    read.pin();
+    let second = job_with_log(&store, Status::Passed, 2 * MB as usize, 0);
+    let third = job_with_log(&store, Status::Failed, 2 * MB as usize, 0);
+    let newest = job_with_log(&store, Status::Passed, 2 * MB as usize, 0);
+    // 8 MiB held, 5 MiB allowed: the two logs that nobody read go, the older one that a person read stays
+    let swept = sweep(&store, &policy(3, 5), now_ms());
+    assert_eq!((swept.folders, swept.logs, swept.log_bytes), (0, 2, 4 * MB));
+    assert_eq!(swept.over, Some((8 * MB, 5 * MB)));
+    assert!(has_log(&read) && has_log(&newest));
+    assert!(!has_log(&second) && !has_log(&third));
+    assert!(second.log_removed().expect("a reason").contains("over their maximum ([jobs] max_mb of ci.toml)"));
+    assert_eq!(second.state().status, Status::Passed, "the state of the job stays");
+    let line = swept.line().expect("a line");
+    assert_eq!(line, "removed 2 logs of finished jobs, 4.0 MiB; the folders of finished jobs held 8.0 MiB, the maximum is 5.0 MiB ([jobs] max_mb of ci.toml)");
+    // 4 MiB held, 3 MiB allowed: the log that a person read goes now, and the newest job keeps its log
+    let swept = sweep(&store, &policy(3, 3), now_ms());
+    assert_eq!((swept.logs, swept.log_bytes), (1, 2 * MB));
+    assert!(!has_log(&read) && has_log(&newest));
+    assert_eq!(sweep(&store, &policy(3, 1), now_ms()).logs, 0, "the newest finished job keeps its log under every maximum");
+}
+
+#[test]
+fn a_work_folder_goes_before_a_log() {
+    let store = store("folder-first");
+    let old = job(&store, Status::Passed, 3 * MB as usize);
+    fs::write(old.log_path(), vec![b'x'; MB as usize]).expect("a log");
+    let newest = job(&store, Status::Passed, 3 * MB as usize);
+    fs::write(newest.log_path(), vec![b'x'; MB as usize]).expect("a log");
+    let swept = sweep(&store, &policy(3, 6), now_ms());
+    assert_eq!((swept.folders, swept.bytes, swept.logs), (1, 3 * MB, 0), "8 MiB held, 6 MiB allowed: the folder of the older job is enough");
+    assert!(!has_work(&old) && has_log(&old) && has_work(&newest) && has_log(&newest));
+}
+
+#[test]
+fn when_full_fail_keeps_the_files_and_refuses_a_new_job() {
+    let store = store("fail");
+    let first = job(&store, Status::Passed, 3 * MB as usize);
+    let second = job(&store, Status::Passed, 3 * MB as usize);
+    let refusing = Policy { when_full: WhenFull::Fail, ..policy(3, 4) };
+    let swept = sweep(&store, &refusing, now_ms());
+    assert_eq!((swept.folders, swept.logs, swept.full), (0, 0, true));
+    assert_eq!(swept.over, Some((6 * MB, 4 * MB)));
+    assert!(has_work(&first) && has_work(&second));
+    let line = swept.line().expect("a line");
+    assert_eq!(line, "the folders of finished jobs held 6.0 MiB, the maximum is 4.0 MiB ([jobs] max_mb of ci.toml); [storage] when_full is \"fail\": a new job is refused");
+    // the gate of a new job reads ci.toml: the floor of the maximum is 512 MiB, so the kept size of a folder says 600 MiB
+    assert_eq!(admit(&store), Ok(()), "the default evicts, so a job starts");
+    fs::write(store.root.join("ci.toml"), "[jobs]\nmax_mb = 512\n[storage]\nwhen_full = \"fail\"\n").expect("settings");
+    assert_eq!(admit(&store), Ok(()), "6 MiB of 512 MiB");
+    fs::write(first.dir.join("work-bytes"), (600 * MB).to_string()).expect("a size");
+    let why = admit(&store).expect_err("a refusal");
+    assert!(why.contains("hold 603.0 MiB, the maximum is 512.0 MiB") && why.ends_with("[storage] when_full is \"fail\": the job is refused"), "{why}");
+    let jobs = store.jobs().len();
+    let why = crate::runner::prepare(&store, &Spec::default(), |_| Ok(())).expect_err("a refusal");
+    assert!(why.contains("the job is refused"), "{why}");
+    assert_eq!(store.jobs().len(), jobs, "a refused job makes no folder");
+    fs::write(store.root.join("ci.toml"), "[jobs]\nmax_mb = 512\n[storage]\nwhen_full = \"evict\"\n").expect("settings");
+    assert!(crate::runner::prepare(&store, &Spec::default(), |_| Ok(())).is_ok(), "with evict the job starts");
+}
+
+#[test]
+fn the_first_start_with_the_rules_of_the_logs_counts_an_old_log_from_that_start() {
+    const DAY: u64 = 86_400_000;
+    let store = store("first-start");
+    // a folder that holds no job yet notes its first start and sweeps nothing
+    fs::create_dir_all(&store.root).expect("a folder");
+    sweep_at_start(&store);
+    let since = store.root.join("logs-kept-since");
+    assert!(fs::read_to_string(&since).expect("the note of the first start").trim().parse::<u64>().is_ok());
+    assert!(!store.root.join(STAMP).exists());
+    // the logs of an older azci: a passed job of yesterday, a failed job of last month
+    fs::remove_file(&since).expect("the note goes");
+    let passed = job_with_log(&store, Status::Passed, 100, now_ms() - DAY);
+    let failed = job_with_log(&store, Status::Failed, 100, now_ms() - 30 * DAY);
+    sweep_at_start(&store);
+    assert!(has_log(&passed) && has_log(&failed), "the first start removes zero logs");
+    let noted: u64 = fs::read_to_string(&since).expect("the note of the first start").trim().parse().expect("a time");
+    assert!(now_ms() - noted < 60_000);
+    // eleven minutes after the first start the passed log goes
+    fs::write(&since, (now_ms() - 11 * 60_000).to_string()).expect("an older first start");
+    fs::write(store.root.join(STAMP), "0").expect("an old stamp");
+    sweep_at_start(&store);
+    assert!(!has_log(&passed) && has_log(&failed));
+    assert!(passed.log_removed().expect("a reason").contains("stays 10 minutes ([logs] passed_minutes of ci.toml)"));
+    // eight days after it the failed log goes
+    fs::write(&since, (now_ms() - 8 * DAY).to_string()).expect("an older first start");
+    fs::write(store.root.join(STAMP), "0").expect("an old stamp");
+    sweep_at_start(&store);
+    assert!(!has_log(&failed));
+    assert!(failed.log_removed().expect("a reason").contains("stays 7 days ([logs] failed_days of ci.toml)"));
 }

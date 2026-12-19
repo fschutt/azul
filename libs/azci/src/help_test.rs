@@ -514,7 +514,7 @@ static VERBS: &[(&str, &[&str])] = &[
     ("kvm", &["test", "setup", "teardown"]),
     ("workaround", &["ls", "prove"]),
     ("node", &["add", "ls", "update", "ignore-version"]),
-    ("set", &["port", "disk-max", "relay", "compiled-modules"]),
+    ("set", &["port", "disk-max", "relay", "compiled-modules", "storage-location", "storage-when-full", "logs-passed-minutes", "logs-failed-days", "logs-stream", "logs-stream-kinds", "logs-important", "logs-shorten"]),
     ("metrics", &["CODE", "--jobs"]),
     ("trace", &["record", "replay", "static"]),
     ("regress", &["run", "tools", "baseline", "list"]),

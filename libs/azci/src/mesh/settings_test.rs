@@ -150,3 +150,51 @@ fn a_node_believes_its_peers_as_they_are_only_when_its_file_says_owner() {
     assert_eq!(parse("[cache]\npeer_trust = \"owner\"\n", "ci.toml").cache_peer_trust.as_deref(), Some("owner"));
     assert_eq!(parse("[cache]\npeer_trust = \"all\"\n", "ci.toml").cache_peer_trust, None);
 }
+
+#[test]
+fn the_tables_of_the_storage_and_of_the_logs_are_read() {
+    let text = "[storage]\nlocation = \"drive:ci-logs\"\nwhen_full = \"fail\"\n[logs]\npassed_minutes = 30\nfailed_days = 14\nstream = \"failed\"\nstream_kinds = [\"runner\", \"publisher\"]\nimportant = [\"warning\", \"deprecated\"]\nshorten = 500\n";
+    let settings = parse(text, "ci.toml");
+    assert_eq!(settings.storage_location.as_deref(), Some("drive:ci-logs"));
+    assert_eq!(settings.storage_when_full, Some(WhenFull::Fail));
+    assert_eq!((settings.logs_passed_minutes, settings.logs_failed_days, settings.logs_shorten), (Some(30), Some(14), Some(500)));
+    assert_eq!(settings.logs_stream, Some(Stream::Failed));
+    assert_eq!(settings.logs_stream_kinds, Some(vec!["runner".to_string(), "publisher".to_string()]));
+    assert_eq!(settings.logs_important, vec!["warning", "deprecated"]);
+    // a file that names neither table keeps every default
+    let plain = parse("[jobs]\nkeep_failed = 1\n", "ci.toml");
+    assert_eq!((plain.storage_location, plain.storage_when_full, plain.logs_stream, plain.logs_stream_kinds), (None, None, None, None));
+    assert!(plain.logs_important.is_empty());
+    assert_eq!((WhenFull::default(), Stream::default()), (WhenFull::Evict, Stream::All));
+    assert_eq!(parse("[logs]\nshorten = 0\n", "ci.toml").logs_shorten, Some(0), "0 keeps the whole log");
+}
+
+#[test]
+fn values_of_the_storage_and_of_the_logs_out_of_range_are_ignored() {
+    let text = "[storage]\nlocation = \"ci-logs\"\nwhen_full = \"drop\"\n[logs]\npassed_minutes = 0\nfailed_days = -1\nstream = \"some\"\nstream_kinds = [\"runner\", \"tester\"]\nimportant = [\"fine\", 3]\nshorten = -5\n";
+    assert_eq!(parse(text, "ci.toml"), Settings::default());
+    assert_eq!(parse("[logs]\nstream_kinds = []\n", "ci.toml").logs_stream_kinds, None, "a list of zero classes is ignored");
+    assert_eq!(parse("[storage]\nlocation = \"\"\n", "ci.toml").storage_location, None, "an empty location is how `set storage-location off` says none");
+    assert_eq!(parse("[storage]\nlocation = \"https://example.test/logs\"\n", "ci.toml").storage_location, None);
+    // more words than the most: the first ones are used
+    let many: Vec<String> = (0..MOST_IMPORTANT_WORDS + 5).map(|n| format!("\"word{n}\"")).collect();
+    let settings = parse(&format!("[logs]\nimportant = [{}]\n", many.join(", ")), "ci.toml");
+    assert_eq!(settings.logs_important.len(), MOST_IMPORTANT_WORDS);
+    assert_eq!(settings.logs_important[0], "word0");
+}
+
+#[test]
+fn a_location_is_a_folder_of_the_drive_or_a_whole_path() {
+    assert!(is_location("drive:ci-logs") && is_location("drive:team/ci/logs"));
+    #[cfg(unix)]
+    assert!(is_location("/var/ci-logs"));
+    for bad in ["", "ci-logs", "./ci-logs", "drive:", "drive:/", "https://example.test/x", "/var/ci\"logs", "/var/ci\\logs", "/var/ci\nlogs"] {
+        assert!(!is_location(bad), "{bad:?}");
+    }
+    assert!(!is_location(&format!("/{}", "x".repeat(LONGEST_LOCATION))));
+    assert!(is_important_word("warning") && is_important_word("two words") && is_important_word("E0308"));
+    for bad in ["", "a\"b", "a\\b", "tab\there"] {
+        assert!(!is_important_word(bad), "{bad:?}");
+    }
+    assert!(!is_important_word(&"x".repeat(LONGEST_IMPORTANT_WORD + 1)));
+}

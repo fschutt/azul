@@ -11,6 +11,9 @@
 //!                      steps    of a workflow job (`azci job`): one line for each step, added when the step ends (`follow.rs`)
 //!                      log      stdout and stderr
 //!                      log.times  how long the log was, once a second: `<bytes> <ms>` (`logs --since`, `logs --timestamps`)
+//!                      pinned   a person read the log: it stays past its time (`log_keep.rs`)
+//!                      log-stored  the storage location holds the log: `<bytes> <ms>`
+//!                      log-removed  why the log is gone from this folder
 //!                      trace    Wasmer's syscall log, of a speculative step until it is read
 //!                      work/    the checkout, mounted at /work
 //! ```
@@ -514,6 +517,41 @@ impl Job {
 
     pub fn log_path(&self) -> PathBuf {
         self.dir.join("log")
+    }
+
+    /// The size of the log, in bytes; 0 when the folder holds none.
+    pub fn log_bytes(&self) -> u64 {
+        fs::metadata(self.log_path()).map_or(0, |m| m.len())
+    }
+
+    /// Notes that a person read the log: a pinned log stays past the time of `[logs]`. The first note stays.
+    pub fn pin(&self) {
+        let note = self.dir.join("pinned");
+        if !note.exists() {
+            let _ = crate::private::write(&note, now_ms().to_string());
+        }
+    }
+
+    /// Whether a person read the log.
+    pub fn pinned(&self) -> bool {
+        self.dir.join("pinned").exists()
+    }
+
+    /// Removes the log and its time notes and says why in the file `log-removed`; `spec` and `state` stay, so that `status` still
+    /// answers.
+    pub fn remove_log(&self, why: &str) -> io::Result<()> {
+        fs::remove_file(self.log_path())?;
+        let _ = fs::remove_file(self.marks_path());
+        crate::private::write(&self.dir.join("log-removed"), format!("{why}\n"))
+    }
+
+    /// Why the log is gone, when `remove_log` took it and none came back since.
+    pub fn log_removed(&self) -> Option<String> {
+        if self.log_path().exists() {
+            return None;
+        }
+        let why = fs::read_to_string(self.dir.join("log-removed")).ok()?;
+        Some(why.trim().to_string())
     }
 
     pub fn trace_path(&self) -> PathBuf {

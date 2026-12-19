@@ -84,12 +84,14 @@ struct Fake {
     told: Vec<(usize, &'static str)>,
     /// What ended a failing run that gives a signal or a limit instead of an exit code: its text.
     stop: Option<String>,
+    /// The job of the store that holds the whole log of a failing run.
+    log: Option<Code>,
 }
 
 impl Fake {
     fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
         let held = scratch(name);
-        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None }
+        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None, log: None }
     }
 }
 
@@ -106,8 +108,8 @@ impl Exec for Fake {
         self.commands.push(command.to_string());
         let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
         match (&self.stop, exit) {
-            (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped.clone()), ms: 1500, tail }),
-            _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail }),
+            (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped.clone()), ms: 1500, tail, log: self.log }),
+            _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail, log: self.log.filter(|_| exit != 0) }),
         }
     }
 
@@ -750,7 +752,7 @@ fn plan_for_cache(root: &Path) -> (Workflow, Plan) {
 }
 
 fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, options: &Options) -> Report {
-    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None, log: None };
     run(plan, job_of(workflow, job), &ready::uploads(workflow), &mut exec, options, &[])
 }
 
@@ -804,7 +806,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
-    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None, log: None };
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].state, StepState::Failed);
@@ -1120,4 +1122,52 @@ fn native_runs_only_where_the_environment_of_the_process_says_ci_runner() {
     let job = crate::job::Spec { variables: vec![("GITHUB_ACTIONS".to_string(), "true".to_string())], ..crate::job::Spec::default() };
     assert!(job.variables.iter().any(|(k, v)| k == "GITHUB_ACTIONS" && v == "true"));
     assert!(native_gate(&env(&[])).is_err());
+}
+
+const ONE_HARD_STEP: &str = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: hard
+        run: exit 2
+";
+
+#[test]
+fn the_reason_of_a_failed_step_names_the_job_that_holds_its_whole_log() {
+    let workflow = of(ONE_HARD_STEP);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    let code = Code::from_value(77).expect("a code");
+    let mut exec = Fake::new("reason-log", Place::Native, vec![(2, vec!["boom".to_string()])]);
+    exec.log = Some(code);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    let reason = &report.steps[0].reason;
+    assert!(reason.starts_with("exit 2: ") && reason.ends_with(&format!("; the whole log: azci logs {code}")), "{reason}");
+    // a step whose log is in no job of the store keeps the reason it had
+    let mut exec = Fake::new("reason-plain", Place::Native, vec![(2, vec!["boom".to_string()])]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert!(report.steps[0].reason.starts_with("exit 2: ") && !report.steps[0].reason.contains("azci logs"), "{}", report.steps[0].reason);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_log_of_a_native_step_that_failed_is_a_job_of_the_store_and_a_step_that_passed_makes_none() {
+    let work = scratch("native-log");
+    fs::create_dir_all(work.join(WORK)).unwrap();
+    let store = Store { root: work.join("store") };
+    let mut exec = NativeExec::new(work.to_path_buf()).with_logs(store.clone());
+    let ran = exec.run("echo one; echo two >&2; exit 3", 60).unwrap();
+    assert_eq!(ran.exit, Some(3));
+    let code = ran.log.expect("the code of the job that holds the log");
+    let job = store.job(code).unwrap();
+    assert_eq!(fs::read_to_string(job.log_path()).unwrap(), "one\ntwo\n");
+    let state = job.state();
+    assert_eq!((state.status, state.exit), (Status::Failed, Some(3)));
+    assert!(!work.join(WORK).join("log.1").exists(), "the file of the step goes once the job holds the log");
+    let ran = exec.run("echo fine", 60).unwrap();
+    assert_eq!((ran.exit, ran.log), (Some(0), None));
+    assert_eq!(store.jobs().len(), 1);
+    // without a store the step runs as before
+    let mut plain = NativeExec::new(work.to_path_buf());
+    assert_eq!(plain.run("exit 4", 60).unwrap().log, None);
 }

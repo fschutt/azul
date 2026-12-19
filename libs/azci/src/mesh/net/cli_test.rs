@@ -71,3 +71,56 @@ fn a_machine_of_a_view_shows_what_it_answered_about_the_device() {
     assert!(kvm_word(&older).starts_with("kvm unknown"), "{}", kvm_word(&older));
     assert!(kvm_word(&json!({"kvm": false})).contains("it gave no reason"));
 }
+
+#[test]
+fn set_writes_the_keys_of_the_storage_and_of_the_logs_and_refuses_a_value_out_of_range() {
+    let store = store("set-logs");
+    for line in [
+        "storage-location drive:ci-logs",
+        "storage-when-full fail",
+        "logs-passed-minutes 30",
+        "logs-failed-days 14",
+        "logs-stream failed",
+        "logs-stream-kinds builder,runner",
+        "logs-important warning,deprecated",
+        "logs-shorten 500",
+    ] {
+        assert_eq!(command(&store, "set", &words(line)), Ok(0), "{line}");
+    }
+    let read = settings::load(&store);
+    assert_eq!(read.storage_location.as_deref(), Some("drive:ci-logs"));
+    assert_eq!(read.storage_when_full, Some(settings::WhenFull::Fail));
+    assert_eq!((read.logs_passed_minutes, read.logs_failed_days, read.logs_shorten), (Some(30), Some(14), Some(500)));
+    assert_eq!(read.logs_stream, Some(settings::Stream::Failed));
+    assert_eq!(read.logs_stream_kinds, Some(vec!["builder".to_string(), "runner".to_string()]));
+    assert_eq!(read.logs_important, vec!["warning", "deprecated"]);
+    // what status shows in JSON is what is in use
+    let kept = storage_json(&store);
+    assert_eq!(kept["storage"], json!({"location": "drive:ci-logs", "when_full": "fail"}));
+    assert_eq!(kept["logs"], json!({"passed_minutes": 30, "failed_days": 14, "stream": "failed", "stream_kinds": ["builder", "runner"], "important": ["error", "FAILED", "panicked", "warning", "deprecated"], "shorten": 500}));
+    // off takes the location and the added words away
+    assert_eq!(command(&store, "set", &words("storage-location off")), Ok(0));
+    assert_eq!(command(&store, "set", &words("logs-important off")), Ok(0));
+    assert_eq!(command(&store, "set", &words("logs-stream none --json")), Ok(0));
+    let read = settings::load(&store);
+    assert_eq!((read.storage_location, read.logs_stream), (None, Some(settings::Stream::None)));
+    assert!(read.logs_important.is_empty());
+    assert_eq!(storage_json(&store)["logs"]["important"], json!(["error", "FAILED", "panicked"]), "the three built-in words stay");
+    for (line, said) in [
+        ("storage-location ci-logs", "a storage location is drive:FOLDER, the whole path of a folder, or `off`"),
+        ("storage-when-full drop", "storage-when-full is evict or fail"),
+        ("logs-passed-minutes 0", "logs-passed-minutes is a whole number from 1 to 5256000"),
+        ("logs-failed-days 3651", "logs-failed-days is a whole number from 1 to 3650"),
+        ("logs-failed-days soon", "logs-failed-days is a whole number from 1 to 3650"),
+        ("logs-stream some", "logs-stream is all, failed or none"),
+        ("logs-stream-kinds runner,tester", "logs-stream-kinds is a list of generator, builder, runner and publisher"),
+        ("logs-important a\\b", "logs-important is a list of at most 32 words"),
+        ("logs-shorten 1000001", "logs-shorten is a whole number from 0 to 1000000"),
+    ] {
+        let why = command(&store, "set", &words(line)).unwrap_err();
+        assert!(why.contains(said), "{line}: {why}");
+    }
+    assert_eq!(settings::load(&store).logs_failed_days, Some(14), "a refused value leaves the file as it was");
+    let help = crate::help::text_of("set");
+    assert!(help.contains("azci set storage-location LOCATION") && help.contains("azci set logs-shorten N"), "{help}");
+}

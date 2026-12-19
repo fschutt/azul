@@ -62,6 +62,7 @@ mod plan;
 mod job;
 mod job_run;
 mod logs;
+mod log_keep;
 mod lanes;
 #[cfg(feature = "lan")]
 mod lan;
