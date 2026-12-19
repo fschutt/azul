@@ -383,6 +383,18 @@ fn base(status: u16, now: u64) -> Response {
     Response { status, headers, extra: Vec::new(), body: Body::None, send_body: true }
 }
 
+/// A small HTML page that the proxy itself writes (no script, nothing of a site), not kept by a cache.
+#[must_use]
+pub fn html(status: u16, bytes: Vec<u8>, now: u64) -> Response {
+    let mut response = base(status, now);
+    response.headers.push(("Content-Type", "text/html; charset=utf-8".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
+    response.headers.push(("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'".to_string()));
+    response.body = Body::Bytes(bytes);
+    response
+}
+
 /// A short plain-text answer.
 #[must_use]
 pub fn plain(status: u16, text: &str, now: u64) -> Response {

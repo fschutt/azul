@@ -358,7 +358,7 @@ mod https {
         assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Strict-Transport-Security"), "{answer}");
         assert_eq!(leaf, first.leaf_der);
         let moved = get(redirect, "/a");
-        assert!(moved.starts_with("HTTP/1.1 421 "), "the redirect needs a Host that is a site: {moved}");
+        assert!(moved.starts_with("HTTP/1.1 200 ") && moved.contains("No site for this address") && !moved.contains("Location:"), "the redirect needs a Host that is a site: {moved}");
         let mut raw = TcpStream::connect(redirect).unwrap();
         raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         raw.write_all(b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();

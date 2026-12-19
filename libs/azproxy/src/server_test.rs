@@ -445,12 +445,18 @@ mod https {
         assert!(!moved.contains("Strict-Transport-Security"), "HSTS is for the HTTPS answers only");
         assert!(talk(running.addr, b"GET / HTTP/1.1\r\nHost: shop.pages.test\r\n\r\n").contains("Location: https://shop.pages.test:8443/\r\n"));
         // A name the certificate covers that is no site of this proxy is not served either.
-        for host in ["Host: evil.test", "Host: a.b.pages.test", "Host: blog.pages.test", "Host: 203.0.113.9", "Host: [::1]"] {
-            let answer = talk(running.addr, format!("GET / HTTP/1.1\r\n{host}\r\n\r\n").as_bytes());
+        for host in ["evil.test", "a.b.pages.test", "blog.pages.test"] {
+            let answer = talk(running.addr, format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
             assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("Location:"), "{host}: {answer}");
+            assert!(answer.contains(&format!("<h1>No site for {host} on this server</h1>")) && answer.contains("azproxy deploy --site"), "{host}: {answer}");
+            assert!(!answer.contains("example.test") && !answer.contains("shop.pages.test"), "no site of this server is named: {answer}");
         }
-        let none = talk(running.addr, b"GET / HTTP/1.0\r\n\r\n");
-        assert!(none.starts_with("HTTP/1.1 421 "), "{none}");
+        // The bare address of the server, or no Host at all: the page, 200, without a lookup and without a site name.
+        for raw in [&b"GET / HTTP/1.1\r\nHost: 203.0.113.9\r\n\r\n"[..], b"GET / HTTP/1.1\r\nHost: [::1]\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
+            let answer = talk(running.addr, raw);
+            assert!(answer.starts_with("HTTP/1.1 200 ") && answer.contains("No site for this address on this server") && !answer.contains("Location:"), "{answer}");
+            assert!(!answer.contains("example.test") && !answer.contains("Self-check"), "{answer}");
+        }
         let head = talk(running.addr, b"HEAD /x HTTP/1.1\r\nHost: example.test\r\n\r\n");
         assert!(head.starts_with("HTTP/1.1 308 ") && head.ends_with("\r\n\r\n"), "{head}");
         assert!(talk(running.addr, b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n").starts_with("HTTP/1.1 405 "));
@@ -610,9 +616,9 @@ mod https {
         assert_eq!(leaf, a.leaf_der, "the connection has the certificate of a.test");
         assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site B") && !answer.contains("site A"), "{answer}");
         let (answer, _) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
-        assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A") && answer.contains("a.test is served here, on a connection of its own"), "{answer}");
         let (answer, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: nobody.test\r\n\r\n").unwrap();
-        assert!(answer.starts_with("HTTP/1.1 421 "), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 421 ") && answer.contains("Content-Type: text/plain") && answer.contains("No site for nobody.test on this server") && answer.contains("  azproxy deploy --site nobody.test") && !answer.contains("b.test"), "{answer}");
         let (own, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\n\r\n").unwrap();
         assert!(own.ends_with("<h1>site A</h1>"), "a request with no Host is for the site of the handshake: {own}");
         running.finish();
@@ -656,9 +662,11 @@ fn on_the_plain_listener_the_host_names_the_site_and_a_lone_site_answers_every_h
     let two = Running::start_sites(sites_with(&[("a.test", page_a), ("b.test", page_b)]), Limits::default());
     assert!(talk(two.addr, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").ends_with("<h1>site A</h1>"));
     assert!(talk(two.addr, b"GET / HTTP/1.1\r\nHost: B.test:8080\r\n\r\n").ends_with("<h1>site B</h1>"));
-    for raw in [&b"GET / HTTP/1.1\r\nHost: c.test\r\n\r\n"[..], b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
+    let answer = talk(two.addr, b"GET / HTTP/1.1\r\nHost: c.test\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A") && !answer.contains("site B") && !answer.contains("a.test"), "{answer}");
+    for raw in [&b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"[..], b"GET / HTTP/1.0\r\n\r\n"] {
         let answer = talk(two.addr, raw);
-        assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A") && !answer.contains("site B"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 200 ") && answer.contains("No site for this address") && !answer.contains("site A") && !answer.contains("a.test"), "{answer}");
     }
     two.finish();
     let none = Running::start_sites(Arc::new(Sites::new()), Limits::default());

@@ -93,6 +93,7 @@ pub mod strict;
 pub mod sync;
 pub mod tls;
 pub mod unit;
+pub mod unknown;
 
 #[cfg(test)]
 #[path = "ca_test.rs"]

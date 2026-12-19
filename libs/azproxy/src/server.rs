@@ -163,6 +163,8 @@ pub struct Server {
     /// The refused connections whose rest of a request is still being read and thrown away.
     draining: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
+    /// The self-check of the page for a host that no site here serves ([`crate::unknown`]).
+    host_check: Arc<crate::unknown::HostCheck>,
 }
 
 /// How many refused connections are read to their end at once.
@@ -424,7 +426,7 @@ fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>) -> Result<Vec
 
 /// The answer of the redirect listener to a request that was understood: a 308 for the host of a site that has a
 /// certificate that names it, a 503 for a site that has none yet, a 421 for every other host.
-fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, lists: Option<&Path>, request: &http::Request, now: u64) -> http::Response {
+fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, lists: Option<&Path>, request: &http::Request, nobody: &Nobody<'_>, now: u64) -> http::Response {
     // The signed proxy list of a network, for the peers of this server: the same text for any host (it is checked by its signature).
     if let (Some(root), http::Method::Get) = (lists, request.method) {
         if let Some(found) = crate::proxylist::answer(root, &request.path) {
@@ -442,7 +444,7 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
         }
     }
     let Some(host) = request.host.as_deref().filter(|host| sites.get(host).is_some()) else {
-        return http::plain(421, "this host is not served here", now);
+        return nobody.page(request.host.as_deref(), now);
     };
     if certificates.get(host).is_some_and(|loaded| loaded.names_host(host)) {
         http::redirect_to_https(host, https_port, request, now)
@@ -490,25 +492,52 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
 }
 
 /// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
-fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
         Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
-        Route::Foreign => (http::plain(421, "this host is not served here", now), None),
+        Route::Foreign => (nobody.page(request.host.as_deref(), now), None),
+    }
+}
+
+/// What the answer for a host that no site here serves needs: the self-check, the addresses of the connection, how it came in.
+struct Nobody<'a> {
+    check: &'a crate::unknown::HostCheck,
+    local: Option<SocketAddr>,
+    client: Option<IpAddr>,
+}
+
+impl Nobody<'_> {
+    fn asked<'h>(&self, host: Option<&'h str>, reached: crate::unknown::Reached, now: u64) -> crate::unknown::Asked<'h> {
+        crate::unknown::Asked { host, reached, local: self.local.map(|address| address.ip()), client: self.client, now }
+    }
+
+    /// The page over plain HTTP.
+    fn page(&self, host: Option<&str>, now: u64) -> http::Response {
+        let port = self.local.map_or(0, |address| address.port());
+        crate::unknown::page(self.check, &self.asked(host, crate::unknown::Reached::Plain(port), now))
+    }
+
+    /// The 421 over HTTPS.
+    fn tls(&self, host: Option<&str>, sni_matched: bool, now: u64) -> http::Response {
+        crate::unknown::tls_text(&self.asked(host, crate::unknown::Reached::Tls { sni_matched }, now))
     }
 }
 
 /// The answer on HTTPS: the site of the name the handshake used, if the `Host` of the request is that name.
-fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     let Some(name) = server_name else {
-        return (http::plain(421, "this host is not served here", now), None);
+        return (nobody.tls(request.host.as_deref(), false, now), None);
     };
-    if request.host.as_deref().is_some_and(|host| host != name) {
-        return (http::plain(421, "this host is not served on this connection: the certificate is for another name", now), None);
+    if let Some(host) = request.host.as_deref().filter(|host| *host != name) {
+        if sites.get(host).is_some() {
+            return (http::plain(421, &format!("{host} is served here, on a connection of its own: this connection was made for {name} (the name of the handshake, SNI), and its certificate is for that name"), now), None);
+        }
+        return (nobody.tls(Some(host), false, now), None);
     }
     match sites.get(name) {
         Some(shared) => from_site(&shared, request, visit, now),
-        None => (http::plain(421, "this host is not served here", now), None),
+        None => (nobody.tls(Some(name), true, now), None),
     }
 }
 
@@ -531,9 +560,10 @@ fn behind_balancer(stream: &TcpStream, counts: &Arc<AddressCounts>, limits: &Lim
 
 /// Answers one connection. `behind` is the count of the addresses of this listener when the connection comes from a balancer
 /// (`proxy-from`): it starts with a PROXY header, which is read here, and the address in it is counted here.
-fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock, behind: Option<&Arc<AddressCounts>>) {
+fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock, behind: Option<&Arc<AddressCounts>>, check: &crate::unknown::HostCheck) {
     let _ = stream.set_nodelay(true);
     let mut address = stream.peer_addr().ok().map(|peer| peer.ip());
+    let local = stream.local_addr().ok();
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
     let mut early = None;
@@ -580,10 +610,11 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
             Ok(request) => {
                 let extras = http::extras(&head);
                 let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
+                let nobody = Nobody { check, local, client: address };
                 match mode {
-                    Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, now), None),
-                    Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, now),
-                    Mode::Plain => plain_site(sites, &request, &visit, now),
+                    Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
+                    Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
+                    Mode::Plain => plain_site(sites, &request, &visit, &nobody, now),
                 }
             }
             Err(refusal) => (http::refuse(&refusal, now), None),
@@ -653,7 +684,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), host_check: Arc::default() })
     }
 
     /// Names the addresses of the balancers in front of this listener (`proxy-from`). A connection from one of them starts with a
@@ -661,6 +692,14 @@ impl Server {
     #[must_use]
     pub fn with_trusted(mut self, trusted: Trusted) -> Server {
         self.trusted = trusted;
+        self
+    }
+
+    /// Shares the self-check of the page for an unknown host with the other listeners of the proxy (one cache, one count per client),
+    /// or gives a test its own lookup.
+    #[must_use]
+    pub fn with_host_check(mut self, check: Arc<crate::unknown::HostCheck>) -> Server {
+        self.host_check = check;
         self
     }
 
@@ -753,11 +792,11 @@ impl Server {
                 },
                 _ => None,
             };
-            let (mode, sites, limits, clock) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock));
+            let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
             let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
                 let _slot = slot;
                 let _own = own;
-                answer(stream, &mode, &sites, &limits, &clock, behind.as_ref());
+                answer(stream, &mode, &sites, &limits, &clock, behind.as_ref(), &check);
             });
         }
     }
