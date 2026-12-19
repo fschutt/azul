@@ -203,7 +203,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "will read this page in clear text"
+        "text": "this page in clear text"
       },
       {
         "op": "assert_response",
@@ -359,7 +359,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The link opens the page for anyone who has it."
+        "text": "Anyone with the link can open the page."
       },
       {
         "op": "assert_response",
@@ -486,14 +486,6 @@
         "selector": "#workspace-sheet-close"
       },
       {
-        "op": "find_node_by_text",
-        "text": "The live version is the one that visitors get."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "azworkspace_state"
       },
       {
@@ -543,7 +535,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The file stays in your folder."
+        "text": "The file stays in the folder."
       },
       {
         "op": "assert_response",

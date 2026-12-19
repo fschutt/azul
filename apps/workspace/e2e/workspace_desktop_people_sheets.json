@@ -325,7 +325,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "A group can make a rule stricter, never looser."
+        "text": "A rule here is looser than the group above allows."
       },
       {
         "op": "assert_response",

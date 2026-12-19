@@ -259,7 +259,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "No page yet. Copy a .sdt file into ~/.azlin/pages and add it with the button above."
+        "text": "No page yet. Copy a .sdt file into ~/.azlin/pages, then add it."
       },
       {
         "op": "assert_response",

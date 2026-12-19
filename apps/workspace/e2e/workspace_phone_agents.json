@@ -119,7 +119,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Waiting for you"
+        "text": "Awaiting confirmation"
       },
       {
         "op": "assert_response",

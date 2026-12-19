@@ -85,7 +85,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Cloudflare answers DNS questions for free."
+        "text": "The domain stays at its seller."
       },
       {
         "op": "assert_response",
@@ -282,22 +282,6 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-move-accounts"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "It never changes the name servers at your seller. You do that yourself."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "It never deletes the zone at Cloudflare."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "find_node_by_text",

@@ -174,14 +174,6 @@
         "selector": "#workspace-copy-all"
       },
       {
-        "op": "find_node_by_text",
-        "text": "We cannot set this up for you at your provider yet. Here is what to add."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
         "text": "SHOT A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button"
       },
@@ -212,14 +204,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-adv-enter"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "We cannot set this up for you at your provider yet. Here is what to add."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "print",

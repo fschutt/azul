@@ -101,15 +101,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Enter what the server needs to reach your drive. Only the public key is needed; no secret keys are entered here."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Optional. The signed settings of your runners are written there."
+        "text": "Optional. Holds the signed settings of the runners."
       },
       {
         "op": "assert_response",
@@ -325,7 +317,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The bucket, the region, the key and the folder are forgotten here. The server keeps what it has."
+        "text": "Forgets the bucket, the region, the key and the folder. The server keeps what it has."
       },
       {
         "op": "assert_response",

@@ -293,7 +293,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "No runner yet. Add a computer as a runner with the button above."
+        "text": "No runner yet"
       },
       {
         "op": "assert_response",

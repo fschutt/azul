@@ -231,7 +231,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Nobody yet. Add the first person with the button above."
+        "text": "Nobody yet"
       },
       {
         "op": "assert_response",

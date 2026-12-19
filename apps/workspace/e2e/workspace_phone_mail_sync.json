@@ -87,7 +87,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your mail stays on your server only."
+        "text": "Mail is on the server only."
       },
       {
         "op": "assert_response",
@@ -247,7 +247,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Delete the copy on the server after it is safe in your storage"
+        "text": "Delete mail from the server once it is in storage"
       },
       {
         "op": "assert_response",

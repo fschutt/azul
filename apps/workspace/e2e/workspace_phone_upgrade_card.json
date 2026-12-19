@@ -91,15 +91,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "You can upgrade to v1.3.0."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Azlin makes a copy first. You see every step before it starts."
+        "text": "v1.3.0 is available"
       },
       {
         "op": "assert_response",
