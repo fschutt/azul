@@ -1534,6 +1534,18 @@
       "build": ["bash \"$AZCI_TOOLS_DIR/flex-wasix/build.sh\""],
       "binary": "_dest/flex/bin/flex",
       "smoke": {"run_as": "flex", "args": ["--version"], "expect": "flex 2.6.4"}
+    },
+    {
+      "name": "wasix-php",
+      "version": "8.3.2102",
+      "license": "PHP-3.01",
+      "needed_by": "PHP projects with SQLite, such as WordPress with the SQLite Database Integration plugin: the php/php-64 8.3.2102 package of the store traps with \"uninitialized element\" on every SQLite temp file on disk. Why: SQLite 3.48 fchmod NULL slot, fixed upstream in 3.51.0 check-in 4a27581f14 (wasix-org/php issue 22). libs/azci-tools/php/build.sh unpacks the pinned registry webc, points that slot (aSyscall[14]) at a function (i32, i32) -> i32 that returns 0 (php/patch_fchmod.py, 4 bytes of data) and packs it again with fixed file times",
+      "get": "build",
+      "source": {"url": "https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc", "sha256": "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407", "unpack": false},
+      "build": ["bash \"$AZCI_TOOLS_DIR/php/build.sh\" f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc"],
+      "binary": "php.webc",
+      "commands": ["php"],
+      "smoke": {"entrypoint": "php", "args": ["/src/libs/azci-tools/php/repro.php"], "expect": "done", "mount_source": true}
     }
   ]
 }

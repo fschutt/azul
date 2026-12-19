@@ -514,6 +514,12 @@ def unpack_sources(t, work):
     """The pinned "source" archive and the "deps" next to it, unpacked in work; returns their folders, the source first."""
     folders = []
     for s in [t["source"], *t.get("deps", [])]:
+        if s.get("unpack") is False:  # a file that the build lines read as it is (a ready package that they patch): its own folder
+            folder = work / "file"
+            folder.mkdir(exist_ok=True)
+            download(s["url"], folder / s["url"].rsplit("/", 1)[1], s["sha256"])
+            folders.append(folder)
+            continue
         archive = download(s["url"], work / s["url"].rsplit("/", 1)[1], s["sha256"])
         with tarfile.open(archive) as tar:
             top = next(n for n in tar.getnames() if n.strip("./"))  # the folder the archive unpacks to
@@ -562,7 +568,8 @@ def build_c(t):
     apply_patches(t, folders[0])
     env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE))
     run_build_lines(t, folders[0], env)
-    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+    suffix = ".webc" if t["binary"].endswith(".webc") else ".wasm"  # a patched package stays a package
+    path = OUT / "files" / f"{t['name']}-{t['version']}{suffix}"
     shutil.copyfile(folders[0] / t["binary"], path)
     return path
 
