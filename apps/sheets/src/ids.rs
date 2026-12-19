@@ -20,8 +20,11 @@ pub const SHEET_RENAME: AzString = AzString::from_const_str("__azsheets_sheet-re
 pub const SIDE_PANEL: AzString = AzString::from_const_str("__azsheets_side-panel");
 /// The Find field.
 pub const FIND: AzString = AzString::from_const_str("__azsheets_find");
-/// The backstage's pane.
-pub const BACKSTAGE_PANE: AzString = AzString::from_const_str("__azsheets_backstage-pane");
+/// One page of the File pages (`backstage_page`): `__azsheets_backstage-info`, `__azsheets_backstage-save-as`, ...
+#[must_use]
+pub fn backstage_page(name: &str) -> AzString {
+    AzString::from(format!("__azsheets_backstage-{}", name.to_lowercase().replace(' ', "-")))
+}
 /// Backstage > New > Blank workbook.
 pub const NEW_BLANK: AzString = AzString::from_const_str("__azsheets_new-blank");
 /// Backstage > New > the sample.

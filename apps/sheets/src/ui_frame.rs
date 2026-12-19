@@ -40,7 +40,8 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
     let shell = Shell::new(info, ui_sidebar::sidebar(s, app, info), phone);
     let header = crate::ribbon(s, app, &shell.strip);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
-    let body = crate::workbook_body(s, app);
+    // FILE shows its pages in place of the grid, under the same strip and tab pills
+    let body = if crate::backstage_shown(s) { crate::backstage(s, app, phone) } else { crate::workbook_body(s, app) };
     // No status line: the sheets are in the sidebar and the zoom is in the View tab. What the app has to say (a search without
     // a hit, an error, a workbook that is loading) is said in a bar that exists only while there is something to say.
     let footer = if crate::has_to_say(s) {

@@ -1,7 +1,7 @@
-//! AzSheets: a spreadsheet on the public azul API - Excel 2010's window on
-//! the DocumentShell: the title row, the ribbon (FILE opens the backstage:
-//! New / Open / Save / Save As / Export; HOME, INSERT, FORMULAS, DATA,
-//! VIEW), the formula bar (the name box, fx and the cell's formula with
+//! AzSheets: a spreadsheet on the public azul API: the ribbon (FILE opens
+//! the File pages inside the frame, in place of the grid: Info / New / Open /
+//! Save / Save As / Export / Close / Options / About; HOME, INSERT,
+//! FORMULAS, DATA, VIEW), the formula bar (the name box, fx and the cell's formula with
 //! function autocomplete) and the CellGrid widget. The sheets are in the
 //! sidebar (a pen on each row opens its quick actions); the only footer is
 //! a thin message bar that exists while the app has something to say.
@@ -81,7 +81,7 @@ use std::{
 
 use azul::{
     callbacks::{
-        BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType,
+        ButtonOnClickCallbackType,
         CellGridDataSourceCallbackType, CellGridOnEventCallbackType,
         CellGridStyleSourceCallbackType, RibbonOnTabClickCallbackType,
         CloseGuardOnEventCallbackType,
@@ -93,11 +93,11 @@ use azul::{
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
     pdf::Pdf,
     prelude::*,
-    shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
+    shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
-    vec::{BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, StringVec},
+    vec::{CellGridRangeVec, CellGridSizeVec, StringVec},
     widgets::{
-        AboutDialog, Backstage, BackstageNavItem, Button, CellGrid, CellGridCell,
+        AboutDialog, Button, CellGrid, CellGridCell,
         CloseGuardEvent, CloseGuardEventKind,
         CellGridCellKind, CellGridCellRef, CellGridCellStyle, CellGridEditMode, CellGridEvent,
         CellGridEventKind, CellGridHorizontalAlign, CellGridRange, CellGridSize,
@@ -105,10 +105,11 @@ use azul::{
         RibbonGroup, RibbonItem, RibbonTab, StatusBar,
         FindReplaceDialog, SidebarState, StandardDialogEvent, StandardDialogEventKind, StatusBarSegment,
         TextInput, TextInputState,
-        TextInputValid, Titlebar,
+        TextInputValid,
     },
 };
 use azul_appkit::{
+    pages_view::{pages_view, Page},
     home_band::{Binding, HomeBand, Row},
     job::{Board, JobId, Outcome, Stop, Token},
     job_ui,
@@ -2461,7 +2462,8 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
         data.with_icon("table_chart"),
         view.with_icon("visibility"),
     ];
-    let active = s.ribbon_tab.min(tabs.len() - 1);
+    // FILE is the selected pill while the File pages are on screen
+    let active = if backstage_shown(s) { 0 } else { s.ribbon_tab.min(tabs.len() - 1) };
     shell::dress_ribbon(
         Ribbon::create(tabs)
             .with_active_tab(active)
@@ -2807,18 +2809,55 @@ struct OpenRef {
     index: usize,
 }
 
-fn backstage(s: &AppState, app: &RefAny) -> Dom {
-    let items: Vec<BackstageNavItem> = BACKSTAGE_ITEMS
+/// A row of the File pages, clicked: its page opens (Options: the kit's settings).
+struct NavRef {
+    app: RefAny,
+    index: usize,
+}
+
+/// The File pages inside the frame (`azul_appkit::pages_view`): on a desktop the list of pages at the left and the selected page beside it,
+/// on a phone every page under its heading in one scroll. The kit's settings are the Options page while they are open.
+pub(crate) fn backstage(s: &AppState, app: &RefAny, phone: bool) -> Dom {
+    let pages: Vec<Page> = BACKSTAGE_ITEMS
         .iter()
-        .map(|name| {
-            let item = BackstageNavItem::create(AzString::from(backstage_word(name)));
+        .enumerate()
+        .map(|(index, name)| {
+            let page = Page::create(
+                &backstage_word(name),
+                BACKSTAGE_ICONS[index],
+                backstage_page(s, app, name),
+                RefAny::new(NavRef { app: app.clone(), index }),
+                on_nav_row as ButtonOnClickCallbackType,
+            );
             if *name == "Options" {
-                item.with_gap_before()
+                page.with_gap_before()
             } else {
-                item
+                page
             }
         })
         .collect();
+    pages_view(pages, backstage_row(s), phone)
+}
+
+/// The row of the File pages that is selected: Options while the kit's settings are open, else the page the person chose.
+pub(crate) fn backstage_row(s: &AppState) -> usize {
+    if s.kit.as_ref().is_some_and(kit::settings_open) {
+        OPTIONS_PANE
+    } else {
+        s.backstage_pane.min(BACKSTAGE_ITEMS.len() - 1)
+    }
+}
+
+/// Whether the File pages are on screen (in place of the grid): the person chose one, or the kit's settings are open.
+pub(crate) fn backstage_shown(s: &AppState) -> bool {
+    s.screen == Screen::Backstage || s.kit.as_ref().is_some_and(kit::settings_open)
+}
+
+/// The glyphs of the rows of [`BACKSTAGE_ITEMS`], in their order.
+static BACKSTAGE_ICONS: [&str; 9] = ["info", "note_add", "folder_open", "save", "save_as", "ios_share", "close", "settings", "help"];
+
+/// One page of the File pages: its content under the list (desktop) or under its heading (phone).
+fn backstage_page(s: &AppState, app: &RefAny, name: &str) -> Dom {
     // A key said, plain words as they are.
     let line = |text: &str| Dom::create_p_with_text(label(text)).with_css("font-size: 13px; margin: 4px 0px;");
     let button = |name: &str, action: Action| {
@@ -2833,14 +2872,8 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
             .dom()
             .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;")
     };
-    let mut pane = Dom::create_div()
-        .with_id(ids::BACKSTAGE_PANE)
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; padding: 24px 40px;")
-        .with_child(
-            Dom::create_p_with_text(AzString::from(backstage_word(BACKSTAGE_ITEMS[s.backstage_pane.min(BACKSTAGE_ITEMS.len() - 1)])))
-                .with_css("font-size: 28px; margin: 0px 0px 16px 0px;"),
-        );
-    match BACKSTAGE_ITEMS.get(s.backstage_pane).copied().unwrap_or("Info") {
+    let mut pane = Dom::create_div().with_id(ids::backstage_page(name)).with_css("display: flex; flex-direction: column; flex-grow: 1;");
+    match name {
         "Info" => {
             pane.add_child(line(&t_args("azsheets-info-workbook", &[("title", Arg::from(&s.doc.title))])));
             pane.add_child(line(&t_args("azsheets-info-file", &[("file", Arg::from(format!("sheets/{}.xlsx", s.doc.id)))])));
@@ -2924,11 +2957,17 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
                     .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
             );
         }
-        "Options" => {
-            // The kit's settings page covers the window instead (backstage_pane); this pane
-            // shows only without a kit.
-            pane.add_child(line("azsheets-no-settings"));
-        }
+        "Options" => match s.kit.as_ref().filter(|&k| kit::settings_open(k)) {
+            // the kit's settings page, built only where it shows (it reads the kit's snapshot of the settings)
+            Some(kit_ref) => pane.add_child(kit::settings_page(kit_ref, Vec::new())),
+            None if s.kit.is_some() => pane.add_child(
+                Button::create(label(&backstage_word("Options")))
+                    .with_on_click(RefAny::new(NavRef { app: app.clone(), index: OPTIONS_PANE }), on_nav_row as ButtonOnClickCallbackType)
+                    .dom()
+                    .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
+            ),
+            None => pane.add_child(line("azsheets-no-settings")),
+        },
         _ => {
             // The standard About box (DEDUP_OFFICE D12); OK goes back.
             pane.add_child(
@@ -2943,13 +2982,32 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
             );
         }
     }
-    Backstage::create(BackstageNavItemVec::from_vec(items))
-        .with_active_item(s.backstage_pane)
-        .with_on_nav_select(app.clone(), on_backstage_nav as BackstageOnNavSelectCallbackType)
-        .with_on_back(app.clone(), on_backstage_back as ButtonOnClickCallbackType)
-        // No title strip: the shell's title row is the screen's (as in AzWriter and AzShow).
-        .with_content(pane)
-        .dom()
+    pane
+}
+
+extern "C" fn on_nav_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, index)) = data.downcast_ref::<NavRef>().map(|r| (r.app.clone(), r.index)) else {
+        return Update::DoNothing;
+    };
+    with_app(&mut app, &mut info, |info, app, s| open_backstage_row(info, app, s, index))
+}
+
+/// A row of the File pages chosen: Save saves at once (like Excel's, the page only confirms), Options opens the kit's settings, any other
+/// row leaves the settings and shows its page.
+fn open_backstage_row(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, index: usize) {
+    if index != OPTIONS_PANE {
+        if let Some(kit_ref) = &s.kit {
+            kit::close_settings(kit_ref);
+        }
+    }
+    match BACKSTAGE_ITEMS.get(index).copied() {
+        Some("Save") => {
+            save(info, app, s);
+            s.screen = Screen::Backstage;
+            s.backstage_pane = index;
+        }
+        _ => backstage_pane(info, app, s, index),
+    }
 }
 
 /// A backstage pane's name in the window's language (`azsheets-backstage-save-as` for
@@ -2959,13 +3017,6 @@ fn backstage_word(name: &str) -> String {
 }
 
 // ==== The window ====
-
-fn title_row(s: &AppState) -> Dom {
-    let mark = if s.doc.dirty { " *" } else { "" };
-    Titlebar::create(AzString::from(format!("{}{mark} - AzSheets", s.doc.title)))
-        .without_border_bottom()
-        .dom()
-}
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode makes a light / dark switch rebuild the window.
@@ -2995,36 +3046,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let s = &*guard;
-    let settings = s.kit.as_ref().filter(|&k| kit::settings_open(k));
-    let content = if let Some(kit_ref) = settings {
-        // File > Options, Mod+,: appkit's settings page (Outlook's Options dialog) - General
-        // (the app theme and the mode, applied at once), Data, the shortcuts, About - one page
-        // for every Azlin app; OK / Cancel return to the workbook.
-        shell::clear_of_bars(
-            DocumentShell::create(
-                Dom::create_div()
-                    .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-                    .with_child(kit::settings_page(kit_ref, Vec::new())),
-            )
-            .office_shell()
-            .with_title_row(title_row(s))
-            .dom(),
-            &info,
-        )
-    } else if s.screen == Screen::Backstage {
-        shell::clear_of_bars(
-            DocumentShell::create(Dom::create_div())
-                .office_shell()
-                .with_title_row(title_row(s))
-                .with_backstage(backstage(s, &app))
-                .dom(),
-            &info,
-        )
-    } else {
-        // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the status bar's band beside the
-        // camera), the grid, the status bar, the pane that opens on demand.
-        ui_frame::workbook_frame(s, &app, &info, phone)
-    };
+    // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the status bar's band beside the camera),
+    // the grid or the File pages in its place, the message bar, the pane that opens on demand.
+    let content = ui_frame::workbook_frame(s, &app, &info, phone);
     // "Save changes?" before the window closes with unsaved work: the close
     // request is held while a workbook is dirty (the standard question
     // over the window, the answer in on_close_guard).
@@ -3774,7 +3798,7 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
 }
 
 extern "C" fn on_ribbon_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    with_app(&mut data, &mut info, |_, _, s| s.ribbon_tab = index)
+    with_app(&mut data, &mut info, |info, app, s| choose_tab(info, app, s, index))
 }
 
 /// The text of a field's state.
@@ -4083,19 +4107,6 @@ fn backstage_pane(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, pane:
     }
 }
 
-extern "C" fn on_backstage_nav(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    with_app(&mut data, &mut info, |info, app, s| {
-        match BACKSTAGE_ITEMS.get(index).copied() {
-            // Save acts at once, like Excel's: the pane only confirms.
-            Some("Save") => {
-                save(info, app, s);
-                s.backstage_pane = index;
-            }
-            _ => backstage_pane(info, app, s, index),
-        }
-    })
-}
-
 /// Replace with the active cell in the grid's own edit: the replacement goes
 /// into the text being edited (committing the edit would overwrite a
 /// replacement made in the stored input). Whether it replaced; `false` with
@@ -4188,8 +4199,24 @@ extern "C" fn on_about_event(mut data: RefAny, mut info: CallbackInfo, _event: S
     with_app(&mut data, &mut info, |_, _, s| s.screen = Screen::Workbook)
 }
 
-extern "C" fn on_backstage_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_app(&mut data, &mut info, |_, _, s| s.screen = Screen::Workbook)
+/// A tab of the ribbon chosen: FILE opens the File pages inside the frame (at the page shown last); any other tab leaves them (and the
+/// kit's settings) for the grid.
+fn choose_tab(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, index: usize) {
+    if index == 0 {
+        let page = if s.screen == Screen::Backstage { s.backstage_pane } else { 0 };
+        backstage_pane(info, app, s, page);
+        return;
+    }
+    s.ribbon_tab = index;
+    leave_backstage(s);
+}
+
+/// Back to the grid from the File pages and from the kit's settings.
+fn leave_backstage(s: &mut AppState) {
+    s.screen = Screen::Workbook;
+    if let Some(kit_ref) = &s.kit {
+        kit::close_settings(kit_ref);
+    }
 }
 
 /// A new workbook (blank or the sample) under a fresh id.
@@ -4569,19 +4596,20 @@ mod tests {
         }
     }
 
-    /// AzWriter's and AzShow's backstage: the shell's title row is the
-    /// screen's one title row. A title strip in the backstage as well drew the
-    /// window title a second time, in both themes.
+    /// The File pages stand inside the frame: no title strip of their own, the window title not drawn a second time, and every page
+    /// is a row of the list (Options among them).
     #[test]
-    fn the_backstage_leaves_the_window_title_to_the_shells_title_row() {
+    fn the_file_pages_have_no_title_of_their_own_and_list_every_page() {
         let _words = crate::l10n::in_english();
         let s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let mut shown = Vec::new();
-        texts(&backstage(&s, &RefAny::new(())), &mut shown);
-        assert!(
-            !shown.iter().any(|t| t.ends_with(" - AzSheets")),
-            "the window title shows in the backstage too: {shown:?}"
-        );
+        texts(&backstage(&s, &RefAny::new(()), false), &mut shown);
+        assert!(!shown.iter().any(|t| t.ends_with(" - AzSheets")), "the window title shows in the File pages: {shown:?}");
+        for name in ["Info", "New", "Open", "Export", "Close"] {
+            assert!(shown.iter().any(|t| t == name), "{name} is a row: {shown:?}");
+        }
+        assert!(!backstage_shown(&s), "a new window shows the grid");
+        assert_eq!(backstage_row(&s), 0);
     }
 
     #[test]

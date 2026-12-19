@@ -277,7 +277,7 @@ steps = [
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "click", text = "New or open" },
-  { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(3)" },
+  { op = "click", text = "New" },
   { op = "click", selector = "#__azsheets_new-blank" },
   { op = "click", text = "Budget 2027" },
 ]
