@@ -249,6 +249,10 @@ mod click_on_screen_tests;
 #[cfg(test)]
 mod click_tap_tests;
 
+// A text target reads a no-break space as a space.
+#[cfg(test)]
+mod text_read_tests;
+
 // The key names `key_down` / `key_up` accept: punctuation and the numeric
 // keypad, so a scenario can type an operator (`plus`, `numpad_multiply`).
 #[cfg(test)]

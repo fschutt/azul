@@ -5036,16 +5036,20 @@ fn resolve_node_target(
             .copied();
     }
 
-    // Text content: what the node shows (typed text included). An equal text first, a text that contains it second.
+    // Text content: what the node shows (typed text included). An equal text first, a text that contains it second. A no-break
+    // space reads as a space (a large ribbon label keeps its words together with them: "Storage\u{a0}and backup").
     if let Some(txt) = text {
-        let shown = shown_texts(callback_info.get_layout_window(), dom_id);
-        let wanted = txt.trim();
+        let shown: Vec<Option<String>> = shown_texts(callback_info.get_layout_window(), dom_id)
+            .into_iter()
+            .map(|t| t.map(|t| as_read(&t)))
+            .collect();
+        let (wanted, txt) = (as_read(txt.trim()), as_read(txt));
         let found = shown
             .iter()
             .position(|t| t.as_deref().is_some_and(|t| t.trim() == wanted))
             .or_else(|| {
                 (!hints.text_exact)
-                    .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt))))
+                    .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt.as_str()))))
                     .flatten()
             });
         if let Some(i) = found {
@@ -5054,6 +5058,12 @@ fn resolve_node_target(
     }
 
     None
+}
+
+/// `text` as a person reads it: a no-break space (U+00A0, U+202F) is a space.
+#[must_use]
+pub(crate) fn as_read(text: &str) -> String {
+    text.replace(['\u{a0}', '\u{202f}'], " ")
 }
 
 /// Resolve a CSS selector to **all** matching `NodeIds` (not just the first).
