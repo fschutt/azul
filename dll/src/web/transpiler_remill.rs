@@ -7982,6 +7982,27 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
+            Some(SymFnClass::HostRequest) => {
+                // `HostRequest`: hands `(id, msg_ptr, msg_len)` from `ARG[0..3]` to the imported
+                // `@__az_host_request` (the web host answers later through `AzRequest_hostAnswer`);
+                // returns nothing, so `RET` is left as it is.
+                branch_stubs.push_str(&format!(
+                    "; __az_host_post bridge → JS-imported __az_host_request\ndefine linkonce_odr ptr \
+                     @{sym}(ptr %state, i64 %pc, ptr %memory) alwaysinline {{\n  %id_p_{n} = \
+                     getelementptr inbounds i8, ptr %state, i64 {x0_off}\n  %id_{n} = load i64, \
+                     ptr %id_p_{n}, align 8\n  %msg_p_{n} = getelementptr inbounds i8, ptr %state, \
+                     i64 {x1_off}\n  %msg_{n} = load i64, ptr %msg_p_{n}, align 8\n  %len_p_{n} = \
+                     getelementptr inbounds i8, ptr %state, i64 {x2_off}\n  %len_{n} = load i64, \
+                     ptr %len_p_{n}, align 8\n  call void @__az_host_request(i64 %id_{n}, i64 \
+                     %msg_{n}, i64 %len_{n})\n  store volatile i32 1, ptr @__az_call_observer, align \
+                     4\n  ret ptr %memory\n}}\n",
+                    sym = ext.sym_name,
+                    n = n_suffix,
+                    x0_off = x0_off,
+                    x1_off = arg1_off,
+                    x2_off = arg2_off,
+                ));
+            }
             // `Leaf`: emit a no-op returning memory unchanged and zeroing `RET` (`X0`/`RAX`)
             // so callers do not interpret a staged input pointer as a non-zero length or pointer.
             Some(SymFnClass::Leaf) => {
@@ -8090,13 +8111,17 @@ fn emit_helper_ir(
     // and `Linker::linkInModule` renumber local attribute groups on merge.
     let import_attrs = "attributes #1 = { nounwind memory(readwrite, inaccessiblemem: readwrite) \
                         \"wasm-import-module\"=\"env\" \
-                        \"wasm-import-name\"=\"__az_resolve_callback\" }\n";
+                        \"wasm-import-name\"=\"__az_resolve_callback\" }\n\
+                        attributes #2 = { nounwind memory(readwrite, inaccessiblemem: readwrite) \
+                        \"wasm-import-module\"=\"env\" \
+                        \"wasm-import-name\"=\"__az_host_request\" }\n";
     // `@__az_call_observer` is a volatile anti-DCE sink for bridge stubs; `@__az_resolve_callback`
     // is declared once here so multiple bridge sites do not duplicate it. The shared bump pointer
     // lives at fixed linear address `0x40020` (see `emit_bump_helpers_object`), above the
     // 64 KiB wasm stack and `[0..96 MiB)` image bands.
     let bump_global = "@__az_call_observer = linkonce_odr global i32 0, align 4\ndeclare i32 \
-                       @__az_resolve_callback(i64) #1\n";
+                       @__az_resolve_callback(i64) #1\ndeclare void @__az_host_request(i64, i64, \
+                       i64) #2\n";
     let _ = export_as; // used inside the format string via the named arg below
     format!(
         r#"; M6 helper module — see `dll/src/web/transpiler_remill.rs::emit_helper_ir`.

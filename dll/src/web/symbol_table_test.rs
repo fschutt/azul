@@ -38,3 +38,16 @@ fn an_empty_api_is_the_bundled_default() {
     assert!(none.by_name.is_empty());
     assert!(!none.shards);
 }
+
+#[test]
+fn the_host_post_of_the_request_queue_is_the_host_request_bridge_in_every_name_form() {
+    // `#[no_mangle]` keeps the name; macOS adds one underscore, a v0 or legacy path may lead
+    for name in ["__az_host_post", "___az_host_post", "az_host_post"] {
+        for shards in [false, true] {
+            assert_eq!(classify_for_name(name, &api(shards)), FnClass::HostRequest, "{name}");
+        }
+    }
+    // the request functions around it stay ordinary lifted code: the queue lives in the shared memory
+    assert_eq!(classify_for_name("azul_layout::request::complete_erased", &ApiClasses::default()), FnClass::Recursable);
+    assert!(!FnClass::HostRequest.is_recursable());
+}

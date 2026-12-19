@@ -92,6 +92,11 @@ pub enum FnClass {
     /// `__az_resolve_callback(fn_addr)`. Helper IR emits a JS-import
     /// bridge that returns a table index.
     ResolveCallback,
+    /// `__az_host_post(id, msg_ptr, msg_len)`: a resumable request leaves the lifted code for the
+    /// web host (`azul_layout::request::host`). Helper IR emits a bridge to the JS import
+    /// `__az_host_request(id, ptr, len)` (three arguments: the x86-64 lift reads four registers at
+    /// most); the answer comes back through the lifted `AzRequest_hostAnswer` entry.
+    HostRequest,
     /// `std::sys::random::hashmap_random_keys() -> (u64, u64)`: `getentropy` syscall wrapper for
     /// `RandomState` SipHash keys; helper IR returns a fixed non-zero seed in `X0:X1` so lifted
     /// `HashMap`s hash and probe consistently (a zero `Leaf` stub produces degenerate maps).
@@ -597,6 +602,7 @@ impl SymbolTable {
                     | FnClass::CallIndirect
                     | FnClass::CallIndirectLayout4
                     | FnClass::ResolveCallback
+                    | FnClass::HostRequest
                     | FnClass::HashmapRandomKeys
                     | FnClass::EnvVarOs
                     | FnClass::ChkStk
@@ -2062,6 +2068,9 @@ fn classify_for_name(name: &str, api: &ApiClasses) -> FnClass {
     }
     if stripped == "az_resolve_callback" || stripped.ends_with("az_resolve_callback") {
         return FnClass::ResolveCallback;
+    }
+    if stripped == "az_host_post" || stripped.ends_with("az_host_post") {
+        return FnClass::HostRequest;
     }
 
     // 2) `api.json` overrides for `Az*` names (`Framework` uses `BoundaryImport` when `shards` is
