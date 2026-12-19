@@ -278,7 +278,8 @@ fn post(url: &str, body: &str) -> u16 {
 
 #[test]
 fn the_whole_command_runs_against_the_sandbox_over_http() {
-    let running = azul_pay_sandbox::start(azul_pay_sandbox::Config { port: 0, ..Default::default() }).expect("the sandbox starts");
+    // The test is the local test stack: it opts in, so the sandbox also starts in a release-profile build (--profile azci-embedded).
+    let running = azul_pay_sandbox::start(azul_pay_sandbox::Config { port: 0, local_test_stack: true, ..Default::default() }).expect("the sandbox starts");
     let base = format!("{}/credits", running.base_url());
     let lines = RefCell::new(Vec::<String>::new());
     let run_line = |line: &str, agent: bool| -> Result<u8, String> {
