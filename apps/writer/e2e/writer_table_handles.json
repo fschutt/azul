@@ -1,0 +1,257 @@
+[
+  {
+    "name": "azwriter_table_handles_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzWriter on a desktop (1280 x 800), the sample trip plan: its itinerary table (block 4, a header and three rows of three columns) has a grip at the left of every row, a resize strip on the right edge of every cell of the first two columns (none on the last column's edge) and on the bottom edge of every cell, and the round plus buttons after the last column and below the last row. A strip is 6 px wide and lies on the cell's right edge. A press on the plus after the last column adds a fourth column (the table has three borders to drag now), a press on the plus below the last row adds a fifth row. One picture with the pointer on the first column's border. The 40 px drag itself is the Rust test of the handles: a pointer drag of this scenario would need the border's place as a number.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-colb-0-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-colb-1-3"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-colb-2-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowb-0-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowb-3-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-3"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-rowh-4"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-addcol"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-addrow"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azwriter_doc-4-colb-0-0",
+        "property": "width",
+        "expected": 6,
+        "tolerance": 2.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azwriter_doc-4-colb-0-0",
+        "property": "right",
+        "expected": {
+          "of": "parent",
+          "property": "right"
+        },
+        "tolerance": 3
+      },
+      {
+        "op": "mouse_move",
+        "selector": "#__azwriter_doc-4-colb-0-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azwriter_doc-4-addcol"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-colb-2-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-colb-2-3"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-colb-3-0"
+      },
+      {
+        "op": "click",
+        "selector": "#__azwriter_doc-4-addrow"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-4"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowb-4-3"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-rowh-5"
+      }
+    ]
+  },
+  {
+    "name": "azwriter_table_handles_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzWriter on a Pixel 8 (412 x 915), the sample trip plan: the itinerary table has its handles on a phone too (a grip at the left of every row, resize strips, the plus buttons), and a tap on the plus below the last row adds a fifth row.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-colb-0-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-colb-2-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-3"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-rowh-4"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-addcol"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-addrow"
+      },
+      {
+        "op": "click",
+        "selector": "#__azwriter_doc-4-addrow"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azwriter_doc-4-rowh-4"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azwriter_doc-4-rowh-5"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
