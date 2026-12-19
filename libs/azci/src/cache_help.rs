@@ -139,7 +139,7 @@ pub static COMMANDS: [Command; 20] = [
         examples: &[
             ("Make the key of this machine and show its id.", "azci cache pool-key --create"),
             ("Print the public key line, the file a pool list is made from.", "azci cache pool-key --public"),
-            ("Run the signer of this machine on a socket.", "azci cache pool-key --serve --socket /run/azci-sign/signer.sock"),
+            ("Run the signer of this machine on a socket.", "azci cache pool-key --serve --socket SOCKET"),
         ],
     },
     Command {

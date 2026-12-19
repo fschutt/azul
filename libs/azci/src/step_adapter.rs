@@ -40,11 +40,19 @@ impl Adapter {
             Some(path) => cache_trust::load_signing(path)?,
             None => None,
         };
-        let own = signing.as_ref().map(|s| s.verify_keys());
+        Adapter::open_with(cache_dir, signing.map(NodeSigner::new), members)
+    }
+
+    /// The step cache in `cache_dir`, signed by `signer` (a key file or the signer process), believed for its keys and the keys of `members`.
+    pub fn open_with(cache_dir: &Path, signer: Option<NodeSigner>, members: Vec<VerifyKeys>) -> Result<Adapter, String> {
+        let own = match &signer {
+            Some(signer) => Some(signer.verify_keys()?),
+            None => None,
+        };
         Ok(Adapter {
             store: ChainStepStore::open(cache_dir, Vec::new()),
             trust: ListTrust::from_keys(own, members),
-            signer: signing.map(NodeSigner::new),
+            signer,
             records: BTreeMap::new(),
         })
     }
@@ -53,8 +61,8 @@ impl Adapter {
     pub fn open_default() -> Result<Adapter, String> {
         let get = |name: &str| std::env::var(name).ok();
         let cache_dir = crate::rustc_cache::cache_dir_in(&get)?;
-        let key_path = cache_trust::sign_key_path(&get);
-        Adapter::open(&cache_dir, key_path.as_deref(), member_keys())
+        // the signer process when AZCI_CACHE_SIGNER_SOCKET is set, else the key file of this machine
+        Adapter::open_with(&cache_dir, NodeSigner::from_env(&get)?, member_keys())
     }
 }
 

@@ -923,3 +923,34 @@ fn a_symbolic_link_in_the_checkout_does_not_send_the_restore_outside_the_checkou
     assert!(second.reason.contains("symbolic link"), "{}", second.reason);
     assert!(fs::read_dir(&*outside).unwrap().next().is_none(), "the restore wrote below the link");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_step_entry_is_signed_by_the_signer_process_and_believed_for_its_public_keys() {
+    let base = folder("step-signer");
+    let socket = base.join("run").join("signer.sock");
+    if socket.as_os_str().len() > 100 {
+        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        return;
+    }
+    let signing = Signing::generate().unwrap();
+    let id = signing.key_id().to_string();
+    let served = socket.clone();
+    std::thread::spawn(move || {
+        let _ = crate::cache_signer::serve(&served, &signing);
+    });
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let signer = NodeSigner::remote(crate::cache_signer::Remote::new(socket)).unwrap();
+    assert_eq!(signer.key_id(), id);
+    let keys = signer.verify_keys().unwrap();
+    let sig = signer.sign(b"a step entry").unwrap();
+    cache_trust::check_bytes(&keys, DOMAIN_STEP, b"a step entry", &sig).unwrap();
+    // the key of the signer is the key this node vouches for
+    let trust = ListTrust::new(Some(keys), Err("no pool list".to_string()));
+    assert!(trust.keys(&id).is_ok());
+}

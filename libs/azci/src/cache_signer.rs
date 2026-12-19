@@ -6,8 +6,8 @@
 //! reaches neither.
 //!
 //! One request per connection: a line `VERB LENGTH`, then LENGTH bytes. The verbs are `entry` (the body is the key, a line break, the
-//! entry as JSON; the answer is the signed entry as JSON) and `step` (the body is the text of a step entry; the answer is the signature in
-//! hex). The release key and the pool list are no verb: the signer holds no key that signs them. A body over [`MOST_REQUEST`] bytes, an
+//! entry as JSON; the answer is the signed entry as JSON), `step` (the body is the text of a step entry; the answer is the signature in
+//! hex), `id` (the key id) and `public` (the public keys in hex, for the list of keys a reader believes). The release key and the pool list are no verb: the signer holds no key that signs them. A body over [`MOST_REQUEST`] bytes, an
 //! unknown verb or a line that is no request is answered with one line `err WHY` and the connection ends.
 
 use std::{
@@ -59,7 +59,23 @@ pub fn serve_one(signing: &Signing, stream: &mut (impl Read + Write)) -> Option<
     };
     let failed = reply.starts_with(b"err ").then(|| String::from_utf8_lossy(&reply[4..]).trim_end().to_string());
     let _ = stream.write_all(&reply);
+    if failed.is_some() {
+        drain(stream);
+    }
     failed
+}
+
+/// Reads what the client still sends after a refusal, up to a limit, so that closing the connection leaves nothing unread (an unread byte
+/// turns the close into a reset, and the client would lose the refusal line). The signer goes on with the next connection.
+fn drain(stream: &mut impl Read) {
+    let mut left = 2 * MOST_REQUEST;
+    let mut chunk = [0u8; 8192];
+    while left > 0 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left = left.saturating_sub(n),
+        }
+    }
 }
 
 fn answer(signing: &Signing, stream: &mut dyn Read) -> Result<Vec<u8>, String> {
@@ -80,7 +96,9 @@ fn answer(signing: &Signing, stream: &mut dyn Read) -> Result<Vec<u8>, String> {
             Ok(signed.to_json().into_bytes())
         }
         "step" => cache_trust::sign_bytes(signing, DOMAIN_STEP, &body).map(String::into_bytes),
-        other => Err(format!("{other}: a verb of the signer is entry or step")),
+        "id" => Ok(signing.key_id().as_bytes().to_vec()),
+        "public" => Ok(signing.public_hex().into_bytes()),
+        other => Err(format!("{other}: a verb of the signer is entry, step, id or public")),
     }
 }
 
@@ -126,7 +144,7 @@ impl Remote {
     }
 
     #[cfg(unix)]
-    fn ask(&self, verb: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    fn request(&self, verb: &str, body: &[u8]) -> Result<Vec<u8>, String> {
         use std::os::unix::net::UnixStream;
         if body.len() > MOST_REQUEST {
             return Err(format!("a request of {} bytes is over the limit of the signer ({MOST_REQUEST})", body.len()));
@@ -162,20 +180,31 @@ impl Remote {
     }
 
     #[cfg(not(unix))]
-    fn ask(&self, _verb: &str, _body: &[u8]) -> Result<Vec<u8>, String> {
+    fn request(&self, _verb: &str, _body: &[u8]) -> Result<Vec<u8>, String> {
         Err("the signer needs unix sockets".to_string())
     }
 
     /// The entry signed for `key` by the signer.
     pub fn sign_entry(&self, key: &str, entry: &Entry) -> Result<Entry, String> {
         let body = format!("{key}\n{}", entry.to_json());
-        let answer = self.ask("entry", body.as_bytes())?;
+        let answer = self.request("entry", body.as_bytes())?;
         Entry::parse(&String::from_utf8(answer).map_err(|_| "the signer answered with bytes that are no text".to_string())?)
+    }
+
+    /// The key id of the signer.
+    pub fn key_id(&self) -> Result<String, String> {
+        String::from_utf8(self.request("id", b"")?).map_err(|_| "the signer answered with bytes that are no text".to_string())
+    }
+
+    /// The public keys of the signer.
+    pub fn public_keys(&self) -> Result<azul_crypto::sig::VerifyKeys, String> {
+        let hex = String::from_utf8(self.request("public", b"")?).map_err(|_| "the signer answered with bytes that are no text".to_string())?;
+        cache_trust::release_key_from(Some(hex.trim())).map_err(|why| format!("the public keys of the signer: {why}"))
     }
 
     /// The signature (hex) the signer makes over the text of an entry of the step cache.
     pub fn sign_step(&self, text: &[u8]) -> Result<String, String> {
-        String::from_utf8(self.ask("step", text)?).map_err(|_| "the signer answered with bytes that are no text".to_string())
+        String::from_utf8(self.request("step", text)?).map_err(|_| "the signer answered with bytes that are no text".to_string())
     }
 }
 
