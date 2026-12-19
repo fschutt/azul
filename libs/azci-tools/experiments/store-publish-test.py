@@ -309,6 +309,7 @@ def main():
     real_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]).encode()).hexdigest()
     # The crates of lib/ whose code cannot change what a compiled module holds. A hop of a rule that rests on an argument (not_compared) may only change these.
     allowed_crates = {"virtual-fs", "wasix"}
+    also_ok = {"cli"}  # one more crate, accepted only for a hop that names it in also_crates and argues it in its text
     repo = HERE.parent.parent.parent
     row_files = {p["file"] for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]}
 
@@ -339,8 +340,9 @@ def main():
                 if name not in row_files:
                     return "%s is not a patch of the wasmer row" % name
                 found, outside = crates_of(repo / name)
-                if outside or not found or not found <= allowed_crates:
-                    return "%s touches %s outside the allowed crates %s" % (name, sorted(found | set(outside)), sorted(allowed_crates))
+                hop_ok = allowed_crates | (set(hop.get("also_crates", [])) & also_ok)
+                if outside or not found or not found <= hop_ok:
+                    return "%s touches %s outside the allowed crates %s" % (name, sorted(found | set(outside)), sorted(hop_ok))
         return None
 
     problems = [(r.get("from", "")[:15], r.get("target"), rule_problem(r)) for r in realrk if rule_problem(r)]
@@ -351,6 +353,10 @@ def main():
     compiler_patch.write_text("diff --git a/lib/compiler/src/engine/link.rs b/lib/compiler/src/engine/link.rs\n--- a/lib/compiler/src/engine/link.rs\n")
     found, outside = crates_of(compiler_patch)
     check("store-rekey.json: a patch file that touches lib/compiler is outside the allowed crates", found == {"compiler"} and not found <= allowed_crates, str(found))
+    cli_patch = work / "cli-hop.patch"
+    cli_patch.write_text("diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs\n--- a/lib/cli/src/commands/run/mod.rs\n")
+    found, outside = crates_of(cli_patch)
+    check("store-rekey.json: a patch file that touches lib/cli is outside the allowed crates unless its hop lists also_crates", found == {"cli"} and not found <= allowed_crates and found <= (allowed_crates | also_ok), str(found))
     toplevel_patch = work / "toplevel-hop.patch"
     toplevel_patch.write_text("diff --git a/Cargo.lock b/Cargo.lock\n")
     check("store-rekey.json: a patch file that touches a path outside lib/<crate>/ is outside the allowed crates", crates_of(toplevel_patch)[1] == ["Cargo.lock"], "")
