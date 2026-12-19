@@ -22,7 +22,8 @@ pub(crate) static NAMES: [&str; 9] = [
 /// The styles that have a chip in the ribbon: the first [`CHIPS`] of [`NAMES`]. The others are in the list of all styles only.
 pub(crate) const CHIPS: usize = 7;
 
-/// The index of the Text style, the plain cell.
+/// The index of the Text style, the plain cell (the tests name it; the code finds it as the style of a plain cell).
+#[cfg(test)]
 pub(crate) const TEXT: usize = 0;
 /// The index of the Money style.
 pub(crate) const MONEY: usize = 2;
