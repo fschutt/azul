@@ -142,3 +142,13 @@ fn a_drop_down_fills_the_content_box_of_a_block_parent() {
     }
 }
 
+#[test]
+fn a_range_picker_shows_one_calendar() {
+    for look in LOOKS {
+        let stage = stand(look, || {
+            let today = DatePickerState { year: 2026, month: 12, day: 5 };
+            DateRangePicker::create(DateRangePickerView::create(2026, 12), today).dom()
+        });
+        assert_eq!(stage.rects_of("__azul-native-date-range-month").len(), 1, "{look}");
+    }
+}
