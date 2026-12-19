@@ -169,6 +169,13 @@ pub struct Cache {
     inner: Mutex<Inner>,
 }
 
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (pages, bytes) = self.size();
+        f.debug_struct("Cache").field("pages", &pages).field("bytes", &bytes).finish()
+    }
+}
+
 impl Cache {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)

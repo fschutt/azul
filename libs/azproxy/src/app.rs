@@ -465,6 +465,7 @@ fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt
     if secure {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
     }
+    let kept_key = key.clone();
     let spawned = std::thread::Builder::new().name("app-cache-refresh".to_string()).spawn(move || {
         let passed = Passed { site: &host, version, peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), https: secure, body_cap: 0, wait, add_headers: &added, error_page: None };
         let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
@@ -477,7 +478,7 @@ fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt
         }
     });
     if spawned.is_err() {
-        claim.shared.app_cache.release(&key);
+        claim.shared.app_cache.release(&kept_key);
     }
 }
 
