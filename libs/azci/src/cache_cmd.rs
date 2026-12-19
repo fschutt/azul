@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_goprog, cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_signer, cache_step, cache_store, cache_trust,
+    cache_goprog, cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_seed, cache_signer, cache_step, cache_store, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -672,6 +672,8 @@ fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
         "remove-entries" => cache_store::command(cache_store::Verb::RemoveEntries, rest),
         "suggest" => suggest_command(rest),
         "go-prog" => cache_goprog::command(rest),
+        "seed" => cache_seed::seed_command(rest),
+        "materialize" => cache_seed::materialize_command(rest),
         "sync" => sync(store, rest),
         "helper" => helper_command(rest),
         "step" => step_command(rest),

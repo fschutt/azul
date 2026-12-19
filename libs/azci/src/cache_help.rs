@@ -52,7 +52,7 @@ pub static RETIRED: [(&str, &str); 11] = [
 ];
 
 /// In the order of use; `azci cache --help` prints them in this order.
-pub static COMMANDS: [Command; 20] = [
+pub static COMMANDS: [Command; 22] = [
     Command {
         name: "stats",
         sentence: "Shows what the cache folder of this machine holds, its hits and misses and the slowest crates.",
@@ -281,6 +281,36 @@ pub static COMMANDS: [Command; 20] = [
         examples: &[("Set GOCACHEPROG to these words once (go 1.24 or later), then run go build as usual.", "azci cache go-prog"), ("Keep packages from 200 milliseconds up.", "azci cache go-prog --min-ms 200")],
     },
     Command {
+        name: "seed",
+        sentence: "Keeps the Go modules, Python files or npm tarballs that a lock file pins as signed entries of the cache folder, each file checked against its pin first.",
+        usages: &["gomod --lock FILE --from DIR", "pip --lock FILE --from DIR", "npm --lock FILE --from DIR", "gomod --lock FILE --from DIR --dir DIR"],
+        positional: (1, 1),
+        remote: false,
+        flags: &[
+            flag("--lock", "FILE", "the lock file: go.sum for gomod, a requirements file with --hash lines for pip, package-lock.json for npm"),
+            flag("--from", "DIR", "the files: the download folder in the cache folder of GOMODCACHE, a folder of wheels and sdists, a folder of npm tarballs or the npm cache folder"),
+            flag("--dir", "DIR", "the cache folder"),
+        ],
+        examples: &[
+            ("Keep the modules go.sum pins, from the module cache of this machine.", "azci cache seed gomod --lock go.sum --from MODCACHE"),
+            ("Keep the wheels and sdists a requirements file pins.", "azci cache seed pip --lock REQUIREMENTS --from WHEELHOUSE"),
+            ("Keep the tarballs of a package-lock.json, from the npm cache of this machine.", "azci cache seed npm --lock package-lock.json --from NPMCACHE"),
+        ],
+    },
+    Command {
+        name: "materialize",
+        sentence: "Writes the files that the lock files of a project pin from the cache into folders that go, pip and npm read, and prints the environment lines for them.",
+        usages: &["--dir DIR --out DIR", "--dir DIR --out DIR --cache-dir DIR"],
+        positional: (0, 0),
+        remote: false,
+        flags: &[
+            flag("--dir", "DIR", "the project folder with go.sum, requirements files with --hash lines or package-lock.json"),
+            flag("--out", "DIR", "the folder the files are written to"),
+            flag("--cache-dir", "DIR", "the cache folder"),
+        ],
+        examples: &[("Write what the lock files of a checkout pin; the lines it prints go into the environment of the job.", "azci cache materialize --dir CHECKOUT --out SEEDS")],
+    },
+    Command {
         name: "step",
         sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again. The save line gives the MiB stored (packed); the hit line gives the MiB restored (unpacked).",
         usages: &[
@@ -326,7 +356,7 @@ pub static GROUPS: [(&str, &[&str], &str, &str); 5] = [
         "azci cache store --url libsql://NAME.turso.io --token - --from DIR --dry",
         "Example: list what would be sent.",
     ),
-    ("The cache folder of this machine:", &["suggest", "sync", "pull", "gc", "purge", "helper", "go-prog"], "azci cache gc", "Example: delete the oldest entries."),
+    ("The cache folder of this machine:", &["suggest", "sync", "pull", "gc", "purge", "helper", "go-prog", "seed", "materialize"], "azci cache gc", "Example: delete the oldest entries."),
     ("Steps of a workflow that keep their files:", &["step"], "azci cache step list", "Example: the entries of this machine."),
 ];
 

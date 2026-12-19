@@ -30,6 +30,7 @@ mod cache_hits;
 mod cache_http;
 mod cache_meta;
 mod cache_pull;
+mod cache_seed;
 mod cache_step;
 mod cache_store;
 mod cache_signer;
