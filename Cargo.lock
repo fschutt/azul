@@ -2334,6 +2334,7 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
+ "ssh-key",
  "tokio",
  "zeroize",
 ]
@@ -2688,6 +2689,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bcrypt-pbkdf"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e573728da132683b9488acd528274c790e07fc06ff81ee29f9d8f8b1041e0"
+dependencies = [
+ "blowfish",
+ "pbkdf2 0.13.0",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "beef"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3003,6 +3015,16 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "blowfish"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62ce3946557b35e71d1bbe07ec385073ce9eda05043f95de134eb578fcf1a298"
+dependencies = [
+ "byteorder",
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -15701,6 +15723,7 @@ dependencies = [
  "aes-gcm 0.11.1",
  "chacha20 0.10.2",
  "cipher 0.5.2",
+ "ctutils",
  "des",
  "poly1305 0.9.1",
  "ssh-encoding",
@@ -15727,9 +15750,11 @@ version = "0.7.0-rc.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ab2552014ed24ac5428e40ff546eb8eab78bd5107899295de1811fde40823da"
 dependencies = [
+ "bcrypt-pbkdf",
  "ctutils",
  "ed25519-dalek 3.0.0",
  "ml-dsa",
+ "p256",
  "p384",
  "rand_core 0.10.1",
  "sec1",
