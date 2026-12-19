@@ -105,10 +105,16 @@ steps = [
 platform = "mobile"
 name = "Table"
 key = "table"
-alt = "The itinerary table on a phone with its handles, the grip of the second row under the finger."
+alt = "The itinerary table on a phone with its handles, its first column widened by a drag of its border, the grip of the second row under the finger."
 steps = [
   { op = "click", selector = ".__azul-tab-content-toggle" },
   { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
+  { op = "wait", ms = 300, real = true },
+  # the first column border dragged 40 px to the right: press where the pointer is, move 40 px past the border's centre
+  { op = "mouse_move", selector = "#__azwriter_doc-4-colb-0-0" },
+  { op = "mouse_down" },
+  { op = "mouse_move", selector = "#__azwriter_doc-4-colb-0-0", dx = 40 },
+  { op = "mouse_up" },
   { op = "wait", ms = 300, real = true },
   { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
 ]
@@ -159,15 +165,21 @@ steps = [
   { op = "click", text = "Export" },
 ]
 
-# The table of the sample (block 4) with its handles: the pointer over the row grip of row 2. The drag of the first column border
-# by 40 px is added with the coordinates the first render measures (the e2e ops press and release at a position only).
+# The table of the sample (block 4) with its handles: its first column border dragged 40 px to the right (R-092), then the pointer
+# over the row grip of row 2.
 [[app.scene]]
 platform = "desktop"
 name = "Table"
 key = "table"
-alt = "The itinerary table with its handles: the borders to drag, the grip of a row and the two plus buttons."
+alt = "The itinerary table with its handles: its first column widened by a drag of its border, the grip of a row and the two plus buttons."
 steps = [
   { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
+  { op = "wait", ms = 300, real = true },
+  # the first column border dragged 40 px to the right: press where the pointer is, move 40 px past the border's centre
+  { op = "mouse_move", selector = "#__azwriter_doc-4-colb-0-0" },
+  { op = "mouse_down" },
+  { op = "mouse_move", selector = "#__azwriter_doc-4-colb-0-0", dx = 40 },
+  { op = "mouse_up" },
   { op = "wait", ms = 300, real = true },
   { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
 ]
