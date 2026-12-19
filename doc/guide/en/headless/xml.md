@@ -30,16 +30,12 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* Public surface is stable. The component-instantiation pipeline (`<my-widget>` style custom tags via `ComponentMap`) is mid-migration; treat names as load-bearing but signatures as moving targets.
+Azul ships an XML / HTML5-lite parser in two layers without requiring a window or renderer:
 
-Azul ships an XML/HTML5-lite parser that runs without a window, a renderer, or any GPU dependency. Use it as a tooling library: validate `.azul` files in CI, scrape resource URLs from a static site, build a DOM for headless rendering, or feed XHTML into custom layout code.
+- Tree (`Xml::from_str` / `Xml::create_from_html`): parses into an `Xml` document with `root: XmlNodeChildVec` (`Element` and `Text` nodes).
+- Direct-to-DOM (`Dom::create_from_parsed_xml`): converts a parsed `Xml` document into a `Dom` ready for layout (`Dom::create_from_parsed_xml_fragment` converts an HTML/XML fragment).
 
-The parser is exposed in two layers:
-
-- Tree (`Xml::from_str`) returns an `Xml` value with a `root: Vec<XmlNodeChild>`. A generic XML tree to walk, mutate, or scan.
-- Direct-to-DOM (`Dom::create_from_parsed_xml`) consumes an `XmlNode` and returns a `Dom` ready for layout.
-
-Both layers handle the same HTML5-lite quirks: BOM stripping, `<?xml?>` and `<!DOCTYPE>` skipping, void elements (`<br>`, `<img>`, `<meta>`), entity decoding, and `<style>` text extraction.
+Both handle UTF-8 BOM stripping, `<?xml?>` / `<!DOCTYPE>`, void elements (`<br>`, `<img>`, `<meta>`), HTML entity decoding, and `<style>` extraction.
 
 ## Parsing into an XML tree
 
@@ -55,7 +51,7 @@ let src = r#"
     </article>
 "#;
 
-let doc = Xml::from_str(src.into()).unwrap();
+let doc = Xml::from_str(src.into()).into_result().unwrap();
 assert_eq!(doc.root.as_ref().len(), 1);
 match &doc.root.as_ref()[0] {
     XmlNodeChild::Element(node) => {
@@ -72,7 +68,7 @@ match &doc.root.as_ref()[0] {
 use azul::xml::{Xml, XmlNodeChild};
 
 let xml = "<a href=\"/foo?x=1&amp;y=2\">link</a>";
-let doc = Xml::from_str(xml.into()).unwrap();
+let doc = Xml::from_str(xml.into()).into_result().unwrap();
 if let XmlNodeChild::Element(a) = &doc.root.as_ref()[0] {
     let href = a.attributes.as_ref().iter()
         .find(|p| p.key.as_str() == "href")
@@ -84,22 +80,17 @@ if let XmlNodeChild::Element(a) = &doc.root.as_ref()[0] {
 
 ## Parsing into a Dom
 
-`Dom::create_from_parsed_xml` takes one `XmlNode` and returns a `Dom`. Pull the root element from your `Xml` first:
+`Dom::create_from_parsed_xml` takes a parsed `Xml` document and returns a `Dom`:
 
 ```rust,ignore
-use azul::xml::{Xml, XmlNodeChild};
+use azul::xml::Xml;
 use azul::dom::Dom;
 
-let doc = Xml::from_str(html.into()).unwrap();
-let root = doc.root.as_ref().iter().find_map(|c| match c {
-    XmlNodeChild::Element(node) => Some(node.clone()),
-    _ => None,
-}).unwrap();
-
-let dom: Dom = Dom::create_from_parsed_xml(root);
+let doc = Xml::from_str(html.into()).into_result().unwrap();
+let dom: Dom = Dom::create_from_parsed_xml(doc);
 ```
 
-Errors during DOM construction surface as `DomXmlParseError`: `Xml`, `MalformedHierarchy`, `MultipleHtmlRootNodes`, `MultipleBodyNodes`, `NoHtmlNode`, `NoBodyInHtml`, `Component`, `Css`, `RenderDom`.
+For fragments without a full `<html><body>` shell, use `Dom::create_from_parsed_xml_fragment(doc)`. Helper APIs also expose `DomXmlParseError`: `Xml`, `MalformedHierarchy`, `MultipleHtmlRootNodes`, `MultipleBodyNodes`, `NoHtmlNode`, `NoBodyInHtml`, `Component`, `Css`, `RenderDom`.
 
 ## HTML5-lite quirks
 
@@ -118,7 +109,7 @@ Parse errors carry line and column positions. The top-level enum is `XmlError`. 
 use azul::xml::{Xml, XmlError};
 
 let bad = "<a><b></a>"; // mismatched close
-match Xml::from_str(bad.into()) {
+match Xml::from_str(bad.into()).into_result() {
     Ok(_) => {} // tolerated by HTML5-lite walking
     Err(XmlError::MalformedHierarchy(e)) => {
         eprintln!("expected </{}>, got </{}>", e.expected, e.got);
@@ -149,7 +140,7 @@ let html = r#"
     </html>
 "#;
 
-let doc = Xml::from_str(html.into()).unwrap();
+let doc = Xml::from_str(html.into()).into_result().unwrap();
 let resources = doc.scan_external_resources();
 
 for r in resources.as_ref() {
@@ -164,12 +155,10 @@ for r in resources.as_ref() {
 
 ## Components
 
-> WIP. The component layer (`ComponentMap`, `ComponentId`) is the entry point for custom tags like `<my-card title="hi">…</my-card>`. The migration to it is partial.
-
-Each `ComponentId` is a `(collection, name)` pair so you can scope sets: `builtin:div`, `myproject:my-card`. The parser doesn't instantiate components on its own. For the standalone library use cases on this page (parsing, validation, resource scraping), the component layer can be ignored: call `Xml::from_str` or `Dom::create_from_parsed_xml` directly and you get raw HTML semantics with no custom expansion.
+`ComponentMap` and `ComponentId` (`collection`, `name`) map custom XML tags (`builtin:div`, `myproject:my-card`) to component renderers when rendering component libraries. Standalone `Xml::from_str` and `Dom::create_from_parsed_xml` use built-in HTML element semantics when no custom components are registered.
 
 ## When to choose which entry point
 
-- Need a generic XML tree to walk, mutate, or serialize. Use `Xml::from_str`.
-- Need to render the document or feed it to layout. Use `Xml::from_str` then `Dom::create_from_parsed_xml` on the root.
-- Need to scan a document's outbound URLs. Use `Xml::from_str` then `scan_external_resources`.
+- Need a generic XML tree to walk or scan: use `Xml::from_str`.
+- Need a layout-ready `Dom`: pass the parsed `Xml` to `Dom::create_from_parsed_xml` (or `Dom::create_from_parsed_xml_fragment`).
+- Need a document's external resource URLs: call `scan_external_resources()` on `Xml`.

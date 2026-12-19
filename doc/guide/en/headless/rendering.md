@@ -26,9 +26,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* Wayland and XCB native screenshot support is incomplete.
-
-The same binary that opens a desktop window can run without one. There is no display server, no OpenGL context, no visible window. Set an environment variable, the framework swaps in a CPU-only backend, and the rest of the pipeline (layout, callbacks, timers, re-renders) runs unchanged. Output is captured through the HTTP debug API.
+Setting `AZ_BACKEND=headless` runs the application with a CPU-only backend instead of opening a native window. Layout, callbacks, timers, and re-renders execute normally, and rendered frames can be fetched via the HTTP debug server.
 
 ```bash
 AZ_BACKEND=headless ./my_app
