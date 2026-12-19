@@ -36,7 +36,7 @@ use crate::{
     app::AppState,
     ids,
     pages::{self, Area},
-    ribbon, ui_sheet, ui_sidebar,
+    ribbon, ui_sheet, ui_sidebar, ui_words,
 };
 
 /// The editor's frame: the sidebar, the ribbon, the document, the status bar.
@@ -56,9 +56,15 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
             lift: 0.0,
         },
     );
-    // no Preview: the text gets all the room
-    let frame =
-        shell.frame(header, body, pages::status_bar(app, st, phone), None, ui_sheet::sheet(st, app, phone), ids::FRAME);
+    // no standing Preview: the text gets all the room, the word count pane opens on demand
+    let frame = shell.frame(
+        header,
+        body,
+        pages::status_bar(app, st, phone),
+        ui_words::pane(st, app),
+        ui_sheet::sheet(st, app, phone),
+        ids::FRAME,
+    );
     // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
     azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
 }

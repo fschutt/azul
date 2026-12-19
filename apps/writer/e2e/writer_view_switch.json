@@ -266,7 +266,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a desktop (1280 x 800): the flow column is 760 px, the page layout shows A4 sheets of 794 px, the Flow button of the View tab goes back. (The View tab is clicked by its place: the text VIEW is also in REVIEW.)",
+  "description": "AzWriter on a desktop (1280 x 800): the flow column is 760 px, the page layout shows A4 sheets of 794 px, and the view switch of the sidebar goes there and back (there is no View tab).",
   "steps": [
    {
     "op": "set_display_preset",
@@ -284,35 +284,6 @@
    {
     "op": "set_theme",
     "theme": "flora"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "click",
-    "x": 680.0,
-    "y": 14.0
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "click",
-    "text": "Flow"
    },
    {
     "op": "wait_frame"
@@ -361,7 +332,7 @@
    },
    {
     "op": "click",
-    "text": "Page layout"
+    "selector": ".__azul-native-sidebar-tool-button"
    },
    {
     "op": "wait_frame"
@@ -410,7 +381,7 @@
    },
    {
     "op": "click",
-    "text": "Flow"
+    "selector": ".__azul-native-sidebar-tool-button"
    },
    {
     "op": "wait_frame"

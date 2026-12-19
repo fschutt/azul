@@ -501,9 +501,8 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         Command::CloseDocument => close_document(st, info, handle),
         Command::WordCount => {
             sync_doc(st, info);
-            if let Some(doc) = st.doc() {
-                st.notice = word_count_notice(doc);
-            }
+            // the pane of the counts and the spelling: at the right of a desktop, at the bottom of a phone
+            st.words_open = st.doc().is_some();
             Update::RefreshDom
         }
         Command::Zoom(step) => {

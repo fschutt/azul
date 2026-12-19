@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the rail's formatting quick access is named, and so is the view switch, the first of the quick buttons (Page layout, the view a tap goes to).",
+  "description": "AzWriter on a Pixel 8: the band's quadrant is named, and so is the rail's view switch, the first of its tools (Page layout, the view a tap goes to).",
   "steps": [
    {
     "op": "set_display_preset",
@@ -48,7 +48,7 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Undo\""
+    "contains": "\"name\":\"Underline\""
    },
    {
     "op": "assert_response",

@@ -30,7 +30,7 @@ use azul_appkit::{
 };
 
 use crate::{
-    app::{command, AppState, Command, View, TABS, TAB_ICONS},
+    app::{command, AppState, Command, TABS, TAB_ICONS},
     commands::on_command,
     ids, ui_location,
 };
@@ -451,38 +451,6 @@ fn review_tab(app: &RefAny) -> RibbonTab {
     RibbonTab::create(s(TABS[4])).with_icon(TAB_ICONS[4]).with_group(proofing).with_group(comments)
 }
 
-fn view_tab(app: &RefAny, st: &AppState) -> RibbonTab {
-    let views = group(
-        "azwriter-group-views",
-        vec![
-            RibbonItem::LargeButton(
-                button(app, View::Flow.icon(), "azwriter-flow-layout", Command::View(View::Flow))
-                    .with_toggled(st.view == View::Flow),
-            ),
-            RibbonItem::LargeButton(
-                button(app, View::Pages.icon(), "azwriter-page-layout", Command::View(View::Pages))
-                    .with_toggled(st.view == View::Pages),
-            ),
-        ],
-    );
-    let zoom = group(
-        "azwriter-group-zoom",
-        vec![column(vec![
-            small(app, "zoom_in", "azwriter-zoom-in", Command::Zoom(10)),
-            small(app, "zoom_out", "azwriter-zoom-out", Command::Zoom(-10)),
-            small(app, "fit_screen", "100%", Command::Zoom(0)),
-        ])],
-    );
-    let help = group(
-        "azwriter-group-window",
-        vec![
-            large(app, "settings", "azwriter-settings", Command::Settings),
-            large(app, "info", "azwriter-page-about", Command::About),
-        ],
-    );
-    RibbonTab::create(s(TABS[5])).with_icon(TAB_ICONS[5]).with_group(views).with_group(zoom).with_group(help)
-}
-
 /// The ribbon for the app's state: File (the location), Home (the three rows of the band, and on a desktop the groups after them)
 /// and the four bands, the active tab the app's.
 #[must_use]
@@ -503,7 +471,6 @@ pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
         insert_tab(app),
         layout_tab(app),
         review_tab(app),
-        view_tab(app, st),
     ];
     let active = st.ribbon_tab.min(tabs.len() - 1);
     let ribbon = shell::dress_ribbon(

@@ -215,4 +215,11 @@ mod structure {
         texts(&dom, &mut all);
         assert!(all.iter().any(|t| t == "No document is open"), "{all:?}");
     }
+
+    #[test]
+    fn with_nothing_to_say_the_window_has_no_bar_at_its_foot() {
+        let st = state("Some words.");
+        let dom = crate::pages::status_bar(&RefAny::new(()), &st, false);
+        assert!(dom.children.as_ref().is_empty(), "no job, no notice, no save: no bar");
+    }
 }

@@ -60,11 +60,12 @@ fn the_first_line_says_the_page_of_the_caret_and_the_second_is_the_title_in_a_fi
     let mut st = state();
     assert_eq!(jump_place(&st), "", "no document open, no place to name");
     st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n\nSome words here.\n"));
-    assert_eq!(jump_place(&st), "p. 1 / 1");
+    assert_eq!(jump_place(&st), "1:1pp");
     st.title_draft = Some("Annual report".to_string());
     let dom = band(&RefAny::new(()), &st, false, 900.0);
     let mut all = Vec::new();
     texts(&dom, &mut all);
     assert!(all.iter().any(|t| t == "Annual report"), "the title field shows what is typed: {all:?}");
-    assert!(all.iter().any(|t| t == "p. 1 / 1"), "the first line: {all:?}");
+    assert!(all.iter().any(|t| t == "1:1pp"), "the first line: {all:?}");
+    assert!(all.iter().any(|t| t == "5W"), "the words behind the counter: {all:?}");
 }

@@ -12,21 +12,19 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType,
-        StatusBarOnViewSelectCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType, Update,
     },
     dom::Dom,
     shells::ShellEmptyState,
     str::String as AzString,
     widgets::{
-        RichTextEditor, RichTextEditorState, SliderState, StatusBar, StatusBarSegment,
-        StatusBarView, StatusBarViewSwitcher, StatusBarZoom,
+        RichTextEditor, RichTextEditorState, StatusBarSegment,
     },
 };
 use azul_appkit::flow::{self, FlowOptions, FlowPaper};
 
 use crate::{
-    app::{command, AppState, Command, View, VIEWS, ZOOM_MAX, ZOOM_MIN},
+    app::{command, AppState, Command, View},
     commands::on_command,
     ids, paginate,
 };
@@ -295,12 +293,10 @@ pub extern "C" fn on_editor_change(
     doc.adopt(state);
     let changed = doc.generation != before;
     let dirty = doc.is_dirty();
-    let label = azul_appkit::l10n::t_args(
-        "azwriter-status-words",
-        &[("count", azul_appkit::l10n::Arg::from(doc.word_count()))],
-    );
+    // the measure behind line 1 of the band says the words while the person types
+    let words = azul_appkit::edit_line_rules::measure(doc.word_count(), "W");
     if let Some(node) = info.get_node_id_by_marker(st.word_count_marker.clone()).into_option() {
-        let _ = StatusBar::update_segment_label(info, node, label);
+        info.change_node_text(node, AzString::from(words));
     }
     if changed {
         st.quiet_ticks = 0;
@@ -313,61 +309,13 @@ pub extern "C" fn on_editor_change(
     }
 }
 
-extern "C" fn on_view_select(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let view = VIEWS.get(index).copied().unwrap_or(View::Flow);
-    crate::commands::run(&mut data, Command::View(view), &mut info)
-}
-
-extern "C" fn on_zoom_slider(mut data: RefAny, _info: CallbackInfo, slider: SliderState) -> Update {
-    let Some(mut st) = data.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    st.zoom_percent = slider.value.round().clamp(ZOOM_MIN, ZOOM_MAX);
-    Update::RefreshDom
-}
-
-/// The status bar, the frame's footer: the caret's page, the words, the notice; the views and the zoom on a desktop. A phone has none: where
-/// the person is stands in the File band, the view switch is the rail's, and the zoom is the system's text size. What the app has to say (a
-/// notice, a job that runs) is still said, in a bar that exists only while there is something to say.
+/// The frame's footer: what the app has to say right now (a document that is being saved, a job that runs with its Cancel, a notice).
+/// With none of them the window has no bar at its foot: the place of the caret is line 1 of the band, the view switch and the zoom are
+/// the sidebar's.
 #[must_use]
 pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
-    if phone {
-        // the line of a job that runs (with Cancel) and the notice
-        let mut segments = crate::jobs::job_segments(app, st);
-        if !st.notice.is_empty() {
-            segments.push(StatusBarSegment::create(s(&st.notice)));
-        }
-        return if segments.is_empty() { Dom::create_div() } else { StatusBar::create(segments).dom() };
-    }
-    let (page_label, words) = match st.doc() {
-        Some(doc) => {
-            let pages = doc.pages.starts_for(doc.doc().block_count()).len();
-            let page = doc
-                .pages
-                .page_of(doc.editor.caret_block, doc.editor.caret_byte)
-                .min(pages.saturating_sub(1))
-                + 1;
-            (
-                azul_appkit::l10n::t_args(
-                    "azwriter-status-page",
-                    &[
-                        ("page", azul_appkit::l10n::Arg::from(page)),
-                        ("pages", azul_appkit::l10n::Arg::from(pages)),
-                    ],
-                ),
-                doc.word_count(),
-            )
-        }
-        None => (azul_appkit::l10n::t("azwriter-status-no-document"), 0),
-    };
-    let mut segments = vec![
-        StatusBarSegment::create(s(&page_label)),
-        StatusBarSegment::create(AzString::from(azul_appkit::l10n::t_args(
-            "azwriter-status-words",
-            &[("count", azul_appkit::l10n::Arg::from(words))],
-        )))
-        .with_marker(st.word_count_marker.clone()),
-    ];
+    let _ = phone;
+    let mut segments = Vec::new();
     if st.is_saving() {
         segments.push(StatusBarSegment::create(s("azwriter-status-saving")).with_icon(AzString::from("cloud_upload")));
     }
@@ -375,22 +323,7 @@ pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.notice)));
     }
-    let views: Vec<StatusBarView> = VIEWS
-        .iter()
-        .map(|v| StatusBarView { icon: s(v.icon()) })
-        .collect();
-    let zoom = StatusBarZoom::create(st.zoom_percent, ZOOM_MIN, ZOOM_MAX)
-        .with_on_zoom_out(command(app, Command::Zoom(-10)), on_command as ButtonOnClickCallbackType)
-        .with_on_zoom_in(command(app, Command::Zoom(10)), on_command as ButtonOnClickCallbackType)
-        .with_on_slider_change(app.clone(), on_zoom_slider);
-    StatusBar::create(segments)
-        .with_views(
-            StatusBarViewSwitcher::create(views)
-                .with_active_view(st.view.index())
-                .with_on_select(app.clone(), on_view_select as StatusBarOnViewSelectCallbackType),
-        )
-        .with_zoom(zoom)
-        .dom()
+    azul_appkit::notice::strip(segments)
 }
 
 #[cfg(test)]

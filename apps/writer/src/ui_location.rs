@@ -27,7 +27,8 @@ use azul::{
 };
 use azul_appkit::{
     command_bar::command_bar,
-    edit_line::band_button,
+    edit_line::{band_button, Measure},
+    edit_line_rules::measure,
     flow::{self, Quick},
     home_band::{Binding, HomeBand, Row, LEAD_PX},
     l10n::t,
@@ -86,6 +87,14 @@ pub(crate) fn jump_place(st: &AppState) -> String {
         let starts = doc.pages.starts_for(doc.doc().block_count());
         jump::place_text(doc.pages.page_of(doc.editor.caret_block, doc.editor.caret_byte), starts.len())
     })
+}
+
+/// The words of the shown document behind the page counter (`220W`): rewritten in place while the person types, a click opens the
+/// word count pane.
+fn words_measure(app: &RefAny, st: &AppState) -> Measure {
+    let words = st.doc().map_or(0, |doc| doc.word_count());
+    Measure::create(&measure(words, "W"), st.word_count_marker.as_str(), "azwriter-word-count-button")
+        .with_on_click(command(app, Command::WordCount), on_command as ButtonOnClickCallbackType)
 }
 
 fn text_return(update: Update) -> OnTextInputReturn {
@@ -177,6 +186,7 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         (
             Row::Edit(
                 Binding::create(ids::JUMP_FIELD.as_str(), &jump_text, "azwriter-jump-field")
+                    .with_measure(words_measure(app, st))
                     .with_on_text(app.clone(), on_jump_text as TextInputOnTextInputCallbackType)
                     .with_on_key(app.clone(), on_jump_key as TextInputOnVirtualKeyDownCallbackType)
                     .with_on_focus_lost(app.clone(), on_jump_blur as TextInputOnFocusLostCallbackType),

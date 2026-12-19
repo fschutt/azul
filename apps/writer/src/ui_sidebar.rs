@@ -15,12 +15,12 @@ use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
     widgets::{
         Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
-        SidebarState, SidebarSurface,
+        SidebarState, SidebarSurface, SidebarToolPlace,
     },
 };
 use azul_appkit::{
     docs_ui::{self, DocEvent},
-    flow::{self, Quick},
+    flow,
     l10n::{label, t_args, Arg},
 };
 
@@ -29,20 +29,21 @@ use crate::{
     commands, ids, model, nav,
 };
 
-/// The formatting buttons of the collapsed rail, from the top: the size, the marker and the ink. Bold, italic, the list and undo are the
-/// Home band's quadrant, so the rail does not offer them again. The ink is last, nearest to the thumb. The marker and the ink show the
-/// color under the caret as a bar.
-pub static RAIL: [Quick; 3] = [Quick::SizeUp, Quick::Highlight, Quick::FontColor];
+/// How many buttons of the sidebar are the app's own and stay at any height: all seven. The rail shows three of them (the view switch,
+/// the outline and the settings), so a short phone has no tool to leave out.
+const OWN_QUICK: usize = 7;
 
-/// How many buttons of the rail are the app's own and stay at any height: the view switch.
-const OWN_QUICK: usize = 1;
-
-/// The tag of the rail's view switch: the first of the app's own tags, above the kit's formatting tags.
+/// The tags of the app's own tools, above the kit's formatting tags.
 pub(crate) const VIEW_TAG: usize = flow::TAG_LIMIT;
+pub(crate) const OUTLINE_TAG: usize = flow::TAG_LIMIT + 1;
+pub(crate) const SETTINGS_TAG: usize = flow::TAG_LIMIT + 2;
+pub(crate) const ZOOM_OUT_TAG: usize = flow::TAG_LIMIT + 3;
+pub(crate) const ZOOM_RESET_TAG: usize = flow::TAG_LIMIT + 4;
+pub(crate) const ZOOM_IN_TAG: usize = flow::TAG_LIMIT + 5;
+pub(crate) const ABOUT_TAG: usize = flow::TAG_LIMIT + 6;
 
-/// The rail's view switch, the first button of its quick group (the formatting keys stand under it, the most used nearest the thumb). A phone has no
-/// status bar to switch the view in: one tap here goes between the flowing text and the pages, the pages lit while they are shown. It
-/// stands for the page layout (or the flow) that the next tap goes to.
+/// The view switch: one button that goes between the flowing text and the pages, lit while the pages are shown. It stands for the page
+/// layout (or the flow) that the next tap goes to.
 #[must_use]
 pub(crate) fn view_switch(st: &AppState) -> SidebarQuickAction {
     let (name, icon) = match st.view {
@@ -80,11 +81,20 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     sidebar
 }
 
-/// The rail's buttons: the view switch, then the formatting.
+/// The tools of the sidebar. The rail shows the view switch, the outline and the settings; the expanded sidebar adds the zoom and About.
 fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
-    let mut quick = vec![view_switch(st)];
-    quick.extend(flow::quick_access(st.doc().map(|d| &d.editor), &RAIL));
-    quick
+    let tool = |name: &str, icon: &str, tag: usize, place: SidebarToolPlace| {
+        SidebarQuickAction::create(label(name), icon).with_tag(tag).with_place(place)
+    };
+    vec![
+        view_switch(st).with_place(SidebarToolPlace::Both),
+        tool("azwriter-outline-title", "toc", OUTLINE_TAG, SidebarToolPlace::Rail),
+        tool("azwriter-zoom-out", "zoom_out", ZOOM_OUT_TAG, SidebarToolPlace::Zone),
+        tool("100%", "fit_screen", ZOOM_RESET_TAG, SidebarToolPlace::Zone),
+        tool("azwriter-zoom-in", "zoom_in", ZOOM_IN_TAG, SidebarToolPlace::Zone),
+        tool("azwriter-settings", "settings", SETTINGS_TAG, SidebarToolPlace::Both),
+        tool("azwriter-page-about", "info", ABOUT_TAG, SidebarToolPlace::Zone),
+    ]
 }
 
 /// The sidebar of the window now, with the window's width and the room of its controls.
@@ -202,14 +212,23 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
 /// an outline row, the toggle, a quick-access button.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if event.kind == SidebarEventKind::QuickAction {
-        if event.tag == VIEW_TAG {
-            let to = data.downcast_ref::<AppState>().map_or(View::Pages, |st| st.view.other());
-            return commands::run(&mut data, Command::View(to), &mut info);
-        }
-        return match Quick::of_tag(event.tag) {
-            Some(quick) => commands::run(&mut data, Command::Quick(quick), &mut info),
-            None => Update::DoNothing,
+        let command = match event.tag {
+            VIEW_TAG => Command::View(data.downcast_ref::<AppState>().map_or(View::Pages, |st| st.view.other())),
+            // the outline is a section of the expanded sidebar: the rail's button opens it
+            OUTLINE_TAG => {
+                if let Some(mut st) = data.downcast_mut::<AppState>() {
+                    st.sidebar = SidebarState::Expanded;
+                }
+                return Update::RefreshDom;
+            }
+            SETTINGS_TAG => Command::Settings,
+            ZOOM_OUT_TAG => Command::Zoom(-10),
+            ZOOM_RESET_TAG => Command::Zoom(0),
+            ZOOM_IN_TAG => Command::Zoom(10),
+            ABOUT_TAG => Command::About,
+            _ => return Update::DoNothing,
         };
+        return commands::run(&mut data, command, &mut info);
     }
     if let Some(doc_event) = docs_ui::doc_event(&event) {
         return on_doc_event(&mut data, &mut info, doc_event);

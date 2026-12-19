@@ -110,17 +110,16 @@ pub const ZOOM_MIN: f32 = 50.0;
 pub const ZOOM_MAX: f32 = 200.0;
 
 /// The ribbon's tabs (keys of the resources): File shows the location, Home the three rows, the rest are bands.
-pub static TABS: [&str; 6] = [
+pub static TABS: [&str; 5] = [
     "azwriter-tab-file",
     "azwriter-tab-home",
     "azwriter-tab-insert",
     "azwriter-tab-layout",
     "azwriter-tab-review",
-    "azwriter-tab-view",
 ];
 
 /// The icons of the tabs, where a phone's pills are icons (the same order as [`TABS`]).
-pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "view_quilt", "rate_review", "visibility"];
+pub static TAB_ICONS: [&str; 5] = ["folder", "home", "add_circle", "view_quilt", "rate_review"];
 
 /// The tab the window starts on: Home, the three rows of the band.
 pub const START_TAB: usize = 1;
@@ -190,8 +189,12 @@ pub struct AppState {
     pub about_open: bool,
     /// Fill an empty data folder with the sample document (`--sample`).
     pub sample: bool,
-    /// The status bar's word count segment (updated while typing).
+    /// The text node of the word count behind line 1 of the band (rewritten in place while typing).
     pub word_count_marker: AzString,
+    /// The word count pane is open (the `220W` behind line 1 opens it).
+    pub words_open: bool,
+    /// The size of the word count pane where the person left it (0: the widget's default).
+    pub words_size: f32,
     /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
     pub board: Board,
     /// The Word files that are opening, each with its jobs and the first page its document shows meanwhile.
@@ -269,6 +272,8 @@ impl AppState {
             about_open: false,
             sample,
             word_count_marker: azul::uuid::Uuid::short(),
+            words_open: false,
+            words_size: 0.0,
             board: Board::default(),
             opening: Vec::new(),
             next_opening: 0,

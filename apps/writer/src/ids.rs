@@ -20,6 +20,10 @@ pub const SHEET: AzString = AzString::from_const_str("__azwriter_sheet");
 pub const PLACEHOLDER: AzString = AzString::from_const_str("__azwriter_placeholder");
 /// The empty state shown when no document is open.
 pub const EMPTY: AzString = AzString::from_const_str("__azwriter_empty");
+/// The word count pane (the `Preview` that the measure of line 1 opens).
+pub const WORDS_PANE: AzString = AzString::from_const_str("__azwriter_words");
+/// The cross of the word count pane.
+pub const WORDS_CLOSE: AzString = AzString::from_const_str("__azwriter_words_close");
 /// The backstage's list of documents.
 pub const DOC_LIST: AzString = AzString::from_const_str("__azwriter_doc-list");
 /// A row of the document list: `__azwriter_open-<index>`.

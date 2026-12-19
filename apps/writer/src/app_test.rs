@@ -36,12 +36,12 @@ fn the_backstage_pages_and_the_views_are_found_by_index() {
 }
 
 #[test]
-fn the_ribbon_has_the_five_bands_of_the_card_after_file_and_every_tab_names_an_icon() {
-    assert_eq!(TABS.len(), 6);
+fn the_ribbon_has_the_four_bands_of_the_card_after_file_and_every_tab_names_an_icon() {
+    assert_eq!(TABS.len(), 5);
     assert_eq!(TABS[0], "azwriter-tab-file");
     assert_eq!(
         &TABS[1..],
-        ["azwriter-tab-home", "azwriter-tab-insert", "azwriter-tab-layout", "azwriter-tab-review", "azwriter-tab-view"]
+        ["azwriter-tab-home", "azwriter-tab-insert", "azwriter-tab-layout", "azwriter-tab-review"]
     );
     assert_eq!(TAB_ICONS.len(), TABS.len(), "a phone's pills are icon squares: every tab names one");
     assert!(TAB_ICONS.iter().all(|i| !i.is_empty()));

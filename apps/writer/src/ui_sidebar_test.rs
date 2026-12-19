@@ -126,48 +126,29 @@ fn the_styles_are_the_home_tabs_gallery_and_no_section_of_the_sidebar() {
 }
 
 #[test]
-fn the_rails_quick_access_is_the_view_switch_then_the_size_the_marker_and_the_ink_nearest_the_thumb() {
+fn the_sidebars_tools_are_the_view_switch_the_outline_the_zoom_the_settings_and_about() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), 4, "the view switch, the size, the marker and the ink");
-    assert_eq!(quick.len(), RAIL.len() + 1);
+    assert_eq!(quick.len(), 7, "the view switch, the outline, three zoom tools, the settings, About");
     assert_eq!(quick.first().map(|q| q.tag), Some(VIEW_TAG), "the view switch is the top button");
-    assert_eq!(quick.get(1).map(|q| q.label.as_str()), Some("Larger text"));
-    assert_eq!(quick.get(2).map(|q| q.label.as_str()), Some("Highlight"));
-    assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Text color"));
-    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::FontColor.tag()));
-    assert!(quick.iter().skip(1).all(|q| q.tag < flow::TAG_LIMIT), "the kit's tags are below the limit");
+    assert_eq!(quick.get(1).map(|q| q.tag), Some(OUTLINE_TAG));
+    assert_eq!(quick.get(5).map(|q| q.tag), Some(SETTINGS_TAG));
     assert_eq!(VIEW_TAG, flow::TAG_LIMIT, "the app's own tags start at the limit");
 }
 
 #[test]
-fn nothing_stands_twice_on_one_screen_the_rail_has_none_of_the_bands_four_buttons() {
-    for quick in crate::ui_location::BAND_QUICK {
-        assert!(!RAIL.contains(&quick), "{quick:?} is in the band's grid and in the rail");
-    }
-}
-
-#[test]
-fn a_short_phone_keeps_the_view_switch_and_the_last_buttons_and_a_desktop_keeps_all() {
+fn a_short_phone_keeps_every_tool_of_the_app() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let note = azul_appkit::rail_budget_rules::RailNote::default();
-    let names = |budget: usize| -> Vec<String> {
-        azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, budget, "AzWriter", &note)
-            .quick_access
-            .as_slice()
-            .iter()
-            .map(|q| q.label.as_str().to_string())
-            .collect()
-    };
-    assert_eq!(names(5), ["Page layout", "Larger text", "Highlight", "Text color"], "a Pixel 8 (five): all four");
-    assert_eq!(names(3), ["Page layout", "Highlight", "Text color"], "three: the size goes");
-    assert_eq!(names(1), ["Page layout"], "one: the view switch alone, a phone has no other way to switch the view");
-    assert_eq!(names(0), ["Page layout"]);
+    for budget in [0, 1, 3, 5] {
+        let kept = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, budget, "AzWriter", &note);
+        assert_eq!(kept.quick_access.as_slice().len(), 7, "a budget of {budget}");
+    }
 }
 
 #[test]
@@ -184,12 +165,11 @@ fn the_view_switch_names_the_view_a_tap_goes_to_and_is_lit_while_the_pages_show(
 }
 
 #[test]
-fn with_no_document_the_formatting_quick_access_is_disabled_and_the_view_switch_is_not() {
+fn with_no_document_every_tool_of_the_sidebar_stays_available() {
     let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert!(quick.iter().skip(1).all(|q| q.state == SidebarQuickState::Disabled));
-    assert_ne!(quick[0].state, SidebarQuickState::Disabled);
+    assert!(quick.iter().all(|q| q.state != SidebarQuickState::Disabled), "the view, the outline, the zoom and the settings need no text");
 }
 
 #[test]

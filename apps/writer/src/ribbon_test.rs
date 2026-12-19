@@ -56,10 +56,10 @@ fn the_file_tab_is_said_in_the_windows_language() {
 }
 
 #[test]
-fn the_ribbon_has_file_and_the_five_bands_of_the_card_in_order() {
+fn the_ribbon_has_file_and_the_four_bands_of_the_card_in_order() {
     let _words = crate::l10n::in_english();
     let shown = texts(&ribbon(&RefAny::new(()), &state_on(1), &desktop()));
-    let labels = ["FILE", "HOME", "INSERT", "LAYOUT", "REVIEW", "VIEW"];
+    let labels = ["FILE", "HOME", "INSERT", "LAYOUT", "REVIEW"];
     let mut at = 0;
     for word in labels {
         let Some(found) = shown[at..].iter().position(|t| t == word) else {
@@ -67,16 +67,18 @@ fn the_ribbon_has_file_and_the_five_bands_of_the_card_in_order() {
         };
         at += found + 1;
     }
+    assert!(!shown.iter().any(|t| t == "VIEW"), "the view switch and the zoom are the sidebar's: {shown:?}");
 }
 
-/// Word 2010's HOME tab starts with the Clipboard group: Paste, Cut and Copy.
+/// Word 2010's HOME tab starts with the Clipboard group: Paste, Cut and Copy. A group has no caption line (the owner's mark).
 #[test]
 fn the_home_tab_starts_with_the_clipboard_group() {
     let _words = crate::l10n::in_english();
     let shown = texts(&ribbon(&RefAny::new(()), &state_on(1), &desktop()));
-    for word in ["Clipboard", "Paste", "Cut", "Copy"] {
+    for word in ["Paste", "Cut", "Copy"] {
         assert!(shown.iter().any(|t| t == word), "{word} is missing: {shown:?}");
     }
+    assert!(!shown.iter().any(|t| t == "Clipboard"), "no group caption: {shown:?}");
 }
 
 #[test]

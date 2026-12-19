@@ -47,6 +47,7 @@ mod ui_location;
 mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
+mod ui_words;
 
 use azul::{
     app::App,

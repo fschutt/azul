@@ -298,7 +298,7 @@
    "android",
    "ios"
   ],
-  "description": "AzWriter on a phone, as the device is: the rail holds what the Home band's quadrant has not (not the band's Bold, Italic, Bullets and Undo), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and its state is its description. Two pictures.",
+  "description": "AzWriter on a phone, as the device is: the rail holds the app's three tools (the view switch, the outline, the settings) and none of the band's formatting, and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and its state is its description. Two pictures.",
   "steps": [
    {
     "op": "set_mode",
@@ -321,7 +321,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 4
+    "expected": 3
    },
    {
     "op": "assert_exists",
@@ -332,7 +332,7 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Text colour\""
+    "contains": "\"name\":\"Settings\""
    },
    {
     "op": "take_screenshot"

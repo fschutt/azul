@@ -122,8 +122,8 @@ name = "Pages"
 key = "pages"
 alt = "The trip plan laid out as pages."
 steps = [
-  { op = "click", x = 680.0, y = 14.0 },
-  { op = "click", text = "Page layout" },
+  # the view switch of the sidebar: the first of its tools
+  { op = "click", selector = ".__azul-native-sidebar-tool-button" },
   { op = "wait", ms = 1500, real = true },
 ]
 
