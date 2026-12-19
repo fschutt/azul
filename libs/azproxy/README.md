@@ -181,9 +181,16 @@ azproxy status --network main
 * One file for every proxy. The owner key signs the file; each proxy checks the signature against the publisher it has pinned.
   No key of a proxy is in the file, so a proxy that is added later takes the same file as it is.
 * A network has at most 15 proxies: each takes one of the 16 key slots of the sealed file, and one slot is the owner's. A sentence says so when the limit is passed, and a proxy beyond it goes into a second network (a proxy may be in two).
-* The proxies do not talk to each other. Each one follows the same public link on its own, or gets the same file from a
-  deploy. A new file reaches them within `poll-seconds` of each other, not at one moment. Each proxy switches at once and
-  whole, so a visitor sees one version at a time from one proxy. Two proxies may show two versions for up to that long.
+* Each proxy follows the same public link on its own, or gets the same file from a deploy. A new file reaches them within
+  `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a visitor sees one version at a
+  time from one proxy. Two proxies may show two versions for up to that long.
+* The proxies of a network share one thing: the signed proxy list (`proxylist.rs`). It names each server with the id of its
+  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`
+  and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
+  server keeps the list with the highest serial (`<state>/proxylist/NETWORK.txt`), answers it on port 80 at
+  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every 10 seconds, so a server that
+  was off when the list changed takes the new one from a peer. A list with the same serial and other bytes, or one that the
+  control key did not sign, is refused.
 * The id of a site is made once for the host (`sites/@HOST` in the folder of azproxy), so every proxy takes the file as the
   same site.
 * `follow`, `deploy` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
@@ -211,8 +218,21 @@ so and the same command finishes it.
 * `azproxy status --network main` shows, beside the line of each server, its place and the nearest servers with the great-circle
   distance between the places in kilometres, and for each site served over HTTPS the server of the network that orders its
   certificate (`orderer.rs`). `--json` carries the same as `members` (name, label, location, nearest) and `orders`.
-* The line that ends `install --network` names the sites that this computer deployed to the network: `deploy` of the same
-  version again puts it on the new server and leaves the servers that have it as they are.
+* `install --network` brings the sites of the network to the new server (`bring.rs`), one line for each: a site that follows
+  a public link follows it there too; a site deployed as a file gets the build of this computer (`builds/HOST.sdt`) when that
+  build is the version that is live on the other servers, in the same mode; a site whose certificate came from Let's Encrypt
+  gets its own order there. A site whose build here is not the live one is named and left out, so the new server never shows a
+  version the others do not. The `deploy` line is printed only for a network with no site.
+* `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
+  so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
+  records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token
+  needs Zone DNS Edit): the missing ones are made, the ones of a server that left are deleted, and a record of the name that
+  azproxy did not write (no comment `azlin`) stays as it is and is named. The token is read from the standard input only, kept
+  in memory, and never printed. `status --network` prints a `DNS:` line when the name lacks the address of a server that
+  answered, has the address of a server that did not answer, or has an address of no server, with the command that fixes it.
+* `remove` takes the server out of each network it is in first: the network file loses it, the servers that stay get the list
+  without it, and the DNS name loses its address (with `--token -`; it needs `--yes`, since the standard input holds the
+  token).
 * `azproxy deploy FOLDER --network main --acme --accept-terms` asks Let's Encrypt for the certificate once the file is on the
   servers, as `cert HOST --acme --network main` does. It is asked for when the name of the site has an address of one of the
   servers and no certificate is in place. A name with no such address gets a line that names the addresses of the servers and
