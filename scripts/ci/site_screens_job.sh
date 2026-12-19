@@ -33,7 +33,11 @@
 set -euo pipefail
 OUT="${SITE_SCREENS_OUT:-site-screens}"
 WORK="${SITE_SCREENS_WORK:-site-screens-work}"
-LINK="$PWD/$WORK/link"
+# an absolute WORK is used as it is; a relative one lies in the checkout
+case "$WORK" in
+  /*) LINK="$WORK/link" ;;
+  *) LINK="$PWD/$WORK/link" ;;
+esac
 
 phase_start=$SECONDS
 phase() {
