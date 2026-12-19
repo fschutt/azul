@@ -302,7 +302,7 @@ fn the_page_of_azctl_links_the_files_of_the_storage_release_with_the_one_url_bui
     let html = written("/storage/ctl");
     let content = server::Content::parse(&server::content_text()).unwrap();
     let settings = content.downloads.as_ref().unwrap();
-    let azctl = content.download.iter().find(|d| d.label == "Download Azlin Control").unwrap();
+    let azctl = content.download.iter().find(|d| d.label == "Download").unwrap();
     let mut want: Vec<String> = azctl.files.iter().map(|f| downloads::url(settings, &f.file)).collect();
     want.push(downloads::url(settings, "SHA256SUMS"));
     assert_eq!(tile_links(&html), want, "one link for each system, then the checksums");

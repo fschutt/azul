@@ -23,27 +23,32 @@ fn a_link_is_a_stripe_payment_link_or_empty() {
 }
 
 #[test]
-fn an_empty_link_leads_to_the_page_that_says_how_to_pay_and_a_set_link_to_the_checkout() {
-    let html = buy_html(&Links::default());
-    assert!(html.contains(&format!("href=\"{STORAGE_PAY_HREF}\">Buy storage</a>")), "{html}");
-    assert!(html.contains(&format!("href=\"{CI_PRICES_HREF}\">Buy CI credits</a>")), "{html}");
-    assert!(!html.contains("aria-disabled") && !html.contains("coming soon"), "{html}");
-    assert!(!html.contains("buy.stripe.com"), "{html}");
+fn an_empty_link_shows_no_button_and_no_mark_and_a_set_link_brings_both() {
+    assert_eq!(storage_buy_html(&Links::default()), "");
+    assert_eq!(ci_buy_html(&Links::default()), "");
 
     let links = Links { storage: "https://buy.stripe.com/test_s".into(), ci_credits: "https://buy.stripe.com/test_c".into() };
-    let html = buy_html(&links);
-    assert!(!html.contains(STORAGE_PAY_HREF), "{html}");
-    assert!(html.contains("href=\"https://buy.stripe.com/test_s\" rel=\"noopener\">Buy storage</a>"), "{html}");
-    assert!(html.contains("href=\"https://buy.stripe.com/test_c\" rel=\"noopener\">Buy CI credits</a>"), "{html}");
+    let storage = storage_buy_html(&links);
+    assert!(storage.contains("href=\"https://buy.stripe.com/test_s\" rel=\"noopener\">Buy storage</a>"), "{storage}");
+    assert!(!storage.contains("Buy CI credits"), "the credits of CI are sold on /ci: {storage}");
+    let ci = ci_buy_html(&links);
+    assert!(ci.contains("href=\"https://buy.stripe.com/test_c\" rel=\"noopener\">Buy CI credits</a>"), "{ci}");
+    assert!(!ci.contains("Buy storage"), "{ci}");
+    // the box has the look of the price list above it
+    assert!(storage.starts_with("<aside class=\"sdk-price-box sdk-buy\""), "{storage}");
+    // only a storage link: /ci still sells nothing
+    let only = Links { storage: "https://buy.stripe.com/test_s".into(), ci_credits: String::new() };
+    assert_eq!(ci_buy_html(&only), "");
 }
 
 #[test]
-fn every_payment_method_is_shown_and_every_mark_file_is_in_the_repo() {
-    let html = buy_html(&Links::default());
+fn every_payment_method_is_shown_small_and_every_mark_file_is_in_the_repo() {
+    let html = storage_buy_html(&Links { storage: "https://buy.stripe.com/test_s".into(), ci_credits: String::new() });
     for name in ["Visa", "Mastercard", "American Express", "PayPal", "Apple Pay", "Google Pay", "USDC", "SEPA"] {
         assert!(html.contains(name), "{name}: {html}");
     }
-    assert!(html.contains("href=\"/ci#prices\""), "{html}");
+    assert!(MARK_HEIGHT <= 16 && FRAMED_HEIGHT <= 22, "the marks are small");
+    assert!(html.contains(&format!("height=\"{MARK_HEIGHT}\"")), "{html}");
     for (file, _) in FRAMED {
         assert!(MARKS.iter().any(|(f, _, _)| f == file), "{file} is a mark");
         assert!(html.contains(&format!("<li class=\"sdk-pay-framed\"><img src=\"/pay/{file}\"")), "{file}: {html}");

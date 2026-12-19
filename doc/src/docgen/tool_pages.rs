@@ -84,7 +84,7 @@ pub enum Source {
     None,
     /// The release `server-tools-<version>` of this repository.
     ServerTools,
-    /// The release of the Storage Server, the download `Download Azlin Control`.
+    /// The release of the Storage Server, the download `Download`.
     Storage,
     /// A release the tool names itself (`release` of the tool): the files are the ones the release publishes under these names.
     Release,
@@ -378,8 +378,8 @@ pub fn storage_release(content: &server::Content) -> Result<Release, String> {
     let azctl = content
         .download
         .iter()
-        .find(|d| d.label == "Download Azlin Control")
-        .ok_or_else(|| "the Storage Server data has no download `Download Azlin Control`".to_string())?;
+        .find(|d| d.label == "Download")
+        .ok_or_else(|| "the Storage Server data has no download `Download`".to_string())?;
     let mut files: Vec<String> = azctl.files.iter().map(|f| f.file.clone()).collect();
     files.push(settings.checksums.file.clone());
     Ok(Release {
