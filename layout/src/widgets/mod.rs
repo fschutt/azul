@@ -886,6 +886,16 @@ pub(crate) fn widget_p_chrome_sheet() -> azul_css::css::Css {
     ))])
 }
 
+/// `width: fit-content`: a widget that hugs its content in a block parent as well as in a flex one. `align-self: start`
+/// hugs only on a flex parent's cross axis, so a block-level pill or calendar in a plain block stretched over the
+/// whole line; with this width it is as wide as its content and no wider than its parent.
+#[must_use]
+pub(crate) const fn hug_content() -> azul_css::dynamic_selector::CssPropertyWithConditions {
+    azul_css::dynamic_selector::CssPropertyWithConditions::simple(azul_css::props::property::CssProperty::const_width(
+        azul_css::props::layout::LayoutWidth::FitContent(azul_css::props::basic::pixel::PixelValue::const_percent(100)),
+    ))
+}
+
 /// A `<p>` that carries a widget's OWN text (not a paragraph of the app's
 /// prose): `Dom::create_p()` with the UA paragraph margin reset attached as
 /// the node's component sheet. Set the rest of the style as usual —

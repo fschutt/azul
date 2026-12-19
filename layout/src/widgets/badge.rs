@@ -168,9 +168,10 @@ pub(crate) static BADGE_BASE: &[CssPropertyWithConditions] = &[
         LayoutJustifyContent::Center,
     )),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
-    // Hug the content rather than stretch across a flex parent's cross axis.
+    // Hug the content, on a flex parent's cross axis and in a block parent alike.
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    crate::widgets::hug_content(),
 ];
 
 /// Builds the pill style for a given [`BadgeKind`]: the flat pill,
