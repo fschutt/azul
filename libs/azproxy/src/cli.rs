@@ -995,7 +995,7 @@ fn announce_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
 }
 
 #[cfg(feature = "install")]
-fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write) -> Result<i32, Failure> {
+fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let [name] = parsed.positionals.as_slice() else {
         return Err(Failure::usage("remove: say which proxy: azproxy remove NAME (azproxy list shows them). Try: azproxy help remove"));
     };
@@ -1007,8 +1007,9 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     };
     let home = home_of(env)?;
     let record = home.record(name)?;
-    machines::check_not_in_network(&home, name)?;
+    let networks = machines::networks_of(&home, name);
     if !parsed.has("yes") {
+        let leaves = if networks.is_empty() { String::new() } else { format!(" It leaves the network {} and its proxy list.", networks.join(", ")) };
         let question = if how == machines::How::Forget {
             format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login)
         } else if how == machines::How::Uninstall {
@@ -1017,17 +1018,40 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         } else {
             format!("Stop {} on {} and take {name} out of your list? Nothing is deleted on the server or here.", record.server()?.service(), record.login)
         };
-        if !ask(&question) {
+        if !ask(&format!("{question}{leaves}")) {
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
     let ssh = CliSsh::default();
+    let json = parsed.has("json");
+    // The server leaves its networks first, so no deploy and no proxy list reaches it any more, and the servers that stay get the list
+    // without it before it stops. With --json the lines of the networks go to the error output and the object names the networks.
+    let mut lines: Vec<u8> = Vec::new();
+    let mut status = exit::OK;
+    for network in &networks {
+        let mut members = home.network(network)?;
+        if members.remove(name).map_err(|error| crate::home::proxy_failure(&error))? {
+            home.save_network(&members)?;
+        }
+        let count = members.members.len();
+        say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
+        let done = network_changed(&home, &ssh, env, network, &crate::steer::DnsAsk::default(), &mut lines, err)?;
+        status = if status == exit::OK { done } else { status };
+    }
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
-    say(out, &if parsed.has("json") { json_text(&removed.to_json()) } else { removed.to_text() })?;
-    if !parsed.has("json") && !removed.uninstalled && acme::acme_dir(&home).is_dir() {
+    if json {
+        err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
+        let mut value = removed.to_json();
+        value["networks_left"] = serde_json::json!(networks);
+        say(out, &json_text(&value))?;
+    } else {
+        say(out, &String::from_utf8_lossy(&lines))?;
+        say(out, &removed.to_text())?;
+    }
+    if !json && !removed.uninstalled && acme::acme_dir(&home).is_dir() {
         say(out, &acme_key_left(name, "azproxy cert HOST --acme --new-account"))?;
     }
-    Ok(exit::OK)
+    Ok(status)
 }
 
 /// The line for a server that left a network or was removed without `--uninstall` while the owner's computer has an ACME account: the
@@ -1037,7 +1061,7 @@ pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
 }
 
 #[cfg(not(feature = "install"))]
-fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bool, _out: &mut dyn Write) -> Result<i32, Failure> {
+fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bool, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -2212,7 +2236,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "network" => networks::run(&parsed, &home_of(env)?, out),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
-        "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out),
+        "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),
         "update" => update_command(&parsed, env, out, err),
         "discover" => discover_command(&parsed, out),
         "announce" => announce_command(&parsed, env, out, err),

@@ -1302,20 +1302,27 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
     home.save_record(&record).unwrap();
     assert_eq!(go(&env, "network create main web").0, 0);
-    let (code, _, err) = go(&env, "remove web --yes");
-    assert_eq!(code, 2);
-    assert!(err.contains("azproxy network remove main web"), "{err}");
-    assert_eq!(go(&env, "network remove main web").0, 0);
-    // Without --yes and without anybody to answer, nothing is changed.
+    // Without --yes and without anybody to answer, nothing is changed; the question names the network the server leaves.
     let parsed = args::parse(help::find("remove").unwrap(), &words("web --forget")).unwrap();
-    let refused = remove_command(&parsed, &env, &mut |_| false, &mut Vec::<u8>::new()).unwrap_err();
+    let mut asked = Vec::new();
+    let mut no = |question: &str| {
+        asked.push(question.to_string());
+        false
+    };
+    let refused = remove_command(&parsed, &env, &mut no, &mut Vec::<u8>::new(), &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
+    assert!(asked[0].ends_with("It leaves the network main and its proxy list."), "{asked:?}");
     assert_eq!(home.names(), ["web"]);
-    let (code, out, _) = go(&env, "remove web --forget --yes --json");
-    assert_eq!(code, 0);
+    assert_eq!(home.network("main").unwrap().members, ["web"]);
+    // remove takes the server out of its networks and out of the list of this computer.
+    let (code, out, err) = go(&env, "remove web --forget --yes --json");
+    assert_eq!(code, 0, "{err}");
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!((json["name"].as_str(), json["stopped"].as_str()), (Some("web"), Some("not-asked")));
+    assert_eq!(json["networks_left"], serde_json::json!(["main"]));
+    assert!(err.contains("network main: web left, 0 servers now"), "{err}");
     assert!(home.names().is_empty());
+    assert!(home.network("main").unwrap().members.is_empty());
 }
 
 #[cfg(feature = "install")]
@@ -1427,6 +1434,7 @@ fn remove_uninstall_needs_the_server_and_cannot_be_forgotten_at_once() {
             asked.push(question.to_string());
             false
         },
+        &mut Vec::<u8>::new(),
         &mut Vec::<u8>::new(),
     )
     .unwrap_err();
