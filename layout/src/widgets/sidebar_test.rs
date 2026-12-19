@@ -1739,3 +1739,35 @@ fn a_phones_rail_shows_a_pill_at_its_inner_edge_and_a_desktops_does_not() {
     let drawer = writer().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
     assert!(first(&drawer, SIDEBAR_RAIL_PILL_CLASS).is_none(), "an open drawer has none");
 }
+
+/// The node that holds the text `label` as its own child.
+fn label_node<'a>(dom: &'a Dom, label: &str) -> Option<&'a Dom> {
+    let holds = dom.children.as_ref().iter().any(|c| {
+        matches!(c.root.get_node_type(), azul_core::dom::NodeType::Text(t) if t.as_ref().as_str() == label)
+    });
+    if holds {
+        return Some(dom);
+    }
+    dom.children.as_ref().iter().find_map(|c| label_node(c, label))
+}
+
+fn declares_ink(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root.style.iter_inline_properties().any(|(property, _)| property.get_type() == CssPropertyType::TextColor)
+}
+
+#[test]
+fn a_quiet_row_says_its_label_in_the_ink_of_the_icons_and_a_plain_row_in_the_sidebars() {
+    let lists = SidebarSection::create(AzString::from("Lists"))
+        .with_row(SidebarRow::create(AzString::from("Groceries")).with_icon(AzString::from("list")).with_tag(1))
+        .with_row(
+            SidebarRow::create(AzString::from("New list"))
+                .with_icon(AzString::from("playlist_add"))
+                .with_quiet(true)
+                .with_tag(2),
+        );
+    let dom = Sidebar::create().with_section(lists).with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
+    assert!(declares_ink(label_node(&dom, "New list").expect("the command row's label")));
+    assert!(!declares_ink(label_node(&dom, "Groceries").expect("the list's label")), "a destination keeps the sidebar's ink");
+    assert!(!SidebarRow::create(AzString::from("x")).quiet, "a row is plain by default");
+}

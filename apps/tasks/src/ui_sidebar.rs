@@ -157,7 +157,8 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
         built = built.with_tint(ColorU::rgb(r, g, b));
     }
     if nav::target_of(row.tag) == Some(NavTarget::NewList) {
-        built = built.with_dom_id(ids::NEW_LIST);
+        // a command at the foot of the lists, not a list: its label is in the ink of the icons
+        built = built.with_dom_id(ids::NEW_LIST).with_quiet(true);
     }
     built
 }

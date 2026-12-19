@@ -171478,6 +171478,13 @@
                                         "Whether items dragged from elsewhere in the window can be dropped on the row: it accepts",
                                         "the drag and reports [`SidebarEventKind::RowDropped`]."
                                     ]
+                                },
+                                "quiet": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the label is in the quiet ink of the icons: a row that is a command at the foot of a",
+                                        "section (\"New list\"), not a destination."
+                                    ]
                                 }
                             }
                         ],
@@ -171958,6 +171965,37 @@
                                     }
                                 ],
                                 "fn_body": "object.set_status(icon, tip)"
+                            },
+                            "set_quiet": {
+                                "doc": [
+                                    "Whether the label is in the quiet ink of the icons (a command row at the foot of a section)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "quiet": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_quiet(quiet)"
+                            },
+                            "with_quiet": {
+                                "doc": [
+                                    "[`Self::set_quiet`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "quiet": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_quiet(quiet)"
                             },
                             "with_accepts_drops": {
                                 "doc": [

@@ -392,6 +392,9 @@ pub struct SidebarRow {
     /// Whether items dragged from elsewhere in the window can be dropped on the row: it accepts
     /// the drag and reports [`SidebarEventKind::RowDropped`].
     pub accepts_drops: bool,
+    /// Whether the label is in the quiet ink of the icons: a row that is a command at the foot of a
+    /// section ("New list"), not a destination.
+    pub quiet: bool,
 }
 
 impl_option!(SidebarRow, OptionSidebarRow, copy = false, [Debug, Clone, PartialEq]);
@@ -440,6 +443,7 @@ impl SidebarRow {
             status_tip: AzString::from_const_str(""),
             dom_id: AzString::from_const_str(""),
             accepts_drops: false,
+            quiet: false,
         }
     }
 
@@ -624,6 +628,18 @@ impl SidebarRow {
     #[must_use]
     pub const fn with_accepts_drops(mut self, accepts: bool) -> Self {
         self.set_accepts_drops(accepts);
+        self
+    }
+
+    /// Whether the label is in the quiet ink of the icons (a command row at the foot of a section).
+    pub const fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
+
+    /// [`Self::set_quiet`] for the builder chain.
+    #[must_use]
+    pub const fn with_quiet(mut self, quiet: bool) -> Self {
+        self.set_quiet(quiet);
         self
     }
 
@@ -2137,9 +2153,11 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         let name = AzString::from(row.rail_name());
         children.push(icon_with_dot(ctx, None, ctx.u(18.0) + 2.0, row, Some(&name)));
     }
+    // a command row (`quiet`) says its label in the ink of the icons
+    let label_ink = if row.quiet { format!(" color: {};", ctx.look.quiet) } else { String::new() };
     children.push(styled(
         widget_p_with_text(row.label.clone()),
-        "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;",
+        &format!("flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;{label_ink}"),
     ));
     if !row.badge.as_str().is_empty() {
         children.push(
