@@ -1069,8 +1069,6 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "domains": domains,
         "people": ws.workspace.people.len(),
         "to_look_at": crate::ws_lines::to_look_at(&ws.lines()),
-        "guide": crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect::<Vec<_>>().join(" "),
-        "sidebar_open": ws.sidebar == azul::widgets::SidebarState::Expanded,
         "running": ws.running,
         "notice": ws.notice.as_ref().map(|w| w.key.clone()),
         "picker_mode": format!("{:?}", ws.onboard.picker.mode).to_ascii_lowercase(),
@@ -1111,6 +1109,9 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
+    let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
+    state["guide"] = serde_json::json!(guide.join(" "));
+    state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
     crate::ws_e2e_move_dns::add_state(&mut state, ws);
     crate::ws_e2e_buy::add_state(&mut state, ws);
