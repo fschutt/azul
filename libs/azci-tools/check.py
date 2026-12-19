@@ -62,11 +62,19 @@ for t in tools["tools"]:
         names.add(p.get("name") or f.stem)
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
-# cargo.rustflags (optional): a list of strings, appended to the WASIX rustflags of build_cargo
+# cargo.rustflags (optional): codegen flags appended to the WASIX rustflags of build_cargo, as pairs "-C", "<key>=<value>" with a key of the list
+# below; a link-arg names one library of the sysroot (-l<name>). Nothing that changes where code or sources come from (--config, --extern, -L,
+# --sysroot, -Z, a linker path) is allowed.
+RUSTFLAG_KEYS = ("link-arg", "target-feature", "opt-level", "debuginfo", "strip")
 for t in tools["tools"]:
     rf = t.get("cargo", {}).get("rustflags")
-    if rf is not None and (not isinstance(rf, list) or not all(isinstance(f, str) and f and " " not in f for f in rf)):
-        fail(f"tools.json {t['name']}: cargo.rustflags is a list of flags without spaces")
+    if rf is None:
+        continue
+    pairs = list(zip(rf[0::2], rf[1::2])) if isinstance(rf, list) and len(rf) % 2 == 0 else None
+    if not rf or pairs is None or not all(a == "-C" and isinstance(b, str) and " " not in b and b.split("=", 1)[0] in RUSTFLAG_KEYS and "=" in b
+                                          and (not b.startswith("link-arg=") or re.fullmatch(r"link-arg=-l[A-Za-z0-9_+-]+", b))
+                                          for a, b in pairs):
+        fail(f"tools.json {t['name']}: cargo.rustflags holds only pairs \"-C\", \"<key>=<value>\" with a key of {', '.join(RUSTFLAG_KEYS)} (link-arg=-l<name> only)")
 # crate_patches (a cargo row): one crates.io crate per entry, at the version of the program's Cargo.lock (ingest checks the lock and the .crate
 # checksum), changed by a patch file known by its sha384.
 for t in tools["tools"]:
