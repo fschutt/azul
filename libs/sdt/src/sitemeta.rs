@@ -12,7 +12,7 @@ use crate::{
     limits::Limits,
     pattern::{expand, Pattern},
     proxy::valid_host,
-    rd::{problem, Rd},
+    rd::{problem, Known, Rd},
     sitemeta_run::{self as run, AppCache, Health, LimitRule, Run, APP_CACHE_KEYS, HEALTH_KEYS, LIMIT_KEYS, RUN_KEYS},
     tomlite::{self, Table, Value},
     zip::Variant,
@@ -96,6 +96,11 @@ pub struct Package {
     pub exclude: Vec<String>,
     /// The paths that look like secrets and go in on purpose.
     pub allow: Vec<String>,
+    /// The browser check goes into the pages (`browser_check`, default on). Read from the folder's `sdt.toml` only: the packager
+    /// takes the key out of the `.sdt`, where it is refused like any unknown key.
+    pub browser_check: bool,
+    /// The features of the check (`browser_baseline`, names of [`crate::browser_check::FEATURES`]); `None` is the default list.
+    pub browser_baseline: Option<Vec<String>>,
 }
 
 /// Where a static route reads its files.
@@ -255,6 +260,14 @@ static ROOT_KEYS: [(&str, &str); 19] = [
 static FILES_KEY: (&str, &str) = ("files", "[files] (written by azproxy package)");
 static SITE_KEYS: [(&str, &str); 3] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\"")];
 static PACKAGE_KEYS: [(&str, &str); 3] = [("root", "root = \"dist\""), ("exclude", "exclude = [\"*.map\"]"), ("allow", "allow = [\"/.env.example\"]")];
+/// The keys of `[package]` in the folder's `sdt.toml`: [`PACKAGE_KEYS`] and the two of the browser check.
+static PACKAGE_AUTHOR_KEYS: [(&str, &str); 5] = [
+    ("root", "root = \"dist\""),
+    ("exclude", "exclude = [\"*.map\"]"),
+    ("allow", "allow = [\"/.env.example\"]"),
+    ("browser_check", "browser_check = false"),
+    ("browser_baseline", "browser_baseline = [\"es2020\", \"wasm\"]"),
+];
 static ROUTES_KEYS: [(&str, &str); 8] = [
     ("index", "index = [\"index.html\"]"),
     ("not_found", "not_found = \"/404.html\""),
@@ -382,8 +395,14 @@ fn parse_site(root: &Rd<'_>) -> Result<Site> {
     Ok(Site { name: name.to_string(), hosts, kind })
 }
 
-fn parse_package(root: &Rd<'_>) -> Result<Package> {
-    let Some(rd) = root.table_opt("package", &PACKAGE_KEYS)? else { return Ok(Package { root: ".".to_string(), exclude: Vec::new(), allow: Vec::new() }) };
+fn parse_package(root: &Rd<'_>, mode: Mode) -> Result<Package> {
+    let known: &Known = match mode {
+        Mode::Author => &PACKAGE_AUTHOR_KEYS,
+        Mode::Built => &PACKAGE_KEYS,
+    };
+    let Some(rd) = root.table_opt("package", known)? else {
+        return Ok(Package { root: ".".to_string(), exclude: Vec::new(), allow: Vec::new(), browser_check: true, browser_baseline: None });
+    };
     let folder = rd.str_opt("root")?.unwrap_or(".");
     let clean = folder.trim_end_matches('/');
     if clean.is_empty() || folder.starts_with('/') || folder.contains(['\\', '\0']) || clean.split('/').any(|part| part.is_empty() || part == ".." || (part == "." && clean != ".")) || folder.chars().any(char::is_control) {
@@ -394,7 +413,13 @@ fn parse_package(root: &Rd<'_>) -> Result<Package> {
     if let Some(path) = allow.iter().find(|path| !path.starts_with('/')) {
         return Err(rd.fail("sdt-toml-value", "allow", format!("{path:?} in allow is a path that starts with / (example: allow = [\"/.env.example\"])")));
     }
-    Ok(Package { root: clean.to_string(), exclude, allow })
+    let browser_check = rd.bool_opt("browser_check")?.unwrap_or(true);
+    let browser_baseline = rd.strs_opt("browser_baseline", crate::browser_check::FEATURES.len(), 64)?;
+    if let Some(name) = browser_baseline.iter().flatten().find(|name| crate::browser_check::feature(name).is_none()) {
+        let names: Vec<&str> = crate::browser_check::FEATURES.iter().map(|feature| feature.name).collect();
+        return Err(rd.fail("sdt-toml-value", "browser_baseline", format!("{name:?} in browser_baseline is none of {}", names.join(", "))));
+    }
+    Ok(Package { root: clean.to_string(), exclude, allow, browser_check, browser_baseline })
 }
 
 fn parse_routes(root: &Rd<'_>) -> Result<Routes> {
@@ -777,7 +802,7 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
         }
     };
     let site = parse_site(&root)?;
-    let package = parse_package(&root)?;
+    let package = parse_package(&root, options.mode)?;
     let routes = parse_routes(&root)?;
     let redirects = parse_redirects(&root)?;
     let rewrites = parse_rewrites(&root)?;

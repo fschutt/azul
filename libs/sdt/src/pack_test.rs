@@ -612,3 +612,88 @@ fn a_file_is_packed_with_an_end_that_is_signed_into_it_and_an_end_that_is_not_af
     }
     assert!(!out_dir.path().join("late.sdt").exists(), "no file was written for a refused end");
 }
+
+/// A site with a page, a script, a JSON file and an SVG, the browser check on with `baseline` (`None`: the key is not written).
+fn checked_site(dir: &Path, package: &str, csp: &str) {
+    put(dir, "sdt.toml", &minimal(&format!("[package]\n{package}\n[[header]]\nmatch = \"/*\"\nset = {{ Content-Security-Policy = \"{csp}\" }}\n")));
+    put(dir, "index.html", "<!DOCTYPE html><html><head><title>t</title></head><body><p>hi</p></body></html>");
+    put(dir, "app.js", "document.title = '</head>';");
+    put(dir, "data.json", "{\"a\": \"</head>\"}");
+    put(dir, "logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><head/></svg>");
+    put(dir, "part.html", "<p>a fragment</p>");
+}
+
+fn entry_text(out: &Path, made: &Packaged, name: &str) -> Option<String> {
+    let (source, opened) = open(out, made);
+    let entry = opened.index.find(name)?;
+    Some(String::from_utf8(opened.read_verified(&source, entry).unwrap()).unwrap())
+}
+
+#[test]
+fn the_browser_check_goes_into_the_html_pages_only_and_its_hash_into_the_csp() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    checked_site(dir.path(), "browser_baseline = [\"es2020\"]", "default-src 'self'; script-src 'nonce-x' 'strict-dynamic'");
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    let script = browser_check::script(&["es2020"]);
+    let name = browser_check::file_name(&script);
+    let hash = browser_check::hash_source(&script);
+    assert_eq!(made.files, 6, "the five files and the script");
+    assert_eq!(entry_text(&out, &made, &format!("files/{name}")).unwrap(), script);
+    assert_eq!(base64_hash(&script), hash, "the integrity of the tag is the hash of the file");
+    let page = entry_text(&out, &made, "files/index.html").unwrap();
+    assert_eq!(page, format!("<!DOCTYPE html><html><head><title>t</title><script src=\"/{name}\" integrity=\"{hash}\" defer></script></head><body><p>hi</p></body></html>"));
+    assert_eq!(entry_text(&out, &made, "files/app.js").unwrap(), "document.title = '</head>';");
+    assert_eq!(entry_text(&out, &made, "files/data.json").unwrap(), "{\"a\": \"</head>\"}");
+    assert_eq!(entry_text(&out, &made, "files/logo.svg").unwrap(), "<svg xmlns=\"http://www.w3.org/2000/svg\"><head/></svg>");
+    assert_eq!(entry_text(&out, &made, "files/part.html").unwrap(), "<p>a fragment</p>");
+    assert!(made.warnings.iter().any(|warning| warning.starts_with("1 HTML pages have no browser check")), "{:?}", made.warnings);
+    let (_, opened) = open(&out, &made);
+    let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
+    assert!(!text.contains("browser_baseline") && !text.contains("browser_check"), "{text}");
+    assert_eq!(opened.meta.headers[0].set[0].1, format!("default-src 'self'; script-src 'nonce-x' 'strict-dynamic' '{hash}'"), "the CSP still parses and gains exactly the hash");
+    // What a reader of today reads: the generated tables cut off, the rest is a folder file with the keys of before.
+    let authored = &text[..text.find(sitemeta::MARKER).unwrap()];
+    let today = sitemeta::parse(authored, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &Limits::default()).unwrap();
+    assert_eq!((today.package.browser_check, today.package.browser_baseline), (true, None));
+}
+
+fn base64_hash(text: &str) -> String {
+    format!("sha256-{}", crate::text::base64_std(&azul_crypto::hash::sha256_parts(&[text.as_bytes()])))
+}
+
+#[test]
+fn the_browser_check_is_off_without_a_list_and_with_browser_check_false() {
+    for package in ["root = \".\"", "browser_check = false\nbrowser_baseline = [\"es2020\", \"wasm\"]"] {
+        let dir = TempDir::new("sdt-pack");
+        let out_dir = TempDir::new("sdt-pack-out");
+        checked_site(dir.path(), package, "script-src 'strict-dynamic'");
+        let out = out_dir.path().join("x.sdt");
+        let made = run(dir.path(), &out).unwrap();
+        assert_eq!(made.files, 5, "{package}");
+        assert_eq!(entry_text(&out, &made, "files/index.html").unwrap(), "<!DOCTYPE html><html><head><title>t</title></head><body><p>hi</p></body></html>");
+        let (_, opened) = open(&out, &made);
+        assert_eq!(opened.meta.headers[0].set[0].1, "script-src 'strict-dynamic'");
+        let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
+        assert!(!text.contains("browser_"), "{text}");
+    }
+}
+
+#[test]
+fn a_script_of_the_check_in_the_docroot_is_used_and_another_file_of_its_name_is_refused() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let script = browser_check::script(&browser_check::client_baseline());
+    let name = browser_check::file_name(&script);
+    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"app\"\nbrowser_baseline = [\"es2020\", \"service-worker\", \"wasm\", \"wasm-bulk-memory\", \"wasm-simd\", \"wasm-exnref\"]\n"));
+    put(dir.path(), "app/index.html", "x");
+    put(dir.path(), "app/public/index.html", "<html><head></head><body>x</body></html>");
+    put(dir.path(), &format!("app/public/{name}"), &script);
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!(made.files, 3, "no second copy at the top: {:?}", made.warnings);
+    assert!(entry_text(&out, &made, "files/public/index.html").unwrap().contains(&format!("<script src=\"/{name}\"")));
+    put(dir.path(), &format!("app/{name}"), "something else");
+    fails(run(dir.path(), &out), "sdt-pack-browser-check", "is a file of the site and the name of the browser check");
+}
