@@ -48,3 +48,33 @@ fn a_job_is_given_the_base_besides_what_it_names() {
     assert_eq!(base_besides(&names(&["coreutils", "grep"])), ["bash"]);
     assert_eq!(base_besides(&names(&["bash", "coreutils"])), Vec::<String>::new());
 }
+
+fn used(name: &str) -> Used {
+    Used { package: true, name: name.to_string(), digest: "sha384:aa".to_string() }
+}
+
+#[test]
+fn a_base_that_the_store_lacks_ends_the_job_with_a_blocker() {
+    let mut tools = vec![used("grep")];
+    let ended = settle_base(Err("the tool store lacks bash".to_string()), false, false, &mut tools).expect_err("the job ends");
+    assert!(ended.starts_with("the tool store lacks bash\n"), "{ended}");
+    assert!(ended.contains("blocker base-pin-unavailable"), "{ended}");
+    assert!(ended.contains("AZCI_BASE_REGISTRY=1"), "{ended}");
+    assert_eq!(tools.len(), 1);
+}
+
+#[test]
+fn a_user_store_that_lacks_the_base_ends_the_job_and_the_registry_is_the_one_way_on() {
+    let mut tools = Vec::new();
+    let ended = settle_base(Err("x".to_string()), true, true, &mut tools).expect_err("an own store ends the job");
+    assert!(ended.contains("only your tool store is asked"), "{ended}");
+    assert!(settle_base(Err("x".to_string()), false, true, &mut tools).is_ok());
+    assert!(tools.is_empty());
+}
+
+#[test]
+fn a_base_that_came_joins_the_tools_of_the_job() {
+    let mut tools = vec![used("grep")];
+    settle_base(Ok(vec![used("bash"), used("coreutils")]), false, false, &mut tools).expect("joins");
+    assert_eq!(tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["grep", "bash", "coreutils"]);
+}

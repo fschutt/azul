@@ -120,10 +120,12 @@ fn base_besides(names: &[String]) -> Vec<String> {
     BASE.iter().filter(|base| !names.iter().any(|named| named == base.tool)).map(|base| base.tool.to_string()).collect()
 }
 
+/// The variable that lets a job go on with the registry of Wasmer as the source of bash and coreutils.
+pub const BASE_REGISTRY: &str = "AZCI_BASE_REGISTRY";
+
 /// [`fetch`] for the tools a job names, and after them the base the job runs from (what the job names of it is not
-/// fetched twice). With a tool store of the user's own, a base that is not in it, or that is not the pinned file, is an
-/// error. Without one, the master is asked, and when it cannot give the base the job goes on, with a line that says that
-/// Wasmer will ask its registry.
+/// fetched twice). A base that the store lacks, or that differs from the pinned file, ends the job with a named blocker,
+/// whether the store is the user's own or the master. `AZCI_BASE_REGISTRY=1` is the one way on: Wasmer asks its registry.
 pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
     let mut tools = fetch(store, names, wanted)?;
     // the base is pinned by digest, and its files are taken from the store as the pins say
@@ -136,17 +138,29 @@ pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Re
             None => Ok(brought),
         }
     });
+    let own = Setup::from_env()?.own.is_some();
+    let registry_ok = std::env::var_os(BASE_REGISTRY).is_some_and(|value| value == "1");
+    settle_base(brought, own, registry_ok, &mut tools)?;
+    Ok(tools)
+}
+
+/// What the fetch of the base means for the job: the files join the tools of the job, a failure ends the job with a blocker,
+/// and only `registry_ok` lets the job go on with the registry of Wasmer.
+fn settle_base(brought: Result<Vec<Used>, String>, own: bool, registry_ok: bool, tools: &mut Vec<Used>) -> Result<(), String> {
     match brought {
         Ok(brought) => tools.extend(brought),
-        Err(why) => {
-            if Setup::from_env()?.own.is_some() {
-                return Err(format!("{why}\nonly your tool store is asked, and a job runs from its bash and coreutils"));
-            }
+        Err(why) if own => return Err(format!("{why}\nonly your tool store is asked, and a job runs from its bash and coreutils")),
+        Err(why) if registry_ok => {
             eprintln!("tools: {why}");
-            eprintln!("tools: the job does not run from the bash and coreutils of the tool store: Wasmer asks its registry for them, so it needs the network and gets their latest versions");
+            eprintln!("tools: {BASE_REGISTRY}=1: the job runs from the bash and coreutils that Wasmer asks its registry for, with the network and their latest versions");
+        }
+        Err(why) => {
+            return Err(format!(
+                "{why}\nblocker base-pin-unavailable: a job runs from the bash and coreutils of the tool store, pinned by digest; {BASE_REGISTRY}=1 lets Wasmer ask its registry for their latest versions"
+            ));
         }
     }
-    Ok(tools)
+    Ok(())
 }
 
 /// The folder that is given to Wasmer as a registry with the packages of the base, laid out as it reads them
