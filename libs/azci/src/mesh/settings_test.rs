@@ -126,3 +126,11 @@ fn the_tools_table_can_require_a_list_and_name_the_days_of_its_tool_lines() {
     let rules = crate::tools_list::Rules::of(&settings);
     assert_eq!((rules.list_days, rules.tool_days, rules.require), (30, Some(14), true));
 }
+
+#[test]
+fn the_lane_of_a_node_is_wasm_or_native_and_nothing_else() {
+    assert_eq!(parse("[cache]\nlane = \"wasm\"\n", "ci.toml").cache_lane.as_deref(), Some("wasm"));
+    assert_eq!(parse("[cache]\nlane = \"native\"\n", "ci.toml").cache_lane.as_deref(), Some("native"));
+    assert_eq!(parse("[cache]\nlane = \"docker\"\n", "ci.toml").cache_lane, None);
+    assert_eq!(parse("", "ci.toml").cache_lane, None);
+}

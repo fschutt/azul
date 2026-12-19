@@ -186,6 +186,7 @@ fn an_entry_is_a_sample_unless_its_compile_has_a_row() {
         bad: false,
         ecosystem: crate::cache::RUST.to_string(),
         action: String::new(),
+        lane: String::new(),
     };
     let mine = compile("tokio", "1.40.0", 9000, "x86-64-v3", DAY_2026_12_16);
     // one entry is the compile the row tells of, one came from the pool

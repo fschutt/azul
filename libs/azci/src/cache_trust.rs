@@ -57,6 +57,8 @@ const LABEL_ENTRY: &str = "azci-cache-entry";
 const LABEL_POOL: &str = "azci-cache-pool-list";
 /// The version of the signed texts.
 const TEXT_VERSION: u32 = 1;
+/// The version of the signed text of an entry that names a lane: the fields of version 2 and the lane.
+const TEXT_VERSION_LANE: u32 = 3;
 /// The version of the signed text of an entry of another ecosystem than rustc: the text of version 1 and two fields more, the ecosystem and
 /// the action, so no signature of an entry moves it to another ecosystem.
 const TEXT_VERSION_ECOSYSTEMS: u32 = 2;
@@ -119,13 +121,24 @@ fn field(out: &mut Vec<u8>, name: &str, value: &str) {
 /// signing. An entry that comes from a store that is judged ([`Trust::judge`]) is used with both set to their start values.
 pub fn entry_text(entry: &Entry, key: &str, suite: u16, key_id: &str) -> Vec<u8> {
     let other = entry.ecosystem != cache::RUST;
-    let mut out = if other { label_of_version(LABEL_ENTRY, TEXT_VERSION_ECOSYSTEMS, suite) } else { label(LABEL_ENTRY, suite) }.into_bytes();
+    let laned = !entry.lane.is_empty();
+    let mut out = if laned {
+        label_of_version(LABEL_ENTRY, TEXT_VERSION_LANE, suite)
+    } else if other {
+        label_of_version(LABEL_ENTRY, TEXT_VERSION_ECOSYSTEMS, suite)
+    } else {
+        label(LABEL_ENTRY, suite)
+    }
+    .into_bytes();
     field(&mut out, "format", &FORMAT.to_string());
     field(&mut out, "key", key);
     field(&mut out, "crate", &entry.crate_name);
-    if other {
+    if other || laned {
         field(&mut out, "ecosystem", &entry.ecosystem);
         field(&mut out, "action", &entry.action);
+    }
+    if laned {
+        field(&mut out, "lane", &entry.lane);
     }
     field(&mut out, "version", &entry.version);
     field(&mut out, "scope", &entry.scope);
@@ -354,6 +367,8 @@ pub struct Pool {
     pub epoch: u64,
     pub issued_s: u64,
     signers: BTreeMap<String, VerifyKeys>,
+    /// The release key wrote `lane required`: an entry is believed only when it names the lane `wasm`.
+    pub lane_required: bool,
 }
 
 impl Pool {
@@ -365,7 +380,7 @@ impl Pool {
 
     #[cfg(test)]
     pub fn new(epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Pool {
-        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect() }
+        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect(), lane_required: false }
     }
 
     pub fn key(&self, id: &str) -> Option<&VerifyKeys> {
@@ -386,6 +401,11 @@ pub fn pool_first_line() -> String {
 /// line for each signer with the id and the public keys, sorted by id. The person who holds the release key signs the bytes of
 /// the file outside of this program. It holds public keys only.
 pub fn pool_list_text(serial: u64, issued_s: u64, signers: &[VerifyKeys]) -> Result<String, String> {
+    pool_list_text_lane(serial, issued_s, signers, false)
+}
+
+/// [`pool_list_text`] with the line `lane required` when `lane_required` is set: readers then believe entries of the lane `wasm` only.
+pub fn pool_list_text_lane(serial: u64, issued_s: u64, signers: &[VerifyKeys], lane_required: bool) -> Result<String, String> {
     if serial == 0 {
         return Err("the serial of a pool list starts at 1".to_string());
     }
@@ -406,6 +426,9 @@ pub fn pool_list_text(serial: u64, issued_s: u64, signers: &[VerifyKeys]) -> Res
         }
     }
     let mut text = format!("{}\nnamespace {POOL_SCOPE}\nserial {serial}\nissued {issued_s}\n", pool_first_line());
+    if lane_required {
+        text.push_str("lane required\n");
+    }
     for (id, hex) in &listed {
         text.push_str(&format!("signer {id} {} {hex}\n", SUITE.0));
     }
@@ -462,7 +485,12 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
         return Err(format!("the pool list has serial {serial}, an older one than the {least_serial} that this machine has seen or this build requires"));
     }
     let mut signers = BTreeMap::new();
+    let mut lane_required = false;
     for line in lines {
+        if line == "lane required" {
+            lane_required = true;
+            continue;
+        }
         if signers.len() >= MOST_POOL_SIGNERS {
             return Err(format!("the pool list names more than {MOST_POOL_SIGNERS} signers"));
         }
@@ -484,7 +512,7 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     if signers.is_empty() {
         return Err("the pool list names no signer".to_string());
     }
-    Ok(Pool { epoch: serial, issued_s, signers })
+    Ok(Pool { epoch: serial, issued_s, signers, lane_required })
 }
 
 /// Checks a text of the release as the release check does (the bytes of the file, its detached signature, the release key, domain
@@ -579,6 +607,11 @@ pub struct Trust {
     quorum: usize,
     node_key: Option<PathBuf>,
     pool: PoolSource,
+    /// Whether the entries of a peer (a node over ssh or the mesh) are believed before a pool list is set up: only when the owner says so
+    /// (`AZCI_PEER_TRUST=owner`).
+    peers_trusted: bool,
+    /// The file that gets one line for each entry accepted from an untrusted store.
+    audit: Option<PathBuf>,
 }
 
 enum PoolSource {
@@ -591,7 +624,7 @@ enum PoolSource {
 impl Default for Trust {
     /// No signing, and no pool: whatever an untrusted store answers is refused.
     fn default() -> Trust {
-        Trust { quorum: 1, node_key: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())) }
+        Trust { quorum: 1, node_key: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())), peers_trusted: true, audit: None }
     }
 }
 
@@ -623,13 +656,43 @@ impl Trust {
             quorum: quorum_from(get("AZCI_POOL_QUORUM").as_deref()),
             node_key: node_key_path(get),
             pool: PoolSource::File { path, epoch_file: dir.join("pool-epoch") },
+            peers_trusted: get("AZCI_PEER_TRUST").as_deref() == Some("owner"),
+            audit: Some(dir.join("cache-audit.log")),
         }
     }
 
     /// For tests: signing from `node_key` (if the file is there), the pool as given.
     #[cfg(test)]
     pub fn new(quorum: usize, node_key: Option<PathBuf>, pool: Result<Pool, String>) -> Trust {
-        Trust { quorum: quorum.clamp(1, MOST_QUORUM), node_key, pool: PoolSource::Fixed(pool) }
+        Trust { quorum: quorum.clamp(1, MOST_QUORUM), node_key, pool: PoolSource::Fixed(pool), peers_trusted: true, audit: None }
+    }
+
+    /// Whether the entries of a peer are believed as they are while no pool list is set up (`AZCI_PEER_TRUST=owner`).
+    pub fn peers_trusted(&self) -> bool {
+        self.peers_trusted
+    }
+
+    /// This trust with an audit file: one line for each entry that a judgement accepts.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_audit(mut self, file: PathBuf) -> Trust {
+        self.audit = Some(file);
+        self
+    }
+
+    /// Adds the line of an accepted entry to the audit file: the time, the key, the signers that agreed, the lane and the crate.
+    fn note_accepted(&self, key: &str, entry: &Entry, signers: &[&str]) {
+        let Some(file) = &self.audit else { return };
+        let lane = if entry.lane.is_empty() { "unnamed" } else { entry.lane.as_str() };
+        let line = format!("{} accepted key {key} signers {} lane {lane} crate {} {}\n", crate::clock::now_s(), signers.join(","), entry.crate_name, entry.version);
+        let written = file
+            .parent()
+            .map_or(Ok(()), crate::private::make_folder)
+            .and_then(|()| crate::private::append(file))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        if let Err(why) = written {
+            eprintln!("AzCI: compile cache: the audit line could not be written to {}: {why}", file.display());
+        }
     }
 
     pub fn quorum(&self) -> usize {
@@ -705,6 +768,8 @@ impl Trust {
         let mut used = first.clone();
         used.bad = false;
         used.verified = 0;
+        let ids: Vec<&str> = signers.iter().copied().collect();
+        self.note_accepted(key, &used, &ids);
         Judgement::Use(used)
     }
 
@@ -719,6 +784,12 @@ impl Trust {
         }
         if entry.scope != POOL_SCOPE {
             return Err(Self::refusal("scope", id, &format!("the scope is {}, not {POOL_SCOPE}", entry.scope)));
+        }
+        if entry.lane == "native" {
+            return Err(Self::refusal("lane", id, "the entry names the lane native, and the outputs of a native lane stay out of the pool"));
+        }
+        if pool.lane_required && entry.lane != "wasm" {
+            return Err(Self::refusal("lane", id, "the pool list asks for the lane wasm, and the entry names another or none"));
         }
         let Some(keys) = pool.key(id) else {
             return Err(Self::refusal("signer", id, "this key is not in the pool list"));

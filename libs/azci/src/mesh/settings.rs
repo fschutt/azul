@@ -58,6 +58,9 @@ pub struct Settings {
     pub jobs_keep_failed: Option<u64>,
     /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
     pub jobs_max_mb: Option<u64>,
+    /// `[cache] lane`: `wasm` on a node that compiles in the WASM lane only, `native` on one that compiles natively. The entries this
+    /// node makes name it.
+    pub cache_lane: Option<String>,
     /// `[tools] compiled_modules`: `signed` or `local` (see `tools_list`).
     pub tools_modules: Option<ModuleSource>,
     /// `[tools] list_days`: how many days after its issue the modules of a signed list are used.
@@ -108,6 +111,13 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match jobs.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.jobs_max_mb = Some(mb as u64),
             Some(_) => eprintln!("AzCI: {name}: [jobs] max_mb must be a whole number of MiB above 0, ignored"),
+            None => {}
+        }
+    }
+    if let Some(cache) = table.get("cache").and_then(toml::Value::as_table) {
+        match cache.get("lane").map(toml::Value::as_str) {
+            Some(Some(lane)) if crate::cache::LANES.contains(&lane) => settings.cache_lane = Some(lane.to_string()),
+            Some(_) => eprintln!("AzCI: {name}: [cache] lane is \"wasm\" or \"native\", ignored"),
             None => {}
         }
     }
@@ -198,6 +208,11 @@ pub fn load(store: &Store) -> Settings {
         Ok(text) => parse(&text, &path.display().to_string()),
         Err(_) => Settings::default(),
     }
+}
+
+/// The lane `[cache] lane` of the `ci.toml` of this machine names; `None` when the file names none.
+pub fn cache_lane_setting() -> Option<String> {
+    Store::open_default().ok().and_then(|store| load(&store).cache_lane)
 }
 
 /// The total size of the disk `dir` is on, in KB (`df -Pk`).

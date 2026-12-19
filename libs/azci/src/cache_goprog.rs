@@ -431,6 +431,7 @@ impl<'a> Prog<'a> {
             bad: false,
             ecosystem: "go".to_string(),
             action: "compile".to_string(),
+            lane: String::new(),
         };
         match self.chain.save(&key, &entry, &[body]) {
             Ok(()) => self.event("stored", took_ms, &format!("{} bytes", entry.outputs[0].size)),

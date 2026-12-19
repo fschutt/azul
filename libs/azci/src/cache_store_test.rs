@@ -154,6 +154,7 @@ impl Machine {
             bad: false,
             ecosystem: s.ecosystem.to_string(),
             action: String::new(),
+            lane: String::new(),
         }
     }
 

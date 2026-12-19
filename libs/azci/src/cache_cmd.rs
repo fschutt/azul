@@ -461,9 +461,11 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             let mut serial = None;
             let mut issued = crate::clock::now_s();
             let mut files = Vec::new();
+            let mut lane_required = false;
             let mut at = 0;
             while at < rest.len() {
                 match rest[at].as_str() {
+                    "--lane-required" => lane_required = true,
                     "--serial" => {
                         at += 1;
                         serial = Some(rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?);
@@ -478,7 +480,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             }
             let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
             let keys: Vec<_> = files.iter().map(|f| public_keys_of(f)).collect::<Result<_, _>>()?;
-            let text = cache_trust::pool_list_text(serial, issued, &keys)?;
+            let text = cache_trust::pool_list_text_lane(serial, issued, &keys, lane_required)?;
             io::stdout().write_all(text.as_bytes()).map_err(|e| format!("stdout: {e}"))?;
             Ok(0)
         }
