@@ -940,6 +940,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-workspace-core",
  "azul-dll",
+ "mimalloc",
  "rustls",
  "rustls-rustcrypto-azul",
  "serde_json",

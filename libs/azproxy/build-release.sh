@@ -55,6 +55,9 @@ cp "target/release/azproxy$exe" "$out/$name$exe"
 export CARGO_PROFILE_RELEASE_DEBUG=false
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER:-aarch64-linux-gnu-gcc}"
+# mimalloc (the allocator of the server program) is C: each musl target needs a C compiler for musl.
+export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
+export CC_aarch64_unknown_linux_musl="${CC_aarch64_unknown_linux_musl:-aarch64-linux-musl-gcc}"
 for server in x86_64 aarch64; do
   RUSTFLAGS= cargo build --locked --release --target "$server-unknown-linux-musl" -p azlin-azproxy --no-default-features
   cp "target/$server-unknown-linux-musl/release/azproxy" "$out/azproxy-server-$server-linux"

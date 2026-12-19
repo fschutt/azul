@@ -17,6 +17,12 @@ use azproxy::{
     streams::standard_streams,
 };
 
+/// The program of a server (a static musl build) takes mimalloc: the allocator of musl has one lock for every thread, and under load
+/// the threads of the proxy spent most of their time waiting for it (AZPN-15). Other builds keep the allocator of the system.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
 }

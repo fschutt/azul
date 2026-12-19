@@ -65,6 +65,10 @@ rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 
+# The allocator of the program of a server (musl): the one of musl has a single lock for all threads (see main.rs).
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 azlin-storage = { path = "../storage", features = ["testing"] }
 
