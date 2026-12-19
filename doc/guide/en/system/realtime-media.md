@@ -34,32 +34,11 @@ default-search-keys:
 
 ## Introduction
 
-Azul exposes camera / screen / microphone **capture** and audio **playback** as
-ordinary widgets and handles - no globals, no manager singletons. Each capture
-source is a "dumb widget" that owns a background worker and hands you each frame
-through a callback hook; playback is a handle you keep in your own application
-`State`. Tying them together is the `azul-meet` example (a loopback audio call):
-capture -> hook -> serialize -> [transport] -> deserialize -> playback.
-
-> **Transport is your choice.** Capture and playback are transport-agnostic: a
-> hook hands you decoded frames and `AudioSink` plays frames you hand it, so what
-> carries the bytes between peers is entirely up to you. A first-class,
-> browser-and-native peer-to-peer transport (the **AzMeet** conferencing layer)
-> is being designed separately; until it lands, serialize frames yourself and
-> send them over whatever transport your app already uses.
-
-The architecture follows the framework's backreference dependency-injection
-pattern (see [architecture](../architecture.md)): a widget takes a `RefAny` (a
-reference to your data) plus a callback, and invokes the callback with the
-captured frame so you can store, process, or send it. You never reach into a
-global; the data flows back to *your* state.
+Camera, screen, and microphone capture widgets manage capture worker threads and deliver frames through callbacks on your `RefAny` state; `AudioSink` plays `AudioFrame` data you feed it. Both are transport-agnostic (see [architecture](../architecture.md)): serialize captured frames into your own network or IPC transport and play received frames on the other side.
 
 ## Capturing video frames (camera / screen / video)
 
-The `CameraWidget`, `ScreenCaptureWidget`, and video-playback widget share one
-hook: `set_on_frame` / `with_on_frame`, invoked once per decoded frame with a
-[`VideoFrame`] (`{ width, height, bytes }`, RGBA). Mount the widget anywhere in
-your DOM; the capture lives as long as the node is mounted.
+[`CameraWidget`](https://azul.rs/ui/widgets/#w-CameraWidget), [`ScreenCaptureWidget`](https://azul.rs/ui/widgets/#w-ScreenCaptureWidget), and [`VideoWidget`](https://azul.rs/ui/widgets/#w-VideoWidget) invoke `on_frame` (`set_on_frame` / `with_on_frame`) for each decoded RGBA [`VideoFrame`] while mounted:
 
 ```rust
 let camera = CameraWidget::create(CameraConfig::default())
@@ -76,17 +55,11 @@ extern "C" fn on_video_frame(mut data: RefAny, _info: CallbackInfo, frame: Video
 }
 ```
 
-The widget renders a GPU-texture preview itself; your hook is purely a data tap.
+The widget displays a preview texture while exposing raw frames to your callback.
 
 ### One capture, many sizes (consumers)
 
-The preview tile, a remote participant and a recorder rarely want the same
-size. Register each as a **consumer**: the device is opened ONCE at the
-smallest size that covers everyone (the tile's own device-pixel size, which
-the widget learns from layout, plus every consumer), and every captured frame
-is cut to each consumer's size off the main thread — so the camera never
-captures more than the largest consumer can use, and nothing is sent bigger
-than it was asked for.
+Register sized consumers with `FrameConsumer::create(id, width, height)` so capture runs once at the maximum required resolution and scales down per consumer off the UI thread:
 
 ```rust
 // "Client Bob wants 500x200; the local preview is 100x200": the camera is
@@ -106,23 +79,11 @@ extern "C" fn on_consumer_frame(mut data: RefAny, _info: CallbackInfo, cut: Cons
 }
 ```
 
-`on_frame` still receives the frame as captured (at the configured size or
-larger) when you set it; with consumers alone the full-size frame never
-leaves the capture thread. The same applies to `ScreenCaptureWidget`, whose
-request also honours `config.source` (display index / window id),
-`config.fps`, and leaves your own windows out of a shared desktop so a share
-that shows the meeting window does not loop.
-
-On macOS the per-consumer cut runs through Accelerate/vImage; elsewhere the
-portable scaler (`image_scale`) does the same work. Both are pure functions of
-the frame, so the cuts can run in parallel later without an API change.
+`ScreenCaptureWidget` supports `FrameConsumer` scaling alongside display/window selection and self-window exclusion. Per-consumer scaling uses vImage on macOS and `image_scale` elsewhere.
 
 ## Capturing audio (microphone)
 
-`MicrophoneWidget` is the audio twin of the capture widgets - same shape, no GL.
-It mounts an invisible node, starts a capture thread on mount, and calls your
-`on_frame` hook with each [`AudioFrame`] (`{ sample_rate, channels, samples }`,
-interleaved `f32`).
+[`MicrophoneWidget`](https://azul.rs/ui/widgets/#w-MicrophoneWidget) starts audio capture while mounted and passes interleaved `f32` [`AudioFrame`] buffers to `on_frame`:
 
 ```rust
 let mic = MicrophoneWidget::create(AudioConfig { sample_rate: 48_000, channels: 1 })
@@ -139,9 +100,7 @@ extern "C" fn on_audio_frame(mut data: RefAny, _info: CallbackInfo, frame: Audio
 
 ## Playing audio (`AudioSink`)
 
-Playback is a handle, not a widget - you usually play audio you *received*, not
-audio bound to a node. `AudioSink` follows the same C-ABI handle convention as
-`Db` / `Pdf`: open it, keep it in your `State`, feed it frames, drop it to stop.
+`AudioSink::open` creates an audio output handle kept in application state:
 
 ```rust
 let sink = AudioSink::open(AudioConfig { sample_rate: 48_000, channels: 1 });
@@ -152,9 +111,7 @@ sink.play(frame);            // queues the samples to the output
 
 ## Streaming frames to a peer
 
-Capture hands you a decoded frame; playback takes a frame. The only thing between
-two peers is **your serialization + a transport of your choice**. A frame becomes
-bytes, the bytes travel, and the far side turns them back into a frame:
+Serialize captured frames into bytes in `on_frame`, send them over your transport, and deserialize received bytes into `AudioSink::play` or image updates:
 
 ```rust
 // on_frame: capture -> serialize -> send over your transport
@@ -169,69 +126,29 @@ while let Some(bytes) = s.transport.poll_recv() {
 }
 ```
 
-`frame_to_bytes` / `bytes_to_frame` are yours (a length-prefixed struct, or the
-encoded codec bytes from `VideoEncoder` below). For a full keyframe that exceeds
-the network MTU you chunk it into sequenced messages and reassemble on the far
-side; a few-KB audio frame fits in a single message.
+For large video keyframes encoded via `VideoEncoder`, chunk encoded packets to fit your transport's MTU and reassemble before decoding.
 
 ### The transport seam
 
-`s.transport` above is deliberately abstract. The realtime-media APIs stop at the
-**serialize/deserialize seam** so you can drop in whatever moves bytes between
-peers — and the trade-offs there (raw datagrams vs. congestion-controlled QUIC,
-direct peer-to-peer vs. relayed, native-only vs. also-in-the-browser) are exactly
-what the **AzMeet** conferencing transport is being designed to standardize.
-Until that ships as a first-class API, wire the seam to your own transport.
+Capture and playback expose frame callbacks and sinks without prescribing a network transport, so you can connect your own datagram, QUIC, or WebRTC transport (`Iroh`, custom sockets, or loopback).
 
 ## Putting it together: the azul-meet pattern
 
-`apps/meet` wires the full loop as a **loopback** call (it sends to
-itself, so the whole round-trip runs on one machine, no network required):
-
-1. A `MicrophoneWidget` captures audio; its `on_frame` serializes the
-   `AudioFrame` and sends it to the peer.
-2. A recv `Timer` drains the transport, deserializes each message back into an
-   `AudioFrame`, and `AudioSink::play`s it.
-
-A real two-party call is the same code with `peer` set to the remote endpoint.
-See `apps/meet/src/main.rs` for the complete app (serialization +
-Timer + State).
+`apps/meet/src/main.rs` connects a `MicrophoneWidget`, serialization/deserialization, a polling `Timer`, and `AudioSink::play` in a loopback configuration on one host.
 
 ## What is on-device
 
-The widget/handle surfaces above are cross-platform and always present. The
-actual hardware backends are platform-specific and only run on a real device:
-
-- **Capture** (camera, screen, microphone): AVFoundation / ScreenCaptureKit /
-  AVAudioEngine on Apple, Camera2 / MediaProjection / AAudio on Android. The
-  current desktop builds use stand-in workers (a test pattern / test tone) so
-  the API + plumbing are exercisable without hardware.
-- **Audio output** (`AudioSink`): rodio/cpal on desktop, AVAudioEngine / AAudio
-  on mobile.
-- **Video encode/decode** (`VideoEncoder` / `VideoDecoder`), submit + poll:
-  `VideoEncoder::open(w, h, h265, bitrate_kbps)` -> `encode(VideoFrame, force_keyframe)
-  -> bool` (accepted) then drain `recv_packet() -> Option<U8Vec>`;
-  `VideoDecoder::open(h265)` -> `decode(bytes) -> bool` then drain
-  `recv_frame() -> Option<VideoFrame>`. Hardware and browser (WebCodecs)
-  codecs are output-callback shaped, so one submitted frame can yield zero
-  or several packets, possibly later - poll from a timer.
-  `VideoEncoder::backend_name()` reports the platform-native codec the build
-  selects: **gpu-video** (Vulkan Video) on Linux/Windows desktop, **VideoToolbox**
-  on Apple (Vulkan Video can't build there - no MoltenVK video), **MediaCodec**
-  on Android. The handles + the selection are exposed cross-platform; the codec
-  FFI itself is the on-device part. Use these at the `azul-meet`
-  serialize/deserialize seam (your transport carries the encoded bytes).
+- **Capture** (camera, screen, microphone): `AVFoundation` / `ScreenCaptureKit` / `AVAudioEngine` on Apple; `Camera2` / `MediaProjection` / `AAudio` on Android; desktop software stand-in sources for headless/desktop testing.
+- **Audio output** (`AudioSink`): `rodio`/`cpal` on desktop; `AVAudioEngine`/`AAudio` on mobile.
+- **Video codecs** (`VideoEncoder` / `VideoDecoder`): `VideoEncoder::open(w, h, h265, bitrate_kbps)` -> `encode(frame, force_keyframe)` -> `recv_packet() -> OptionU8Vec`; `VideoDecoder::open(h265)` -> `decode(bytes)` -> `recv_frame() -> OptionVideoFrame`. `VideoEncoder::backend_name()` reports `gpu-video` (Vulkan Video) on Linux/Windows, `VideoToolbox` on Apple, or `MediaCodec` on Android.
 
 ## Testing without hardware
 
-The synthetic-event harness (`layout/tests/synthetic_events.rs`) injects
-sensor / gamepad / geolocation / audio / video events through the same channels
-a real device uses, so you can exercise the capture + event paths in CI. See
-[e2e-testing](../debugging/e2e-testing.md).
+`layout/tests/synthetic_events.rs` injects synthetic sensor, gamepad, location, audio, and video events into the layout managers without hardware devices. See [e2e-testing](../debugging/e2e-testing.md).
 
 ## See also
 
-- [callbacks](../events/callbacks.md) - the hook + `RefAny` mechanism.
-- [background-tasks](../data/background-tasks.md) - the `Thread` that drives capture.
-- [timers](../animations/timers.md) - polling your transport for received frames each frame.
-- [Mobile](../deploying/mobile.md) - shipping this on iOS / Android.
+- [callbacks](../events/callbacks.md): callback model and `RefAny`.
+- [background-tasks](../data/background-tasks.md): `Thread` APIs.
+- [timers](../animations/timers.md): polling transport queues.
+- [Mobile](../deploying/mobile.md): iOS and Android builds.

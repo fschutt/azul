@@ -374,8 +374,8 @@ pub fn write_site(
     for (path, html) in docgen::tool_pages::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }
-    // The docs of two tools: the commands of Azlin CI (/ci/docs) and what Page Proxy does beyond its
-    // download (/pages/proxy/docs).
+    // The docs of the tools: the commands of Azlin CI (/ci/docs), what Page Proxy does beyond its
+    // download (/pages/proxy/docs) and the screens of AzWorkspace (/workspace/docs).
     for (path, html) in docgen::tool_docs::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }
@@ -399,6 +399,8 @@ pub fn write_site(
     }
     docgen::storage_pages::write_assets(project_root, root_dir)?;
     docgen::product_page::write_assets(project_root, root_dir)?;
+    // The flow diagrams of the docs pages (doc/*/flow/*.svg at /docs-flow/<group>/).
+    docgen::docs_flow::write_assets(project_root, root_dir)?;
     // The apps of the demo list: /apps and a page, a releases page and a
     // docs page for each app. The screenshots come from the screenshot
     // job (doc/target/site-screens), and the pages leave the strip out

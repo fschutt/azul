@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="260" viewBox="0 0 880 260" role="img" aria-labelledby="t d">
+<title id="t">How a new version rolls out</title>
+<desc id="d">deploy uploads version 15 at 0% traffic, preview tests it in one browser, deploy --percent 5 shifts 5% of visitors, deploy --percent 100 promotes it live, and rollback reverts all traffic to version 14.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="110.0" y1="110" x2="110.0" y2="158" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="118.0" y="138.0" text-anchor="start" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">link</text>
+<line x1="210" y1="75.0" x2="288" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="510" y1="75.0" x2="588" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="400.0" y1="110" x2="400.0" y2="158" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="10" y="40" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="110.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">On the servers</text>
+<text x="110.0" y="80.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">deploy ./site --percent 0</text>
+<text x="110.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">nobody sees v15</text>
+<rect x="10" y="160" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="110.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">One browser</text>
+<text x="110.0" y="209.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">preview --version 15</text>
+<rect x="290" y="40" width="220" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="400.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Traffic split</text>
+<text x="400.0" y="80.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">deploy --percent 5</text>
+<text x="400.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">5% of visitors on v15</text>
+<rect x="590" y="40" width="280" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="730.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Live for everybody</text>
+<text x="730.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">deploy --percent 100</text>
+<rect x="290" y="160" width="220" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="400.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Roll back</text>
+<text x="400.0" y="200.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">rollback</text>
+<text x="400.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">traffic returns to v14</text>
+</svg>

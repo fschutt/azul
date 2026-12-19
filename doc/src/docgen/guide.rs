@@ -3,9 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{markdown, markdown_lines, UI_PATH};
+use super::{markdown, markdown_lines, site_map::SiteMap, UI_PATH};
 use crate::docgen::example_block::escape_text;
 use crate::docgen::docs_chrome::{self, Frame};
+
+/// The id of the widgets page in the site map.
+const WIDGETS_PAGE: &str = "widgets";
 
 /// Guide information structure
 pub struct Guide {
@@ -404,6 +407,22 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     crate::docgen::azlin_page(&page, false)
 }
 
+/// The link to the widgets page that stands first on the guide index.
+///
+/// A developer looks a widget up on the widgets page, so the index offers it before the chapters. The title and the
+/// address are the ones of the site map, so the link reads like the menu entry and moves with it.
+pub(crate) fn widgets_lead(map: &SiteMap) -> String {
+    map.page(WIDGETS_PAGE)
+        .filter(|page| page.is_public())
+        .map_or_else(String::new, |page| {
+            format!(
+                "<div class=\"guide-grid\">\n<a class=\"guide-card-btn\" href=\"{}\">{}</a>\n</div>\n",
+                page.href,
+                escape_text(&page.title),
+            )
+        })
+}
+
 /// Generate the guide index (/ui/guide.html) in the azlin docs shell:
 /// airy hero + three hairline `.docs-list` sections (no cards).
 pub fn generate_guide_mainpage(_version: &str) -> String {
@@ -425,10 +444,11 @@ pub fn generate_guide_mainpage(_version: &str) -> String {
     let advanced = render_tree(&tree2);
 
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Guide(&[]));
+    let widgets = widgets_lead(&SiteMap::embedded());
 
     let inner = format!(
         r#"        <div class="docs-content">
-          <h2 id="getting-started">Getting Started</h2>
+{widgets}          <h2 id="getting-started">Getting Started</h2>
 {getting_started}
           <h2 id="advanced">Advanced</h2>
 {advanced}
@@ -712,6 +732,10 @@ fn rewrite_md_links(content: &str, slug: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "guide_test.rs"]
+mod guide_test;
 
 #[cfg(test)]
 mod guide_contract {

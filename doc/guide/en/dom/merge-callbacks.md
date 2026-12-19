@@ -27,28 +27,22 @@ default-search-keys:
 
 ## Introduction
 
-A merge callback lets a widget keep heavy resources alive across a layout rebuild. The framework matches each new node against the previous frame's tree and, before dropping the old dataset, hands both the new and old `RefAny` to your merge function so you can move whatever you want to keep into the new one.
+A merge callback preserves per-node resources across `layout()` rebuilds. During reconciliation, the framework passes both the new frame's `RefAny` dataset and the previous frame's `RefAny` dataset to your merge function, then installs the returned `RefAny` on the new node.
 
 ## The problem
 
-A [dataset](datasets.md) is rebuilt every time `layout()` runs. For a marker struct that's free. For an FFmpeg encoder it's a disaster.
-
-Imagine a video pane whose dataset holds an open encoder, a GL texture, and a frame counter. The user toggles a checkbox somewhere far up the tree. `layout()` runs again. The pane appears in the new tree with a fresh dataset value. The old dataset drops. The encoder closes. The texture is freed. The next frame reopens everything.
-
-That isn't acceptable for resources you can't recreate cheaply.
+A [dataset](datasets.md) is recreated each time `layout()` returns a new `Dom` on `Update::RefreshDom`, and the previous node's dataset drops. Rebuilding heavy resources (such as an encoder, decoder, or GL texture) on every unrelated UI rebuild wastes work and drops live state.
 
 ## The fix
 
-A merge callback is a function attached to a node that gets to claim resources from the previous frame's dataset before that dataset is dropped.
+Attach a `DatasetMergeCallback` to the node with `Dom::with_merge_callback`:
 
 ```rust,ignore
 pub type DatasetMergeCallbackType =
     extern "C" fn(new_data: RefAny, old_data: RefAny) -> RefAny;
 ```
 
-You receive the new dataset (built fresh by `layout()` this frame) and the old dataset (the one from the previous frame). You move whatever you want to keep from `old` into `new`. You return the merged value. The framework installs it on the new node. Whatever you didn't take drops with the old `RefAny`.
-
-This is a `Reconcile()` in the Kubernetes sense. The new value is the desired state. The old value is the actual state. The callback brings the world into alignment.
+`new_data` holds the desired state built by `layout()`, and `old_data` holds the previous frame's state. Move retained fields from `old_data` into `new_data` and return the merged `RefAny`. Unmoved fields drop with `old_data`, and any `RefAny` clones in the new DOM that pointed to the discarded `new_data` or `old_data` are repointed to the returned value.
 
 ```text
               layout()  →  fresh Dom (desired state)
@@ -71,21 +65,19 @@ This is a `Reconcile()` in the Kubernetes sense. The new value is the desired st
 
 ## When it fires
 
-The callback runs during reconciliation. The conditions are strict.
+`transfer_states` runs the merge callback only when all three conditions hold:
 
-- The new node has a merge callback registered via `with_merge_callback(...)`.
-- Both the old node and the new node have a dataset attached.
-- The diff matched the two nodes (Stable or Moved). Created and Destroyed nodes don't qualify.
+- The new node registers a merge callback via `with_merge_callback(...)`.
+- Both the old node and the new node carry a `RefAny` dataset.
+- Reconciliation matched the two nodes (`Stable` or `Moved`).
 
-If any of those fails, nothing happens. The new dataset stays as `layout()` built it. The old one drops normally.
+If any condition fails, no merge runs: the new node keeps the dataset built by `layout()`, and the old dataset drops.
 
-The matching rules belong to the diff. A node survives a reorder when it carries a stable identity - set an `AttributeType::Id` on it, e.g. with `with_id(...)`. Without one the diff matches structurally, by logical position, which only holds while the sibling order does. See [Reconciliation](reconciliation.md) for how that works.
+To keep a node matched across sibling reorders, attach a key with `with_key(...)`. Without a key, positional matching only holds while sibling order is unchanged (unless `NodeIdentityConfig::id_is_key` is enabled). See [Reconciliation](reconciliation.md).
 
 ## Worked example: a video encoder
 
-Take a video pane backed by FFmpeg. The application data describes the desired pipeline. The widget owns the live encoder and a GL texture. The user can change the bitrate, toggle an overlay, or switch the source path.
-
-Two structs:
+In a video pane, the application stores `VideoConfig` (desired parameters) while `VideoPaneState` holds widget-owned handles (`encoder`, `gl_texture`, `last_frame_idx`).
 
 ```rust,ignore
 use azul::prelude::*;
@@ -112,18 +104,16 @@ pub struct VideoPaneState {
 # }
 ```
 
-`VideoConfig` is what the application stores. `VideoPaneState` is widget-owned. The application never sees the encoder.
-
-The merge function does three things. It takes the encoder out of the old state. It checks whether the new config is compatible. If yes, it reconfigures and keeps the encoder; if no, it lets the old encoder drop.
+`reconcile_video` takes the encoder and texture from `old_data` and keeps them when the config remains compatible; otherwise they drop with `old_data`.
 
 ```rust,ignore
 extern "C" fn reconcile_video(new_data: RefAny, old_data: RefAny) -> RefAny {
-    let new = new_data.clone();
+    let mut new = new_data.clone();
     let mut new_state = match new.downcast_mut::<VideoPaneState>() {
         Some(s) => s,
         None => return new_data,
     };
-    let old = old_data.clone();
+    let mut old = old_data.clone();
     let mut old_state = match old.downcast_mut::<VideoPaneState>() {
         Some(s) => s,
         None => return new_data,
@@ -155,7 +145,7 @@ fn texture_compatible(a: &VideoConfig, b: &VideoConfig) -> bool {
 }
 ```
 
-Building the widget is straightforward. Each frame `layout()` produces a `VideoPaneState` with the new config and empty resource slots. The merge callback fills the slots from the previous frame.
+Each `layout()` call builds a fresh `VideoPaneState` with `encoder: None` and `gl_texture: None`, and the merge callback populates them from the previous frame.
 
 ```rust,ignore
 pub fn video_pane(config: VideoConfig) -> Dom {
@@ -170,44 +160,34 @@ pub fn video_pane(config: VideoConfig) -> Dom {
         .with_class("video-pane".into())
         .with_dataset(OptionRefAny::Some(state))
         .with_merge_callback(reconcile_video)
-        // The reconciler matches nodes by identity, and an explicit id is the
+        // The reconciler matches nodes by identity, and an explicit key is the
         // stable half of it - give the node one when its position can move.
-        .with_id(key)
+        .with_key(key)
 }
-# fn stable_key_for(_: &str) -> u64 { 0 }
+# fn stable_key_for(source: &str) -> String { source.to_string() }
 ```
 
-What happens on a `RefreshDom`:
+On `Update::RefreshDom`:
 
-1. The parent re-renders.
-2. `layout()` builds a fresh `VideoPaneState` with `encoder: None` and `gl_texture: None`.
-3. The diff matches old and new by key.
-4. `reconcile_video` runs. The encoder moves over if the source and codec are unchanged. The texture moves over if the resolution is unchanged.
-5. The new node now owns the live encoder. The old `VideoPaneState` drops empty.
+1. `layout()` builds a fresh `VideoPaneState` with `encoder: None` and `gl_texture: None`.
+2. Reconciliation matches old and new nodes by key.
+3. `reconcile_video` moves `encoder` when source and codec match, and moves `gl_texture` when dimensions match.
+4. The new node takes ownership of the retained handles and the emptied old `VideoPaneState` drops.
 
-If the user navigates away and the pane disappears from the new tree, the diff classifies the old node as destroyed. No callback fires. The old `VideoPaneState` drops normally. `Drop` on `FfmpegEncoder` and `GlTexture` releases the resources.
+If the pane is removed from the tree, reconciliation classifies the old node as destroyed, skips the merge callback, and drops `VideoPaneState` along with `FfmpegEncoder` and `GlTexture`.
 
 ## Designing a merge function
 
-A few rules.
-
-Default to the new value. If you can't downcast, return `new_data` as-is. The new node ends up with whatever `layout()` built. That matches the behaviour of having no merge callback at all.
-
-Use `Option<T>` for resources you might want to move. `Option::take()` is what transfers ownership. Whatever you don't take drops with the old `RefAny`.
-
-Compare configs before reusing a resource. The new dataset has the desired config. The old dataset has the actual config plus the resource that was built for it. If the configs disagree, the resource is stale. Drop it and let the widget rebuild on the next render.
-
-The clones the framework hands you are shallow. Heavy fields stay in place until you call `take()`.
+- **Return `new_data` if downcasting fails.** That falls back cleanly to the freshly built state.
+- **Wrap transferable resources in `Option<T>`.** Use `Option::take()` to move ownership out of `old_data`; any unmoved fields drop with `old_data`.
+- **Validate config compatibility before moving.** Compare `new_data` (desired config) against `old_data` (active config) and drop stale resources so the widget rebuilds them.
+- **`RefAny::clone()` is shallow.** Cloning increments the shared reference count without copying heavy fields until `take()` moves them.
 
 ## When to use this versus app-state RefAny
 
-Putting expensive resources on the application's data model works if the resource is a singleton. One main viewer on the home screen is fine.
+Store singleton resources directly in the application's top-level `RefAny`.
 
-Merge callbacks are the right tool when the widget instance defines the lifetime. A video pane inside a search-result row is the canonical case. The application data has search results. It doesn't have "the encoder for the row that used to be at index 4". The widget's presence in the tree is what should keep the encoder alive.
+Use datasets with merge callbacks when resource lifetime is bound to dynamic widget instances in the DOM tree (such as per-row video panes), eliminating manual `HashMap` synchronization on the application model:
 
-Merge callbacks are also right when there are many instances created dynamically. Without them, you'd maintain a `HashMap<WidgetId, VideoPaneState>` on the application side that mirrors the DOM. The dataset slot is that hashmap, indexed by the diff key, freed when the node disappears.
-
-A useful split:
-
-- Application data lives in a `RefAny` at app construction. `layout()` reads it to decide what to render.
-- Widget-instance state lives on the widget's root node as a dataset. Add a merge callback if the state owns expensive resources.
+- Application data lives in the root `RefAny` read by `layout()`.
+- Per-instance widget handles live in node datasets paired with `with_merge_callback`.

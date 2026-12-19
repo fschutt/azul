@@ -21,12 +21,10 @@ generated_at: 2026-05-02T00:00:00Z
 
 ## Introduction
 
-*WIP.* Assertion vocabulary, JSON keys, and the in-browser test designer all work today; field names may shift as the assertion engine grows.
+An E2E test is a JSON specification containing a name, optional setup, and steps (`click`, `text_input`, `resize`, `assert_text`, `assert_layout`, ...). Runs execute against a live `App` via:
 
-A test is a JSON object with a name, optional setup, and an ordered list of steps. A step is one debug command (`click`, `text_input`, `resize`, …) or one assertion (`assert_text`, `assert_layout`, …). The runner drives a real `App` instance and evaluates each assertion against the live DOM. Two ways to run:
-
-- `AZ_E2E=<file> ./my_app` boots your application headlessly and runs the JSON file as a single batch. Prints cargo-test-style output, exits `0` if every test passes, `1` otherwise.
-- `POST /e2e/run` from a script or the in-browser inspector queues the same payload against a running app.
+- `AZ_E2E=<file> ./my_app`: runs tests headlessly and exits `0` on pass or `1` on failure.
+- `{"op":"run_e2e_tests"}` posted to the `AZ_DEBUG` server runs the same tests against a running app.
 
 ## A first test
 
@@ -93,7 +91,7 @@ A test file is either one test object or an array of them.
 
 ## Step operations
 
-Every `op` accepted by `POST /` (covered in [Debugging](..md)) is a valid step. Plus the assertion ops below.
+Every `op` accepted by `POST /` (covered in [Debugging](../debugging.md)) is a valid step. Plus the assertion ops below.
 
 - `assert_text` (params: `selector`, `expected`). First-match text content equals `expected`.
 - `assert_exists` (params: `selector`). At least one node matches.
@@ -134,7 +132,7 @@ The `assert_damage*` ops look at the damage **accumulated since the last `reset_
 - `assert_damage_covers_changes` (params: `vs`, `threshold?`, `slack_px?`). SOUNDNESS: every changed pixel lies inside the damage rects (under-paint ⇒ stale screen).
 - `assert_damage_incremental` (params: `max_area_ratio?`, default `0.5`). The repaint is a PATCH, not a full redraw.
 - `assert_idle_stable` (params: `vs?`). No input ⇒ damage drained to `none` (and pixels identical to `vs`). The infinite-redraw detector.
-- `assert_work_bounded` (params: `max_relayouts?`, `max_dom_regens?`, `allow_depth_cap?`). Measured since the last `reset_frame_counters`. Fails if `MAX_EVENT_RECURSION_DEPTH` was hit — an invalidation loop is now a red test rather than a `log_warn`.
+- `assert_work_bounded` (params: `max_relayouts?`, `max_dom_regens?`, `allow_depth_cap?`). Measured since the last `reset_frame_counters`. Fails if `MAX_EVENT_RECURSION_DEPTH` is hit rather than only logging a warning.
 - `assert_resource_counts` (params: `vs`, then one mode per counter: `"eq"`|`"le"`|`"ge"` or an exact number). Counters: `fonts`, `font_hash_map`, `font_id_map`, `font_families_map`, `images`, `image_key_map`, `parsed_fonts`, `font_hash_to_families`, `font_chain_cache`.
 
 ### Manager assertions: consistency, and non-interference
@@ -247,7 +245,7 @@ curl -s -X POST http://127.0.0.1:8765/ \
      -d @tests.json | jq '.data.value.results'
 ```
 
-Default request timeout is 30 s; tests that take longer must either pass `"timeout_secs": 600` in the request body or use `AZ_E2E=` (which uses a 600 s timeout internally). The Hello World shell driver in [Debugging](..md) shows the same wait-frame / click / read-back pattern that an E2E step performs internally. You can build a test scenario incrementally as a curl script, then crystallise it into a JSON file once it works.
+Default request timeout is 30 s; tests that take longer must either pass `"timeout_secs": 600` in the request body or use `AZ_E2E=` (which uses a 600 s timeout internally). See [Debugging](../debugging.md) for the shell driver pattern behind each step.
 
 ## Continuation across relayout
 
@@ -286,7 +284,7 @@ Each binding drives the prebuilt library (built with `--features build-dll,debug
 | **Lua**    | **LuaJIT** (the stock PUC `lua` has no FFI); full E2E runs on **arm64/macOS**, not x86-64 | LuaJIT's `ffi` cannot call a C function that passes an aggregate **by value** on some ABIs: on **x86-64 (SysV)**, `App.create(.., AppConfig)` raises `NYI: cannot call this C function (yet)`. This is a LuaJIT limitation, **not** a version issue (a freshly-built current LuaJIT 2.1 still NYIs) and **not** a binding bug — the same `azul.lua` runs on arm64/macOS, where the struct is passed differently. CI therefore reports lua as `⊘ SKIP` on x86-64 (a toolchain limit, which never gates). |
 | Go     | `go` toolchain + a C compiler (cgo) | — |
 
-`AZ_LOG` is on by default (see [Debugging](..md)), so a binding that builds but exits early will print the platform-layer trace on stderr, which the board captures.
+`AZ_LOG` is enabled by default (see [Debugging](../debugging.md)), so failing bindings print stderr traces captured by the harness.
 
 ## Recording a test from the inspector
 

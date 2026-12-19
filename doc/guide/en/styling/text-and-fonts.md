@@ -29,24 +29,18 @@ default-search-keys:
 
 ## Overview
 
-*WIP.* Font fallback and the text shaper are stable; some advanced typography (`font-feature-settings`, variable axes) is not yet wired through from CSS to the layout engine. The properties below all parse and apply.
-
-Text rendering is driven by four font properties (`font-family`,
-`font-size`, `font-weight`, `font-style`) and modulated by alignment,
-justification, and line metrics.
+Text styling combines font selection (`font-family`, `font-size`, `font-weight`, `font-style`), OpenType features (`font-feature-settings`, `font-variation-settings`), alignment, justification, wrapping, and line metrics.
 
 ## font-family
 
 `StyleFontFamily` is one of:
 
-- `System(name)`. CSS like `"Arial"` or `Times New Roman`. Resolves to a face matching the family name.
-- `SystemType(SystemFontType)`. CSS like `system:ui` or `system:monospace:bold`. Resolves to a platform UI font.
-- `File(url)`. CSS like `url(/fonts/Inter.ttf)`. Resolves to a font file loaded from the URL.
-- `Ref(FontRef)`. Not addressable from CSS. Resolves to a pre-loaded font handle.
+- `System(name)`: family name string such as `"Arial"` or `"Times New Roman"`.
+- `SystemType(SystemFontType)`: platform role such as `system:ui` or `system:monospace:bold`.
+- `File(url)`: font file URL such as `url(/fonts/Inter.ttf)`.
+- `Ref(FontRef)`: pre-loaded `FontRef` handle (from Rust, not CSS).
 
-The property takes a comma-separated *fallback list*. Each entry is tried
-in order; the first one that resolves to a face containing the requested
-glyph wins.
+`font-family` takes a comma-separated fallback list; each face is checked in order during glyph fallback:
 
 ```css
 body { font-family: "Inter", system:ui, sans-serif; }
@@ -55,32 +49,24 @@ code { font-family: system:monospace, "SF Mono", Menlo, monospace; }
 
 ### system: fonts
 
-The `system:<role>[:<variant>]` prefix selects a platform UI font without
-hard-coding a family name. It resolves to the OS's preferred face for
-that role:
+`system:<role>[:<variant>]` resolves to the platform's preferred face:
 
-- `system:ui`. The default UI font.
-- `system:ui:bold`. The UI bold variant.
-- `system:monospace`, `system:monospace:bold`, `system:monospace:italic`. Platform monospace.
-- `system:title`, `system:title:bold`. Larger UI text.
-- `system:menu`. Menu and menu-item label font.
-- `system:small`. Small-print UI font.
-- `system:serif`, `system:serif:bold`. Platform serif.
+- `system:ui`, `system:ui:bold`
+- `system:monospace`, `system:monospace:bold`, `system:monospace:italic`
+- `system:title`, `system:title:bold`
+- `system:menu`
+- `system:small`
+- `system:serif`, `system:serif:bold`
 
-If the role isn't recognised, the parser keeps the literal string as a
-`System` family (so `system:invalid` becomes the family named
-`"system:invalid"`).
+Unknown `system:` names keep the literal string as a `StyleFontFamily::System` family.
 
 ### FontRef and pre-loaded fonts
 
-`FontRef` is a reference-counted handle that points at parsed font data.
-You won't construct `FontRef` from CSS, but you'll see it on the Rust side
-when binding a font once and using it across multiple DOMs.
+`FontRef` is a reference-counted handle around parsed font data for sharing loaded fonts from Rust.
 
 ## font-size
 
-`StyleFontSize` wraps a `PixelValue`. The default is `12pt`. Pick whatever
-your design system needs:
+`StyleFontSize` wraps a `PixelValue`. Default is `12pt` (`16px`).
 
 ```css
 h1 { font-size: 28px; }
@@ -88,63 +74,53 @@ p  { font-size: 1em; }
 small { font-size: 80%; }
 ```
 
-`em` is relative to the parent's `font-size`. `rem` is relative to the
-root. `%` resolves the same way as `em`.
+`em` and `%` resolve against the parent `font-size`; `rem` resolves against the root element.
 
 ## font-weight
 
-`StyleFontWeight`:
+`StyleFontWeight` accepts:
 
-- `lighter`. Lighter than parent.
-- `100` ... `300`. Maps to `W100` ... `W300`.
-- `normal`, `400`. Maps to `Normal`.
-- `500`, `600`. Maps to `W500`, `W600`.
-- `bold`, `700`. Maps to `Bold`.
-- `800`, `900`. Maps to `W800`, `W900`.
-- `bolder`. Heavier than parent.
-
-The numeric scale is the OpenType weight class. The parser maps standard
-numbers to enum variants. `450` and other in-between numbers are *not*
-accepted; use the named variant for the closest weight.
+- `lighter`: lighter than parent (`StyleFontWeight::Lighter`).
+- `bolder`: heavier than parent (`StyleFontWeight::Bolder`).
+- Any numeric OpenType weight in `1.0..=1000.0` (including `normal` -> `400`, `bold` -> `700`, and intermediate weights such as `450` or `550`), stored as `StyleFontWeight::Number(FloatValue)`.
 
 ## font-style
 
 `StyleFontStyle`:
 
 ```rust,ignore
-StyleFontStyle::Normal   // upright (default)
-StyleFontStyle::Italic   // italic face
-StyleFontStyle::Oblique  // oblique (synthesised slant if no italic face)
+StyleFontStyle::Normal           // upright (default)
+StyleFontStyle::Italic           // italic face
+StyleFontStyle::Oblique(angle)   // oblique by degrees (-90deg..=90deg)
 ```
 
 ## text-align
 
-Horizontal alignment of inline content within its line box:
+Horizontal alignment within the line box:
 
-- `start` (default). Left in LTR, right in RTL.
-- `end`. Right in LTR, left in RTL.
-- `left` / `right`. Absolute, ignoring text direction.
-- `center`. Centred.
-- `justify`. Spread to fill the line. See `text-justify` below.
+- `start` (default): left in LTR, right in RTL.
+- `end`: right in LTR, left in RTL.
+- `left` / `right`: physical side regardless of direction.
+- `center`: centered.
+- `justify`: stretched across the line (controlled by `text-justify`).
 
 ## text-justify
 
-`LayoutTextJustify` refines what `text-align: justify` does:
+`LayoutTextJustify` controls `text-align: justify`:
 
-- `auto` (default). UA picks the appropriate algorithm for the script.
-- `none`. No justification (`text-align: justify` is treated as `start`).
-- `inter-word`. Distributes whitespace only between words.
-- `inter-character`. Distributes whitespace between every character (CJK-friendly).
-- `distribute`. Legacy alias of `inter-character`.
-
-The legacy `distribute` value computes to `inter-character` per the spec.
+- `auto` (default): script-appropriate justification.
+- `none`: disables justification (`justify` behaves as `start`).
+- `inter-word`: adds space between words.
+- `inter-character`: distributes space between characters.
+- `distribute`: legacy alias mapped to `inter-character`.
 
 ## Line metrics
 
-- `line-height` accepts `<percentage>`. Default `120%`. Multiplier applied to `font-size`.
-- `letter-spacing` accepts `<length>`. Default `0px`. Added between every glyph.
-- `word-spacing` accepts `<length>`. Default `0px`. Added between words.
-- `tab-size` accepts `<length>`. Default `8em`. Width of a tab character.
+- `line-height` (`StyleLineHeight`): `normal` (`120%` default), unitless multiplier (`1.5`), length (`24px`), or percentage (`150%`).
+- `letter-spacing`: length added between glyphs (default `0px`).
+- `word-spacing`: length added between words (default `0px`).
+- `tab-size`: number or length width of tab stops (default `8em`).
+- `font-feature-settings` and `font-variation-settings`: OpenType tags and variable axes (up to 64 entries per declaration).
 
 ```css
 .body { line-height: 150%; letter-spacing: 0.02em; }
@@ -153,55 +129,48 @@ pre   { tab-size: 4em; }
 
 ## Wrapping and breaks
 
-`white-space` controls collapsing and wrapping:
+`white-space`:
 
-- `normal` (default). Collapses whitespace and wraps.
-- `pre`. Preserves whitespace. No wrap (only at explicit breaks).
-- `nowrap`. Collapses whitespace. No wrap.
-- `pre-wrap`. Preserves whitespace and wraps.
-- `pre-line`. Collapses whitespace but preserves newlines. Wraps.
-- `break-spaces`. Preserves whitespace and breaks at every space. Wraps.
+- `normal` (default): collapses whitespace and wraps.
+- `pre`: preserves whitespace; wraps only at explicit breaks.
+- `nowrap`: collapses whitespace; no line wrapping.
+- `pre-wrap`: preserves whitespace and wraps.
+- `pre-line`: collapses spaces/tabs, preserves newlines, and wraps.
+- `break-spaces`: preserves whitespace and allows breaks at every space.
 
-`word-break` and `overflow-wrap` decide what to do with long unbreakable
-sequences (URLs, code, CJK):
+`word-break` and `overflow-wrap`:
 
 ```rust,ignore
 StyleWordBreak::Normal      // default
 StyleWordBreak::BreakAll    // allow break between any two characters
-StyleWordBreak::KeepAll     // forbid break inside CJK
-StyleWordBreak::BreakWord   // deprecated alias
+StyleWordBreak::KeepAll     // forbid break inside CJK sequences
+StyleWordBreak::BreakWord   // deprecated alias for normal + overflow-wrap: anywhere
 
-StyleOverflowWrap::Normal   // only at allowed break points
+StyleOverflowWrap::Normal   // break only at allowed break points
 StyleOverflowWrap::Anywhere // break anywhere to prevent overflow
 StyleOverflowWrap::BreakWord
 ```
 
-`hyphens: none | manual | auto` enables soft-hyphen breaking. `auto`
-requires the layout crate's hyphenation resources for the active language.
+`hyphens: none | manual | auto` enables soft-hyphen breaking (`auto` uses hyphenation data for `hyphenation-language`).
 
 ## Direction and writing mode
-
-For bidirectional text:
 
 ```rust,ignore
 StyleDirection::Ltr   // left-to-right (default)
 StyleDirection::Rtl   // right-to-left
 
-StyleUnicodeBidi      // bidi-override embedding for the inline element
+StyleUnicodeBidi      // bidi isolation or override for inline elements
 ```
 
-For vertical scripts, set `writing-mode` on the block container. See
-[Inline and Text Flow](../layout/inline.md#direction-and-writing-modes)
-for the values.
+Set `writing-mode` on block containers for vertical text. See [Inline and Text Flow](../layout/inline.md#direction-and-writing-modes).
 
 ## Text decoration and selection
 
-- `text-decoration` accepts `none`, `underline`, `overline`, or `line-through`.
-- `user-select` accepts `auto`, `text`, `none`, or `all`.
-- `vertical-align` accepts `baseline`, `top`, `middle`, `bottom`, `sub`, `super`, `text-top`, `text-bottom`, `<percentage>`, or `<length>`.
+- `text-decoration`: `none`, `underline`, `overline`, `line-through`.
+- `user-select`: `auto`, `text`, `none`, `all`.
+- `vertical-align`: `baseline`, `top`, `middle`, `bottom`, `sub`, `super`, `text-top`, `text-bottom`, `<percentage>`, or `<length>`.
 
-`user-select: none` is what you want on buttons and icon glyphs to prevent
-double-click text selection from overlapping the click.
+Set `user-select: none` on buttons and interactive labels to prevent drag or double-click text selection.
 
 ## Recipes
 
@@ -241,21 +210,21 @@ double-click text selection from overlapping the click.
 
 ## Default values at a glance
 
-- `font-family`. Default `serif` (platform default).
-- `font-size`. Default `12pt`.
-- `font-weight`. Default `normal` (400).
-- `font-style`. Default `normal`.
-- `line-height`. Default `120%`.
-- `letter-spacing`. Default `0px`.
-- `word-spacing`. Default `0px`.
-- `tab-size`. Default `8em`.
-- `text-align`. Default `start`.
-- `text-justify`. Default `auto`.
-- `white-space`. Default `normal`.
-- `word-break`. Default `normal`.
-- `overflow-wrap`. Default `normal`.
-- `hyphens`. Default `manual`.
-- `direction`. Default `ltr`.
-- `text-decoration`. Default `none`.
-- `user-select`. Default `auto`.
-- `vertical-align`. Default `baseline`.
+- `font-family`: platform default (`serif`).
+- `font-size`: `12pt` (`16px`).
+- `font-weight`: `normal` (`400`).
+- `font-style`: `normal`.
+- `line-height`: `normal` (`120%`).
+- `letter-spacing`: `0px`.
+- `word-spacing`: `0px`.
+- `tab-size`: `8em`.
+- `text-align`: `start`.
+- `text-justify`: `auto`.
+- `white-space`: `normal`.
+- `word-break`: `normal`.
+- `overflow-wrap`: `normal`.
+- `hyphens`: `manual`.
+- `direction`: `ltr`.
+- `text-decoration`: `none`.
+- `user-select`: `auto`.
+- `vertical-align`: `baseline`.

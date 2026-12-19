@@ -26,9 +26,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* JSONL field names may shift; the env-var surface (`AZ_PROFILE`, `AZ_PROFILE_OUT`, `AZ_E2E_TEST`) is stable.
-
-The profiler is gated by a build feature in the layout crate and driven entirely by environment variables. Without the feature it compiles to inline no-ops; with the feature on but no `AZ_PROFILE` set, every probe checks one atomic and returns. There is no static cost to leaving probes in production builds.
+Profiling instrumentation is controlled by layout feature flags and configured at runtime through `AZ_PROFILE`, `AZ_PROFILE_OUT`, and `AZ_E2E_TEST`. Without the feature enabled, probes compile to no-ops; with `AZ_PROFILE` unset, each probe reduces to a single atomic check.
 
 ```bash
 AZ_PROFILE=cpu ./my_app                                            # per-phase CPU dump to stderr

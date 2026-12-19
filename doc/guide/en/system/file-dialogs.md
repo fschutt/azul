@@ -29,16 +29,7 @@ default-search-keys:
 
 ## Introduction
 
-Azul ships native message boxes, file pickers, folder pickers, and a color
-chooser. Each call shows the platform's native dialog chrome.
-
-Every picker is a *request*: it returns a `RequestId` immediately and
-resumes a callback you pass in once the user has answered. The same code
-runs on desktop (where the dialog is modal and the callback runs right after
-the requesting callback returns), on mobile (the OS picker answers through a
-delegate) and in the browser (the picker is asynchronous and gated on a user
-gesture). Only `MsgBox` stays synchronous, because `alert()` / `confirm()`
-are.
+`MsgBox`, `FileDialog`, and `ColorPickerDialog` invoke native platform dialogs. All picker requests return a `RequestId` immediately and invoke a `ResumeCallback` (`fn(RefAny, CallbackInfo, RefAny) -> Update`) when dismissed, working synchronously on desktop and asynchronously on mobile and web targets (`MsgBox` calls are modal/synchronous).
 
 ```rust,no_run
 use azul::prelude::*;
@@ -66,34 +57,18 @@ extern "C" fn on_file_picked(_data: RefAny, _info: CallbackInfo, result: RefAny)
 }
 ```
 
-The resume callback always has the same shape,
-`fn(data: RefAny, info: CallbackInfo, result: RefAny) -> Update`: `data` is
-what you passed to the request, `result` is the operation's result struct
-type-erased into a `RefAny`, and every result struct has one static
-`downcast(result)` accessor to get the typed value back.
+Downcast the type-erased `result` argument using the matching result type's `downcast(result)` method.
 
 ## Types
 
-- `MsgBox`: message boxes (`ok`, `ok_cancel`, `yes_no`, `info`).
-- `FileDialog`: open, save, multi-select file pickers, and the folder
-  picker.
-- `ColorPickerDialog`: RGB color picker, returns `OptionColorU`.
-
-Supporting enums:
-
-- `MsgBoxIcon` with variants `Info`, `Warning`, `Error`, `Question`. Used by
-  every `MsgBox` call.
-- `OkCancel` with variants `Ok`, `Cancel`. Used by `MsgBox::ok_cancel` for the
-  default-highlighted button and the return value.
-- `YesNo` with variants `Yes`, `No`. Used by `MsgBox::yes_no` the same way.
-- `FileTypeList` with `document_types: StringVec` and `document_descriptor`,
-  used to pass `FileDialog` filters.
+- `MsgBox`: `ok`, `ok_cancel`, `yes_no`, `info`.
+- `FileDialog`: `open_file`, `open_directory` (`open_folder`), `open_multiple_files`, `save_file`, `save_bytes`, `export_bytes`.
+- `ColorPickerDialog`: `open`, returning `ColorPickResult { color: OptionColorU }`.
+- Supporting types: `MsgBoxIcon` (`Info`, `Warning`, `Error`, `Question`), `OkCancel` (`Ok`, `Cancel`), `YesNo` (`Yes`, `No`), and `FileTypeList` (`document_types`, `document_descriptor`).
 
 ## Chaining requests
 
-A resume callback is an ordinary callback, so it can issue the next request.
-Reading a picked file is the common two-step chain: the picker resumes with
-a path, `FilePath::read_bytes` resumes with the bytes.
+Resume callbacks can issue follow-up requests, such as reading bytes from a selected `FilePath`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -139,15 +114,9 @@ extern "C" fn on_image_bytes(_data: RefAny, _info: CallbackInfo, result: RefAny)
 }
 ```
 
-`OptionString::None` for `default_path` lets the OS pick a sensible starting
-directory. Pass `OptionString::Some(...)` to override. In the browser a
-picker only opens from a user gesture: a request issued from a timer resolves
-with `path: None`.
+Pass `OptionString::None` for `default_path` to use the OS default directory. On web targets, browsers only open pickers in direct response to user gestures.
 
 ## File pickers
-
-The picker requests on `FileDialog`, and the result struct each one resumes
-with:
 
 ```rust,ignore
 fn open_file(
@@ -187,18 +156,7 @@ fn save_bytes(
 ) -> bool;                              // fire-and-forget export
 ```
 
-Cancelling resolves with `path: None` / an empty `paths` / `target: None`.
-Filters are extension-only: pass bare extensions like `"png"`, `"jpg"` (no
-leading dot, no glob), plus a human-readable label. `open_directory` and
-`save_file` ignore filters.
-
-`save_file` answers with a *write target*, not a path: on desktop it is a
-real path (`SaveTarget::as_path` is `Some`), in Chromium a File System
-Access handle, and in Firefox / Safari a `Download` sentinel whose `as_path`
-is `None`. Use it when the app has to write the same file again later.
-An app that only exports a blob of bytes (a PDF, an image) should call
-`save_bytes` instead: a native save dialog on desktop, a download in the
-browser, and no path ever reaches the app.
+Cancelled dialogs yield `None` / empty `paths`. Filters accept bare extensions without dots or globs (ignored by `open_directory` and `save_file`). Use `save_file` when retaining a writable `SaveTarget` (`as_path` is `Some` on desktop, `None` for browser downloads), and `save_bytes` / `export_bytes` for one-shot byte exports.
 
 ## Message boxes
 

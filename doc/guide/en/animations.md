@@ -131,9 +131,7 @@ when the motion has to land on an exact beat.
 
 ## Driving an animation yourself
 
-Motion that follows application state — a simulation, a game loop, a value
-arriving over the network — belongs in a timer that mutates your model and
-returns `Update::RefreshDom` per frame:
+Motion driven by application state — a simulation, physics solver, or network stream — uses a `Timer` callback that mutates the model and returns `TimerCallbackReturn::continue_and_refresh_dom()`:
 
 ```rust,ignore
 extern "C" fn animate(data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
@@ -153,17 +151,11 @@ extern "C" fn animate(data: RefAny, info: TimerCallbackInfo) -> TimerCallbackRet
 }
 ```
 
-`Instant::linear_interpolate(start, end)` returns the clamped `0..=1`
-fraction; layer easing on top. The layout callback then reads
-`state.current_opacity` and writes it into the style it builds. See
-[Timers](animations/timers.md) for scheduling, cancellation, and the 60 fps
-pattern end to end.
+`Instant::linear_interpolate(start, end)` returns a clamped `0.0..=1.0` progress factor. Read the interpolated value during `layout()` to apply it to node styles. See [Timers](animations/timers.md) for timer setup and cancellation.
 
 ## Animating images, not the DOM
 
-When the only thing that changes is pixels — a sprite sheet, a video frame, a
-GL texture — `info.update_all_image_callbacks()` re-invokes every image
-callback without touching layout or the display list.
+When only pixel buffers change (video frames, canvases, GL textures), call `info.update_all_image_callbacks()` (or `update_image_callback(dom_id, node_id)` on `CallbackInfo`) to re-render image callbacks without running layout.
 
 ## Cross-references
 

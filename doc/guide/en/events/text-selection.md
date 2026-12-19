@@ -33,9 +33,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* Selection rendering and the per-frame management code are wired but the high-level mouse-driven flow is partially implemented. Cross-node selection works in the data model but is not yet rendered for every layout case; APIs may change.
-
-Selection in Azul follows the W3C Selection API model: a directed range with an **anchor** (where the user pressed) and a **focus** (where the user is now). The range can span any subtree of the DOM, not just the inside of a single text input.
+Selection in Azul follows the W3C Selection model: a directed range with an **anchor** (start point) and a **focus** (current endpoint). Ranges can span any text block or subtree in the DOM.
 
 ## Positions: TextCursor
 
@@ -49,12 +47,12 @@ let cursor = TextCursor {
 };
 ```
 
-`GraphemeClusterId` is a stable, logical pointer into the original inline content. It survives Bidi reordering and line breaking. `CursorAffinity` disambiguates the two visual positions a single logical index can have.
+`GraphemeClusterId` identifies a grapheme cluster in the original inline content across Bidi reordering and line breaks. `CursorAffinity` distinguishes the two edges of a cluster:
 
-- `Leading`. In LTR text, the left edge of the cluster. In RTL text, the right edge.
-- `Trailing`. In LTR text, the right edge of the cluster. In RTL text, the left edge.
+- `Leading`: left edge in LTR text, right edge in RTL text.
+- `Trailing`: right edge in LTR text, left edge in RTL text.
 
-The pair `(cluster, Leading)` and `(previous-cluster, Trailing)` describe the same visual point, but only one is correct after a line wrap or a Bidi run boundary.
+`(cluster, Leading)` and `(previous_cluster, Trailing)` share a visual point within a single run but separate across line wraps and Bidi run boundaries.
 
 ## Ranges: SelectionRange and Selection
 
@@ -67,18 +65,15 @@ fn build(start: TextCursor, end: TextCursor) {
 }
 ```
 
-A `Selection` is either `Cursor` (collapsed, a blinking caret) or `Range` (highlighted, a selection rectangle). Direction is implicit: `start` may be logically after `end` if the user dragged backwards.
+`Selection` is either `Cursor` (collapsed caret) or `Range` (highlighted span). `start` may follow `end` when dragging backwards.
 
 ## DOM order, not visual order
 
-Selection always follows DOM tree order, even when the visual layout reverses it (`flex-direction: row-reverse`, `direction: rtl`). Dragging visually left-to-right across a `row-reverse` flex container still selects "the second sibling, then the first sibling" because that's the source order. The highlight rectangles are computed from visual positions, but the contents of the selection follow the tree.
-
-This matches browser behaviour.
+Selection ranges follow DOM source order even when layout reverses visual order (`flex-direction: row-reverse`, `direction: rtl`). Highlight rectangles reflect visual cluster positions while selected content follows DOM order.
 
 ## Reading the current selection
 
-Every read is scoped to a DOM, because a window can have several - a
-main document and an iframe each have their own selection:
+Selection queries take a `DomId` because a window can contain multiple DOMs (such as the root document and virtual views):
 
 ```rust,ignore
 let any     = info.has_any_selection();               // anywhere in the window
@@ -88,14 +83,9 @@ let ranges  = info.get_selection_ranges(dom_id);
 let n       = info.get_selection_count(dom_id);
 ```
 
-`SelectionState` carries the node and the active selections on it.
-Per-node questions - `node_has_selection(node)` and
-`get_node_selection_ranges(node)` - are on
-[Node Tree & Hit Testing](node-tree.md).
+`SelectionState` holds `node_id` and `selections`. For per-node queries (`node_has_selection`, `get_node_selection_ranges`), see [Node Tree & Hit Testing](node-tree.md).
 
-To respond to selection changes, register a callback on
-`Hover(MouseUp)` or on `FocusEventFilter::FocusReceived` and read the
-selection from it:
+Read selection state inside `Hover(MouseUp)` or `Focus(FocusReceived)` callbacks:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -111,8 +101,7 @@ extern "C" fn on_select(_data: RefAny, info: CallbackInfo) -> Update {
 
 ## Multiple cursors
 
-The model is multi-cursor from the ground up; a single caret is just
-the case where there is one.
+The selection model supports multiple cursors and ranges per DOM:
 
 ```rust,ignore
 let id = info.add_cursor(dom_id, node_id, cursor);              // a caret
@@ -120,27 +109,17 @@ let id = info.add_selection_range(dom_id, node_id, range);      // a range
 info.remove_selection_by_id(id);
 ```
 
-Both return a `SelectionId` that stays stable across edits, which is
-what lets you remove or update one cursor out of many later.
+`add_cursor` and `add_selection_range` return a `SelectionId` that remains valid across edits for removal with `remove_selection_by_id`.
 
-`get_primary_cursor(dom_id)` is the main caret - the one that scrolls
-into view and that typing follows - and `get_primary_selection(dom_id)`
-the selection belonging to it. `get_multi_cursor_selections(dom_id)`
-returns every cursor with its id, which is what a "Select all
-occurrences" command produces and what your rendering must then handle.
+`get_primary_cursor(dom_id)` returns the active caret and `get_primary_selection(dom_id)` its selection. `get_multi_cursor_selections(dom_id)` returns all cursors with their IDs.
 
-`set_selection(dom_id, node_id, selection)` replaces the whole
-selection state at once, which is the right call when you are setting a
-selection rather than adding to one.
+`set_selection(dom_id, node_id, selection)` replaces the selection state for the target node.
 
-`process_text_selection_click(position, time_ms)` feeds a click into
-the selection state machine, and the timestamp is why: it is what turns
-two clicks into a word selection and three into a line.
+`process_text_selection_click(position, time_ms)` advances click-count selection state (double-click word, triple-click line) using the event timestamp.
 
 ## Other users' selections
 
-A collaborative editor shows where everyone else is. Remote selections
-are owned, coloured and drawn by the framework rather than by your DOM:
+Render remote collaborator selections through `CallbackInfo` so the engine paints and reflows them with the text:
 
 ```rust,ignore
 info.set_selection_owner_color(owner, ColorU::from_str("#e2725b"));
@@ -150,45 +129,31 @@ info.clear_remote_selections(owner);
 info.clear_selection_owner_color(owner);
 ```
 
-Each `SelectionOwner` is one remote participant. Because the framework
-paints them, they behave like real selections - they reflow with the
-text, survive edits and do not need a parallel overlay of absolutely
-positioned rectangles.
-
-`get_document_selection()` returns the selection in document
-coordinates, as spans, which is the form to send over the wire: node
-ids mean nothing on the other machine.
+Each `SelectionOwner` identifies one collaborator. `get_document_selection()` returns the selection in document-level spans (`DocumentSelectionSpanVec`) rather than node IDs.
 
 ## Copy, cut, paste
 
-The clipboard carries `ClipboardContent`, not a string - rich text,
-HTML and images travel alongside the plain-text fallback, in both
-directions:
+The clipboard exchanges `ClipboardContent`, carrying plain text alongside styled runs, HTML, files, image bytes, and URLs:
 
 ```rust,ignore
 let content = info.get_clipboard_content();        // OptionClipboardContent
 info.set_clipboard_content(content);
 ```
 
-To customise what Copy and Cut produce, set the content for the target
-node before the default action runs:
+Set custom copy or cut payloads before the default action runs:
 
 ```rust,ignore
 info.set_copy_content(node, content);
 info.set_cut_content(node, content);
 ```
 
-The default Ctrl+C / Ctrl+X / Ctrl+V keystrokes copy the current
-selection, cut it, or paste at the caret. `inspect_copy_changeset()`,
-`inspect_cut_changeset()` and `inspect_paste_target_range()` compute
-what each would do without doing it - see the `inspect_` family in
-[Text Input](text-input.md).
+Default `Ctrl+C` / `Ctrl+X` / `Ctrl+V` handlers copy, cut, or paste at the caret. For dry-run inspection (`inspect_copy_changeset`, `inspect_cut_changeset`, `inspect_paste_target_range`), see [Text Input](text-input.md).
 
 ## Painting the highlight
 
-The painter renders selection highlights as rectangles behind the text. Selection updates flow through the same incremental display-list path as text edits (see [Text Input](text-input.md)), so extending a selection doesn't run the layout callback.
+Selection highlights paint behind glyphs through the incremental display-list path (see [Text Input](text-input.md)) without running `layout()`.
 
-CSS `selection-background-color` and `selection-color` style the highlight:
+Style selection highlights with `::selection` (or `-azul-selection-background-color`, `-azul-selection-color`, and `-azul-selection-radius`):
 
 ```css
 ::selection {
@@ -199,29 +164,15 @@ CSS `selection-background-color` and `selection-color` style the highlight:
 
 ## Known limitations
 
-- **Selection clears between drag frames** in some configurations. The legacy per-frame `clear_selection()` call hasn't been fully removed from the mouse-drag path; on affected platforms the highlight flickers during a drag.
-- **Cross-node rendering is incomplete.** The data model is correct but the painter currently renders only the anchor's container in some layouts.
-- **No primary-selection clipboard on Linux/X11.** Middle-click paste between Azul and other apps doesn't work yet.
-- **No RTL-aware direction handling.** `direction: rtl` isn't yet considered when ordering the visual highlight rectangles for the first/last line.
-- **No vertical writing mode.** `writing-mode: vertical-*` isn't respected by the selection axis.
+- **Horizontal highlight axis.** `UnifiedLayout::get_selection_rects` builds highlight rectangles along horizontal line coordinates (`x`/`width` per line box) rather than rotating along vertical axes for `writing-mode: vertical-*`.
+- **Per-block highlight rects.** Cross-block `TextSelection` resolves highlights per inline formatting context (`TextBlock`) rather than filling whitespace gaps between separate block containers.
 
 ## More methods
 
-**Reading** - `has_any_selection`, `has_selection`, `get_selection`,
-`get_selection_ranges`, `get_selection_count`,
-`get_document_selection`.
+**Reading** - `has_any_selection`, `has_selection`, `get_selection`, `get_selection_ranges`, `get_selection_count`, `get_document_selection`.
 
-**Cursors and ranges** - `add_cursor`, `add_selection_range`,
-`set_selection`, `set_select_all_range`, `remove_selection_by_id`,
-`get_primary_cursor`, `get_primary_selection`,
-`get_multi_cursor_selections`, `process_text_selection_click`.
-`set_select_all_range(target, range)` defines what Ctrl+A selects on a
-node, for a surface where "everything" is narrower than the node's
-whole content.
+**Cursors and ranges** - `add_cursor`, `add_selection_range`, `set_selection`, `set_select_all_range` (overrides what `Ctrl+A` selects on a target node), `remove_selection_by_id`, `get_primary_cursor`, `get_primary_selection`, `get_multi_cursor_selections`, `process_text_selection_click`.
 
-**Remote selections** - `set_remote_selections`,
-`clear_remote_selections`, `set_selection_owner_color`,
-`clear_selection_owner_color`.
+**Remote selections** - `set_remote_selections`, `clear_remote_selections`, `set_selection_owner_color`, `clear_selection_owner_color`.
 
-**Clipboard** - `get_clipboard_content`, `set_clipboard_content`,
-`set_copy_content`, `set_cut_content`.
+**Clipboard** - `get_clipboard_content`, `set_clipboard_content`, `set_copy_content`, `set_cut_content`.

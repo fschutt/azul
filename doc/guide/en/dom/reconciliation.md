@@ -13,7 +13,7 @@ tracked_files:
   - core/src/diff.rs
   - core/src/styled_dom.rs
   - css/src/props/property.rs
-  - layout/src/cpurender.rs
+  - layout/src/cpurender/compositor.rs
 last_generated_rev: 7ecd570e4c0c3584e5107e770058c16cb59fa6e7
 generated_at: 2026-05-02T05:53:30Z
 default-search-keys:
@@ -29,106 +29,55 @@ default-search-keys:
 
 ## Introduction
 
-Azul rebuilds the `Dom` from scratch on every `Update::RefreshDom`. The
-tree returned by `layout()` is frozen. The next state change runs
-`layout()` again and produces a new tree. The diff is what makes that
-affordable.
-
-The framework matches each new node against the most plausible old node,
-classifies what changed, and picks the cheapest path forward. A hover
-highlight on one button repaints one rectangle. Tree size doesn't matter.
+Returning `Update::RefreshDom` runs `layout()` to produce a new `Dom` tree. The reconciler matches new nodes against the previous tree, classifies what changed, and selects the narrowest update path. A hover highlight on a single button repaints only that button's rectangle regardless of total tree size.
 
 ## Matching new to old
 
-Every node in the new tree is one of four things:
+Reconciliation classifies each node into one of four outcomes:
 
-- **Stable**. Matched against an old node at the same logical position.
-  Old node id maps to new node id. Merge callbacks run. Focus and scroll
-  state migrate.
-- **Moved**. Matched against an old node at a different parent or
-  sibling position. Same migration treatment as Stable.
-- **Created**. No match. A Mount event fires.
-- **Destroyed**. The old tree had a node here, the new tree doesn't. An
-  Unmount event fires. The dataset drops.
+- **Stable**: matched to an old node at the same logical position. Merge callbacks run, and focus and scroll state migrate.
+- **Moved**: matched to an old node at a different parent or sibling position. Merge callbacks, focus, and scroll state migrate.
+- **Created**: unmatched node in the new tree. Fires `AfterMount` (`LifecycleReason::InitialMount`).
+- **Destroyed**: unmatched node in the old tree. Fires `BeforeUnmount` (`LifecycleReason::Unmount`) and drops its dataset.
 
-For trees with stable sibling order, structural matching works without
-any help. The third `<li>` inside a `<div id="notes">` matches its
-counterpart in the old tree. Its text content can change and it'll
-still match.
+When sibling order is stable, positional matching pairs nodes by index. For example, the third `<li>` inside `<div id="notes">` matches its predecessor even when its text content changes.
 
-For trees whose order can change (sortable lists, drag-and-drop,
-virtualised scrolling), structural matching loses cursor position,
-focus, and dataset state when items reorder. Those cases need a stable
-identity. Set an `AttributeType::Id` on the node so the diff can match
-across the reorder.
+When sibling order can change (sortable lists, drag-and-drop, virtualized scrolling), positional matching loses focus, cursor state, and datasets across reorders. Set a stable key with `Dom::with_key` (or enable `NodeIdentityConfig::id_is_key` for CSS IDs) so the reconciler matches nodes by identity instead of position.
 
 ## What does and doesn't trigger work
 
-Different changes cost different amounts of work. The framework
-classifies each property change so it can pick the cheapest correct
-path:
+The reconciler and restyler classify property changes into four `RelayoutScope` tiers:
 
-- **Repaint only**. Color, background, opacity, transform, caret
-  styling, object-fit, clip path. No layout pass runs. The display
-  list updates and the affected pixels re-rasterise.
-- **Inline reshape**. Font-style flip, vertical-align change inside a
-  paragraph, letter-spacing update. Only the paragraph's text reflows.
-  Block-level siblings stay where they are.
-- **Local resize**. Border-width tweak, scrollbar gutter, padding
-  inside a text container. The node's size recomputes. The parent may
-  reposition subsequent siblings. No recursive relayout.
-- **Full subtree relayout**. Flips of `display`, `position`, `float`.
-  Anything that changes the formatting context.
+- **Repaint only (`RelayoutScope::None`)**: color, background, opacity, transform, caret styling, `object-fit`, `clip`. Updates the display list and re-rasterizes damaged regions without running layout.
+- **Inline reshape (`RelayoutScope::IfcOnly`)**: `font-style`, `vertical-align`, `letter-spacing`, and other text properties inside an inline formatting context. Reflows only that inline context unless its height changes (which promotes to `SizingOnly`).
+- **Local resize (`RelayoutScope::SizingOnly`)**: `width`, `height`, `padding`, `border-*-width`, `scrollbar-gutter`. Recomputes the node's box size and repositions subsequent siblings in the parent.
+- **Full subtree relayout (`RelayoutScope::Full`)**: changes to `display`, `position`, `float`, `margin`, flex, grid, or overflow properties.
 
-A `:hover` that only changes `background-color` lands in the repaint-
-only bucket. A change to `display: flex` triggers a full subtree
-relayout. The framework picks the right tier automatically.
-
-Pseudo-class state changes (`:hover`, `:focus`, `:active`) go through
-the same classification. A hover that flips just the background never
-runs layout.
+Pseudo-class transitions (`:hover`, `:focus`, `:active`) go through the same classification, so a `:hover` background change skips layout.
 
 ## Lazy paint
 
-Even after restyle decides "repaint only", azul doesn't paint the whole
-window. It compares the new display list against the previous one and
-returns the rectangles that need re-rasterising. Everything outside
-those rectangles keeps the previous frame's pixels.
+On a repaint-only update, the CPU compositor compares the previous and current display lists (`compute_display_list_damage`) and rasterizes only damaged rectangles. Pixels outside those rectangles remain blitted from the previous frame.
 
-For a hover-state change on a button, this is constant-time work. The
-renderer rasterises maybe 100 by 30 pixels. The rest of the frame is a
-straight blit from the previous one.
+For a hover change on a button, only the button's bounding rectangle is re-rasterized.
 
-A grow-only window resize feeds a specialised producer. Just the new
-right strip and bottom strip get rasterised. The existing pixels stay.
+On a grow-only window resize, `compute_resize_damage` emits damage only for the new right and bottom strips while preserving existing pixels.
 
 ## Per-frame flow
 
 1. `layout()` returns a fresh `Dom`.
-2. The framework matches new nodes against old. Lifecycle events
-   (Mount, Unmount, Update) fire.
-3. Restyle promotes the changes to the smallest sufficient scope. If
-   nothing layout-affecting changed, no layout pass runs.
-4. The display list rebuilds for the parts that changed.
-5. The renderer compares display lists and produces damage rects.
-6. Only those rects get rasterised.
-
-For a hover-state change on a button, steps 3 to 5 are constant-time.
-Step 6 paints a single small rectangle.
+2. `reconcile_dom` matches new nodes against old nodes and emits lifecycle events (`AfterMount`, `BeforeUnmount`, `Updated`, `NodeResized`).
+3. Restyle promotes changes to the smallest required `RelayoutScope`; if nothing layout-affecting changed, layout is skipped.
+4. The display list updates for changed nodes.
+5. The renderer diffs display lists and collects damage rectangles.
+6. Only damaged rectangles rasterize.
 
 ## Merge callbacks across the diff
 
-For Stable and Moved nodes, the merge callback (if registered) runs
-during the diff. It receives the old and new `RefAny` values. Heavy
-resources (a video decoder, a GL texture, the cursor inside a focused
-input) can move from the old dataset to the new one before the old
-tree drops. See [Merge Callbacks](merge-callbacks.md) for the protocol.
+For matched nodes (`Stable` and `Moved`), any registered `DatasetMergeCallback` runs during `transfer_states`, receiving the new and old `RefAny` datasets before the old tree drops. See [Merge Callbacks](merge-callbacks.md).
 
-For Created nodes, the Mount lifecycle event fires (no merge runs).
-For Destroyed nodes, the dataset drops via `Drop` in the natural way
-and the Unmount event fires.
+Unmatched new nodes fire `AfterMount` without merging. Unmatched old nodes drop their datasets and fire `BeforeUnmount`.
 
 ## Internals
 
-The full algorithm covers matching tiers, the property-change bitmask,
-the relayout-scope enum and damage-rect coalescing.
+`core/src/diff.rs` implements the six matching passes (explicit key or keyed CSS ID, unique subtree hash, bottom-up child identity, positional structural key, parent-gated content hash, and parent-gated structural hash), `NodeChangeSet` flags, and `RelayoutScope` promotion. `layout/src/cpurender/compositor.rs` computes display-list and resize damage rectangles.

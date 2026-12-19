@@ -33,37 +33,15 @@ default-search-keys:
 
 ## Introduction
 
-A dataset is a `RefAny` attached to a single node. You attach it with
-`Dom::with_dataset(OptionRefAny)`. The framework doesn't read the
-contents. It stores the `RefAny` on the node and hands it back to your
-callback through `info.get_dataset(node_id)`.
+A dataset is an optional `RefAny` attached to a single node with `Dom::with_dataset(OptionRefAny)`. The framework stores it without reading its contents and returns it to callbacks via `info.get_dataset(node_id)`.
 
-That's the whole mechanism. Everything on this page follows from it.
+Use a dataset for per-node state tied to a node's presence in the tree: marker structs for shared callback dispatch, or per-instance widget fields. When `layout()` rebuilds the tree, unmerged datasets drop with their old nodes.
 
-The dataset is the slot for state that exists only because a specific
-node exists. The cursor inside one text input. The expanded flag on one
-tree row. A marker that tells a shared callback which button fired.
-When `layout()` returns a fresh tree, the old node's dataset is dropped
-along with the node. The dataset's lifetime is the node's lifetime.
-
-There are two main use cases.
-
-The first is **marker structs**: zero-field types whose only job is to
-identify the node so a shared callback can dispatch on type. The second
-is **per-instance state**: a struct of fields the callback reads and
-mutates on every interaction.
-
-For widgets that own resources expensive to recreate (a video decoder,
-a GL texture, a websocket), the dataset is paired with a merge callback
-so the framework can carry the `RefAny` across reconciliation instead
-of dropping and rebuilding it. That mechanism has its own page. See
-[Merge Callbacks](merge-callbacks.md).
+For widgets that own resources expensive to recreate (a video decoder, a GL texture, a socket), pair the dataset with a merge callback so reconciliation transfers the `RefAny` to the new node instead of dropping it. See [Merge Callbacks](merge-callbacks.md).
 
 ## Attaching a dataset
 
-The signature is `Dom::with_dataset(OptionRefAny) -> Dom`. Pass
-`OptionRefAny::Some(RefAny::new(my_value))` to attach. Pass
-`OptionRefAny::None` to leave the slot empty.
+`Dom::with_dataset(OptionRefAny)` attaches a dataset (`OptionRefAny::Some(RefAny::new(value))`) or clears it (`OptionRefAny::None`).
 
 ```rust,no_run
 use azul::prelude::*;
@@ -87,9 +65,7 @@ let _ = Dom::create_input_no_a11y("text".into(), "editor".into(), "hello".into()
 
 ## Reading a dataset in a callback
 
-Inside a callback, `info.get_hit_node()` returns the `DomNodeId` of the
-node the event landed on. `info.get_dataset(node_id)` returns the
-`RefAny` attached to that node, or `None`.
+`info.get_hit_node()` returns the target `DomNodeId`, and `info.get_dataset(node_id)` returns an `OptionRefAny`.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -101,7 +77,7 @@ struct EditorState {
 
 extern "C" fn on_keydown(_unused: RefAny, mut info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
-    let mut ds = match info.get_dataset(hit) {
+    let mut ds = match info.get_dataset(hit).into_option() {
         Some(d) => d,
         None => return Update::DoNothing,
     };
@@ -114,15 +90,11 @@ extern "C" fn on_keydown(_unused: RefAny, mut info: CallbackInfo) -> Update {
 }
 ```
 
-Borrow rules follow `RefAny`. A `downcast_ref` blocks a `downcast_mut`.
-Drop the guard before calling anything that may borrow the same
-dataset.
+`RefAny` borrows are checked dynamically: drop an active `downcast_ref` guard before calling `downcast_mut` on the same `RefAny`.
 
 ## Marker structs
 
-A dataset doesn't have to carry data. A zero-field struct works as a
-type-level tag. One callback handles many nodes. The dataset's *type*
-tells the callback which node fired.
+A zero-field struct acts as a type tag so one callback can dispatch across multiple nodes without matching CSS classes or IDs.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -147,7 +119,7 @@ fn dialog_buttons() -> Dom {
 extern "C" 
 fn on_dialog_click(_unused: RefAny, mut info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
-    let mut ds = match info.get_dataset(hit) {
+    let mut ds = match info.get_dataset(hit).into_option() {
         Some(d) => d,
         None => return Update::DoNothing,
     };
@@ -160,12 +132,7 @@ fn on_dialog_click(_unused: RefAny, mut info: CallbackInfo) -> Update {
 }
 ```
 
-Both buttons share `on_dialog_click`. Dispatch happens on the dataset
-type. There's no string match on a class name. There's no second
-hit-test pass.
-
-A marker can also carry fields. That's how a single callback handles a
-whole table.
+Both buttons share `on_dialog_click` and dispatch on the dataset's concrete type. A marker struct can also carry fields (such as row and column indices) so one callback handles an entire table.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -190,7 +157,7 @@ fn row(row_id: u64, kind: ColumnKind, label: &str) -> Dom {
 extern "C" 
 fn on_cell_click(_unused: RefAny, mut info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
-    let mut ds = match info.get_dataset(hit) {
+    let mut ds = match info.get_dataset(hit).into_option() {
         Some(d) => d,
         None => return Update::DoNothing,
     };
@@ -204,14 +171,11 @@ fn on_cell_click(_unused: RefAny, mut info: CallbackInfo) -> Update {
 }
 ```
 
-`marker.row_id` and `marker.column` identify the cell directly. No tree
-walk. No DOM query.
+`marker.row_id` and `marker.column` identify the clicked cell directly without walking the DOM tree.
 
 ## Walking the tree from a hit node
 
-`CallbackInfo` exposes a small set of navigators. Each takes a
-`DomNodeId` and returns `Option<DomNodeId>`. They read the styled-DOM
-hierarchy.
+`CallbackInfo` provides navigation methods over the styled DOM hierarchy. Each takes a `DomNodeId` and returns `OptionDomNodeId`.
 
 ```rust,ignore
 let hit = info.get_hit_node();
@@ -223,54 +187,26 @@ let first  = info.get_first_child(hit);
 let last   = info.get_last_child(hit);
 ```
 
-`info.get_dataset(other_node_id)` works against any node, not just the
-hit node. A click on a child cell can read the parent row's dataset
-without any application-side mapping.
-
-`info.get_focused_node()` returns the node that currently holds
-keyboard focus, useful for keyboard-driven callbacks where there's no
-mouse hit.
+`info.get_dataset(other_node_id)` reads any node's dataset, so a child callback can inspect an ancestor's state directly. `info.get_focused_node()` returns the currently focused `OptionDomNodeId` for keyboard-driven callbacks.
 
 ## Datasets are rebuilt every frame
 
-Each `layout()` call returns a fresh `Dom`. Each `with_dataset` call
-inside that `layout()` builds a fresh `RefAny`. The previous tree's
-nodes (and their datasets) get dropped.
+Each `layout()` call builds a fresh `Dom` and fresh `RefAny` datasets, dropping unmerged datasets from the previous tree.
 
-This has consequences.
+Any mutation written only into an unmerged dataset is lost on the next `layout()`. Write persistent state back to the application's `RefAny` model.
 
-Anything a callback writes into a dataset is gone after the next
-`layout()` unless the callback also writes it back into the
-application-level `RefAny`. The dataset is short-term scratch. The
-application data is the system of record.
+Zero-field marker structs have no destructor body, so their per-node cost is the `RefAny` allocation.
 
-Marker structs are cheap. A zero-field marker has no destructor body.
-The allocation cost is the price of attaching it.
+For resources that must survive rebuilds, attach a merge callback via `Dom::with_merge_callback`. See [Merge Callbacks](merge-callbacks.md).
 
-Heavy resources don't belong in a dataset that gets rebuilt. Use a
-merge callback to carry them across reconciliation. See
-[Merge Callbacks](merge-callbacks.md).
-
-There's also a related pattern called the **double update**. A text
-input callback writes the new character to the application data and
-also writes it directly into the node's dataset, so the input shows
-the latest keystroke before the next `layout()` runs. That's covered
-in [Text Input and Selection](../events/text-input.md).
+Editable inputs use a double-update pattern: the input callback updates your application model while the engine preserves typed edits in an overlay until the rebuilt DOM renders matching text. See [Text Input and Selection](../events/text-input.md).
 
 ## What CallbackInfo exposes for dataset work
 
-The handful of methods that matter on this page:
+- `info.get_hit_node()` returns the `DomNodeId` of the target node.
+- `info.get_dataset(node_id)` returns the `OptionRefAny` attached to any node.
+- `info.get_focused_node()` returns the focused `OptionDomNodeId`, if any.
+- `info.get_parent`, `get_next_sibling`, `get_previous_sibling`, `get_first_child`, and `get_last_child` navigate the styled DOM.
+- `info.get_string_contents(node_id)` returns the text of a text node (`OptionString`), or `None` for any other node.
 
-- `info.get_hit_node()` returns the `DomNodeId` of the node the event
-  landed on.
-- `info.get_dataset(node_id)` returns the dataset `RefAny` attached to
-  any node, or `None`.
-- `info.get_focused_node()` returns the focused node id when there is
-  one.
-- `info.get_parent` / `get_next_sibling` / `get_previous_sibling` /
-  `get_first_child` / `get_last_child` walk the styled-DOM hierarchy.
-- `info.get_string_contents(node_id)` returns the node's resolved text
-  content, useful for reading what was typed into an editable node.
-
-Drop any active dataset borrow before calling another method that
-might re-borrow the same `RefAny`.
+Drop any active `RefAny` borrow guard before calling a method that may re-borrow the same `RefAny`.

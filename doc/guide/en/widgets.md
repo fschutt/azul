@@ -41,9 +41,12 @@ default-search-keys:
 
 # Built-in Widgets
 
-## Overview
+The [widgets page](https://azul.rs/ui/widgets) lists every built-in widget. Each card shows a
+preview, the code to copy in every supported language, and a link to the API
+reference. Use it to look a widget up. This chapter explains the pattern that
+all widgets share and walks through the most common ones.
 
-*WIP.* Most leaf widgets (`Button`, `CheckBox`, `ColorInput`, `DropDown`, `FileInput`, `ProgressBar`, `Frame`, `Titlebar`) are usable today. Container widgets with richer state (see [Structural Widgets](widgets/structural.md)) have known gaps that are called out per widget.
+## Overview
 
 A widget is a value with a `dom()` method that returns a `Dom` subtree. Widgets
 carry per-platform default styles, store callbacks in their own state, and
@@ -60,15 +63,19 @@ let dom = Dom::create_div()
 This page covers the leaf widgets. For text and numeric input, and the larger
 composite widgets, see:
 
-- [Input Widgets](widgets/inputs.md): `TextInput`, `NumberInput`.
-- [Structural Widgets](widgets/structural.md): `TabHeader`, `TreeView`,
-  `ListView`, `Ribbon`.
+- [Input Widgets](widgets/inputs.md): [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput),
+  [`NumberInput`](https://azul.rs/ui/widgets/#w-NumberInput).
+- [Structural Widgets](widgets/structural.md): [`TabHeader`](https://azul.rs/ui/widgets/#w-TabHeader),
+  [`TreeView`](https://azul.rs/ui/widgets/#w-TreeView),
+  [`ListView`](https://azul.rs/ui/widgets/#w-ListView),
+  [`Ribbon`](https://azul.rs/ui/widgets/#w-Ribbon).
+- [Maps](widgets/maps.md): [`MapWidget`](https://azul.rs/ui/widgets/#w-MapWidget).
 
 ## Common shape
 
 Every widget follows the same builder pattern.
 
-- Construct with `Widget::create(...)` (or `new`).
+- Construct with `Widget::create(...)`.
 - Set callbacks with `with_on_*(data, fn)` or `set_on_*(...)`.
 - Override styles with `with_*_style(css)` or `set_*_style(...)`.
 - Convert to a DOM with `widget.dom()`.
@@ -79,13 +86,14 @@ application state inside the callback.
 
 ## Button
 
-`Button` renders as a button node with a label child. `ButtonType` selects one
-of eight variants for color and contrast.
+[`Button`](https://azul.rs/ui/widgets/#w-Button) renders as a button node with a label child. `ButtonType` selects one
+of nine variants for color and contrast.
 
 ```rust,ignore
 pub enum ButtonType {
     Default, Primary, Secondary, Success,
     Danger,  Warning, Info,      Link,
+    Illuminated,
 }
 ```
 
@@ -106,7 +114,7 @@ The button is focusable. Set `Button.image` to put an icon next to the label.
 
 ## CheckBox
 
-`CheckBox` is a small box that toggles its filled state on click. The toggle
+[`CheckBox`](https://azul.rs/ui/widgets/#w-CheckBox) is a small box that toggles its filled state on click. The toggle
 callback receives the post-click `CheckBoxState`.
 
 ```rust,no_run
@@ -123,9 +131,13 @@ let dom = CheckBox::create(true)
 
 ## ColorInput
 
-`ColorInput` is a colored swatch that fires a callback when clicked. Azul does
-not ship a built-in color-picker dialog. Open one yourself in the callback (see
-[File Dialogs](system/file-dialogs.md) for `ColorPickerDialog`).
+[`ColorInput`](https://azul.rs/ui/widgets/#w-ColorInput) is a colored swatch. A click opens a color picker in a popup
+window below the swatch. The picker has a saturation and value plane, a hue
+bar, a preview with the hex value, and R/G/B fields. Every change fires
+`on_value_change` with the new color. Store the color in your data model and
+pass it back into `ColorInput::create` on the next layout. The popup closes on
+an outside click, on Escape, or on a second click on the swatch. For the system
+color dialog, see `ColorPickerDialog` in [File Dialogs](system/file-dialogs.md).
 
 ```rust,no_run
 use azul::prelude::*;
@@ -141,9 +153,11 @@ let dom = ColorInput::create(ColorU { r: 255, g: 128, b: 0, a: 255 })
 
 ## FileInput
 
-`FileInput` renders as a button labelled either the placeholder text or the
-basename of the currently selected path. Like `ColorInput`, it does not show a
-native file dialog itself. Your callback owns that.
+[`FileInput`](https://azul.rs/ui/widgets/#w-FileInput) renders as a button labelled either the placeholder text or the
+file name of the selected path. A click opens the system file dialog. When the
+user picks a file, `on_path_change` fires once with the new `FileInputState`.
+`with_accept` limits the kinds of file that the dialog offers. `with_multiple`
+lets the user pick several files.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -160,7 +174,7 @@ let dom = FileInput::create(None.into())
 
 ## DropDown
 
-`DropDown` shows the currently selected choice plus a dropdown indicator.
+[`DropDown`](https://azul.rs/ui/widgets/#w-DropDown) shows the currently selected choice plus a dropdown indicator.
 Receiving focus opens a native menu populated from `choices`. Selecting an item
 invokes the callback with the chosen index.
 
@@ -182,7 +196,7 @@ like a click.
 
 ## ProgressBar
 
-`ProgressBar` shows a horizontal bar filled to a percentage. The completion is
+[`ProgressBar`](https://azul.rs/ui/widgets/#w-ProgressBar) shows a horizontal bar filled to a percentage. The completion is
 clamped to `[0, 100]`. Supply your own `bar_background` and
 `container_background` for custom palettes.
 
@@ -232,7 +246,7 @@ other widget.
 
 ## Frame
 
-`Frame` is a titled border container, analogous to an HTML fieldset or a Win32
+[`Frame`](https://azul.rs/ui/widgets/#w-Frame) is a titled border container, analogous to an HTML fieldset or a Win32
 group box: a thin border with the title text inset into the top edge.
 
 ```rust,no_run
@@ -246,9 +260,9 @@ let dom = Frame::create(
 
 ## Titlebar
 
-`Titlebar` renders a custom window chrome bar. Use `Titlebar::dom` for a
+[`Titlebar`](https://azul.rs/ui/widgets/#w-Titlebar) renders a custom window chrome bar. Use `Titlebar::dom` for a
 title-only bar (the OS still draws the close, minimize, and maximize buttons).
-Use `Titlebar::domWithButtons(...)` for a windowless mode where the app draws
+Use `Titlebar::dom_with_buttons(buttons, side)` for a windowless mode where the app draws
 its own controls.
 
 Pair the buttoned form with `WindowDecorations::None` (see
@@ -263,5 +277,7 @@ before calling `dom()`. For one-off styling, prefer adding CSS to the produced
 ```rust,no_run
 use azul::prelude::*;
 
-let dom = Button::create("Save".into()).dom();
+let dom = Button::create("Save".into())
+    .dom()
+    .with_css("min-width: 120px;");
 ```

@@ -37,32 +37,23 @@ default-search-keys:
 
 ## Introduction
 
-*Stub.* The framework ships a small blocking HTTP helper (`HttpRequestConfig`, `HttpResponse`) you can call from inside a [`Thread`](background-tasks.md). For raw sockets, async I/O, WebSockets, or anything else, do networking the same way you do any other blocking I/O: from a `Thread`.
+Use `HttpRequestConfig` / `HttpClient` for non-blocking HTTP requests and `IrohEndpoint` for peer-to-peer QUIC streams. For raw TCP/UDP sockets, WebSockets, or async executors, run blocking clients inside a [`Thread`](background-tasks.md).
 
 ## What's available
 
-- `HttpRequestConfig`. A small blocking HTTP client. Configure timeouts, headers, max response size, and TLS verification, then call `http_get`, `download_bytes`, or `is_url_reachable`. The convenience constructors `http_get_default` and `download_bytes_default` skip configuration.
-- `HttpResponse`. The result. Carries `status_code`, `body` (`U8Vec`), `headers`, `content_type`, `content_length`. Use `is_success`, `is_redirect`, `is_client_error`, `is_server_error`, `body_as_string` to inspect it.
-
-- `IrohEndpoint`. Peer-to-peer QUIC connections between apps, for media frames and messages. See [Peer-to-peer connections](#peer-to-peer-connections).
-
-The framework is intentionally runtime-agnostic. There's no built-in raw-socket type and no async runtime integration. HTTP is request / resume shaped (below), so ordinary fetches need no worker thread; anything heavier still belongs in one.
+- `HttpRequestConfig`: HTTP client configuration (`with_timeout`, `with_user_agent`, `with_header`, `with_client`, `with_tls_classical_hosts`, `disable_tls_cert_verification`) with request methods `http_get`, `http_post`, `http_request`, `http_request_blocking`, `download_bytes`, and `is_url_reachable`.
+- `HttpResponse`: carries `status_code`, `body` (`U8Vec`), `headers`, `content_type`, `content_length`, and helpers `is_success`, `is_redirect`, `is_client_error`, `is_server_error`, `body_as_string`.
+- `IrohEndpoint`: peer-to-peer QUIC connections between apps. See [Peer-to-peer connections](#peer-to-peer-connections).
 
 ## Making a request
 
-Every `HttpRequestConfig` call is a *request*: it returns a `RequestId`
-immediately and resumes the callback you pass in with the answer. On desktop
-the transfer runs synchronously inside the call and the callback runs right
-after the requesting callback returns; in the browser it is a `fetch()` and
-the callback runs on a later task. Either way the callback never runs
-re-entrantly inside the callback that issued the request, and the same code
-works on both.
+Every async `HttpRequestConfig` call returns a `RequestId` immediately and invokes the resume callback later on the main thread (after the requesting callback finishes on desktop, or after `fetch()` settles on web):
 
 ```rust,ignore
 extern "C" fn on_fetch_clicked(data: RefAny, _info: CallbackInfo) -> Update {
     let cfg = HttpRequestConfig::create()
         .with_timeout(10)
-        .with_user_agent("my-app/1.0");
+        .with_user_agent("my-app/1.0".into());
     let _request = cfg.http_get("https://example.org/api".into(), data, on_response);
     Update::DoNothing
 }
@@ -85,16 +76,9 @@ extern "C" fn on_response(mut data: RefAny, _info: CallbackInfo, result: RefAny)
 }
 ```
 
-The result structs are `HttpGetResult` (for `http_get`, `http_post` and
-`http_request`), `HttpBytesResult` (`download_bytes`) and
-`HttpReachableResult` (`is_url_reachable`); each has a static
-`downcast(result)` accessor. There is no default-config shortcut: build a
-config with `HttpRequestConfig::create()` and call the method on it.
+Result structs are `HttpGetResult` (`http_get`, `http_post`, `http_request`), `HttpBytesResult` (`download_bytes`), and `HttpReachableResult` (`is_url_reachable`), each with `downcast(result)`.
 
-A request may be issued from a worker thread as well; its resume still runs
-on the main thread. CORS applies in the browser and cannot be escaped: a
-target that does not send `Access-Control-Allow-Origin` fails with
-`HttpError::Other` naming CORS.
+Requests may also be initiated from a worker thread; resume callbacks run on the main thread. Browser builds enforce standard CORS headers (`HttpError::Other` on missing `Access-Control-Allow-Origin`).
 
 ## Reusing connections
 

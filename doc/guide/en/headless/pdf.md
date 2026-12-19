@@ -50,8 +50,7 @@ let bytes = Pdf::create().from_dom(doc, 794.0, 1123.0);   // -> U8Vec
 std::fs::write("out.pdf", bytes.as_slice()).unwrap();
 ```
 
-`Pdf::from_dom(dom, page_width_px, page_height_px) -> U8Vec` does the same thing
-in one call, on a `Pdf` you already have.
+Pdf::create().from_dom(dom, page_width_px, page_height_px) -> U8Vec` lays out and renders on a `Pdf` instance.
 
 Content taller than one page is **paginated automatically**: the headless
 layout splits the document across as many pages as it needs, each
@@ -59,13 +58,12 @@ layout splits the document across as many pages as it needs, each
 
 ## A complete example
 
-`apps/writer` is the P5 goal app. Its export callback builds the document
-`Dom` and exports it - no window involved in the conversion:
+`apps/writer` builds the document `Dom` and exports it via `Pdf` without opening a window:
 
 ```rust
 fn doc_page() -> Dom {
     Dom::create_body()
-        .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("Invoice #42").with_css("font-size: 32px;"))
+        .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("Invoice #42".into()).with_css("font-size: 32px;"))
         .with_child(/* ... tables, paragraphs, images ... */)
 }
 

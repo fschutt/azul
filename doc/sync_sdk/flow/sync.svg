@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 900 260" role="img" aria-labelledby="t d">
+<title id="t">How an app syncs a folder</title>
+<desc id="d">The app connects, opens a space and adds a sync folder. start runs a pass and repeats it. Each pass sends events, and what it cannot settle waits in problems and conflicts until the app resolves it.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="200" y1="75.0" x2="248" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="440" y1="75.0" x2="488" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="680" y1="75.0" x2="728" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="810.0" y1="110" x2="810.0" y2="158" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="730" y1="195.0" x2="682" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="440" y1="195.0" x2="352" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="10" y="40" width="190" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="105.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">SyncClient</text>
+<text x="105.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">connect(service, login)</text>
+<rect x="250" y="40" width="190" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="345.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">StorageSpace</text>
+<text x="345.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">create_space(name)</text>
+<rect x="490" y="40" width="190" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="585.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">SyncFolder</text>
+<text x="585.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">add_sync_folder(...)</text>
+<rect x="730" y="40" width="160" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="810.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Passes</text>
+<text x="810.0" y="80.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">start()</text>
+<text x="810.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">every 15 s</text>
+<rect x="730" y="160" width="160" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="810.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Events</text>
+<text x="810.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Planned, Started,</text>
+<text x="810.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Finished</text>
+<rect x="440" y="160" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="560.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Problems and conflicts</text>
+<text x="560.0" y="209.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">problems()  conflicts()</text>
+<rect x="10" y="160" width="340" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="180.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Your app</text>
+<text x="180.0" y="200.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">resolve(path, choice)</text>
+<text x="180.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">KeepMine, TakeTheirs, KeepBoth</text>
+</svg>

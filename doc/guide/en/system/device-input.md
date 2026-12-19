@@ -156,35 +156,20 @@ extern "C" fn on_event(data: RefAny, info: CallbackInfo) -> Update {
 }
 ```
 
-`SafeAreaInsets` carries `top` / `right` / `bottom` / `left`, each an
-`OptionPixelValue` (`None` where there is no inset). It's the same
-`azul_css::SafeAreaInsets` the styling system holds, so the values are shared
-with layout. The platform shell populates them - macOS reads the notch via
-`NSView.safeAreaInsets`; iOS (`UIView.safeAreaInsets`) and Android
-(`WindowInsets`) are being wired. Zero on displays with no inset.
+`SafeAreaInsets` stores `top`, `right`, `bottom`, and `left` as `OptionPixelValue` (`None` on displays without cutouts or system bars).
 
 ## Configurability
 
-- **Sensors**: the manager keeps one reading per `SensorKind`; request rate /
-  which sensors are platform-backend concerns (CoreMotion / Android
-  `SensorManager`).
-- **Gamepad**: deadzone + rumble are platform-backend features; the cross-
-  platform surface gives you raw stick/trigger values and the button bitset.
-- **Geolocation**: `GeolocationProbeConfig` configures accuracy, background
-  delivery, max accuracy, and minimum interval at mount time.
+- **Sensors**: stores one latest reading per `SensorKind`.
+- **Gamepad**: exposes raw stick/trigger axes and button state.
+- **Geolocation**: `GeolocationProbeConfig` configures accuracy, background delivery, and minimum interval at mount time.
 
 ## Testing without hardware
 
-Every path above is exercised synthetically (no device) by
-`layout/tests/synthetic_events.rs`: it injects readings/states/fixes through the
-same `push_sensor_reading` / `push_gamepad_state` / `push_location_fix` channels
-the real platform backends use, then asserts the manager folds them and the
-`EventProvider` yields `SensorChanged` / `GamepadInput`. See
-[e2e-testing](../debugging/e2e-testing.md). The pen path is exercised via
-`GestureAndDragManager::update_pen_state` -> `get_pen_state`.
+`layout/tests/synthetic_events.rs` injects synthetic sensor, gamepad, location, and pen inputs via `push_sensor_reading`, `push_gamepad_state`, `push_location_fix`, and `GestureAndDragManager::update_pen_state`. See [e2e-testing](../debugging/e2e-testing.md).
 
 ## See also
 
-- [events](../events.md) - the event-filter + dispatch model.
-- [callbacks](../events/callbacks.md) - `CallbackInfo` accessors + `RefAny`.
-- [Realtime Media and Devices](realtime-media.md) - camera/mic capture.
+- [events](../events.md): event filters and dispatch model.
+- [callbacks](../events/callbacks.md): `CallbackInfo` accessors and `RefAny`.
+- [Realtime Media and Devices](realtime-media.md): camera and microphone capture.

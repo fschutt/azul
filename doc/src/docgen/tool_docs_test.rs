@@ -112,10 +112,16 @@ fn the_docs_of_the_program_name_every_command_and_each_guide_has_what_a_person_l
 }
 
 #[test]
-fn the_docs_of_the_program_have_no_command_that_is_not_built() {
+fn the_docs_of_the_program_have_the_commands_of_the_real_outputs_and_no_command_that_is_not_built() {
     let all = family_md(CI_MD, "ci");
     for gone in ["azci workflow", "azci setup", "azci repos", "azci enable", "azci install git-hook", "azci install mcp", "--os "] {
         assert!(!all.contains(gone), "{gone}");
+    }
+    assert!(all.contains("`azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh."));
+    assert!(all.contains("`azci node ls`: List the nodes and their addresses."));
+    // the commands of the network of your own machines, of the forge nodes and of the credits
+    for start in ["- `azci mesh ls`", "- `azci node accept ", "- `azci forge add ", "- `azci credits topup ", "- `azci advise "] {
+        assert!(all.lines().any(|l| l.starts_with(start)), "no line for {start}");
     }
 }
 
@@ -178,7 +184,7 @@ fn the_docs_are_linked_from_the_pages_of_their_tools_and_from_the_pages_of_their
     let proxy = tool_pages::pages(&m).unwrap().into_iter().find(|(p, _)| p == "pages/proxy").unwrap().1;
     assert!(proxy.contains("<a href=\"/pages/proxy/docs\">Documentation</a>"), "the page of Page Proxy links its documentation");
     // the menu of a product lists the documentation, and the page lights its own entry
-    for (path, href) in [("ci/docs", "/ci/docs"), ("pages/proxy/docs", "/pages/proxy/docs")] {
+    for (path, href) in [("ci/docs", "/ci/docs"), ("pages/proxy/docs", "/pages/proxy/docs"), ("workspace/docs", "/workspace/docs")] {
         let html = page(path);
         assert!(html.contains(&format!("<li><a href=\"{href}\" aria-current=\"page\">")), "{path}: its entry in the menu is the current page");
     }
@@ -189,7 +195,7 @@ fn the_docs_are_in_the_sitemap_and_the_search_and_in_no_page_that_says_noindex()
     let m = map();
     let sitemap = m.sitemap_xml(&[]);
     let search = m.search_json();
-    for href in ["/ci/docs", "/pages/proxy/docs"] {
+    for href in ["/ci/docs", "/pages/proxy/docs", "/workspace/docs"] {
         assert!(sitemap.contains(&format!("{href}<")), "{href}: sitemap");
         assert!(search.contains(&format!("\"{href}\"")), "{href}: search index");
         assert!(m.public_paths().contains(href), "{href}: a page of the site map");
@@ -231,4 +237,17 @@ fn a_command_in_a_code_block_has_its_copy_button_and_the_html_is_escaped() {
     assert!(html.contains("azproxy package my-site my-site.sdt\n"), "the first page is packaged in the first run");
     let ci = page("ci/docs");
     assert!(ci.contains("-- &#39;&lt;cmd&gt;&#39;") || ci.contains("-- '&lt;cmd&gt;'"), "the angle brackets of a command are escaped");
+}
+
+#[test]
+fn the_docs_of_azworkspace_follow_the_screens_and_show_their_flow() {
+    let parsed = product_docs::parse(WORKSPACE_MD).unwrap();
+    let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
+    for id in ["quick-start", "domains-and-dns", "mail", "servers", "people-and-groups", "ssh-keys", "updates-and-versions", "reference"] {
+        assert!(ids.contains(&id), "no section `{id}`: {ids:?}");
+    }
+    assert!(WORKSPACE_MD.contains("](/docs-flow/workspace/"), "the page shows a flow diagram");
+    // the page names the sidebar in the order of the app
+    let at = |word: &str| WORKSPACE_MD.find(word).unwrap_or_else(|| panic!("{word}"));
+    assert!(at("- Overview:") < at("- Servers:") && at("- Servers:") < at("- Domains:") && at("- Domains:") < at("- Mail:"));
 }

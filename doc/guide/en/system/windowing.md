@@ -33,7 +33,7 @@ default-search-keys:
 
 ## Overview
 
-A window is created by passing a `WindowCreateOptions` to `App::run` (the first window) or to `CallbackInfo::create_window` (subsequent windows). The framework manages a window's lifecycle, decorations, menus, and per-window state; your code describes what should happen via the layout callback and event handlers.
+Create windows by passing `WindowCreateOptions` to `App::run` (initial window) or `CallbackInfo::create_window` (subsequent windows).
 
 ```rust,no_run
 use azul::prelude::*;
@@ -52,7 +52,7 @@ fn main() {
 
 ## Configuring the first window
 
-`WindowCreateOptions::create(layout_callback)` returns a struct with sensible defaults: a 640×480 window, light theme, smooth scrolling, native menus on Windows/macOS. Tweak via the public fields:
+`WindowCreateOptions::create(layout_callback)` creates default options (640x480 logical size, smooth scrolling, native menus on Windows/macOS). Modify public fields before launching:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -68,34 +68,31 @@ win.window_state.flags.is_resizable = true;
 win.size_to_content = false;
 ```
 
-`WindowCreateOptions` public fields:
+`WindowCreateOptions` fields:
 
-- `window_state: FullWindowState` — initial state (size, title, flags, ...).
-- `create_callback: OptionCallback` — optional fn called once after window opens.
-- `renderer: OptionRendererOptions` — VSync, sRGB, hardware accel.
-- `theme: OptionWindowTheme` — light/dark override.
-- `size_to_content: bool` — resize to fit first layout (default false).
-- `hot_reload: bool` — CSS hot-reload on file change.
+- `window_state: FullWindowState`: initial size, title, flags, position, and theme mode.
+- `create_callback: OptionCallback`: invoked once after window creation.
+- `renderer: OptionRendererOptions`: VSync, sRGB, and hardware acceleration settings.
+- `mode: OptionDarkLightMode`: per-window light/dark override.
+- `size_to_content: bool`: fit window to first layout (`false` by default).
+- `hot_reload: bool`: reload stylesheets on change.
 
-`FullWindowState` carries title, size, flags, position, theme, and the layout callback. The framework keeps it in sync with the OS as the user resizes and moves the window.
+`FullWindowState` stays synchronized with OS resize, focus, and move events.
 
 ## Window flags
 
-`WindowFlags` groups boolean window properties. The defaults match a normal application window:
+`WindowFlags` configures window chrome and behavior:
 
-- `frame: WindowFrame` — `Normal`, `Minimized`, `Maximized`, or `Fullscreen`.
-- `decorations: WindowDecorations` — controls the title bar (see below).
-- `background_material: WindowBackgroundMaterial` — compositor blur/transparency.
-- `window_type: WindowType` — `Normal`, `Menu`, `Tooltip`, or `Dialog`.
-- `is_visible`, `is_resizable`, `has_focus` — standard toggles.
-- `is_always_on_top`, `smooth_scroll_enabled`, `autotab_enabled`.
-- `use_native_menus`, `use_native_context_menus` — default to true on Windows/macOS, false on Linux.
-- `is_top_level`, `prevent_system_sleep`.
-- `fullscreen_mode: FullScreenMode` — animation for fullscreen transitions.
-- `has_decorations` — opt-in for client-side decorations.
-- `close_requested` — set by the OS, cleared by your callback to veto a close.
+- `frame: WindowFrame`: `Normal`, `Minimized`, `Maximized`, or `Fullscreen`.
+- `decorations: WindowDecorations`: title bar style.
+- `background_material: WindowBackgroundMaterial`: OS compositor blur/mica/acrylic material.
+- `window_type: WindowType`: `Normal`, `Menu`, `Tooltip`, or `Dialog`.
+- `is_visible`, `is_resizable`, `has_focus`, `is_always_on_top`, `smooth_scroll_enabled`, `autotab_enabled`.
+- `use_native_menus`, `use_native_context_menus`: default `true` on Windows/macOS, `false` on Linux.
+- `is_top_level`, `prevent_system_sleep`, `has_decorations`, `fullscreen_mode`.
+- `close_requested`: set when close is requested; clear in close callbacks to veto.
 
-To toggle a flag at runtime, modify the window state from inside a callback:
+Update flags inside callbacks with `modify_window_state`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -113,37 +110,27 @@ extern "C" fn toggle_fullscreen(_: RefAny, mut info: CallbackInfo) -> Update {
 
 ## Decorations and CSD
 
-`WindowDecorations` controls the title bar:
+`WindowDecorations`:
 
-- `Normal` — full native title bar with controls.
-- `NoTitle` — native frame, but no title text. App must draw its own.
-- `NoTitleAutoInject` — same as `NoTitle`, but the framework prepends a styled title bar to your DOM.
-- `NoControls` — title bar present, controls (min/max/close) hidden.
-- `None` — borderless. Combine with `has_decorations: true` for full client-side decorations.
+- `Normal`: native title bar and window buttons.
+- `NoTitle`: native frame without title text.
+- `NoTitleAutoInject`: prepends a styled default title bar DOM matching `SystemStyle`.
+- `NoControls`: title bar without min/max/close buttons.
+- `None`: borderless window; set `has_decorations: true` for custom client-side decorations.
 
-Client-side decorations are mandatory on Wayland (no native protocol), opt-in on Windows/macOS/X11. With `decorations: WindowDecorations::None` and `has_decorations: true`, the framework lets you draw the title bar yourself; mark a node with the class `__azul-native-titlebar` to make dragging it move the window.
-
-`WindowDecorations::NoTitleAutoInject` is the easy path: the framework injects a default title bar that respects the system style and handles drag automatically.
-
-`WindowFrame` controls the frame state. Setting `frame` and calling `modify_window_state` performs the corresponding OS-level transition. On macOS, the speed of the fullscreen transition is controlled by `WindowFlags.fullscreen_mode` (`SlowFullScreen` plays the system animation; `FastFullScreen` is instant).
+Wayland requires client-side decorations (`has_decorations: true` or `NoTitleAutoInject`); Windows, macOS, and X11 support both. Mark custom draggable title bar elements with class `__azul-native-titlebar`. On macOS, `WindowFlags.fullscreen_mode` chooses `SlowFullScreen` (animated) or `FastFullScreen`.
 
 ## Background materials
 
-`WindowBackgroundMaterial` selects the platform compositor's blur/transparency effect:
+`WindowBackgroundMaterial` selects OS compositor materials (macOS / Windows):
 
-- `Opaque`. Default on both macOS and Windows.
-- `Transparent`. Translucent with no blur on both platforms.
-- `Sidebar`. Sidebar material on macOS, light acrylic on Windows.
-- `Menu`. Menu material on macOS, acrylic on Windows.
-- `HUD`. HUD material on macOS, dark acrylic on Windows.
-- `Titlebar`. Titlebar material on macOS, mica on Windows.
-- `MicaAlt`. Equivalent to `Titlebar` on macOS, mica alt on Windows.
+- `Opaque` (default), `Transparent`, `Sidebar` (light acrylic), `Menu` (acrylic), `HUD` (dark acrylic), `Titlebar` (mica), and `MicaAlt`.
 
-X11 and Wayland ignore this field. To use a transparent material, also set the layout body's CSS `background-color` to a translucent value.
+X11 and Wayland ignore this setting. Pair non-opaque materials with a translucent CSS `background-color` on `body`.
 
 ## Multiple windows
 
-From inside any callback, push a new `WindowCreateOptions`:
+Open additional windows from callbacks via `CallbackInfo::create_window`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -161,9 +148,7 @@ extern "C" fn open_settings(mut data: RefAny, mut info: CallbackInfo) -> Update 
 }
 ```
 
-The new window opens after the callback returns. The two windows share the same `RefAny` if you pass it to both layout callbacks, or each window can carry its own data.
-
-The application stays alive as long as at least one window is open; closing the last window ends the event loop and `App::run` returns.
+Windows open after the callback returns and can share `RefAny` state or hold separate data. Closing all open windows terminates `App::run`.
 
 To close the current window from a callback:
 
@@ -171,7 +156,7 @@ To close the current window from a callback:
 info.close_window();
 ```
 
-To intercept the close button, set `FullWindowState.close_callback` on the state. Returning `Update::DoNothing` and clearing `flags.close_requested` keeps the window open:
+Set `FullWindowState.close_callback` and clear `flags.close_requested` to veto OS close requests:
 
 ```rust,no_run
 use azul::prelude::*;

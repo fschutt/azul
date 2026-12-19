@@ -35,7 +35,7 @@ default-search-keys:
 
 ## Overview
 
-A callback is a function pointer plus a `RefAny`, registered against an event filter on a DOM node. When an event matches a registered filter, the framework borrows your `RefAny`, calls the callback, and reads the returned `Update` to decide whether to re-run the layout.
+A callback pairs a function pointer with a `RefAny` and registers against an event filter on a DOM node. When an event matches a filter, the framework borrows the `RefAny`, invokes the callback, and reads the returned `Update` to decide whether to run `layout()` again.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -52,7 +52,7 @@ fn build(mut data: RefAny) -> Dom {
 
 ## Adding a callback
 
-The primitive is `Dom::add_callback` (and the builder form `Dom::with_callback`). Both take three arguments: the filter, a `RefAny` (your data), and a function pointer with the signature `extern "C" fn(RefAny, CallbackInfo) -> Update`.
+Attach callbacks with `Dom::add_callback` or the builder method `Dom::with_callback`. Both take an `EventFilter`, a `RefAny`, and an `extern "C" fn(RefAny, CallbackInfo) -> Update` function pointer.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -71,36 +71,38 @@ fn main() {
 }
 ```
 
-The `Update` enum has three variants:
+`Update` has three variants:
 
-- `Update::DoNothing`: no re-layout. The current frame stays on screen.
-- `Update::RefreshDom`: re-run the layout callback for this window.
-- `Update::RefreshDomAllWindows`: re-run the layout callback for every window.
+- `Update::DoNothing`: no re-layout; keeps the current frame.
+- `Update::RefreshDom`: re-runs `layout()` for this window.
+- `Update::RefreshDomAllWindows`: re-runs `layout()` for all open windows.
 
-Returning `RefreshDom` from a non-mutating handler is wasteful. Returning `DoNothing` from a handler that mutated the model leaves the screen out of sync. Match the return value to what you actually changed.
+Return `Update::DoNothing` when nothing affecting the DOM changed, and `Update::RefreshDom` (or `RefreshDomAllWindows`) when `layout()` must produce updated nodes.
 
 ## Event filters
 
-`EventFilter` is the enum you pass to `add_callback`. It has five variants, each scoped to a different fire condition:
+`EventFilter` has six variants:
 
 - `EventFilter::Hover(HoverEventFilter)`: fires when the cursor is over this node.
-- `EventFilter::Focus(FocusEventFilter)`: fires when this node has keyboard focus. The node needs a tab index.
-- `EventFilter::Window(WindowEventFilter)`: fires for events anywhere in the focused window.
-- `EventFilter::Component(ComponentEventFilter)`: fires when the node is mounted, unmounted, resized, or updated.
-- `EventFilter::Application(ApplicationEventFilter)`: fires when a device or monitor is plugged in or removed.
+- `EventFilter::Focus(FocusEventFilter)`: fires when this node holds keyboard focus.
+- `EventFilter::Window(WindowEventFilter)`: fires for window-wide events when this window has OS focus.
+- `EventFilter::Component(ComponentEventFilter)`: fires on node lifecycle transitions (mount, unmount, resize, update).
+- `EventFilter::Application(ApplicationEventFilter)`: fires for global hardware/monitor changes across every node registered for it.
+- `EventFilter::External(ExternalEventFilter)`: fires for events from outside the input pipeline (such as media playback state).
 
-The same physical event can match multiple filters. A left mouse-button release while the cursor is inside a button matches `Hover(MouseUp)`, `Hover(LeftMouseUp)`, and, if the button has focus, `Focus(MouseUp)` and `Focus(LeftMouseUp)`. All registered handlers fire.
+One physical event can match multiple filters. Releasing the left mouse button over a focused button fires `Hover(MouseUp)`, `Hover(LeftMouseUp)`, `Focus(MouseUp)`, and `Focus(LeftMouseUp)`.
 
 ### HoverEventFilter
 
-The element the mouse is currently over. Common variants:
+Matches the node under the pointer. Common variants:
 
 ```rust,ignore
-HoverEventFilter::MouseOver        // mouse moves while over the node
+HoverEventFilter::MouseMove        // mouse moves while over the node
 HoverEventFilter::MouseDown        // any button pressed
 HoverEventFilter::LeftMouseDown    // left only (also Right/Middle)
 HoverEventFilter::MouseUp          // any button released
-HoverEventFilter::LeftMouseUp      // left only; use this for "click"
+HoverEventFilter::LeftMouseUp      // left only (also Right/Middle)
+HoverEventFilter::Click            // press and release on the same node
 HoverEventFilter::DoubleClick      // double-click detected
 HoverEventFilter::MouseEnter       // cursor crossed into the node
 HoverEventFilter::MouseLeave       // cursor crossed out of the node
@@ -108,11 +110,11 @@ HoverEventFilter::Scroll           // wheel / trackpad over the node
 HoverEventFilter::DroppedFile      // a file was dropped on the node
 ```
 
-For "click", use `LeftMouseUp` rather than `MouseDown`. It matches the W3C activation pattern: press, move out, release does not click.
+Use `HoverEventFilter::Click` rather than `MouseDown` for button activation: it requires press and release on the same node, and also fires on `Enter` or `Space` when focused.
 
 ### FocusEventFilter
 
-Same vocabulary as `HoverEventFilter`, but the node must currently hold keyboard focus. Set a tab index (or focus programmatically) for the filter to fire:
+Uses the same input vocabulary as `HoverEventFilter`, scoped to the currently focused node. Make a node focusable with a tab index (or focus it programmatically):
 
 ```rust,no_run
 use azul::prelude::*;
@@ -121,7 +123,7 @@ let input = Dom::create_div()
     .with_tab_index(TabIndex::Auto);
 ```
 
-`TabIndex::Auto` makes the node focusable in source order. `TabIndex::NoKeyboardFocus` makes it focusable programmatically but skips it in tab navigation. `TabIndex::OverrideInParent(n)` pins the node at slot `n` within its parent's tab order.
+`TabIndex::Auto` makes the node focusable in source order. `TabIndex::NoKeyboardFocus` makes it focusable programmatically but skips it in tab navigation. `TabIndex::OverrideInParent(n)` with `n` of 1 or more puts the node before the `Auto` nodes, in ascending order of `n`.
 
 Common focus filters:
 
@@ -129,15 +131,15 @@ Common focus filters:
 FocusEventFilter::FocusReceived    // node became the focused element
 FocusEventFilter::FocusLost        // focus moved elsewhere
 FocusEventFilter::TextInput        // a unicode character arrived
-FocusEventFilter::VirtualKeyDown   // a non-text key (arrow, F1, ...)
+FocusEventFilter::VirtualKeyDown   // a key went down (letter, arrow, F1, ...)
 FocusEventFilter::VirtualKeyUp
 ```
 
-`FocusEventFilter::TextInput` carries the produced character, respecting the OS keyboard layout (German `ä`, IME composition, etc.). `VirtualKeyDown` carries a layout-independent key code. Use it for shortcuts and games.
+`FocusEventFilter::TextInput` delivers the composed character for the active OS keyboard layout and IME. `VirtualKeyDown` delivers physical, layout-independent key codes for shortcuts and games.
 
 ### WindowEventFilter
 
-Fires on any node registered with this filter regardless of where the cursor or focus is, as long as the window has OS focus:
+Fires on any registered node while the window has OS focus, regardless of pointer or focus target:
 
 ```rust,ignore
 WindowEventFilter::Resized           // window dimensions changed
@@ -148,11 +150,11 @@ WindowEventFilter::DpiChanged        // window moved to monitor with different D
 WindowEventFilter::VirtualKeyDown    // any keypress in the window
 ```
 
-Use `Window` for global shortcuts (Ctrl+S, Esc) where the source node doesn't matter.
+Use `WindowEventFilter` for window-global shortcuts (such as `Ctrl+S` or `Escape`).
 
 ### ComponentEventFilter
 
-Lifecycle events fire after a new DOM is reconciled against the previous frame:
+Lifecycle filters fire during DOM reconciliation against the previous frame:
 
 ```rust,ignore
 ComponentEventFilter::AfterMount     // node appeared this frame
@@ -161,11 +163,11 @@ ComponentEventFilter::NodeResized    // layout bounds of this node changed
 ComponentEventFilter::Updated        // a keyed node's content changed
 ```
 
-Reconciliation matches nodes across frames by stable key (`Dom::with_id("id")`) first, then by content hash. Keyed nodes track identity across reorders, so `Updated` only fires when keyed content actually changes.
+Reconciliation matches nodes by stable key (`Dom::with_key("key")`) first, then by content and structural passes. Keyed nodes keep identity across reorders, so `Updated` fires only when a keyed node's content changes.
 
 ### ApplicationEventFilter
 
-Fires for global hardware changes. Useful only on the root DOM node:
+Fires across every node registered for the filter when global hardware or display configuration changes:
 
 ```rust,ignore
 ApplicationEventFilter::DeviceConnected
@@ -176,13 +178,13 @@ ApplicationEventFilter::MonitorDisconnected
 
 ## Event propagation
 
-For each event the framework computes the path from root to target and calls handlers in three phases (W3C DOM Level 2):
+For each event, the framework computes the ancestor path from root to target and walks it in three phases (W3C DOM Level 2):
 
-1. **Capture**: root to target. Rare; only nodes with capture-phase handlers are visited.
-2. **Target**: handlers on the target node itself.
-3. **Bubble**: target to root.
+1. **Capture**: root to target.
+2. **Target**: callbacks on the target node itself (`EventFilter` handlers start here).
+3. **Bubble**: target to root (`EventFilter` handlers bubble along this path).
 
-A click on a deeply nested span walks back up through its ancestors, firing `Hover(MouseUp)` handlers on every node along the way that registered one. To stop the walk, call one of the propagation methods on `CallbackInfo`:
+To halt propagation from a callback, call `stop_propagation()` or `stop_immediate_propagation()` on `CallbackInfo`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -197,16 +199,16 @@ fn handler(_: RefAny, mut info: CallbackInfo) -> Update {
 }
 ```
 
-`stop_propagation` matches W3C `event.stopPropagation()`. `stop_immediate_propagation` matches `event.stopImmediatePropagation()`.
+`stop_propagation` allows remaining callbacks on the current node to run before stopping ancestors; `stop_immediate_propagation` stops immediately.
 
 ## Default actions
 
-Some events have built-in behaviour that runs after every callback returns, unless a callback prevented it:
+Built-in actions run after callbacks return unless a callback calls `info.prevent_default()`:
 
 - `Tab`: move focus to next focusable element.
 - `Shift+Tab`: move focus to previous focusable element.
 - `Enter` / `Space` on focused button: synthetic click on the button.
-- `Escape`: clear focus or close modal.
+- `Escape`: clear focus.
 - `Ctrl+A` in text input: select all.
 - Arrow keys in scroll container: scroll by line.
 
@@ -221,22 +223,22 @@ extern "C" fn on_keydown(_: RefAny, mut info: CallbackInfo) -> Update {
 }
 ```
 
-`prevent_default` corresponds to W3C `event.preventDefault()`. The W3C semantics: the default action doesn't fire, but other callbacks for the same event still run. Combine with `stop_propagation` to also halt the propagation walk.
+`prevent_default` cancels only the built-in default action; remaining callbacks still run unless `stop_propagation` or `stop_immediate_propagation` is also called.
 
 ## Reading input state
 
-`CallbackInfo` exposes the current input snapshot:
+`CallbackInfo` exposes the current keyboard, mouse, and window state:
 
 ```rust,ignore
 let kbd: KeyboardState = info.get_current_keyboard_state();
 let mouse: MouseState  = info.get_current_mouse_state();
 let win:  WindowFlags  = info.get_current_window_flags();
-let state: &FullWindowState = info.get_current_window_state();
+let state: FullWindowState = info.get_current_window_state();
 ```
 
-`KeyboardState` carries `pressed_virtual_keycodes` (a vec of currently held keys) and `current_virtual_keycode` (the most recent). `MouseState` carries `cursor_position`, `left_down`, `right_down`, `middle_down`.
+`KeyboardState` holds `pressed_virtual_keycodes` and `current_virtual_keycode`. `MouseState` holds `cursor_position`, `left_down`, `right_down`, and `middle_down`.
 
-Read state inside the callback to check modifier keys for shortcuts:
+Check modifier keys inside a handler:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -273,7 +275,7 @@ extern "C" fn click(_: RefAny, _: CallbackInfo) -> Update {
 fn main() {
     let data: RefAny = RefAny::new(S);
     Dom::create_div().with_callback(
-        EventFilter::Hover(HoverEventFilter::LeftMouseUp),
+        EventFilter::Hover(HoverEventFilter::Click),
         data,
         click,
     );
@@ -330,7 +332,7 @@ fn main() {
 
 ## Potential Problems
 
-- **Callback never fires.** Check the filter scope. `Hover(LeftMouseUp)` only fires when the cursor is over the node at the moment of release. If the user pressed inside, dragged out, and released outside, no click event fires on either node.
-- **`Focus(...)` never fires.** The node has no tab index. Add `.with_tab_index(TabIndex::Auto)` so the node can receive focus.
-- **Counter doesn't update.** The callback returned `Update::DoNothing`. Return `Update::RefreshDom` after mutating the model.
-- **Default action still happens after `prevent_default`.** Verify the call is on `CallbackInfo`, not on a stale copy. The change is applied after the callback returns. Calling it twice is harmless.
+- **Callback never fires.** Check the filter scope. `Hover(Click)` requires press and release on the same node; pressing inside and releasing outside delivers `LeftMouseUp` to the pressed node without `Click`.
+- **`Focus(...)` never fires.** The node is not focusable; add `.with_tab_index(TabIndex::Auto)`.
+- **UI does not update.** The callback returned `Update::DoNothing`; return `Update::RefreshDom` when `layout()` output needs to change.
+- **Default action still runs after `prevent_default`.** Call `prevent_default()` on the `CallbackInfo` passed to the callback (not a copy). The flag is checked after callbacks return.

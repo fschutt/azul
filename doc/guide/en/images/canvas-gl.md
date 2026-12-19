@@ -30,9 +30,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* The GL callback ABI is stable; what you can call on the GL context is the OpenGL 3.2-core subset exposed by `GlContextPtr`.
-
-A render-image callback gives you a fresh GL context and the laid-out bounding box of a DOM node, and asks you to return an `ImageRef` for that node. Use it whenever the pixel content depends on size or animation: an OpenGL scene, a tessellated SVG that needs custom transforms, a chart sized to fit its container.
+A render-image callback receives an OpenGL context (`OptionGlContextPtr`) and the laid-out bounds of its DOM node, returning an `ImageRef` for size-dependent or animated drawing.
 
 ## The callback
 
@@ -41,7 +39,7 @@ pub type RenderImageCallbackType =
     extern "C" fn(RefAny, RenderImageCallbackInfo) -> ImageRef;
 ```
 
-Wrap a function pointer in `RenderImageCallback::create(...)` and convert it to the FFI-compatible form with `.to_core()`:
+Wrap a function pointer with `RenderImageCallback::create(...)` and `.to_core()`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -60,16 +58,16 @@ fn build(state: RefAny) -> Dom {
 }
 ```
 
-`RenderImageCallbackInfo` exposes:
+`RenderImageCallbackInfo` provides:
 
-- `get_bounds()`. Returns `HidpiAdjustedBounds` with logical and physical sizes.
-- `get_gl_context()`. Returns `OptionGlContextPtr`. `None` on backends without GL.
-- `get_callback_node_id()`. The node ID this callback is attached to.
-- `get_ctx()`. The FFI context, used by Python and C bindings.
+- `get_bounds()`: returns `HidpiAdjustedBounds` (logical and physical dimensions).
+- `get_gl_context()`: returns `OptionGlContextPtr` (`None` on non-GL backends).
+- `get_callback_node_id()`: returns the `DomNodeId` carrying this callback.
+- `get_ctx()`: returns the binding context (`OptionRefAny`).
 
 ## Allocating a texture
 
-`Texture::allocate_rgba8` allocates an RGBA8 texture sized to a `PhysicalSizeU32` and clears it to a background color:
+`Texture::allocate_rgba8` creates an RGBA8 texture matching `PhysicalSizeU32`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -85,11 +83,11 @@ fn body(info: &mut RenderImageCallbackInfo) -> Option<Texture> {
 }
 ```
 
-Sizing matches the post-layout physical pixel box, so the texture and the on-screen draw area are 1:1. The renderer doesn't rescale.
+Allocating at `get_physical_size()` renders 1:1 with device pixels.
 
 ## Drawing tessellated SVG into a texture
 
-`Texture::draw_tesselated_svg_gpu_node` takes a GPU mesh, a target size, a fill color, and an optional list of transforms. Transforms are `StyleTransform`s — the same ones the CSS layer uses — so percentage translations resolve against the texture size:
+`Texture::draw_tesselated_svg_gpu_node` draws a `TessellatedGPUSvgNode` with target size, fill color, and `StyleTransform` steps (percentage translations resolve against the texture dimensions):
 
 ```rust,no_run
 use azul::prelude::*;
@@ -115,11 +113,11 @@ fn run(
 }
 ```
 
-To anti-alias the result, call `texture.apply_fxaa()` before returning. It's a single-pass post-process suitable for vector content.
+Call `texture.apply_fxaa()` for single-pass post-process anti-aliasing.
 
 ## Returning the texture
 
-A texture becomes an `ImageRef` via `ImageRef::gl_texture(texture)`. Refs are reference-counted, so returning a clone after every callback is fine:
+Convert the `Texture` with `ImageRef::gl_texture(texture)`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -129,22 +127,21 @@ fn done(t: Texture) -> ImageRef {
 }
 ```
 
-If something fails (no GL context, missing data, GPU error), return a `null_image` 
-of the requested size. The renderer treats it as transparent and reserves space in the layout.
+If no GL context is available or rendering fails, return `ImageRef::null_image` of the same dimensions so layout space remains reserved.
 
 ## When the callback runs
 
 A render-image callback runs:
 
-1. Once on first display of the DOM node, after layout has assigned the node a size.
-2. On every frame the DOM is re-built, if the node is still in the tree. To drive animation without rebuilding, return `Update::RefreshDom` from a [timer](../animations/timers.md) callback so the framework reissues the render.
-3. Never if the node never enters the tree, or if the render-image feature is disabled (e.g. headless mode without a GL context).
+1. On initial mount once layout assigns bounds.
+2. When its laid-out bounds change or on explicit invalidation (`update_image_callback`, `update_all_image_callbacks`, or `Update::RefreshDom` from a [timer](../animations/timers.md)).
+3. Never if unmounted or if the active backend has no render-image support.
 
-The renderer doesn't memoize results. The callback is responsible for caching its own state in the `RefAny` it received.
+Store cached GPU buffers or intermediate textures in the callback's `RefAny` state.
 
 ## A complete loop
 
-The end-to-end pattern: tessellate SVG geometry once, upload to GPU buffers in a startup callback, redraw on every animation tick. The shape of the code is:
+Upload tessellated buffers once on startup and redraw per tick in the render callback:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -178,10 +175,8 @@ fn render(mut data: RefAny, mut info: RenderImageCallbackInfo) -> ImageRef {
 }
 ```
 
-The full working example lives in `examples/rust/src/opengl.rs`. It parses GeoJSON, tessellates the polygons once, and rotates the result on a timer.
+See `examples/rust/src/opengl.rs` for the full runnable example.
 
 ## Lifetime and cleanup
 
-`Texture` is reference-counted and frees its GL texture when the last clone drops. Returning a fresh `ImageRef::gl_texture(...)` from each callback invocation is the normal pattern: the previous frame's texture is dropped automatically by the framework once the new one replaces it.
-
-`GlContextPtr` is also reference-counted. Cloning it in your `RefAny` state is safe and avoids re-fetching it via `info.get_gl_context()` on hot paths.
+`Texture` and `GlContextPtr` are reference-counted. Returning a new `ImageRef::gl_texture(...)` releases the previous texture when the display list drops its old reference. Cloning `GlContextPtr` into callback state keeps context creation out of per-frame rendering.

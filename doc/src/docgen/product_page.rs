@@ -951,7 +951,7 @@ pub fn tile_for(page_id: &str) -> Option<String> {
         return Some(SiteMap::embedded().app_tile(slug).to_string());
     }
     let tile = match page_id {
-        "workspace" | "workspace-apps" | "workspace-faq" => "horns",
+        "workspace" | "workspace-apps" | "workspace-docs" | "workspace-faq" => "horns",
         "storage" | "storage-releases" | "storage-docs" | "storage-ctl" => "damask",
         "sdk" | "sdk-docs" => "rosette",
         "ci" | "ci-docs" | "ci-ctl" => "lattice",

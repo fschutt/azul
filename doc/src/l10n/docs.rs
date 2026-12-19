@@ -145,6 +145,7 @@ pub fn documents(project_root: &Path) -> Vec<(String, PathBuf)> {
         ("pages", "pages_docs/docs.md"),
         ("sdk", "sync_sdk/docs.md"),
         ("storage", "storage_pages/storage_docs.md"),
+        ("workspace", "workspace_docs/docs.md"),
     ] {
         let path = doc.join(rel);
         if path.is_file() {

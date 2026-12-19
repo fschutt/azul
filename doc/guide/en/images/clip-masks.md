@@ -27,13 +27,7 @@ which is what makes a mask animatable.
 
 ## Introduction
 
-Masking happens at paint time, not at layout time. A masked node
-occupies exactly the same box it would otherwise; the mask only
-changes which of its pixels reach the screen. That is why masking
-never reflows anything, and why a mask can change every frame cheaply.
-
-Azul has two kinds: a raster mask built from an image, and a vector
-clip built from SVG geometry.
+Clip masks apply at paint time without altering layout geometry: raster masks clip to an `ImageRef` alpha channel, and vector masks clip to SVG path geometry.
 
 ## An image as a mask
 
@@ -52,40 +46,13 @@ let mask = ImageMask {
 let avatar = Dom::create_image(photo).with_clip_mask(mask);
 ```
 
-The mask image's alpha channel is the mask: opaque pixels show the
-node, transparent ones hide it, and partial alpha gives a soft edge -
-which is how you get an anti-aliased circular avatar without a
-rounded-corner approximation.
+`ImageMask.image` provides per-pixel alpha coverage. `rect` uses element-local coordinates relative to the node's top-left corner, and coverage outside `rect` is zero.
 
-`rect` is **element-local**. Its origin is measured from the node's own
-paint box, so `(0, 0)` is the node's top-left corner and the mask moves
-with the node.
-
-Coverage outside `rect` is **zero**: a mask smaller than the node hides
-everything the mask does not reach, rather than leaving it painted. A
-mask larger than the node is cropped by the node's box.
-
-`repeat` tiles the mask across the node from `rect`'s origin, which is
-how you build a texture, a hatch or a scanline effect from a small
-image. The tiling is resolved when the display list is built, at the
-mask image's own resolution, so a tile stays crisp on a HiDPI display.
-Two cases fall back to drawing the mask once: a mask whose pixels are
-not on the CPU (a GL texture, an image callback), and a tile so small
-relative to the node that the tile sheet would exceed 4096x4096 - a 1px
-tile over a full-screen element is millions of tiles, and allocating
-that silently would be worse than not repeating.
+Setting `repeat: true` tiles the mask across the element at display-list build time at source image resolution; non-CPU images (GL textures, image callbacks) and tile sheets exceeding `4096x4096` draw once without tiling.
 
 ## An SVG path as a mask
 
-A node carrying SVG path geometry is clipped to that path instead. The
-path is rasterised against the node's box, in the coordinate system of
-the nearest `<svg>` ancestor's `viewBox` - so geometry authored at 16
-units inside a `viewBox="0 0 16 16"` fills the node rather than a
-sixteenth of it.
-
-This path needs the `cpurender` feature. A build without it prints one
-warning and draws the node unclipped, which is worth knowing before
-concluding that a clip "does not work".
+Nodes carrying SVG path geometry clip to that path, rasterized in the coordinate space of the nearest `<svg>` ancestor's `viewBox`. SVG path masking requires the `cpurender` feature (without it, a warning is logged and the node renders unclipped).
 
 ## Changing the mask from a callback
 
@@ -93,23 +60,10 @@ concluding that a clip "does not work".
 info.change_node_image_mask(dom_id, node_id, new_mask);
 ```
 
-Like the other in-place mutations, this writes into the current
-display list: no `layout()`, no diff, no reflow. Call it as often as
-you like.
-
-That makes the obvious animations cheap. A wipe transition is a mask
-whose `rect` grows each tick; a spotlight is a radial-gradient mask
-whose origin follows the cursor; a progress ring is a mask swapped for
-the next frame of a pre-rendered sequence. Drive any of them from a
-[timer](../animations/timers.md) and return `Update::DoNothing`.
-
-The other way to animate a mask is not to change it at all: build the
-mask from `ImageRef::callback()` and let the mask *redraw itself*, then
-call `update_image_callback()` when its input changes. See
-[Image Callbacks](image-callbacks.md).
+`change_node_image_mask` patches the active display list directly without running `layout()` or DOM diffing, making per-frame mask updates (driven from a [timer](../animations/timers.md) returning `Update::DoNothing`) inexpensive. Masks backed by `ImageRef::callback` can also redraw in place via `update_image_callback()`.
 
 ## Cross-references
 
-- [Image Callbacks](image-callbacks.md) - nodes that draw themselves.
-- [Images](../images.md) - `ImageRef` construction.
-- [SVG](svg.md) - the geometry model the vector clip uses.
+- [Image Callbacks](image-callbacks.md): dynamic callback-backed images.
+- [Images](../images.md): `ImageRef` construction.
+- [SVG](svg.md): SVG geometry model.

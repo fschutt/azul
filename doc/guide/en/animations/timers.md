@@ -35,9 +35,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* The Timer API is functional today; field names may shift before 1.0.
-
-A `Timer` is a function that runs on the main UI thread on its own schedule, independently of input events. You install it from inside an event callback and tear it down the same way. The framework wakes the event loop to fire it; the callback receives a normal `CallbackInfo` plus a `TimerCallbackInfo` wrapper.
+A `Timer` runs on the UI thread on a configured schedule, registered and removed from callbacks. The event loop wakes to fire it, passing user `RefAny` state and a `TimerCallbackInfo` containing the frame timestamp, call counter, and `CallbackInfo`.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -64,19 +62,13 @@ fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 ## When to reach for a timer
 
-Use a timer when something must happen on a clock, not in response to input:
-
-- React to a click, hover, or key. Not a timer. Use an event filter (see [events](../events.md)).
-- Re-paint every frame. Yes. Interval = 16 ms; return `TimerCallbackReturn::continue_and_refresh_dom()`.
-- Run something once after a delay. Yes. `with_delay(d)`; terminate from the callback.
-- Poll a long-running operation. Not a timer. Use a background thread (covered in [background-tasks](../data/background-tasks.md)).
-- Animate a CSS property. Not yet. The animation runtime is a stub; see [animations](..md).
-
-Timers run on the UI thread. Heavy work blocks input. For anything I/O-bound or CPU-heavy, spawn a thread.
+- React to input (`click`, `hover`, key): use an event filter (see [events](../events.md)).
+- Periodic frame ticks: use a timer with interval `16ms` returning `TimerCallbackReturn::continue_and_refresh_dom()`.
+- Deferred one-shot execution: set `with_delay(d)` and return `TerminateTimer::Terminate` on fire.
+- Blocking I/O or heavy CPU work: spawn a background thread (see [background-tasks](../data/background-tasks.md)), since timers run on the UI thread and block event processing.
+- Property transitions and mount/unmount motion: use CSS `animation`, `-azul-animation-in`, and `-azul-animation-out` (see [animations](../animations.md)); use timers when motion depends on custom simulation math.
 
 ## The signature
-
-A timer callback has the same C-ABI shape as an event callback, but the second argument and return type differ.
 
 ```rust,ignore
 pub type TimerCallbackType = extern "C" fn(
@@ -85,7 +77,7 @@ pub type TimerCallbackType = extern "C" fn(
 ) -> TimerCallbackReturn;
 ```
 
-The `RefAny` is whatever you handed to `Timer::create`. It's most often the same data you handed to your layout callback. `TimerCallbackInfo` is documented in the next section. The return value packs two enums:
+`RefAny` is the state passed to `Timer::create`. The return struct combines `Update` and `TerminateTimer`:
 
 ```rust,ignore
 pub struct TimerCallbackReturn {
@@ -94,7 +86,7 @@ pub struct TimerCallbackReturn {
 }
 ```
 
-`Update` is the same enum event callbacks return: `DoNothing`, `RefreshDom`, `RefreshDomAllWindows`. `TerminateTimer` is `Continue` or `Terminate`. Four convenience constructors match the common combinations:
+`Update` is `DoNothing`, `RefreshDom`, or `RefreshDomAllWindows`; `TerminateTimer` is `Continue` or `Terminate`. Helper constructors:
 
 ```rust,ignore
 TimerCallbackReturn::continue_unchanged()        // keep ticking, no relayout
@@ -105,19 +97,19 @@ TimerCallbackReturn::terminate_and_refresh_dom() // stop, re-run layout
 
 ## TimerCallbackInfo
 
-The wrapper type gives the callback two things the event API doesn't: which call this is and when the frame started.
+Fields on `TimerCallbackInfo`:
 
-- `call_count: usize`. 0 on first invocation, monotonic from there. Useful for "after N ticks, do X".
-- `frame_start: Instant`. Monotonic timestamp captured before the callback runs. Use it for animation interpolation rather than calling `Instant::now()` again.
-- `is_about_to_finish: bool`. `true` only on the final invocation when a timeout is configured (see below).
-- `node_id: OptionDomNodeId`. The node the timer was attached to, if any.
-- `callback_info: CallbackInfo`. The full event-API surface.
+- `call_count: usize`: invocation index starting at `0`.
+- `frame_start: Instant`: monotonic timestamp captured before invocation. Compute time-based progress from `frame_start`.
+- `is_about_to_finish: bool`: `true` on the final call when `with_timeout` expires.
+- `node_id: OptionDomNodeId`: attached node ID, if any.
+- `callback_info: CallbackInfo`: full callback API surface.
 
-`TimerCallbackInfo` re-exports the methods you'd reach for from `CallbackInfo` directly: `add_timer`, `remove_timer`, `add_thread`, `remove_thread`, `modify_window_state`, `scroll_to`, `update_all_image_callbacks`, `trigger_virtual_view_rerender`. Mutations are recorded and applied after the callback returns, exactly as in event callbacks.
+`TimerCallbackInfo` exposes `get_attached_node_size`, `get_attached_node_position`, `update_all_image_callbacks`, `trigger_virtual_view_rerender`, and `log`. Operations such as `add_timer`, `remove_timer`, `add_thread`, `remove_thread`, `modify_window_state`, and `scroll_to` live on `info.callback_info`. Mutations are applied after the callback returns.
 
 ## Scheduling a timer
 
-`Timer` uses a builder. The constructor takes the data, the callback, and a system-time function (passed in from the event loop):
+Construct a timer with state, callback, and `info.get_system_time_fn()`:
 
 ```rust,ignore
 pub fn create<C: Into<TimerCallback>>(
@@ -127,7 +119,7 @@ pub fn create<C: Into<TimerCallback>>(
 ) -> Self
 ```
 
-The three modifier methods cover all common scheduling shapes:
+Builder modifiers:
 
 ```rust,ignore
 impl Timer {
@@ -137,7 +129,7 @@ impl Timer {
 }
 ```
 
-A timer with no interval set defaults to a short tick. A timer with no timeout runs until the callback returns `TerminateTimer::Terminate` or you call `remove_timer`.
+Without a timeout, timers repeat until returning `TerminateTimer::Terminate` or removal via `remove_timer`.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -174,32 +166,24 @@ fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 ## Stopping a timer
 
-Three ways, in order of preference:
-
-1. Return `TerminateTimer::Terminate` from the callback when its work is done. The normal teardown path.
-2. Set `with_timeout` when the schedule is bounded. The runtime forces termination on the tick that crosses the deadline; the callback sees `is_about_to_finish == true` on its final call so it can flush state.
-3. Call `info.remove_timer(timer_id)` from any other callback when an external event (a window close, a cancel button) needs to kill the timer.
-
-Returning `Terminate` doesn't drop the `RefAny` immediately. The framework releases its clone after the callback returns.
+1. Return `TerminateTimer::Terminate` from the callback.
+2. Configure `with_timeout(...)`; on expiration `is_about_to_finish` is `true` on the final call before termination.
+3. Call `info.remove_timer(timer_id)` from any callback.
 
 ## TimerId — the handle
 
-`TimerId` is a wrapper used to look up and remove timers. The framework reserves the first few IDs for built-in timers (caret blink, scroll momentum, drag autoscroll, tooltip delay). Always create user IDs with `TimerId::unique()`:
+The runtime reserves low IDs for built-in timers (caret blink, scroll momentum, drag autoscroll, tooltips). Create timer IDs with `TimerId::unique()`:
 
 ```rust,ignore
 let id = TimerId::unique();
 ```
 
-Don't construct a literal `TimerId { id: 0..=4 }`. That collides with the framework's own timers.
-
 ## Duration and Instant
 
-`Instant` and `Duration` have two variants each: `System` (wraps `std::time::Instant` / `Duration` on platforms with `std`) and `Tick` (a counter for embedded targets). Mixing variants panics. Every `Instant` you'll see comes from the framework's own time function, so all values you compose match.
-
-The constants you'll use most:
+`Instant` and `Duration` have `System` (`std::time`) and `Tick` variants. Keep both operands in the same variant (`frame_start` uses the runtime's time source).
 
 ```rust,ignore
-use azul_core::task::{Duration, SystemTimeDiff};
+use azul::task::{Duration, SystemTimeDiff};
 
 Duration::System(SystemTimeDiff::from_millis(16))    // 60 fps tick
 Duration::System(SystemTimeDiff::from_millis(500))   // 0.5 s
@@ -207,16 +191,14 @@ Duration::System(SystemTimeDiff::from_secs(5))       // 5 s
 Duration::System(SystemTimeDiff::from_nanos(16_667_000)) // 60 fps, exact
 ```
 
-`Instant::linear_interpolate(start, end) -> f32` is the single most useful method on `Instant`. Given the current time and a `(start, end)` pair, it returns a clamped 0.0..=1.0 fraction. It's the building block for the [animation runtime](..md) once it lands.
+`Instant::linear_interpolate(start, end) -> f32` computes a clamped `0.0..=1.0` progress fraction for custom animations alongside [animations](../animations.md).
 
 ## Timers that re-render images, not the DOM
 
-When a timer animates pixels (a video frame, a GL texture, a canvas), re-running the layout pass for every tick is wasteful. Two narrower triggers exist:
+When animating pixels in a GL texture or image buffer without changing DOM structure, skip relayout and call:
 
-- `info.update_all_image_callbacks()` re-invokes every image callback in the tree without touching layout. Pair with `TimerCallbackReturn::continue_unchanged()`.
-- `info.trigger_virtual_view_rerender(dom_id, node_id)` re-invokes a single virtual-view callback for lazy-rendered scroll regions.
-
-Both are applied after the callback returns. Use them in preference to `RefreshDom` whenever the DOM structure isn't changing.
+- `info.update_all_image_callbacks()` with `TimerCallbackReturn::continue_unchanged()` to redraw image callbacks.
+- `info.trigger_virtual_view_rerender(dom_id, node_id)` to re-invoke a specific virtual view.
 
 ## Common patterns
 

@@ -34,8 +34,6 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* The text-input runtime is wired but several pieces are still missing — macOS IME / CJK support is incomplete and APIs may change.
-
 There are two ways to make text editable:
 
 - The [`TextInput`](#the-textinput-widget) widget: a single-line input field with platform-native styling, placeholder, focus border, and blinking cursor.
@@ -46,6 +44,7 @@ Both share the same event plumbing. A focused, editable node receives `Focus(Tex
 ## The TextInput widget
 
 `TextInput::create()` returns a default-styled widget; `dom()` consumes it into a `Dom`.
+The widgets page shows [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput) with a preview and the code in every language.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -56,14 +55,14 @@ let input = TextInput::create()
     .dom();
 ```
 
-The produced subtree is a focusable container with a placeholder text node, a label text node holding the buffer, and a cursor.
+The produced subtree is a focusable `contenteditable` container with a `<p>` that holds the value and carries the placeholder as an attribute. The engine draws the caret and the selection.
 
 ### Wiring callbacks
 
 Three optional callbacks fire in addition to the default key/text handlers:
 
-- `with_on_text_input(data, cb)`: fires for every accepted character. Signature: `extern "C" fn(RefAny, CallbackInfo, TextInputState) -> OnTextInputReturn`.
-- `with_on_virtual_key_down(data, cb)`: fires for non-text keys (arrows, backspace). Same signature.
+- `with_on_text_input(data, cb)`: fires for every edit of the value, before an insertion is applied. Signature: `extern "C" fn(RefAny, CallbackInfo, TextInputState) -> OnTextInputReturn`.
+- `with_on_virtual_key_down(data, cb)`: fires for every key press while the field has focus (arrows, backspace). Same signature.
 - `with_on_focus_lost(data, cb)`: fires when focus moves elsewhere. Signature: `extern "C" fn(RefAny, CallbackInfo, TextInputState) -> Update`.
 
 ```rust,no_run
@@ -88,7 +87,7 @@ let dom = azul::widgets::TextInput::create()
     .dom();
 ```
 
-`OnTextInputReturn::valid` is the gate that lets you reject a character (e.g. "only digits"). Returning `TextInputValid::No` rolls back the edit before mutating the DOM. `OnTextInputReturn::update` follows the usual `Update` semantics from [Events](..md).
+`OnTextInputReturn::valid` is the gate that lets you reject a character (e.g. "only digits"). Returning `TextInputValid::No` rolls back the edit before mutating the DOM. `OnTextInputReturn::update` follows the usual `Update` semantics from [Events](../events.md).
 
 ### TextInputState
 
@@ -98,7 +97,10 @@ let dom = azul::widgets::TextInput::create()
 - `placeholder: OptionString`.
 - `max_len: usize`.
 - `cursor_pos: usize`.
-- `selection: TextInputSelection`.
+- `selection: OptionTextInputSelection`.
+- `pattern: OptionString`.
+- `validity: ValidityState`.
+- `kind: TextInputKind`.
 
 `TextInputState::get_text()` reconstructs a normal Rust string from the buffer.
 
@@ -118,7 +120,7 @@ Once the node has focus and the contenteditable bit is set, every printable key 
 
 ### Edits avoid a full re-layout
 
-Text edits run through an incremental display-list path that bypasses the user's `layout_callback`. The motivation: if every keystroke triggered a full DOM rebuild, the layout callback would return a fresh DOM with the original text and overwrite the edit.
+Text edits run through an incremental display-list path that bypasses the user's `layout_callback`. The typed text lives in an overlay over the DOM, so a rebuild that returns the original text keeps the edit.
 
 The framework distinguishes three levels of post-event work:
 
@@ -133,9 +135,9 @@ Returning `Update::RefreshDom` from a text-input callback forces the third path.
 Because the layout callback is bypassed during a text edit, your application model and the live DOM can drift out of sync if you only write to one of them. The double-update pattern keeps both in sync:
 
 1. Inside `on_text_input`, write the new text to your `RefAny` model so a future re-layout reads the right value.
-2. Update the node's dataset with `Dom::with_dataset` (set during layout) and a `DatasetMergeCallback` so the in-place display list patch reflects the edit.
+2. Render that text on the next rebuild. The engine keeps the typed text in an overlay until the rebuilt DOM shows it.
 
-The widget's internal callbacks already do this for you. If you write a custom contenteditable that maintains its own buffer, mirror both.
+The `TextInput` widget mirrors the engine's text into its `TextInputState` for you. A custom contenteditable reads its edits with `get_unsynced_text_edits()` and acknowledges them with `mark_text_revision_synced(revision)`.
 
 ## Reading edits inside a callback
 
@@ -145,7 +147,7 @@ The widget's internal callbacks already do this for you. If you write a custom c
 use azul::prelude::*;
 
 extern "C" fn on_key(_data: RefAny, info: CallbackInfo) -> Update {
-    if let Some(edit) = info.get_text_changeset() {
+    if let Some(edit) = info.get_text_changeset().into_option() {
         let _inserted: &str = edit.inserted_text.as_str();
     }
     Update::DoNothing
@@ -164,15 +166,13 @@ These keystrokes are handled by the framework after every callback returns, unle
 - Home/End: move the cursor to line start/end.
 - Ctrl+Home / Ctrl+End: move the cursor to document start/end.
 - Ctrl+A: select all (scoped to the focused contenteditable).
-- Escape: collapse selection.
+- Escape: clear focus.
 
-Suppress with `info.prevent_default()` to override. The rest of the callback chain still runs (W3C semantics; see [Events](..md#default-actions)).
+Suppress with `info.prevent_default()` to override. The rest of the callback chain still runs (W3C semantics; see [Events](../events.md#default-actions)).
 
 ## IME and composition
 
-Chinese, Japanese and Korean input - and dead keys, and emoji pickers -
-go through an *input method*: the user types several keystrokes that
-build up a provisional string, and only the commit produces real text.
+Input methods (for CJK text, dead keys, and emoji pickers) send provisional pre-edit text before committing characters:
 
 ```rust,ignore
 if let Some(pre) = info.get_composition_text().into_option() {
@@ -181,21 +181,13 @@ if let Some(pre) = info.get_composition_text().into_option() {
 let caret = info.get_composition_cursor();   // caret WITHIN the composition
 ```
 
-Composition text is not committed text. An editor that writes it into
-its buffer will duplicate every character once the commit arrives.
-Draw it, and wait. `is_composing()` is the boolean form, and it is also
-the guard a key handler needs: Enter during a composition selects a
-candidate and must not submit the form.
+Do not write `get_composition_text()` into your application buffer; wait for the commit event so characters are not duplicated. `is_composing()` reports active composition (use it to avoid submitting forms on Enter while selecting an IME candidate).
 
-On mobile, `request_soft_keyboard(true)` raises the on-screen keyboard
-and `get_keyboard_inset()` reports how much of the window it now
-covers - which is what you pad the layout with so the field being
-edited is not behind the keyboard.
+On mobile, `request_soft_keyboard(true)` shows the on-screen keyboard and `get_keyboard_inset()` returns the occluded bottom height for padding layouts.
 
 ## Moving the cursor programmatically
 
-Every motion the arrow keys perform has a method, each taking whether
-to extend the selection - which is what the Shift modifier means:
+Cursor movement methods match keyboard navigation and take an `extend_selection` flag (`Shift`):
 
 ```rust,ignore
 info.move_cursor_left(node, /* extend_selection */ false);
@@ -204,100 +196,69 @@ info.move_cursor_to_document_start(node, false);
 info.move_cursor(dom_id, node_id, cursor);     // to an exact position
 ```
 
-`delete_backward(node)` and `delete_forward(node)` are Backspace and
-Delete, and `insert_text(dom_id, node_id, text)` types a string in.
-All of them respect grapheme boundaries, so a family emoji deletes as
-one character rather than leaving half a sequence behind.
+`delete_backward(node)`, `delete_forward(node)`, and `insert_text(dom_id, node_id, text)` edit on grapheme cluster boundaries.
 
 ## Dry runs: the inspect_ family
 
-Each of those mutations has an `inspect_` twin that computes the result
-and changes nothing:
+Each edit and cursor method has an `inspect_` variant that computes the result without modifying state:
 
 ```rust,ignore
 let would_be = info.inspect_move_cursor_right(node);   // OptionTextCursor
 let deletion = info.inspect_backspace(node);           // OptionDeleteResult
 ```
 
-This is how you answer "would this do anything?" before doing it -
-greying out a Delete button when the cursor is at the end, previewing
-what a paste would replace with `inspect_paste_target_range()`, or
-validating an edit before applying it. Nothing in an `inspect_` call
-touches the document, so it is safe to call every frame.
+Use `inspect_` methods to enable or disable toolbar actions, preview paste ranges (`inspect_paste_target_range(node)`), or validate edits before applying them.
 
 ## Undo
 
-There are two stacks, and they are separate on purpose:
+Three independent undo histories are maintained:
 
 ```rust,ignore
-info.undo_app_state();        // your model's own undo
-info.undo_structural_edit();  // the framework's text/DOM edit history
+info.undo_app_state();        // your model: back to the last snapshot
+info.undo_structural_edit();  // the newest structural document edit
 ```
 
-Text edits go on the structural stack automatically.
-`commit_undo_snapshot()` closes the current undo group, which is how
-you decide what one Ctrl+Z reverts: typing a word is usually one
-snapshot, not eight.
+Per-node text edits record into separate per-node histories. `commit_undo_snapshot()` marks an application state undo point for `undo_app_state()`.
 
-`can_undo(node)` and `can_redo(node)` drive the toolbar buttons, and
-`get_undo_text(node)` and `get_redo_text(node)` give the label - "Undo
-typing" rather than a bare "Undo". `inspect_undo_operation()` and
-`inspect_redo_operation()` return the operation itself if you want to
-show more than a label.
+`can_undo(node)`, `can_redo(node)`, `get_undo_text(node)`, `get_redo_text(node)`, `inspect_undo_operation(node)`, and `inspect_redo_operation(node)` query undo availability and entries.
 
 ## Validation
 
-`get_validity_state()` reports the focused field's validity and
-`get_validity_state_of(node)` any other node's - required-but-empty,
-too long, failing a pattern. Reading it is how a submit button stays
-disabled without your own parallel validation pass.
+`get_validity_state()` and `get_validity_state_of(node)` report constraint validity (required-but-empty, length bounds, or pattern mismatch).
 
 ## Cursor blink
 
-`start_cursor_blink_timer()` and `stop_cursor_blink_timer()` control
-the caret's blink, and `reset_cursor_blink()` restarts the cycle at
-"visible". Call the reset on every edit and cursor move: a caret that
-keeps blinking on its own schedule while you type disappears exactly
-when you are looking for it.
+`start_cursor_blink_timer()`, `stop_cursor_blink_timer()`, and `reset_cursor_blink()` manage caret visibility; call `reset_cursor_blink()` on edits and cursor movement so the caret stays visible while typing.
 
 ## Collaborative editing
 
-A document that several people edit needs edits recorded, shipped and
-acknowledged, and the framework keeps that bookkeeping:
+Document editors synchronize edits using revision tracking and structural changesets:
 
 ```rust,ignore
-info.record_document_edit(changeset);              // local edit -> the log
-let pending = info.get_unsynced_text_edits();      // what the peer has not seen
-info.mark_text_revision_synced(revision);          // peer confirmed up to here
+info.record_document_edit(changeset);              // record a structural edit
+let pending = info.get_unsynced_text_edits();      // typing the model has not taken in
+info.mark_text_revision_synced(revision);          // the model holds all up to here
 ```
 
-`get_document_text_revision()` is the monotonic revision counter,
-`get_document_edit_clone()` a snapshot of the pending changeset, and
-`get_document_caret()` the caret as a document position rather than a
-node-local one - which is the form that survives being sent to another
-machine.
+`get_document_text_revision()` returns the monotonic revision counter, `get_document_edit_clone()` snapshots the pending structural edit, and `get_document_caret()` returns a document-level caret position that survives DOM rebuilds.
 
-Applying a remote edit is acknowledged with
-`mark_document_edit_applied(id)`, or
-`mark_document_edit_applied_with_inverse(id, inverse)` when you also
-supply the inverse operation, so the edit remains undoable.
+Acknowledge applied structural edits with `mark_document_edit_applied(id)` or `mark_document_edit_applied_with_inverse(id, inverse)` to keep them undoable.
 
-Other users' cursors are painted through the selection-owner API; see
-[Text Selection](text-selection.md).
+Remote collaborator cursors use the selection-owner API; see [Text Selection](text-selection.md).
 
 ## Where it goes wrong
 
-- **Edit lost after `RefreshDom`.** The layout callback rebuilt the DOM with stale text. Either keep the contenteditable subtree out of the rebuild, or apply the double-update pattern so the rebuild reads from the same model the edit wrote to.
-- **`max_len` is not enforced.** Add a length check in your `on_text_input` and return `TextInputValid::No` when the buffer is full.
-- **First click positions the cursor at the start.** The cursor is initialised at end-of-text on focus; the first click can race with focus acquisition. Subsequent clicks behave normally.
-- **`TextInputSelection` / `TextInputSelectionRange` are not yet wired through the default callbacks.** Multi-node selection across nodes goes through the cross-DOM selection model; see [Text Selection](text-selection.md).
+- **A rebuild with another text replaces the typed text.** A layout callback that renders a new value for the node sets it. A rebuild with the unchanged text keeps what the user typed.
+- **`max_len` caps typed input.** A keystroke that grows the value past `max_len` is rejected. `set_text` stores a value of any length.
+- **A click places the caret under the pointer.** This holds for the click that gives focus too. Focus by keyboard places the caret at the end of the text.
+- **`TextInputState::selection` mirrors the engine's selection.** Its offsets are byte offsets into the value, and a range over the whole value is `TextInputSelection::All`. Multi-node selection across nodes goes through the cross-DOM selection model; see [Text Selection](text-selection.md).
 
 ## More methods
 
 **Editing** - `insert_text`, `delete_backward`, `delete_forward`,
 `create_text_input`, `get_text_changeset`, `set_text_changeset`.
-`create_text_input(text)` creates an editable text surface
-imperatively.
+`create_text_input(text)` sends `text` as synthetic text input to the
+focused editable element.
 
 **Cursor motion** - `move_cursor`, `move_cursor_left`,
 `move_cursor_right`, `move_cursor_up`, `move_cursor_down`,

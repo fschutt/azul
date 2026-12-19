@@ -32,14 +32,12 @@ default-search-keys:
 
 ## Overview
 
-*WIP.* These widgets render today, but several have known gaps — `ListView` does not yet wire its column or row callbacks into the DOM, so treat their APIs as provisional. `TabHeader` and `TreeView` are usable as documented.
-
 The structural widgets are containers. They take other widgets or DOMs as
 content and lay them out in tabbed, hierarchical, or tabular forms.
 
 ## Tabs
 
-`TabHeader` is the clickable bar of labels. Compose it with your own content
+[`TabHeader`](https://azul.rs/ui/widgets/#w-TabHeader) is the clickable bar of labels. Compose it with your own content
 DOM in a column flexbox so the header stays a fixed height and the content
 fills the rest.
 
@@ -65,7 +63,7 @@ let dom = Dom::create_div()
             .with_on_click(RefAny::new(()), on_tab)
             .dom()
     )
-    .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("Settings go here."));
+    .with_child(Dom::create_p_with_text("Settings go here.".into()));
 ```
 
 `TabHeader` keeps `active_tab: usize` and emits `TabHeaderState { active_tab }`
@@ -74,15 +72,18 @@ itself. Your callback rebuilds the DOM with a new `active_tab`.
 
 ## TreeView
 
-`TreeView` renders a hierarchy where each node has a label, an optional list
+[`TreeView`](https://azul.rs/ui/widgets/#w-TreeView) renders a hierarchy where each node has a label, an optional list
 of children, and per-node expanded/selected flags.
 
 ```rust,ignore
 pub struct TreeViewNode {
     pub label:       AzString,
     pub children:    TreeViewNodeVec,
+    pub icon:        AzString,
+    pub badge:       AzString,
     pub is_expanded: bool,
     pub is_selected: bool,
+    pub has_unloaded_children: bool,
 }
 ```
 
@@ -111,13 +112,18 @@ The `usize` argument to the click callback is the depth-first preorder index
 of the clicked node, not a node ID. Map it back to your data by walking the
 tree in the same order.
 
-`is_expanded` and `is_selected` are read-only outputs of the widget. To toggle,
-store the tree in your `RefAny`, mutate it inside the callback, and return
+The widget draws the `is_expanded` and `is_selected` flags of the tree you
+pass in. `with_on_node_toggle(data, fn)` fires when the user expands or
+collapses a node. The callback receives the node index and the requested state.
+Store the tree in your `RefAny`, change the flag inside the callback, and return
 `Update::RefreshDom`.
+
+For a tree with thousands of rows, `with_window(first_row, window_rows,
+row_height)` builds only the rows of that window.
 
 ## ListView
 
-`ListView` renders a tabular list with column headers and rows. The data
+[`ListView`](https://azul.rs/ui/widgets/#w-ListView) renders a tabular list with column headers and rows. The data
 shape:
 
 ```rust,ignore
@@ -131,6 +137,11 @@ pub struct ListView {
     pub on_lazy_load_scroll: OptionListViewOnLazyLoadScroll,
     pub on_column_click:     OptionListViewOnColumnClick,
     pub on_row_click:        OptionListViewOnRowClick,
+    pub selected_row:   OptionUsize,
+    pub first_row:      usize,
+    pub total_rows:     usize,
+    pub row_height:     usize,
+    pub theme:          OptionUiTheme,
 }
 ```
 
@@ -138,15 +149,20 @@ The widget supports lazy-loading. Pass an explicit `content_height` to size the
 scroll region for unloaded rows, and use `on_lazy_load_scroll` to fetch more
 data as the user scrolls.
 
-> **Known limitation.** The current `dom()` does not yet attach
-> `on_column_click`, `on_row_click`, `on_lazy_load_scroll`, or
-> `column_context_menu` to event filters in the produced DOM. Configure them
-> now to keep your call sites stable, but plan to handle clicks via external
-> event filters until the widget wires them through.
+`with_on_row_click(data, fn)` and `with_on_column_click(data, fn)` receive the
+`ListViewState` and the index of the row or column. The rows are one Tab stop.
+The Up, Down, Home and End keys move the selection and report it through
+`on_row_click`.
+
+For thousands of rows, hand the list a window of rows with
+`with_window(first_row, total_rows, row_height)`. The list scrolls over the
+whole range. When a scroll settles, `on_lazy_load_scroll` reports the rows in
+view in the `first_visible_row` field of `ListViewState`, and your app rebuilds
+with those rows.
 
 ## Ribbon
 
-`Ribbon` is an Office-style ribbon: a tab bar where each tab contains one or
+[`Ribbon`](https://azul.rs/ui/widgets/#w-Ribbon) is an Office-style ribbon: a tab bar where each tab contains one or
 more titled `RibbonGroup`s. Groups separate themselves with vertical
 dividers and stack their title below the content.
 
@@ -154,11 +170,17 @@ dividers and stack their title below the content.
 use azul::prelude::*;
 
 let home = RibbonTab::create("Home".into())
-    .with_group(RibbonGroup::create("Clipboard".into()).with_item(clipboard_item()))
-    .with_group(RibbonGroup::create("Font".into()).with_item(font_item()));
+    .with_group(RibbonGroup::create("Clipboard".into()).with_item(
+        RibbonItem::LargeButton(RibbonButton::create("content_copy".into(), "Copy".into())),
+    ))
+    .with_group(RibbonGroup::create("Font".into()).with_item(
+        RibbonItem::SmallButton(RibbonButton::create("".into(), "Bold".into())),
+    ));
 
 let view = RibbonTab::create("View".into())
-    .with_group(RibbonGroup::create("Zoom".into()).with_item(zoom_item()));
+    .with_group(RibbonGroup::create("Zoom".into()).with_item(
+        RibbonItem::SmallButton(RibbonButton::create("".into(), "Zoom in".into())),
+    ));
 
 let dom = Ribbon::create(RibbonTabVec::from_vec(vec![home, view]))
     .dom();
@@ -174,7 +196,9 @@ tab to switch.
 - For flat tabs of independent panels, use `TabHeader` plus a content div.
 - For ribbon-style tabs with named subsections, use `Ribbon`.
 - For a hierarchical sidebar, use `TreeView`.
-- For a tabular data grid (columns + rows), use `ListView`.
+- For a tabular list (columns + rows), use `ListView`.
+- For a large table with sorting, filtering and editing, use
+  [`DataTable`](https://azul.rs/ui/widgets/#w-DataTable).
 
 For ad-hoc layouts, plain `Dom::create_div` with flex CSS is almost always
 shorter than wiring a widget. Reach for these widgets when you want the

@@ -27,9 +27,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* The flag set, the HTTP debug server, and the in-browser debugger all work today; names of endpoints and env vars may shift.
-
-Azul ships an HTTP debug server that runs inside your application process. Set `AZ_DEBUG=<port>` and a thread binds `127.0.0.1:<port>`, serves an inspector UI at `/`, and accepts JSON commands at `POST /` that drive the application as if a user were clicking it. The same channel powers programmatic E2E tests (covered in [End-to-End Testing](debugging/e2e-testing.md)) and memory probes (covered in [Memory and Profiling](debugging/profiling.md)).
+Setting `AZ_DEBUG=<port>` starts an in-process HTTP debug server bound to `127.0.0.1:<port>`, serving a browser inspector at `/` and accepting JSON commands at `POST /`. The same interface powers automated testing in [End-to-End Testing](debugging/e2e-testing.md) and instrumentation in [Memory and Profiling](debugging/profiling.md).
 
 ```bash
 AZ_DEBUG=8765 ./my_app &
@@ -39,19 +37,19 @@ curl -s -X POST http://localhost:8765/ -d '{"op":"get_dom_tree"}'
 
 ## Environment flags
 
-Every flag is read once at process start. Unset means off — **except `AZ_LOG`, which is ON by default** (see below). All are independent and can be combined.
+Environment variables are read at process startup:
 
-- `AZ_LOG=<level>`. Controls Azul's built-in stderr logger, **enabled by default**. Azul installs a logger automatically at `App::create` so the platform layer (windowing, event loop, layout, device backends) is never silent — if your app exits unexpectedly, the reason is on stderr. Levels: `off`/`0`/`false` silences it entirely; `error`, `warn`, `info`, `debug` (the default), `trace` (everything, including per-frame). It honors `NO_COLOR` and only colorizes a TTY. If your host already installs a logger (Python's `pyo3-log`, Android's `android_logger`, your own `env_logger`), Azul's logger steps aside and does not override it.
-- `AZ_DEBUG=<port>`. Binds the HTTP debug server on `127.0.0.1:<port>`. A bind failure exits the process.
-- `AZ_BACKEND=<mode>`. One of `auto`, `gpu`, `cpu`, or `headless`. Resolves the rendering backend. `headless` skips the OS window and is required by the E2E runner. Default `auto`.
-- `AZUL_HEADLESS=1`. Legacy alias for `AZ_BACKEND=headless`.
-- `AZ_RECORD=<path>`. Appends every internal log message to `<path>` as plain text.
-- `AZ_E2E=<path>`. Reads JSON tests from `<path>`, runs them, exits `0` (all pass) or `1` (any fail). See [End-to-End Testing](debugging/e2e-testing.md).
-- `AZ_PROFILE=<tokens>`. Comma-separated profiler tokens for per-frame instrumentation. See [Memory and Profiling](debugging/profiling.md).
-- `AZ_PROFILE_OUT=<path>`. JSONL output destination paired with `AZ_PROFILE=heap,jsonl`.
-- `RUST_LOG=<filter>`. Standard `log` crate filter (env_logger syntax).
+- `AZ_LOG=<level>`: built-in stderr logger (enabled at `debug` by default in `App::create`). Values: `off`/`0`/`false`, `error`, `warn`, `info`, `debug`, `trace`. Honors `NO_COLOR`; yields to any logger already registered by the host process.
+- `AZ_DEBUG=<port>`: starts the HTTP debug server on `127.0.0.1:<port>` (exits on bind failure).
+- `AZ_BACKEND=<mode>`: selects `auto` (default), `gpu`, `cpu`, or `headless`.
+- `AZUL_HEADLESS=1`: alias for `AZ_BACKEND=headless`.
+- `AZ_RECORD=<path>`: appends all log entries to `<path>`.
+- `AZ_E2E=<path>`: runs JSON test suites headlessly and exits `0` or `1`. See [End-to-End Testing](debugging/e2e-testing.md).
+- `AZ_PROFILE=<tokens>`: comma-separated profiling flags. See [Memory and Profiling](debugging/profiling.md).
+- `AZ_PROFILE_OUT=<path>`: JSONL destination paired with `AZ_PROFILE=heap,jsonl`.
+- `RUST_LOG=<filter>`: standard `log` filter string.
 
-`AZ_DEBUG` and `AZUL_HEADLESS` compose: a CI run with `AZUL_HEADLESS=1 AZ_DEBUG=8765 ./my_app` boots a windowless process you can drive over HTTP. This is the supported configuration for screenshot diffing in CI.
+Combine `AZUL_HEADLESS=1 AZ_DEBUG=8765` to drive a windowless app over HTTP in CI.
 
 ## The HTTP debug server
 
@@ -145,11 +143,9 @@ The inspector is a single HTML/JS bundle compiled into the binary and served bro
 
 ## Logging and crash handling
 
-By default Azul installs a built-in stderr logger at `App::create` (the `AZ_LOG` flag above), so every `log`-crate message — including the platform-layer traces (`App::run` entry, the selected display backend and `WAYLAND_DISPLAY`/`DISPLAY` on Linux, window creation, each layout pass, font loading) — prints to stderr without any extra setup. This is why an app that previously "just exited with no error" now tells you exactly which step it reached. Set `AZ_LOG=trace` for the full firehose, `AZ_LOG=off` to silence it, or install your own logger (which takes precedence). `RUST_LOG` further filters by target/level once a logger is installed, and `AZ_RECORD=<path>` mirrors every internal message (including the debug-server categories) to disk. The debug server also keeps its own ring buffer of recent entries; query it with `{"op":"get_logs"}` to see what fired during the last command.
+`App::create` installs a default stderr logger (`AZ_LOG`, defaulting to `debug`) printing `log` messages including backend initialization, display selection, window creation, layout passes, and font loading unless a host logger is already set. Use `AZ_LOG=trace` for verbose output, `AZ_LOG=off` to disable, `RUST_LOG` to filter targets, `AZ_RECORD=<path>` to log to disk, and `{"op":"get_logs"}` to inspect the debug server's ring buffer.
 
-If `App::run` returns an error (e.g. no display server could be opened), it is always written to stderr on every platform — on Linux the GUI message box silently no-ops without `zenity`/`kdialog`, so stderr is the guaranteed channel.
-
-`App::create` installs a panic handler that captures and demangles the backtrace, logs the formatted panic at error level (visible in stdout, in `RUST_LOG`, in `AZ_RECORD`, and in `{"op":"get_logs"}`), and optionally opens a native `MsgBox` summarising the failure for the end user.
+Errors returned from `App::run` write to stderr across all platforms. `App::create` also registers a panic hook that logs the demangled backtrace and displays an error dialog when possible.
 
 ## When the timer is not running
 

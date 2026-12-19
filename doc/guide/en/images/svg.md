@@ -33,10 +33,7 @@ default-search-keys:
 
 ## Introduction
 
-Scalable Vector Graphics (svg) support in azul is built around a small, copy-friendly 
-geometry model. You construct paths in memory, tessellate them once, and either upload 
-the result to a GPU buffer or rasterize it via the CPU SVG path. Higher-level XML-driven 
-SVG (image embedding, gradients, full document parsing) goes through the `Svg` helper.
+SVG rendering in Azul supports both low-level tessellated vector paths (`SvgPath`, `SvgMultiPolygon`, `TessellatedSvgNode`, `TessellatedGPUSvgNode`) and XML SVG document rendering (`Svg`, `RawImage::from_svg`, and inline `<svg>` in DOM parsing).
 
 ## Geometry types
 
@@ -51,22 +48,17 @@ pub struct SvgPath { pub items: SvgPathElementVec }
 pub struct SvgMultiPolygon { pub rings: SvgPathVec }
 ```
 
-An `SvgPath` is one open or closed contour built from line and Bézier segments. Several 
-paths combine into an `SvgMultiPolygon`. Interior holes are represented by reversing the 
-winding order of a ring. The fill rule defaults to `Winding`. Switch to `EvenOdd` via 
-`SvgFillStyle.fill_rule` when interior overlaps need to cancel.
+An `SvgPath` holds line and Bézier segments; `SvgMultiPolygon` combines outer rings and reversed-winding holes. Switch between winding and even-odd fill rules via `SvgFillStyle.fill_rule`.
 
-Construct a path with `SvgPath::create(items)` and a multi-polygon with `SvgMultiPolygon::create(rings)`. Inspect with `SvgPath::is_closed`, `get_start`, `get_end`, `get_bounds`. Modify with `SvgPath::close`, `reverse`, `join_with`.
-
-`SvgRect` covers analytic rectangles with optional corner radii (`x`, `y`, `width`, `height`, `radius_top_left`, `radius_top_right`, `radius_bottom_left`, `radius_bottom_right`). Use `SvgRect::expand`, `get_center` for layout helpers.
+Construct geometry with `SvgPath::create(items)` and `SvgMultiPolygon::create(rings)`, and inspect or transform paths with `is_closed`, `get_start`, `get_end`, `get_bounds`, `close`, `reverse`, and `join_with`. `SvgRect` provides rounded-rectangle primitives with `expand` and `get_center`.
 
 ## Closed and open paths
 
-`SvgPath::is_closed()` returns `true` when the last segment's end equals the first segment's start. `close()` appends an explicit line segment if the path isn't already closed (matching the SVG `Z` command). Tessellation treats open paths as strokes only. A fill on an open path produces an empty triangle list.
+`SvgPath::is_closed()` checks whether the final endpoint meets the initial point; `close()` appends a closing line segment (`Z`). Open paths tessellate as strokes only; `tessellate_fill` on an open path produces an empty mesh.
 
 ## Tessellation
 
-A polygon becomes triangles via `tessellate_fill` and `tessellate_stroke` on `SvgMultiPolygon`. Each returns a `TessellatedSvgNode`:
+`SvgMultiPolygon::tessellate_fill` and `tessellate_stroke` output a `TessellatedSvgNode`:
 
 ```rust,ignore
 pub struct TessellatedSvgNode {
@@ -75,13 +67,13 @@ pub struct TessellatedSvgNode {
 }
 ```
 
-`SvgFillStyle` controls fill behavior:
+`SvgFillStyle` configures fills:
 
-- `fill_rule: SvgFillRule`. `Winding` (default) or `EvenOdd`.
-- `tolerance: f32`. Curve subdivision tolerance in CSS pixels.
-- `anti_alias: bool`, `high_quality_aa: bool`.
-- `line_join: SvgLineJoin`, `miter_limit: f32`.
-- `transform`. An optional pre-tessellation transform.
+- `fill_rule: SvgFillRule` (`Winding` or `EvenOdd`)
+- `tolerance: f32` (subdivision tolerance in CSS px)
+- `anti_alias: bool`, `high_quality_aa: bool`
+- `line_join: SvgLineJoin`, `miter_limit: f32`
+- `transform` (optional pre-tessellation transform)
 
 ```rust,no_run
 use azul::svg::{SvgFillStyle, SvgMultiPolygon};
@@ -95,17 +87,17 @@ fn main() {
 }
 ```
 
-Stroke options live in `SvgStrokeStyle`:
+`SvgStrokeStyle` configures strokes:
 
-- `line_width`. Stroke width in user units.
-- `start_cap` / `end_cap`. `SvgLineCap::Butt`, `SvgLineCap::Square`, `SvgLineCap::Round`.
-- `line_join`. `SvgLineJoin::Miter`, `MiterClip`, `Round`, `Bevel`.
-- `miter_limit`. Ratio of miter length to stroke width.
-- `dash_pattern`. Optional `SvgDashPattern` for dashed strokes.
+- `line_width`: stroke width in user units.
+- `start_cap` / `end_cap`: `SvgLineCap::Butt`, `Square`, or `Round`.
+- `line_join`: `SvgLineJoin::Miter`, `MiterClip`, `Round`, or `Bevel`.
+- `miter_limit`: miter-to-width ratio limit.
+- `dash_pattern`: optional `SvgDashPattern`.
 
 ## Drawing on the GPU
 
-Once tessellated, a node can be uploaded once and drawn many times by wrapping it in a `TessellatedGPUSvgNode`:
+Upload a `TessellatedSvgNode` to OpenGL buffers with `TessellatedGPUSvgNode::create`:
 
 ```rust,no_run
 use azul::svg::*;
@@ -114,42 +106,29 @@ use azul::gl::GlContextPtr;
 fn ctx() -> GlContextPtr { panic!() }
 fn mesh() -> TessellatedSvgNode { panic!() }
 
-let gpu_mesh = TessellatedGPUSvgNode::create(&mesh(), ctx());
+let gpu_mesh = TessellatedGPUSvgNode::create(mesh(), ctx());
 ```
 
-Per-frame drawing happens inside an image-rendering callback (see 
-[Canvas and GL Textures](canvas-gl.md)) by calling `Texture::draw_tesselated_svg_gpu_node`, 
-optionally with a transform list to translate, rotate, or scale the geometry.
+Render uploaded meshes inside an image callback (see [Canvas and GL Textures](canvas-gl.md)) via `Texture::draw_tesselated_svg_gpu_node`, passing target dimensions, color, and `StyleTransform` steps.
 
 ## XML-level SVG
 
-`Svg` is a handle to a parsed SVG document. The constructors `Svg::from_string` and `Svg::from_bytes` read a full SVG document with `SvgParseOptions`:
+Validate and parse full SVG XML documents with `Svg::from_string` / `Svg::from_bytes` and `SvgParseOptions`:
 
-- `dpi`. Default `96.0`.
-- `default_font_family`.
-- `font_size`.
-- `shape_rendering`, `text_rendering`, `image_rendering`.
-- `fontdb`.
-- `keep_named_groups`, `languages`, `relative_image_path`.
+- `dpi` (default `96.0`)
+- `default_font_family`, `font_size`
+- `shape_rendering`, `text_rendering`, `image_rendering`
+- `fontdb`, `keep_named_groups`, `languages`, `relative_image_path`
 
-The result is rendered to a `RawImage` via `SvgRenderOptions`, which lets you fix the output size (`SvgFitTo::Width`, `SvgFitTo::Height`, `SvgFitTo::Zoom`, `SvgFitTo::Original`) or use the document's intrinsic viewport, plus `target_size`, `background_color`, and `transform`. Wrap the returned image in `ImageRef::new_rawimage` and insert it like any other raster image.
+Render SVG bytes directly into a `RawImage` via `RawImage::from_svg(bytes, SvgRenderOptions)` using `SvgFitTo::Original`, `Width`, `Height`, or `Zoom`, plus `target_size`, `background_color`, and `transform`. Wrap the resulting `RawImage` in `ImageRef::create_rawimage`.
 
 ## Combining many polygons
 
-`TessellatedSvgNode::from_nodes` flattens a slice of meshes into a single vertex/index buffer. This matters for performance when drawing thousands of tiny polygons (for example, the `opengl` example tessellates thousands of map polygons and uploads exactly one fill mesh and one stroke mesh).
+`TessellatedSvgNode::from_nodes` merges multiple tessellated meshes into one vertex/index buffer so large multi-shape drawings (such as map layers in `examples/rust/src/opengl.rs`) upload and draw in a single call.
 
 ## Rendering SVG headlessly
 
-The whole SVG-to-pixels pipeline runs without a window. There are two
-shapes of "headless SVG":
-
-**Inline SVG inside an XHTML document.** The XML parser recognises
-`<svg>` tags inside `<body>` and turns them into vector nodes on the
-returned `Dom`. Build the Dom with `Dom::create_from_parsed_xml`,
-launch the binary with `AZ_BACKEND=headless`, and the framework
-rasterises into an in-memory framebuffer instead of opening a
-window. Pair with `AZ_DEBUG=<port>` and a `take_screenshot`
-request returns a base64 PNG.
+**Inline SVG inside an XML DOM:** `Dom::create_from_parsed_xml` parses `<svg>` elements directly into DOM nodes. Running with `AZ_BACKEND=headless` and `AZ_DEBUG=<port>` allows capturing PNG output via `take_screenshot`:
 
 ```sh
 AZ_BACKEND=headless AZ_DEBUG=8765 ./my_svg_renderer &
@@ -158,26 +137,19 @@ curl -s -X POST http://localhost:8765/ \
   | jq -r '.data.value' | base64 -d > out.png
 ```
 
-This is the path covered in [Headless Rendering](../headless/rendering.md).
-The DOM-side example is in [Document Object Model](../dom.md#parsing).
+See [Headless Rendering](../headless/rendering.md) and [Document Object Model](../dom.md#parsing).
 
-**Standalone SVG file.** When you have an `.svg` on disk and want a
-raster out, parse with `Svg::from_string` (or `Svg::from_bytes`) and
-let the renderer produce a `RawImage` directly. This skips the Dom
-entirely:
+**Standalone SVG file:** rasterize SVG bytes directly to a `RawImage` without building a `Dom`:
 
 ```rust,no_run
 use azul::prelude::*;
 
 let svg_bytes = std::fs::read("logo.svg").unwrap();
-let svg = Svg::from_bytes(svg_bytes.into(), SvgParseOptions::default()).unwrap();
-let raw = svg.render(SvgRenderOptions::default()).unwrap();
-let image = ImageRef::create_rawimage(raw);
-// `image` is now embeddable as `Dom::create_image(image)`, or you
-// can write the raw RGBA buffer to a PNG with the `image` crate.
+let raw = RawImage::from_svg(svg_bytes.as_slice().into(), SvgRenderOptions::default())
+    .into_option()
+    .unwrap();
+let image = ImageRef::create_rawimage(raw).into_option().unwrap();
+let _dom = Dom::create_image(image);
 ```
 
-Both paths share the SVG renderer described above. The choice is just
-about whether you want the SVG rendered next to other Dom content
-(use the inline form) or as an isolated raster image (use the
-standalone form).
+Choose inline `<svg>` DOM nodes when composing vector elements alongside HTML/CSS layout, and `RawImage::from_svg` when generating an isolated raster image.

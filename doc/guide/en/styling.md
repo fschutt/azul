@@ -59,12 +59,7 @@ default-search-keys:
 
 ## Overview
 
-A `Css` is a parsed stylesheet. You build one from a string, attach it to a
-`Dom` subtree with `.with_component_css(css)`, and the cascade applies it on the next
-layout pass. The dialect is a strict subset of standard CSS: tag, class, id,
-and attribute selectors; descendant, child, sibling, and pseudo-class
-combinators; the `@media`, `@os`, `@theme`, and `@lang` at-rules; and
-shorthand properties for the common cases.
+A `Css` value is a parsed stylesheet. Parse CSS from a string and attach it to a `Dom` subtree with `.with_component_css(css)`. The cascade evaluates selectors, at-rules (`@media`, `@os`, `@theme`, `@lang`, `@container`), and declarations during layout.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -92,91 +87,67 @@ body { font-family: sans-serif; padding: 20px; background: white; }
 
 ## Two ways to attach styles
 
-There is **one** CSS model, and it works like the web's [`@scope`][scope]:
-every stylesheet is *scoped to the subtree of the node it is attached to*.
+Stylesheets scope to the subtree of the node they are attached to (like CSS [`@scope`][scope]):
 
-- **`Dom::with_css(s)`** — the main entry point. The CSS string is parsed
-  into a `Css` struct and **pushed onto that node's `.css` vec**. The
-  cascade selector-matches it against the node's subtree during the
-  single per-frame pass. A string with selectors (`body { … } .btn { … }`)
-  matches elements in the subtree; a bare-declaration string (`color: red`)
-  parses to `* { color: red }`, so it applies to the whole subtree — and
-  on a **leaf node (subtree length 1) that is exactly an "inline style."**
-  There is no separate node-only path: inline *is* a one-node `@scope`.
-- **`Dom::with_css_property(p)`** — programmatic single-property override
-  for when you already hold a typed `CssProperty` and don't want to
-  round-trip through string parsing. Highest priority short of `!important`.
+- **`Dom::with_css(s)`** parses a CSS string into the node. Bare declarations (`color: red`) apply directly to that node; selector blocks (`body { ... }`, `.btn { ... }`) match nodes within the subtree.
+- **`Dom::with_component_css(css)`** pushes an already-parsed `Css` value onto the subtree's `.css` vector (`add_component_css` mutates `&mut self` in place). Reuse a single parsed `Css` across many components; multiple calls stack in push order.
+- **`Dom::with_css_property(p)`** attaches a typed `CssPropertyWithConditions` directly on the node without string parsing (`add_css_property` mutates `&mut self`).
 
 ```rust,no_run
 use azul::prelude::*;
 
-// 1. "Inline" — a bare-declaration string on a leaf node (subtree len 1)
+// 1. Inline declarations and local pseudo-class rules on a node
 let _ = Dom::create_div()
     .with_css("color: blue; padding: 4px; :hover { color: red; }");
 
-// 2. A stylesheet scoped to a subtree — selectors match within it
+// 2. A stylesheet scoped to a subtree
 let _ = Dom::create_body()
     .with_css(".btn { background: #1976d2; color: white; }")
     .with_child(
-        Dom::create_button("Save", SmallAriaInfo::label("Save"))
+        Dom::create_button("Save".into(), SmallAriaInfo::label("Save".into()))
             .with_class("btn".into())
     );
 ```
 
-> **Note:** `with_css(&str)` parses a string; `with_component_css(Css)` takes
-> a stylesheet you already parsed. Both are builder forms and both push onto
-> the subtree's `.css` vec, which the cascade reads; `add_component_css` is
-> the mutating twin for when you are not chaining.
-
-Matching and inheritance happen once after `layout()` returns, in a single
-cascade pass. [The DOM page](dom.md)
-walks through the timing.
+Cascade matching and inheritance run once after `layout()` returns. See [The DOM](dom.md) for how the styled DOM is built.
 
 [scope]: https://developer.mozilla.org/en-US/docs/Web/CSS/@scope
 
-For a static stylesheet shared across many nodes, build the `Css` once at
-app startup and pass it through `style()`. Multiple `style()` calls stack.
-A later one overrides earlier ones at equal specificity.
-
 ## Selectors
 
-The selector language matches W3C Selectors Level 3 minus a few rarely-used
-pseudo-classes:
+Selectors support standard CSS syntax:
 
 - **Universal**: `*` matches every node.
-- **Type**: `div`, `button`, `h1` match nodes whose tag matches.
+- **Type**: `div`, `button`, `h1` match nodes with that tag.
 - **Class**: `.panel` matches nodes with `with_class("panel")`.
 - **Id**: `#sidebar` matches nodes with `with_id("sidebar")`.
-- **Attribute**: `[lang]`, `[lang="en"]`, `[lang^="en"]` test attribute
-  presence and match. The operators are `=`, `~=`, `|=`, `^=`, `$=`, `*=`
-  (see `AttributeMatchOp`).
-- **Descendant**: `nav a` matches an `<a>` anywhere under `<nav>`.
+- **Attribute**: `[lang]`, `[lang="en"]`, `[lang^="en"]` match attributes using `=`, `~=`, `|=`, `^=`, `$=`, `*=`.
+- **Descendant**: `nav a` matches an `<a>` anywhere inside `<nav>`.
 - **Child**: `nav > a` matches a direct `<a>` child of `<nav>`.
-- **Adjacent sibling**: `h2 + p` matches a `<p>` immediately after `<h2>`.
-- **General sibling**: `h2 ~ p` matches any `<p>` after `<h2>` at the
-  same level.
-- **Pseudo-class**: `:hover`, `:focus`, `:nth-child(2n+1)` are
-  runtime-evaluated state.
+- **Adjacent sibling**: `h2 + p` matches a `<p>` immediately following `<h2>`.
+- **General sibling**: `h2 ~ p` matches any `<p>` following `<h2>` under the same parent.
+- **Pseudo-class / pseudo-element**: runtime states (`:hover`, `:focus`), structural positions (`:nth-child(2n+1)`), and generated elements (`::before`, `::after`).
 
 ## Pseudo-classes
 
-State pseudo-classes evaluate on every frame:
+State pseudo-classes are evaluated per frame without re-parsing CSS:
 
 - `:hover`: pointer is over the element.
-- `:active`: pointer is pressed and over the element.
-- `:focus`: element has keyboard focus.
+- `:active`: pointer is pressed over the element.
+- `:focus`: element has keyboard focus from the primary seat.
+- `:focus-visible`: element has visible focus (for keyboard navigation focus rings).
+- `:focus-within`: element or a descendant has focus.
+- `:seat-focus`: element is focused by a non-primary pointer seat.
 - `:first`, `:last`: first or last child of its parent.
-- `:nth-child(n)`, `:nth-child(2n+1)`, `:nth-child(odd)`, `:nth-child(even)`: positional.
+- `:nth-child(n)`, `:nth-child(2n+1)`, `:nth-child(odd)`, `:nth-child(even)`: positional child matching.
 - `:lang(en)`: system locale matches the BCP 47 prefix.
-- `:backdrop`: the containing window is unfocused. Use it for inactive-window styling.
-- `:dragging`, `:drag-over`: drag-and-drop states.
-
-These run without re-parsing the stylesheet.
+- `:backdrop`: the containing window is unfocused.
+- `:dragging`, `:drag-over`: active drag-and-drop states.
+- `:root`, `::placeholder`: document root and empty input placeholder glyphs.
 
 ## At-rules
 
-Conditional rule blocks. The condition is evaluated per frame, so changing
-the system theme or rotating a window adapts without re-cascading.
+Conditional rule blocks evaluate per frame against OS state, viewport size, locale, or container size:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -191,50 +162,33 @@ let _ = Dom::create_div().with_css("
 ");
 ```
 
-- `@os <name>` / `@os(<name>)` matches the host platform. Names:
-  `windows`, `macos`, `linux`, `android`, `ios`, `apple` (macOS+iOS),
-  `web`, `any`.
-- `@os(<family>:<de>)` narrows to a Linux desktop environment. DEs:
-  `gnome`, `kde`, `xfce`, `unity`, `cinnamon`, `mate`. Example:
-  `@os(linux:gnome) { ... }`.
-- `@os(<family> <op> <version>)` narrows to an OS version. Operators:
-  `>=`, `<=`, `=`. Examples: `@os(windows >= win-11)`,
-  `@os(macos = sonoma)`.
-- `@os(<family>:<de> <op> <version>)` combines DE with a version.
-  Example: `@os(linux:gnome > 40)`.
-- `@theme <variant>` matches the system theme. Variants: `dark`, `light`,
-  plus any custom string.
-- `@media (orientation: ...)` accepts `portrait` or `landscape`.
-- `@media (min-width: Npx)` and friends match numeric viewport ranges.
-- `@media (prefers-reduced-motion)` is the accessibility query for motion.
-- `@media (prefers-contrast)` is the accessibility query for contrast.
-- `@container` enables container queries by width, height, or name.
-- `@lang(<bcp47>)` matches the system language by prefix.
+- `@os <name>` / `@os(<name>)` matches `windows`, `macos`, `linux`, `android`, `ios`, `apple` (macOS + iOS), `web`, or `any`.
+- `@os(<family>:<de>)` targets a Linux desktop environment (`gnome`, `kde`, `xfce`, `unity`, `cinnamon`, `mate`).
+- `@os(<family> <op> <version>)` compares OS versions using `>=`, `<=`, `=` (e.g. `@os(windows >= win-11)`, `@os(macos = sonoma)`).
+- `@os(<family>:<de> <op> <version>)` matches DE versions (e.g. `@os(linux:gnome > 40)`).
+- `@theme <variant>` matches `light`, `dark`, or a custom theme name.
+- `@media (orientation: ...)` matches `portrait` or `landscape`.
+- `@media (min-width: Npx)` and viewport width/height range queries.
+- `@media (prefers-reduced-motion)` matches the OS reduced-motion setting.
+- `@media (prefers-contrast)` matches the OS high-contrast setting.
+- `@container` matches named or unnamed container dimensions (`width`, `height`).
+- `@lang(<bcp47>)` matches the system locale by BCP 47 prefix.
 
-Conditions nest. An `@os linux` block can contain a `:hover` block, and
-both conditions have to hold for the rule to apply.
-
-See [System Themes](styling/themes.md) for how the system populates these
-values from OS settings.
+Conditions can be nested (for example `@os linux` containing `:hover`). See [System Themes](styling/themes.md) for how OS discovery populates these values.
 
 ## The cascade and specificity
 
-When more than one rule sets the same property, the cascade picks one. The
-rules, in order:
+When multiple rules target the same property on a node:
 
-1. Higher specificity wins.
-2. Equal specificity. The later rule wins.
-3. `style()` calls stack. A later `style()` is "later" than an earlier one.
-4. `with_css` (inline) outranks any stylesheet for that node.
+1. Higher specificity wins (IDs, then classes/attributes/pseudo-classes, then types/pseudo-elements).
+2. At equal specificity, later rules in push order win (`with_component_css` stacks stylesheets in order).
+3. Inline `with_css` rules and programmatic `with_css_property` overrides take precedence over matched stylesheet rules, unless overridden by `!important` or a higher-priority user rice layer.
 
-Specificity is the W3C tuple `(ids, classes+pseudo+attrs, types, total)`.
-Call `Css::sort_by_specificity()` once after parsing if you need
-deterministic order. The parser doesn't sort by default. The framework
-runs the sort during cascade.
+`Css::sort_by_specificity()` sorts rules on a parsed stylesheet explicitly if needed; the cascade applies specificity resolution during styling.
 
 ## Property values: the keyword set
 
-Every typed property is wrapped in `CssPropertyValue<T>`:
+Each typed property wraps its value in `CssPropertyValue<T>`:
 
 ```rust,ignore
 pub enum CssPropertyValue<T> {
@@ -248,33 +202,20 @@ pub enum CssPropertyValue<T> {
 }
 ```
 
-Most properties accept the CSS-wide keywords. `inherit` walks to the parent's
-resolved value. `initial` resets to the property's spec default. `unset`
-behaves as `inherit` for inheritable properties and `initial` otherwise.
-`revert` returns to the user-agent default. The parser preserves the
-keyword and the cascade picks an explicit value at the latest moment.
+CSS-wide keywords resolve during cascade: `inherit` takes the parent's resolved value, `initial` uses the property default, `unset` acts as `inherit` for inheritable properties and `initial` otherwise, and `revert` restores the user-agent rule.
 
 ## Inheritable properties
 
-Some properties propagate from parent to child by default; others don't.
-Inheritability is fixed by the property. The inheritable set follows CSS
-conventions:
+Text, typography, list, table, writing-mode, and interaction properties inherit from parent to child by default:
 
-- Text: `color`, `font-family`, `font-size`, `font-weight`, `line-height`,
-  `text-align`, `letter-spacing`, `word-spacing`.
-- Cursor: `cursor`.
-- Visibility: `visibility`.
-- Custom: `hyphenation-language`.
+- Text and fonts: `color`, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `word-spacing`, `tab-size`, `white-space`, `direction`, `hyphens`, `hyphenation-language`, `word-break`, `overflow-wrap`.
+- Layout/visual/UI: `cursor`, `visibility`, `writing-mode`, `user-select`, `list-style-type`, `list-style-position`, `border-collapse`, `border-spacing`.
 
-Layout properties (`width`, `padding`, `flex-grow`, ...) and most visual
-properties (`background`, `border`, ...) don't inherit. Write `inherit`
-explicitly if you want one to.
+Non-inherited properties (`width`, `padding`, `margin`, `flex-grow`, `background`, `border`, ...) default to `initial` unless `inherit` is specified.
 
 ## Dynamic properties (var(...))
 
-A dynamic declaration is a CSS value swappable from Rust per frame.
-Syntax in CSS: `var(--my_id, <default>)`. It compiles to
-`DynamicCssProperty`:
+`var(--my_id, <default>)` compiles into a `DynamicCssProperty` keyed by `dynamic_id`:
 
 ```rust,ignore
 pub struct DynamicCssProperty {
@@ -283,84 +224,56 @@ pub struct DynamicCssProperty {
 }
 ```
 
-Use them when you want to change a single value (an accent color, a
-spacing unit) without re-parsing the stylesheet. The override path lives
-on `Dom::with_css_property`.
+Custom properties declared as `--my_id: value` participate in cascade and resolve `var(--my_id, <default>)` references.
 
 ## system: keywords
 
-Anywhere a colour or font is expected, `system:<name>` resolves at cascade
-time against the running OS and theme:
+`system:<name>` resolves against the active `SystemStyle` per frame for colors, fonts, and metrics:
 
 ```rust,no_run
 use azul::prelude::*;
 
 let _ = Dom::create_div().with_css("
-    background: system:control;
-    color: system:control-text;
+    background: system:button-face;
+    color: system:button-text;
     border: 1px solid system:separator;
-    font-family: system:body;
-    @theme dark { background: system:control; }
+    font-family: system:ui;
+    @theme dark { background: system:control-background; }
 ");
 ```
 
-The lookup re-evaluates per frame, so a theme switch (light to dark)
-updates without re-parsing the stylesheet. The available names
-(`system:control`, `system:accent`, `system:body`, `system:monospace`,
-...) are catalogued in [System Themes](styling/themes.md). They compose
-with `@theme` and `@os` the same way any other property would.
+Theme changes (such as light to dark) re-resolve `system:*` values on the next frame without re-parsing CSS. See [System Themes](styling/themes.md) for the full keyword list.
 
 ## Parsing CSS
 
-`Css::from_string` returns the parsed stylesheet:
+`Css::from_string` parses a stylesheet string:
 
 ```rust,no_run
 use azul::prelude::*;
 
 let css = Css::from_string("
-    color: rebeccapurple;
+    body { color: rebeccapurple; }
 ".into());
 ```
 
-The parser is feature-gated behind `parser` (always enabled in the
-default build).
+CSS parsing is enabled by the `parser` feature (enabled in default builds).
 
 ## Where styles meet the DOM
 
-The cascade runs once per layout pass, after your `LayoutCallback` returns.
-Inputs, in priority order (low to high):
+The cascade runs once per layout pass after `LayoutCallback` returns:
 
-1. The user-agent stylesheet sets HTML defaults (`h1` font sizes,
-   `<button>` padding, `<a>` color, ...).
-2. Each `Css` attached to a subtree via `Dom::style(...)`, in `style()`
-   push order.
-3. Inline `with_css` rules on each node.
-4. Programmatic `with_css_property` overrides (highest priority short of
-   `!important`).
+1. Built-in user-agent stylesheet (`h1`, `<button>`, `<a>`, etc.)
+2. `Css` stylesheets attached via `with_component_css` / `add_component_css`, in push order
+3. Inline `with_css` declarations on individual nodes
+4. Programmatic `with_css_property` overrides on individual nodes
 
-Internally the framework collects every CSS attachment from the recursive
-`Dom` tree, merges the stylesheets in push order, and runs the cascade in
-a single sweep. The output is a `StyledDom`: a flat, indexed view of the
-cascaded properties. Subsequent frames only re-cascade the nodes whose
-inputs actually changed.
+The engine merges subtree stylesheets and produces a `StyledDom` containing resolved cascaded property caches. Subsequent frames only re-cascade subtrees whose inputs or dynamic selectors changed.
 
-The reason this matters even at the styling layer: every CSS string you
-parse via `with_css` or `Css::from_string` is "free" in the sense that it
-is one parse and one push onto a list. Selector matching and inheritance
-happen once after you return.
+See [The DOM](dom.md) for the per-frame tree lifecycle and [Layout](layout.md) for box layout.
 
-See [The DOM](dom.md)
-for the per-frame walkthrough, and [Layout](layout.md) for how the
-cascaded properties feed the formatting algorithms.
+Sub-pages:
 
-Sub-pages cover the catalogue of properties, the platform integration,
-and the icon and text-styling primitives:
-
-- [CSS Properties Cheatsheet](styling/properties.md). Every property and
-  the values it accepts.
-- [System Themes](styling/themes.md). `system:*` colors and fonts,
-  `@theme`, `@os`, and accessibility queries.
-- [Text and Fonts](styling/text-and-fonts.md). `font-family`, weight,
-  style, alignment, plus the `system:` font keywords.
-- [Icon Packs](styling/icon-packs.md). Registering image and font icons
-  under named packs.
+- [CSS Properties Cheatsheet](styling/properties.md): supported properties and accepted values.
+- [System Themes](styling/themes.md): `system:*` colors and fonts, `@theme`, `@os`, and accessibility queries.
+- [Text and Fonts](styling/text-and-fonts.md): `font-family`, weight, style, alignment, and line metrics.
+- [Icon Packs](styling/icon-packs.md): registering and theming font, image, SVG, and HVIF icons.

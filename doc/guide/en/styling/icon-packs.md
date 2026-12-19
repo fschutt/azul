@@ -29,20 +29,14 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* Image and font icons resolve through the default resolver on all platforms; SVG and animated icons run through the same callback path but are not yet covered by built-in helpers.
-
-An icon pack is a named bag of icons that the framework looks up by name
-when it sees a `Dom::create_icon("home")` node (or an `<icon>` element).
-Registration happens once on `AppConfig.icon_provider`; the lookup runs
-before every layout pass and resolves the name to a `StyledDom` subtree
-(typically an `<img>` or a glyph in an icon font).
+An icon pack stores named icons on `AppConfig.icon_provider` and resolves `Dom::create_icon("home".into())` (or `<icon>` elements) before layout. Built-in helpers cover font glyphs, raster images, SVG documents, and HVIF vector icons, or you can register arbitrary `Dom` subtrees and custom resolver callbacks.
 
 ```rust,ignore
 use azul::prelude::*;
-let mut config = AppConfig::create(/* ... */);
+let mut config = AppConfig::create();
 
-// 1. Register a font-icon pack pointing at Material Icons.
-let material = /* a FontRef built once at startup */;
+// 1. Register a font-icon pack (e.g. Material Icons).
+let material: FontRef = /* loaded once at startup */;
 config.icon_provider.register_font_icon(
     "material".into(),
     "home".into(),
@@ -56,14 +50,14 @@ config.icon_provider.register_font_icon(
     "\u{e8b8}".into(),
 );
 
-// 2. Register an image-icon pack for app-specific icons.
+// 2. Register an image-icon pack.
 config.icon_provider.register_image_icon(
     "app".into(),
     "logo".into(),
     image_ref,
 );
 
-// 3. Use it in a Dom.
+// 3. Use in a Dom.
 let dom = Dom::create_div().with_children(vec![
     Dom::create_icon("home".into()),
     Dom::create_icon("logo".into()),
@@ -72,72 +66,57 @@ let dom = Dom::create_div().with_children(vec![
 
 ## How lookup works
 
-Icons are stored on `IconProviderHandle` as a nested map of pack to
-icon-name to data. Lookup walks the packs in registration order and takes
-the first match. Pack names mostly exist for namespacing and bulk
-unregistration, not for selection.
+`IconProviderHandle` stores named packs and searches them in rank/registration order, taking the first match. Icon names are case-insensitive.
 
 Methods on `IconProviderHandle`:
 
-- `register_icon(pack, name, data)`. Adds or overwrites an icon with arbitrary data.
-- `register_font_icon(pack, name, font, char)`. Adds a font-glyph icon.
-- `register_image_icon(pack, name, image)`. Adds an image icon.
-- `unregister_icon(pack, name)`. Removes a single icon.
-- `unregister_pack(pack)`. Removes every icon in a pack.
-- `set_resolver(callback)`. Replaces the resolver for the whole provider.
-
-Icon names are case-insensitive: registering `"Home"` and looking up
-`"home"` resolve to the same entry.
+- `register_icon(pack, name, data)`: registers custom `RefAny` data.
+- `register_font_icon(pack, name, font, icon_char)`: registers a glyph from a `FontRef`.
+- `register_image_icon(pack, name, image)`: registers an `ImageRef` using its bitmap dimensions.
+- `register_image_icon_sized(pack, name, image, width, height)`: registers an `ImageRef` with explicit logical dimensions (for high-DPI bitmaps).
+- `register_image_icon_with_meta(pack, name, image, meta)`: registers an `ImageRef` with `IconMeta`.
+- `register_svg_icon(pack, name, svg_bytes, meta)`: registers an SVG icon (`U8VecRef`).
+- `register_hvif_icon(pack, name, hvif_bytes, meta)`: registers an HVIF vector icon (`U8VecRef`).
+- `register_dom_icon(pack, name, dom)`: registers a pre-built `Dom` subtree.
+- `unregister_icon(pack, name)` / `unregister_pack(pack)`: removes icons or an entire pack.
+- `set_pack_rank(pack, rank)` / `set_pack_condition(pack, apply_if)`: controls pack ordering and conditional matching.
+- `set_resolver(callback)`: replaces the resolver callback.
 
 ## The resolver callback
 
-The resolver turns a registered icon plus the original `<icon>` node into
-a `StyledDom`. The signature is `IconResolverCallbackType`:
+The resolver converts the looked-up icon data and `<icon>` node into a `Dom` subtree using `IconResolverCallbackType`:
 
 ```rust,ignore
 extern "C" fn(
-    icon_data: OptionRefAny,         // the data you registered, or None
-    original_icon_dom: &StyledDom,   // the <icon> node with its inline styles
-    system_style: &SystemStyle,      // current theme, accent, accessibility flags
-) -> StyledDom;
+    icon_data: OptionRefAny,         // registered icon payload, or None
+    original_icon_node: &NodeData,   // original <icon> node (styles, attrs, NodeType::Icon)
+    system_style: &SystemStyle,      // current theme mode, accent colors, metrics
+) -> Dom;
 ```
 
-The default resolver handles font icons (registered via
-`register_font_icon`) and image icons (via `register_image_icon`) out of
-the box. For anything else (SVG, animated, vector) write your own
-resolver and pass it to `IconProviderHandle::with_resolver(my_callback)`
-or `IconProviderHandle::set_resolver(my_callback)`. The callback sees
-`SystemStyle`, so you can produce a different DOM for dark mode, a
-high-contrast variant, or a reduced-motion fallback.
+The default resolver handles font glyphs, raster images, SVGs, HVIF icons, and `Dom` icons, including light/dark/high-contrast variant selection from `IconMeta`. Call `IconProviderHandle::with_resolver(my_callback)` or `set_resolver(my_callback)` to override resolution with your own callback.
 
 ## System-style integration
 
-The default resolver copies a curated subset of CSS properties from the
-original `<icon>` node onto the resolved DOM and filters based on
-`SystemStyle`. The `IconStyleOptions` type controls per-icon behaviour
-through three fields:
+Per-icon recoloring and mode selection are configured with `IconMeta` (`IconMeta::create_for_font()`, `create_for_image()`, `create_for_mask()`, `create_for_svg(bytes)`):
 
-- `inherit_text_color` makes the icon adopt the cascaded `color`.
-- `prefer_grayscale` drops explicit colour and adds a grayscale filter to
-  image icons.
-- `tint_color` overrides the icon's fill with a single colour.
+- `IconRecolor::CurrentColor`: follows the cascaded CSS `color` of the `<icon>` node (font icons and `currentColor` SVGs).
+- `IconRecolor::Mask`: floods a tint or text color through the icon's alpha channel.
+- `IconRecolor::Palette(...)`: swaps listed SVG colors.
+- `IconRecolor::Fixed(...)`: pins explicit light and dark colors.
+- `IconRecolor::None`: leaves full-color artwork untinted and relies on light/dark/high-contrast variants.
 
-The cascade still runs as normal. A `with_css("color: red;")` on the
-`<icon>` node beats the system style.
+`IconStyleOptions` (`prefer_grayscale`, `tint_color`, `inherit_text_color`) carries the system's styling request into the resolver. Inline or stylesheet CSS on the `<icon>` node (such as `color: red;` or `font-size: 20px;`) participates in cascade normally.
 
 ## Naming conventions
 
-A pack is identified by its name string. The framework reserves no names,
-but the convention is:
+No pack names are reserved; common pack names are:
 
-- `app`: your application's first-party icons.
-- `material`, `phosphor`, `lucide`, ...: third-party icon fonts.
-- `os`: anything you load from a platform icon theme (Windows shell
-  imageres.dll, macOS NSImage, GNOME `icon-theme.cache`).
+- `app`: application-specific icons.
+- `material`, `phosphor`, `lucide`: third-party icon packs.
+- `os`: platform icon assets.
 
-When two packs ship the same icon name, the *first registered* wins.
-Register your `app` pack last if you want app icons to override
-third-party ones.
+Because the first matching pack (by rank/order) wins, use `set_pack_rank` or registration order so `app` overrides third-party fallbacks.
 
 ## Recipes
 
@@ -157,8 +136,8 @@ third-party ones.
 
 ```rust,no_run
 use azul::prelude::*;
-let _ = Dom::create_button("Settings", SmallAriaInfo::label("Settings"))
-    .with_children(vec![Dom::create_icon("settings".into())].into())
+let _ = Dom::create_button("Settings".into(), SmallAriaInfo::label("Settings".into()))
+    .with_child(Dom::create_icon("settings".into()))
     .with_css("
         display: inline-flex; gap: 6px; padding: 6px 12px;
         background: system:button-face;
@@ -167,19 +146,10 @@ let _ = Dom::create_button("Settings", SmallAriaInfo::label("Settings"))
     ");
 ```
 
-The `@theme dark` rule changes the cascaded `color`, which the default
-font-icon resolver picks up when `inherit_text_color` is set.
+With `inherit_text_color` enabled, `@theme dark` updates the cascaded `color` and recolors font and monochrome icons automatically.
 
 ## Disabling and overriding
 
-A few escape hatches:
-
-- `IconProviderHandle::set_resolver(custom)` swaps the whole resolver
-  for one provider.
-- `IconProviderHandle::unregister_pack("material".into())` removes every
-  icon in a pack. Useful for "skin packs" you load and unload at runtime.
-
-End-user ricing of icons (replacing `material/home` with a user-chosen
-SVG without recompiling) is on the road map alongside the existing
-`AZ_RICING` CSS hook described in
-[System Themes](themes.md#how-user-theming-layers-with-component-css).
+- `IconProviderHandle::set_resolver(custom)` replaces the resolver for the provider.
+- `IconProviderHandle::unregister_pack("material".into())` unloads a pack at runtime.
+- `add_icon_remap_rule` / `add_theme_icon_remap_rule` and per-theme `~/.azul/icons/<theme>/remap.json` files remap icon names and recoloring rules dynamically, honoring `AZ_RICING` as described in [System Themes](themes.md#how-user-theming-layers-with-component-css).

@@ -29,25 +29,17 @@ default-search-keys:
 
 ## Overview
 
-Every element in a `Dom` starts at `display: block`. A block element takes
-the full width of its parent, stacks below the previous sibling, and is
-sized by the box-model properties (`width`, `height`, `padding`, `border`,
-`margin`). Block layout runs by default. Flexbox and grid are opt-in.
+Elements default to `display: block`: each box fills its container width, stacks vertically below siblings, and sizes via `width`, `height`, `padding`, `border`, and `margin`.
 
 ## display: block and inline-block
 
-The `display` property:
+- `block` (default): full-width box that stacks vertically.
+- `inline-block`: flows inline with text while honoring explicit `width` and `height`.
+- `flex`: one-axis flex container. See [Flexbox](flex.md).
+- `grid`: two-axis grid container. See [Grid](grid.md).
+- `none`: removes the box from layout while keeping the node in the DOM.
 
-- `block` (default). Full-width box. Stacks vertically with siblings.
-- `inline-block`. Flows with text but accepts `width` and `height`.
-- `flex`. One-axis container. See [Flexbox](flex.md).
-- `grid`. Two-axis container. See [Grid](grid.md).
-- `none`. Removes from layout. The element stays in the DOM.
-
-`inline` (without `-block`) is covered on
-[Inline and inline-block](inline.md). The table values (`table`,
-`table-row`, `table-cell`, `list-item`, `flow-root`) are honoured but rare
-in app code.
+`inline` layout is covered in [Inline and inline-block](inline.md). Table (`table`, `table-row`, `table-cell`), `list-item`, and `flow-root` display modes are also supported.
 
 ```html
 <div style='display: block; padding: 16px; background: #e0e7ff;'>first</div>
@@ -58,14 +50,12 @@ in app code.
 
 `width` and `height` accept:
 
-- `auto`. The default. Sizes from content (block) or stretches to container.
-- `<length>`. Pixels (`px`), points (`pt`), em (`em`), root em (`rem`),
-  viewport (`vw` / `vh`), or `<percentage>`.
-- `min-content`, `max-content`, `fit-content(<length>)`. Content-driven.
-- `calc(<expr>)`. Arithmetic over the above. See [`calc()`](#calc) below.
+- `auto` (default): sizes from content or container rules.
+- `<length>`: `px`, `pt`, `em`, `rem`, `vw`, `vh`, or `%`.
+- `min-content`, `max-content`, `fit-content(<length>)`: intrinsic content sizing.
+- `calc(<expr>)`: arithmetic expressions (see [`calc()`](#calc)).
 
-`min-width`, `min-height`, `max-width`, and `max-height` take a single
-pixel value. Defaults: `min-*` is `0px`, `max-*` is unconstrained.
+`min-width` and `min-height` default to `auto`; `max-width` and `max-height` default to `none` (unconstrained).
 
 ```css
 .card { width: 320px; min-height: 100px; max-width: 100%; }
@@ -74,11 +64,8 @@ pixel value. Defaults: `min-*` is `0px`, `max-*` is unconstrained.
 
 ### box-sizing
 
-- `content-box` (default). `width` and `height` apply to content only.
-- `border-box`. `width` and `height` include padding and border.
-
-`box-sizing: border-box` is what you usually want for forms and grids.
-The `content-box` default matches the original CSS 1 behaviour.
+- `content-box` (default): `width` and `height` exclude padding and border.
+- `border-box`: `width` and `height` include padding and border.
 
 ### calc()
 
@@ -87,41 +74,28 @@ The `content-box` default matches the original CSS 1 behaviour.
 .gutter  { width: calc((100% - 40px) / 3); }
 ```
 
-Operators: `+`, `-`, `*`, `/`. Negative numeric literals are recognised
-when they follow an operator or `(`. Otherwise `-` is a subtraction
-operator.
+Supported operators are `+`, `-`, `*`, and `/`. Unary minus is parsed after an operator or `(`.
 
 ## margin and padding
 
-Padding insets the content within the box; margin separates the box from its
-siblings:
+Padding insets inner content; margin separates boxes from neighbors:
 
 ```css
 .card { padding: 12px 16px; margin: 0 auto; }
 .tight { padding-top: 4px; padding-inline-start: 8px; }
 ```
 
-The shorthand expands the standard CSS way. One value sets all four
-sides. Two values set vertical and horizontal. Three values set top,
-horizontal, bottom. Four values set top, right, bottom, left.
-`padding-inline-start` and `padding-inline-end` follow `writing-mode` and
-`direction`.
+Shorthand sides expand in standard 1/2/3/4-value order. Logical properties (`padding-inline-start`, `padding-inline-end`) follow `writing-mode` and `direction`.
 
-Margins on `position: static` block elements collapse vertically the way
-CSS specifies. Margins inside `display: flex` and `display: grid`
-containers do not collapse. Use `gap` instead.
+Adjacent vertical margins on static block elements collapse per CSS rules; margins inside flex and grid containers do not collapse.
 
 ## position
 
-The `position` property:
-
-- `static` (default). Normal flow. Offsets are ignored.
-- `relative`. Normal flow, then shifted by `top`, `right`, `bottom`, `left`.
-- `absolute`. Offsets, relative to the nearest positioned ancestor.
-- `fixed`. Offsets, relative to the window.
-- `sticky`. Flow until offsets would be violated, then pinned to the scroll container.
-
-"Positioned ancestor" means any ancestor whose `position` is not `static`.
+- `static` (default): normal flow (`top`/`right`/`bottom`/`left` ignored).
+- `relative`: laid out in normal flow, then shifted by offsets.
+- `absolute`: positioned relative to the nearest non-`static` ancestor.
+- `fixed`: positioned relative to the window viewport.
+- `sticky`: flows in place until scrolled past an offset, then pins inside the nearest scroll container.
 
 ```html
 <div style='position: relative;'>
@@ -132,19 +106,7 @@ The `position` property:
 
 ### Offsets: top, right, bottom, left
 
-Each offset is a `<length>` or `<percentage>`. `auto` (the default) means
-"no constraint" and lets the solver compute it.
-
-- `<length>` is a fixed pixel distance.
-- `<percentage>` resolves against the containing block's width
-  (`left`/`right`) or height (`top`/`bottom`).
-
-For `position: absolute`:
-
-- Setting `top` and `bottom` stretches the element vertically.
-- Setting `left` and `right` stretches it horizontally.
-- Combined with `width: auto` / `height: auto`, this fills a positioned
-  ancestor exactly.
+Each offset accepts `<length>`, `<percentage>`, or `auto` (default). Percentages resolve against the containing block's width (`left`/`right`) or height (`top`/`bottom`). On `position: absolute` elements with `width: auto` or `height: auto`, specifying opposite offsets (`left` + `right` or `top` + `bottom`) stretches the box to fit.
 
 ```html
 <div style='position: relative; height: 200px;'>
@@ -156,8 +118,7 @@ For `position: absolute`:
 
 ### position: sticky
 
-A sticky element behaves like `relative` until the user scrolls past the
-offsets, at which point it pins to the scroll container's edge:
+Sticky boxes clamp to their offset edge within the nearest scrollable ancestor (`overflow: auto | scroll | hidden | clip`), or the viewport if none exists:
 
 ```html
 <div style='overflow: auto; height: 300px;'>
@@ -168,48 +129,28 @@ offsets, at which point it pins to the scroll container's edge:
  </div>
 ```
 
-The nearest scroll container is whatever ancestor has `overflow: auto |
-scroll | hidden | clip`. If the document body is the scroll container, the
-sticky element pins to the window.
-
 ## z-index
 
-`z-index` accepts:
-
-- `auto` (default). Same stacking level as parent.
-- `<integer>`. Explicit stacking order. Positive values stack above,
-  negative below.
-
-`z-index` only takes effect on positioned elements (`position` is not
-`static`). A positioned element with `z-index: <integer>` creates a new
-*stacking context*. Its descendants then stack relative to it, not the
-document root.
+- `auto` (default): shares the parent's stacking level.
+- `<integer>`: sets stacking order on positioned elements and creates a new stacking context for descendants.
 
 ## overflow
 
-`overflow` controls clipping and scrolling. Apply `overflow-x` and
-`overflow-y` independently, or set both with the shorthand `overflow`.
+`overflow`, `overflow-x`, and `overflow-y` control clipping and scroll containers:
 
-- `visible` (default). No clip, no scroll.
-- `hidden`. Clips. Programmatic scrolling only. No scrollbar.
-- `clip`. Clips. No scrolling.
-- `scroll`. Clips and scrolls. Scrollbar always shown.
-- `auto`. Clips and scrolls. Scrollbar shown when content overflows.
+- `visible` (default): unclipped, not scrollable.
+- `hidden`: clips content; scrolls programmatically without scrollbars.
+- `clip`: clips content; disallows scrolling (never creates a scroll container).
+- `scroll`: clips content and always shows scrollbars.
+- `auto`: clips content and shows scrollbars when content overflows.
 
 ### clip vs hidden
 
-`clip` is a stricter form of `hidden`:
-
-- Both clip overflowing content.
-- `hidden` permits programmatic scrolling. `clip` does not. `clip` makes
-  the element a "non-scroll container".
-- `overflow-clip-margin` extends the clip region outside the box. It has
-  no effect on `hidden`.
+Both clip overflow, but `hidden` permits programmatic scrolling (`CallbackInfo::scroll_to`) whereas `clip` does not and honors `overflow-clip-margin`.
 
 ### Computed-value coupling
 
-CSS Overflow 3 § 3.1 specifies that `visible` or `clip` on one axis
-becomes `auto` or `hidden` if the other axis is scrollable:
+Per CSS Overflow 3, setting one axis to `scroll` or `auto` promotes `visible` on the other axis to `auto`, and setting one axis to `hidden` promotes `clip` on the other axis to `hidden`:
 
 ```text
 overflow-x: visible, overflow-y: scroll  →  computed: auto / scroll
@@ -219,12 +160,7 @@ overflow-x: visible, overflow-y: visible →  unchanged
 
 ### scrollbar-gutter
 
-`scrollbar-gutter` reserves space for the scrollbar so layout doesn't
-shift when content starts overflowing.
-
-- `auto` (default). Gutter only when the scrollbar is shown.
-- `stable`. Gutter always reserved on the scrollbar's edge.
-- `stable both-edges`. Gutter on both edges for visual symmetry.
+Reserves layout space for scrollbars: `auto` (default), `stable`, or `stable both-edges`.
 
 ```css
 .pane { overflow-y: auto; scrollbar-gutter: stable; }
@@ -232,11 +168,7 @@ shift when content starts overflowing.
 
 ### overflow-clip-margin
 
-`overflow-clip-margin` extends the clip region outside the box. It only
-applies when `overflow: clip` is set.
-
-Syntax: `<visual-box> || <length>`. The box defaults to `padding-box`. The
-length defaults to `0px`.
+Extends the clip box beyond `<visual-box>` (`padding-box` by default) when `overflow: clip` is active:
 
 ```css
 .badge { overflow: clip; overflow-clip-margin: padding-box 4px; }
@@ -244,29 +176,20 @@ length defaults to `0px`.
 
 ### The legacy clip: rect(...) property
 
-`clip: rect(...)` is the deprecated CSS 2.1 property used with
-`position: absolute`. Each edge is either `auto` (the corresponding box
-edge) or a `<length>`:
+`clip: rect(...)` clips `position: absolute` elements with per-edge `<length>` or `auto` bounds; prefer `clip-path` for new stylesheets.
 
 ```css
 .overlay { position: absolute; clip: rect(0, 100px, 50px, 0); }
 ```
 
-Prefer `clip-path` for new code.
-
 ## gap, row-gap, column-gap
 
-`gap` adds space between flex and grid items without a margin on each
-child:
+Adds spacing between flex and grid tracks (`gap` has no effect on plain block children):
 
 ```css
 .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
 .row  { display: flex; column-gap: 8px; row-gap: 4px; }
 ```
-
-The shorthand `gap: <row> <column>` and the longhands `row-gap` and
-`column-gap` all take a single `<length>`. `gap` does nothing on plain
-block children. It's flex and grid only.
 
 ## Recipes
 
@@ -323,8 +246,8 @@ block children. It's flex and grid only.
 - `display` defaults to `block`.
 - `width` and `height` default to `auto`.
 - `box-sizing` defaults to `content-box`.
-- `min-width` and `min-height` default to `0px`.
-- `max-width` and `max-height` default to unconstrained.
+- `min-width` and `min-height` default to `auto`.
+- `max-width` and `max-height` default to `none`.
 - `margin-*` and `padding-*` default to `0px`.
 - `position` defaults to `static`.
 - `top`, `right`, `bottom`, and `left` default to `auto`.

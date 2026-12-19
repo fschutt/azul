@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 900 260" role="img" aria-labelledby="t d">
+<title id="t">How a database backup and restore flow</title>
+<desc id="d">azdrive backup db dumps the database on the host, seals it to a public key and uploads it. prune keeps the backups the rules name. verify and restore run where the secret key lives, and restore writes into a new database.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="160" y1="75.0" x2="208" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="420" y1="75.0" x2="478" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="449.0" y="68.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">upload</text>
+<line x1="650" y1="75.0" x2="708" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="679.0" y="68.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">read</text>
+<line x1="480" y1="195.0" x2="422" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="451.0" y="188.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">read</text>
+<line x1="240" y1="195.0" x2="182" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="10" y="40" width="150" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="85.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Database</text>
+<text x="85.0" y="89.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">on the host</text>
+<rect x="210" y="40" width="210" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="315.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">azdrive backup db</text>
+<text x="315.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">dump, seal to</text>
+<text x="315.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">the public key</text>
+<rect x="480" y="40" width="170" height="190" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="565.0" y="104.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Drive</text>
+<text x="565.0" y="122.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">backups/</text>
+<text x="565.0" y="140.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">sealed objects</text>
+<text x="565.0" y="158.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">backup prune</text>
+<text x="565.0" y="176.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">applies keep rules</text>
+<rect x="710" y="40" width="180" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="800.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">backup verify</text>
+<text x="800.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">--secret-file</text>
+<rect x="240" y="160" width="180" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="330.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">restore db</text>
+<text x="330.0" y="209.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">--to new_name</text>
+<rect x="10" y="160" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="95.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">New database</text>
+<text x="95.0" y="209.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">never overwritten</text>
+</svg>
