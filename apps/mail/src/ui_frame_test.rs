@@ -29,11 +29,12 @@ fn the_sidebar_is_decided_at_the_first_layout_and_again_when_the_form_changes() 
 }
 
 #[test]
-fn the_todo_bar_needs_a_wide_window_the_mail_and_its_switch() {
-    assert!(shows_todo(true, 0, false, 1280.0), "a desktop window");
-    assert!(!shows_todo(false, 0, false, 1280.0), "switched off");
-    assert!(!shows_todo(true, 1, false, 1280.0), "another module");
-    assert!(!shows_todo(true, 0, true, 1280.0), "a phone");
-    assert!(!shows_todo(true, 0, false, 915.0), "a phone held sideways has no room for it");
-    assert!(shows_todo(true, 0, false, TODO_MIN_WINDOW), "the line itself has");
+fn the_todo_bar_needs_the_room_for_the_list_and_the_reading_pane_the_mail_and_its_switch() {
+    assert!(!shows_todo(true, 0, false, 1040.0, 320.0), "the pictured window: the pane is narrower than 480");
+    assert!(shows_todo(true, 0, false, 1100.0, 480.0), "the list keeps 368");
+    assert!(!shows_todo(true, 0, false, 1040.0, 480.0), "the list would keep 308");
+    assert!(shows_todo(true, 0, false, 700.0, 0.0), "no pane: the list keeps 448");
+    assert!(!shows_todo(true, 0, true, 2000.0, 480.0), "a phone");
+    assert!(!shows_todo(false, 0, false, 2000.0, 480.0), "switched off");
+    assert!(!shows_todo(true, 1, false, 2000.0, 480.0), "another module");
 }

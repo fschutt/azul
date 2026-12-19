@@ -52,15 +52,20 @@ pub(crate) const FORM_VAR: &str = "AZMAIL_FORM";
 /// The width of a To-Do bar beside the list on a desktop, px.
 pub(crate) const TODO_WIDTH: f32 = 252.0;
 
-/// The narrowest window that has room for the To-Do bar beside the list and the Preview, px: a
-/// phone held sideways (915 pt) has not, and the list is what it is for.
-pub(crate) const TODO_MIN_WINDOW: f32 = 1_000.0;
+/// The narrowest list beside a To-Do bar, px.
+pub(crate) const LIST_MIN: f32 = 360.0;
 
-/// Whether the To-Do bar stands beside the list: it is switched on (View > To-Do Bar), the mail is
-/// shown, the window is no phone's and is wide enough for it.
+/// The narrowest reading pane beside a To-Do bar, px: an HTML mail is laid out for about this width.
+pub(crate) const READING_MIN: f32 = 480.0;
+
+/// Whether the To-Do bar stands beside the list: it is switched on (View > To-Do Bar), the mail module is shown, the window is a
+/// desktop's, and with the bar the list keeps [`LIST_MIN`] and the reading pane (when there is one, `reading_width` > 0) has
+/// [`READING_MIN`]. `main_width` is the width of the window beside the sidebar.
 #[must_use]
-pub(crate) fn shows_todo(on: bool, module: usize, phone: bool, window_width: f32) -> bool {
-    on && module == 0 && !phone && window_width >= TODO_MIN_WINDOW
+pub(crate) fn shows_todo(on: bool, module: usize, phone: bool, main_width: f32, reading_width: f32) -> bool {
+    let list = main_width - reading_width - TODO_WIDTH;
+    let pane_fits = reading_width <= 0.0 || reading_width >= READING_MIN;
+    on && module == 0 && !phone && list >= LIST_MIN && pane_fits
 }
 
 /// Whether the window is a phone's now, for an event handler.
@@ -138,7 +143,17 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(messages);
-    if shows_todo(s.show_todo, s.module, phone, info.get_window_width()) {
+    let reading_width = if ui_preview::shows(s.show_reading, s.module, !s.accounts.is_empty() || s.shows_local()) {
+        let kept = ui_preview::clamped_preview_size(s.preview_size);
+        if kept > 0.0 {
+            kept
+        } else {
+            320.0
+        }
+    } else {
+        0.0
+    };
+    if shows_todo(s.show_todo, s.module, phone, shell.main_width, reading_width) {
         list.add_child(
             Dom::create_div()
                 .with_css(format!(
