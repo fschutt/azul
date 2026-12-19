@@ -435,8 +435,8 @@ impl Passkey {
     // owned C-ABI types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     pub fn create(options: PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
-        if let Err(why) = check_create(&options) {
-            return azul_layout::request::complete(data, on_result, PasskeyRegistration::ended(PasskeyStatus::Type, why));
+        if let Some(refused) = refuse_create(&options) {
+            return azul_layout::request::complete(data, on_result, refused);
         }
         #[cfg(az_desktop)]
         {
@@ -466,8 +466,8 @@ impl Passkey {
     // owned C-ABI types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     pub fn get(options: PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
-        if let Err(why) = check_get(&options) {
-            return azul_layout::request::complete(data, on_result, PasskeyAssertion::ended(PasskeyStatus::Type, why));
+        if let Some(refused) = refuse_get(&options) {
+            return azul_layout::request::complete(data, on_result, refused);
         }
         #[cfg(az_desktop)]
         {
@@ -621,6 +621,18 @@ pub fn check_get(options: &PasskeyGetOptions) -> Result<(), &'static str> {
         Some(_) => {}
     }
     check_prf(&options.prf_first, &options.prf_second)
+}
+
+/// What `Passkey::create` resumes with at once when [`check_create`] refuses the options.
+#[must_use]
+pub fn refuse_create(options: &PasskeyCreateOptions) -> Option<PasskeyRegistration> {
+    check_create(options).err().map(|why| PasskeyRegistration::ended(PasskeyStatus::Type, why))
+}
+
+/// What `Passkey::get` resumes with at once when [`check_get`] refuses the options.
+#[must_use]
+pub fn refuse_get(options: &PasskeyGetOptions) -> Option<PasskeyAssertion> {
+    check_get(options).err().map(|why| PasskeyAssertion::ended(PasskeyStatus::Type, why))
 }
 
 #[cfg(test)]

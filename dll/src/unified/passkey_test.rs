@@ -1,32 +1,11 @@
 //! The checks a browser makes before it asks the authenticator, the byte lists, and the results'
-//! shape; always through the request queue, never inside the call.
+//! shape. No test here touches the process-wide request queue: the other tests of this binary
+//! drain it too, and a completion put back gets a new id.
 
-use azul_core::{callbacks::Update, refany::RefAny, task::RequestId};
+use azul_core::{refany::RefAny, task::RequestId};
 use azul_css::{AzString, OptionU8Vec, U8Vec};
-use azul_layout::{
-    callbacks::{CallbackInfo, ResumeCallback},
-    request,
-};
 
 use super::*;
-
-extern "C" fn noop(_: RefAny, _: CallbackInfo, _: RefAny) -> Update {
-    Update::DoNothing
-}
-
-/// The result of the completed request `id`, taken off the process-wide queue. The queue is
-/// shared with the other tests of this binary: their completions are put back.
-fn take_result(id: RequestId) -> RefAny {
-    let mut ours = None;
-    for completed in request::take_completed() {
-        if completed.request_id == id && ours.is_none() {
-            ours = Some(completed.result);
-        } else {
-            let _ = request::complete_erased(completed.data, completed.callback, completed.result);
-        }
-    }
-    ours.expect("the request completed (queued, not run inside the call)")
-}
 
 fn create_options() -> PasskeyCreateOptions {
     PasskeyCreateOptions::create(
@@ -91,22 +70,22 @@ fn malformed_get_options_are_a_type_error_by_name() {
     assert_eq!(check_get(&options), Err("a PRF input must be 1 to 4096 bytes"));
 }
 
-/// A malformed request resumes with `Type` through the queue, and never reaches the platform or
-/// the mock store.
+/// A malformed request resumes with `Type` at once (`create` and `get` complete it before the
+/// platform or the mock store is asked); well-formed options are not refused.
 #[test]
 fn a_malformed_request_resumes_with_type() {
     let mut options = create_options();
     options.challenge = U8Vec::new();
-    let id = Passkey::create(options, RefAny::new(()), ResumeCallback::create(noop));
-    let registration = PasskeyRegistration::downcast(take_result(id)).into_option().expect("a PasskeyRegistration");
+    let registration = refuse_create(&options).expect("refused");
     assert_eq!(registration.status, PasskeyStatus::Type);
     assert_eq!(registration.message.as_str(), "challenge must be 16 to 4096 bytes");
+    assert!(refuse_create(&create_options()).is_none());
 
     let mut options = get_options();
     options.rp_id = AzString::from_const_str("");
-    let id = Passkey::get(options, RefAny::new(()), ResumeCallback::create(noop));
-    let assertion = PasskeyAssertion::downcast(take_result(id)).into_option().expect("a PasskeyAssertion");
+    let assertion = refuse_get(&options).expect("refused");
     assert_eq!(assertion.status, PasskeyStatus::Type);
+    assert!(refuse_get(&get_options()).is_none());
 }
 
 #[test]
