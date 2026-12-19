@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use azul::widgets::SidebarCollab;
+use azul::widgets::{SidebarCollab, SidebarRow};
 
 use super::*;
 
