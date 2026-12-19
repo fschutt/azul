@@ -5857,7 +5857,7 @@ const fn chip_stone(kind: crate::widgets::chip::ChipKind) -> Option<FloraStone> 
     }
 }
 
-/// The flora pill for one tag kind.
+/// The flora pill for one tag kind: a flat fill (the paper of a field, or the kind's stone) in a hairline of its own colour.
 fn flora_chip_container(kind: crate::widgets::chip::ChipKind) -> Vec<CssPropertyWithConditions> {
     use super::decl;
 
@@ -5875,18 +5875,12 @@ fn flora_chip_container(kind: crate::widgets::chip::ChipKind) -> Vec<CssProperty
     match chip_stone(kind) {
         None => {
             style.extend(decl::themed_border_color(LIGHT_BD2, DARK_BD2));
-            style.extend(decl::themed_layers(
-                vec![RAISED_FACE_LIGHT],
-                vec![RAISED_FACE_DARK],
-            ));
+            style.extend(decl::themed_fill(LIGHT_FLD, DARK_FLD));
             style.extend(decl::themed_ink(LIGHT_INK2, DARK_INK2));
         }
         Some(stone) => {
             style.extend(decl::border_colors(stone.deep).map(CssPropertyWithConditions::simple));
-            style.push(CssPropertyWithConditions::simple(decl::layers(stone_face(
-                stone.stone,
-                STONE_STREAK,
-            ))));
+            style.push(CssPropertyWithConditions::simple(decl::fill(stone.stone)));
             style.push(CssPropertyWithConditions::simple(decl::ink(LIGHT_ON_ACC)));
         }
     }
