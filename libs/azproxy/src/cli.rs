@@ -924,16 +924,24 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
 /// The proof of `--dns-01 PROVIDER` (Cloudflare only), with the token of `--token -`.
 #[cfg(feature = "install")]
 fn dns_01_proof<'a>(provider: &str, parsed: &Parsed, env: &Env, transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
-    if provider != "cloudflare" {
-        return Err(Failure::usage(format!("cert: --dns-01 takes cloudflare, not {provider}; for another DNS host give --dns-hook COMMAND")));
-    }
+    dns_01_provider(provider)?;
     let token = dns_token(parsed, env)?.ok_or_else(|| Failure::usage("cert: --dns-01 cloudflare needs the token of the zone: --token - < FILE"))?;
     Ok(Box::new(crate::steer::CloudflareProof::new(transport, cloudflare_endpoints(env), token)))
 }
 
 #[cfg(not(feature = "install"))]
-fn dns_01_proof<'a>(_provider: &str, _parsed: &Parsed, _env: &Env, _transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
+fn dns_01_proof<'a>(provider: &str, _parsed: &Parsed, _env: &Env, _transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
+    dns_01_provider(provider)?;
     Err(no_ssh())
+}
+
+/// The DNS hosts that `--dns-01` writes to by itself.
+fn dns_01_provider(provider: &str) -> Result<(), Failure> {
+    if provider == "cloudflare" {
+        Ok(())
+    } else {
+        Err(Failure::usage(format!("cert: --dns-01 takes cloudflare, not {provider}; for another DNS host give --dns-hook COMMAND")))
+    }
 }
 
 fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {

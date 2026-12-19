@@ -766,8 +766,6 @@ mod cert_acme {
             ("cert example.test --acme --network main --token -".to_string(), "--token goes with --dns-01 cloudflare"),
             ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-01 cloudflare".to_string(), "give --dns-hook or --dns-01, not both"),
             ("cert example.test --acme --network main --dns-01 route53 --token -".to_string(), "--dns-01 takes cloudflare, not route53"),
-            ("cert example.test --acme --network main --dns-01 cloudflare".to_string(), "--dns-01 cloudflare needs the token of the zone"),
-            ("cert example.test --acme --network main --dns-01 cloudflare --token -".to_string(), "no standard input to read"),
             ("cert example.test --acme --network main --dns-hook hook.sh".to_string(), "not looked up in PATH"),
             ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-hook-env AZPROXY_NO_SUCH_VARIABLE_7".to_string(), "no variable AZPROXY_NO_SUCH_VARIABLE_7"),
             ("cert example.test --acme --network main --wait 0".to_string(), "--wait is from 1 to"),
@@ -777,6 +775,19 @@ mod cert_acme {
             let (code, out, err) = go(&env, &line);
             assert_eq!(code, 64, "{line}: {err}");
             assert!(out.is_empty() && err.starts_with("azproxy: ") && err.contains(says), "{line}: {out:?} {err:?}");
+        }
+        // The token is read by the build for the owner's computer only; the build for a server says it has no such part.
+        for (line, says) in [
+            ("cert example.test --acme --network main --dns-01 cloudflare", "--dns-01 cloudflare needs the token of the zone"),
+            ("cert example.test --acme --network main --dns-01 cloudflare --token -", "no standard input to read"),
+        ] {
+            let (code, out, err) = go(&env, line);
+            if cfg!(feature = "install") {
+                assert_eq!(code, 64, "{line}: {err}");
+                assert!(out.is_empty() && err.contains(says), "{line}: {out:?} {err:?}");
+            } else {
+                assert!(code != 0 && err.contains("has no ssh part"), "{line}: {err}");
+            }
         }
         assert!(!dir.path().join("home").join("acme").exists(), "no account key was made");
     }
