@@ -224,6 +224,22 @@ fn a_network_without_places_or_sites_adds_no_lines_and_one_server_orders_nothing
 }
 
 #[test]
+fn a_site_that_only_one_server_of_the_network_holds_is_ordered_by_that_server() {
+    // Seen on two VPS: vps1 also serves wp.example.org of another network, and the picture said vps2 orders it.
+    let (_dir, home) = home_with(&["vps1", "vps2"]);
+    let mut shown = listing(&["vps1", "vps2"], &["both.test"]);
+    let mut only = shown.proxies[0].sites.as_ref().unwrap()[0].clone();
+    only.host = "wp.example.org".to_string();
+    shown.proxies[0].sites.as_mut().unwrap().push(only);
+    for _ in 0..2 {
+        let mesh = Mesh::new(&home, "main", &shown);
+        assert!(mesh.orders.contains(&("wp.example.org".to_string(), "vps1".to_string())), "{:?}", mesh.orders);
+        assert!(mesh.orders.contains(&("both.test".to_string(), orderer::orderer(&["vps1", "vps2"], "both.test").unwrap().to_string())), "{:?}", mesh.orders);
+        shown.proxies.reverse();
+    }
+}
+
+#[test]
 fn a_place_file_that_cannot_be_read_is_said_in_the_picture_and_does_not_stop_it() {
     let (_dir, home) = home_with(&["one", "two"]);
     home.save_place("two", &Position::parse("1,2", None).unwrap()).unwrap();
