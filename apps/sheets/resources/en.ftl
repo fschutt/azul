@@ -383,6 +383,7 @@ azsheets-rule-fill = Fill
 azsheets-rule-ink = Text color
 azsheets-rule-code = Function of the rule
 azsheets-rule-stored = The function is kept with the rule. For now only the simple form colors cells: if value > 250: return "Warning"
+azsheets-rule-forms = Cells are colored by one comparison of the value with a number: if value > N, <, >=, <= or ==, then return "Style". Other functions are kept with the rule and not run.
 azsheets-rule-empty = Write the function of the rule first.
 azsheets-rule-greater-equal = Cell value >= { $value }
 azsheets-rule-less-equal = Cell value <= { $value }

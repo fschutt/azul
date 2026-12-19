@@ -296,12 +296,17 @@ fn code_field(s: &AppState, app: &RefAny) -> Dom {
         .with_data_source(RefAny::new(RuleCode(lines)), rule_line as CodeViewDataSourceCallbackType)
         .with_on_event(app.clone(), on_code_event as CodeViewOnEventCallbackType)
         .dom();
-    Dom::create_div()
+    let field = Dom::create_div()
         .with_css(format!(
             "display: flex; flex-direction: column; flex-shrink: 0; height: {height}px; min-height: {height}px; \
              margin: {SIDE_PX}px {SIDE_PX}px 0px {SIDE_PX}px; border: 1px solid system:separator; border-radius: 6px; overflow: hidden;"
         ))
-        .with_child(view)
+        .with_child(view);
+    // which functions colour cells, said under the field at all times: a comparison of the value with a number that returns a style
+    let note = Dom::create_p_with_text(l10n::label("azsheets-rule-forms")).with_css(format!(
+        "margin: 6px {SIDE_PX}px 0px {SIDE_PX}px; font-size: 13px; color: system:secondary-text;"
+    ));
+    Dom::create_div().with_css("display: flex; flex-direction: column; flex-shrink: 0;").with_child(field).with_child(note)
 }
 
 /// A row of swatches, the chosen one ringed.

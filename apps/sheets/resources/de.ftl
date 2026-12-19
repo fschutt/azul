@@ -383,6 +383,7 @@ azsheets-rule-fill = Füllung
 azsheets-rule-ink = Schriftfarbe
 azsheets-rule-code = Funktion der Regel
 azsheets-rule-stored = Die Funktion ist bei der Regel gespeichert. Zellen färbt vorerst nur die einfache Form: if value > 250: return "Warning"
+azsheets-rule-forms = Zellen werden durch einen Vergleich des Werts mit einer Zahl gefärbt: if value > N, <, >=, <= oder ==, dann return "Stil". Andere Funktionen werden mit der Regel gespeichert und nicht ausgeführt.
 azsheets-rule-empty = Schreiben Sie zuerst die Funktion der Regel.
 azsheets-rule-greater-equal = Zellwert >= { $value }
 azsheets-rule-less-equal = Zellwert <= { $value }
