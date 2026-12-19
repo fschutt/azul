@@ -839,13 +839,14 @@ fn one_address_with_more_connections_than_its_share_is_refused_and_is_served_aga
     let first = TcpStream::connect(running.addr).unwrap();
     let second = TcpStream::connect(running.addr).unwrap();
     // Several acceptors take the connections, so the third is sent only when both are counted.
+    let both = || (running.watch.open(), running.watch.addresses()) == (2, vec![("127.0.0.1".to_string(), 2)]);
     for _ in 0..50 {
-        if running.watch.open() == 2 {
+        if both() {
             break;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(running.watch.open(), 2);
+    assert!(both(), "{:?}", running.watch.addresses());
     let refused = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections from your address") && refused.contains("at most 2 for one address (its setting per-address)"), "{refused}");
     // The refused connection leaves the count a moment after its answer was sent.
