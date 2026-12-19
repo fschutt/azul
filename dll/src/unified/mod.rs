@@ -15,7 +15,7 @@ pub mod iroh;
 pub mod keyring;
 pub mod map;
 pub mod network;
-/// Passkeys (WebAuthn): register one, and ask it for its PRF output: api.json's `passkey` module.
+/// Passkeys (WebAuthn L3: create, get with PRF, cancel, capabilities): api.json's `passkey` module.
 pub mod passkey;
 pub mod pdf;
 pub mod power;

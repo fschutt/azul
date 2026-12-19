@@ -1,5 +1,5 @@
 //! The `mock` op's `passkey` key: each form a scenario writes becomes the answer the next
-//! `Passkey::register` / `Passkey::prf` resumes with, and a malformed one is refused by name.
+//! `Passkey::create` / `Passkey::get` resumes with, and a malformed one is refused by name.
 
 use azul_layout::request::mock::MockPasskey;
 use serde_json::json;
@@ -26,7 +26,7 @@ fn a_passkey_with_a_prf_output_and_a_credential_id_is_one_answer() {
 }
 
 /// `null` is the person cancelling; an object without `prf` is an authenticator without PRF
-/// (the assertion answers `NoPrf`), its credential id empty when none is given.
+/// (the assertion has no `prf_first`), its credential id empty when none is given.
 #[test]
 fn null_cancels_and_a_missing_prf_is_an_authenticator_without_one() {
     assert_eq!(e2e_mock_passkeys(&json!(null)).expect("parses"), [None]);

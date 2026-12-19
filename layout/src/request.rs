@@ -418,12 +418,12 @@ pub mod mock {
         pub bytes: Vec<u8>,
     }
 
-    /// A canned passkey: what the next `Passkey::register` or `Passkey::prf` resumes with (the
-    /// `mock` op's `passkey` key), so a scenario registers and asserts without a system dialog.
+    /// A canned passkey: what the next `Passkey::create` or `Passkey::get` resumes with (the
+    /// `mock` op's `passkey` key), so a scenario creates and asserts without a system dialog.
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub struct MockPasskey {
         /// The PRF output an assertion gives; `None`: the authenticator has no PRF (a
-        /// registration says `prf_supported: false`, an assertion `NoPrf`).
+        /// registration says `prf_enabled: false`, an assertion has no `prf_first`).
         pub prf: Option<[u8; 32]>,
         /// The credential id the registration and the assertion name.
         pub credential_id: Vec<u8>,
@@ -548,7 +548,7 @@ pub mod mock {
         file_open: VecDeque<Option<AzString>>,
         file_open_multi: VecDeque<Vec<AzString>>,
         color_pick: VecDeque<Option<ColorU>>,
-        /// One answer per `Passkey::register` / `Passkey::prf` call (`None` = the person
+        /// One answer per `Passkey::create` / `Passkey::get` call (`None` = the person
         /// cancels).
         passkey: VecDeque<Option<MockPasskey>>,
         save_file: VecDeque<Option<AzString>>,
@@ -747,7 +747,7 @@ pub mod mock {
         with(|s| s.color_pick.push_back(color));
     }
 
-    /// Queue the answer of the next `Passkey::register` or `Passkey::prf` (`None` = the person
+    /// Queue the answer of the next `Passkey::create` or `Passkey::get` (`None` = the person
     /// cancels the system's sheet).
     pub fn push_passkey(passkey: Option<MockPasskey>) {
         with(|s| s.passkey.push_back(passkey));
@@ -833,8 +833,8 @@ pub mod mock {
         })
     }
 
-    /// `op` names the caller for the unmocked record: `"Passkey::register"` or
-    /// `"Passkey::prf"`.
+    /// `op` names the caller for the unmocked record: `"Passkey::create"` or
+    /// `"Passkey::get"`.
     #[must_use]
     pub fn take_passkey(op: &str) -> Answer<Option<MockPasskey>> {
         with(|s| {

@@ -1464,7 +1464,7 @@ pub fn default_module_doc(module: &str) -> Option<&'static str> {
         "json" => Some("FFI-safe JSON parsing, inspection, and serialization types."),
         "misc" => Some("Miscellaneous platform capabilities, permissions, release metadata, and transient window controls."),
         "notification" => Some("Desktop and mobile local notifications with action buttons, scheduling, and click callbacks."),
-        "passkey" => Some("Passkeys (WebAuthn): register one, and ask it for its PRF output."),
+        "passkey" => Some("Passkeys (WebAuthn L3): create one, get an assertion with its PRF output, cancel, capabilities."),
         "pdf" => Some("PDF generation, page setup/margins, headers/footers, AcroForm fields, and vector overlays."),
         "screen" => Some("Screen and window video capture and recording controls."),
         "sensor" => Some("Device sensors (proximity, power, battery, thermal, and network connectivity status)."),

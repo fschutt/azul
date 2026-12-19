@@ -251884,8 +251884,8 @@
                         ],
                         "repr": "C, u8"
                     },
-                    "OptionPasskeyPrf": {
-                        "external": "azul_dll::unified::passkey::OptionPasskeyPrf",
+                    "OptionPasskeyAssertion": {
+                        "external": "azul_dll::unified::passkey::OptionPasskeyAssertion",
                         "derive": [
                             "Debug",
                             "Clone"
@@ -251894,7 +251894,7 @@
                             {
                                 "None": {},
                                 "Some": {
-                                    "type": "PasskeyPrf"
+                                    "type": "PasskeyAssertion"
                                 }
                             }
                         ],
@@ -277863,14 +277863,16 @@
             },
             "passkey": {
                 "doc": [
-                    "Passkeys (WebAuthn): register one, and ask it for its PRF output."
+                    "Passkeys (WebAuthn L3): create one, get an assertion with its PRF output, cancel, capabilities."
                 ],
                 "classes": {
                     "Passkey": {
                         "doc": [
-                            "Static-method namespace of the passkey calls: `register` creates a passkey for a relying party, `prf` asks one for its PRF output (the WebAuthn `prf` extension, CTAP2 `hmac-secret` underneath). Both are resumable like `FileDialog`: the result reaches `on_result` on the next pump.",
+                            "Passkeys (WebAuthn L3), the same calls on every target: `capabilities`, `create` (navigator.credentials.create), `get` (navigator.credentials.get, with the PRF extension) and `cancel` (the AbortSignal). A lifted web build answers through WebAuthn; a desktop through the platform (AuthenticationServices, webauthn.dll, Credential Manager); Linux and other builds answer `NotAvailable`.",
                             "",
-                            "- Every platform answers `NotAvailable` for now; an armed E2E mock store answers with the scenario's passkey (the `mock` op's `passkey` key)."
+                            "- Byte lists (`allow_credentials`, `exclude_credentials`, `prf_by_credential`) are one `U8Vec` each: entries of a 2-byte big-endian length followed by the bytes (at most 64 entries of at most 1023 bytes).",
+                            "- Attestation is always `none`; the algorithms offered are ES256 (-7), then EdDSA (-8).",
+                            "- An armed E2E mock store answers with the scenario's passkey (the `mock` op's `passkey` key)."
                         ],
                         "external": "azul_dll::unified::passkey::Passkey",
                         "custom_impls": [
@@ -277895,22 +277897,256 @@
                             }
                         ],
                         "functions": {
-                            "is_available": {
+                            "capabilities": {
                                 "doc": [
-                                    "Whether the platform offers passkeys with the PRF extension."
+                                    "What this platform offers (WebAuthn `getClientCapabilities`). Ask before offering a passkey: without `platform_authenticator` or `hybrid_transport` nothing can answer, and without `prf` no key can be sealed to a passkey."
                                 ],
                                 "fn_args": [],
                                 "returns": {
-                                    "type": "bool",
+                                    "type": "PasskeyCapabilities",
                                     "doc": [
-                                        "`true` when `Passkey::register` and `Passkey::prf` can reach an authenticator."
+                                        "The capabilities; all `false` where there are no passkeys."
                                     ]
                                 },
-                                "fn_body": "azul_dll::unified::passkey::Passkey::is_available()"
+                                "fn_body": "azul_dll::unified::passkey::Passkey::capabilities()"
                             },
-                            "register": {
+                            "create": {
                                 "doc": [
-                                    "Registers a new passkey for the relying party `rp_id` and invokes `on_result` with a `PasskeyRegistration` (its `status` says how it ended, `prf_supported` whether the authenticator has PRF)."
+                                    "Creates a passkey (WebAuthn `navigator.credentials.create`) and invokes `on_result` with a `PasskeyRegistration`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "options": "PasskeyCreateOptions"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "on_result": "ResumeCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "options": [
+                                        "The relying party, the user, the challenge and the choices (`PasskeyCreateOptions::create` gives the defaults)."
+                                    ],
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "on_result": [
+                                        "Callback of type `ResumeCallback` invoked by `Passkey::create` (`ResumeCallback` callback wrapper)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "RequestId",
+                                    "doc": [
+                                        "The request's id, for `Passkey::cancel`."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::passkey::Passkey::create(options, data, on_result)"
+                            },
+                            "get": {
+                                "doc": [
+                                    "Asks a passkey for an assertion (WebAuthn `navigator.credentials.get`), with the PRF outputs when asked, and invokes `on_result` with a `PasskeyAssertion`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "options": "PasskeyGetOptions"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "on_result": "ResumeCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "options": [
+                                        "The relying party, the challenge, the passkeys that may answer and the PRF inputs (`PasskeyGetOptions::create` gives the defaults)."
+                                    ],
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "on_result": [
+                                        "Callback of type `ResumeCallback` invoked by `Passkey::get` (`ResumeCallback` callback wrapper)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "RequestId",
+                                    "doc": [
+                                        "The request's id, for `Passkey::cancel`."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::passkey::Passkey::get(options, data, on_result)"
+                            },
+                            "cancel": {
+                                "doc": [
+                                    "Cancels a running `create` or `get` (WebAuthn's `AbortSignal`): it resumes with `Abort`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "request": "RequestId"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "request": [
+                                        "The id `Passkey::create` or `Passkey::get` returned."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` when the request was still running; `false` when it had ended or is unknown."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::passkey::Passkey::cancel(request)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "PasskeyCapabilities": {
+                        "doc": [
+                            "What the platform offers (WebAuthn `getClientCapabilities`; the web build reports the browser's answer)."
+                        ],
+                        "external": "azul_dll::unified::passkey::PasskeyCapabilities",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "platform_authenticator": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`passkeyPlatformAuthenticator`: this device can hold passkeys."
+                                    ]
+                                },
+                                "user_verifying_platform_authenticator": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`userVerifyingPlatformAuthenticator`: and verify the person (biometrics or a PIN)."
+                                    ]
+                                },
+                                "prf": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`extension:prf`: `prf_first` / `prf_second` give outputs."
+                                    ]
+                                },
+                                "conditional_get": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`conditionalGet`: a `get` can wait in the autofill of a text field."
+                                    ]
+                                },
+                                "hybrid_transport": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`hybridTransport`: a phone nearby can answer (a QR code)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "PasskeyCreateOptions": {
+                        "doc": [
+                            "The options of `Passkey::create` (WebAuthn `PublicKeyCredentialCreationOptions`)."
+                        ],
+                        "external": "azul_dll::unified::passkey::PasskeyCreateOptions",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "struct_fields": [
+                            {
+                                "rp_id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "`rp.id`: the relying party, a domain (`\"azlin.io\"`); the app must be associated with it (`webcredentials:` on Apple platforms, Digital Asset Links on Android)."
+                                    ]
+                                },
+                                "rp_name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "`rp.name`: the relying party's name."
+                                    ]
+                                },
+                                "user_id": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`user.id`: the user handle, 1 to 64 random bytes, never a name or an address."
+                                    ]
+                                },
+                                "user_name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "`user.name`: the name the system's sheet shows."
+                                    ]
+                                },
+                                "user_display_name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "`user.displayName`: empty means `user_name`."
+                                    ]
+                                },
+                                "challenge": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`challenge`: at least 16 random bytes."
+                                    ]
+                                },
+                                "exclude_credentials": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`excludeCredentials`: a byte list of credential ids the authenticator must not hold."
+                                    ]
+                                },
+                                "attachment": {
+                                    "type": "PasskeyAttachment",
+                                    "doc": [
+                                        "`authenticatorSelection.authenticatorAttachment`."
+                                    ]
+                                },
+                                "resident_key": {
+                                    "type": "PasskeyResidentKey",
+                                    "doc": [
+                                        "`authenticatorSelection.residentKey`."
+                                    ]
+                                },
+                                "user_verification": {
+                                    "type": "PasskeyUserVerification",
+                                    "doc": [
+                                        "`authenticatorSelection.userVerification`."
+                                    ]
+                                },
+                                "timeout_ms": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "`timeout` in milliseconds; `0`: the platform's own."
+                                    ]
+                                },
+                                "prf_first": {
+                                    "type": "OptionU8Vec",
+                                    "doc": [
+                                        "`extensions.prf.eval.first`: a PRF input to evaluate at once (where the authenticator can)."
+                                    ]
+                                },
+                                "prf_second": {
+                                    "type": "OptionU8Vec",
+                                    "doc": [
+                                        "`extensions.prf.eval.second`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "Options with WebAuthn's defaults: a discoverable passkey, user verification preferred, any attachment, no exclusions, the platform's timeout, no PRF input."
                                 ],
                                 "fn_args": [
                                     {
@@ -277924,100 +278160,129 @@
                                     },
                                     {
                                         "challenge": "U8Vec"
-                                    },
-                                    {
-                                        "data": "RefAny"
-                                    },
-                                    {
-                                        "on_result": "ResumeCallback"
                                     }
                                 ],
                                 "arg_docs": {
                                     "rp_id": [
-                                        "The relying party id, a domain (for example `\"azlin.io\"`); the app must be associated with it (`webcredentials:` on Apple platforms, Digital Asset Links on Android)."
+                                        "The relying party, a domain (for example `\"azlin.io\"`)."
                                     ],
                                     "user_id": [
-                                        "The user handle stored with the passkey: random bytes, at most 64, never a name or an e-mail address."
+                                        "The user handle, 1 to 64 random bytes."
                                     ],
                                     "user_name": [
-                                        "The name the system's sheet shows for the passkey (for example the drive's name)."
+                                        "The name the system's sheet shows."
                                     ],
                                     "challenge": [
-                                        "The server's random challenge, signed into the registration (`client_data_json`)."
-                                    ],
-                                    "data": [
-                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
-                                    ],
-                                    "on_result": [
-                                        "Callback of type `ResumeCallback` invoked by `Passkey::register` (`ResumeCallback` callback wrapper)."
+                                        "At least 16 random bytes."
                                     ]
                                 },
                                 "returns": {
-                                    "type": "RequestId",
+                                    "type": "PasskeyCreateOptions",
                                     "doc": [
-                                        "Resulting `RequestId` value from `Passkey::register`."
+                                        "The options; set the other fields before `Passkey::create`."
                                     ]
                                 },
-                                "fn_body": "azul_dll::unified::passkey::Passkey::register(rp_id, user_id, user_name, challenge, data, on_result)"
-                            },
-                            "prf": {
+                                "fn_body": "azul_dll::unified::passkey::PasskeyCreateOptions::create(rp_id, user_id, user_name, challenge)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "PasskeyGetOptions": {
+                        "doc": [
+                            "The options of `Passkey::get` (WebAuthn `PublicKeyCredentialRequestOptions`)."
+                        ],
+                        "external": "azul_dll::unified::passkey::PasskeyGetOptions",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "struct_fields": [
+                            {
+                                "rp_id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "`rpId`."
+                                    ]
+                                },
+                                "challenge": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`challenge`: at least 16 random bytes."
+                                    ]
+                                },
+                                "allow_credentials": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`allowCredentials`: a byte list of credential ids; empty: any discoverable passkey."
+                                    ]
+                                },
+                                "user_verification": {
+                                    "type": "PasskeyUserVerification",
+                                    "doc": [
+                                        "`userVerification`."
+                                    ]
+                                },
+                                "timeout_ms": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "`timeout` in milliseconds; `0`: the platform's own."
+                                    ]
+                                },
+                                "prf_first": {
+                                    "type": "OptionU8Vec",
+                                    "doc": [
+                                        "`extensions.prf.eval.first`: the PRF input; the same passkey and input give the same output."
+                                    ]
+                                },
+                                "prf_second": {
+                                    "type": "OptionU8Vec",
+                                    "doc": [
+                                        "`extensions.prf.eval.second`."
+                                    ]
+                                },
+                                "prf_by_credential": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`extensions.prf.evalByCredential`: a byte list of pairs, a credential id and then its first PRF input; a passkey named here uses its own input instead of `prf_first`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "create": {
                                 "doc": [
-                                    "Asks a passkey of the relying party `rp_id` for its PRF output over `salt` and invokes `on_result` with a `PasskeyPrf` (`output` holds the 32 bytes when `status` is `Ok`)."
+                                    "Options with WebAuthn's defaults: any discoverable passkey, user verification preferred, the platform's timeout, no PRF input."
                                 ],
                                 "fn_args": [
                                     {
                                         "rp_id": "String"
                                     },
                                     {
-                                        "credential_ids": "U8Vec"
-                                    },
-                                    {
                                         "challenge": "U8Vec"
-                                    },
-                                    {
-                                        "salt": "U8Vec"
-                                    },
-                                    {
-                                        "data": "RefAny"
-                                    },
-                                    {
-                                        "on_result": "ResumeCallback"
                                     }
                                 ],
                                 "arg_docs": {
                                     "rp_id": [
-                                        "The relying party id, a domain (for example `\"azlin.io\"`); the app must be associated with it (`webcredentials:` on Apple platforms, Digital Asset Links on Android)."
-                                    ],
-                                    "credential_ids": [
-                                        "The passkeys that may answer, as one list: each credential id as a 2-byte big-endian length followed by its bytes (at most 64 ids of at most 1023 bytes each). Empty: any discoverable passkey of the relying party."
+                                        "The relying party, a domain (for example `\"azlin.io\"`)."
                                     ],
                                     "challenge": [
-                                        "The server's random challenge, signed into the assertion (`signature_der`)."
-                                    ],
-                                    "salt": [
-                                        "The PRF input (the authenticator hashes it with the `WebAuthn PRF` prefix); the same passkey and salt give the same output."
-                                    ],
-                                    "data": [
-                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
-                                    ],
-                                    "on_result": [
-                                        "Callback of type `ResumeCallback` invoked by `Passkey::prf` (`ResumeCallback` callback wrapper)."
+                                        "At least 16 random bytes."
                                     ]
                                 },
                                 "returns": {
-                                    "type": "RequestId",
+                                    "type": "PasskeyGetOptions",
                                     "doc": [
-                                        "Resulting `RequestId` value from `Passkey::prf`."
+                                        "The options; set the other fields before `Passkey::get`."
                                     ]
                                 },
-                                "fn_body": "azul_dll::unified::passkey::Passkey::prf(rp_id, credential_ids, challenge, salt, data, on_result)"
+                                "fn_body": "azul_dll::unified::passkey::PasskeyGetOptions::create(rp_id, challenge)"
                             }
                         },
                         "repr": "C"
                     },
                     "PasskeyRegistration": {
                         "doc": [
-                            "Result of `Passkey::register`: the new credential's id and public key, the signed registration data, and whether the authenticator has PRF."
+                            "The result of `Passkey::create` (a `PublicKeyCredential` with an attestation response)."
                         ],
                         "external": "azul_dll::unified::passkey::PasskeyRegistration",
                         "derive": [
@@ -278026,46 +278291,76 @@
                         ],
                         "struct_fields": [
                             {
+                                "status": {
+                                    "type": "PasskeyStatus",
+                                    "doc": [
+                                        "How it ended; the other fields are empty unless `Ok`."
+                                    ]
+                                },
                                 "credential_id": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The new credential's id (empty unless `status` is `Ok`)."
+                                        "`rawId`."
                                     ]
                                 },
                                 "public_key_spki": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The credential's public key, DER `SubjectPublicKeyInfo` (empty when the platform gives none)."
+                                        "`response.getPublicKey()`: DER `SubjectPublicKeyInfo`; empty when not known."
                                     ]
                                 },
                                 "public_key_alg": {
                                     "type": "i64",
                                     "doc": [
-                                        "The COSE algorithm of the public key (`-7` for ES256, `-8` for EdDSA; `0` when none)."
+                                        "`response.getPublicKeyAlgorithm()`: a COSE algorithm; `0` when not known."
                                     ]
                                 },
                                 "client_data_json": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The client data JSON the authenticator signed over."
+                                        "`response.clientDataJSON`."
                                     ]
                                 },
-                                "auth_data": {
+                                "attestation_object": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The authenticator data of the registration."
+                                        "`response.attestationObject` (format `none`)."
                                     ]
                                 },
-                                "prf_supported": {
+                                "authenticator_data": {
+                                    "type": "U8Vec",
+                                    "doc": [
+                                        "`response.getAuthenticatorData()`."
+                                    ]
+                                },
+                                "attachment": {
+                                    "type": "PasskeyAttachment",
+                                    "doc": [
+                                        "`authenticatorAttachment`."
+                                    ]
+                                },
+                                "prf_enabled": {
                                     "type": "bool",
                                     "doc": [
-                                        "Whether the authenticator has the PRF extension (`Passkey::prf` can then give an output)."
+                                        "`getClientExtensionResults().prf.enabled`."
                                     ]
                                 },
-                                "status": {
-                                    "type": "PasskeyStatus",
+                                "prf_first": {
+                                    "type": "OptionU8Vec",
                                     "doc": [
-                                        "How the registration ended."
+                                        "`prf.results.first`, when `prf_first` was given and the authenticator evaluated it."
+                                    ]
+                                },
+                                "prf_second": {
+                                    "type": "OptionU8Vec",
+                                    "doc": [
+                                        "`prf.results.second`."
+                                    ]
+                                },
+                                "message": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The platform's own words on a failure, for logs; empty on `Ok`."
                                     ]
                                 }
                             }
@@ -278096,51 +278391,69 @@
                         },
                         "repr": "C"
                     },
-                    "PasskeyPrf": {
+                    "PasskeyAssertion": {
                         "doc": [
-                            "Result of `Passkey::prf`: the PRF output and the assertion it came with."
+                            "The result of `Passkey::get` (a `PublicKeyCredential` with an assertion response)."
                         ],
-                        "external": "azul_dll::unified::passkey::PasskeyPrf",
+                        "external": "azul_dll::unified::passkey::PasskeyAssertion",
                         "derive": [
                             "Debug",
                             "Clone"
                         ],
                         "struct_fields": [
                             {
+                                "status": {
+                                    "type": "PasskeyStatus",
+                                    "doc": [
+                                        "How it ended; the other fields are empty unless `Ok`."
+                                    ]
+                                },
                                 "credential_id": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The credential that answered."
+                                        "`rawId`: the passkey that answered."
                                     ]
                                 },
-                                "output": {
-                                    "type": "OptionU8Vec",
+                                "user_handle": {
+                                    "type": "U8Vec",
                                     "doc": [
-                                        "The PRF output: 32 bytes when `status` is `Ok`, else `None`."
+                                        "`response.userHandle`: the `user_id` of its registration."
                                     ]
                                 },
                                 "client_data_json": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The client data JSON the authenticator signed over."
+                                        "`response.clientDataJSON`."
                                     ]
                                 },
-                                "auth_data": {
+                                "authenticator_data": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The authenticator data of the assertion."
+                                        "`response.authenticatorData`."
                                     ]
                                 },
-                                "signature_der": {
+                                "signature": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "The assertion's signature over `auth_data` and the hash of `client_data_json`, DER-encoded."
+                                        "`response.signature`: over `authenticator_data` and the SHA-256 of `client_data_json` (DER for ES256)."
                                     ]
                                 },
-                                "status": {
-                                    "type": "PasskeyStatus",
+                                "prf_first": {
+                                    "type": "OptionU8Vec",
                                     "doc": [
-                                        "How the assertion ended."
+                                        "`prf.results.first` (32 bytes)."
+                                    ]
+                                },
+                                "prf_second": {
+                                    "type": "OptionU8Vec",
+                                    "doc": [
+                                        "`prf.results.second` (32 bytes)."
+                                    ]
+                                },
+                                "message": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The platform's own words on a failure, for logs; empty on `Ok`."
                                     ]
                                 }
                             }
@@ -278161,19 +278474,19 @@
                                     ]
                                 },
                                 "returns": {
-                                    "type": "OptionPasskeyPrf",
+                                    "type": "OptionPasskeyAssertion",
                                     "doc": [
-                                        "`OptionPasskeyPrf::Some(PasskeyPrf)` when available, or `OptionPasskeyPrf::None` if absent."
+                                        "`OptionPasskeyAssertion::Some(PasskeyAssertion)` when available, or `OptionPasskeyAssertion::None` if absent."
                                     ]
                                 },
-                                "fn_body": "azul_dll::unified::passkey::PasskeyPrf::downcast(result)"
+                                "fn_body": "azul_dll::unified::passkey::PasskeyAssertion::downcast(result)"
                             }
                         },
                         "repr": "C"
                     },
                     "PasskeyStatus": {
                         "doc": [
-                            "How a `Passkey::register` or `Passkey::prf` ended."
+                            "How a `Passkey::create` or `Passkey::get` ended. The names are the DOMException names a browser throws."
                         ],
                         "external": "azul_dll::unified::passkey::PasskeyStatus",
                         "derive": [
@@ -278190,32 +278503,160 @@
                             {
                                 "Ok": {
                                     "doc": [
-                                        "The passkey answered."
+                                        "The authenticator answered."
                                     ]
                                 },
-                                "Cancelled": {
+                                "NotAllowed": {
                                     "doc": [
-                                        "The person closed the system's sheet."
+                                        "`NotAllowedError`: the person cancelled, the time ran out, or no passkey answered."
                                     ]
                                 },
-                                "NoPrf": {
+                                "Abort": {
                                     "doc": [
-                                        "The authenticator has no PRF extension: it signs, but gives no output."
+                                        "`AbortError`: the app called `Passkey::cancel`."
                                     ]
                                 },
-                                "NoCredential": {
+                                "InvalidState": {
                                     "doc": [
-                                        "No passkey of the relying party (of the ones `credential_ids` names) is on this device."
+                                        "`InvalidStateError`: the authenticator already holds a passkey of `exclude_credentials`."
+                                    ]
+                                },
+                                "NotSupported": {
+                                    "doc": [
+                                        "`NotSupportedError`: no offered algorithm or option is supported."
+                                    ]
+                                },
+                                "Security": {
+                                    "doc": [
+                                        "`SecurityError`: the relying party id does not belong to the app (a web origin, or an app not associated with the domain)."
+                                    ]
+                                },
+                                "Constraint": {
+                                    "doc": [
+                                        "`ConstraintError`: a required option (user verification, a discoverable key) cannot be met."
+                                    ]
+                                },
+                                "Type": {
+                                    "doc": [
+                                        "`TypeError`: the options are malformed (checked before the platform is asked)."
+                                    ]
+                                },
+                                "Unknown": {
+                                    "doc": [
+                                        "`UnknownError`: the platform failed in another way."
                                     ]
                                 },
                                 "NotAvailable": {
                                     "doc": [
-                                        "This platform offers no passkeys to the app."
+                                        "This build or platform offers no passkeys."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "PasskeyUserVerification": {
+                        "doc": [
+                            "WebAuthn `userVerification`."
+                        ],
+                        "external": "azul_dll::unified::passkey::PasskeyUserVerification",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Required": {
+                                    "doc": [
+                                        "`required`."
                                     ]
                                 },
-                                "Failed": {
+                                "Preferred": {
                                     "doc": [
-                                        "The platform refused the request (a malformed argument, an app not associated with the relying party, an authenticator error)."
+                                        "`preferred` (WebAuthn's default)."
+                                    ]
+                                },
+                                "Discouraged": {
+                                    "doc": [
+                                        "`discouraged`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "PasskeyResidentKey": {
+                        "doc": [
+                            "WebAuthn `authenticatorSelection.residentKey`: whether the passkey is discoverable."
+                        ],
+                        "external": "azul_dll::unified::passkey::PasskeyResidentKey",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Required": {
+                                    "doc": [
+                                        "`required`: a passkey proper (the default)."
+                                    ]
+                                },
+                                "Preferred": {
+                                    "doc": [
+                                        "`preferred`."
+                                    ]
+                                },
+                                "Discouraged": {
+                                    "doc": [
+                                        "`discouraged`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "PasskeyAttachment": {
+                        "doc": [
+                            "WebAuthn `authenticatorAttachment`: which authenticator may answer (and which one did)."
+                        ],
+                        "external": "azul_dll::unified::passkey::PasskeyAttachment",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Any": {
+                                    "doc": [
+                                        "No preference (a result: not known)."
+                                    ]
+                                },
+                                "Platform": {
+                                    "doc": [
+                                        "`platform`: this device's own authenticator."
+                                    ]
+                                },
+                                "CrossPlatform": {
+                                    "doc": [
+                                        "`cross-platform`: a security key or another device (hybrid)."
                                     ]
                                 }
                             }

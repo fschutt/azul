@@ -3717,9 +3717,9 @@ pub enum DebugEvent {
     /// * `audio_devices`: `{"outputs": [".."], "inputs": [".."]}`
     /// * `video_decode`: `{"none": true}`
     /// * `passkey`: `{"prf": "<64 hex>", "credential_id": "<hex>"}` or `null` (the person
-    ///   cancels), or an array of those - one answer per `Passkey::register` / `Passkey::prf`, in
-    ///   order. A registration answers `Ok` (`prf_supported` when `prf` is given); an assertion
-    ///   answers `Ok` with the PRF output, or `NoPrf` when `prf` is absent
+    ///   cancels: `NotAllowed`), or an array of those - one answer per `Passkey::create` /
+    ///   `Passkey::get`, in order. A registration answers `Ok` (`prf_enabled` when `prf` is
+    ///   given); an assertion answers `Ok`, with `prf` as `prf_first` when a PRF input was asked
     /// * `microphone`: `"tone"` (a 440 Hz test tone) or `null`; `camera` / `screen`: `"pattern"`
     ///   or `null`; `audio_sink`: `"count"` (counts frames, plays nothing) or `null` - the
     ///   synthetic stand-in a device opened after this step gets. A device without one opens

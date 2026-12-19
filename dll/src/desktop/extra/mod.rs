@@ -43,8 +43,8 @@ pub mod natural_scroll;
 /// What the system asks the app to open (a file shared to it, "Open with", a link of a declared scheme): the pump of the app's
 /// handler and the platform entry points. See `open_files/mod.rs`.
 pub mod open_files;
-/// Passkeys (WebAuthn): register one, and ask it for its PRF output (`Passkey::register`,
-/// `Passkey::prf`), resumable like `FileDialog`. See `passkey/mod.rs`.
+/// Passkeys (WebAuthn L3): the desktop side of `Passkey::create` / `get` / `cancel` /
+/// `capabilities` (the E2E mock, then the platform). See `passkey/mod.rs`.
 pub mod passkey;
 /// PDF export (`Pdf`); the handle is always compiled, while the `printpdf` backend requires the `pdf` feature.
 pub mod pdf;
