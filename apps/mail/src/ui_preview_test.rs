@@ -19,3 +19,12 @@ fn a_dragged_size_is_kept_only_where_it_is_a_size() {
     assert_eq!(clamped_preview_size(f32::INFINITY), 0.0);
     assert_eq!(clamped_preview_size(1.0e9), PREVIEW_SIZE_MAX, "a size beyond the limit is the limit");
 }
+
+#[test]
+fn the_reading_pane_opens_480_wide_on_a_desktop_and_keeps_what_the_person_left_it_at() {
+    assert_eq!(reading_size(0.0, false), 480.0);
+    assert_eq!(reading_size(0.0, true), 0.0, "a phone's pane starts at the widget's own first height");
+    assert_eq!(reading_size(600.0, false), 600.0);
+    assert_eq!(reading_size(600.0, true), 600.0);
+    assert_eq!(reading_size(f32::NAN, false), READING_DEFAULT, "a number that is no size is no kept size");
+}

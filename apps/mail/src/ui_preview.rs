@@ -46,6 +46,21 @@ pub(crate) fn clamped_preview_size(size: f32) -> f32 {
     }
 }
 
+/// The width the reading pane opens with on a desktop, px: an HTML mail is laid out for about this width.
+pub(crate) const READING_DEFAULT: f32 = 480.0;
+
+/// The size the pane is asked for: what the person left it at; before that, [`READING_DEFAULT`] on a desktop and the widget's own first
+/// height on a phone (0).
+#[must_use]
+pub(crate) fn reading_size(kept: f32, phone: bool) -> f32 {
+    let kept = clamped_preview_size(kept);
+    if kept > 0.0 || phone {
+        kept
+    } else {
+        READING_DEFAULT
+    }
+}
+
 /// Whether the window has a Preview: the reading pane is on (View > Reading Pane), the mail
 /// module is shown, and there is a mailbox to read from.
 #[must_use]
@@ -60,7 +75,7 @@ pub(crate) fn preview(s: &MailApp, app: &RefAny) -> Option<Preview> {
     }
     let mut preview = Preview::create(Dom::create_div(), pane(s))
         .with_title(title(s).as_str())
-        .with_size(clamped_preview_size(s.preview_size))
+        .with_size(reading_size(s.preview_size, s.form == azul::widgets::FormFactor::Phone))
         .with_form(s.form)
         .with_dom_id(crate::ids::PREVIEW)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);

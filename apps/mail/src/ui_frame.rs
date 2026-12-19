@@ -144,12 +144,7 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
         .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(messages);
     let reading_width = if ui_preview::shows(s.show_reading, s.module, !s.accounts.is_empty() || s.shows_local()) {
-        let kept = ui_preview::clamped_preview_size(s.preview_size);
-        if kept > 0.0 {
-            kept
-        } else {
-            320.0
-        }
+        ui_preview::reading_size(s.preview_size, phone)
     } else {
         0.0
     };
