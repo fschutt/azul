@@ -27,15 +27,9 @@ default-search-keys:
 
 ## Introduction
 
-A "rice" is a stylesheet the *user* of an app writes, not its developer: a
-different accent colour, a denser list, a whole new look. Azul reads rice
-files from one directory per theme, applies them to every window of every
-Azul app, and says in each file how far it is allowed to reach. Nothing here
-needs Rust: a theme is a folder of `.css` files.
+A rice is a user-authored CSS theme applied across Azul windows without modifying the application. Themes are directories of `.css` files with optional headers declaring priority, inheritance, and app or version filters.
 
-The design goal is the one the [stopthemingmy.app](https://stopthemingmy.app/)
-letter asked for: apps look the way they were tested unless the user asked
-for more, and when the user did, every bug report says so.
+Design rationale matches [stopthemingmy.app](https://stopthemingmy.app/): apps keep their tested appearance unless overridden, and active overrides are reported in diagnostics.
 
 ## Where the files go
 
@@ -54,28 +48,18 @@ The rice root is `~/.azul` (`%USERPROFILE%\.azul` on Windows):
     monokai/remap.json    icon remap tables, same directory rules
 ```
 
-The app runs in a **theme chain**, most specific first: `monokai:pink` is
-`[monokai:pink, monokai, <the app's default theme>]`, and a theme's header can
-say what it builds on (`fallback: native`). For every entry of the chain Azul
-reads `css/<entry>/*.css`. A `:` in a theme name is a directory level on disk
-(`monokai:pink` lives in `~/.azul/css/monokai/pink/`), because `:` is not
-allowed in Windows file names.
+Each window resolves a **theme chain** (most specific first). For example, `monokai:pink` resolves `[monokai:pink, monokai, <app default theme>]`, extended by any `fallback:` header entries. Azul loads `css/<entry>/*.css` under `~/.azul/` for every chain entry; `:` maps to subdirectories (`~/.azul/css/monokai/pink/`) because `:` is invalid in Windows filenames.
 
-Every rule of a file under `css/<theme>/` only applies while that theme is in
-the chain, as if the file were wrapped in `@theme(<theme>) { ... }`. When two
-themes of the chain set the same property at the same priority, the more
-specific theme wins, whatever the selectors: a spin-off's `.btn { }` beats its
-base theme's `.btn.primary { }`.
+Rules under `css/<theme>/` only apply while that theme is active in the chain (equivalent to `@theme(<theme>)`). Within the same priority, more specific themes beat base themes regardless of selector specificity.
 
-A file directly in `css/` is global. With `theme: abc-base` in its header it
-*is* the theme `abc-base` (that is all a base theme needs); without one it is
-live under every theme, and its priority is capped at `base`.
+Files directly in `css/` are global: a `theme: name` header scopes them to that theme; otherwise they load under every theme with priority capped at `base`.
 
-The older per-app file still loads, as a per-app file live under every theme:
-`~/.config/azul/styles/<app>.css` on Linux (`$XDG_CONFIG_HOME` if set),
-`~/Library/Application Support/azul/styles/<app>.css` on macOS,
-`%APPDATA%\azul\styles\<app>.css` on Windows. `<app>` is the executable's name
-without its extension.
+Per-app stylesheets also load under every theme from:
+- Linux: `$XDG_CONFIG_HOME/azul/styles/<app>.css` or `~/.config/azul/styles/<app>.css`
+- macOS: `~/Library/Application Support/azul/styles/<app>.css`
+- Windows: `%APPDATA%\azul\styles\<app>.css`
+
+`<app>` is the executable basename without extension.
 
 ## The header
 

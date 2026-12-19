@@ -182,7 +182,7 @@ text-decoration: underline;
 - `tab-size` accepts an integer or length. Type `StyleTabSize`.
 - `text-align` accepts `left`, `right`, `center`, `justify`, `start`, or `end`. Type `StyleTextAlign`.
 - `text-decoration` accepts `none`, `underline`, `overline`, `line-through`, or combinations. Type `StyleTextDecoration`.
-- `text-transform` accepts `none`, `uppercase`, `lowercase`, or `capitalize`. Parses, type not exposed.
+- `text-transform` accepts `none`, `uppercase`, `lowercase`, `capitalize`, or `full-width`. Type `StyleTextTransform`.
 - `text-orientation` accepts `mixed`, `upright`, or `sideways`. Type `StyleTextOrientation`.
 - `direction` accepts `ltr` or `rtl`. Type `StyleDirection`.
 - `white-space` accepts `normal`, `nowrap`, `pre`, `pre-wrap`, or `pre-line`. Type `StyleWhiteSpace`.
@@ -191,59 +191,43 @@ text-decoration: underline;
 - `hyphens` accepts `none`, `manual`, or `auto`. Type `StyleHyphens`.
 - `hyphenation-language` (Azul) accepts a BCP 47 tag. Type `StyleHyphenationLanguage`.
 
-System font keywords resolve to platform defaults (`SF Pro`, `Segoe UI`,
-`Cantarell`, ...) through `SystemFontType`. See
-[System Themes](themes.md).
+System font keywords resolve through `SystemFontType`. See [System Themes](themes.md).
 
 ## Transforms and 3D
 
 - `transform` accepts `translate(<len>, <len>)`, `translateX/Y/Z`, `scale(<n>, <n>)`, `scaleX/Y/Z`, `rotate(<angle>)`, `rotateX/Y/Z`, `skew(<angle>, <angle>)`, `matrix(...)`, `matrix3d(...)`, and `perspective(<len>)`. Type `StyleTransformVec`.
 - `transform-origin` accepts a length pair. Type `StyleTransformOrigin`. Default `50% 50%`.
-- `transform-style` accepts `flat` or `preserve-3d`. Parses, type not exposed.
-- `perspective` accepts a length or `none`. Parses, type not exposed.
 - `perspective-origin` accepts a length pair. Type `StylePerspectiveOrigin`.
 - `backface-visibility` accepts `visible` or `hidden`. Type `StyleBackfaceVisibility`.
 
-Transforms compose as in CSS: the functions are multiplied left to right,
-so they apply to the element right to left. `transform: translate(10px, 0)
-rotate(45deg) scale(1.2)` first scales, then rotates, then translates — and
-the whole chain pivots about `transform-origin` (`50% 50%`, the element's
-centre, by default; percentages resolve against the element's own box).
-The common 3D idiom `perspective(800px) rotateX(30deg)` therefore works as
-in a browser: the rotation happens first and the perspective projects the
-tilted plane.
+Transform functions multiply left to right (applying to coordinates right to left) around `transform-origin` (`50% 50%` by default; percentages resolve against the element's own box). For example, `perspective(800px) rotateX(30deg)` rotates first and then projects with perspective.
 
 ## Flexbox and grid
 
-The flexbox and grid syntax is standard CSS. The full reference will live
-in [Layout](../layout.md). Quick lookup:
+The flexbox and grid syntax follows standard CSS. See [Layout](../layout.md) for the full reference:
 
-- `flex` (shorthand) accepts `<grow> <shrink> <basis>`. Shorthand for the four flex properties.
+- `flex` (shorthand) accepts `<grow> <shrink> <basis>`.
 - `flex-direction` accepts `row`, `row-reverse`, `column`, or `column-reverse`. Type `LayoutFlexDirection`.
 - `flex-wrap` accepts `nowrap`, `wrap`, or `wrap-reverse`. Type `LayoutFlexWrap`.
 - `flex-grow`, `flex-shrink` accept a float. Types `LayoutFlexGrow` and `LayoutFlexShrink`.
 - `flex-basis` accepts a length, `auto`, or `content`. Type `LayoutFlexBasis`.
 - `align-items`, `align-self`, `align-content` accept `start`, `end`, `center`, `stretch`, `baseline`, `flex-start`, `flex-end`, `space-between`, `space-around`, or `space-evenly`. Types `LayoutAlignItems`, `LayoutAlignSelf`, `LayoutAlignContent`.
-- `justify-content`, `justify-items`, `justify-self` accept the same values as align. Types `LayoutJustifyContent`, `LayoutJustifyItems`, `LayoutJustifySelf`.
-- `gap`, `row-gap`, `column-gap` accept a length pair. Type `LayoutGap`.
-- `grid-template-rows`, `grid-template-columns` accept a track list with `fr`, `auto`, or length. Grid track types.
-- `grid-row`, `grid-column` accept `<start> / <end>`. Grid placement types.
-- `grid-area` accepts a shorthand or named area. Grid placement types.
-
-`fr` units use a 100x internal multiplier. See the layout guide for
-intrinsic-sizing rules.
+- `justify-content`, `justify-items`, `justify-self` accept the same alignment keywords. Types `LayoutJustifyContent`, `LayoutJustifyItems`, `LayoutJustifySelf`.
+- `gap`, `row-gap`, `column-gap` accept length values. Type `LayoutGap`.
+- `grid-template-rows`, `grid-template-columns` accept a track list with `fr`, `auto`, or length values.
+- `grid-row`, `grid-column` accept `<start> / <end>`.
+- `grid-area` accepts a shorthand or named area.
 
 ## Effects
 
 - `opacity` accepts `0.0`-`1.0` or a percentage. Type `StyleOpacity`.
 - `visibility` accepts `visible`, `hidden`, or `collapse`. Type `StyleVisibility`.
-- `cursor` accepts `default`, `pointer`, `text`, `move`, `crosshair`, `wait`, `help`, `grab`, `grabbing`, `not-allowed`, `progress`, `cell`, `col-resize`, `row-resize`, `e-resize`, `n-resize`, `s-resize`, `w-resize`, `se-resize`, and so on. Type `StyleCursor`.
+- `cursor` accepts `default`, `pointer`, `text`, `move`, `crosshair`, `wait`, `help`, `grab`, `grabbing`, `progress`, `cell`, `col-resize`, `row-resize`, `e-resize`, `n-resize`, `s-resize`, `w-resize`, `se-resize`, and related resize cursors. Type `StyleCursor`.
 - `object-fit` accepts `fill`, `contain`, `cover`, `none`, or `scale-down`. Type `StyleObjectFit`.
 - `object-position` accepts a length pair. Type `StyleObjectPosition`.
 - `aspect-ratio` accepts `<n>` or `<n> / <m>`. Type `StyleAspectRatio`.
-- `pointer-events` accepts `auto` or `none`. Parses, type not exposed.
 
-`StyleCursor` covers every common system cursor on each platform.
+`StyleCursor` maps to native system cursors on each platform.
 
 ## Lists
 
@@ -252,54 +236,42 @@ intrinsic-sizing rules.
 
 ## Scrolling
 
-- `scroll-behavior` accepts `auto` or `smooth`. Parses, type not exposed.
-- `overscroll-behavior`, `overscroll-behavior-x`, `overscroll-behavior-y` accept `auto`, `contain`, or `none`. Parses, type not exposed.
-- `scrollbar-width` accepts `auto`, `thin`, `none`, or a length. Type `LayoutScrollbarWidth`.
+- `overscroll-behavior`, `overscroll-behavior-x`, `overscroll-behavior-y` accept `auto`, `contain`, or `none`.
+- `scrollbar-gutter` controls reserved gutter space for scrollbars. Type `ScrollbarGutter`.
+- `scrollbar-width` accepts `auto`, `thin`, `none`, or a length. Type `ScrollbarWidth`.
 - `scrollbar-color` accepts `<thumb> <track>`. Type `StyleScrollbarColor`.
-- `scrollbar-track-color` accepts a color. Parses, type not exposed.
-- `scrollbar-thumb-color` accepts a color. Parses, type not exposed.
+- `-azul-scrollbar-track`, `-azul-scrollbar-thumb`, `-azul-scrollbar-button`, `-azul-scrollbar-corner`, `-azul-scrollbar-resizer`, `-azul-scrollbar-visibility`, `-azul-scrollbar-fade-delay`, `-azul-scrollbar-fade-duration` configure individual scrollbar parts and fade timing.
 
 ## Selection appearance (Azul)
 
-- `selection-background-color` accepts a color. Type `SelectionBackgroundColor`.
-- `selection-color` accepts a color. Type `SelectionColor`.
-- `selection-radius` accepts a length. Type `SelectionRadius`.
+- `-azul-selection-background-color` accepts a color. Type `SelectionBackgroundColor`.
+- `-azul-selection-color` accepts a color. Type `SelectionColor`.
+- `-azul-selection-radius` accepts a length. Type `SelectionRadius`.
 
-These accept the OS-native default automatically (see
-[System Themes](themes.md)).
+By default, selection colors follow the platform `SystemStyle` palette (see [System Themes](themes.md)).
 
 ## Generated content
 
-- `content` accepts a string, `none`, `normal`, or a keyword. Type `Content`.
-- `counter-reset` accepts a name list. Type `CounterReset`.
-- `counter-increment` accepts a name list. Type `CounterIncrement`.
-- `string-set` accepts a name plus content. Type `StringSet`.
+- `content` accepts a string, `none`, `normal`, or keyword content. Type `Content`.
+- `counter-reset`, `counter-increment`, `counter-set` manage CSS counters (`CounterReset`, `CounterIncrement`, `CounterSet`).
+- `quotes` sets locale quote pairs (`StyleQuotes`).
+- `string-set` captures named strings (`StringSet`).
 
-The runtime support for `::before` and `::after` generated content is
-in-progress. The parser accepts the syntax today but the layout engine
-doesn't yet emit nodes from it.
+`::before`, `::after`, and `::marker` pseudo-elements generate inline and box content during layout.
 
 ## Animation and transitions
 
-The animation runtime isn't yet wired up. See the
-[Animations](../animations.md) page. These properties parse and
-round-trip but their typed views are still internal:
+Property transitions and mount/unmount keyframe animations use `animation`, `-azul-animation-in`, and `-azul-animation-out` (plus `@keyframes` blocks). See [Animations](../animations.md):
 
-- `transition` shorthand: property duration timing-function delay.
-- `transition-property`: property name list, `all`, `none`.
-- `transition-duration`, `transition-delay`: time values.
-- `transition-timing-function`: `ease`, `linear`, `ease-in`, `ease-out`,
-  `ease-in-out`, `cubic-bezier(...)`.
-- `animation` shorthand: name, duration, timing-function, delay,
-  iteration-count, direction, fill-mode, play-state.
-- The individual `animation-*` longhands: each accepts the matching value
-  list.
+- `animation`: `<name> <duration> [<delay>] [<timing>] [infinite | <count>] [no-clip]` transitions changes (`all` or a named property) across DOM rebuilds.
+- `-azul-animation-in`: `<name> <duration> [<delay>] [<timing>] [infinite | <count>]` plays when a node mounts.
+- `-azul-animation-out`: `<name> <duration> [<delay>] [<timing>]` plays when a node unmounts.
+- `caret-animation-duration`: sets text caret blink timing.
 
 ## Azul-specific properties
 
 - `exclusion-margin`, `exclusion-margin-top`, `exclusion-margin-bottom`, `exclusion-margin-left`, `exclusion-margin-right` accept a length. Type `StyleExclusionMargin`.
 - `hyphenation-language` accepts a BCP 47 tag. Type `StyleHyphenationLanguage`.
-- `shape-inside`, `shape-outside`, `clip-path` accept `inset(...)`, `circle(...)`, `ellipse(...)`, `polygon(...)`, `path(...)`, `url(...)`, or `none`. Parses, type not exposed.
+- `shape-inside`, `shape-outside`, `clip-path` accept `inset(...)`, `circle(...)`, `ellipse(...)`, `polygon(...)`, `path(...)`, `url(...)`, or `none`. Types `ShapeInside`, `ShapeOutside`, `ClipPath`.
 
-`exclusion-margin` is azul's CSS Exclusions mode. It lets text flow around
-floated or positioned elements with a configurable inset.
+`exclusion-margin` configures text wrap clearance around floated or positioned exclusion boxes.

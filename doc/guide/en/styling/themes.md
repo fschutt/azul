@@ -30,16 +30,11 @@ default-search-keys:
 
 ## Overview
 
-*WIP.* Discovery (theme, accent, fonts, accessibility) is wired up across all desktop platforms. The user-facing CSS hooks (`system:*` colors, `system:*` fonts, `@theme dark`) work today. Some discovered values still arrive via CLI wrappers; the FFI-direct paths and ricing overrides are still being stabilized.
+`SystemStyle` reads theme mode, accent colors, fonts, metrics, and accessibility flags from the host OS. Stylesheets access those settings through three CSS mechanisms:
 
-A native-feeling app reads its colors and fonts from the host OS.
-Azul exposes those values through three CSS hooks:
-
-- `system:<color>` for colors that follow the user's accent and theme.
-- `system:<font>` for the platform's UI, monospace, or serif fonts.
-- `@theme dark { ... }` and `@os <name>` for conditional rules that
-  re-evaluate per frame when the user toggles dark mode or moves to a
-  different desktop environment.
+- `system:<color>` for colors following the user's accent and light/dark palette.
+- `system:<font>` for platform UI, monospace, title, menu, small, and serif fonts.
+- `@theme <variant>` and `@os <expr>` conditional rule blocks evaluated per frame.
 
 ```css
 background: system:window-background;
@@ -74,27 +69,23 @@ body { font-family: sans-serif; padding: 20px; background: #0d0d0f; }
 
 ## System colors
 
-Use a `system:<name>` keyword wherever a color is accepted. The framework
-resolves it at frame time using the user's current settings:
+`system:<name>` resolves at cascade time from `SystemStyle.colors`:
 
-- `system:text`. Primary text color.
-- `system:background`. Content background.
-- `system:accent`. The user's accent color (Windows, macOS, GNOME).
-- `system:accent-text`. Readable text on an accent fill.
-- `system:button-face`. Button or control background.
-- `system:button-text`. Button or control text.
-- `system:window-background`. Window chrome background.
-- `system:selection-background`. Selected-text background.
-- `system:selection-text`. Selected-text foreground.
+- `system:text`: primary text color.
+- `system:background`: content background.
+- `system:accent`: OS accent color.
+- `system:accent-text`: contrasting text on an accent fill.
+- `system:button-face`: button or control surface color.
+- `system:button-text`: button or control label color.
+- `system:window-background`: window chrome background.
+- `system:selection-background`: selected-text highlight color.
+- `system:selection-text`: selected-text foreground color.
 
-The resolver picks the user's current value if the OS reported one, and
-falls back to a standard color otherwise. The full collection (link,
-separator, grid, sidebar, and inactive-window variants) is on
-`SystemColors`.
+`SystemColors` also includes `secondary-text`, `tertiary-text`, `disabled-text`, `under-page-background`, `selection-background-inactive`, `selection-text-inactive`, `link`, `separator`, `grid`, `find-highlight`, `sidebar-background`, `sidebar-selection`, `control-background`, `placeholder-text`, `text-selection-background`, `icon`, `danger`, `danger-text`, `warning`, `warning-text`, `success`, and `success-text`.
 
 ```rust,no_run
 use azul::prelude::*;
-let _ = Dom::create_button("Save", SmallAriaInfo::label("Save")).with_css("
+let _ = Dom::create_button("Save".into(), SmallAriaInfo::label("Save".into())).with_css("
     background: system:button-face;
     color: system:button-text;
     border: 1px solid system:accent;
@@ -105,23 +96,18 @@ let _ = Dom::create_button("Save", SmallAriaInfo::label("Save")).with_css("
 
 ## System fonts
 
-`system:<role>` keywords pick the right face on each platform.
-`SystemFontType` enumerates the roles:
+`system:<role>` resolves to the platform's fallback chain defined by `SystemFontType`:
 
-- `system:ui`. macOS: SF Pro Text. Windows: Segoe UI Variable. Linux: Cantarell.
-- `system:ui:bold`. macOS: SF Pro Text Bold. Windows: Segoe UI Bold. Linux: Cantarell Bold.
-- `system:monospace`. macOS: SF Mono or Menlo. Windows: Cascadia Mono or Consolas. Linux: Ubuntu Mono or DejaVu Sans Mono.
-- `system:monospace:bold`. macOS: Menlo Bold. Windows: Cascadia Mono Bold. Linux: Ubuntu Mono Bold.
-- `system:monospace:italic`. macOS: Menlo Italic. Windows: Cascadia Mono Italic. Linux: Ubuntu Mono Italic.
-- `system:title`. macOS: SF Pro Display. Windows: Segoe UI Variable Display. Linux: Cantarell.
-- `system:title:bold`. macOS: SF Pro Display Bold. Windows: Segoe UI Variable Display Bold. Linux: Cantarell Bold.
-- `system:menu`. macOS: SF Pro Text. Windows: Segoe UI. Linux: Cantarell.
-- `system:small`. macOS: SF Pro Text 11pt. Windows: Segoe UI 9pt. Linux: Cantarell 9pt.
-- `system:serif`. macOS: New York. Windows: Cambria. Linux: DejaVu Serif.
-- `system:serif:bold`. macOS: Georgia Bold. Windows: Cambria Bold. Linux: DejaVu Serif Bold.
+- `system:ui`: macOS system font (`SF Pro` / `Helvetica Neue`), Windows `Segoe UI Variable Text` / `Segoe UI`, Linux `Cantarell` / `Ubuntu` / `Noto Sans`.
+- `system:ui:bold`: bold variant of the UI font.
+- `system:monospace`: macOS `Menlo` / `Monaco`, Windows `Cascadia Mono` / `Consolas`, Linux `Ubuntu Mono` / `Hack` / `Noto Mono`.
+- `system:monospace:bold`, `system:monospace:italic`: bold and italic monospace variants.
+- `system:title`, `system:title:bold`: display/title variants (`Segoe UI Variable Display` on Windows, system font / `Cantarell` on macOS and Linux).
+- `system:menu`: menu label font.
+- `system:small`: small caption font.
+- `system:serif`, `system:serif:bold`: macOS `New York` / `Georgia`, Windows `Cambria` / `Georgia`, Linux `Noto Serif` / `DejaVu Serif`.
 
-The framework walks a fallback chain at font resolution and falls through
-to the `sans-serif`, `monospace`, or `serif` generics if none match.
+Fallback chains terminate in `sans-serif`, `monospace`, or `serif`.
 
 ```css
 font-family: system:ui;
@@ -130,9 +116,7 @@ font-size: 14px;
 
 ## @theme adaptation
 
-`@theme <variant> { ... }` blocks evaluate per frame. The variant matches
-the system's current preference (light or dark) and updates the moment the
-user toggles their OS-wide setting (no DOM rebuild required):
+`@theme <variant> { ... }` blocks evaluate per frame:
 
 ```css
 background: white;
@@ -147,44 +131,23 @@ color: #1a1a1a;
 }
 ```
 
-The variants follow `ThemeCondition`:
-
-- `@theme light`: system reports light theme.
-- `@theme dark`: system reports dark theme.
-- `@theme <name>`: a custom string treated as user-defined. The system
-  resolver doesn't emit it on its own.
-
-For typical apps, define the base style for light mode and override
-selected properties under `@theme dark`. Combine with `@os` for
-platform-flavoured dark mode (a Mac-style sheen vs. a Windows-style flat
-fill).
+- `@theme light`: system or window mode is light.
+- `@theme dark`: system or window mode is dark.
+- `@theme <name>`: matches a custom `ThemeCondition` in the active theme chain (`AppConfig::with_theme` or user rice).
 
 ## @os
 
-A single rule covers OS family, version, and Linux desktop environment.
-The grammar is `@os(<family>[:<de>] [<op> <version>])`. Each clause is
-optional; `op` is `>=`, `<=`, or `=`.
+`@os(<family>[:<de>] [<op> <version>])` matches OS family, version, and Linux desktop environment (`<op>` is `>=`, `<=`, or `=`):
 
-OS families:
-
-- `windows`. Windows desktop.
-- `macos`. macOS.
-- `ios`. iOS.
-- `apple`. macOS or iOS.
-- `linux`. Any Linux desktop.
-- `android`. Android.
-- `web`. WASM target.
-- `any`. Always matches.
-
-Family-only rules also accept the bare-identifier form: `@os linux { … }`
-is the same as `@os(linux) { … }`.
+- OS families: `windows`, `macos`, `ios`, `apple` (macOS or iOS), `linux`, `android`, `web`, `any`.
+- Single-family rules accept bare identifiers: `@os linux { ... }`.
 
 ```css
 /* family only */
 @os(linux)               { font-family: 'Cantarell'; }
 @os(windows)             { font-family: 'Segoe UI'; }
 
-/* family + version — codename or bare number both work */
+/* family + version — codename or bare number */
 @os(windows >= 11)       { font-family: 'Segoe UI Variable Text'; }
 @os(macos >= big-sur)    { font-family: '.SF NS'; }
 @os(linux >= 6)          { /* kernel 6.0+ */ }
@@ -197,27 +160,16 @@ is the same as `@os(linux) { … }`.
 @os(linux:gnome > 40)    { padding-inline-start: 16px; }
 ```
 
-Comparisons across OS families always evaluate to false.
-`@os(macos >= sonoma)` on Windows is just inert, not a parse error.
-
-Desktop-environment versions only match when the runtime knows the DE's
-version number; until detection is wired up for a given DE, the
-`@os(linux:de > N)` form will not match.
-
-Version synonyms are accepted permissively: bare numbers (`11`),
-prefixed forms (`win-11`, `win11`, `windows-11`), and codenames where
-they exist (`big-sur`, `monterey`, `sonoma`) all map to the same
-underlying version. Linux accepts `5`, `5.4`, and `5.4.10`.
+Comparisons against other OS families evaluate to `false` without error. `@os(linux:de > N)` matches when the runtime populates a DE version in `SystemStyle`. Windows (`11`, `win-11`), macOS (`sonoma`, `14.0`), and Linux (`5.4.10`) version synonyms parse to comparable `OsVersion` values.
 
 ## Accessibility queries
 
-These map to the OS's accessibility settings. They live on
-`AccessibilitySettings` and re-evaluate per frame.
+Accessibility `@media` features reflect `AccessibilitySettings` per frame:
 
 ```css
-transition: background 200ms ease;
+animation: background-color 200ms ease;
 @media (prefers-reduced-motion) {
-    transition: none;
+    animation: none;
 }
 @media (prefers-contrast) {
     background: black;
@@ -226,14 +178,12 @@ transition: background 200ms ease;
 }
 ```
 
-- `@media (prefers-reduced-motion)`. Source: macOS `AXReduceMotion`, Windows `SPI_GETCLIENTAREAANIMATION`, Linux `enable-animations`.
-- `@media (prefers-contrast)`. Source: macOS `AXIncreaseContrast`, Windows `SPI_GETHIGHCONTRAST`, Linux `high-contrast`.
-
-Honour `prefers-reduced-motion` for any non-essential animation.
+- `@media (prefers-reduced-motion)`: follows macOS `AXReduceMotion`, Windows `SPI_GETCLIENTAREAANIMATION`, Linux `enable-animations`.
+- `@media (prefers-contrast)`: follows macOS `AXIncreaseContrast`, Windows `SPI_GETHIGHCONTRAST`, Linux `high-contrast`.
 
 ## @media viewport queries
 
-Standard CSS:
+Viewport width, height, and orientation evaluate against each window independently:
 
 ```css
 padding: 24px;
@@ -247,14 +197,9 @@ font-size: 16px;
 }
 ```
 
-The viewport size comes from the current window. On a multi-window app
-each window has its own viewport, evaluated independently.
-
 ## @lang(<bcp47>)
 
-Match the system locale. Prefix matching: `@lang(de)` matches `de`,
-`de-DE`, `de-AT`. Useful for locale-specific quotes, hyphenation, and
-typographic conventions:
+`@lang` matches `SystemStyle.language` by BCP 47 prefix (`@lang(de)` matches `de`, `de-DE`, `de-AT`):
 
 ```css
 quotes: '\u{201C}' '\u{201D}';
@@ -262,88 +207,37 @@ quotes: '\u{201C}' '\u{201D}';
 @lang(fr) { quotes: '\u{00AB} ' ' \u{00BB}'; }
 ```
 
-The active locale field is `SystemStyle.language` (BCP 47, e.g.,
-`"en-US"`).
-
 ## Reading discovered values from Rust
 
-The full snapshot is `SystemStyle`. Every field ends up populating the
-dynamic selectors and the `system:*` resolver. In Rust code you generally
-don't need to touch it. Stick with `system:*` and `@theme` or `@os` in
-your CSS. Those expressions stay ergonomic and re-evaluate automatically.
+`SystemStyle` stores the full platform snapshot that backs `system:*` keywords and dynamic `@` selectors. Using `system:*`, `@theme`, `@os`, and `@media` in CSS lets styles update per frame when OS preferences change.
 
 ## How user theming layers with component CSS
 
-The cascade has three layers, from outermost to innermost:
+Styling combines three layers:
 
-1. **System discovery** (the `system:*` keywords and `@theme dark`
-   condition). Resolved per frame from the running OS, so a theme
-   toggle takes effect on the next paint without a re-layout.
-2. **End-user ricing** — the optional CSS file the user dropped into
-   `~/.config/azul/styles/<app>.css` (Linux/macOS) or
-   `%APPDATA%\azul\styles\<app>.css` (Windows). Loaded at app startup
-   when the `io` feature is on.
-3. **Application CSS** — every component-level `Css` attached via
-   `Dom::style(...)` on a subtree root, plus inline rules attached
-   via `Dom::with_css(...)` on individual nodes. CSS lives on the
-   tree the layout callback returns; there is no global stylesheet
-   passed to `App::create`.
+1. **System discovery**: `system:*` values, `@theme`, `@os`, and accessibility preferences resolved per frame from `SystemStyle`.
+2. **End-user ricing**: optional stylesheets under `~/.azul/css/<theme>/` (plus per-app files at `~/.config/azul/styles/<app>.css` on Linux, `~/Library/Application Support/azul/styles/<app>.css` on macOS, `%APPDATA%\azul\styles\<app>.css` on Windows). Loaded according to header priority when `AZ_RICING` is not `off`. See [Ricing](ricing.md).
+3. **Application CSS**: `Css` values attached to subtrees via `Dom::with_component_css(...)` / `add_component_css(...)`, inline rules via `Dom::with_css(...)`, and node overrides via `Dom::with_css_property(...)`.
 
-Components don't fight user theming because their selectors target
-component-internal classes (`.shadcn-card`, `.my-row`) while user
-theming targets the `system:*` color and font hooks. As long as a
-component reads its colors from `system:*` instead of hard-coding
-hex values, the user's `~/.config/azul/styles/<app>.css` can repaint
-the component without the component's source changing.
+Components using `system:*` keywords inherit user palette and rice overrides automatically without editing component CSS.
 
-A few escape hatches when the discovery isn't enough:
-
-- **Inline override on a node**: `Dom::with_css_property(...)` wins
-  the cascade for that node.
-- **Subtree override via component CSS**: stack a second `Css` via
-  `Dom::style(css)`. Later rule blocks win at equal
-  `(priority, specificity)`. See [DOM › Component-level
-  stylesheets](../dom.md).
+- **Node override**: `Dom::with_css_property(...)` sets a node-level property directly.
+- **Subtree override**: push another `Css` with `Dom::with_component_css(css)`. See [DOM](../dom.md).
 
 ## Controlling end-user customization
 
-Azul has a single env var for the entire end-user-customization
-layer: `AZ_RICING`.
+`AZ_RICING` controls both rice CSS files and Linux desktop ricing sources:
 
-Unset (the default) means the framework loads the user CSS file at
-`~/.config/azul/styles/<app>.css` if it exists, and on Linux runs the
-standard detection chain (`KDE > GNOME > riced-desktop > defaults`).
-This is the right behavior for a normal install on a normal
-desktop.
+- Unset (`default`): loads rice files under `~/.azul/css/` (and per-app CSS) and uses the standard Linux detection chain.
+- `off` (`disabled`, `none`, `0`): skips all user rice files and Linux riced-desktop sources (use for kiosks, CI, and reproducible screenshots). Platform `SystemStyle` discovery (`system:*`, `@theme`) still runs.
+- `force` (`prefer`, `1`): prefers Linux riced-desktop sources (Hyprland, pywal, i3/sway) over GNOME/KDE settings while keeping user rice files enabled.
+- `watch` (`live`, `reload`): polls rice files twice a second and rebuilds windows on changes.
 
-`AZ_RICING=off` (aliases: `disabled`, `none`, `0`) skips both the
-user CSS file and the riced-desktop sources. Pick this for a kiosk
-build, a CI runner, or any install that must not pick up local
-theme customization. The cascade still runs `system:*` resolution
-and `@theme` conditions — disabling ricing only stops the
-*user-supplied* layer; the OS-supplied palette is still honored.
-
-`AZ_RICING=force` (aliases: `prefer`, `aggressive`, `1`) reorders the
-Linux detection chain so riced-desktop sources (Hyprland config,
-pywal cache, i3/sway) win over the GNOME and KDE paths. Use this
-when `XDG_CURRENT_DESKTOP` still reports `gnome` but the actual
-session is a tiling WM with a custom palette. The user CSS file
-still loads in this mode.
-
-There is no env var that forces dark/light mode. The platform's own
-facilities (macOS *General > Appearance*, Windows *Personalization >
-Colors > Choose your mode*, GNOME *Settings > Appearance*) drive the
-`prefers-color-scheme` discovery and azul re-evaluates `@theme` on
-the next frame.
+Light and dark theme selection is read from the host OS settings unless overridden in `AppConfig::with_mode(...)` or `CssMockEnvironment`.
 
 ## Previewing on a different platform
 
-Themes vary not just by light/dark but by OS conventions: a button on
-iOS doesn't look like a button on Windows 11, and `system:*` colors
-resolve differently on each. The `main()` function can override the
-detected environment between `AppConfig::create()` and `App::create()`,
-forcing the cascade to evaluate as if the app were running on a
-different platform:
+Override the detected environment via `AppConfig.mock_css_environment` or `AppConfig.system_style` between `AppConfig::create()` and `App::create()`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -351,13 +245,11 @@ use azul::prelude::*;
 fn main() {
     let mut config = AppConfig::create();
 
-    // Pretend this app is running on iOS, dark theme, with a French
-    // locale, on a 360x780 viewport. Useful for screenshot diffing,
-    // designer review, or "does my app look OK on Android?" checks.
+    // Emulate iOS, dark mode, French locale, 360x780 viewport
     config.mock_css_environment = OptionCssMockEnvironment::Some(
         CssMockEnvironment {
             os: OptionOsCondition::Some(OsCondition::Ios),
-            theme: OptionThemeCondition::Some(ThemeCondition::Dark),
+            mode: OptionDarkLightMode::Some(DarkLightMode::Dark),
             language: OptionString::Some("fr-FR".into()),
             viewport_width: OptionF32::Some(360.0),
             viewport_height: OptionF32::Some(780.0),
@@ -365,29 +257,14 @@ fn main() {
         }
     );
 
-    // Or start from the detected style and override what you want to pin:
+    // Or start from SystemStyle::detect() and override fields:
     // let mut style = SystemStyle::detect();
-    // style.metrics.corner_radius = OptionF32::Some(0.0);
+    // style.metrics.corner_radius = OptionPixelValue::Some(PixelValue::px(0.0));
     // config.system_style = style;
 
     let app = App::create(initial_data, config);
-    app.run(WindowCreateOptions::new(layout));
+    app.run(WindowCreateOptions::create(layout));
 }
 ```
 
-Every field on `CssMockEnvironment` is optional — the ones not set
-fall back to auto-detected values. Combined with a `SystemStyle`
-whose fields you set yourself (`SystemStyle::detect()` is the
-starting point the FFI exposes; the curated platform presets in
-`css::system::defaults` are Rust-internal),
-this gives a single binary the ability to render its UI as if it
-were running on any supported target — useful for screenshot
-testing, designer review, and "what would my app look like, pixel by
-pixel, on iOS?" sanity checks.
-
-The override is read at app startup; it doesn't change the actual
-runtime windowing backend (`AZ_BACKEND` does that, and that env var
-isn't a theming concern — it picks `x11` vs `wayland` etc. for the
-real OS the app is actually running on). For the full list of `AZ_*`
-runtime env vars (debug server, profiling, layout tracing, headless
-rendering), see [Debugging](../debugging.md).
+Any `None` field on `CssMockEnvironment` falls back to the auto-detected value. This overrides stylesheet matching and `system:*` resolution without changing the windowing backend (`AZ_BACKEND`). See [Debugging](../debugging.md) for the full list of `AZ_*` environment variables.
