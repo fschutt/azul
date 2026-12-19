@@ -278,7 +278,7 @@ fn post(url: &str, body: &str) -> u16 {
 
 #[test]
 fn the_whole_command_runs_against_the_sandbox_over_http() {
-    let running = azlin_pay_sandbox::start(azlin_pay_sandbox::Config { port: 0, ..Default::default() }).expect("the sandbox starts");
+    let running = azul_pay_sandbox::start(azul_pay_sandbox::Config { port: 0, ..Default::default() }).expect("the sandbox starts");
     let base = format!("{}/credits", running.base_url());
     let lines = RefCell::new(Vec::<String>::new());
     let run_line = |line: &str, agent: bool| -> Result<u8, String> {
@@ -291,7 +291,7 @@ fn the_whole_command_runs_against_the_sandbox_over_http() {
                 assert_eq!(post(&url, ""), 200);
             }
         };
-        let mut confirm = |_: &str| None;
+        let mut confirm = |_: &str| -> Option<bool> { None };
         let mut say = |l: &str| lines.borrow_mut().push(l.to_string());
         let mut ctx = Ctx { http: &Real, signer: Some(&Key), account: "net1".into(), base: base.clone(), agent, now_s: &now_s, sleep: &sleep, confirm: &mut confirm, say: &mut say };
         run(&args, &mut ctx)
