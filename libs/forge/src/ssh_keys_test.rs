@@ -39,6 +39,24 @@ fn a_public_key_of_a_known_kind_is_let_through_trimmed() {
     assert!(check_public_key("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC+/x0= me@host").is_ok());
 }
 
+/// A `ssh-mldsa44-ed25519` public key as `ssh-keygen -t mldsa44-ed25519` (OpenSSH 10.6) writes it:
+/// the test key of OpenSSH's `regress/unittests/sshkey/testdata`, not a key of anyone.
+const MLDSA44_ED25519: &str = include_str!("../../workspace-core/testdata/openssh_mldsa44_ed25519_1.pub");
+
+#[test]
+fn a_post_quantum_hybrid_key_is_let_through_and_sent_to_gitlab_as_it_is() {
+    let line = MLDSA44_ED25519.trim();
+    assert!(line.starts_with("ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTk"), "{line:.60}");
+    assert_eq!(check_public_key(MLDSA44_ED25519).expect("key"), line);
+    // the old name of the experiment of OpenSSH 10.4 and 10.5 is refused: GitLab refuses it as well
+    assert!(check_public_key(&line.replacen("ssh-mldsa44-ed25519", "ssh-mldsa44-ed25519@openssh.com", 1)).is_err());
+    let (mut p, api) = gitlab();
+    api.push(Ok(api_reply(201, &[], &serde_json::json!({"id": 11, "title": "pq", "key": line}).to_string())));
+    assert_eq!(p.add_ssh_key("pq", MLDSA44_ED25519).expect("added").key, line);
+    let body: Value = serde_json::from_slice(api.requests()[0].body.as_deref().expect("body")).expect("json");
+    assert_eq!(body, serde_json::json!({"title": "pq", "key": line}));
+}
+
 #[test]
 fn a_private_key_is_refused_and_never_repeated() {
     let private = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----\n";

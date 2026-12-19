@@ -14,8 +14,11 @@ use crate::transport::ApiMethod;
 /// The longest public key text: a 16,384-bit RSA key is under 4 KiB.
 pub const MAX_PUBLIC_KEY: usize = 8 * 1024;
 
-/// The key types a forge accepts that this layer lets through.
-pub static KEY_TYPES: [&str; 7] = [
+/// The key types a forge accepts that this layer lets through. `ssh-mldsa44-ed25519` is the
+/// post-quantum hybrid of ML-DSA-44 and Ed25519 (OpenSSH 10.6, draft-ietf-sshm-composite-sigs):
+/// GitLab takes it from 19.7 on; a host that does not says so in its own answer.
+pub static KEY_TYPES: [&str; 8] = [
+    "ssh-mldsa44-ed25519",
     "ssh-ed25519",
     "ssh-rsa",
     "ecdsa-sha2-nistp256",
