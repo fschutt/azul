@@ -60,6 +60,48 @@ fn is_empty_dir(path: &Path) -> bool {
     path.is_dir() && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
+/// Whether `path` has no entry: an empty folder or none at all.
+fn has_no_entry(path: &Path) -> bool {
+    !path.exists() || is_empty_dir(path)
+}
+
+/// Whether the folder of a site holds nothing of a site: no place, no drive link, no certificate, no plan, no publisher, no live
+/// version, no decoded version and no ACME account. What is left is what the proxy wrote about it (its status), and the empty folders.
+fn holds_nothing(site: &Store) -> bool {
+    let files = [site.place_file(), site.drive_file(), site.bundle_file(), site.current_file(), site.plan_file(), site.publisher_file()];
+    site.root().is_dir() && files.iter().all(|file| !file.exists()) && has_no_entry(&site.versions_dir()) && has_no_entry(&site.acme_dir())
+}
+
+/// Undoes what the proxy did at every start before the count of the connections had its own file: the proxy wrote
+/// `state/connections.txt` in its own folder, so a start saw a `state/` of the first version there and moved it into the site
+/// [`NO_HOST`]. This drops that count (the proxy writes it again in [`Store::connections_file`]), the `state/` that is empty
+/// then, and a site [`NO_HOST`] that [`holds_nothing`]. Runs before [`run`]; a second call finds nothing. Returns one line for each
+/// thing it dropped.
+///
+/// # Errors
+///
+/// An IO failure (74) for a file or folder that cannot be removed.
+pub fn heal(proxy: &Store) -> Result<Vec<String>, Failure> {
+    let io = |path: &Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
+    let mut said = Vec::new();
+    let state = proxy.root().join("state");
+    let counter = state.join(crate::store::CONNECTIONS_FILE);
+    if counter.is_file() {
+        fs::remove_file(&counter).map_err(|error| io(&counter, &error))?;
+        said.push(format!("dropped {}: the count of the connections is in {} now", counter.display(), proxy.connections_file().display()));
+    }
+    if is_empty_dir(&state) {
+        fs::remove_dir(&state).map_err(|error| io(&state, &error))?;
+        said.push(format!("dropped the empty folder {}", state.display()));
+    }
+    let localhost = proxy.site(NO_HOST)?;
+    if holds_nothing(&localhost) {
+        fs::remove_dir_all(localhost.root()).map_err(|error| io(localhost.root(), &error))?;
+        said.push(format!("dropped the site {NO_HOST}: an earlier start made it from the count of the connections, and it holds no site"));
+    }
+    Ok(said)
+}
+
 /// Moves the files of the first version into the folder of the site they belong to. `None` when there are none.
 ///
 /// # Errors

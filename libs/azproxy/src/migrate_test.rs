@@ -112,6 +112,83 @@ fn an_empty_folder_of_the_site_is_replaced_and_a_name_that_both_places_have_is_l
     assert!(has_old_layout(&proxy), "the name that was left is still there, so the next start says it again");
 }
 
+/// What `serve` does at its start, before it opens the sites.
+fn start(proxy: &Store) -> (Vec<String>, Option<Migrated>) {
+    (heal(proxy).unwrap(), run(proxy).unwrap())
+}
+
+/// A folder as a proxy of the earlier build left it on a server: one site, the count of the connections in `state/` of the proxy, and
+/// the site `localhost` that an earlier start made from that `state/` (its status, and the empty folders that `ensure` makes).
+fn counted_in_state(dir: &TempDir) -> Store {
+    let proxy = Store::new(dir.path().join("state"));
+    perm::make_private_dir(proxy.root()).unwrap();
+    std::fs::write(proxy.bridge_key_file(), b"key").unwrap();
+    let site = proxy.ensure_site("wp.example.test").unwrap();
+    std::fs::write(site.place_file(), "a place").unwrap();
+    std::fs::create_dir_all(proxy.root().join("state")).unwrap();
+    std::fs::write(proxy.root().join("state").join("connections.txt"), "azproxy-connections 1\nchecked 5\nopen 0\n").unwrap();
+    let localhost = proxy.ensure_site(NO_HOST).unwrap();
+    std::fs::write(localhost.status_file(), "waiting").unwrap();
+    std::fs::write(localhost.state_dir().join("connections.txt"), "azproxy-connections 1\nchecked 4\nopen 0\n").unwrap();
+    proxy
+}
+
+#[test]
+fn a_start_drops_the_old_count_and_the_empty_site_localhost_and_a_second_start_finds_nothing() {
+    let dir = TempDir::new("azproxy-migrate");
+    let proxy = counted_in_state(&dir);
+    assert!(has_old_layout(&proxy));
+    assert_eq!(proxy.site_names(), ["localhost", "wp.example.test"]);
+    let (said, moved) = start(&proxy);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[2].contains("dropped the site localhost"), "{said:?}");
+    assert_eq!(moved, None, "nothing of the first version is left to move");
+    assert!(!has_old_layout(&proxy));
+    assert_eq!(proxy.site_names(), ["wp.example.test"]);
+    assert_eq!(std::fs::read(proxy.site("wp.example.test").unwrap().place_file()).unwrap(), b"a place", "the real site is not touched");
+    assert_eq!(std::fs::read(proxy.bridge_key_file()).unwrap(), b"key");
+    // The proxy counts again, now in its own file; the next start is the same as this one.
+    crate::status::Connections { checked: 9, open: 1, addresses: Vec::new() }.save(&proxy).unwrap();
+    assert_eq!(proxy.connections_file(), proxy.root().join("connections.txt"));
+    assert!(!has_old_layout(&proxy), "the count of the connections is no file of the first version");
+    for _ in 0..2 {
+        assert_eq!(start(&proxy), (Vec::new(), None));
+        assert_eq!(proxy.site_names(), ["wp.example.test"]);
+        assert!(proxy.connections_file().is_file());
+    }
+}
+
+#[test]
+fn a_site_localhost_that_holds_a_site_is_kept() {
+    for what in ["place", "version", "certificate"] {
+        let dir = TempDir::new("azproxy-migrate");
+        let proxy = Store::new(dir.path().join("state"));
+        perm::make_private_dir(proxy.root()).unwrap();
+        let localhost = proxy.ensure_site(NO_HOST).unwrap();
+        match what {
+            "place" => std::fs::write(localhost.place_file(), "a place").unwrap(),
+            "version" => std::fs::create_dir_all(localhost.versions_dir().join("1")).unwrap(),
+            _ => {
+                std::fs::create_dir_all(localhost.tls_dir()).unwrap();
+                std::fs::write(localhost.bundle_file(), "pem").unwrap();
+            }
+        }
+        assert_eq!(start(&proxy), (Vec::new(), None), "{what}");
+        assert_eq!(proxy.site_names(), ["localhost"], "{what}");
+    }
+}
+
+#[test]
+fn a_proxy_of_the_first_version_without_a_certificate_keeps_its_site_localhost_over_two_starts() {
+    let dir = TempDir::new("azproxy-migrate");
+    let proxy = old_layout(&dir, None);
+    let (said, moved) = start(&proxy);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(moved.unwrap().host, NO_HOST);
+    assert_eq!(start(&proxy), (Vec::new(), None));
+    assert!(proxy.site(NO_HOST).unwrap().place_file().is_file(), "the site of the first version is kept");
+}
+
 #[test]
 fn a_folder_with_none_of_the_items_is_not_an_old_layout_and_nothing_is_made() {
     let dir = TempDir::new("azproxy-migrate");

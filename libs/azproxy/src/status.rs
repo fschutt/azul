@@ -160,7 +160,7 @@ impl Connections {
     ///
     /// An IO failure (74).
     pub fn save(&self, store: &Store) -> Result<(), Failure> {
-        perm::make_private_dir(&store.state_dir())?;
+        perm::make_private_dir(store.proxy_root())?;
         perm::write_file(&store.connections_file(), self.to_text().as_bytes(), 0o600, true)
     }
 

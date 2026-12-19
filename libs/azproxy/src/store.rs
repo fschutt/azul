@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! bridge.key                        the proxy's key (mode 0600), made by `azproxy keygen`
+//! connections.txt                   the connections that are open, as the listeners last counted them
 //! sites/<host>/                     one site: everything below is the folder of one site, named by its host
 //!   place.txt                       which link or object to follow (`follow` and `connect` write it)
 //!   drive.json                      how to sign in to the drive (mode 0600; `connect` writes it)
@@ -34,6 +35,8 @@ use crate::{place::Place, strict::Lines};
 pub const CURRENT_HEADER: &str = "azproxy-current 1";
 /// The first line of the file of the floor.
 pub const FLOOR_HEADER: &str = "azproxy-floor 1";
+/// The name of the file of the open connections in the folder of the proxy ([`Store::connections_file`]).
+pub const CONNECTIONS_FILE: &str = "connections.txt";
 /// The largest text file of the store that is read (the keys are capped by their own constant).
 pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
 
@@ -228,10 +231,12 @@ impl Store {
         self.tls_dir().join("bundle.pem")
     }
 
-    /// The connections that are open, as the listeners last counted them (`state/connections.txt`).
+    /// The connections that are open, as the listeners last counted them: `connections.txt` in the folder of the proxy, for the store of
+    /// a site too. Not in `state/`: a `state/` in the folder of the proxy is a file of the first version, and [`crate::migrate`] would move
+    /// it into a site at every start.
     #[must_use]
     pub fn connections_file(&self) -> PathBuf {
-        self.state_dir().join("connections.txt")
+        self.keys.join(CONNECTIONS_FILE)
     }
 
     #[must_use]
