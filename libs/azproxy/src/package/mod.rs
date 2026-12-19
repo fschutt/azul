@@ -409,7 +409,24 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
                 }
             }
         }
-        write(&app_dir.join("azrun.ini"), sdtwrite::ini_text(&outcome.detection, &outcome.rules).as_bytes())?;
+        let mut ini = sdtwrite::ini_text(&outcome.detection, &outcome.rules);
+        if let Some(script) = browser_check_script(&sdt_text) {
+            let name = azlin_sdt::browser_check::file_name(&script);
+            write(&app_dir.join(format!("{docroot_rel}{name}")), script.as_bytes())?;
+            let mut old = None;
+            let mut kept: Vec<&str> = Vec::new();
+            for line in ini.lines() {
+                match line.strip_prefix("auto_prepend_file = ") {
+                    Some(path) => old = Some(path.to_string()),
+                    None => kept.push(line),
+                }
+            }
+            let tag = azlin_sdt::browser_check::tag(&script, "/");
+            write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, old.as_deref()).as_bytes())?;
+            ini = format!("{}\nauto_prepend_file = /app/azrun-prepend.php\n", kept.join("\n"));
+            outcome.warnings.push(format!("the bar for old browsers is in the HTML of the app: {name} (browser_check = false in .azproxy/sdt.toml turns it off)"));
+        }
+        write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
         if let Some(text) = router.then(|| sdtwrite::router_php(&outcome.rules)).flatten() {
             write(&app_dir.join(format!("{docroot_rel}azrun-router.php")), text.as_bytes())?;
         }
@@ -418,6 +435,17 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
     write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
     Ok(())
+}
+
+/// The script of the browser check that `sdt.toml` asks for (DESIGN 5.10), `None` when it is off or the text does not read
+/// (the packaging of the build names the error).
+fn browser_check_script(sdt_text: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(sdt_text).ok()?;
+    let options = azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: azlin_sdt::pack::AZPROXY_VERSION.to_string() };
+    let meta = azlin_sdt::sitemeta::parse(text, &options, &azlin_sdt::Limits::default()).ok()?;
+    let names = meta.package.browser_baseline.filter(|names| meta.package.browser_check && !names.is_empty())?;
+    let baseline: Vec<&str> = names.iter().map(String::as_str).collect();
+    Some(azlin_sdt::browser_check::script(&baseline))
 }
 
 /// The key of the handles of a site: 32 random bytes in `sqlkeys/HOST.key` of the folder of azproxy (mode 0600), made once.
