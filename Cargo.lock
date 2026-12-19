@@ -2329,6 +2329,7 @@ dependencies = [
  "azlin-storage",
  "base64 0.22.1",
  "getrandom 0.2.17",
+ "libc",
  "microdns 0.2.1",
  "russh",
  "serde",
