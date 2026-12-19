@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The box of a card: as wide as its row lets it be, never narrower than its words.
-const CARD: &str = "gap: 8px; padding: 12px; min-width: 150px; flex-grow: 1; flex-basis: 0px; align-items: flex-start; \
+pub(crate) const CARD: &str = "gap: 8px; padding: 12px; min-width: 150px; flex-grow: 1; flex-basis: 0px; align-items: flex-start; \
                     border: 1px solid system:separator; border-radius: 8px; box-sizing: border-box;";
 
 /// A row of cards that wraps.

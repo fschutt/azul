@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_dashboard",
-    "description": "The Overview of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs (the server mail1, the domain, the mailboxes, the team), signed in. The sidebar is the navigation: every section with its sub pages under it, all shown, and the account at its foot with the settings and Sign out. The window has no tabs. The Overview guides: Set up your first ..., one entry per thing that is not there yet, each starts its flow, and a card per section with one fact and Open.",
+    "description": "The Overview of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs (the server mail1, the domain, the mailboxes, the team), signed in. The sidebar is the navigation: every section with its sub pages under it, all shown, and the account at its foot with the settings and Sign out. The window has no tabs. The Overview guides: Set up your first ... (a runner, a domain, a mailbox, a team, a page, a database), one entry per thing that is not there yet, each starts its flow, and a card per section with one fact and Open.",
     "only_on": [
       "linux",
       "windows",
@@ -77,7 +77,15 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-guide-server"
+        "selector": "#workspace-guide-runner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-database-start"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-databases"
       },
       {
         "op": "assert_exists",
@@ -97,7 +105,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "domain mailbox team page"
+        "equals": "domain mailbox team page database"
       },
       {
         "op": "azworkspace_state"
@@ -117,7 +125,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The start of a workspace: the mail server is added, and the guide lists what is left, first the domain"
+        "text": "SHOT The start of a workspace: the first server is added (a server is a runner), and the guide lists what is left, first the domain"
       },
       {
         "op": "take_screenshot"
@@ -181,7 +189,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "page"
+        "equals": "page database"
       },
       {
         "op": "azworkspace_state"
@@ -193,7 +201,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, the first page is the step left; every page is in the sidebar, the account at its foot"
+        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, the first page and the first database are the steps left; every page is in the sidebar, the account at its foot"
       },
       {
         "op": "take_screenshot"

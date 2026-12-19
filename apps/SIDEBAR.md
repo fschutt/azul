@@ -98,7 +98,7 @@ had to cover.
 
 | App | Sections and rows | Tools | Status slot | Other |
 | --- | --- | --- | --- | --- |
-| AzWorkspace | One tree: 9 sections, every view under its section, all shown; a state glyph on a section that needs a look | none | Badge: things to look at | User area: short key id, settings, Sign out. No tabs. |
+| AzWorkspace | One tree: 10 sections (Overview, Servers, Domains, Mail, People, Runners, Pages, Databases, Updates, Settings), every view under its section, all shown; a state glyph on a section that needs a look | none | Badge: things to look at | User area: short key id, settings, Sign out. No tabs. |
 | AzMail | A folding section per account; a folder tree with unread counts | 4, with state | Sync pie, unread badge | Help |
 | AzChat | Requests, channels, direct messages (folding), unread counts | 2 | Backup badge, unread badge | Help |
 | AzContacts | 2 folding sections with counts | 4, with state | Duplicates badge | |

@@ -34,7 +34,7 @@ pub(crate) enum Act {
     Open(Section),
     /// Opens a sub page of the sidebar: the view of a section, by its number.
     OpenView(Section, usize),
-    /// Starts a flow of the Overview's guide ("Set up your first server").
+    /// Starts a flow of the Overview's guide ("Set up your first runner").
     Start(crate::ws_guide::Step),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
@@ -142,6 +142,8 @@ pub(crate) enum Act {
     Programs(crate::ws_programs::ProgramsAct),
     /// A button of the Networks tab and its sheets.
     Networks(crate::ws_networks::NetworksAct),
+    /// A button of the Databases section.
+    Databases(crate::ws_databases::DatabasesAct),
     /// A button of the calls to the machines that serve a page.
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
@@ -584,7 +586,15 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             show_view(ws, index);
             match step {
                 crate::ws_guide::Step::Key => ws.sheet = Sheet::Key,
-                crate::ws_guide::Step::Server => open_server_form(ws),
+                // a runner is a server: the form of a server, with the builds as its use
+                crate::ws_guide::Step::Runner => {
+                    ws.drafts.server_role = Some(ServerRole::Runner);
+                    open_server_form(ws);
+                }
+                crate::ws_guide::Step::Database => {
+                    let form = crate::ws_databases::DatabasesAct::Sheet(crate::ws_databases::DatabaseSheet::Add);
+                    crate::ws_host_databases::reduce(ws, form, &mut out);
+                }
                 _ => {}
             }
             out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
@@ -627,6 +637,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
+        Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
@@ -992,6 +1003,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
         Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
+        Field::Databases(_) => Some(Act::Databases(crate::ws_databases::DatabasesAct::Enter)),
         _ => None,
     };
     match act {

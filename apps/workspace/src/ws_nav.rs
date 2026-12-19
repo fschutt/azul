@@ -17,6 +17,7 @@ pub(crate) enum Section {
     People,
     Runners,
     Pages,
+    Databases,
     Updates,
     Settings,
 }
@@ -56,6 +57,8 @@ pub(crate) enum View {
     Pages,
     PagesVms,
     Links,
+    /// The databases a provider hosts and the workspace is connected to.
+    Databases,
     /// The dashboards of the history (every section that has numbers has one).
     Graphs,
     /// What fires, what is silenced, the rules and the history of the alerts.
@@ -77,7 +80,7 @@ pub(crate) struct SectionDef {
 }
 
 /// How many sections the sidebar has.
-pub(crate) const SECTION_COUNT: usize = 9;
+pub(crate) const SECTION_COUNT: usize = 10;
 
 /// The sections, in the order of the sidebar.
 pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
@@ -131,6 +134,13 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Pages, View::PagesVms, View::Links],
     },
     SectionDef {
+        section: Section::Databases,
+        name: "azworkspace-section-databases",
+        icon: "storage",
+        id: "workspace-nav-databases",
+        views: &[View::Databases],
+    },
+    SectionDef {
         section: Section::Updates,
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
@@ -172,6 +182,7 @@ impl Section {
             Section::People => "people",
             Section::Runners => "runners",
             Section::Pages => "pages",
+            Section::Databases => "databases",
             Section::Updates => "updates",
             Section::Settings => "settings",
         }
@@ -224,6 +235,7 @@ impl View {
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
+            View::Databases => "azworkspace-view-databases",
             View::Graphs => "azworkspace-view-graphs",
             View::Alerts => "azworkspace-view-alerts",
             View::Networks => "azworkspace-view-networks",

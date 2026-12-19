@@ -3509,3 +3509,25 @@ azworkspace-tile-pages = { $count ->
     [one] One page
    *[other] { $count } pages
 }
+
+## The nouns of hosting: runners, pages, databases
+
+azworkspace-guide-runner = Set up your first runner
+azworkspace-guide-database = Set up your first database
+azworkspace-section-databases = Databases
+azworkspace-view-databases = Databases
+azworkspace-databases-add = Add database
+azworkspace-databases-remove = Remove database
+azworkspace-databases-remove-ask = Remove { $name }? The database stays at its provider.
+azworkspace-databases-name = Name
+azworkspace-databases-name-ph = Blog
+azworkspace-databases-address = Address
+azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-not-allowed = Only admins and owners of the workspace may change the databases.
+azworkspace-databases-name-empty = Enter a name for the database.
+azworkspace-databases-name-long = A name has at most { $max } characters.
+azworkspace-databases-exists = A database called { $name } is there already.
+azworkspace-databases-address-empty = Enter the address of the database.
+azworkspace-databases-address-invalid = Enter an address like postgres://db.example.com/blog (postgres, mysql or libsql).
+azworkspace-databases-address-secret = Enter the address without a password or a token.
+azworkspace-databases-limit = There can be at most { $max } databases.

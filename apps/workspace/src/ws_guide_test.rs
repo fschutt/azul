@@ -1,6 +1,6 @@
 use super::*;
 
-const ALL: Has = Has { key: true, server: true, domain: true, mailbox: true, team: true, page: true };
+static ALL: Has = Has { key: true, runner: true, domain: true, mailbox: true, team: true, page: true, database: true };
 
 #[test]
 fn a_new_workspace_is_guided_through_every_step_in_order() {
@@ -10,8 +10,8 @@ fn a_new_workspace_is_guided_through_every_step_in_order() {
 
 #[test]
 fn a_step_that_is_done_drops_away_and_the_others_keep_their_order() {
-    let has = Has { key: true, server: true, mailbox: true, ..Has::default() };
-    assert_eq!(left(&has), [Step::Domain, Step::Team, Step::Page]);
+    let has = Has { key: true, runner: true, mailbox: true, ..Has::default() };
+    assert_eq!(left(&has), [Step::Domain, Step::Team, Step::Page, Step::Database]);
 }
 
 #[test]
@@ -20,10 +20,34 @@ fn the_guide_is_gone_when_nothing_is_left() {
 }
 
 #[test]
-fn a_key_chosen_for_the_server_being_added_is_a_key() {
+fn a_key_chosen_for_the_runner_being_added_is_a_key() {
     let has = Has::of(&Workspace::default(), true);
-    assert!(has.key && !has.server);
-    assert_eq!(left(&has).first(), Some(&Step::Server));
+    assert!(has.key && !has.runner);
+    assert_eq!(left(&has).first(), Some(&Step::Runner));
+}
+
+#[test]
+fn a_server_is_a_runner_and_the_guide_has_no_step_for_a_server() {
+    let workspace = azworkspace_core::admin_model::sample();
+    let has = Has::of(&workspace, false);
+    assert!(has.key && has.runner, "the sample's one server is its first runner");
+    assert!(STEPS.iter().all(|step| step.name() != "server"));
+    assert_eq!(Step::Runner.title(), "azworkspace-guide-runner");
+    assert_eq!(Step::Runner.place(), (Section::Runners, View::Runners));
+}
+
+#[test]
+fn a_database_is_the_last_step_and_a_plugged_in_one_ends_it() {
+    assert_eq!(STEPS.last(), Some(&Step::Database));
+    assert_eq!(Step::Database.title(), "azworkspace-guide-database");
+    assert_eq!(Step::Database.place(), (Section::Databases, View::Databases));
+    let mut workspace = azworkspace_core::admin_model::sample();
+    assert!(left(&Has::of(&workspace, false)).contains(&Step::Database));
+    let limits = azworkspace_core::limits::Limits::default();
+    let owner = workspace.people.first().map(|p| p.address()).unwrap_or_default();
+    let c = azworkspace_core::pages::PagesCtx { actor: &owner, today: 20_833, limits: &limits };
+    assert!(workspace.add_database(&c, "shop", "postgres://db.example.net/shop").is_ok());
+    assert!(!left(&Has::of(&workspace, false)).contains(&Step::Database));
 }
 
 #[test]

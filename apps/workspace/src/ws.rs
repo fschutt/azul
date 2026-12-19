@@ -228,6 +228,8 @@ pub(crate) enum Field {
     Deploy(crate::ws_deploy::DeployField),
     /// A text of the networks (the name of the one being made).
     Networks(crate::ws_networks::NetworkField),
+    /// A text of the databases (the name and the address of the one being added; an address never holds a password).
+    Databases(crate::ws_databases::DatabaseField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
 }
@@ -304,6 +306,8 @@ impl Drafts {
             Field::Deploy(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
+            // the texts of the databases are kept by their screen (`Ws::draft`)
+            Field::Databases(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
             Field::Runners(_) => "",
             // the texts of the pages are kept by their screen (`Ws::draft`)
@@ -352,6 +356,8 @@ impl Drafts {
             Field::Deploy(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
+            // the texts of the databases are kept by their screen (`Ws::keep_draft`)
+            Field::Databases(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
             Field::Runners(_) => return,
             // the texts of the pages are kept by their screen (`Ws::keep_draft`)
@@ -476,6 +482,8 @@ pub(crate) enum Sheet {
     Programs(crate::ws_programs::ProgramSheet),
     /// A network, or a form or a question about one.
     Networks(crate::ws_networks::NetworkSheet),
+    /// The form that adds a database, or the question before one is taken out of the list.
+    Databases(crate::ws_databases::DatabaseSheet),
     /// A call to the machines that serve a page: deploy, roll out, roll back, preview, the links.
     Deploy(crate::ws_deploy::DeploySheet),
     /// A request to join the mesh of the runners, or the question before a machine leaves it.
@@ -638,6 +646,8 @@ pub(crate) struct Ws {
     pub(crate) programs_ui: crate::ws_programs::ProgramsUi,
     /// The network the Networks tab shows.
     pub(crate) networks_ui: crate::ws_networks::NetworksUi,
+    /// What the databases screen holds: the form of the one being added.
+    pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -750,6 +760,7 @@ impl Ws {
             monitor,
             programs_ui: crate::ws_programs::ProgramsUi::default(),
             networks_ui: crate::ws_networks::NetworksUi::default(),
+            databases_ui: crate::ws_databases::DatabasesUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             outbox: Vec::new(),

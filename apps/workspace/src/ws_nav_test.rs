@@ -16,7 +16,7 @@ fn plan(open: (Section, usize), rail: bool) -> Vec<Row> {
 #[test]
 fn every_section_has_a_row_a_place_and_at_least_one_view() {
     assert_eq!(SECTIONS.len(), SECTION_COUNT);
-    assert_eq!(SECTION_COUNT, 9);
+    assert_eq!(SECTION_COUNT, 10);
     for (i, def) in SECTIONS.iter().enumerate() {
         assert_eq!(def.section.index(), i);
         assert_eq!(of_tag(sidebar_rules::page_tag(i, None)), Some((def.section, None)));
@@ -36,8 +36,8 @@ fn a_tag_of_none_or_out_of_range_is_no_section() {
 fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     let rows = plan((Section::Overview, 0), false);
     let views: usize = SECTIONS.iter().map(|def| def.views.len()).sum();
-    // Overview, Servers, Domains, People, Runners and Pages begin with a view of their own name: their row stands for it
-    assert_eq!(rows.len(), SECTION_COUNT + views - 6);
+    // Overview, Servers, Domains, People, Runners, Pages and Databases begin with a view of their own name: their row stands for it
+    assert_eq!(rows.len(), SECTION_COUNT + views - 7);
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
@@ -95,6 +95,16 @@ fn the_networks_of_a_section_have_a_row_while_the_section_has_them() {
 }
 
 #[test]
+fn the_databases_are_one_row_with_no_sub_page() {
+    let rows = plan((Section::Databases, 0), false);
+    let at = rows.iter().position(|row| row.label == "databases").unwrap_or(usize::MAX);
+    assert_eq!(rows.iter().filter(|row| row.label == "databases").count(), 1);
+    assert!(rows[at].selected && rows[at].dom_id == "workspace-nav-databases");
+    assert_eq!(rows[at + 1].label, "updates");
+    assert_eq!(of_tag(rows[at].tag), Some((Section::Databases, None)));
+}
+
+#[test]
 fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(0), View::Servers);
     assert_eq!(Section::Servers.view_at(1), View::Versions);
@@ -117,9 +127,10 @@ fn a_section_that_needs_a_look_says_so_at_the_end_of_its_row() {
 }
 
 #[test]
-fn people_runners_and_pages_have_a_row_each_before_updates() {
+fn people_runners_pages_and_databases_have_a_row_each_before_updates() {
     let names: Vec<&str> = SECTIONS.iter().map(|def| def.section.name()).collect();
-    assert_eq!(names, ["overview", "servers", "domains", "mail", "people", "runners", "pages", "updates", "settings"]);
+    assert_eq!(names, ["overview", "servers", "domains", "mail", "people", "runners", "pages", "databases", "updates", "settings"]);
+    assert_eq!(Section::Databases.views(), &[View::Databases]);
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
     assert_eq!(Section::Runners.views(), &[View::Runners, View::Secrets, View::Agents, View::Compute, View::Stores]);
     assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links]);
