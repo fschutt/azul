@@ -3,6 +3,11 @@
 //! Invariants, each with a test in `ledger_test.rs`:
 //! - ONCE: an event applies once per [`Source`]; the same source again is [`Outcome::Repeat`].
 //!   A refused event leaves the source free, so the same request may succeed after a top-up.
+//!   The sources of the events that move money in or out (deposit, refund, storage day) are
+//!   kept for good in the ledger's state, so their replay is a repeat however late it comes.
+//!   The source of an open hold is kept while the hold is open. The sources of the other
+//!   events are kept in a ring of the latest [`MAX_SEEN`]; a settle or release replayed after
+//!   it names a closed hold and is refused.
 //! - COVERED: the balance always covers the open holds (`balance >= held`).
 //! - BOUNDED: a hold is at most the available balance and what is left of the account's and
 //!   the project's monthly limit; a settled cost is at most its hold.
@@ -10,7 +15,7 @@
 //! - STORAGE: a day of storage is charged in full against the limits; what the balance lacks
 //!   becomes `owed`, and the next deposit pays it first.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use azlin_contract::Currency;
 
@@ -28,7 +33,8 @@ pub const MAX_LIMIT: Micros = Micros(1_000_000_000_000);
 pub const HOLD_FACTOR_KNOWN: u32 = 1500;
 /// The hold factor for a job the cost model has no runs of.
 pub const HOLD_FACTOR_UNKNOWN: u32 = 2000;
-/// The sources the ledger remembers for once-only.
+/// The sources of limit changes, holds, settles and releases the ledger remembers in its ring.
+/// Deposits, refunds and storage days are kept for good, outside of the ring.
 pub const MAX_SEEN: usize = 4096;
 /// The most projects of one account.
 pub const MAX_PROJECTS: usize = 1000;
@@ -81,6 +87,8 @@ pub enum Actor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
     pub id: HoldId,
+    /// The source of the hold event: a replay of it is a repeat while the hold is open.
+    pub source: Source,
     pub job: String,
     pub project: String,
     pub cap: Micros,
@@ -106,6 +114,12 @@ pub enum Event {
 }
 
 impl Event {
+    /// Whether the event moves money in or out of the balance: its source is kept for good.
+    #[must_use]
+    pub fn kept_for_good(&self) -> bool {
+        matches!(self, Event::Deposit { .. } | Event::Refund { .. } | Event::StorageDay { .. })
+    }
+
     #[must_use]
     pub fn source(&self) -> &Source {
         match self {
@@ -244,7 +258,12 @@ pub struct Ledger {
     holds: BTreeMap<HoldId, Hold>,
     next_hold: u64,
     next_seq: u64,
+    /// The ring of the latest sources of limit changes, holds, settles and releases.
     seen: VecDeque<Source>,
+    /// The source of every applied deposit, refund and storage day, for good.
+    kept: BTreeSet<Source>,
+    /// The source of each open hold.
+    open: BTreeMap<Source, HoldId>,
     blocked_since: Option<Day>,
 }
 
@@ -263,6 +282,8 @@ impl Ledger {
             next_hold: 1,
             next_seq: 1,
             seen: VecDeque::new(),
+            kept: BTreeSet::new(),
+            open: BTreeMap::new(),
             blocked_since: Some(today),
         }
     }
@@ -302,16 +323,23 @@ impl Ledger {
         self.holds.values()
     }
 
+    /// Whether `source` applied before: a kept source, an open hold's, or one in the ring.
+    #[must_use]
+    pub fn is_repeat(&self, source: &Source) -> bool {
+        self.kept.contains(source) || self.open.contains_key(source) || self.seen.contains(source)
+    }
+
     /// Apply one event on `today`.
     pub fn apply(&mut self, event: Event, today: Day) -> Outcome {
-        if self.seen.contains(event.source()) {
+        if self.is_repeat(event.source()) {
             return Outcome::Repeat;
         }
         let source = event.source().clone();
+        let for_good = event.kept_for_good();
         let result = match event {
             Event::Deposit { amount, .. } => self.deposit(amount),
             Event::Hold { job, project, estimate, factor, min, .. } => {
-                self.take_hold(job, project, estimate, factor, min, today)
+                self.take_hold(&source, job, project, estimate, factor, min, today)
             }
             Event::Settle { hold, cost, .. } => self.settle(hold, Some(cost), today),
             Event::Release { hold, .. } => self.settle(hold, None, today),
@@ -324,9 +352,13 @@ impl Ledger {
         match result {
             Err(refusal) => Outcome::Refused(refusal),
             Ok(parts) => {
-                self.seen.push_back(source.clone());
-                while self.seen.len() > MAX_SEEN {
-                    self.seen.pop_front();
+                if for_good {
+                    self.kept.insert(source.clone());
+                } else {
+                    self.seen.push_back(source.clone());
+                    while self.seen.len() > MAX_SEEN {
+                        self.seen.pop_front();
+                    }
                 }
                 self.update_blocked(today);
                 let rows = parts
@@ -375,8 +407,10 @@ impl Ledger {
         Micros(self.holds.values().filter(|h| h.project == project).map(|h| h.cap.0).sum())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn take_hold(
         &mut self,
+        source: &Source,
         job: String,
         project: String,
         estimate: Micros,
@@ -419,13 +453,15 @@ impl Ledger {
         self.next_hold += 1;
         self.held = self.held.checked_add(cap).ok_or(Refusal::Overflow)?;
         self.projects.entry(project.clone()).or_insert(spend);
-        self.holds.insert(id, Hold { id, job: job.clone(), project: project.clone(), cap, day: today });
+        self.open.insert(source.clone(), id);
+        self.holds.insert(id, Hold { id, source: source.clone(), job: job.clone(), project: project.clone(), cap, day: today });
         Ok(vec![(RowKind::Hold { hold: id, job, project }, cap)])
     }
 
     /// Settle with a cost, or release in full with `None`.
     fn settle(&mut self, id: HoldId, cost: Option<Micros>, today: Day) -> Result<Vec<(RowKind, Micros)>, Refusal> {
         let hold = self.holds.remove(&id).ok_or(Refusal::UnknownHold { hold: id.0 })?;
+        self.open.remove(&hold.source);
         self.held = self.held.saturating_sub(hold.cap);
         let Some(cost) = cost else {
             return Ok(vec![(RowKind::Release { hold: id }, hold.cap)]);

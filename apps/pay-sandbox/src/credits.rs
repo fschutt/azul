@@ -38,7 +38,6 @@ struct Topup {
     account: String,
     amount: Micros,
     paid: bool,
-    redeemed: bool,
 }
 
 #[derive(Default)]
@@ -166,7 +165,7 @@ impl FakeCredits {
         }
         self.next += 1;
         let id = format!("tu_{}", self.next);
-        self.topups.insert(id.clone(), Topup { account: body.account, amount: Micros(body.amount_micros), paid: false, redeemed: false });
+        self.topups.insert(id.clone(), Topup { account: body.account, amount: Micros(body.amount_micros), paid: false });
         self.topup_state(&id, base)
     }
 
@@ -209,14 +208,11 @@ impl FakeCredits {
         if !t.paid || t.account != body.account {
             return bad("the code is unknown");
         }
-        let amount = t.amount;
-        if !t.redeemed {
-            if let Err(r) = self.apply(&body.account, Event::Deposit { source: Source(format!("redeem-{id}")), amount }, today) {
-                return r;
-            }
-            if let Some(t) = self.topups.get_mut(&id) {
-                t.redeemed = true;
-            }
+        // The ledger keeps the source of every deposit for good: a code redeemed again, however
+        // late, is a repeat and answers the same status.
+        let deposit = Event::Deposit { source: Source(format!("redeem-{id}")), amount: t.amount };
+        if let Err(r) = self.apply(&body.account, deposit, today) {
+            return r;
         }
         Response::json(200, json!(self.status(&body.account, today)))
     }

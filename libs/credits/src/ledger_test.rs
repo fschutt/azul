@@ -299,15 +299,83 @@ fn names_are_checked_and_projects_are_capped() {
     assert_eq!(r, Refusal::Full { what: "projects", max: MAX_PROJECTS });
 }
 
+/// `n` applied events that the ring remembers: holds and their releases, in turn, with
+/// sources that start with `tag`.
+fn churn(l: &mut Ledger, tag: &str, n: usize) {
+    let mut open = None;
+    for i in 0..n {
+        match open.take() {
+            None => open = Some(hold_id(&applied(hold(l, &format!("{tag}{i}"), "azul", 1_000)))),
+            Some(id) => {
+                applied(l.apply(Event::Release { source: src(&format!("{tag}{i}")), hold: id }, DAY));
+            }
+        }
+    }
+}
+
 #[test]
 fn the_seen_ring_is_bounded() {
-    let mut l = Ledger::new(usd(), DAY);
+    let mut l = funded(10);
     for i in 0..(MAX_SEEN + 10) {
-        applied(l.apply(Event::Deposit { source: src(&format!("d{i}")), amount: Micros(1) }, DAY));
+        let lower = Limit { monthly: DEFAULT_LIMIT, on: true };
+        applied(l.apply(Event::SetLimit { source: src(&format!("l{i}")), scope: Scope::Account, limit: lower, by: Actor::Grant }, DAY));
     }
     assert_eq!(l.seen.len(), MAX_SEEN);
-    // The oldest left the ring: it applies again (the server's once-only table is the first line).
-    assert!(matches!(l.apply(Event::Deposit { source: src("d0"), amount: Micros(1) }, DAY), Outcome::Applied(_)));
+    // The deposit is kept outside of the ring.
+    assert_eq!(l.kept.len(), 1);
+}
+
+#[test]
+fn once_a_deposit_replayed_after_5000_other_events_is_a_repeat() {
+    let mut l = funded(10);
+    applied(l.apply(Event::Deposit { source: src("redeem-X"), amount: units(5) }, DAY));
+    churn(&mut l, "c", 5000);
+    assert_eq!(l.balance(), units(15));
+    assert_eq!(l.apply(Event::Deposit { source: src("redeem-X"), amount: units(5) }, DAY), Outcome::Repeat);
+    assert_eq!(l.apply(Event::Deposit { source: src("dep"), amount: units(10) }, DAY), Outcome::Repeat);
+    assert_eq!(l.balance(), units(15));
+}
+
+#[test]
+fn once_a_refund_replayed_after_5000_other_events_is_a_repeat() {
+    let mut l = funded(10);
+    applied(l.apply(Event::Refund { source: src("f1"), amount: units(3) }, DAY));
+    churn(&mut l, "c", 5000);
+    assert_eq!(l.apply(Event::Refund { source: src("f1"), amount: units(3) }, DAY), Outcome::Repeat);
+    assert_eq!(l.balance(), units(7));
+}
+
+#[test]
+fn once_a_storage_day_replayed_after_5000_other_events_is_a_repeat() {
+    let mut l = funded(10);
+    let day = || Event::StorageDay { source: src("cache-2026-12-19"), namespace: "cache".into(), project: "azul".into(), cost: Micros(90_000) };
+    applied(l.apply(day(), DAY));
+    churn(&mut l, "c", 5000);
+    assert_eq!(l.apply(day(), DAY), Outcome::Repeat);
+    assert_eq!(l.balance(), Micros(9_910_000));
+}
+
+#[test]
+fn once_an_open_hold_replayed_after_5000_other_events_is_a_repeat() {
+    let mut l = funded(10);
+    let id = hold_id(&applied(hold(&mut l, "long", "azul", 100_000)));
+    churn(&mut l, "c", 5000);
+    assert_eq!(hold(&mut l, "long", "azul", 100_000), Outcome::Repeat);
+    assert_eq!(l.held(), Micros(150_000));
+    // Once settled, a late replay of its settle names a closed hold and moves nothing.
+    applied(l.apply(Event::Settle { source: src("s-long"), hold: id, cost: Micros(10_000) }, DAY));
+    churn(&mut l, "d", 5000);
+    assert_eq!(refused(l.apply(Event::Settle { source: src("s-long"), hold: id, cost: Micros(10_000) }, DAY)), Refusal::UnknownHold { hold: id.0 });
+    assert_eq!(l.balance(), Micros(9_990_000));
+    assert!(l.open.is_empty());
+}
+
+#[test]
+fn once_a_refused_deposit_leaves_its_source_free() {
+    let mut l = funded(10);
+    let big = Event::Deposit { source: src("big"), amount: Micros(u64::MAX) };
+    assert_eq!(refused(l.apply(big, DAY)), Refusal::Overflow);
+    assert!(!l.is_repeat(&src("big")));
 }
 
 #[test]

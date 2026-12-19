@@ -63,6 +63,24 @@ fn a_paid_top_up_redeems_once_into_the_balance() {
 }
 
 #[test]
+fn a_code_redeemed_again_after_5000_ledger_events_answers_the_same_balance() {
+    let mut fake = FakeCredits::default();
+    top_up(&mut fake, 20_000_000);
+    let id = fake.topups.keys().next().expect("topup").clone();
+    let redeem = json!({"account": "net1", "code": format!("AZKT-{id}")});
+    // 2500 charged runs: a hold and a settle each, 1 micro-unit a run
+    for i in 0..2500 {
+        let (code, s) = send(&mut fake, "POST", "/_dev/charge", json!({"account": "net1", "project": "azul", "job": format!("j{i}"), "cost_micros": 1}), None);
+        assert_eq!(code, 200, "{s}");
+    }
+    let (_, before) = send(&mut fake, "GET", "/v1/credits/status?account=net1", Value::Null, None);
+    assert_eq!(before["balance_micros"], 20_000_000 - 2500);
+    let (code, after) = send(&mut fake, "POST", "/v1/credits/redeem", redeem, Some("d1"));
+    assert_eq!(code, 200, "{after}");
+    assert_eq!(after, before);
+}
+
+#[test]
 fn the_pay_page_is_marked_test() {
     let mut fake = FakeCredits::default();
     let (_, t) = send(&mut fake, "POST", "/v1/credits/topup", json!({"account": "net1", "amount_micros": 5_000_000}), Some("d1"));
