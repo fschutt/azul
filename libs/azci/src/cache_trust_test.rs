@@ -665,11 +665,12 @@ fn save_signs_the_entry_with_the_key_of_the_machine_and_a_reader_in_the_pool_acc
 
 #[test]
 fn the_quorum_comes_from_the_environment_inside_its_limits() {
-    assert_eq!(quorum_from(None), 1);
-    assert_eq!(quorum_from(Some("2")), 2);
-    assert_eq!(quorum_from(Some("0")), 1);
-    assert_eq!(quorum_from(Some("500")), MOST_QUORUM);
-    assert_eq!(quorum_from(Some("many")), 1);
+    assert_eq!(quorum_from(None), None);
+    assert_eq!(quorum_from(Some("  ")), None);
+    assert_eq!(quorum_from(Some("2")), Some(2));
+    assert_eq!(quorum_from(Some("0")), Some(1));
+    assert_eq!(quorum_from(Some("500")), Some(MOST_QUORUM));
+    assert_eq!(quorum_from(Some("many")), Some(1));
     let get = |name: &str| (name == "AZCI_POOL_QUORUM").then(|| "3".to_string());
     assert_eq!(Trust::from_get(&get, Path::new("/nowhere")).quorum(), 3);
 }
@@ -738,4 +739,56 @@ fn a_pool_list_file_that_is_there_counts_as_set() {
     assert!(!trust.pool_is_set());
     fs::write(dir.join("pool-list"), "a pool list").unwrap();
     assert!(Trust::from_get(&get, &dir).pool_is_set());
+}
+
+#[test]
+fn the_quorum_is_two_when_the_pool_list_names_signers_on_two_hosts_and_the_variable_wins() {
+    let (a, b) = (Signing::generate().unwrap(), Signing::generate().unwrap());
+    let none = |_: &str| None;
+    let trust = Trust::from_get(&none, Path::new("/nowhere"));
+    let alone = Pool::new(1, 100, &[a.verify_keys()]);
+    let two = Pool::new(1, 100, &[a.verify_keys(), b.verify_keys()]);
+    let one_host = Pool::with_hosts(1, 100, &[(a.verify_keys(), Some("vps1")), (b.verify_keys(), Some("vps1"))]);
+    let two_hosts = Pool::with_hosts(1, 100, &[(a.verify_keys(), Some("vps1")), (b.verify_keys(), Some("vps2"))]);
+    assert_eq!([&alone, &two, &one_host, &two_hosts].map(|p| trust.quorum_for(p)), [1, 2, 1, 2]);
+    // a signer without a host is a host of its own
+    let mixed = Pool::with_hosts(1, 100, &[(a.verify_keys(), Some("vps1")), (b.verify_keys(), None)]);
+    assert_eq!(mixed.groups(), 2);
+    let named = |name: &str| (name == "AZCI_POOL_QUORUM").then(|| "1".to_string());
+    assert_eq!(Trust::from_get(&named, Path::new("/nowhere")).quorum_for(&two_hosts), 1);
+}
+
+#[test]
+fn two_signers_of_one_host_count_once_and_signers_of_two_hosts_count_twice() {
+    let w = world("quorum-hosts", 2);
+    let (a, b) = (w.signed_by(&w.writers[0]), w.signed_by(&w.writers[1]));
+    let keys = [w.writers[0].verify_keys(), w.writers[1].verify_keys()];
+    let same = Pool::with_hosts(1, 100, &[(keys[0].clone(), Some("vps1")), (keys[1].clone(), Some("vps1"))]);
+    let apart = Pool::with_hosts(1, 100, &[(keys[0].clone(), Some("vps1")), (keys[1].clone(), Some("vps2"))]);
+    let one_host = w.chain("hosts-same", w.internet("hosts-same", vec![a.clone(), b.clone()], false), same, 2);
+    let why = one_host.find(&w.key, POOL_SCOPE).unwrap_err();
+    assert!(why.contains("check quorum") && why.contains("1 of 2"), "{why}");
+    no_file_written(&one_host);
+    let two_hosts = w.chain("hosts-apart", w.internet("hosts-apart", vec![a, b], false), apart, 2);
+    assert!(two_hosts.find(&w.key, POOL_SCOPE).unwrap().is_some());
+}
+
+#[test]
+fn a_pool_list_carries_the_host_of_a_signer_and_refuses_a_host_name_that_is_no_name() {
+    let (a, b) = (Signing::generate().unwrap(), Signing::generate().unwrap());
+    let text = pool_list_text_with_hosts(3, 5, &[(a.verify_keys(), Some("vps1".to_string())), (b.verify_keys(), None)]).unwrap();
+    assert_eq!(text.lines().filter(|l| l.contains(" host vps1")).count(), 1);
+    let pool = parse_pool_list_text(text.as_bytes(), 0).unwrap();
+    assert_eq!(pool.group_of(&a.key_id()), "vps1");
+    assert_eq!(pool.group_of(&b.key_id()), b.key_id());
+    assert_eq!(pool.groups(), 2);
+    let plain = pool_list_text(3, 5, &[a.verify_keys()]).unwrap();
+    assert!(!plain.contains(" host "));
+    for bad in ["", "a b", "vps\u{e9}", &"x".repeat(MOST_HOST_BYTES + 1)] {
+        let why = pool_list_text_with_hosts(3, 5, &[(a.verify_keys(), Some(bad.to_string()))]).unwrap_err();
+        assert!(why.contains("host name"), "{why}");
+    }
+    // a line with a fifth field that is no host is refused
+    let broken = text.replace(" host vps1", " rack vps1");
+    assert!(parse_pool_list_text(broken.as_bytes(), 0).unwrap_err().contains("fields"));
 }

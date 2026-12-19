@@ -415,7 +415,7 @@ fn pool_line(config: &Config) -> String {
             pool.issued_s,
             pool.age_note(crate::clock::now_s()).map_or_else(String::new, |note| format!(", {note}")),
             pool.ids().len(),
-            trust.quorum(),
+            trust.quorum_for(&pool),
             pool.ids().join(" ")
         ),
         Err(why) => format!("pool list: {why}"),
@@ -460,10 +460,15 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
         Some((word, rest)) if word == "text" => {
             let mut serial = None;
             let mut issued = crate::clock::now_s();
-            let mut files = Vec::new();
+            let mut files: Vec<(String, Option<String>)> = Vec::new();
+            let mut host: Option<String> = None;
             let mut at = 0;
             while at < rest.len() {
                 match rest[at].as_str() {
+                    "--host" => {
+                        at += 1;
+                        host = Some(rest.get(at).cloned().ok_or("--host needs a name")?);
+                    }
                     "--serial" => {
                         at += 1;
                         serial = Some(rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?);
@@ -472,13 +477,13 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
                         at += 1;
                         issued = rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--issued needs a number of seconds")?;
                     }
-                    file => files.push(file.to_string()),
+                    file => files.push((file.to_string(), host.take())),
                 }
                 at += 1;
             }
             let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
-            let keys: Vec<_> = files.iter().map(|f| public_keys_of(f)).collect::<Result<_, _>>()?;
-            let text = cache_trust::pool_list_text(serial, issued, &keys)?;
+            let keys: Vec<_> = files.iter().map(|(f, host)| public_keys_of(f).map(|k| (k, host.clone()))).collect::<Result<_, _>>()?;
+            let text = cache_trust::pool_list_text_with_hosts(serial, issued, &keys)?;
             io::stdout().write_all(text.as_bytes()).map_err(|e| format!("stdout: {e}"))?;
             Ok(0)
         }

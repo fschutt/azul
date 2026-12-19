@@ -136,10 +136,14 @@ pub static COMMANDS: [Command; 20] = [
     Command {
         name: "pool-list",
         sentence: "Writes the text of a pool list from public key files, and checks a signed pool list.",
-        usages: &["text --serial N KEYFILE1 KEYFILE2", "text --serial N --issued SECONDS KEYFILE1 KEYFILE2", "verify FILE SIG"],
+        usages: &["text --serial N KEYFILE1 KEYFILE2", "text --serial N --issued SECONDS KEYFILE1 KEYFILE2", "text --serial N --host HOST1 KEYFILE1 --host HOST2 KEYFILE2", "verify FILE SIG"],
         positional: (1, 64),
         remote: false,
-        flags: &[flag("--serial", "N", "the number of the list; a higher one replaces a lower one"), flag("--issued", "SECONDS", "the time of issue in seconds (default: now)")],
+        flags: &[
+            flag("--serial", "N", "the number of the list; a higher one replaces a lower one"),
+            flag("--issued", "SECONDS", "the time of issue in seconds (default: now)"),
+            flag("--host", "NAME", "the host the signer of the next key file runs on; signers of one host count once for the quorum"),
+        ],
         examples: &[("The unsigned text of list number 3 for two machines.", "azci cache pool-list text --serial 3 KEYFILE1 KEYFILE2"), ("Check a list and its signature with the release key of this build.", "azci cache pool-list verify POOLLIST POOLLIST.SIG")],
     },
     Command {

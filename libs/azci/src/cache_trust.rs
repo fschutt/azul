@@ -354,6 +354,9 @@ pub struct Pool {
     pub epoch: u64,
     pub issued_s: u64,
     signers: BTreeMap<String, VerifyKeys>,
+    /// The host a signer runs on, as the release key wrote it into the list (`signer ID SUITE KEYS host NAME`). Signers of one host count once
+    /// for a quorum.
+    hosts: BTreeMap<String, String>,
 }
 
 impl Pool {
@@ -365,7 +368,29 @@ impl Pool {
 
     #[cfg(test)]
     pub fn new(epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Pool {
-        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect() }
+        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect(), hosts: BTreeMap::new() }
+    }
+
+    /// A pool whose signers run on the hosts named (`None`: a host of its own).
+    #[cfg(test)]
+    pub fn with_hosts(epoch: u64, issued_s: u64, signers: &[(VerifyKeys, Option<&str>)]) -> Pool {
+        let mut pool = Pool::new(epoch, issued_s, &signers.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
+        for (keys, host) in signers {
+            if let Some(host) = host {
+                pool.hosts.insert(keys.bundle_id().to_hex(), host.to_string());
+            }
+        }
+        pool
+    }
+
+    /// The group a signer counts in: its host when the list names one, else the signer itself.
+    pub fn group_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.hosts.get(id).map_or(id, String::as_str)
+    }
+
+    /// How many hosts the signers run on (a signer without a host counts as one).
+    pub fn groups(&self) -> usize {
+        self.signers.keys().map(|id| self.group_of(id)).collect::<BTreeSet<_>>().len()
     }
 
     pub fn key(&self, id: &str) -> Option<&VerifyKeys> {
@@ -386,6 +411,20 @@ pub fn pool_first_line() -> String {
 /// line for each signer with the id and the public keys, sorted by id. The person who holds the release key signs the bytes of
 /// the file outside of this program. It holds public keys only.
 pub fn pool_list_text(serial: u64, issued_s: u64, signers: &[VerifyKeys]) -> Result<String, String> {
+    let plain: Vec<(VerifyKeys, Option<String>)> = signers.iter().map(|k| (k.clone(), None)).collect();
+    pool_list_text_with_hosts(serial, issued_s, &plain)
+}
+
+/// The most bytes of the name of a host in a pool list.
+pub const MOST_HOST_BYTES: usize = 64;
+
+/// A host name of a pool list: ASCII letters, digits, `.`, `-` and `_`, at most [`MOST_HOST_BYTES`].
+fn host_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MOST_HOST_BYTES && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// [`pool_list_text`] with the host each signer runs on: signers of one host count once for a quorum.
+pub fn pool_list_text_with_hosts(serial: u64, issued_s: u64, signers: &[(VerifyKeys, Option<String>)]) -> Result<String, String> {
     if serial == 0 {
         return Err("the serial of a pool list starts at 1".to_string());
     }
@@ -396,18 +435,27 @@ pub fn pool_list_text(serial: u64, issued_s: u64, signers: &[VerifyKeys]) -> Res
         return Err(format!("{} signers are more than a pool list holds ({MOST_POOL_SIGNERS})", signers.len()));
     }
     let mut listed: BTreeMap<String, String> = BTreeMap::new();
-    for keys in signers {
+    for (keys, host) in signers {
         let id = keys.bundle_id().to_hex();
+        if let Some(host) = host {
+            if !host_name_ok(host) {
+                return Err(format!("the host name `{}` of the signer {id} is letters, digits, . - _ and at most {MOST_HOST_BYTES} bytes", host.chars().take(20).collect::<String>()));
+            }
+        }
         if keys.suite != SUITE {
             return Err(format!("the signer {id} is of suite {}, a pool list holds suite {} keys", keys.suite.0, SUITE.0));
         }
-        if listed.insert(id.clone(), encode_hex(&keys.to_bytes())).is_some() {
+        let line = match host {
+            Some(host) => format!("{} {} host {host}", SUITE.0, encode_hex(&keys.to_bytes())),
+            None => format!("{} {}", SUITE.0, encode_hex(&keys.to_bytes())),
+        };
+        if listed.insert(id.clone(), line).is_some() {
             return Err(format!("the signer {id} is named twice"));
         }
     }
     let mut text = format!("{}\nnamespace {POOL_SCOPE}\nserial {serial}\nissued {issued_s}\n", pool_first_line());
-    for (id, hex) in &listed {
-        text.push_str(&format!("signer {id} {} {hex}\n", SUITE.0));
+    for (id, line) in &listed {
+        text.push_str(&format!("signer {id} {line}\n"));
     }
     Ok(text)
 }
@@ -462,14 +510,17 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
         return Err(format!("the pool list has serial {serial}, an older one than the {least_serial} that this machine has seen or this build requires"));
     }
     let mut signers = BTreeMap::new();
+    let mut hosts = BTreeMap::new();
     for line in lines {
         if signers.len() >= MOST_POOL_SIGNERS {
             return Err(format!("the pool list names more than {MOST_POOL_SIGNERS} signers"));
         }
         let rest = line.strip_prefix("signer ").ok_or_else(|| format!("the pool list has the line `{}` where a signer belongs", line.chars().take(40).collect::<String>()))?;
         let fields: Vec<&str> = rest.split(' ').collect();
-        let &[id, suite, hex] = fields.as_slice() else {
-            return Err(format!("a signer line of the pool list has {} fields, it has 3", fields.len()));
+        let (id, suite, hex, host) = match fields.as_slice() {
+            &[id, suite, hex] => (id, suite, hex, None),
+            &[id, suite, hex, "host", name] if host_name_ok(name) => (id, suite, hex, Some(name)),
+            other => return Err(format!("a signer line of the pool list has {} fields, it has 3 (or 5 with a host)", other.len())),
         };
         let bytes = Some(hex).filter(|k| k.len() <= MOST_KEY_FILE_BYTES * 2).and_then(decode_hex).ok_or("a signer without keys")?;
         let suite = suite.parse::<u16>().unwrap_or(0);
@@ -480,11 +531,14 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
         if signers.insert(id.to_string(), keys).is_some() {
             return Err(format!("the signer {id} is named twice"));
         }
+        if let Some(host) = host {
+            hosts.insert(id.to_string(), host.to_string());
+        }
     }
     if signers.is_empty() {
         return Err("the pool list names no signer".to_string());
     }
-    Ok(Pool { epoch: serial, issued_s, signers })
+    Ok(Pool { epoch: serial, issued_s, signers, hosts })
 }
 
 /// Checks a text of the release as the release check does (the bytes of the file, its detached signature, the release key, domain
@@ -576,7 +630,8 @@ pub enum Judgement {
 
 /// How to treat entries of an untrusted store, and what this machine signs with.
 pub struct Trust {
-    quorum: usize,
+    /// `AZCI_POOL_QUORUM` when it is set; else the default of [`Trust::quorum_for`].
+    quorum: Option<usize>,
     node_key: Option<PathBuf>,
     pool: PoolSource,
 }
@@ -591,24 +646,24 @@ enum PoolSource {
 impl Default for Trust {
     /// No signing, and no pool: whatever an untrusted store answers is refused.
     fn default() -> Trust {
-        Trust { quorum: 1, node_key: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())) }
+        Trust { quorum: Some(1), node_key: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())) }
     }
 }
 
 /// `AZCI_POOL_QUORUM`: how many signers must agree. At least 1, at most [`MOST_QUORUM`]; a text that is no such number is said
 /// and replaced by 1.
-fn quorum_from(named: Option<&str>) -> usize {
-    let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return 1 };
+fn quorum_from(named: Option<&str>) -> Option<usize> {
+    let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return None };
     match text.parse::<usize>() {
-        Ok(n) if (1..=MOST_QUORUM).contains(&n) => n,
+        Ok(n) if (1..=MOST_QUORUM).contains(&n) => Some(n),
         Ok(n) => {
             let used = n.clamp(1, MOST_QUORUM);
             eprintln!("AzCI: compile cache: AZCI_POOL_QUORUM={text} is outside 1 to {MOST_QUORUM}: {used} is used");
-            used
+            Some(used)
         }
         Err(_) => {
             eprintln!("AzCI: compile cache: AZCI_POOL_QUORUM={text} is no number: 1 is used");
-            1
+            Some(1)
         }
     }
 }
@@ -629,11 +684,18 @@ impl Trust {
     /// For tests: signing from `node_key` (if the file is there), the pool as given.
     #[cfg(test)]
     pub fn new(quorum: usize, node_key: Option<PathBuf>, pool: Result<Pool, String>) -> Trust {
-        Trust { quorum: quorum.clamp(1, MOST_QUORUM), node_key, pool: PoolSource::Fixed(pool) }
+        Trust { quorum: Some(quorum.clamp(1, MOST_QUORUM)), node_key, pool: PoolSource::Fixed(pool) }
     }
 
+    /// The quorum of the environment; 1 when it is not set (see [`Trust::quorum_for`] for the quorum a pool list gets).
     pub fn quorum(&self) -> usize {
-        self.quorum
+        self.quorum.unwrap_or(1)
+    }
+
+    /// How many independent signers must agree for `pool`: `AZCI_POOL_QUORUM` when it is set; else 2 when the list names signers on at
+    /// least two hosts (a signer without a host counts as a host of its own), else 1.
+    pub fn quorum_for(&self, pool: &Pool) -> usize {
+        self.quorum.unwrap_or_else(|| if pool.groups() >= 2 { 2 } else { 1 })
     }
 
     /// Whether a pool list is set: a pool read already, or a pool list file that is there.
@@ -694,10 +756,12 @@ impl Trust {
             bad.bad = true;
             return Judgement::Disagree(bad, line);
         }
-        let signers: BTreeSet<&str> = good.iter().map(|(id, _)| id.as_str()).collect();
-        if signers.len() < self.quorum {
-            let ids: Vec<&str> = signers.iter().copied().collect();
-            let detail = format!("{} of {} signers agree, which is not enough", signers.len(), self.quorum);
+        // signers of one host count once: a host that is taken over signs with every key it holds
+        let signers: BTreeSet<&str> = good.iter().map(|(id, _)| pool.group_of(id)).collect();
+        let quorum = self.quorum_for(&pool);
+        if signers.len() < quorum {
+            let ids: Vec<&str> = good.iter().map(|(id, _)| id.as_str()).collect();
+            let detail = format!("{} of {} signers agree, which is not enough", signers.len(), quorum);
             return Judgement::Refused(Self::refusal("quorum", &ids.join(" and "), &detail));
         }
         // the marks outside the signature were written by whoever kept the document; a judged store gives them their start values,
