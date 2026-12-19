@@ -35,12 +35,13 @@ use azul::{
     menu::{Menu, MenuItem, StringMenuItem},
     prelude::*,
     str::String as AzString,
-    widgets::{
-        Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarState,
-        SidebarSurface,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
-use azul_appkit::l10n::{self, t, t_args, Arg, Phrase, Text};
+use azul_appkit::{
+    l10n::{self, t, t_args, Arg, Phrase, Text},
+    sidebar as kit_sidebar,
+    sidebar_rules as rules,
+};
 use azul_storage::key;
 
 use crate::{
@@ -759,7 +760,7 @@ fn cloud_state(s: &DriveState, index: usize) -> (&'static str, String, usize) {
     }
 }
 
-/// One row of the widget, as data: what [`widget_row`] makes a `SidebarRow` of.
+/// One row of the widget, as data: what [`plan_row`] makes a row of the sidebar's plan from.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowSpec {
     /// The row's name for the events: its place in [`rows`] (the widget hands it back).
@@ -855,36 +856,35 @@ fn takes_drops(row: &Row) -> bool {
     )
 }
 
-/// The widget's section of `spec`.
-fn widget_section(spec: &SectionSpec) -> SidebarSection {
-    let mut section =
-        SidebarSection::create(l10n::label(spec.title)).with_collapsible(spec.open);
-    for row in &spec.rows {
-        section = section.with_row(widget_row(row));
-    }
-    section
+/// The plan's section of `spec`: its title in the window's words, folded open or shut.
+fn plan_section(spec: &SectionSpec) -> rules::Section {
+    rules::Section::folding(
+        l10n::t_label(spec.title),
+        spec.rows.iter().map(plan_row).collect(),
+        spec.open,
+    )
 }
 
-/// The widget's row of `spec`.
-fn widget_row(spec: &RowSpec) -> SidebarRow {
-    let mut row = SidebarRow::create(l10n::label(&spec.label))
-        .with_icon(AzString::from(spec.icon))
-        .with_tag(spec.tag)
-        .with_depth(spec.depth)
-        .with_selected(spec.selected)
-        .with_in_rail(spec.in_rail)
-        .with_dom_id(AzString::from(spec.dom_id.as_str()))
-        .with_accepts_drops(spec.accepts_drops);
-    if let Some(open) = spec.disclosure {
-        row = row.with_disclosure(open);
+/// The plan's row of `spec`: its label in the window's words (a key of the resources, or a
+/// folder's or drive's own name as it is).
+fn plan_row(spec: &RowSpec) -> rules::Row {
+    rules::Row {
+        tag: spec.tag,
+        depth: spec.depth,
+        label: l10n::t_label(&spec.label),
+        icon: spec.icon,
+        badge: spec.badge.clone(),
+        dom_id: spec.dom_id.clone(),
+        disclosure: spec.disclosure,
+        selected: spec.selected,
+        in_rail: spec.in_rail,
+        glyph: spec.status.as_ref().map(|(icon, tip)| rules::Glyph {
+            icon: *icon,
+            tip: tip.clone(),
+        }),
+        accepts_drops: spec.accepts_drops,
+        ..rules::Row::default()
     }
-    if !spec.badge.is_empty() {
-        row = row.with_badge(AzString::from(spec.badge.as_str()));
-    }
-    if let Some((glyph, says)) = &spec.status {
-        row = row.with_status(AzString::from(*glyph), AzString::from(says.as_str()));
-    }
-    row
 }
 
 /// The OS's window controls at the sidebar's top, as far as the window has any at its left (macOS's
@@ -915,21 +915,28 @@ pub(crate) fn sidebar(s: &DriveState, app: &RefAny, frame_width: f32) -> Sidebar
             .map(|(index, slot)| (!slot.is_local()).then(|| cloud_state(s, index)))
             .collect(),
     };
+    // The sources and the help row are the plan's; the status pies (`ui_pies`) and the quick-access
+    // strip (`ui_quick`) come finished from their modules and are added to what the builder returns.
+    let plan = rules::Plan {
+        label: "azdrive-side-sources".to_string(),
+        dom_id: String::new(),
+        sections: sections_of(&rows, &facts).iter().map(plan_section).collect(),
+        tools: Vec::new(),
+        statuses: Vec::new(),
+        help: "azdrive-side-help".to_string(),
+        user: rules::User::default(),
+    };
+    let place = kit_sidebar::Place {
+        state: s.sidebar_state(),
+        form: s.form,
+        surface: SidebarSurface::Theme,
+    };
     let mut sidebar = with_controls(
-        Sidebar::create()
-            .with_state(s.sidebar_state())
-            .with_surface(SidebarSurface::Theme)
-            .with_form(s.form)
-            .with_label(l10n::label("azdrive-side-sources"))
-            .with_help(l10n::label("azdrive-side-help")),
+        kit_sidebar::build(&plan, &place, app, on_sidebar as SidebarOnEventCallbackType),
         s.controls,
     )
     // With the frame's width the column slides between its states instead of jumping.
-    .with_frame_width(frame_width)
-    .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for section in sections_of(&rows, &facts) {
-        sidebar = sidebar.with_section(widget_section(&section));
-    }
+    .with_frame_width(frame_width);
     for status in crate::ui_pies::statuses(s, app) {
         sidebar = sidebar.with_status(status);
     }
@@ -1022,10 +1029,13 @@ fn side_event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: 
         }
         SidebarEventKind::QuickAction => crate::ui_quick::run(info, app, s, event.tag),
         // The rows carry no collaboration icon; a right click is answered apart. The
-        // quick tools stay in the rail, so no group of a tools zone folds.
+        // quick tools stay in the rail, so no group of a tools zone folds. The sidebar has
+        // no user area: its settings and Sign out buttons are never there to press.
         SidebarEventKind::RowCollabToggled
         | SidebarEventKind::RowMenuRequested
-        | SidebarEventKind::ToolGroupToggled => {}
+        | SidebarEventKind::ToolGroupToggled
+        | SidebarEventKind::UserSettingsClicked
+        | SidebarEventKind::UserSignOutClicked => {}
     }
 }
 
