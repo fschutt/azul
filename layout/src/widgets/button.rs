@@ -468,6 +468,19 @@ static BUTTON_ICON_DEFAULT_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
 
+/// The room between a button's icon and its words, in px.
+pub(crate) const ICON_LABEL_GAP_PX: f32 = 6.0;
+
+/// `style` with `gap` (a margin on the words' side) after it.
+fn with_gap(
+    style: CssPropertyWithConditionsVec,
+    gap: CssPropertyWithConditions,
+) -> CssPropertyWithConditionsVec {
+    let mut props = style.as_slice().to_vec();
+    props.push(gap);
+    CssPropertyWithConditionsVec::from_vec(props)
+}
+
 /// The label's style. The centre is the button's own (its container style says it, as a
 /// browser's UA sheet does on `<button>`), so the label inherits it and a `text-align` set on
 /// the button reaches the label; `declares_align` puts it on the label instead, for a
@@ -687,6 +700,29 @@ impl Button {
         self.icon_style.clone().into_option().unwrap_or_else(|| {
             CssPropertyWithConditionsVec::from_const_slice(BUTTON_ICON_DEFAULT_STYLE)
         })
+    }
+
+    /// The leading-icon CSS a theme draws: [`Self::resolved_icon_style`], and when the
+    /// widget's default style meets words beside it, [`ICON_LABEL_GAP_PX`] of room on the
+    /// words' side. A caller's own icon style is taken as it is.
+    #[must_use]
+    pub(crate) fn drawn_icon_style(&self) -> CssPropertyWithConditionsVec {
+        let style = self.resolved_icon_style();
+        if self.icon_style.is_some() || self.label.as_str().is_empty() {
+            return style;
+        }
+        with_gap(style, crate::widgets::themes::decl::px_margin_right(ICON_LABEL_GAP_PX))
+    }
+
+    /// The trailing-icon CSS a theme draws, with the room on its left when words come
+    /// before it; see [`Self::drawn_icon_style`].
+    #[must_use]
+    pub(crate) fn drawn_trailing_icon_style(&self) -> CssPropertyWithConditionsVec {
+        let style = self.resolved_trailing_icon_style();
+        if self.trailing_icon_style.is_some() || self.label.as_str().is_empty() {
+            return style;
+        }
+        with_gap(style, crate::widgets::themes::decl::px_margin_left(ICON_LABEL_GAP_PX))
     }
 
     /// The trailing-icon CSS this button renders with.
@@ -2893,3 +2929,7 @@ mod disabled_and_toggled_tests {
 #[cfg(test)]
 #[path = "button_tooltip_test.rs"]
 mod button_tooltip_test;
+
+#[cfg(test)]
+#[path = "button_icon_gap_test.rs"]
+mod button_icon_gap_test;

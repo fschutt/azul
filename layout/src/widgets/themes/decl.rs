@@ -894,6 +894,12 @@ pub(crate) fn px_margin_right(px: f32) -> CssPropertyWithConditions {
     simple(CssProperty::const_margin_right(LayoutMarginRight::px(px)))
 }
 
+/// `margin-left: <px>px`, fractional.
+#[must_use]
+pub(crate) fn px_margin_left(px: f32) -> CssPropertyWithConditions {
+    simple(CssProperty::const_margin_left(LayoutMarginLeft::px(px)))
+}
+
 /// The tracking `em` adds after the last glyph of a label set at `font_px`,
 /// in px. The text tracks every glyph, the last one too (as Chrome does), so
 /// a tracked label sits that much left of its box's centre unless its box

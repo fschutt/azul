@@ -2047,8 +2047,8 @@ pub fn button(mut btn: Button) -> Dom {
         btn.resolved_label_style()
     };
     let btn_image_style = btn.resolved_image_style();
-    let btn_icon_style = btn.resolved_icon_style();
-    let btn_trailing_icon_style = btn.resolved_trailing_icon_style();
+    let btn_icon_style = btn.drawn_icon_style();
+    let btn_trailing_icon_style = btn.drawn_trailing_icon_style();
 
     let a11y_name_src: String = if btn.label.as_str().is_empty() {
         if has_icon {
