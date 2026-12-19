@@ -1,0 +1,49 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): child stdio.
+
+CMake runs its build tool (cmake --build, try_compile) through libuv's
+uv_spawn.  libuv gives a child a socketpair for each piped stdio stream; in
+the engine this failed with "operation not supported on socket", and no
+build tool started.  Under __wasi__ a pipe takes its place, its ends set
+by the direction of the stream (UV_READABLE_PIPE: the child reads).  A
+stream that is both readable and writable gives UV_ENOTSUP; CMake does not
+use one.  Applies after 0003.
+
+--- a/Utilities/cmlibuv/src/unix/process.c	2026-12-19 03:05:21
++++ b/Utilities/cmlibuv/src/unix/process.c	2026-12-19 03:05:21
+@@ -264,6 +264,28 @@
+     if (container->data.stream->type != UV_NAMED_PIPE)
+       return UV_EINVAL;
+     else {
++#if defined(__wasi__)
++      /* WASIX: a socketpair as child stdio fails with EOPNOTSUPP, so use a
++       * pipe.  fds[0] is the parent's end, fds[1] the child's; a pipe has
++       * one direction, so orient it by who reads.  A stdio that is both
++       * readable and writable is not supported here. */
++      int p[2];
++      (void) i;
++      (void) size;
++      if ((container->flags & UV_READABLE_PIPE) &&
++          (container->flags & UV_WRITABLE_PIPE))
++        return UV_ENOTSUP;
++      ret = uv_pipe(p, 0, 0);
++      if (ret == 0) {
++        if (container->flags & UV_READABLE_PIPE) {
++          fds[0] = p[1]; /* the child reads: the parent writes */
++          fds[1] = p[0];
++        } else {
++          fds[0] = p[0]; /* the child writes: the parent reads */
++          fds[1] = p[1];
++        }
++      }
++#else
+       ret = uv_socketpair(SOCK_STREAM, 0, fds, 0, 0);
+ 
+       if (ret == 0)
+@@ -271,6 +293,7 @@
+           uv__process_stdio_bufsize(fds[i], SO_RCVBUF, size);
+           uv__process_stdio_bufsize(fds[i], SO_SNDBUF, size);
+         }
++#endif
+     }
+ 
+     return ret;
