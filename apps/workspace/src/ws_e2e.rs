@@ -42,13 +42,17 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 252] = [
+pub(crate) static SCENES: [&str; 256] = [
     "overview",
     "servers",
     "server-detail",
     "versions",
     "versions-offline",
     "keys",
+    "ssh-add-server",
+    "ssh-upgraded",
+    "ssh-remove-classical",
+    "ssh-audit",
     "activity",
     "domains",
     "names-connect",
@@ -319,6 +323,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Move(sheet) => crate::ws_move_dns_sheets::name(sheet),
         Sheet::Buy(sheet) => crate::ws_buy::name(sheet),
         Sheet::Secrets(sheet) => crate::ws_secrets::name(sheet),
+        Sheet::Ssh(sheet) => crate::ws_sshkeys::name(sheet),
         Sheet::Programs(_) => "install",
         Sheet::Networks(sheet) => crate::ws_networks::name(sheet),
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
@@ -699,6 +704,53 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             }
             ws.open_section(Section::Servers);
             ws.tab = 2;
+        }
+        "ssh-add-server" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Servers);
+            crate::ws_actions::open_server_form(ws);
+            ws.drafts.server_name = "Build server".to_string();
+            ws.drafts.server_host = "203.0.113.9".to_string();
+            ws.pending_key = Some(made_key());
+            ws.ssh_ui.provider = Some("worldstream".to_string());
+        }
+        "ssh-upgraded" | "ssh-remove-classical" => {
+            reset(ws, admin_model::sample());
+            if let Some(server) = ws.workspace.servers.first_mut() {
+                // the hybrid key is made in memory for the picture: no key store, no file
+                if let Ok(pair) = azworkspace_core::ssh_keys::generate_as("azlin-workspace", azworkspace_core::ssh_keys::strongest_for("OpenSSH_10.6p1")) {
+                    let hybrid = KeyRef {
+                        label: "mail-server-pq".to_string(),
+                        path: String::new(),
+                        algorithm: "ssh-mldsa44-ed25519".to_string(),
+                        public_line: Some(pair.public_line),
+                        fingerprint: Some(pair.fingerprint),
+                        key_id: None,
+                        generated: true,
+                    };
+                    server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&hybrid, "OpenSSH_10.6p1"));
+                    server.key = Some(hybrid);
+                }
+                server.classical_key = Some(made_key());
+                server.openssh = "OpenSSH_10.6p1".to_string();
+            }
+            ws.open_section(Section::Servers);
+            ws.tab = 2;
+            if name == "ssh-remove-classical" {
+                let id = ws.workspace.servers.first().map(|s| s.id.clone()).unwrap_or_default();
+                ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::RemoveClassical { server: id });
+            }
+        }
+        "ssh-audit" => {
+            reset(ws, admin_model::sample());
+            if let Some(server) = ws.workspace.servers.first_mut() {
+                server.key = Some(made_key());
+                server.openssh = "OpenSSH_9.6p1".to_string();
+                server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&made_key(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"));
+            }
+            ws.open_section(Section::Servers);
+            ws.tab = 2;
+            ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
         }
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),

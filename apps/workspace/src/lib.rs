@@ -119,6 +119,8 @@ mod ws_secret_sheets;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
+mod ws_sshkeys;
+mod ws_sshkeys_ui;
 mod ws_settings;
 mod ws_sheet;
 mod ws_sync;

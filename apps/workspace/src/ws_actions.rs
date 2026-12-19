@@ -124,6 +124,8 @@ pub(crate) enum Act {
     Buy(crate::ws_buy::BuyAct),
     /// A button of the Stores tab of the Runners section: the stores and the secrets kept in them.
     Secrets(crate::ws_secrets::SecretsAct),
+    /// The SSH keys: the steps of a company, the audit, the removal of an old key.
+    Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
     /// A button of the Runners section.
@@ -587,6 +589,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Move(act) => crate::ws_move_dns::reduce(ws, act, &mut out),
         Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),
         Act::Secrets(act) => crate::ws_secrets::reduce(ws, act, &mut out),
+        Act::Ssh(act) => crate::ws_sshkeys::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),

@@ -18,6 +18,15 @@ The Servers section on a desktop window (1280 x 800, flora): the list with each 
 3. Keys: the key of the server with its code and the public half to copy
 4. Activity: what was done, the newest first
 
+## workspace_desktop_ssh_keys
+
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the sheet to add a server with the new key, its QR code and where each company takes it; the keys page with the post-quantum key and the old one; the question before the old key is removed; the check of the keys on this computer.
+
+1. Add a server: the new key with its QR code, the companies to pick, the steps for Worldstream and the day they were checked
+2. Keys: the server signs in with a post-quantum key, the old Ed25519 key with Remove the old key
+3. Remove the old key: the question, before the server opens only with the post-quantum key
+4. Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do
+
 ## workspace_desktop_versions
 
 The Versions tab of the servers on a desktop window (1280 x 800, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.
@@ -324,6 +333,14 @@ The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list 
 2. One server: what is set up on it and how it is, with Check now and Remove from the list
 3. Keys: the key of the server with its code and the public half to copy
 4. Activity: what was done, the newest first
+
+## workspace_phone_ssh_keys
+
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the sheet to add a server with the new key, its QR code and where each company takes it; the keys page with the post-quantum key and the old one; the question before the old key is removed.
+
+1. Add a server: the new key with its QR code, the companies to pick, the steps for Worldstream and the day they were checked
+2. Keys: the server signs in with a post-quantum key, the old Ed25519 key with Remove the old key
+3. Remove the old key: the question, before the server opens only with the post-quantum key
 
 ## workspace_phone_versions
 

@@ -136,6 +136,8 @@ pub(crate) enum WsJob {
     Programs(Box<crate::ws_programs::Job>),
     /// Calls to the machines that serve the pages: deploy, rollout, preview, the look.
     Pages(Box<crate::ws_deploy::Job>),
+    /// The work of the SSH keys: the audit, the move to the hybrid key, the removal of an old key.
+    Ssh(Box<crate::ws_sshkeys::SshJob>),
     /// Calls to the mesh of the runners: the look, accept, refuse, ask, update, remove.
     Mesh(Box<crate::ws_mesh::Job>),
     /// Look at the steps of the install on the server, change nothing.
@@ -184,6 +186,7 @@ impl WsJob {
             WsJob::Programs(_) => "programs",
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
+            WsJob::Ssh(_) => "ssh-keys",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -270,6 +273,7 @@ pub(crate) enum WsResult {
     Pages(Box<crate::ws_deploy::Answer>),
     /// What the mesh of the runners answered.
     Mesh(Box<crate::ws_mesh::Answer>),
+    Ssh(Box<crate::ws_sshkeys::SshAnswer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -684,6 +688,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
+        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -952,6 +957,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
         WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),
+        WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()
@@ -995,6 +1001,10 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                         entry.ipv4 = Some(found.report.ipv4.clone());
                     }
                     entry.checks = found.checks;
+                    // the line of the sign-in key, and the move to the hybrid key where the server takes it
+                    let mut next = Next::save();
+                    next.jobs.extend(crate::ws_sshkeys::after_look(ws, &server, &found.report.openssh));
+                    return next;
                 }
                 Err(words) => entry.checks = vec![Check::new("connect", Level::Fail, words)],
             }

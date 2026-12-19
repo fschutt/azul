@@ -228,7 +228,12 @@ fn keys(ws: &Ws, app: &RefAny) -> Dom {
             rows.push(code(public));
             rows.push(controls(vec![button(app, "azworkspace-key-copy", &format!("workspace-key-copy-{}", server.id), Act::CopyText(public.clone()))]));
         }
+        rows.extend(crate::ws_sshkeys_ui::classical_rows(app, server));
         children.push(card(&format!("workspace-key-{}", server.id), rows));
+    }
+    // a phone has no folder of SSH keys to look at
+    if !ws.phone {
+        children.push(crate::ws_sshkeys_ui::audit_card(ws, app));
     }
     frame_page("workspace-page-keys", children)
 }
@@ -275,6 +280,7 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
                     rows.push(code(line));
                     rows.push(controls(vec![button(app, "azworkspace-key-copy", "workspace-key-copy", Act::CopyText(line.clone()))]));
                     rows.push(muted(&t("azworkspace-server-key-put")));
+                    rows.push(crate::ws_sshkeys_ui::paste_help(ws, app, line));
                 }
                 _ => {
                     rows.push(muted(&t_args(
@@ -374,6 +380,7 @@ pub(crate) fn host_key(app: &RefAny, host: &str, fingerprint: &str, changed: boo
         rows.push(plain(&t_args("azworkspace-hostkey-ask", &[("host", Arg::from(host))])));
         rows.push(code(fingerprint));
         rows.push(muted(&t("azworkspace-hostkey-note")));
+        rows.push(muted(&t("azworkspace-hostkey-where")));
         rows.push(controls(vec![
             primary(app, "azworkspace-hostkey-yes", "workspace-hostkey-yes", Act::ConfirmHostKey),
             button(app, "azworkspace-hostkey-no", "workspace-hostkey-no", Act::RefuseHostKey),
