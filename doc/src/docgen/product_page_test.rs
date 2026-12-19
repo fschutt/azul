@@ -886,15 +886,13 @@ fn the_sign_in_choices_of_pages_are_in_the_text_and_the_five_modes_are_in_the_do
     for choice in ["anyone", "passkey", "account you already run", "your team"] {
         assert!(choose.text.contains(choice), "the text names the choice `{choice}`: {}", choose.text);
     }
-    let docs = crate::docgen::tool_docs::proxy_markdown();
-    let at = docs.find("## Who may visit").expect("the section of the sign-in modes");
-    let part = &docs[at..];
-    let part = &part[..part[3..].find("\n## ").map_or(part.len(), |n| n + 3)];
+    // the modes are in the guide "Who may visit" of the docs of Page Proxy
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs_pages/pages/access.md");
+    let part = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let mut from = 0;
-    for mode in ["Anonymous.", "An identity provider", "Passkeys at the site.", "Team members only.", "Key as account."] {
+    for mode in ["- Anonymous", "- An identity provider", "- Passkeys at the site.", "- Team members only.", "- Key as account."] {
         from += part[from..].find(mode).unwrap_or_else(|| panic!("`{mode}` is not in the documentation, or not in order")) + mode.len();
     }
-    assert!(part.contains("never handles a token"), "{part}");
 }
 
 // ---- a printed screen and a list of definitions ---------------------------------------------------

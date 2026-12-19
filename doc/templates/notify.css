@@ -125,6 +125,7 @@
 }
 
 /* ---- the inline form of a blog post, and the form page ---- */
+.fl-notify-lead { margin: 0 0 16px; }
 .fl-notify-inline {
     box-sizing: border-box;
     max-width: 30rem;

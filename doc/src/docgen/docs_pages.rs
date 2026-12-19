@@ -92,7 +92,7 @@ pub fn read(project_root: &Path) -> Result<Vec<SubPage>, String> {
                 None => (stem, None),
             };
             if !is_slug(slug) || lang.as_deref().is_some_and(|l| !is_slug(l)) {
-                return Err(format!("{}/{name}: the name is `<slug>.md` or `<slug>.<language>.md`, in lower-case letters, digits and `-`", dir.display()));
+                return Err(format!("{}/{name}: bad file name, want SLUG.md or SLUG.LANG.md", dir.display()));
             }
             let markdown = std::fs::read_to_string(dir.join(&name)).map_err(|e| format!("{}/{name}: {e}", dir.display()))?;
             out.push(SubPage { folder: family.folder.to_string(), slug: slug.to_string(), lang, markdown });
