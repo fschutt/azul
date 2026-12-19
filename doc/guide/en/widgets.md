@@ -279,5 +279,5 @@ use azul::prelude::*;
 
 let dom = Button::create("Save".into())
     .dom()
-    .with_css("min-width: 120px;".into());
+    .with_css("min-width: 120px;");
 ```

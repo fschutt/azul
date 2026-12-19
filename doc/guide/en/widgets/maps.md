@@ -31,11 +31,7 @@ default-search-keys:
 
 ## Introduction
 
-[`MapWidget`](https://azul.rs/ui/widgets/#w-MapWidget) is a slippy-map widget: a Web-Mercator tile grid you can pan and
-zoom, with hooks for tap-to-pin and viewport changes, and projection helpers to
-place your own markers. The Maps app in `apps/maps` is built on it. Like the other
-widgets it owns its state in a `RefAny` dataset that survives relayout via a
-merge callback - you just `create` it, configure it, and call `.dom()`.
+[`MapWidget`](https://azul.rs/ui/widgets/#w-MapWidget) is a Web-Mercator tile map widget supporting panning, zoom, tap-to-pin and viewport callbacks, and screen/lat-lon projection helpers (used by `apps/maps`). It stores internal tile and gesture state in a `RefAny` dataset preserved across relayouts by a merge callback.
 
 ## Creating a map
 
@@ -53,21 +49,14 @@ let map = MapWidget::create(MapTileLayer::create())
     .dom();
 ```
 
-`MapTileLayer` configures the tile source (and attribution). The widget computes
-the visible XYZ tile grid from the viewport and renders one GPU-translated tile
-div per tile. **Pan (drag) and pinch-zoom are handled by the widget itself** -
-no wiring needed.
+`MapTileLayer` configures the tile source and attribution. `MapWidget` computes the visible XYZ tile grid and handles drag pan and pinch zoom directly.
 
 ## Hooks: observing taps and the viewport
 
-Two backreference-DI hooks (see [architecture](../architecture.md)) let your app
-react without globals - the callback receives the data and writes back to *your*
-state:
+Event callbacks receive your `RefAny` state (see [architecture](../architecture.md)):
 
-- `with_on_pin_tap(data, cb)` - fires when the user taps the map (a press +
-  release with no drag), with the tapped [`MapLatLon`].
-- `with_on_viewport_changed(data, cb)` - fires on pan/zoom, with the new
-  [`MapViewport`] (persist it, sync a minimap, etc.).
+- `with_on_pin_tap(data, cb)`: fires on non-drag tap with the tapped [`MapLatLon`].
+- `with_on_viewport_changed(data, cb)`: fires on pan/zoom with the updated [`MapViewport`].
 
 ```rust
 use azul::dom::MapPinTapCallback;
@@ -112,16 +101,7 @@ to render dropped pins + a coordinate readout.
 
 ## Sharing connections and threads
 
-By default each tile opens its own connection and downloads on its own thread.
-That is fine for a map shown now and then. An app that keeps a map open, or
-shows several, can give the maps a shared `HttpClient` (open connections to the
-tile server are reused instead of a TLS handshake per tile) and a shared
-`ThreadPool` (a fixed number of download threads).
-
-That is configuration, so it does not belong in `layout()`. Create the pools
-once with your app state, and hand them to the map in its `on_mount` hook. The
-hook runs when the map enters the tree, receives the map's current `MapSetup`
-and returns the one to use:
+By default, each map opens connections and worker threads independently. For persistent or multi-pane maps, share an `HttpClient` and `ThreadPool` created alongside app state by configuring `MapSetup` in `on_mount`:
 
 ```rust
 use azul::dom::MapMountCallback;
