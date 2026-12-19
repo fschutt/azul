@@ -1,0 +1,12 @@
+--- a/lib/std/syncio.nim
++++ b/lib/std/syncio.nim
+@@ -292,7 +292,8 @@
+   from std/posix import Stat, S_ISDIR, fstat
+ 
+ const SupportIoctlInheritCtl = (defined(linux) or defined(bsd)) and
+-                              not defined(nimscript)
++                              not defined(nimscript) and not defined(wasm32)
++  # wasm32 (WASIX): sys/ioctl.h has no FIOCLEX/FIONCLEX; the fcntl branch is used
+ when SupportIoctlInheritCtl:
+   var
+     FIOCLEX {.importc, header: "<sys/ioctl.h>".}: cint
