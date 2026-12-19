@@ -1,0 +1,255 @@
+From 351340c9c2eedaa1b29ff1fafcc2871068b1071c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 14:28:43 +0100
+Subject: [PATCH] statvfs, statfs: report a pseudo file system instead of
+ failing
+
+statvfs and fstatvfs failed with ENOTSUP and statfs and fstatfs with
+ENOSYS, so programs that read file system statistics stopped: coreutils
+stat -f and df, and every name-length check. WASIX has no call for these
+numbers, so all four now check the path or descriptor as stat and fstat do
+and report what Linux reports for a pseudo file system: 4096-byte blocks,
+0 blocks and 0 inodes (no size is known, so none is claimed), names of up
+to NAME_MAX bytes, and the device of the file as the file system id.
+statfs and fstatfs take them from statvfs and report the file system type
+0x57415358 ("WASX").
+
+Test: test/wasix/c_statfs_statvfs; c_enosys_stubs no longer expects
+ENOSYS from statfs and fstatfs.
+---
+ .../cloudlibc/src/libc/sys/stat/statvfs.c     | 32 ++++++++--
+ libc-bottom-half/sources/statfs.c             | 45 ++++++++++----
+ test/wasix/c_enosys_stubs/main.c              |  7 +--
+ test/wasix/c_statfs_statvfs/CMakeLists.txt    |  4 ++
+ test/wasix/c_statfs_statvfs/main.c            | 59 +++++++++++++++++++
+ test/wasix/c_statfs_statvfs/test.sh           | 12 ++++
+ 6 files changed, 137 insertions(+), 22 deletions(-)
+ create mode 100644 test/wasix/c_statfs_statvfs/CMakeLists.txt
+ create mode 100644 test/wasix/c_statfs_statvfs/main.c
+ create mode 100755 test/wasix/c_statfs_statvfs/test.sh
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c
+index 563f065..3b31b5a 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/statvfs.c
+@@ -1,14 +1,36 @@
++// WASIX has no call that reports file system statistics. statvfs and
++// fstatvfs check the path or descriptor as stat and fstat do, then report
++// what Linux reports for a pseudo file system: 4096-byte blocks, 0 blocks
++// and 0 inodes (no size is known, so none is claimed), names of up to
++// NAME_MAX bytes, and the device of the file as the file system id.
+ #include <errno.h>
++#include <limits.h>
++#include <string.h>
++#include <sys/stat.h>
+ #include <sys/statvfs.h>
+ 
++static void fill(struct statvfs *buf, const struct stat *st)
++{
++    memset(buf, 0, sizeof *buf);
++    buf->f_bsize = buf->f_frsize = 4096;
++    buf->f_fsid = st->st_dev;
++    buf->f_namemax = NAME_MAX;
++}
++
+ int statvfs(const char *restrict path, struct statvfs *restrict buf)
+ {
+-    errno = ENOTSUP;
+-    return -1;
++    struct stat st;
++    if (stat(path, &st) != 0)
++        return -1;
++    fill(buf, &st);
++    return 0;
+ }
+ 
+ int fstatvfs(int fd, struct statvfs *buf)
+ {
+-    errno = ENOTSUP;
+-    return -1;
+-}
+\ No newline at end of file
++    struct stat st;
++    if (fstat(fd, &st) != 0)
++        return -1;
++    fill(buf, &st);
++    return 0;
++}
+diff --git a/libc-bottom-half/sources/statfs.c b/libc-bottom-half/sources/statfs.c
+index 98a4134..62f8ee7 100644
+--- a/libc-bottom-half/sources/statfs.c
++++ b/libc-bottom-half/sources/statfs.c
+@@ -1,22 +1,41 @@
+-// WASIX has no call that reports file system statistics (statvfs fails
+-// too). statfs and fstatfs report a bad path or descriptor as such and
+-// otherwise fail with ENOSYS.
+-#include <errno.h>
+-#include <sys/stat.h>
++// WASIX has no call that reports file system statistics. statfs and fstatfs
++// take the values of statvfs and fstatvfs (a pseudo file system: no blocks
++// and no inodes), with the file system type 0x57415358 ("WASX"); a bad path
++// or descriptor is reported as such.
++#include <string.h>
+ #include <sys/statfs.h>
++#include <sys/statvfs.h>
++
++#define WASIX_FS_MAGIC 0x57415358
++
++static void from_statvfs(struct statfs *buf, const struct statvfs *v)
++{
++    memset(buf, 0, sizeof *buf);
++    buf->f_type = WASIX_FS_MAGIC;
++    buf->f_bsize = v->f_bsize;
++    buf->f_frsize = v->f_frsize;
++    buf->f_blocks = v->f_blocks;
++    buf->f_bfree = v->f_bfree;
++    buf->f_bavail = v->f_bavail;
++    buf->f_files = v->f_files;
++    buf->f_ffree = v->f_ffree;
++    buf->f_fsid.__val[0] = (int)v->f_fsid;
++    buf->f_namelen = v->f_namemax;
++    buf->f_flags = v->f_flag;
++}
+ 
+ int statfs(const char *path, struct statfs *buf) {
+-    struct stat st;
+-    if (stat(path, &st) != 0)
++    struct statvfs v;
++    if (statvfs(path, &v) != 0)
+         return -1;
+-    errno = ENOSYS;
+-    return -1;
++    from_statvfs(buf, &v);
++    return 0;
+ }
+ 
+ int fstatfs(int fd, struct statfs *buf) {
+-    struct stat st;
+-    if (fstat(fd, &st) != 0)
++    struct statvfs v;
++    if (fstatvfs(fd, &v) != 0)
+         return -1;
+-    errno = ENOSYS;
+-    return -1;
++    from_statvfs(buf, &v);
++    return 0;
+ }
+diff --git a/test/wasix/c_enosys_stubs/main.c b/test/wasix/c_enosys_stubs/main.c
+index 0efa0d6..1c53390 100644
+--- a/test/wasix/c_enosys_stubs/main.c
++++ b/test/wasix/c_enosys_stubs/main.c
+@@ -1,5 +1,6 @@
+-// flock, fchdir, statfs, fstatfs and sched_getcpu link, report bad
+-// arguments as such, and otherwise fail with ENOSYS.
++// flock, fchdir and sched_getcpu link, report bad arguments as such, and
++// otherwise fail with ENOSYS. statfs and fstatfs report a bad path or
++// descriptor as such (their values are tested in c_statfs_statvfs).
+ #define _GNU_SOURCE
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -35,9 +36,7 @@ int main(void)
+     EXPECT(fchdir(dir), ENOSYS);
+     EXPECT(fchdir(fd), ENOTDIR);
+     EXPECT(fchdir(-1), EBADF);
+-    EXPECT(statfs("/work", &sfs), ENOSYS);
+     EXPECT(statfs("/work/missing", &sfs), ENOENT);
+-    EXPECT(fstatfs(fd, &sfs), ENOSYS);
+     EXPECT(fstatfs(-1, &sfs), EBADF);
+     EXPECT(sched_getcpu(), ENOSYS);
+     printf("ok\n");
+diff --git a/test/wasix/c_statfs_statvfs/CMakeLists.txt b/test/wasix/c_statfs_statvfs/CMakeLists.txt
+new file mode 100644
+index 0000000..b93b6cb
+--- /dev/null
++++ b/test/wasix/c_statfs_statvfs/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_statfs_statvfs)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_statfs_statvfs/main.c b/test/wasix/c_statfs_statvfs/main.c
+new file mode 100644
+index 0000000..2228ace
+--- /dev/null
++++ b/test/wasix/c_statfs_statvfs/main.c
+@@ -0,0 +1,59 @@
++// statvfs, fstatvfs, statfs and fstatfs report a pseudo file system for a
++// file that exists (4096-byte blocks, 0 blocks and 0 inodes, NAME_MAX, the
++// type 0x57415358 for statfs) and report a bad path or descriptor as such.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/statvfs.h>
++#include <sys/vfs.h>
++#include <unistd.h>
++
++#define CHECK(cond)                                                     \
++    do {                                                                \
++        if (!(cond)) {                                                  \
++            printf("line %d: %s (errno %d)\n", __LINE__, #cond, errno); \
++            return 1;                                                   \
++        }                                                               \
++    } while (0)
++
++int main(void)
++{
++    struct statvfs v, fv;
++    struct statfs s, fs;
++    struct stat st;
++    int fd = open("/work/f", O_RDWR | O_CREAT, 0644);
++    CHECK(fd >= 0);
++    CHECK(fstat(fd, &st) == 0);
++
++    CHECK(statvfs("/work", &v) == 0);
++    CHECK(v.f_bsize == 4096 && v.f_frsize == 4096);
++    CHECK(v.f_blocks == 0 && v.f_bfree == 0 && v.f_bavail == 0);
++    CHECK(v.f_files == 0 && v.f_ffree == 0 && v.f_favail == 0);
++    CHECK(v.f_namemax == NAME_MAX);
++    CHECK(fstatvfs(fd, &fv) == 0);
++    CHECK(fv.f_bsize == 4096 && fv.f_fsid == (unsigned long)st.st_dev);
++
++    CHECK(statfs("/work", &s) == 0);
++    CHECK(s.f_type == 0x57415358);
++    CHECK(s.f_bsize == 4096 && s.f_frsize == 4096 && s.f_namelen == NAME_MAX);
++    CHECK(s.f_blocks == 0 && s.f_bfree == 0 && s.f_bavail == 0 && s.f_files == 0 && s.f_ffree == 0);
++    CHECK(fstatfs(fd, &fs) == 0);
++    CHECK(fs.f_type == 0x57415358 && fs.f_fsid.__val[0] == (int)st.st_dev);
++
++    errno = 0;
++    CHECK(statvfs("/work/missing", &v) == -1 && errno == ENOENT);
++    errno = 0;
++    CHECK(fstatvfs(-1, &v) == -1 && errno == EBADF);
++    errno = 0;
++    CHECK(statfs("/work/missing", &s) == -1 && errno == ENOENT);
++    errno = 0;
++    CHECK(fstatfs(-1, &s) == -1 && errno == EBADF);
++
++    close(fd);
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_statfs_statvfs/test.sh b/test/wasix/c_statfs_statvfs/test.sh
+new file mode 100755
+index 0000000..530c7cc
+--- /dev/null
++++ b/test/wasix/c_statfs_statvfs/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_statfs_statvfs test passed"
+-- 
+2.39.5 (Apple Git-154)
+
