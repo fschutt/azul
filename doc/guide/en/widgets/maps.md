@@ -33,7 +33,7 @@ default-search-keys:
 
 [`MapWidget`](https://azul.rs/ui/widgets/#w-MapWidget) is a slippy-map widget: a Web-Mercator tile grid you can pan and
 zoom, with hooks for tap-to-pin and viewport changes, and projection helpers to
-place your own markers. It is the AzulMaps (P3) goal app. Like the other
+place your own markers. The Maps app in `apps/maps` is built on it. Like the other
 widgets it owns its state in a `RefAny` dataset that survives relayout via a
 merge callback - you just `create` it, configure it, and call `.dom()`.
 
@@ -42,7 +42,7 @@ merge callback - you just `create` it, configure it, and call `.dom()`.
 ```rust
 use azul::widgets::{MapWidget, MapViewport, MapTileLayer};
 
-let map = MapWidget::create(MapTileLayer::default())
+let map = MapWidget::create(MapTileLayer::create())
     .with_viewport(MapViewport {
         centre_lat_deg: 37.7749,   // San Francisco
         centre_lon_deg: -122.4194,
@@ -105,8 +105,8 @@ let p = MapWidget::px_at_latlon(viewport, MapLatLon { lat_deg, lon_deg }, contai
 let coord = MapWidget::latlon_at_px(viewport, px, container_size);
 ```
 
-`container_size` is the map node's pixel size (e.g. from
-`CallbackInfo::get_hit_node_rect().size`). Re-projecting each layout makes your
+`container_size` is the map node's pixel size (for example the size of the rect
+that `CallbackInfo::get_hit_node_rect()` returns). Re-projecting each layout makes your
 pins track the map as it pans and zooms. `apps/maps` uses exactly this
 to render dropped pins + a coordinate readout.
 
@@ -174,6 +174,6 @@ subtree and read the fix with `CallbackInfo::get_location_fix` - see
 
 ## See also
 
-- [widgets](..md) - the widget model.
+- [widgets](../widgets.md) - the widget model.
 - [callbacks](../events/callbacks.md) - the hook + `RefAny` mechanism.
 - [Device Input](../system/device-input.md) - geolocation for the "you are here" dot.
