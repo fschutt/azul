@@ -26,7 +26,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::{
-    custody::{self, Custody, KeyShelf, ShelfError, OWNER_ITEM, OWNER_SERVICE},
+    custody::{self, Custody, KeyShelf, ShelfError},
     keys::MAX_KEY_FILE_BYTES,
     OwnerKeys, Suite,
 };
@@ -35,6 +35,11 @@ use azul_storage::keyring::{KeyringError, KeyringStore};
 use zeroize::Zeroizing;
 
 use crate::home::Home;
+
+/// The service of the owner's keys in a keyring (`io.azlin.azproxy`) and the item of the owner key: the owner key and the control key
+/// ([`CONTROL_ITEM`]) are its items. A program that hands azproxy its own keyring ([`Keychain::in_keyring`]) opens it under
+/// this service, so the command line and that program share the keys.
+pub use azlin_sdt::custody::{OWNER_ITEM, OWNER_SERVICE};
 
 /// The commands that reach for the owner's keys: the key that signs pages (`package`, `deploy`, `connect`) and the
 /// control key that signs records (`control-key`, `site`, `set`, `deploy`, `preview`, `rollback`), and `install`, which hands the
@@ -61,20 +66,11 @@ pub const CONTROL_ITEM: &str = "control-key";
 pub struct Keychain {
     /// The keyring, when there is one. `None`: the keys are a file.
     store: Option<Arc<dyn KeyringStore>>,
-    /// The text of the owner key, held by the program that calls this library (AzWorkspace keeps it in its own keychain).
-    /// When it is there, the owner key is this value: no file and no keyring is read for it.
-    held: Option<Arc<Zeroizing<String>>>,
 }
 
 impl std::fmt::Debug for Keychain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.held.is_some() {
-            "Keychain(held)"
-        } else if self.store.is_some() {
-            "Keychain(keyring)"
-        } else {
-            "Keychain(file)"
-        })
+        f.write_str(if self.store.is_some() { "Keychain(keyring)" } else { "Keychain(file)" })
     }
 }
 
@@ -112,21 +108,13 @@ impl Keychain {
     /// is.
     #[must_use]
     pub fn files() -> Keychain {
-        Keychain { store: None, held: None }
-    }
-
-    /// The owner key is `text`, the text of a key file, held in memory by the caller (AzWorkspace reads it from its own
-    /// keychain and hands it over for one command). No file and no keyring is read or written for the owner key; the
-    /// control key stays where [`Keychain::files`] keeps it. The text is checked when a command needs the key.
-    #[must_use]
-    pub fn with_owner_key(text: Zeroizing<String>) -> Keychain {
-        Keychain { store: None, held: Some(Arc::new(text)) }
+        Keychain { store: None }
     }
 
     /// The keys are in `store`, a keyring that somebody else made (a test's, or AzDrive's).
     #[must_use]
     pub fn in_keyring(store: Arc<dyn KeyringStore>) -> Keychain {
-        Keychain { store: Some(store), held: None }
+        Keychain { store: Some(store) }
     }
 
     /// The keyring of the system for a command the person typed: its gate is open from the start, because the
@@ -185,10 +173,6 @@ impl Keychain {
     /// different keys, (1) or (74) for the keyring and the disk.
     pub fn owner_keys(&self, home: &Home, create: bool) -> Result<Held, Failure> {
         let mut notes = Vec::new();
-        if let Some(text) = &self.held {
-            let keys = OwnerKeys::from_text(text.as_str()).map_err(|error| failure(Custody::Damaged(error)))?;
-            return Ok(Held { keys, notes });
-        }
         let file = home.owner_key_file();
         let Some(store) = &self.store else {
             let keys = file_keys(&file, create, &mut OsRng)?;
@@ -228,10 +212,63 @@ impl Keychain {
 }
 
 impl Keychain {
+    /// Whether this computer has an owner key, without making one and without moving it: the entry of the keyring, else
+    /// (the keyring has none, or this computer has no keyring) the file of the first version in `home`. For a program
+    /// that asks before it runs a command that would make the key (`deploy` of a folder packages it with `create`).
+    ///
+    /// # Errors
+    ///
+    /// The keyring did not answer: (77) the person declined its prompt, (1) it is closed or failed.
+    pub fn has_owner_key(&self, home: &Home) -> Result<bool, Failure> {
+        let file = home.owner_key_file();
+        let Some(store) = &self.store else { return Ok(file.is_file()) };
+        match Ring(store.as_ref()).get() {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) | Err(ShelfError::Unavailable) => Ok(file.is_file()),
+            Err(error) => Err(failure(Custody::Shelf(error))),
+        }
+    }
+
+    /// Keeps the owner key `text` (the text of a key file, as pasted: the line ends may be spaces) in the keyring. It is
+    /// checked first; the same key again changes nothing. Never a file.
+    ///
+    /// # Errors
+    ///
+    /// (78) the text is no owner key, or the keyring holds a different one (nothing is changed); (1) there is no keyring,
+    /// or it does not keep the key; (77) the person declined its prompt.
+    pub fn import_owner_key(&self, text: &str) -> Result<(), Failure> {
+        let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
+        if text.len() > MAX_KEY_FILE_BYTES {
+            return Err(Failure::config("owner-key", format!("this is no owner key: a key file is at most {MAX_KEY_FILE_BYTES} bytes")));
+        }
+        // the words in pairs, one pair a line: `azproxy-owner-key 1`, `suite 3`, `root HEX`, ... The text never grows past
+        // its capacity, so no copy of it is left behind unwiped.
+        let mut lines = Zeroizing::new(String::with_capacity(text.len() + 1));
+        for (at, word) in text.split_whitespace().enumerate() {
+            if at > 0 {
+                lines.push(if at % 2 == 0 { '\n' } else { ' ' });
+            }
+            lines.push_str(word);
+        }
+        lines.push('\n');
+        let keys = OwnerKeys::from_text(&lines).map_err(|error| Failure::config("owner-key", format!("this is no owner key: {}", error.detail)))?;
+        let ring = Ring(store.as_ref());
+        match ring.get() {
+            Ok(Some(there)) if *there == *keys.to_text() => return Ok(()),
+            Ok(Some(_)) => {
+                return Err(Failure::config("owner-key-twice", format!("the keyring of this computer holds a different owner key (service {OWNER_SERVICE}, item {OWNER_ITEM}). Nothing was changed")));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(failure(Custody::Shelf(error))),
+        }
+        custody::keep(&ring, &keys).map_err(failure)
+    }
+
     /// The control key that signs records. With `create` it is made when there is none.
     ///
-    /// With a keyring it is the entry `control-key` of the service of the owner key. Without one, or on a computer whose
-    /// system has none, it is the file `control.key` of the home folder (mode 0600).
+    /// With a keyring it is the entry `control-key` of the service of the owner key; a `control.key` file found while the
+    /// entry is empty moves into it, as the owner key does. Without a keyring, or on a computer whose system has none, it is
+    /// the file `control.key` of the home folder (mode 0600).
     ///
     /// # Errors
     ///
@@ -244,14 +281,20 @@ impl Keychain {
             None => control_file_text(&file, create)?,
             Some(store) => match store.get(CONTROL_ITEM) {
                 Ok(Some(text)) => Zeroizing::new(text),
+                Ok(None) if file.is_file() => {
+                    let text = read_text(&file)?;
+                    crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key in {} is damaged and was left as it is: {refusal}", file.display())))?;
+                    keep_control(store.as_ref(), &text)?;
+                    match fs::remove_file(&file) {
+                        Ok(()) => notes.push(format!("the control key moved from {} into the keyring of this computer (service {OWNER_SERVICE}, item {CONTROL_ITEM}); the file is removed", file.display())),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(Failure::io(&file.display().to_string(), &error)),
+                    }
+                    text
+                }
                 Ok(None) if create => {
                     let text = new_control_text()?;
-                    store.set(CONTROL_ITEM, &text).map_err(|error| failure(Custody::Shelf(shelf_error(error))))?;
-                    match store.get(CONTROL_ITEM) {
-                        Ok(Some(back)) if back == *text => {}
-                        Ok(_) => return Err(Failure::new(exit::FAILED, "keyring-not-kept", "the keyring took the control key and did not give it back, so it was not kept")),
-                        Err(error) => return Err(failure(Custody::Shelf(shelf_error(error)))),
-                    }
+                    keep_control(store.as_ref(), &text)?;
                     text
                 }
                 Ok(None) => return Err(no_control_key()),
@@ -264,6 +307,16 @@ impl Keychain {
         };
         let keys = crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key is damaged and was left as it is: {refusal}")))?;
         Ok(HeldControl { keys, notes })
+    }
+}
+
+/// Keeps the control key `text` in the keyring and reads it back.
+fn keep_control(store: &dyn KeyringStore, text: &str) -> Result<(), Failure> {
+    store.set(CONTROL_ITEM, text).map_err(|error| failure(Custody::Shelf(shelf_error(error))))?;
+    match store.get(CONTROL_ITEM) {
+        Ok(Some(back)) if back == text => Ok(()),
+        Ok(_) => Err(Failure::new(exit::FAILED, "keyring-not-kept", "the keyring took the control key and did not give it back, so it was not kept")),
+        Err(error) => Err(failure(Custody::Shelf(shelf_error(error)))),
     }
 }
 
@@ -341,28 +394,6 @@ fn file_keys(path: &Path, create: bool, rng: &mut dyn Rng) -> Result<OwnerKeys, 
         return Ok(keys);
     }
     read_file(path)
-}
-
-/// The text of a new owner key, as a key file holds it: for a caller that keeps the key itself ([`Keychain::with_owner_key`]).
-///
-/// # Errors
-///
-/// The random source failed (1).
-pub fn new_owner_key_text() -> Result<Zeroizing<String>, Failure> {
-    let keys = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
-    Ok(keys.to_text())
-}
-
-/// The text of the owner key file `path` (`<home>/owner.key` of the first version), checked: capped, readable by the owner
-/// only, and a key that loads. For a caller that moves the key into its own keychain and then removes the file.
-///
-/// # Errors
-///
-/// The file is not there, too large, open to others, not text, or no key (2, 74, 78).
-pub fn owner_key_file_text(path: &Path) -> Result<Zeroizing<String>, Failure> {
-    let text = read_text(path)?;
-    OwnerKeys::from_text(&text).map_err(|error| Failure::config("owner-key", format!("{}: {}", path.display(), error.detail)))?;
-    Ok(text)
 }
 
 /// The text of a key file: capped, private, text.
