@@ -126,23 +126,20 @@ pub fn tag(argv: &[String]) -> Option<Phase> {
 /// A stable key of a command: the base of the program and the words that are flags or plain subcommands, without paths, values
 /// with a `/` or `=` values. FNV-1a, 64 bits: the key is local to a node and needs no strength, only stability across builds.
 pub fn command_key(argv: &[String]) -> u64 {
+    fn feed(hash: u64, text: &str) -> u64 {
+        text.bytes().chain(std::iter::once(0)).fold(hash, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |text: &str| {
-        for byte in text.bytes().chain(std::iter::once(0)) {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
     let Some(program) = argv.first() else { return hash };
-    feed(program_base(program));
+    hash = feed(hash, program_base(program));
     for word in &argv[1..] {
         if word.contains('/') || word.contains('\\') {
             continue;
         }
         match word.split_once('=') {
-            Some((flag, _)) if flag.starts_with('-') => feed(flag),
+            Some((flag, _)) if flag.starts_with('-') => hash = feed(hash, flag),
             Some(_) => {}
-            None => feed(word),
+            None => hash = feed(hash, word),
         }
     }
     hash

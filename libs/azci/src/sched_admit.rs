@@ -237,7 +237,7 @@ pub fn pick(candidates: &[Candidate], cpu_some_avg10: f32, config: &Config) -> O
             (_, Phase::LinkMemHeavy) => 3,
         }
     };
-    candidates.iter().enumerate().min_by_key(|(_, c)| (score(c), c.wall_p50_s)).map(|(at, _)| at)
+    candidates.iter().enumerate().min_by_key(|(_, c)| (score(*c), c.wall_p50_s)).map(|(at, _)| at)
 }
 
 #[cfg(test)]
