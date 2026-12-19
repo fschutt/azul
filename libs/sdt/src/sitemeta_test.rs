@@ -189,7 +189,7 @@ fn the_static_example_of_the_design_is_read() {
     let meta = ok(STATIC_EXAMPLE);
     assert_eq!(meta.site.kind, Kind::Static);
     assert_eq!(meta.site.hosts, ["docs.example.org"]);
-    assert_eq!(meta.package, Package { root: ".".to_string(), exclude: vec!["*.map".to_string()], allow: Vec::new(), browser_check: true, browser_baseline: None });
+    assert_eq!(meta.package, Package { root: ".".to_string(), exclude: vec!["*.map".to_string()], allow: Vec::new(), browser_check: true, browser_baseline: None, busy_banner: true });
     assert_eq!(meta.redirects, [Redirect { from: "/guide/*".to_string(), to: "/docs/*".to_string(), status: 301 }]);
     assert_eq!(meta.headers[0].set, [("X-Content-Type-Options".to_string(), "nosniff".to_string()), ("Referrer-Policy".to_string(), "same-origin".to_string())]);
     assert_eq!(meta.caches.iter().map(|rule| rule.ttl).collect::<Vec<_>>(), [YEAR_SECONDS, 0, 3600]);
@@ -581,8 +581,9 @@ fn the_browser_check_keys_are_read_in_the_folder_and_refused_in_a_built_file() {
     let on = ok(&site("", "[package]\nroot = \".\"\n"));
     assert!(on.package.browser_check);
     assert_eq!(on.package.browser_baseline, None);
-    let off = ok(&site("", "[package]\nbrowser_check = false\nbrowser_baseline = [\"es2020\", \"wasm-simd\"]\n"));
-    assert!(!off.package.browser_check);
+    assert!(on.package.busy_banner);
+    let off = ok(&site("", "[package]\nbrowser_check = false\nbrowser_baseline = [\"es2020\", \"wasm-simd\"]\nbusy_banner = false\n"));
+    assert!(!off.package.browser_check && !off.package.busy_banner);
     assert_eq!(off.package.browser_baseline, Some(vec!["es2020".to_string(), "wasm-simd".to_string()]));
     refused(&site("", "[package]\nbrowser_check = \"no\"\n"), "sdt-toml-type", "browser_check");
     refused(&site("", "[package]\nbrowser_baseline = [\"webgpu\"]\n"), "sdt-toml-value", "none of es2020");
