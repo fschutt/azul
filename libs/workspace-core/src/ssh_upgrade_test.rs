@@ -159,8 +159,9 @@ fn the_check_names_the_key_type_and_the_exception() {
     let ok = auth_check(&hybrid, "OpenSSH_10.6p1");
     assert_eq!((ok.id.as_str(), ok.level, ok.words.key.as_str()), ("auth-key", Level::Ok, "azworkspace-check-auth-hybrid"));
     let old = auth_check(&classical, "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5");
-    assert_eq!((old.id.as_str(), old.level, old.words.key.as_str()), ("auth-key-classical", Level::Warn, "azworkspace-check-auth-classical"));
+    assert_eq!((old.id.as_str(), old.level, old.words.key.as_str()), ("auth-key-classical", Level::Ok, "azworkspace-check-auth-classical"));
     assert_eq!(old.words.get("version"), Some("9.6"));
-    assert_eq!(auth_check(&classical, "OpenSSH_10.6p2").words.key, "azworkspace-check-auth-can-upgrade");
+    let can = auth_check(&classical, "OpenSSH_10.6p2");
+    assert_eq!((can.level, can.words.key.as_str()), (Level::Warn, "azworkspace-check-auth-can-upgrade"));
     assert_eq!(auth_check(&classical, "").level, Level::Ok);
 }

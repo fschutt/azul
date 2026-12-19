@@ -198,6 +198,13 @@ pub struct Server {
     /// The programs of the pages and the runners (azproxy, azci) that were put on the server, one record each. Old files have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<crate::installs::ProgramRecord>,
+    /// The Ed25519 key the server had before it moved to the hybrid key (see
+    /// [`crate::ssh_upgrade`]): its line is on the server until the person removes it. Never the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classical_key: Option<KeyRef>,
+    /// The OpenSSH version the last look read on the server (`OpenSSH_9.6p1`); empty: not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub openssh: String,
 }
 
 /// What the user gives to add a server.
@@ -634,6 +641,8 @@ impl Workspace {
             checks: Vec::new(),
             checked_at: 0,
             programs: Vec::new(),
+            classical_key: None,
+            openssh: String::new(),
         });
         Ok(Added { id, notes })
     }
