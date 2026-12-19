@@ -865,11 +865,23 @@ const fn detent_class(detent: SheetDetent) -> &'static str {
 }
 
 /// The shadow a bottom drawer casts upward, so that it reads as a layer over what is under it: the
-/// sheet's own and the Preview's bottom pane's (every drawer of every app), flora's warm one under
-/// the flora theme and a deeper one at night.
-pub(crate) const DRAWER_SHADOW_CSS: &str = "box-shadow: 0px -2px 12px rgba(0, 0, 0, 0.28); \
-     @theme(flora) { box-shadow: 0px -2px 10px rgba(48, 45, 38, 0.22); \
-     @media (prefers-color-scheme: dark) { box-shadow: 0px -2px 10px rgba(0, 0, 0, 0.5); } }";
+/// sheet's own and the Preview's bottom pane's (every drawer of every app). Three layers (2, 8 and 24 px of blur, each fainter than
+/// the one before) fade over about 24 dp instead of one hard band; flora's warm ink under the flora theme, a deeper black at night.
+pub(crate) const DRAWER_SHADOW_CSS: &str = "box-shadow: 0px -1px 2px rgba(0, 0, 0, 0.12), 0px -4px 8px rgba(0, 0, 0, 0.10), \
+     0px -12px 24px rgba(0, 0, 0, 0.08); \
+     @theme(flora) { box-shadow: 0px -1px 2px rgba(48, 45, 38, 0.10), 0px -4px 8px rgba(48, 45, 38, 0.08), \
+     0px -12px 24px rgba(48, 45, 38, 0.06); \
+     @media (prefers-color-scheme: dark) { box-shadow: 0px -1px 2px rgba(0, 0, 0, 0.30), 0px -4px 8px rgba(0, 0, 0, 0.22), \
+     0px -12px 24px rgba(0, 0, 0, 0.16); } }";
+
+/// The same three layers for a drawer docked at the right of a desktop window: the offsets on the x axis, the shadow falling over the
+/// content at the drawer's left.
+pub(crate) const DRAWER_SHADOW_RIGHT_CSS: &str = "box-shadow: -1px 0px 2px rgba(0, 0, 0, 0.12), -4px 0px 8px rgba(0, 0, 0, 0.10), \
+     -12px 0px 24px rgba(0, 0, 0, 0.08); \
+     @theme(flora) { box-shadow: -1px 0px 2px rgba(48, 45, 38, 0.10), -4px 0px 8px rgba(48, 45, 38, 0.08), \
+     -12px 0px 24px rgba(48, 45, 38, 0.06); \
+     @media (prefers-color-scheme: dark) { box-shadow: -1px 0px 2px rgba(0, 0, 0, 0.30), -4px 0px 8px rgba(0, 0, 0, 0.22), \
+     -12px 0px 24px rgba(0, 0, 0, 0.16); } }";
 
 /// The sheet's root look: a ground that follows the window, rounded at the top under a shadow, flora's
 /// own corners under the flora theme. It stands in the sheet layer (`z-index: 50`,

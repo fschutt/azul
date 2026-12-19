@@ -746,3 +746,18 @@ fn the_system_taking_the_touch_settles_the_drag_as_a_release_would() {
     assert_eq!(events[1].kind, BottomSheetEventKind::Settled);
 }
 
+
+/// The drawer's shadow is three layers in every scheme, each further and fainter (R-033): no hard band over the drawer's edge.
+#[test]
+fn the_drawer_shadow_is_three_soft_layers_in_every_scheme_and_at_the_right_dock_too() {
+    for css in [DRAWER_SHADOW_CSS, DRAWER_SHADOW_RIGHT_CSS] {
+        let lists: Vec<&str> = css.split("box-shadow:").skip(1).collect();
+        assert_eq!(lists.len(), 3, "plain, flora and flora at night: {css}");
+        for list in lists {
+            let list = list.split(';').next().unwrap_or("");
+            assert_eq!(list.matches("rgba(").count(), 3, "three layers: {list}");
+            assert!(list.contains("24px"), "the widest layer blurs 24 px: {list}");
+        }
+    }
+    assert!(DRAWER_SHADOW_RIGHT_CSS.contains("-12px 0px 24px"), "the right dock casts to its left");
+}

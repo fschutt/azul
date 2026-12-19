@@ -1332,9 +1332,11 @@ fn build(i: Preview) -> Dom {
     } else {
         format!(
             "display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 0; width: {size}px; height: 100%; \
-             box-sizing: border-box; position: relative; {}: 1px solid system:separator; {}",
+             box-sizing: border-box; position: relative; {}: 1px solid system:separator; {} {}",
             edge.inner_border(),
-            ground(surface)
+            ground(surface),
+            // a soft shadow of three layers over the content beside the drawer (the right dock; a left dock has none)
+            if edge == Edge::Right { super::bottom_sheet::DRAWER_SHADOW_RIGHT_CSS } else { "" }
         )
     };
     let pane = styled(Dom::create_div().with_children(DomVec::from_vec(pane_kids)), &pane_css)
