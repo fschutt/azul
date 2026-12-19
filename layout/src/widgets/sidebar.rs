@@ -253,7 +253,7 @@ struct SurfaceLook {
     active: &'static str,
 }
 
-/// The leather's tint is the tab strip's: pale grey nappa by day, mixed toward black at night.
+/// The leather's tint is the tab strip's (`tabs::leather_tint_css`): a soft cool white by day, a deep charcoal at night.
 static LOOK_THEME: SurfaceLook = SurfaceLook {
     root: "background: system:sidebar-background; color: system:text;",
     ink: "system:text",
@@ -271,8 +271,7 @@ static LOOK_INHERIT: SurfaceLook = SurfaceLook {
     active: "system:accent",
 };
 static LOOK_LEATHER: SurfaceLook = SurfaceLook {
-    root: "background: builtin(leather); color: system:text; --azul-material-tint: #e4e2dd; \
-           @theme(dark) { --azul-material-tint: #373635; }",
+    root: concat!("background: builtin(leather); color: system:text; ", crate::widgets::tabs::leather_tint_css!()),
     ink: "system:text",
     hover: "rgba(127, 127, 127, 0.18)",
     selected: "rgba(127, 127, 127, 0.30)",

@@ -1,6 +1,6 @@
 //! A `builtin(leather)` background is rendered as lit leather for the box it
 //! fills: the display list draws one frame of the box's own size, opaque, in
-//! the leather's tint (a pale, warm nappa unless the node sets
+//! the leather's tint (a soft white nappa unless the node sets
 //! `--azul-material-tint`), with the grain in it.
 //!
 //! The materials register themselves as callback images under their CSS
@@ -102,8 +102,8 @@ fn a_leather_background_is_lit_leather_over_its_whole_box() {
     );
     let (mean, grain) = mean_and_grain(&pixels);
     assert!(
-        mean[0] >= mean[1] && mean[1] >= mean[2] && mean[0] - mean[2] < 30.0,
-        "nappa is a pale warm grey: red over green over blue, close together, got {mean:?}"
+        (mean[0] - mean[2]).abs() < 16.0 && (mean[0] - mean[1]).abs() < 16.0 && luma(mean) > 190.0,
+        "nappa is a soft white, nearly neutral: red, green and blue close together and light, got {mean:?}"
     );
     assert!(grain > 1.0, "the grain shows, not a flat fill (luma spread {grain})");
 }
