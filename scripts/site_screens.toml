@@ -198,7 +198,7 @@ steps = [
   { op = "key_up", key = "Right" },
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
-  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+  { op = "click", selector = "#__azsheets_formula-row_buttons > div:nth-child(1)" },
 ]
 
 [[app.scene]]
@@ -249,7 +249,10 @@ steps = [
   { op = "key_up", key = "Right" },
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
-  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "/chart" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
 ]
 
 [[app.scene]]

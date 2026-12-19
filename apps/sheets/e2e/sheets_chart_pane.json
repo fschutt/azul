@@ -184,7 +184,19 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:last-child"
+        "selector": "#__azbar_input"
+      },
+      {
+        "op": "text_input",
+        "text": "/chart"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
       },
       {
         "op": "wait_frame"
@@ -372,7 +384,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:last-child"
+        "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)"
       },
       {
         "op": "wait_frame"

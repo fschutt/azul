@@ -54,6 +54,4 @@ pub const PREVIEW: AzString = AzString::from_const_str("__azsheets_pane");
 pub const CHART_TYPES: AzString = AzString::from_const_str("__azsheets_chart-types");
 /// The title line of the chart view.
 pub const CHART_TITLE: AzString = AzString::from_const_str("__azsheets_chart-title");
-/// The data range of the chart in the chart view.
-pub const CHART_RANGE: AzString = AzString::from_const_str("__azsheets_chart-range");
 

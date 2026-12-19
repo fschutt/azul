@@ -149,7 +149,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too. The rail's function button is named Insert function. The sum is the quadrant's button, named AutoSum, and the rail has none of its own.",
+  "description": "AzSheets on a Pixel 8: the quadrant and the sidebar are named too. The quadrant's buttons are Chart, Insert function, Percent and More; the sum, the fill colour and Undo are rows of More's sheet, so no button of the screen is named Sum.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -183,14 +183,6 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Fill colour\""
-   },
-   {
-    "op": "assert_response",
-    "contains": "\"name\":\"AutoSum\""
-   },
-   {
-    "op": "assert_response",
     "not_contains": "\"name\":\"Sum\""
    },
    {
@@ -199,15 +191,15 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Undo\""
-   },
-   {
-    "op": "assert_response",
     "contains": "\"name\":\"Chart\""
    },
    {
     "op": "assert_response",
     "contains": "\"name\":\"Insert function\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"More\""
    }
   ]
  }

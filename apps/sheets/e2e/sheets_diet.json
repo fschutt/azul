@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the rail holds fill colour, percent, undo, the function catalogue and the chart (the sum is in the Home band's quadrant): five; a window of 700 px holds three (the first two go), one of 500 px the chart alone, and back at 915 px all five. The sample workbook starts with changes: its row alone has a pie, its name stays its label and its description says \"Unsaved changes\". No row has an invitation to share.",
+  "description": "AzSheets on a Pixel 8: the rail holds no tools at any height (915, 700, 500 px); the quadrant of the Home band holds the chart, the function catalogue, the percent format and More (fill colour, undo and the sum are in More's sheet). The sample workbook starts with changes: its row alone has a pie, its name stays its label and its description says \"Unsaved changes\". No row has an invitation to share.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -38,22 +38,19 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 5
+    "expected": 0
+   },
+   {
+    "op": "assert_node_count",
+    "selector": "#__azsheets_formula-row_buttons > div",
+    "expected": 4
    },
    {
     "op": "get_accessibility_tree"
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Fill colour\""
-   },
-   {
-    "op": "assert_response",
     "contains": "\"name\":\"Percent\""
-   },
-   {
-    "op": "assert_response",
-    "contains": "\"name\":\"Undo\""
    },
    {
     "op": "assert_response",
@@ -62,6 +59,10 @@
    {
     "op": "assert_response",
     "contains": "\"name\":\"Chart\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"More\""
    },
    {
     "op": "resize",
@@ -81,7 +82,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 3
+    "expected": 0
    },
    {
     "op": "resize",
@@ -101,7 +102,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 1
+    "expected": 0
    },
    {
     "op": "resize",
@@ -121,7 +122,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 5
+    "expected": 0
    },
    {
     "op": "take_screenshot"

@@ -13,7 +13,7 @@
 #   .__azul-tab-content-toggle                         the chevron at the left end of the tab row: folds and unfolds the band
 #   .__azul-native-sidebar-toggle                      the sidebar, rail or drawer
 #   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the first button of the rail's quick group
-#   .__azul-native-sidebar-quick-button:last-child     the last quick button of the rail (AzSheets: the chart)
+#   #__azsheets_formula-row_buttons > div:nth-child(1) the first button of AzSheets' quadrant on a phone: the chart
 #   #__azsheets_grid  #__azsheets_pane      the grid, the pane that opens on demand
 #   #__azbar_input                          the field of the search and command bar, in all three apps
 #   #__azwriter_canvas  #__azshow_slide  #__azshow_thumbs
@@ -126,7 +126,7 @@ steps = [
   { op = "key_up", key = "Right" },
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
-  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+  { op = "click", selector = "#__azsheets_formula-row_buttons > div:nth-child(1)" },
 ]
 
 [[app.scene]]
@@ -173,7 +173,10 @@ steps = [
   { op = "key_up", key = "Right" },
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
-  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "/chart" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
 ]
 
 # ---------------------------------------------------------------------------------------------------

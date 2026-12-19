@@ -2578,7 +2578,7 @@ pub(crate) fn quadrant_actions(editing: bool) -> [(&'static str, &'static str, A
     } else {
         [
             ("insert_chart", "azsheets-chart", Action::Chart),
-            ("functions", "azsheets-insert-function", Action::InsertFunction),
+            ("functions", "azsheets-function-catalogue", Action::InsertFunction),
             ("percent", "azsheets-percent", Action::FormatPercent),
             ("more_horiz", "azsheets-more", Action::MoreMenu),
         ]

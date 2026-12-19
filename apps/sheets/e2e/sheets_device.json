@@ -330,7 +330,7 @@
    },
    {
     "op": "assert_exists",
-    "selector": ".__azul-native-sidebar-quick-button:last-child"
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)"
    },
    {
     "op": "get_accessibility_tree"
