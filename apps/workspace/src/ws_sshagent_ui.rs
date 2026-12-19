@@ -14,7 +14,7 @@ use azworkspace_core::{
     checks::Level,
     ssh_agent_policy::{AtLogin, Confirm, KeyPolicy, Verdict},
     ssh_audit::{AuditFix, AuditReport, Finding},
-    ssh_move::{INCLUDE_LINE, MIN_BACKUP_PASSPHRASE},
+    ssh_move::INCLUDE_LINE,
     ssh_vault::agent_keys,
 };
 
@@ -71,7 +71,7 @@ fn wait_chips(app: &RefAny, fp: &str, index: usize, policy: &KeyPolicy) -> Vec<D
 /// The agent's card on the Keys page (desktop).
 pub(crate) fn agent_card(ws: &Ws, app: &RefAny) -> Dom {
     let agent = &ws.ssh_ui.agent;
-    let mut rows = vec![heading(&t("azworkspace-agent-title")), muted(&t("azworkspace-agent-note"))];
+    let mut rows = vec![heading(&t("azworkspace-agent-title"))];
     match &agent.running {
         Some(running) => {
             rows.push(line_row("workspace-agent-status", Level::Ok, "", &t_args("azworkspace-agent-on", &[("keys", Arg::from(running.keys)), ("socket", Arg::from(running.socket.display().to_string()))]), Vec::new()));
@@ -83,7 +83,6 @@ pub(crate) fn agent_card(ws: &Ws, app: &RefAny) -> Dom {
         }
     }
     rows.push(switch(app, "workspace-agent-login", &t("azworkspace-agent-login"), ws.workspace.ssh.agent_at_login, act(AgentAct::LoginItem), true));
-    rows.push(muted(&t("azworkspace-agent-login-note")));
     let keys = agent_keys(&ws.workspace);
     if !keys.is_empty() {
         rows.push(heading(&t("azworkspace-agent-keys")));
@@ -210,7 +209,6 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
     }
     match &moving.step {
         MoveStep::Start => {
-            rows.push(muted(&t("azworkspace-keymove-start-note")));
             if cfg!(target_os = "linux") {
                 rows.push(muted(&t("azworkspace-keymove-linux-note")));
             }
@@ -237,7 +235,6 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
             rows.push(controls(chips));
             match pick {
                 Some(BackupPick::File) => {
-                    rows.push(muted(&t_args("azworkspace-keymove-backup-file-note", &[("min", Arg::from(MIN_BACKUP_PASSPHRASE))])));
                     rows.push(field(app, Field::Ssh(SshField::BackupPath), &drafts.backup_path, "azworkspace-keymove-backup-path", "azworkspace-keymove-backup-path-placeholder", "workspace-move-backup-path", "gap: 3px;"));
                     rows.push(secret_field(app, Field::Ssh(SshField::BackupPass), &drafts.backup_pass, "azworkspace-keymove-backup-pass", "azworkspace-keymove-backup-pass-placeholder", "workspace-move-backup-pass", "gap: 3px;"));
                     rows.push(secret_field(app, Field::Ssh(SshField::BackupAgain), &drafts.backup_again, "azworkspace-keymove-backup-again", "azworkspace-keymove-backup-pass-placeholder", "workspace-move-backup-again", "gap: 3px;"));
@@ -263,7 +260,6 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
                 rows.push(plain(&t("azworkspace-keymove-no-hosts")));
                 rows.push(controls(vec![primary(app, "azworkspace-keymove-no-host", "workspace-move-no-host", act(AgentAct::MoveNoHost))]));
             } else {
-                rows.push(muted(&t("azworkspace-keymove-test-note")));
                 if ws.ssh_ui.agent.running.is_none() {
                     rows.push(controls(vec![primary(app, "azworkspace-agent-start", "workspace-agent-start", act(AgentAct::Start))]));
                 } else {
@@ -280,13 +276,11 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
         }
         MoveStep::Config => {
             rows.push(heading(&t("azworkspace-keymove-config-title")));
-            rows.push(muted(&t("azworkspace-keymove-config-note")));
             rows.push(code(INCLUDE_LINE));
             rows.push(controls(vec![primary(app, "azworkspace-keymove-config", "workspace-move-config", act(AgentAct::MoveConfig))]));
         }
         MoveStep::Delete => {
             rows.push(plain(&t_args("azworkspace-keymove-delete-ask", &[("path", Arg::from(moving.path.as_str()))])));
-            rows.push(muted(&t("azworkspace-keymove-delete-note")));
             rows.push(controls(vec![
                 danger(app, "azworkspace-keymove-delete", "workspace-move-delete", act(AgentAct::MoveDelete)),
                 button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
@@ -308,7 +302,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &AgentSheet) -> (&'static str,
                 "workspace-rotate",
                 vec![
                     plain(&t_args("azworkspace-rotate-ask", &[("path", Arg::from(path.as_str())), ("hosts", Arg::from(hosts))])),
-                    muted(&t("azworkspace-rotate-note")),
                     controls(vec![primary(app, "azworkspace-rotate-yes", "workspace-rotate-yes", act(AgentAct::Rotate(path.clone()))), button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]),
                 ],
             );
@@ -320,7 +313,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &AgentSheet) -> (&'static str,
                 "workspace-first-login",
                 vec![
                     plain(&t_args("azworkspace-first-login-ask", &[("server", Arg::from(name.as_str()))])),
-                    muted(&t("azworkspace-first-login-note")),
                     secret_field(app, Field::Ssh(SshField::Password), &ws.ssh_ui.agent.drafts.password, "azworkspace-first-login-password", "azworkspace-first-login-password-placeholder", "workspace-first-login-password", "gap: 3px;"),
                     controls(vec![primary(app, "azworkspace-first-login-yes", "workspace-first-login-yes", act(AgentAct::FirstLogin(server.clone()))), button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]),
                 ],
@@ -333,7 +325,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &AgentSheet) -> (&'static str,
                 "workspace-password-off",
                 vec![
                     plain(&t_args("azworkspace-password-off-ask", &[("server", Arg::from(name.as_str()))])),
-                    muted(&t("azworkspace-password-off-note")),
                     controls(vec![
                         danger(app, "azworkspace-password-off-yes", "workspace-password-off-yes", act(AgentAct::PasswordOff(server.clone()))),
                         button(app, "azworkspace-password-on-button", "workspace-password-on", act(AgentAct::PasswordOn(server.clone()))),
