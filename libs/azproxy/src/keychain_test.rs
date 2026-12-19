@@ -422,3 +422,31 @@ fn every_command_that_signs_opens_the_gate() {
         assert!(!NEEDS_OWNER_KEYS.contains(&command), "{command} needs no key of the owner");
     }
 }
+
+#[test]
+fn a_held_owner_key_is_the_key_and_no_file_is_read_or_made() {
+    let dir = TempDir::new("azproxy-keychain-held");
+    let home = home(&dir);
+    let text = new_owner_key_text().unwrap();
+    let keychain = Keychain::with_owner_key(text.clone());
+    assert!(!keychain.has_keyring());
+    assert_eq!(format!("{keychain:?}"), "Keychain(held)");
+    let held = keychain.owner_keys(&home, true).unwrap();
+    assert!(held.notes.is_empty());
+    assert!(!home.owner_key_file().exists(), "no file is made");
+    assert_eq!(held.publisher(), OwnerKeys::from_text(&text).unwrap().publisher());
+    // a file of another owner is not read: the held key wins
+    let other = old_file(&home);
+    assert_ne!(keychain.owner_keys(&home, false).unwrap().publisher(), other.publisher());
+    assert_eq!(Keychain::with_owner_key(Zeroizing::new("not a key".to_string())).owner_keys(&home, false).unwrap_err().code, "owner-key");
+}
+
+#[test]
+fn the_file_text_of_the_owner_key_is_checked_before_a_caller_moves_it() {
+    let dir = TempDir::new("azproxy-keychain-file-text");
+    let home = home(&dir);
+    let keys = old_file(&home);
+    let text = owner_key_file_text(&home.owner_key_file()).unwrap();
+    assert_eq!(OwnerKeys::from_text(&text).unwrap().publisher(), keys.publisher());
+    assert!(owner_key_file_text(&dir.path().join("nothing-here")).is_err());
+}

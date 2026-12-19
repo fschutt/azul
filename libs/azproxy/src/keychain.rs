@@ -61,11 +61,20 @@ pub const CONTROL_ITEM: &str = "control-key";
 pub struct Keychain {
     /// The keyring, when there is one. `None`: the keys are a file.
     store: Option<Arc<dyn KeyringStore>>,
+    /// The text of the owner key, held by the program that calls this library (AzWorkspace keeps it in its own keychain).
+    /// When it is there, the owner key is this value: no file and no keyring is read for it.
+    held: Option<Arc<Zeroizing<String>>>,
 }
 
 impl std::fmt::Debug for Keychain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.store.is_some() { "Keychain(keyring)" } else { "Keychain(file)" })
+        f.write_str(if self.held.is_some() {
+            "Keychain(held)"
+        } else if self.store.is_some() {
+            "Keychain(keyring)"
+        } else {
+            "Keychain(file)"
+        })
     }
 }
 
@@ -103,13 +112,21 @@ impl Keychain {
     /// is.
     #[must_use]
     pub fn files() -> Keychain {
-        Keychain { store: None }
+        Keychain { store: None, held: None }
+    }
+
+    /// The owner key is `text`, the text of a key file, held in memory by the caller (AzWorkspace reads it from its own
+    /// keychain and hands it over for one command). No file and no keyring is read or written for the owner key; the
+    /// control key stays where [`Keychain::files`] keeps it. The text is checked when a command needs the key.
+    #[must_use]
+    pub fn with_owner_key(text: Zeroizing<String>) -> Keychain {
+        Keychain { store: None, held: Some(Arc::new(text)) }
     }
 
     /// The keys are in `store`, a keyring that somebody else made (a test's, or AzDrive's).
     #[must_use]
     pub fn in_keyring(store: Arc<dyn KeyringStore>) -> Keychain {
-        Keychain { store: Some(store) }
+        Keychain { store: Some(store), held: None }
     }
 
     /// The keyring of the system for a command the person typed: its gate is open from the start, because the
@@ -168,6 +185,10 @@ impl Keychain {
     /// different keys, (1) or (74) for the keyring and the disk.
     pub fn owner_keys(&self, home: &Home, create: bool) -> Result<Held, Failure> {
         let mut notes = Vec::new();
+        if let Some(text) = &self.held {
+            let keys = OwnerKeys::from_text(text.as_str()).map_err(|error| failure(Custody::Damaged(error)))?;
+            return Ok(Held { keys, notes });
+        }
         let file = home.owner_key_file();
         let Some(store) = &self.store else {
             let keys = file_keys(&file, create, &mut OsRng)?;
@@ -320,6 +341,28 @@ fn file_keys(path: &Path, create: bool, rng: &mut dyn Rng) -> Result<OwnerKeys, 
         return Ok(keys);
     }
     read_file(path)
+}
+
+/// The text of a new owner key, as a key file holds it: for a caller that keeps the key itself ([`Keychain::with_owner_key`]).
+///
+/// # Errors
+///
+/// The random source failed (1).
+pub fn new_owner_key_text() -> Result<Zeroizing<String>, Failure> {
+    let keys = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
+    Ok(keys.to_text())
+}
+
+/// The text of the owner key file `path` (`<home>/owner.key` of the first version), checked: capped, readable by the owner
+/// only, and a key that loads. For a caller that moves the key into its own keychain and then removes the file.
+///
+/// # Errors
+///
+/// The file is not there, too large, open to others, not text, or no key (2, 74, 78).
+pub fn owner_key_file_text(path: &Path) -> Result<Zeroizing<String>, Failure> {
+    let text = read_text(path)?;
+    OwnerKeys::from_text(&text).map_err(|error| Failure::config("owner-key", format!("{}: {}", path.display(), error.detail)))?;
+    Ok(text)
 }
 
 /// The text of a key file: capped, private, text.
