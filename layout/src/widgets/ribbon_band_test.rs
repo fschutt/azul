@@ -673,3 +673,14 @@ fn a_location_that_is_taller_than_the_band_scrolls_down_inside_it_without_a_scro
         );
     }
 }
+
+/// A row of drop-downs alone (the family and the size of a Font group) is the row that fills its column with 6 px between its
+/// drop-downs; a row with a button among them stays as it is.
+#[test]
+fn a_row_of_drop_downs_alone_is_the_row_that_fills_its_column() {
+    let drop = || RibbonItem::Drop(DropDown::new(azul_css::StringVec::from_vec(vec![AzString::from("Default")])));
+    assert!(is_drop_row(&[drop(), drop()]));
+    assert!(!is_drop_row(&[]));
+    assert!(!is_drop_row(&[drop(), RibbonItem::Separator]));
+    assert_eq!(DROP_ROW_GAP_PX, 6.0);
+}

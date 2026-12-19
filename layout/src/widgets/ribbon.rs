@@ -6093,16 +6093,33 @@ fn item_dom(
                     .map(|it| item_dom(it, s, b, theme, cells))
                     .collect(),
             )),
-        RibbonItem::Row(row) => Dom::create_div()
-            .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_ROW))
-            .with_css_props(s.resolved_row_style())
-            .with_children(DomVec::from_vec(
-                row.items
-                    .into_library_owned_vec()
-                    .into_iter()
-                    .map(|it| item_dom(it, s, b, theme, cells))
-                    .collect(),
-            )),
+        RibbonItem::Row(row) => {
+            let items = row.items.into_library_owned_vec();
+            // a row of drop-downs (a family and a size) fills the width of its column with DROP_ROW_GAP_PX between them: the first
+            // one grows, the others keep their width
+            let drops = is_drop_row(&items);
+            let kids: Vec<Dom> = items
+                .into_iter()
+                .enumerate()
+                .map(|(at, it)| {
+                    let mut dom = item_dom(it, s, b, theme, cells);
+                    if drops && at == 0 {
+                        dom.root.upsert_inline_css_property(P::const_flex_grow(LayoutFlexGrow::const_new(1)));
+                    }
+                    dom
+                })
+                .collect();
+            let mut dom = Dom::create_div()
+                .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_ROW))
+                .with_css_props(s.resolved_row_style())
+                .with_children(DomVec::from_vec(kids));
+            if drops {
+                dom.root.set_css(&format!(
+                    "align-self: stretch; column-gap: {DROP_ROW_GAP_PX}px; margin-bottom: {DROP_ROW_GAP_PX}px;"
+                ));
+            }
+            dom
+        }
         RibbonItem::Combo(mut combo) => {
             if combo.theme.is_none() {
                 combo.set_theme(theme);
@@ -6590,6 +6607,13 @@ const DROP_DOWN_FONT_PX: f32 = 13.0;
 /// What a drop-down box puts around its longest choice: its padding, its
 /// border and its ▾.
 const DROP_DOWN_FRAME_PX: f32 = 34.0;
+/// The room between two drop-downs of one row, and under the row, px.
+const DROP_ROW_GAP_PX: f32 = 6.0;
+
+/// Whether a row holds drop-downs only (the family and the size of a Font group).
+fn is_drop_row(items: &[RibbonItem]) -> bool {
+    !items.is_empty() && items.iter().all(|it| matches!(it, RibbonItem::Drop(_)))
+}
 /// The margin after a ribbon combo box (`theme_combo_wrapper_base`).
 const COMBO_GAP_PX: f32 = 2.0;
 /// A check box: 14 px, padding 2 + 2 and border 1 + 1 (`check_box`).
@@ -6893,14 +6917,11 @@ fn item_extent(item: &RibbonItem, fit: Fit) -> (bool, f32) {
                 .map(|it| item_extent(it, fit).1)
                 .fold(0.0, f32::max),
         ),
-        RibbonItem::Row(row) => (
-            true,
-            row.items
-                .as_ref()
-                .iter()
-                .map(|it| item_extent(it, fit).1)
-                .sum::<f32>(),
-        ),
+        RibbonItem::Row(row) => {
+            let items = row.items.as_ref();
+            let gaps = if is_drop_row(items) { DROP_ROW_GAP_PX * items.len().saturating_sub(1) as f32 } else { 0.0 };
+            (true, items.iter().map(|it| item_extent(it, fit).1).sum::<f32>() + gaps)
+        }
         RibbonItem::Combo(combo) => (true, combo_px(combo)),
         RibbonItem::Drop(drop) => (true, drop_px(drop)),
         RibbonItem::Check(_) => (true, CHECK_BOX_PX),
