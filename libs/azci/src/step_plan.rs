@@ -226,7 +226,10 @@ pub fn into_work(staging: &Path, work: &Path) -> Result<(), String> {
         for path in speculate::scan(staging).keys() {
             crate::cache_step::real_folders_below(work, path)?;
         }
-        speculate::copy_tree(staging, work)?;
+        // the copy goes through open folders: a link made after the check above is refused there as well
+        for path in speculate::scan(staging).keys() {
+            crate::step_place::copy_below(work, path, &staging.join(path))?;
+        }
         fs::remove_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     }
     Ok(())

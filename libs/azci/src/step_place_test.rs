@@ -63,3 +63,55 @@ fn a_link_in_the_way_is_refused_and_a_link_at_the_end_is_replaced_not_followed()
     assert_eq!(fs::read(root.join("gen/out.txt")).unwrap(), b"data");
     assert!(!fs::symlink_metadata(root.join("gen/out.txt")).unwrap().file_type().is_symlink());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_copy_makes_folders_files_and_links_below_the_root_and_keeps_the_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("copy");
+    let (root, staging) = (base.join("root"), base.join("staging"));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(staging.join("gen/empty")).unwrap();
+    fs::write(staging.join("gen/run.sh"), b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(staging.join("gen/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("run.sh", staging.join("gen/alias")).unwrap();
+    for rel in ["gen", "gen/empty", "gen/run.sh", "gen/alias"] {
+        copy_below(&root, rel, &staging.join(rel)).unwrap();
+    }
+    assert!(root.join("gen/empty").is_dir());
+    assert_eq!(fs::read(root.join("gen/run.sh")).unwrap(), b"#!/bin/sh\n");
+    assert_eq!(fs::metadata(root.join("gen/run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(fs::read_link(root.join("gen/alias")).unwrap(), Path::new("run.sh"));
+    // a second copy replaces the file, and no temporary file stays
+    fs::write(staging.join("gen/run.sh"), b"two").unwrap();
+    copy_below(&root, "gen/run.sh", &staging.join("gen/run.sh")).unwrap();
+    assert_eq!(fs::read(root.join("gen/run.sh")).unwrap(), b"two");
+    let names: Vec<String> = fs::read_dir(root.join("gen")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.starts_with(".azci-copy-")), "{names:?}");
+    assert!(staging.join("gen/run.sh").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_through_a_link_in_the_way_is_refused_and_a_link_at_the_end_is_replaced() {
+    let base = folder("copy-links");
+    let (root, outside, staging) = (base.join("root"), base.join("outside"), base.join("staging"));
+    fs::create_dir_all(root.join("gen")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(staging.join("sub")).unwrap();
+    fs::write(staging.join("sub/out.txt"), b"data").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
+    let why = copy_below(&root, "sub/out.txt", &staging.join("sub/out.txt")).unwrap_err();
+    assert!(why.contains("symbolic link"), "{why}");
+    let why = copy_below(&root, "sub", &staging.join("sub")).unwrap_err();
+    assert!(why.contains("symbolic link"), "{why}");
+    assert!(fs::read_dir(&outside).unwrap().next().is_none(), "the copy went below the link");
+    // a link at the last part of a file is replaced by the file
+    let target = outside.join("kept.txt");
+    fs::write(&target, b"kept").unwrap();
+    std::os::unix::fs::symlink(&target, root.join("gen/out.txt")).unwrap();
+    fs::write(staging.join("out.txt"), b"data").unwrap();
+    copy_below(&root, "gen/out.txt", &staging.join("out.txt")).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"kept");
+    assert_eq!(fs::read(root.join("gen/out.txt")).unwrap(), b"data");
+}
