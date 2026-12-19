@@ -1,0 +1,94 @@
+use super::*;
+use std::os::unix::net::UnixStream;
+
+/// One request through a pair of sockets: what the signer answers (the whole reply) and the error line it reports.
+fn exchange(signing: &Signing, request: &[u8]) -> (Vec<u8>, Option<String>) {
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    client.write_all(request).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    let failed = serve_one(signing, &mut server);
+    drop(server);
+    let mut reply = Vec::new();
+    client.read_to_end(&mut reply).unwrap();
+    (reply, failed)
+}
+
+#[test]
+fn the_step_verb_signs_a_text_that_verifies_in_the_step_domain_only() {
+    let signing = Signing::generate().unwrap();
+    let text = b"the text of a step entry";
+    let (reply, failed) = exchange(&signing, format!("step {}\n", text.len()).as_bytes().iter().chain(text.iter()).copied().collect::<Vec<u8>>().as_slice());
+    assert_eq!(failed, None);
+    let split = reply.iter().position(|b| *b == b'\n').unwrap();
+    let head = String::from_utf8(reply[..split].to_vec()).unwrap();
+    let sig = String::from_utf8(reply[split + 1..].to_vec()).unwrap();
+    assert_eq!(head, format!("ok {}", sig.len()));
+    cache_trust::check_bytes(&signing.verify_keys(), DOMAIN_STEP, text, &sig).unwrap();
+    assert!(cache_trust::check_bytes(&signing.verify_keys(), cache_trust::DOMAIN_ENTRY, text, &sig).is_err());
+}
+
+#[test]
+fn a_request_over_the_limit_an_unknown_verb_and_a_broken_line_are_refused_with_one_line_each() {
+    let signing = Signing::generate().unwrap();
+    let (reply, failed) = exchange(&signing, format!("step {}\n", MOST_REQUEST + 1).as_bytes());
+    assert!(reply.starts_with(b"err a request of "), "{}", String::from_utf8_lossy(&reply));
+    assert!(failed.unwrap().contains("at most"));
+    // the pool list and every other domain are no verb of the signer
+    let (reply, failed) = exchange(&signing, b"pool 2\nab");
+    assert!(reply.starts_with(b"err pool: a verb of the signer is entry or step"), "{}", String::from_utf8_lossy(&reply));
+    assert!(failed.is_some());
+    let (reply, _) = exchange(&signing, b"nonsense\n");
+    assert!(reply.starts_with(b"err a request is a verb and a length"));
+    let (reply, _) = exchange(&signing, b"step many\n");
+    assert!(reply.starts_with(b"err the length of a request is a number"));
+    let long = vec![b'x'; MOST_LINE + 5];
+    let (reply, _) = exchange(&signing, &long);
+    assert!(reply.starts_with(b"err a request line is longer than"), "{}", String::from_utf8_lossy(&reply));
+    // a body that ends before its length
+    let (reply, _) = exchange(&signing, b"step 10\nabc");
+    assert!(reply.starts_with(b"err the body ends early"), "{}", String::from_utf8_lossy(&reply));
+    // every refusal is one line
+    assert_eq!(reply.iter().filter(|b| **b == b'\n').count(), 1);
+}
+
+#[test]
+fn a_client_gets_a_signed_entry_from_a_signer_on_a_socket_with_modes_0700_and_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-signer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
+    if socket.as_os_str().len() > 100 {
+        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        return;
+    }
+    let signing = Signing::generate().unwrap();
+    let (id, keys) = (signing.key_id().to_string(), signing.verify_keys());
+    let served = socket.clone();
+    std::thread::spawn(move || {
+        let _ = serve(&served, &signing);
+    });
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(socket.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    let remote = Remote::new(socket);
+    let sig = remote.sign_step(b"a step").unwrap();
+    cache_trust::check_bytes(&keys, DOMAIN_STEP, b"a step", &sig).unwrap();
+    assert!(!id.is_empty());
+}
+
+#[test]
+fn a_client_without_a_signer_says_where_it_looked() {
+    let remote = Remote::new(PathBuf::from("/nonexistent-folder/signer.sock"));
+    let why = remote.sign_step(b"a step").unwrap_err();
+    assert!(why.starts_with("the signer at /nonexistent-folder/signer.sock: "), "{why}");
+    let big = vec![0u8; MOST_REQUEST + 1];
+    assert!(remote.sign_step(&big).unwrap_err().contains("over the limit of the signer"));
+    let none = |_: &str| None;
+    assert_eq!(socket_path(&none), None);
+}
