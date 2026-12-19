@@ -231,7 +231,7 @@ fn the_state_lines_are_said_with_their_texts() {
         "Notification sent \u{2014} click it, press its button, or dismiss it."
     );
     assert_eq!(english.say("notifications-withdrawn"), "Notification withdrawn");
-    assert_eq!(german.say("notifications-withdrawn"), "Benachrichtigung zur\u{00FC}ckgezogen.");
+    assert_eq!(german.say("notifications-withdrawn"), "Benachrichtigung zur\u{00FC}ckgezogen");
 }
 
 #[test]

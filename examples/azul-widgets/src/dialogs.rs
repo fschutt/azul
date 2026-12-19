@@ -245,7 +245,7 @@ pub(crate) fn dialogs_section(data: &RefAny, d: &DialogsDemo, theme: UiTheme, w:
         .with_theme(theme)
         .dom();
     let welcome = WizardWelcomePage::create(
-        "Welcome to the AzOffice Setup Wizard",
+        "AzOffice Setup",
         "This will install AzOffice on your computer.",
     )
     .with_logo("install_desktop")
