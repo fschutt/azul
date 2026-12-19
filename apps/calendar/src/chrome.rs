@@ -160,7 +160,7 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
         .with_labels(TabLabels::Auto)
         // Apple's rule, as the wireframe has it: a button shows its words OR its icon, never both
         // (the label is the name and the tooltip of an icon).
-        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
+        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Both })
         // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
         .with_content_inset(strip.content_inset)
         // the window's ONE chevron at the left end of a phone's tab row folds the band away

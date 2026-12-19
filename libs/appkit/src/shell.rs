@@ -259,8 +259,8 @@ pub struct Strip {
 }
 
 /// `ribbon` with the options every document app sets: the tab row is the window's title bar (no title row over it), the tabs are icon
-/// squares where they name an icon (a phone's) and text elsewhere, a button shows its words on a desktop and its icon on a phone (the
-/// words are its name and its tooltip there), the ONE chevron (at the right end of the tab row, the left end on a phone) folds the band
+/// squares where they name an icon (a phone's) and text elsewhere, a button shows its icon above its words on a desktop and its icon alone on a
+/// phone (the words are its name and its tooltip there), the ONE chevron (at the right end of the tab row, the left end on a phone) folds the band
 /// away, and the strip takes the status bar's band where it has one.
 #[must_use]
 pub fn dress_ribbon(ribbon: Ribbon, strip: &Strip) -> Ribbon {
@@ -268,7 +268,7 @@ pub fn dress_ribbon(ribbon: Ribbon, strip: &Strip) -> Ribbon {
     let dressed = ribbon
         .with_tabs_in_titlebar(TabsInTitlebar::create(platform.top, strip.left.max(0.0), strip.right.max(platform.right)))
         .with_labels(TabLabels::Auto)
-        .with_button_face(if strip.phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
+        .with_button_face(if strip.phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Both })
         .with_content_inset(strip.content_inset)
         .with_content_toggle(true)
         .with_available_width(strip.width);

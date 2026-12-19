@@ -185,7 +185,7 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
         // a desktop.
         .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills })
         .with_labels(TabLabels::Auto)
-        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
+        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Both })
         // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
         .with_content_inset(strip.content_inset)
         // the window's ONE chevron at the left end of a phone's tab row folds the band away

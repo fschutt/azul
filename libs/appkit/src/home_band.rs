@@ -40,8 +40,9 @@ pub fn band_line_id(band: &str, which: &str) -> String {
     format!("{band}_{which}")
 }
 
-/// The width of the band beside the groups of a desktop's Home tab, in pixels. A phone's band is the whole tab and has no width of its own.
-pub const LEAD_PX: f32 = 520.0;
+/// The width of the band beside the groups of a desktop's Home tab, in pixels: its three lines alone (a desktop band has no quadrant),
+/// so the groups keep their icons and labels on a 1280 px window. A phone's band is the whole tab and has no width of its own.
+pub const LEAD_PX: f32 = 400.0;
 
 /// What a line that edits needs from its owner: the DOM id of its field, its text, its name for a screen reader, and who hears it.
 pub struct Binding {
