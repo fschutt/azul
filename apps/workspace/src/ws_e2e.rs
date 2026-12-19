@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 256] = [
+pub(crate) static SCENES: [&str; 259] = [
     "overview",
     "servers",
     "server-detail",
@@ -299,6 +299,9 @@ pub(crate) static SCENES: [&str; 256] = [
     "login-returning",
     "login-refused",
     "login-signed-in",
+    "dashboard-start",
+    "dashboard",
+    "dashboard-drawer",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -416,6 +419,41 @@ fn login_signed_in_scene(ws: &mut Ws) {
     press(ws, Act::Login(LoginAct::Create));
     ws.open_section(Section::Settings);
     ws.tab = 1;
+}
+
+/// The Overview of a company in the middle of its setup, signed in, the sidebar open with every page and the account at
+/// its foot. `dashboard-start`: Anna added the mail server with its key and nothing else, so the guide lists the domain,
+/// the mailbox, the team and the page. `dashboard`: the domain, the mailboxes and the team (Engineering, Docs team,
+/// Sales) are there and three things need a look; no page is published yet, which is the guide's last step.
+/// `dashboard-drawer`: the same with a phone's drawer open.
+fn dashboard_scene(ws: &mut Ws, name: &str) {
+    use crate::ws_login::LoginAct;
+    if name == "dashboard-start" {
+        let mut workspace = admin_model::sample();
+        workspace.domains.clear();
+        workspace.people.clear();
+        reset(ws, workspace);
+        if let Some(server) = ws.workspace.servers.first_mut() {
+            server.key = Some(made_key());
+        }
+    } else {
+        reset(ws, azworkspace_core::groups_ops::sample_with_groups());
+        trouble(ws);
+    }
+    // the server of the docs' story (scratch SCENES.md: mail1)
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.name = "mail1".to_string();
+    }
+    ws.login.required = true;
+    press(ws, Act::Login(LoginAct::Create));
+    ws.notice = None;
+    ws.open_section(Section::Overview);
+    // a desktop shows its sidebar open; a phone's drawer is open only in the scene that says so
+    ws.sidebar = if ws.phone && name != "dashboard-drawer" {
+        azul::widgets::SidebarState::Rail
+    } else {
+        azul::widgets::SidebarState::Expanded
+    };
 }
 
 /// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.
@@ -607,6 +645,11 @@ fn host_key() -> HostKey {
 /// service that is stopped, a domain whose lines are partly seen, a mailbox not made.
 fn with_trouble(ws: &mut Ws) {
     reset(ws, admin_model::sample());
+    trouble(ws);
+}
+
+/// A few things that need a look, on the workspace the window has.
+fn trouble(ws: &mut Ws) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.checks = vec![
             Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-expiring")),
@@ -960,6 +1003,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "login" | "login-returning" | "login-refused" => login_scene(ws, name),
         "login-signed-in" => login_signed_in_scene(ws),
+        "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
@@ -1025,6 +1069,8 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "domains": domains,
         "people": ws.workspace.people.len(),
         "to_look_at": crate::ws_lines::to_look_at(&ws.lines()),
+        "guide": crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect::<Vec<_>>().join(" "),
+        "sidebar_open": ws.sidebar == azul::widgets::SidebarState::Expanded,
         "running": ws.running,
         "notice": ws.notice.as_ref().map(|w| w.key.clone()),
         "picker_mode": format!("{:?}", ws.onboard.picker.mode).to_ascii_lowercase(),

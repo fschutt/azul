@@ -3487,3 +3487,25 @@ azworkspace-login-sign-out-failed = Abmelden fehlgeschlagen: Die Datei in { $pat
 azworkspace-account-title = Konto
 azworkspace-account-note = Sie bleiben auf diesem Gerät angemeldet, bis Sie sich abmelden.
 azworkspace-account-sign-out = Abmelden
+
+## The Overview's guide and its cards
+
+azworkspace-guide-title = Einrichten
+azworkspace-guide-key = Richten Sie Ihren ersten Schlüssel ein
+azworkspace-guide-server = Richten Sie Ihren ersten Server ein
+azworkspace-guide-domain = Richten Sie Ihre erste Domain ein
+azworkspace-guide-mailbox = Richten Sie Ihr erstes Postfach ein
+azworkspace-guide-team = Richten Sie Ihr erstes Team ein
+azworkspace-guide-page = Richten Sie Ihre erste Seite ein
+azworkspace-guide-start = Starten
+azworkspace-tile-open = Öffnen
+azworkspace-tile-people = { $count ->
+    [0] Noch kein Team
+    [one] Ein Team
+   *[other] { $count } Teams
+}
+azworkspace-tile-pages = { $count ->
+    [0] Noch keine Seite
+    [one] Eine Seite
+   *[other] { $count } Seiten
+}

@@ -351,7 +351,7 @@ pub(crate) struct Tile {
     pub(crate) level: Level,
 }
 
-/// The tiles of the Overview, one per section but the Overview itself and the Settings.
+/// The cards of the Overview: one per section that holds things to count (the first four keep their places).
 pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize) -> Vec<Tile> {
     let levels = section_levels(lines);
     let level = |s: Section| Section::all().position(|x| x == s).map_or(Level::Ok, |i| levels[i]);
@@ -375,6 +375,8 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize)
             count: updates_ready,
             level: level(Section::Updates),
         },
+        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.len(), level: level(Section::People) },
+        Tile { section: Section::Pages, words: "azworkspace-tile-pages", count: workspace.pages.list.len(), level: level(Section::Pages) },
     ]
 }
 

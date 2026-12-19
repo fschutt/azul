@@ -1,0 +1,280 @@
+[
+  {
+    "name": "azworkspace_phone_dashboard",
+    "description": "The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. The rail holds the sections; the drawer pushes the page aside and lists every section with its sub pages and the account at its foot. Choosing a page closes the drawer. The Overview guides (Set up your first ...) and has a card per section.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sidebar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-header"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-tabs"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-page-start"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-tiles"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-user-sign-out"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "page"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar_open",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview on a phone in the middle of the setup: the rail of the sections, the guide's step that is left, a card per section"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard-drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user-sign-out"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-servers-2"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar_open",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT The drawer pushed in: every section with its sub pages, the account at the foot with the settings and Sign out"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-servers-2"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-keys"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar_open",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT A sub page chosen: the drawer closes on Keys"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same Overview in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard-drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The drawer in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

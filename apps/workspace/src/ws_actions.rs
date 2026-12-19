@@ -34,6 +34,8 @@ pub(crate) enum Act {
     Open(Section),
     /// Opens a sub page of the sidebar: the view of a section, by its number.
     OpenView(Section, usize),
+    /// Starts a flow of the Overview's guide ("Set up your first server").
+    Start(crate::ws_guide::Step),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
@@ -574,6 +576,18 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             show_view(ws, index);
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", section.name())));
             out.push(Effect::Say(format!("AZWORKSPACE_TAB {} {}", section.name(), ws.tab)));
+        }
+        Act::Start(step) => {
+            let (section, view) = step.place();
+            ws.open_section(section);
+            let index = ws.views().iter().position(|v| *v == view).unwrap_or(0);
+            show_view(ws, index);
+            match step {
+                crate::ws_guide::Step::Key => ws.sheet = Sheet::Key,
+                crate::ws_guide::Step::Server => open_server_form(ws),
+                _ => {}
+            }
+            out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
         }
         Act::CheckNow => {
             let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();

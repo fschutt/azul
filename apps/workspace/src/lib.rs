@@ -70,6 +70,7 @@ mod ws_group_sheets;
 mod ws_groups;
 mod ws_groups_file;
 mod ws_groups_ui;
+mod ws_guide;
 mod ws_graphs;
 mod ws_host;
 mod ws_host_deploy;

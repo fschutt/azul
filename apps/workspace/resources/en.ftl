@@ -3487,3 +3487,25 @@ azworkspace-login-sign-out-failed = Could not sign out: the file in { $path } co
 azworkspace-account-title = Account
 azworkspace-account-note = You stay signed in on this device until you sign out.
 azworkspace-account-sign-out = Sign out
+
+## The Overview's guide and its cards
+
+azworkspace-guide-title = Set up
+azworkspace-guide-key = Set up your first key
+azworkspace-guide-server = Set up your first server
+azworkspace-guide-domain = Set up your first domain
+azworkspace-guide-mailbox = Set up your first mailbox
+azworkspace-guide-team = Set up your first team
+azworkspace-guide-page = Set up your first page
+azworkspace-guide-start = Start
+azworkspace-tile-open = Open
+azworkspace-tile-people = { $count ->
+    [0] No team yet
+    [one] One team
+   *[other] { $count } teams
+}
+azworkspace-tile-pages = { $count ->
+    [0] No page yet
+    [one] One page
+   *[other] { $count } pages
+}

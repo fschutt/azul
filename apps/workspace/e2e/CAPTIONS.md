@@ -4,10 +4,10 @@ One line per picture, in the order a file takes them. The pictures are made from
 
 ## workspace_desktop_overview
 
-AzWorkspace on a desktop window (1280 x 800, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the tabs of the open section, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
+AzWorkspace on a desktop window (1280 x 800, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
 
-1. The overview: the status line with Check now, the tiles of Servers, Domains, Mail and Updates, and the things to look at
-2. A workspace with nothing in it: nothing to look at, the tiles say what is not there yet
+1. The overview: the status line with Check now, the guide, a card per section, and the things to look at
+2. A workspace with nothing in it: nothing to look at, the guide lists every first step and the cards say what is not there yet
 
 ## workspace_desktop_servers
 
@@ -311,10 +311,10 @@ The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain
 
 ## workspace_phone_overview
 
-AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the tabs of the open section, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
 
-1. The overview: the status line with Check now, the tiles of Servers, Domains, Mail and Updates, and the things to look at
-2. A workspace with nothing in it: nothing to look at, the tiles say what is not there yet
+1. The overview: the status line with Check now, the guide, a card per section, and the things to look at
+2. A workspace with nothing in it: nothing to look at, the guide lists every first step and the cards say what is not there yet
 
 ## workspace_phone_servers
 
@@ -1037,7 +1037,7 @@ The login screen on a desktop window (1280 x 800, flora). The form is on the lef
 1. The first start: Create new account leads, Log in beside it
 2. A device that knows its account: Log in leads and the account is named
 3. The key on the device belongs to another account: the reason under the buttons
-4. Signed in: the workspace opens on Settings, the account named with Sign out
+4. Signed in: the workspace opens on Settings, the account in the sidebar with Sign out
 5. The same login in dark mode
 
 ## workspace_phone_login
@@ -1047,5 +1047,25 @@ The login screen on the phone's layout (Pixel 8, 412 x 915, flora). The art is a
 1. The first start: Create new account leads, Log in beside it
 2. A device that knows its account: Log in leads and the account is named
 3. The key on the device belongs to another account: the reason under the buttons
-4. Signed in: the workspace opens on Settings, the account named with Sign out
+4. Signed in: the workspace opens on Settings, the account is in the drawer of the sidebar
 5. The same login in dark mode
+
+## workspace_desktop_dashboard
+
+The Overview of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs (the server mail1, the domain, the mailboxes, the team), signed in. The sidebar is the navigation: every section with its sub pages under it, all shown, and the account at its foot with the settings and Sign out. The window has no tabs. The Overview guides: Set up your first ..., one entry per thing that is not there yet, each starts its flow, and a card per section with one fact and Open.
+
+1. The start of a workspace: the mail server is added, and the guide lists what is left, first the domain
+2. In the middle of the setup: the server, the domain, the mailboxes and the team are there, the first page is the step left; every page is in the sidebar, the account at its foot
+3. A sub page chosen in the sidebar: Keys under Servers, with no tabs over the page
+4. The guide's step started: Set up your first page opens Pages
+5. The same Overview in dark mode
+
+## workspace_phone_dashboard
+
+The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. The rail holds the sections; the drawer pushes the page aside and lists every section with its sub pages and the account at its foot. Choosing a page closes the drawer. The Overview guides (Set up your first ...) and has a card per section.
+
+1. The Overview on a phone in the middle of the setup: the rail of the sections, the guide's step that is left, a card per section
+2. The drawer pushed in: every section with its sub pages, the account at the foot with the settings and Sign out
+3. A sub page chosen: the drawer closes on Keys
+4. The same Overview in dark mode
+5. The drawer in dark mode
