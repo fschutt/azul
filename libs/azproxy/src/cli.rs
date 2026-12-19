@@ -2124,6 +2124,10 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
     let listing = sitelist::listing(&ssh, &home, &scope, parsed.value("site"), env.now)?;
     let (flags, shared) = sitelist::scope_words(&home, &scope, &listing);
     let mesh = network.map(|name| crate::mesh::Mesh::new(&home, name, &listing));
+    let dns = match network {
+        Some(name) => dns_status(&home, name, &listing, env.resolve.unwrap_or(crate::mesh::system_resolve))?,
+        None => None,
+    };
     if parsed.has("json") {
         let mut value = with_network(listing.to_json(), shared.as_deref());
         if let Some(mesh) = &mesh {
@@ -2131,11 +2135,39 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
             value["members"] = picture["members"].clone();
             value["orders"] = picture["orders"].clone();
         }
+        if let Some((name, line)) = &dns {
+            value["dns"] = serde_json::json!({ "name": name, "problem": line.as_deref().map(str::trim_end) });
+        }
         say(out, &json_text(&value))?;
     } else {
-        say(out, &listing.status_text_with(shared.as_deref(), &flags, &mesh.map_or_else(String::new, |mesh| mesh.lines())))?;
+        let mut extra = mesh.map_or_else(String::new, |mesh| mesh.lines());
+        if let Some((_, Some(line))) = &dns {
+            extra.push_str(line);
+        }
+        say(out, &listing.status_text_with(shared.as_deref(), &flags, &extra))?;
     }
     Ok(if listing.proxies.iter().any(|proxy| proxy.sites.is_err()) { exit::TRY_LATER } else { exit::OK })
+}
+
+/// The DNS name of `network` and the line `DNS: ...` when an address in it is dead or one is missing (`None` for the line when the
+/// name is as it should be); `None` for a network that has no DNS name.
+#[cfg(feature = "install")]
+fn dns_status(home: &Home, network: &str, listing: &sitelist::Listing, resolve: crate::mesh::Resolve) -> Result<Option<(String, Option<String>)>, Failure> {
+    let Some(name) = crate::steer::name_of(home, network)? else { return Ok(None) };
+    let names: Vec<String> = listing.proxies.iter().map(|proxy| proxy.proxy.clone()).collect();
+    let pointing = crate::mesh::Pointing::read(home, &name, &names, resolve)?;
+    let seen: Vec<crate::steer::Seen> = pointing
+        .servers
+        .iter()
+        .map(|(server, addresses)| crate::steer::Seen {
+            name: server.clone(),
+            login: home.record(server).map(|record| record.login).unwrap_or_default(),
+            addresses: addresses.clone(),
+            answered: listing.proxies.iter().any(|proxy| proxy.proxy == *server && proxy.sites.is_ok()),
+        })
+        .collect();
+    let line = crate::steer::status_line(&name, network, &pointing.host, &seen);
+    Ok(Some((name, line)))
 }
 
 #[cfg(not(feature = "install"))]

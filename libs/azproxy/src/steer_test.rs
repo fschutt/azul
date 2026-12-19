@@ -45,3 +45,38 @@ fn the_name_is_kept_for_the_network_and_printed_after_each_change() {
     std::fs::write(home.dir().join("dns").join("main"), "azproxy-dns 1\nname a b\n").unwrap();
     assert_eq!(name_of(&home, "main").unwrap_err().exit, 78);
 }
+
+fn seen(name: &str, address: &str, answered: bool) -> Seen {
+    Seen { name: name.to_string(), login: format!("root@{address}"), addresses: vec![address.parse().unwrap()], answered }
+}
+
+fn addresses(list: &[&str]) -> Vec<IpAddr> {
+    list.iter().map(|address| address.parse().unwrap()).collect()
+}
+
+#[test]
+fn a_name_with_an_address_of_every_server_that_answered_has_no_dns_line() {
+    let servers = [seen("fra1", "203.0.113.10", true), seen("sfo1", "198.51.100.7", true)];
+    assert_eq!(status_line("main.example.org", "main", &addresses(&["203.0.113.10", "198.51.100.7"]), &servers), None);
+}
+
+#[test]
+fn a_missing_address_and_a_stranger_are_named_with_the_install_that_writes_the_records() {
+    let servers = [seen("fra1", "203.0.113.10", true), seen("sfo1", "198.51.100.7", true)];
+    let line = status_line("main.example.org", "main", &addresses(&["203.0.113.10", "192.0.2.99"]), &servers).unwrap();
+    assert_eq!(line, "DNS: main.example.org lacks A 198.51.100.7 of sfo1; has 192.0.2.99, which is no server of main. Fix: azproxy install --ssh root@203.0.113.10 --network main --token - < TOKEN-FILE\n");
+}
+
+#[test]
+fn a_dead_address_of_a_server_that_did_not_answer_names_the_remove() {
+    let servers = [seen("fra1", "203.0.113.10", true), seen("sfo1", "198.51.100.7", false)];
+    let line = status_line("main.example.org", "main", &addresses(&["203.0.113.10", "198.51.100.7"]), &servers).unwrap();
+    assert_eq!(line, "DNS: main.example.org has 198.51.100.7 of sfo1, which did not answer. Fix: azproxy remove sfo1 --forget\n");
+}
+
+#[test]
+fn a_name_with_no_address_says_so() {
+    let servers = [seen("fra1", "203.0.113.10", true)];
+    let line = status_line("main.example.org", "main", &[], &servers).unwrap();
+    assert!(line.starts_with("DNS: main.example.org has no address; lacks A 203.0.113.10 of fra1. Fix: azproxy install --ssh root@203.0.113.10"), "{line}");
+}

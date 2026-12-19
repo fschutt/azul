@@ -124,6 +124,59 @@ pub fn after_change(home: &Home, network: &str, list: Option<&ProxyList>, ask: &
     out.write_all(records_line(&name, &wanted).as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
+/// A server of the network as `status` saw it: its name, its addresses and whether it answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub name: String,
+    /// The login of its record (`root@203.0.113.10`), for the command that brings it back into the name.
+    pub login: String,
+    pub addresses: Vec<IpAddr>,
+    pub answered: bool,
+}
+
+/// The line `DNS: ...` of `status --network` when the name of the network has an address that is dead (it belongs to no server of the
+/// network, or to a server that did not answer) or lacks one (a server that answered has none of its addresses in the name), with the
+/// one command that fixes it. `None` when the name has an address of every server that answered and no other.
+#[must_use]
+pub fn status_line(name: &str, network: &str, found: &[IpAddr], servers: &[Seen]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut fixes: Vec<String> = Vec::new();
+    if found.is_empty() {
+        parts.push("has no address".to_string());
+    }
+    let lacking: Vec<&Seen> = servers.iter().filter(|server| server.answered && !server.addresses.is_empty() && !server.addresses.iter().any(|address| found.contains(address))).collect();
+    for server in &lacking {
+        let each: Vec<String> = server.addresses.iter().map(|address| format!("{} {address}", kind(*address))).collect();
+        parts.push(format!("lacks {} of {}", each.join(" and "), server.name));
+    }
+    let mut strangers: Vec<IpAddr> = Vec::new();
+    for address in found {
+        match servers.iter().find(|server| server.addresses.contains(address)) {
+            Some(server) if !server.answered => {
+                parts.push(format!("has {address} of {}, which did not answer", server.name));
+                fixes.push(format!("azproxy remove {} --forget", server.name));
+            }
+            Some(_) => {}
+            None => strangers.push(*address),
+        }
+    }
+    if !strangers.is_empty() {
+        let each: Vec<String> = strangers.iter().map(ToString::to_string).collect();
+        parts.push(format!("has {}, which {} no server of {network}", each.join(", "), if strangers.len() == 1 { "is" } else { "are" }));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    // A server that answered writes the records of the whole network again; the token comes on the standard input only.
+    if found.is_empty() || !lacking.is_empty() || !strangers.is_empty() {
+        if let Some(server) = servers.iter().find(|server| server.answered) {
+            fixes.push(format!("azproxy install --ssh {} --network {network} --token - < TOKEN-FILE", server.login));
+        }
+    }
+    let fix = if fixes.is_empty() { String::new() } else { format!(". Fix: {}", fixes.join(" ; ")) };
+    Some(format!("DNS: {name} {}{fix}\n", parts.join("; ")))
+}
+
 #[cfg(test)]
 #[path = "steer_test.rs"]
 mod tests;
