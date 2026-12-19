@@ -102,6 +102,9 @@ pub struct Package {
     /// The features of the check (`browser_baseline`, names of [`crate::browser_check::FEATURES`]); `None` is
     /// [`crate::browser_check::server_baseline`].
     pub browser_baseline: Option<Vec<String>>,
+    /// The busy banner of the relay's queue goes into the pages (`busy_banner`, on unless it is `false`). Folder only, like
+    /// `browser_check`.
+    pub busy_banner: bool,
 }
 
 /// Where a static route reads its files.
@@ -262,12 +265,13 @@ static FILES_KEY: (&str, &str) = ("files", "[files] (written by azproxy package)
 static SITE_KEYS: [(&str, &str); 3] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\"")];
 static PACKAGE_KEYS: [(&str, &str); 3] = [("root", "root = \"dist\""), ("exclude", "exclude = [\"*.map\"]"), ("allow", "allow = [\"/.env.example\"]")];
 /// The keys of `[package]` in the folder's `sdt.toml`: [`PACKAGE_KEYS`] and the two of the browser check.
-static PACKAGE_AUTHOR_KEYS: [(&str, &str); 5] = [
+static PACKAGE_AUTHOR_KEYS: [(&str, &str); 6] = [
     ("root", "root = \"dist\""),
     ("exclude", "exclude = [\"*.map\"]"),
     ("allow", "allow = [\"/.env.example\"]"),
     ("browser_check", "browser_check = false"),
     ("browser_baseline", "browser_baseline = [\"es2020\", \"wasm\"]"),
+    ("busy_banner", "busy_banner = false"),
 ];
 static ROUTES_KEYS: [(&str, &str); 8] = [
     ("index", "index = [\"index.html\"]"),
@@ -402,7 +406,7 @@ fn parse_package(root: &Rd<'_>, mode: Mode) -> Result<Package> {
         Mode::Built => &PACKAGE_KEYS,
     };
     let Some(rd) = root.table_opt("package", known)? else {
-        return Ok(Package { root: ".".to_string(), exclude: Vec::new(), allow: Vec::new(), browser_check: true, browser_baseline: None });
+        return Ok(Package { root: ".".to_string(), exclude: Vec::new(), allow: Vec::new(), browser_check: true, browser_baseline: None, busy_banner: true });
     };
     let folder = rd.str_opt("root")?.unwrap_or(".");
     let clean = folder.trim_end_matches('/');
@@ -420,7 +424,8 @@ fn parse_package(root: &Rd<'_>, mode: Mode) -> Result<Package> {
         let names: Vec<&str> = crate::browser_check::FEATURES.iter().map(|feature| feature.name).collect();
         return Err(rd.fail("sdt-toml-value", "browser_baseline", format!("{name:?} in browser_baseline is none of {}", names.join(", "))));
     }
-    Ok(Package { root: clean.to_string(), exclude, allow, browser_check, browser_baseline })
+    let busy_banner = rd.bool_opt("busy_banner")?.unwrap_or(true);
+    Ok(Package { root: clean.to_string(), exclude, allow, browser_check, browser_baseline, busy_banner })
 }
 
 fn parse_routes(root: &Rd<'_>) -> Result<Routes> {

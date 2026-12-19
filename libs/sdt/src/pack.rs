@@ -286,17 +286,15 @@ impl Changed {
 /// [`VARIANT_MAX_BYTES`] and a page without a head or a body (a fragment) are left as they are. The script goes in at the top of the site,
 /// unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it into the docroot).
 fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Result<Changed> {
-    if !meta.package.browser_check {
-        return Ok(Changed::default());
-    }
-    let baseline: Vec<&str> = match &meta.package.browser_baseline {
-        Some(names) => names.iter().map(String::as_str).collect(),
-        None => browser_check::server_baseline(),
+    let baseline: Vec<&str> = match (&meta.package.browser_baseline, meta.package.browser_check) {
+        (_, false) => Vec::new(),
+        (Some(names), true) => names.iter().map(String::as_str).collect(),
+        (None, true) => browser_check::server_baseline(),
     };
-    if baseline.is_empty() {
+    if baseline.is_empty() && !meta.package.busy_banner {
         return Ok(Changed::default());
     }
-    let script = browser_check::script(&baseline);
+    let script = browser_check::script_with(&baseline, meta.package.busy_banner);
     let name = browser_check::file_name(&script);
     let path = format!("/{name}");
     let mut there = false;

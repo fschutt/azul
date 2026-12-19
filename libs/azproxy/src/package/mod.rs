@@ -425,7 +425,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             let tag = azlin_sdt::browser_check::tag(&script, "/");
             write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, old.as_deref()).as_bytes())?;
             ini = format!("{}\nauto_prepend_file = /app/azrun-prepend.php\n", kept.join("\n"));
-            outcome.warnings.push(format!("the bar for old browsers is in the HTML of the app: {name} (browser_check = false in .azproxy/sdt.toml turns it off)"));
+            outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (browser_check = false and busy_banner = false in .azproxy/sdt.toml turn them off)"));
         }
         write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
         if let Some(text) = router.then(|| sdtwrite::router_php(&outcome.rules)).flatten() {
@@ -444,14 +444,12 @@ fn browser_check_script(sdt_text: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(sdt_text).ok()?;
     let options = azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: azlin_sdt::pack::AZPROXY_VERSION.to_string() };
     let meta = azlin_sdt::sitemeta::parse(text, &options, &azlin_sdt::Limits::default()).ok()?;
-    if !meta.package.browser_check {
-        return None;
-    }
-    let baseline: Vec<&str> = match &meta.package.browser_baseline {
-        Some(names) => names.iter().map(String::as_str).collect(),
-        None => azlin_sdt::browser_check::server_baseline(),
+    let baseline: Vec<&str> = match (&meta.package.browser_baseline, meta.package.browser_check) {
+        (_, false) => Vec::new(),
+        (Some(names), true) => names.iter().map(String::as_str).collect(),
+        (None, true) => azlin_sdt::browser_check::server_baseline(),
     };
-    (!baseline.is_empty()).then(|| azlin_sdt::browser_check::script(&baseline))
+    (!baseline.is_empty() || meta.package.busy_banner).then(|| azlin_sdt::browser_check::script_with(&baseline, meta.package.busy_banner))
 }
 
 /// The key of the handles of a site: 32 random bytes in `sqlkeys/HOST.key` of the folder of azproxy (mode 0600), made once.

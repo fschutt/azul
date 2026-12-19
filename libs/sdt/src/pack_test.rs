@@ -674,7 +674,18 @@ fn the_browser_check_is_on_by_default_and_off_with_browser_check_false() {
     assert_eq!(made.files, 6, "the script of the default list is in");
     assert!(entry_text(&out, &made, "files/index.html").unwrap().contains(&format!("<script src=\"/{name}\"")));
     assert_eq!(open(&out, &made).1.meta.headers[0].set[0].1, "default-src 'self'", "'self' runs the file: the CSP stays");
-    for package in ["browser_check = false", "browser_check = false\nbrowser_baseline = [\"es2020\", \"wasm\"]", "browser_baseline = []"] {
+    // Only the busy banner: the file holds no check.
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    checked_site(dir.path(), "browser_check = false", "default-src 'self'");
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    let busy_only = browser_check::script_with(&[], true);
+    assert!(busy_only.contains("__azlBusy") && !busy_only.contains("azl-browser-check"));
+    assert_eq!(made.files, 6);
+    assert_eq!(entry_text(&out, &made, &format!("files/{}", browser_check::file_name(&busy_only))).unwrap(), busy_only);
+    assert_eq!(browser_check::script_with(&[], false), "", "neither: no script");
+    for package in ["browser_check = false\nbusy_banner = false", "browser_check = false\nbrowser_baseline = [\"es2020\", \"wasm\"]\nbusy_banner = false", "browser_baseline = []\nbusy_banner = false"] {
         let dir = TempDir::new("sdt-pack");
         let out_dir = TempDir::new("sdt-pack-out");
         checked_site(dir.path(), package, "script-src 'strict-dynamic'");
@@ -685,7 +696,7 @@ fn the_browser_check_is_on_by_default_and_off_with_browser_check_false() {
         let (_, opened) = open(&out, &made);
         assert_eq!(opened.meta.headers[0].set[0].1, "script-src 'strict-dynamic'");
         let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
-        assert!(!text.contains("browser_"), "{text}");
+        assert!(!text.contains("browser_") && !text.contains("busy_banner"), "{text}");
     }
 }
 

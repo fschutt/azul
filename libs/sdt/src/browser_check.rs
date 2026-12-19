@@ -9,6 +9,11 @@
 //!   no `eval` and no inline style or script, so a strict CSP lets it run (same origin, with its hash in `script-src`).
 //! - The packager injects; the proxy serves the bytes as they are.
 //!
+//! The same file holds the busy banner (DESIGN 4.11): a yellow bar for a query that waits in the relay's burst queue. It shows
+//! only after a query has waited 1 s ("Busy, one moment …"), counts down a Retry-After with a retry button, and goes away by
+//! itself when the answer arrives. The PHP-wasm runtime and the 503 page of the relay drive it through `window.__azlBusy`
+//! (`wait(id)`, `done(id)`, `busy(seconds, retry)`). `[package] busy_banner = false` leaves it out.
+//!
 //! `sdt.toml`: the check is on for every site; `[package] browser_check = false` turns it off. `browser_baseline = ["es2020",
 //! ...]` names the features; without it the list is [`server_baseline`]. `azproxy package REPO` writes the list of the mode of
 //! the site ([`server_baseline`], [`client_baseline`]). Both keys are read from the folder's `sdt.toml` only: the packager
@@ -71,9 +76,50 @@ pub fn feature(name: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|feature| feature.name == name)
 }
 
-/// The script for a baseline (names from [`FEATURES`]; an unknown name is left out). ES5, no inline style, no request.
+/// The busy banner (ES5). It waits [`BUSY_AFTER_MS`] before it shows, so a short wait stays invisible.
+pub const BUSY_AFTER_MS: u32 = 1_000;
+
+static BUSY: &str = r##"(function(){"use strict";
+var w=window,d=document,B="azl-busy",pending={},count=0,timer=null,tick=null;
+function de(){var l=((d.documentElement&&d.documentElement.lang)||navigator.language||"").toLowerCase();return l.indexOf("de")===0}
+function bar(){var b=d.getElementById(B);if(b)return b;b=d.createElement("div");b.id=B;b.setAttribute("role","status");b.setAttribute("aria-live","polite");
+var s=b.style;s.position="relative";s.zIndex="2147483647";s.margin="0";s.padding="8px 12px";s.background="#ffe066";s.color="#3d2e00";s.font="14px/1.4 sans-serif";s.borderBottom="1px solid #e0b800";
+if(d.body)d.body.insertBefore(b,d.body.firstChild);return b}
+function say(text){var b=bar();while(b.firstChild)b.removeChild(b.firstChild);b.appendChild(d.createTextNode(text));return b}
+function hide(){if(timer!==null){clearTimeout(timer);timer=null}if(tick!==null){clearInterval(tick);tick=null}var b=d.getElementById(B);if(b&&b.parentNode)b.parentNode.removeChild(b)}
+function wait(id){if(pending[id])return;pending[id]=1;count++;if(timer===null&&tick===null)timer=setTimeout(function(){timer=null;if(count>0)say(de()?"Gerade ausgelastet, einen Moment bitte …":"Busy, one moment …")},MS)}
+function done(id){if(!pending[id])return;delete pending[id];count--;if(count<=0){count=0;hide()}}
+function busy(seconds,retry){var left=Math.max(1,Math.min(300,seconds|0));if(timer!==null){clearTimeout(timer);timer=null}if(tick!==null)clearInterval(tick);
+function draw(){var b=say(de()?"Bitte versuchen Sie es in "+left+" s erneut. ":"Try again in "+left+" s. ");var k=d.createElement("button");k.type="button";k.appendChild(d.createTextNode(de()?"Erneut versuchen":"Retry"));
+k.onclick=function(){hide();if(typeof retry==="function")retry();else w.location.reload()};b.appendChild(k)}
+draw();tick=setInterval(function(){if(left>1){left--;draw()}else{clearInterval(tick);tick=null}},1000)}
+w.__azlBusy={wait:wait,done:done,busy:busy};
+})();
+"##;
+
+/// The script for a baseline (names from [`FEATURES`]; an unknown name is left out), with the busy banner. ES5, no inline
+/// style, no request.
 #[must_use]
 pub fn script(baseline: &[&str]) -> String {
+    script_with(baseline, true)
+}
+
+/// The script with the browser check of `baseline` (none for an empty list) and the busy banner when `busy` is set. Empty when
+/// there is neither.
+#[must_use]
+pub fn script_with(baseline: &[&str], busy: bool) -> String {
+    let mut out = String::new();
+    if busy {
+        out.push_str("/* azproxy busy banner: shown after a query waited 1 s in the relay's queue. */\n");
+        out.push_str(&BUSY.replace("},MS)}", &format!("}},{BUSY_AFTER_MS})}}")));
+    }
+    if !baseline.is_empty() {
+        out.push_str(&check_part(baseline));
+    }
+    out
+}
+
+fn check_part(baseline: &[&str]) -> String {
     let probes: Vec<&str> = FEATURES.iter().filter(|feature| baseline.contains(&feature.name)).map(|feature| feature.probe).collect();
     let all = if probes.is_empty() { "true".to_string() } else { probes.iter().map(|probe| format!("({probe})")).collect::<Vec<_>>().join("&&") };
     let mut out = String::from("/* azproxy browser check: features, not the user agent. */\n(function(){\"use strict\";\n");
@@ -207,7 +253,7 @@ pub fn csp_with_hash(policy: &str, hash: &str) -> Option<String> {
 }
 
 /// The keys of `[package]` that only the folder's `sdt.toml` has.
-pub static AUTHOR_KEYS: [&str; 2] = ["browser_check", "browser_baseline"];
+pub static AUTHOR_KEYS: [&str; 3] = ["browser_check", "browser_baseline", "busy_banner"];
 
 /// The text of an `sdt.toml` without the [`AUTHOR_KEYS`] of `[package]` (a multi-line array value is taken out whole). The other
 /// lines stay byte for byte.

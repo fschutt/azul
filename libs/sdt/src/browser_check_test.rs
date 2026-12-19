@@ -114,6 +114,10 @@ fn the_script_runs_in_node_against_a_stub_page_and_a_closed_bar_stays_closed() {
     assert_eq!(lines[..6], ["new: no bar", "old en: Your browser is out of date. Some features may not work. |Update|\u{d7}|https://azlin.io/docs/browsers", "old de: Ihr Browser ist veraltet. Einige Funktionen funktionieren m\u{f6}glicherweise nicht. |Aktualisieren", "closed: azl-browser-check=1, no bar", "closed again: no bar", "other site: bar"], "{text}");
     assert!(lines.contains(&"probe wasm-bulk-memory: true") && lines.contains(&"probe wasm-simd: true"), "{text}");
     assert!(lines.contains(&"probe broken: false"), "{text}");
+    assert!(lines.contains(&"busy fast: no bar"), "a fast answer never shows the banner: {text}");
+    assert!(lines.contains(&"busy slow: Busy, one moment \u{2026}|kept|gone"), "{text}");
+    assert!(lines.contains(&"busy retry: Bitte versuchen Sie es in 3 s erneut. |Erneut versuchen|Bitte versuchen Sie es in 2 s erneut. |Erneut versuchen|retried 1|no bar"), "{text}");
+    assert!(lines.contains(&"busy reload: null|1"), "{text}");
     if exnref_flag {
         assert!(lines.contains(&"probe wasm-exnref: true"), "{text}");
     }
@@ -132,6 +136,27 @@ function element(tag) {
     get firstChild() { return this.children[0] || null; },
     text() { return this.children.map((child) => child.data !== undefined ? child.data : child.text()).join("|"); } };
 }
+function clock() {
+  let now = 0, seq = 0, list = [];
+  const sorted = () => list.sort((a, b) => a.at - b.at || a.id - b.id);
+  return {
+    setTimeout(f, ms) { const id = ++seq; list.push({ id, at: now + ms, f, every: 0 }); return id; },
+    setInterval(f, ms) { const id = ++seq; list.push({ id, at: now + ms, f, every: ms }); return id; },
+    clear(id) { list = list.filter((t) => t.id !== id); },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        sorted();
+        const t = list[0];
+        if (!t || t.at > end) break;
+        now = t.at;
+        if (t.every) t.at += t.every; else list.shift();
+        t.f();
+      }
+      now = end;
+    },
+  };
+}
 function page(source, store, lang, old) {
   const body = element("body");
   body.appendChild(element("main"));
@@ -140,13 +165,17 @@ function page(source, store, lang, old) {
     getElementById: (id) => body.children.find((child) => child.id === id) || null,
     addEventListener() {} };
   const localStorage = { getItem: (key) => (key in store ? store[key] : null), setItem: (key, value) => { store[key] = String(value); } };
-  const context = { document, localStorage, navigator: { language: "en-US", serviceWorker: {} }, WebAssembly, Uint8Array };
+  const timers = clock();
+  const location = { reloads: 0, reload() { this.reloads++; } };
+  const context = { document, localStorage, navigator: { language: "en-US", serviceWorker: {} }, WebAssembly, Uint8Array, location,
+    setTimeout: timers.setTimeout, setInterval: timers.setInterval, clearTimeout: timers.clear, clearInterval: timers.clear };
   context.window = context;
   vm.createContext(context);
   if (old) vm.runInContext("delete globalThis.BigInt;", context);
   vm.runInContext(source, context);
   const bar = document.getElementById("azl-browser-check");
-  return { bar, body };
+  const busyBar = () => document.getElementById("azl-busy");
+  return { bar, body, busy: context.__azlBusy, busyBar, timers, location };
 }
 "#;
 
@@ -166,4 +195,26 @@ console.log("other site: " + (page(server, {}, "en", true).bar ? "bar" : "no bar
 for (const [name, bytes] of probes) console.log("probe " + name + ": " + WebAssembly.validate(new Uint8Array(bytes)));
 console.log("probe broken: " + WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 4, 1, 2, 0, 0])));
 page(client, {}, "en", false);
+const fast = page(server, {}, "en", false);
+fast.busy.wait("a"); fast.timers.advance(900); fast.busy.done("a"); fast.timers.advance(5000);
+console.log("busy fast: " + (fast.busyBar() ? "bar" : "no bar"));
+const slow = page(server, {}, "en", false);
+slow.busy.wait("b"); slow.busy.wait("c"); slow.timers.advance(1000);
+const shownText = slow.busyBar() ? slow.busyBar().text() : "none";
+slow.busy.done("b");
+const afterOne = slow.busyBar() ? "kept" : "gone";
+slow.busy.done("c");
+console.log("busy slow: " + shownText + "|" + afterOne + "|" + (slow.busyBar() ? "kept" : "gone"));
+const full = page(server, {}, "de-DE", false);
+let retried = 0;
+full.busy.busy(3, function () { retried++; });
+const first = full.busyBar().text();
+full.timers.advance(1000);
+const second = full.busyBar().text();
+full.busyBar().children[1].onclick();
+console.log("busy retry: " + first + "|" + second + "|retried " + retried + "|" + (full.busyBar() ? "bar" : "no bar"));
+const reload = page(server, {}, "en", false);
+reload.busy.busy(0);
+reload.busyBar().children[1].onclick();
+console.log("busy reload: " + reload.busyBar.call() + "|" + reload.location.reloads);
 "#;
