@@ -65,7 +65,7 @@ pub fn phone_title_width(window_width: f32) -> f32 {
 
 /// The search field's width on a phone's library bar: what the window leaves after the tools
 /// around it (`tools`: Add a book, the sort, Settings, and a way back to the open book), at least
-/// a few letters and at most the desktop's.
+/// a few letters and at most [`SEARCH_DESKTOP_PX`].
 #[must_use]
 pub fn phone_search_width(window_width: f32, tools: usize) -> f32 {
     #[allow(clippy::cast_precision_loss)]
@@ -73,7 +73,7 @@ pub fn phone_search_width(window_width: f32, tools: usize) -> f32 {
     (window_width - tools * PHONE_TOOL_PX - PHONE_BAR_PAD_PX).clamp(96.0, SEARCH_DESKTOP_PX)
 }
 
-/// The search field's width on a desktop's bar, px.
+/// The widest the search field gets on a phone's bar, px (a desktop's is the kit's toolbar search width).
 const SEARCH_DESKTOP_PX: f32 = 300.0;
 
 /// The tools of a phone's bar around the title: back, smaller, larger, bookmark, Settings.
@@ -229,19 +229,20 @@ fn reader_items_phone(st: &AppState) -> Vec<ToolbarItem> {
 /// The library's toolbar.
 #[must_use]
 pub fn library(app: &RefAny, st: &AppState) -> Dom {
-    let search = TextInput::create_search()
-        .with_text(st.query.as_str())
-        .with_placeholder(t("azreader-search"))
-        .with_accessibility_name(t("azreader-search-library"))
-        .with_on_text_input(app.clone(), crate::ui_library::on_search_text as TextInputOnTextInputCallbackType)
-        .with_on_virtual_key_down(app.clone(), crate::ui_library::on_search_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom()
-        .with_id(ids::LIBRARY_SEARCH);
+    let search = azul_appkit::edit_line::toolbar_search(
+        ids::LIBRARY_SEARCH.as_str(),
+        st.query.as_str(),
+        "azreader-search",
+        "azreader-search-library",
+        (app.clone(), crate::ui_library::on_search_text as TextInputOnTextInputCallbackType),
+        (app.clone(), crate::ui_library::on_search_key as TextInputOnVirtualKeyDownCallbackType),
+        st.phone,
+    );
     // The tools besides the search: Add a book, the sort, Settings, and the way back to the open book.
     let search_width = if st.phone {
         phone_search_width(st.window.0, if st.open.is_some() { 4 } else { 3 })
     } else {
-        SEARCH_DESKTOP_PX
+        azul_appkit::edit_line::TOOLBAR_SEARCH_PX as f32
     };
     let mut items = vec![
         ToolbarItem::create_button(ids::TB_ADD, t("azreader-add-book"), "library_add").with_never_overflow(true),
