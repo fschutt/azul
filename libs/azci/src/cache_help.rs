@@ -127,11 +127,20 @@ pub static COMMANDS: [Command; 20] = [
     Command {
         name: "pool-key",
         sentence: "Shows the id and the public key of the signing key of this machine, and makes the key with --create.",
-        usages: &["", "--create", "--public"],
+        usages: &["", "--create", "--public", "--serve --socket PATH"],
         positional: (0, 0),
         remote: false,
-        flags: &[flag("--create", "", "make the key when it is missing on this machine"), flag("--public", "", "print the public key line alone (the file a pool list is made from)")],
-        examples: &[("Make the key of this machine and show its id.", "azci cache pool-key --create"), ("Print the public key line, the file a pool list is made from.", "azci cache pool-key --public")],
+        flags: &[
+            flag("--create", "", "make the key when it is missing on this machine"),
+            flag("--public", "", "print the public key line alone (the file a pool list is made from)"),
+            flag("--serve", "", "run the signer: it holds the key and signs the entries that other processes send to the socket"),
+            flag("--socket", "PATH", "the unix socket of the signer (a folder with mode 0700, a file with mode 0600)"),
+        ],
+        examples: &[
+            ("Make the key of this machine and show its id.", "azci cache pool-key --create"),
+            ("Print the public key line, the file a pool list is made from.", "azci cache pool-key --public"),
+            ("Run the signer of this machine on a socket.", "azci cache pool-key --serve --socket /run/azci-sign/signer.sock"),
+        ],
     },
     Command {
         name: "pool-list",

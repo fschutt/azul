@@ -32,6 +32,7 @@ mod cache_meta;
 mod cache_pull;
 mod cache_step;
 mod cache_store;
+mod cache_signer;
 mod cache_trust;
 mod catalogue;
 mod check;
