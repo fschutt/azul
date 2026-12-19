@@ -12,13 +12,14 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, SidebarOnEventCallbackType, TextInputOnTextInputCallbackType},
     prelude::*,
     widgets::{
-        Button, OnTextInputReturn, PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction,
-        SidebarRow, SidebarSection, SidebarState, SidebarStatus, SidebarSurface, TextInput, TextInputState,
-        TextInputValid,
+        Button, OnTextInputReturn, Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface, TextInput,
+        TextInputState, TextInputValid,
     },
 };
 use azul_appkit::{
-    l10n::{self, label, t, t_args, Arg},
+    l10n::{self, t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Status, Tone, Tool, User},
     ui as kit,
 };
 
@@ -116,35 +117,33 @@ pub(crate) fn open_group_of_page(s: &mut Erp) {
     }
 }
 
-/// The sidebar of the window now. Expanded it lists every group; the rail lists the pages of the
-/// group the window is in (an icon each): a rail of 83 buttons would be no rail.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps. The
+/// filter box in the slot over the rows is a `Dom`, which the plan cannot say: it is added to
+/// what the builder returns.
 pub(crate) fn sidebar(s: &Erp, app: &RefAny) -> Sidebar {
+    let place = Place { state: s.sidebar, form: frame::form_for(s.phone), surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(s), &place, app, on_sidebar as SidebarOnEventCallbackType).with_header(filter_box(s, app))
+}
+
+/// What the sidebar holds. Expanded it lists every group; the rail lists the pages of the group
+/// the window is in (an icon each): a rail of 83 buttons would be no rail.
+fn plan(s: &Erp) -> Plan {
     let rail = s.sidebar != SidebarState::Expanded;
-    let sections: Vec<SidebarSection> = nav::plan(&modules(s))
+    let sections: Vec<Section> = nav::plan(&modules(s))
         .iter()
         .filter(|section| !rail || section.current)
-        .map(|section| {
-            SidebarSection::create(section.title.as_str())
-                .with_rows(section.rows.iter().map(sidebar_row).collect::<Vec<_>>())
-                // a group's title row opens and closes its pages
-                .with_collapsible(section.open)
-        })
+        // a group's title row opens and closes its pages
+        .map(|section| Section::folding(section.title.as_str(), section.rows.iter().map(row).collect(), section.open))
         .collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_header(filter_box(s, app))
-        .with_quick_access(quick_actions(s))
-        .with_help(label("azerp-help"))
-        .with_label(label("azerp-modules"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(frame::form_for(s.phone))
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for status in statuses(s) {
-        sidebar = sidebar.with_status(status);
+    Plan {
+        label: "azerp-modules".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        tools: tools(s),
+        statuses: statuses(s),
+        help: "azerp-help".to_string(),
+        user: User::default(),
     }
-    sidebar
 }
 
 /// The slot over the rows: the filter box and, for the signed-in user, the sign-out button. The
@@ -190,19 +189,17 @@ extern "C" fn on_sign_out(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_icon(row.icon)
-        .with_tag(row.tag)
-        .with_selected(row.selected);
-    if !row.dom_id.is_empty() {
-        built = built.with_dom_id(row.dom_id.as_str());
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &nav::NavRow) -> Row {
+    Row {
+        tag: row.tag,
+        label: row.label.clone(),
+        icon: row.icon,
+        badge: row.badge.clone(),
+        dom_id: row.dom_id.clone(),
+        selected: row.selected,
+        ..Row::default()
     }
-    if !row.badge.is_empty() {
-        built = built.with_badge(row.badge.clone());
-    }
-    built
 }
 
 // ---- the status slot ----
@@ -221,37 +218,34 @@ pub(crate) fn overdue(s: &Erp) -> (usize, usize) {
 
 /// What the status slot holds: the writes' pie and the overdue badge. The slot is the app's data:
 /// nothing here is the widget's.
-fn statuses(s: &Erp) -> Vec<SidebarStatus> {
+fn statuses(s: &Erp) -> Vec<Status> {
     let mut out = Vec::new();
     let writing = s.state.queue.pending() + s.in_flight.len();
     let sync = if writing == 0 {
-        SidebarStatus::create(t("azerp-sync"), 1.0, PieTone::Good)
-            .with_text(t("azerp-sync-saved").as_str())
-            .with_detail(t("azerp-sync-saved-detail").as_str())
+        Status::pie(t("azerp-sync"), 1.0, Tone::Good)
+            .with_text(t("azerp-sync-saved"))
+            .with_detail(t("azerp-sync-saved-detail"))
     } else {
-        SidebarStatus::create(t("azerp-sync"), 0.5, PieTone::Busy)
-            .with_text(t("azerp-sync-saving").as_str())
-            .with_detail(t_args("azerp-status-saving", &[("count", Arg::from(writing))]).as_str())
+        Status::pie(t("azerp-sync"), 0.5, Tone::Busy)
+            .with_text(t("azerp-sync-saving"))
+            .with_detail(t_args("azerp-status-saving", &[("count", Arg::from(writing))]))
     };
     out.push(sync);
     let (checkouts, services) = overdue(s);
     if checkouts + services > 0 {
         out.push(
-            SidebarStatus::badge(
+            Status::badge(
                 t("azerp-overdue"),
                 (checkouts + services).to_string(),
-                PieTone::Danger,
+                Tone::Danger,
             )
-            .with_detail(
-                t_args(
-                    "azerp-overdue-detail",
-                    &[
-                        ("checkouts", Arg::from(checkouts)),
-                        ("services", Arg::from(services)),
-                    ],
-                )
-                .as_str(),
-            ),
+            .with_detail(t_args(
+                "azerp-overdue-detail",
+                &[
+                    ("checkouts", Arg::from(checkouts)),
+                    ("services", Arg::from(services)),
+                ],
+            )),
         );
     }
     out
@@ -289,13 +283,10 @@ fn quick_input(s: &Erp) -> nav::QuickInput {
 }
 
 /// The rail's quick-access buttons: CSV import, CSV export, then New nearest the thumb.
-fn quick_actions(s: &Erp) -> Vec<SidebarQuickAction> {
+fn tools(s: &Erp) -> Vec<Tool> {
     nav::quick_plan(quick_input(s))
         .into_iter()
-        .map(|plan| {
-            SidebarQuickAction::create(label(plan.label_key), plan.icon)
-                .with_tag(nav::quick_tag(plan.quick))
-        })
+        .map(|button| Tool::plain(nav::quick_tag(button.quick), button.label_key, button.icon))
         .collect()
 }
 
