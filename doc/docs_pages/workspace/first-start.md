@@ -21,7 +21,7 @@ Your account is a key kept in the key store of this device: the Mac keychain, th
 12. Step 10, "Add the lines to your web address": add the DNS lines at the company that keeps your names. The guide [Connect your domain](/apps/workspace/docs/connect-your-domain) has the details.
 13. Step 11, "Waiting for the internet": the page counts the lines found, for example "5 of 8 lines are there". The app keeps your answers, so you can close it.
 14. Step 12, "Make your first address": type the part before the @, for example `anna`. The server makes the password and shows it once. Give it to the person right away. The page "Sign in with a mail app" lists the user name, the mail server and the IMAP and SMTP ports for the mail app.
-15. Step 13, "You are set up": press "Open the overview".
+15. Step 13, "You are set up": press "Open the overview". [First steps](/apps/workspace/docs/first-steps) shows what the Overview offers next.
 
 <!-- scene: first-start-wizard -->
 

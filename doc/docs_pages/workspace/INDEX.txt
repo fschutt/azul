@@ -1,3 +1,4 @@
+first-steps | First steps | The start page with its Set up list, the dashboard and the sidebar
 first-start | First start | Sign in, answer the 13 pages of the first setup and get a working mail address
 install-apps | Install and update the Azlin apps | Pick apps, channel and folder, then update, revert or uninstall
 add-a-server | Add a server | Add a server with an SSH key, confirm its code, read its health and upgrade the mail server
