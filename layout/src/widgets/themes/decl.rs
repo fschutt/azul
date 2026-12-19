@@ -101,8 +101,11 @@ pub(crate) fn themed_fill(light: ColorU, dark: ColorU) -> [CssPropertyWithCondit
     CssPropertyWithConditions::themed(fill(light), fill(dark))
 }
 
-/// The side of the tile a [`corner_cross`] is painted on, px: the cross's arms are as long as the tile, one px thick.
-pub(crate) const CORNER_CROSS_PX: f32 = 9.0;
+/// The side of the tile a [`corner_cross`] is painted on, px: the cross's arms are as long as the tile, one px thick. Five: a mark of
+/// the corner that stays clear of the cell's text (nine came near the digits on a phone).
+pub(crate) const CORNER_CROSS_PX: f32 = 5.0;
+/// The px of the tile the cross's lines stand on: the middle one of the odd tile.
+pub(crate) const CORNER_CROSS_MID_PX: f32 = (CORNER_CROSS_PX - 1.0) / 2.0;
 
 /// A small thin cross in the bottom-right corner of a box, with its dark twin: what a grid draws instead of its lines, at the
 /// place where the corners of four cells meet (every cell has one, standing a few px inside its own corner, so each corner of the
@@ -114,9 +117,9 @@ pub(crate) const CORNER_CROSS_PX: f32 = 9.0;
 /// every `themed_*` helper has it; the tile's size, place and repeat are the same in both modes.
 #[must_use]
 pub(crate) fn corner_cross(light: ColorU, dark: ColorU) -> Vec<CssPropertyWithConditions> {
-    // the line fills the middle px of the tile: from 4/9 to 5/9 of its length
-    let from = 100.0 * 4.0 / CORNER_CROSS_PX;
-    let to = 100.0 * 5.0 / CORNER_CROSS_PX;
+    // the line fills the middle px of the tile
+    let from = 100.0 * CORNER_CROSS_MID_PX / CORNER_CROSS_PX;
+    let to = 100.0 * (CORNER_CROSS_MID_PX + 1.0) / CORNER_CROSS_PX;
     let line = |color: ColorU, start: DirectionCorner, end: DirectionCorner| {
         let clear = ColorU::new(color.r, color.g, color.b, 0);
         StyleBackgroundContent::LinearGradient(LinearGradient {

@@ -17,7 +17,10 @@ use azul_css::{
 };
 
 use super::*;
-use crate::widgets::themes::{decl::CORNER_CROSS_PX, flat, flora};
+use crate::widgets::themes::{
+    decl::{CORNER_CROSS_MID_PX, CORNER_CROSS_PX},
+    flat, flora,
+};
 
 /// Whether `props` paint the two line layers of the cross.
 fn paints_a_dot(props: &[CssPropertyWithConditions]) -> bool {
@@ -144,6 +147,7 @@ fn the_cross_stands_on_one_small_tile_in_the_corner_that_does_not_repeat() {
 
 #[test]
 fn the_cross_is_one_vertical_and_one_horizontal_line_of_one_px_on_the_middle_of_its_tile() {
+    assert_eq!((CORNER_CROSS_PX, CORNER_CROSS_MID_PX), (5.0, 2.0), "a small mark: arms of 2 px around the middle px");
     for (name, look) in looks() {
         let layers = look
             .dot
@@ -170,7 +174,8 @@ fn the_cross_is_one_vertical_and_one_horizontal_line_of_one_px_on_the_middle_of_
             assert_eq!([alpha(0), alpha(1), alpha(4), alpha(5)], [0; 4], "{name}: only the line");
             assert!(alpha(2) > 0 && alpha(3) > 0, "{name}: the line is visible");
             let at = |i: usize| stops[i].offset.normalized() * CORNER_CROSS_PX;
-            assert!((at(2) - 4.0).abs() < 0.01 && (at(3) - 5.0).abs() < 0.01, "{name}: the line is the middle px: {} to {}", at(2), at(3));
+            let mid = CORNER_CROSS_MID_PX;
+            assert!((at(2) - mid).abs() < 0.01 && (at(3) - mid - 1.0).abs() < 0.01, "{name}: the line is the middle px: {} to {}", at(2), at(3));
         }
     }
 }
