@@ -1,5 +1,5 @@
 //! What the app finds out about a domain name: who looks after its DNS and who sold it ("I do not
-//! know"), whether a name looks free ("I do not have a domain yet"), and what the waiting screen
+//! know"), whether a name looks free ("I have no domain yet"), and what the waiting screen
 //! sees while the user buys a name at a seller's page.
 //!
 //! All three read two public facts and never trust the name as the user's: the name servers
@@ -142,7 +142,7 @@ pub enum Verdict {
     CannotTell,
 }
 
-/// The answer for the page "I do not have a domain yet".
+/// The answer for the page "I have no domain yet".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Availability {
     pub name: String,

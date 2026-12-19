@@ -361,7 +361,7 @@ pub fn seller_cards(name: &str) -> Vec<SellerCard> {
 pub enum Choice {
     /// A provider; the first one also says why (the app writes the lines for you).
     Provider(&'static Preset),
-    /// "I do not have a domain yet".
+    /// "I have no domain yet".
     NoDomainYet,
     /// "I do not know": the app looks it up.
     DoNotKnow,

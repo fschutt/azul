@@ -154,15 +154,12 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         };
         children.push(code_block("workspace-zone-text", &text));
         children.push(muted(&hint));
-        children.push(muted(&t("azworkspace-adv-zone-note")));
     } else if let (true, Some(adv)) = (view.advanced, &view.adv) {
         children.push(adv_table(ws, app, adv));
         children.push(muted(&ws_look::say(&adv.summary)));
-        children.push(muted(&t("azworkspace-adv-ttl-note")));
     } else {
         children.push(table(ws, app, domain, &records));
         children.extend(wrong_cards(app, domain, &records));
-        children.push(muted(&t("azworkspace-adv-ttl-note")));
     }
     children
 }
@@ -174,8 +171,6 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     let mut children = Vec::new();
     if view.advanced {
         children.push(heading(&t("azworkspace-adv-title")));
-        children.push(muted(&t("azworkspace-adv-intro")));
-        children.push(muted(&t("azworkspace-adv-calm")));
         let servers = servers_of(view);
         if !servers.is_empty() {
             children.push(muted(&t_args("azworkspace-adv-servers", &[("servers", Arg::from(servers.join(", ")))])));
@@ -229,7 +224,6 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     } else {
         // the checklist: the normal page when the provider cannot add the lines; no error styling
         children.push(heading(&t("azworkspace-checklist-title")));
-        children.push(plain(&t("azworkspace-checklist-lead")));
         if let Some(name) = &provider {
             children.push(muted(&t_args("azworkspace-who-at", &[("provider", Arg::from(name.as_str()))])));
         }

@@ -237,7 +237,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead"
+        "text": "SHOT The provider's page that adds the lines, in a sheet, with I added them and Open in the browser"
       },
       {
         "op": "take_screenshot"

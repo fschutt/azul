@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_cloudflare",
-    "description": "A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.",
+    "description": "A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show the lines. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.",
     "only_on": [
       "linux",
       "windows",
@@ -95,7 +95,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead"
+        "text": "SHOT At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show the lines"
       },
       {
         "op": "take_screenshot"

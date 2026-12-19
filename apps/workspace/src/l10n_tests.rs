@@ -96,18 +96,10 @@ fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
         "azworkspace-runners-compute-confirm",
         "azworkspace-runners-compute-check-failed",
         "azworkspace-runners-settings-changed",
-        "azworkspace-server-role-note-mail",
-        "azworkspace-server-role-note-pages",
-        "azworkspace-server-role-note-runner",
-        "azworkspace-runners-intro",
         "azworkspace-runners-empty",
         "azworkspace-runners-offload",
-        "azworkspace-runners-offload-note",
-        "azworkspace-secrets-intro",
         "azworkspace-secrets-name-note",
-        "azworkspace-agents-intro",
         "azworkspace-agents-waiting",
-        "azworkspace-agents-new-note",
         "azworkspace-compute-what-2",
         "azworkspace-compute-what-3",
         "azworkspace-compute-note",
@@ -131,7 +123,7 @@ fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
 #[test]
 fn the_german_entry_of_a_key_is_the_line_and_the_lines_that_continue_it() {
     let entry = german_entry("azworkspace-people-empty");
-    assert!(entry.starts_with("azworkspace-people-empty = Noch niemand."), "{entry}");
+    assert!(entry.starts_with("azworkspace-people-empty = Noch niemand"), "{entry}");
     assert!(!entry.contains('\n'), "{entry}");
     // an entry of several lines ends where the next key starts
     let multi = german_entry("azworkspace-groups-value-devices");
@@ -178,19 +170,12 @@ fn the_german_words_of_the_login_are_without_du() {
 }
 
 #[test]
-fn every_family_of_platforms_has_its_own_place_of_the_key_in_english_and_german() {
-    use crate::ws_login::{where_words, KeyPlace};
+fn the_buttons_of_the_login_are_two_short_labels_in_english_and_german() {
     let line = |ftl: &str, key: &str| -> String {
         ftl.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(" = "))).unwrap_or_else(|| panic!("{key} is missing")).to_string()
     };
-    for ftl in [EN, DE] {
-        let said: Vec<String> =
-            [KeyPlace::Keychain, KeyPlace::Keyring, KeyPlace::Keystore, KeyPlace::Passkey].iter().map(|p| line(ftl, where_words(*p))).collect();
-        for (i, words) in said.iter().enumerate() {
-            assert!(said.iter().skip(i + 1).all(|other| other != words), "two places say the same: {words}");
-        }
-    }
-    assert!(line(EN, where_words(KeyPlace::Keychain)).contains("Mac"));
-    assert!(line(EN, where_words(KeyPlace::Keystore)).contains("phone"));
-    assert!(!line(EN, where_words(KeyPlace::Keyring)).contains("keychain"), "Linux and Windows have no keychain");
+    assert_eq!(line(EN, "azworkspace-login-create"), "Create Account");
+    assert_eq!(line(EN, "azworkspace-login-log-in"), "Sign in");
+    assert_eq!(line(DE, "azworkspace-login-create"), "Konto erstellen");
+    assert_eq!(line(DE, "azworkspace-login-log-in"), "Anmelden");
 }

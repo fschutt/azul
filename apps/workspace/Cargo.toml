@@ -25,6 +25,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
 azlin-start-mode = { path = "../../libs/start-mode" }
+# The same features azul-layout and AzDashboard build chrono with (the local date picks the art of the login).
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # Already in the tree (azlin-appkit, azlin-storage): the registry and request files.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

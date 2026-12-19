@@ -64,7 +64,7 @@ fn before_the_first_look_the_page_has_the_two_buttons_and_says_that_nothing_is_r
     let _words = crate::l10n::in_english();
     let (m, _fake) = manager(false);
     let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-page-stores", "workspace-store-add", "workspace-store-reload", "workspace-stores-note", "workspace-stores-not-loaded"], &["workspace-store-row-0", "workspace-kept-add", "workspace-kept-row-0"]);
+    assert_ids(&dom, &["workspace-page-stores", "workspace-store-add", "workspace-store-reload", "workspace-stores-not-loaded"], &["workspace-store-row-0", "workspace-kept-add", "workspace-kept-row-0"]);
 }
 
 #[test]

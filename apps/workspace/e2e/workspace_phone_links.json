@@ -75,10 +75,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-links-note"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-link-row-0"
       },
       {

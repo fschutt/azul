@@ -183,7 +183,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A provider that does not know our lines yet: the checklist is the page, with the plain sentence, the lines to add, and no Connect button"
+        "text": "SHOT A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button"
       },
       {
         "op": "take_screenshot"

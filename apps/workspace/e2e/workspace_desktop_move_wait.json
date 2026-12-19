@@ -729,10 +729,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-back-3"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-back-go"
       },
       {
@@ -773,7 +769,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Show the old name servers"
+        "text": "Show old name servers"
       },
       {
         "op": "assert_response",

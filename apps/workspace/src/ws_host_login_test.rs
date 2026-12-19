@@ -70,7 +70,7 @@ fn create_new_account_opens_the_gate_keeps_the_key_and_signs_in() {
     let signed = ws.login.account().expect("signed in").clone();
     assert!(!ws.login.shown());
     assert_eq!(account::load_file(dir.path()).expect("read").map(|f| f.public.key_id), Some(signed.key_id.clone()));
-    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-login-signed-in"));
+    assert!(ws.notice.is_none(), "no sentence says who signed in: {:?}", ws.notice);
     // the next start of the same device remembers the sign-in
     let (services, _gate, _person, _timer) = counted();
     assert!(!Ws::open(dir.path().to_path_buf(), services).login.shown());

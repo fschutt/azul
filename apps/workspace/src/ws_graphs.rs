@@ -579,7 +579,6 @@ fn import_card(app: &RefAny, text: &str) -> Dom {
         "workspace-graphs-import-card",
         vec![
             heading(&t("azworkspace-graphs-import")),
-            muted(&t("azworkspace-graphs-import-note")),
             area,
             controls(vec![
                 primary(app, "azworkspace-graphs-import-apply", "workspace-import-apply", act(MonitorAct::ImportApply)),
@@ -682,8 +681,11 @@ fn panel_card(ws: &Ws, app: &RefAny, dashboard: &Dashboard, panel: &Panel, per_r
 
 /// "No data yet": a plain state, no zero drawn.
 fn no_data(ws: &Ws) -> Dom {
-    let hint = if ws.monitor.invented { "azworkspace-graphs-no-data-invented" } else { "azworkspace-graphs-no-data-hint" };
-    pieces::column("gap: 2px; padding: 14px 0px;", vec![plain(&t("azworkspace-graphs-no-data")), muted(&t(hint))])
+    let mut rows = vec![plain(&t("azworkspace-graphs-no-data"))];
+    if ws.monitor.invented {
+        rows.push(muted(&t("azworkspace-graphs-no-data-invented")));
+    }
+    pieces::column("gap: 2px; padding: 14px 0px;", rows)
 }
 
 /// What the point the user picked says.

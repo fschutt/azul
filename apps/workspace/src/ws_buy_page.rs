@@ -82,7 +82,6 @@ pub(crate) fn domains_card(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let picker = &ws.onboard.picker;
     let mut inside = vec![
         heading(&t("azworkspace-buy-start-title")),
-        muted(&t("azworkspace-buy-start-lead")),
         controls(vec![
             field(app, Field::Idea, &ws.drafts.idea, "azworkspace-name-field", "azworkspace-name-placeholder", "workspace-buy-idea", "gap: 3px; flex-grow: 1; min-width: 220px;"),
             button(app, "azworkspace-name-check", "workspace-buy-name-check", Act::CheckName),
@@ -182,7 +181,6 @@ fn key_part(ws: &Ws, app: &RefAny, seller: Seller, name: &str) -> Vec<Dom> {
                 secret_field(app, Field::Buy(BuyField::Key), &ws.drafts.buy.key, "azworkspace-buy-key-field", "azworkspace-buy-key-placeholder", "workspace-buy-key", "gap: 3px; flex-grow: 1; min-width: 220px;"),
                 primary(app, "azworkspace-buy-key-save", "workspace-buy-key-save", act(BuyAct::KeySave)),
             ]));
-            rows.push(muted(&t("azworkspace-buy-key-note")));
             rows
         }
     }
@@ -245,7 +243,6 @@ fn waiting_card(app: &RefAny, following: &Following) -> Dom {
         vec![
             heading(&t_args("azworkspace-buy-waiting-title", &[("name", Arg::from(following.name.as_str()))])),
             marked(grey_dot(), &say(&state), "workspace-buy-waiting-state"),
-            muted(&t("azworkspace-buy-waiting-note")),
             controls(vec![button(app, "azworkspace-buy-look-now", "workspace-buy-look", act(BuyAct::Poll))]),
         ],
     )

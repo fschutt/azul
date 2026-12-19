@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_move_card",
-    "description": "The card of the move of the DNS to Cloudflare on the names page of a shop domain on a desktop window (1280 x 800, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and never does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.",
+    "description": "The card of the move of the DNS to Cloudflare on the names page of a shop domain on a desktop window (1280 x 800, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.",
     "only_on": [
       "linux",
       "windows",
@@ -257,18 +257,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-never-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-never-1"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-never-2"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-key"
       },
       {
@@ -321,7 +309,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Make the zone and read the lines"
+        "text": "Make the zone"
       },
       {
         "op": "assert_response",
@@ -361,7 +349,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The first page of the move: what the app does, what it never does (it never changes the name servers at the seller, never deletes the zone, never writes the key into a file), the field for the key from Cloudflare and one button to make the zone"
+        "text": "SHOT The first page of the move: what the app does, the field for the key from Cloudflare and one button to make the zone"
       },
       {
         "op": "take_screenshot"
@@ -413,7 +401,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Make the zone and read the lines"
+        "text": "Make the zone"
       },
       {
         "op": "assert_response",

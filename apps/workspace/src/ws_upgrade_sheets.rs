@@ -126,7 +126,6 @@ fn unfinished(app: &RefAny, marker: &Marker) -> Vec<Dom> {
     if let Some(backup) = &marker.backup {
         out.push(muted(&say(&Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup))).with_id("workspace-upgrade-backup"));
     }
-    out.push(muted(&t("azworkspace-upgrade-found-note")));
     out.push(controls(vec![
         primary(app, "azworkspace-upgrade-resume", "workspace-upgrade-resume", act(UpAct::Ask(Plan::Resume))),
         button(app, "azworkspace-upgrade-back", "workspace-upgrade-back", act(UpAct::Ask(Plan::Back))),
@@ -199,7 +198,7 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
     }
     if plan == Plan::Upgrade {
         if let Some(url) = notes_url(ws, &up.server) {
-            out.push(controls(vec![button(app, "azworkspace-versions-changed", "workspace-upgrade-notes", Act::OpenUrl(url)), muted(&t("azworkspace-versions-changed-note"))]));
+            out.push(controls(vec![button(app, "azworkspace-versions-changed", "workspace-upgrade-notes", Act::OpenUrl(url))]));
         }
         if up.notes_first {
             out.push(plain(&t("azworkspace-upgrade-notes-first")).with_id("workspace-upgrade-notes-first"));
@@ -329,7 +328,6 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, server: &str, full: &UpgradeCard) -> D
         let newest = full.newest.as_ref().map(|newest| newest.tag.clone()).unwrap_or_default();
         rows.push(plain(&t_args("azworkspace-upgrade-card-available", &[("newest", Arg::from(newest.as_str()))])));
         rows.push(controls(vec![primary(app, "azworkspace-upgrade-card-open", &format!("workspace-upgrade-open-{server}"), act(UpAct::Open(server.to_string())))]));
-        rows.push(muted(&t("azworkspace-upgrade-card-note")));
     } else {
         rows.push(muted(&t("azworkspace-upgrade-card-none")));
         rows.push(controls(vec![button(app, "azworkspace-upgrade-card-look", &format!("workspace-upgrade-open-{server}"), act(UpAct::Open(server.to_string())))]));

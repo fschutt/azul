@@ -176,23 +176,23 @@ fn notice_line(ws: &Ws) -> Option<Dom> {
 fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
     let ws = &m.ws;
     match page {
-        Page::Welcome => vec![muted(&t("azworkspace-ob-welcome-note"))],
+        Page::Welcome => Vec::new(),
         Page::Goal => {
             let chosen = ws.workspace.onboarding.goal;
-            let option = |goal: Goal, title: &str, note: &str, id: &str| {
+            let option = |goal: Goal, title: &str, id: &str| {
                 let on = chosen == Some(goal);
                 let inside = pieces::column(
                     &format!(
                         "gap: 4px; padding: 12px 14px; border-radius: 8px; border: {};",
                         if on { "2px solid #3a5aaa" } else { "1px solid rgba(127, 127, 127, 0.4)" }
                     ),
-                    vec![pieces::block("font-weight: bold;", pieces::text(t(title))), muted(&t(note))],
+                    vec![pieces::block("font-weight: bold;", pieces::text(t(title)))],
                 );
                 pressable(app, inside, &t(title), Act::Choose(goal)).with_id(id)
             };
             vec![
-                option(Goal::Mail, "azworkspace-ob-goal-mail", "azworkspace-ob-goal-mail-note", "workspace-ob-goal-mail"),
-                option(Goal::Look, "azworkspace-ob-goal-look", "azworkspace-ob-goal-look-note", "workspace-ob-goal-look"),
+                option(Goal::Mail, "azworkspace-ob-goal-mail", "workspace-ob-goal-mail"),
+                option(Goal::Look, "azworkspace-ob-goal-look", "workspace-ob-goal-look"),
             ]
         }
         Page::Storage => {

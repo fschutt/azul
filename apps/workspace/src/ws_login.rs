@@ -1,13 +1,14 @@
-//! The login screen: "Create new account" and "Log in", before the workspace opens.
+//! The login screen: "Create Account" and "Sign in", before the workspace opens.
 //!
 //! An account is one signing key pair (`azworkspace_core::account`): the private half in the key store
 //! of the device, the public half in `account.json`. The start of the window reads that file and
 //! nothing else, so it asks the system for no key: the keyring is reached only after a press, on a
 //! worker ([`Out::Job`]), through the keyring the host hands the job.
 //!
-//! The screen holds its own state and answers with commands (`screen`). It knows how "Log in" reaches the
+//! The screen holds its own state and answers with commands (`screen`). It knows how "Sign in" reaches the
 //! key on this platform ([`Route`]): the keyring of a computer, the keystore of a phone, a passkey of the
-//! browser. A run of the samples and every scene of the pictures start signed in.
+//! browser. The buttons say the same on every route. A run of the samples and every scene of the pictures
+//! start signed in.
 //!
 //! A sign-in is remembered (`account::remember`, a file with the key's id and nothing secret): the next
 //! start reads that file and opens signed in, still asking the keyring nothing ([`Step::Remembered`]).
@@ -57,14 +58,16 @@ pub(crate) struct LoginUi {
     /// The public half of the account this device knows, read from `account.json` at the start.
     pub(crate) file: Option<AccountFile>,
     pub(crate) step: Step,
-    /// How "Log in" reaches the key here.
+    /// How "Sign in" reaches the key here.
     pub(crate) route: Route,
+    /// The month and the day the screen was opened on, by the local date: they pick the figure of the art.
+    pub(crate) day: (u32, u32),
 }
 
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, day: (1, 1) }
     }
 }
 
@@ -77,7 +80,7 @@ impl LoginUi {
             Ok(file) => (file, Step::Idle),
             Err(words) => (None, Step::Refused(words)),
         };
-        LoginUi { required: true, file, step, route: Route::of(phone, false) }
+        LoginUi { required: true, file, step, route: Route::of(phone, false), day: crate::ws_login_art::today() }
     }
 
     /// Whether the screen is on show: it is asked for and nobody signed in yet.
@@ -99,7 +102,13 @@ impl LoginUi {
         }
     }
 
-    /// How "Log in" reaches the key in a window of this form: the page of a browser keeps its passkey, else
+    /// The label of the account that signed in, for the place that names the user (the foot of the sidebar):
+    /// the short form of the id of its key. `None` while nobody is signed in.
+    pub(crate) fn account_label(&self) -> Option<String> {
+        self.signed_in_id().map(account::short_id)
+    }
+
+    /// How "Sign in" reaches the key in a window of this form: the page of a browser keeps its passkey, else
     /// the form of the window decides (a phone's keystore, a computer's keyring).
     pub(crate) fn route_on(&self, phone: bool) -> Route {
         if self.route == Route::Passkey {
@@ -109,7 +118,7 @@ impl LoginUi {
         }
     }
 
-    /// The button that leads: "Log in" when this device knows an account, else "Create new account".
+    /// The button that leads: "Sign in" when this device knows an account, else "Create Account".
     pub(crate) fn leads(&self) -> Doing {
         if self.file.is_some() {
             Doing::LogIn
@@ -212,10 +221,10 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
 pub(crate) fn apply(st: &mut LoginUi, answer: Answer) -> Vec<LoginCmd> {
     match answer.result {
         Ok(signed) => {
+            // no sentence says so: the workspace opens, and the place that names the user shows `account_label`
             st.file = Some(signed.file.clone());
-            let id = account::short_id(&signed.key_id);
             st.step = Step::SignedIn(signed);
-            vec![Cmd::Notice(Some(Words::new("azworkspace-login-signed-in").arg("id", id)))]
+            Vec::new()
         }
         Err(words) => {
             st.step = Step::Refused(words);
@@ -224,58 +233,11 @@ pub(crate) fn apply(st: &mut LoginUi, answer: Answer) -> Vec<LoginCmd> {
     }
 }
 
-/// The words of the button that does `doing` on this route.
-pub(crate) const fn label(doing: Doing, route: Route) -> &'static str {
-    match (doing, route) {
-        (Doing::Create, _) => "azworkspace-login-create",
-        (Doing::LogIn, Route::Passkey) => "azworkspace-login-passkey",
-        (Doing::LogIn, _) => "azworkspace-login-log-in",
-    }
-}
-
-/// Where the key stays, as the person knows the place: one line of words for each family of platforms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KeyPlace {
-    /// The keychain of a Mac.
-    Keychain,
-    /// The keyring of a computer with Linux or Windows (the Secret Service, the Credential Manager).
-    Keyring,
-    /// The keystore of a phone.
-    Keystore,
-    /// A passkey of the browser.
-    Passkey,
-}
-
-/// The computer is a Mac: its keyring is the keychain.
-pub(crate) const MAC: bool = cfg!(target_os = "macos");
-
-impl KeyPlace {
-    /// The place of `route` on a computer that is a Mac (`mac`) or not.
-    pub(crate) const fn of(route: Route, mac: bool) -> KeyPlace {
-        match route {
-            Route::Keyring if mac => KeyPlace::Keychain,
-            Route::Keyring => KeyPlace::Keyring,
-            Route::Keystore => KeyPlace::Keystore,
-            Route::Passkey => KeyPlace::Passkey,
-        }
-    }
-}
-
-/// The line under the buttons: where the key stays.
-pub(crate) const fn where_words(place: KeyPlace) -> &'static str {
-    match place {
-        KeyPlace::Keychain => "azworkspace-login-where-keychain",
-        KeyPlace::Keyring => "azworkspace-login-where-keyring",
-        KeyPlace::Keystore => "azworkspace-login-where-keystore",
-        KeyPlace::Passkey => "azworkspace-login-where-passkey",
-    }
-}
-
-/// The line while a press works.
-pub(crate) const fn working_words(doing: Doing) -> &'static str {
+/// The words of the button that does `doing`: the same on every route (a keyring, a keystore, a passkey).
+pub(crate) const fn label(doing: Doing) -> &'static str {
     match doing {
-        Doing::Create => "azworkspace-login-working-create",
-        Doing::LogIn => "azworkspace-login-working-log-in",
+        Doing::Create => "azworkspace-login-create",
+        Doing::LogIn => "azworkspace-login-log-in",
     }
 }
 

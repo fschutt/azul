@@ -73,7 +73,6 @@ pub(crate) fn page(st: &NetworksUi, model: &Workspace, f: &Facts<'_>, kind: Opti
     let open = open_network(st, model, kind);
     let mut children = vec![
         controls(vec![change(model, f, app, "azworkspace-networks-new", "workspace-network-new", act(NetworksAct::Sheet(NetworkSheet::New { kind })))]),
-        muted(&t(if kind == NetworkKind::Pages { "azworkspace-networks-intro-pages" } else { "azworkspace-networks-intro-runners" })),
     ];
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-networks-none")).with_id("workspace-networks-empty"));
@@ -161,7 +160,7 @@ pub(crate) fn sheet(st: &NetworksUi, model: &Workspace, f: &Facts<'_>, app: &Ref
 
 fn new_form(st: &NetworksUi, f: &Facts<'_>, app: &RefAny, kind: NetworkKind) -> Vec<Dom> {
     let typed = st.drafts.name.trim().to_string();
-    let mut rows = vec![muted(&t(if kind == NetworkKind::Pages { "azworkspace-networks-new-note-pages" } else { "azworkspace-networks-new-note-runners" }))];
+    let mut rows: Vec<Dom> = Vec::new();
     rows.extend(said_words(f.notice));
     rows.push(field(app, key(NetworkField::Name), &st.drafts.name, "azworkspace-networks-name", "azworkspace-networks-name-ph", "workspace-network-name", "gap: 3px;"));
     rows.push(muted(&t_args("azworkspace-networks-name-rule", &[("max", Arg::from(NETWORK_NAME_MAX))])));
@@ -241,7 +240,6 @@ pub(crate) fn served_by(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &a
         })
         .collect();
     rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
-    rows.push(muted(&t("azworkspace-networks-served-note")));
     Some(rows)
 }
 

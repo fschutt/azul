@@ -154,7 +154,7 @@ fn the_secrets_page_has_a_row_with_two_buttons_for_each_name_and_who_sees_it() {
     let _words = crate::l10n::in_english();
     let m = manager(1);
     let dom = page(&m, &app());
-    for id in ["workspace-page-secrets", "workspace-secret-add", "workspace-secrets-note", "workspace-secret-row-0", "workspace-secret-rename-0", "workspace-secret-remove-0", "workspace-secret-row-3"] {
+    for id in ["workspace-page-secrets", "workspace-secret-add", "workspace-secret-row-0", "workspace-secret-rename-0", "workspace-secret-remove-0", "workspace-secret-row-3"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-secret-row-4"));
@@ -186,7 +186,7 @@ fn the_agents_page_offers_confirm_only_for_the_agent_that_waits() {
     let _words = crate::l10n::in_english();
     let m = manager(2);
     let dom = page(&m, &app());
-    for id in ["workspace-page-agents", "workspace-agent-add", "workspace-agents-note", "workspace-agent-row-0", "workspace-agent-row-2", "workspace-agent-remove-0", "workspace-agent-confirm-2"] {
+    for id in ["workspace-page-agents", "workspace-agent-add", "workspace-agent-row-0", "workspace-agent-row-2", "workspace-agent-remove-0", "workspace-agent-confirm-2"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-agent-confirm-0"));

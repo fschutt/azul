@@ -646,7 +646,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
                 vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-sync-read-failed"))]), muted(&ws_look::say(words))],
             )),
             Ok(found) => match &found.program {
-                Program::Missing => children.push(card("workspace-sync-missing", vec![heading(&t("azworkspace-sync-missing-title")), plain(&t("azworkspace-sync-missing")), muted(&t("azworkspace-sync-missing-note"))])),
+                Program::Missing => children.push(card("workspace-sync-missing", vec![heading(&t("azworkspace-sync-missing-title")), plain(&t("azworkspace-sync-missing"))])),
                 Program::Idle => {
                     children.push(card("workspace-sync-idle", vec![heading(&t("azworkspace-sync-idle-title")), plain(&t("azworkspace-sync-idle"))]));
                     children.extend(people.iter().enumerate().map(|(i, address)| setting_card(ws, app, i, address, None)));
@@ -666,7 +666,6 @@ fn not_set_up(app: &RefAny) -> Dom {
             heading(&t("azworkspace-sync-none-title")),
             plain(&t("azworkspace-sync-none-lead")),
             controls(vec![primary(app, "azworkspace-sync-add-storage", "workspace-sync-add-storage", Act::Sync(SyncAct::AddStorage))]),
-            muted(&t("azworkspace-sync-none-note")),
         ],
     )
 }
@@ -777,7 +776,6 @@ fn backlog_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: &Mailbo
                     idle_button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)), "azworkspace-sync-old-needs-delete")
                 },
             ]));
-            rows.push(muted(&t("azworkspace-sync-old-note")));
         }
         Backlog::Copy => rows.push(plain(&t_args("azworkspace-sync-old-kept", &[("count", count)]))),
         Backlog::CopyDelete => rows.push(plain(&t_args("azworkspace-sync-old-deleted", &[("count", count)]))),
@@ -806,7 +804,6 @@ fn progress_card(statuses: &[&MailboxStatus]) -> Dom {
             vec![dot(Level::Warn), plain(&t_args("azworkspace-sync-problems", &[("count", Arg::from(sum.skipped + sum.failed))]))],
         ));
     }
-    rows.push(muted(&t("azworkspace-sync-never-deleted")));
     card("workspace-sync-progress", rows)
 }
 
@@ -836,7 +833,6 @@ fn log_card(app: &RefAny, look: &SyncLook) -> Dom {
             .with_id(format!("workspace-sync-log-{i}").as_str()),
         );
     }
-    rows.push(muted(&t("azworkspace-sync-log-note")));
     card("workspace-sync-log", rows)
 }
 

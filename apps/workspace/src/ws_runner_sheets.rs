@@ -83,7 +83,7 @@ fn remove_secret(model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &RunnerS
 // ---- the agents ----
 
 fn agent(st: &RunnersUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
-    let mut rows = vec![muted(&t("azworkspace-agents-new-note"))];
+    let mut rows: Vec<Dom> = Vec::new();
     rows.extend(said_words(f.notice));
     rows.push(field(app, key(RunnerField::Agent), st.drafts.get(RunnerField::Agent), "azworkspace-agents-name", "azworkspace-agents-name-placeholder", "workspace-agent-name", "gap: 3px;"));
     let go = primary(app, "azworkspace-agents-add-go", "workspace-agent-save", act(RunnersAct::SaveAgent));

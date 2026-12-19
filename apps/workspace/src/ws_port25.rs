@@ -708,9 +708,6 @@ pub(crate) fn card_of(m: &Manager, app: &RefAny) -> Vec<Dom> {
     if matches!(shown, Shown::Shut) {
         children.extend(help(ws, app, &saved));
     }
-    if matches!(shown, Shown::NotLooked) {
-        children.push(muted(&t("azworkspace-port25-not-looked-note")));
-    }
     out.push(card("workspace-port25", children));
     out
 }
@@ -862,7 +859,6 @@ fn key_form(ws: &Ws, app: &RefAny, entry: &'static Unblock) -> Vec<Dom> {
             out.push(field(app, Field::Mail(MailField::OvhRegion), &drafts.ovh_region, "azworkspace-port25-key-ovh-region", "azworkspace-port25-key-ovh-region-placeholder", "workspace-ticket-ovh-region", "gap: 3px; width: 140px;"));
         }
     }
-    out.push(muted(&t_args("azworkspace-port25-key-stays", &[("provider", Arg::from(entry.name))])));
     out.push(controls(vec![
         primary(app, "azworkspace-port25-key-save", "workspace-ticket-key-save", act(Port25Act::SaveKey)),
         button(app, "azworkspace-cancel", "workspace-ticket-close", act(Port25Act::CloseTicket)),
