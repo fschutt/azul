@@ -308,10 +308,10 @@ impl DropDown {
 // and `themes::flora::drop_down` put their skin AFTER these, so the merge
 // (`themes::theme_blocks`) declares them once, outside every `@theme` block.
 
-/// The trigger's structure: an inline row that centres its label and arrow,
-/// never grows, and is a pointer target.
+/// The trigger's structure: a row that centres its label and arrow, fills the content box of a block parent
+/// (as every field does) and is as wide as its label in a flex row, never grows, and is a pointer target.
 pub(crate) static DROPDOWN_WRAPPER_BASE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::InlineFlex)),
+    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
