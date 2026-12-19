@@ -241,7 +241,7 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
 
     let mut row = Dom::create_div()
         .with_css(format!(
-            "display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; min-height: {height}px; box-sizing: border-box; border-bottom: 1px solid system:separator;"
+            "display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; min-height: {height}px; box-sizing: border-box; border-bottom: 1px solid system:secondary-text;"
         ))
         .with_child(glyph)
         .with_child(field);
