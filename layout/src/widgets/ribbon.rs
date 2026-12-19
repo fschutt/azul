@@ -3988,7 +3988,10 @@ impl Ribbon {
                 .and_then(|p| p.positions.as_ref())
                 .and_then(|positions| positions.first().copied())
                 .unwrap_or(strip.lead + chevron_px);
-            self.style = touch_row_style(self.style, theme, lead, strip.trail, base_row);
+            // icon pills that do not fit scroll: the last one ends clear of the wider fade at the row's end
+            let scrolls = band.is_some() && crate::widgets::tabs::IconPills::scroll(icon_pills.as_ref());
+            let trail = strip.trail + crate::widgets::tabs::end_fade_extra(scrolls);
+            self.style = touch_row_style(self.style, theme, lead, trail, base_row);
         } else if pills {
             // The tab row of the theme's buttons, on one leather surface
             // with the content; a part the caller set stays the caller's.
@@ -4833,7 +4836,13 @@ impl Ribbon {
                 // The touch row in the status bar's band: in a box as tall as the band, with the
                 // window's background, and a cover over each gap the cutouts leave.
                 let tab_bar = match band.as_ref() {
-                    Some(band) if touch => crate::widgets::tabs::touch_header(tab_bar, band, theme, chevron.take()),
+                    Some(band) if touch => crate::widgets::tabs::touch_header(
+                        tab_bar,
+                        band,
+                        theme,
+                        chevron.take(),
+                        crate::widgets::tabs::IconPills::scroll(icon_pills.as_ref()),
+                    ),
                     _ => tab_bar,
                 };
                 let mut v = vec![tab_bar, content];

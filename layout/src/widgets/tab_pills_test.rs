@@ -322,6 +322,23 @@ fn the_row_ends_in_a_fade_and_the_first_and_last_pill_stand_outside_of_it() {
     assert_eq!(super::lane_fades(None, 48.0, 0.0).len(), 2);
 }
 
+/// R-097: a row of pills longer than the band cuts its last pill at the row's end, and that cut pill is the hint that the row scrolls.
+/// Under the 16 px fade it hardly faded (the eye of AzSheets' phone strip stood dark at the edge), so a row that scrolls fades over
+/// [`super::SCROLL_FADE_PX`] at its end, and keeps as much room after its last pill, so scrolled to the end no pill is dimmed.
+#[test]
+fn a_row_that_scrolls_fades_wide_at_its_end_and_its_last_pill_stands_past_the_fade() {
+    assert!(super::end_fade_extra(false).abs() < f32::EPSILON, "a row that fits keeps the lead's fade");
+    assert!((super::LANE_FADE_PX + super::end_fade_extra(true) - super::SCROLL_FADE_PX).abs() < f32::EPSILON);
+    assert!(super::SCROLL_FADE_PX >= 2.0 * super::LANE_FADE_PX, "wide enough to fade a cut pill visibly");
+    let band = band_of(DisplayPreset::Pixel8, 412.0, 915.0);
+    let scroll = super::StripScrollData::for_band(Some(&band), Vec::new());
+    let last_lane_right = band.lane_spans().last().map_or(0.0, |lane| lane.1);
+    assert!(scroll.trail + super::end_fade_extra(true) >= band.width - last_lane_right + super::SCROLL_FADE_PX);
+    let header = super::touch_header(Dom::create_div(), &band, UiTheme::Flora, None, true);
+    let plain = super::touch_header(Dom::create_div(), &band, UiTheme::Flora, None, false);
+    assert_eq!(header.children.as_ref().len(), plain.children.as_ref().len(), "the same fades, the end one wider");
+}
+
 #[test]
 fn a_double_hole_band_covers_both_gaps() {
     let band = band_of(DisplayPreset::DoubleHole, 360.0, 720.0);

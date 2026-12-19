@@ -1635,6 +1635,15 @@ pub(crate) struct IconPills {
     pub(crate) positions: Option<Vec<f32>>,
 }
 
+impl IconPills {
+    /// Whether `pills`, resolved for a status bar's band, scroll: icon pills that do not fit its
+    /// lanes (`positions` is `None`). Text pills (`None`) are not known to.
+    #[must_use]
+    pub(crate) fn scroll(pills: Option<&Self>) -> bool {
+        pills.is_some_and(|p| p.positions.is_none())
+    }
+}
+
 /// Whether the pills of a touch strip are icons, and how they stand: `names` are the tabs' labels
 /// and `icons` their icon names, in the strip's order (a ribbon's application button first).
 /// `band` is the status bar's band the strip is in, `None` for a strip that is a row of the layout.
@@ -2593,6 +2602,22 @@ fn leather_under(
 /// slides out of the lane.
 const LANE_FADE_PX: f32 = TOUCH_LEAD as f32;
 
+/// The width of the fade at the end of a row of pills that does not fit and scrolls: wide enough
+/// that the pill cut at the row's end visibly fades out, the hint that the row goes on (ledger
+/// R-097). The row keeps as much room after its last pill, so scrolled to its end no pill is dimmed.
+pub(crate) const SCROLL_FADE_PX: f32 = 44.0;
+
+/// The room a row of pills keeps after its last pill beyond [`TOUCH_LEAD`]: the wider fade's
+/// ([`SCROLL_FADE_PX`]) when the row scrolls, none otherwise.
+#[must_use]
+pub(crate) fn end_fade_extra(scrolls: bool) -> f32 {
+    if scrolls {
+        SCROLL_FADE_PX - LANE_FADE_PX
+    } else {
+        0.0
+    }
+}
+
 /// A horizontal two-stop gradient, `from` at the left to `to` at the right: one layer.
 fn side_fade(from: ColorU, to: ColorU) -> StyleBackgroundContent {
     StyleBackgroundContent::LinearGradient(LinearGradient {
@@ -2632,6 +2657,20 @@ pub(crate) fn lane_fades_sized(
     last_right_room: f32,
     rule: bool,
 ) -> Vec<Dom> {
+    lane_fades_ends(fade_px, fade_px, band, row, first_left_room, last_right_room, rule)
+}
+
+/// [`lane_fades_sized`] with the fade at the row's end `end_px` wide ([`SCROLL_FADE_PX`] for a row
+/// that scrolls) and the one at its start `start_px`.
+pub(crate) fn lane_fades_ends(
+    start_px: f32,
+    end_px: f32,
+    band: Option<&crate::widgets::tab_strip::StatusBarBand>,
+    row: f32,
+    first_left_room: f32,
+    last_right_room: f32,
+    rule: bool,
+) -> Vec<Dom> {
     use crate::widgets::themes::decl;
 
     #[allow(clippy::cast_precision_loss)] // 2px
@@ -2654,6 +2693,7 @@ pub(crate) fn lane_fades_sized(
             (true, None) => "left: 0px;".to_string(),
             (false, None) => format!("right: {last_right_room}px;"),
         };
+        let fade_px = if left_side { start_px } else { end_px };
         let mut node = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(layers.to_vec()));
         node.root.set_css(&format!(
             "position: absolute; top: 0px; bottom: {foot}px; width: {fade_px}px; {place}"
@@ -2672,7 +2712,7 @@ pub(crate) fn lane_fades_sized(
                     // The first lane's left end is the chevron's: its fade starts after it.
                     let left = if i == 0 { left + first_left_room } else { left };
                     let start = (i == 0).then(|| fade(true, Some(left)));
-                    let end = (i == last).then(|| fade(false, Some((right - fade_px).max(left))));
+                    let end = (i == last).then(|| fade(false, Some((right - end_px).max(left))));
                     start.into_iter().chain(end)
                 })
                 .collect()
@@ -3082,6 +3122,7 @@ pub(crate) fn touch_header(
     band: &crate::widgets::tab_strip::StatusBarBand,
     theme: crate::widgets::themes::UiTheme,
     chevron: Option<Dom>,
+    scrolls: bool,
 ) -> Dom {
     let row = band.height.max(crate::widgets::tab_strip::TOUCH_ROW);
     let mut strip = strip;
@@ -3091,7 +3132,9 @@ pub(crate) fn touch_header(
     let mut children = leather_under(&look, Some(band), LaneStyle::FLAT_OPEN);
     children.push(strip);
     let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
-    children.extend(lane_fades_sized(LANE_FADE_PX, Some(band), row, chevron_room, 0.0, false));
+    // a row that scrolls fades out wide at its end: the pill cut there is the hint that it goes on
+    let end_px = LANE_FADE_PX + end_fade_extra(scrolls);
+    children.extend(lane_fades_ends(LANE_FADE_PX, end_px, Some(band), row, chevron_room, 0.0, false));
     // The window's one chevron at the first lane's left end, over the pills and their fade.
     if let Some(chevron) = chevron {
         let left = band.lane_spans().first().map_or(0.0, |lane| lane.0);
