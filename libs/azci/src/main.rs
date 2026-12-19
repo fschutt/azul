@@ -86,6 +86,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod native_linux;
+mod native_policy;
 mod native_setup;
 mod node;
 mod environment;

@@ -1,0 +1,72 @@
+use super::*;
+
+fn owners(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+#[test]
+fn a_repository_of_an_owner_runs_native_steps() {
+    assert_eq!(check(Some("octocat/hello"), &owners(&["octocat"]), false), Ok(()));
+    assert_eq!(check(Some("OctoCat/hello"), &owners(&["octocat"]), false), Ok(()));
+    assert_eq!(check(Some("lab/tool"), &owners(&["octocat", "lab"]), false), Ok(()));
+}
+
+#[test]
+fn a_foreign_or_unknown_repository_gets_the_one_line() {
+    let line = check(Some("mallory/fork"), &owners(&["octocat"]), false).unwrap_err();
+    assert_eq!(
+        line,
+        "native steps run for the repositories of the owners of this node (octocat); mallory/fork runs in the WASM lane until a locked lane exists. Owners are set in ci.toml [native] owners."
+    );
+    let line = check(None, &owners(&["octocat"]), false).unwrap_err();
+    assert!(line.contains("a job of an unknown repository"), "{line}");
+    let line = check(Some("octocat-evil/x"), &owners(&["octocat"]), false).unwrap_err();
+    assert!(line.contains("octocat-evil/x runs in the WASM lane"), "{line}");
+    let line = check(Some("octocat/hello"), &[], false).unwrap_err();
+    assert!(line.contains("none are set"), "{line}");
+}
+
+#[test]
+fn a_locked_lane_admits_any_repository() {
+    assert_eq!(check(Some("mallory/fork"), &owners(&["octocat"]), true), Ok(()));
+    assert_eq!(check(None, &[], true), Ok(()));
+    assert!(!locked_lane_here());
+}
+
+#[test]
+fn the_owner_list_of_ci_toml_is_read_with_a_cap_and_a_diagnostic() {
+    let (list, told) = owners_in("[native]\nowners = [\"Octocat\", \"lab\"]\n");
+    assert_eq!(list, Some(owners(&["octocat", "lab"])));
+    assert!(told.is_empty());
+    let (list, told) = owners_in("[native]\nowners = [\"ok\", \"bad name\", \"-x\", 5]\n");
+    assert_eq!(list, Some(owners(&["ok"])));
+    assert_eq!(told.len(), 3, "{told:?}");
+    let many: Vec<String> = (0..20).map(|n| format!("\"user{n}\"")).collect();
+    let (list, told) = owners_in(&format!("[native]\nowners = [{}]\n", many.join(", ")));
+    assert_eq!(list.unwrap().len(), MOST_OWNERS);
+    assert_eq!(told.len(), 4, "{told:?}");
+    assert_eq!(owners_in("[sched]\non = true\n").0, None);
+    assert_eq!(owners_in("[native]\n").0, None);
+    assert!(owners_in("= nonsense").1[0].contains("no TOML"));
+}
+
+#[test]
+fn a_node_takes_the_list_of_ci_toml_else_the_login_of_its_user() {
+    let root = crate::scratch::Scratch::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-native-policy-{}", std::process::id())));
+    std::fs::create_dir_all(&*root).unwrap();
+    let login = || Some("Octocat".to_string());
+    let nobody = || None;
+    assert_eq!(owners_of(&root, &login), owners(&["octocat"]));
+    assert!(owners_of(&root, &nobody).is_empty());
+    std::fs::write(root.join("ci.toml"), "[native]\nowners = [\"lab\"]\n").unwrap();
+    assert_eq!(owners_of(&root, &login), owners(&["lab"]));
+    std::fs::write(root.join("ci.toml"), "[sched]\non = false\n").unwrap();
+    assert_eq!(owners_of(&root, &login), owners(&["octocat"]));
+}
+
+#[test]
+fn the_repository_of_a_job_is_in_its_variables() {
+    let variables = vec![("CI".to_string(), "true".to_string()), ("GITHUB_REPOSITORY".to_string(), "octocat/hello".to_string())];
+    assert_eq!(repo_of_variables(&variables), Some("octocat/hello"));
+    assert_eq!(repo_of_variables(&variables[..1]), None);
+}

@@ -842,6 +842,7 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> (Status, Option
     let started = (|| -> Result<Done, String> {
         let spec = job.spec();
         let step = Step::parse(&spec.command)?;
+        crate::native_policy::check_here(&store.root, crate::native_policy::repo_of_variables(&spec.variables))?;
         let place = Place::of(store);
         let entry = place.admit(&step)?;
         let home = job.dir.join("native-home");
