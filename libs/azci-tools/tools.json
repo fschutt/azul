@@ -611,7 +611,7 @@
         "main-args = [\"/perl/bin/cpanm\"]"
       ],
       "commands": ["perl", "cpanm"],
-      "smoke": {"entrypoint": "perl", "args": ["-e", "print 6*7"], "expect": "42"}
+      "smoke": {"entrypoint": "perl", "args": ["-e", "open my $f, \"<\", \"/perl/bin/perl\" or die \"open: $!\"; flock($f, 2) or die \"flock: $!\"; flock($f, 8) or die \"unlock: $!\"; print 6*7, \" flock ok\""], "expect": "42 flock ok"}
     },
 
     {
