@@ -323,7 +323,7 @@ fn an_agent_cannot_lift_the_limit_by_setting_the_override_to_off() {
     assert!(caller_is_agent(&var));
     assert!(!caller_is_agent(&|_: &str| None));
     let fake = Fake::with(&[(200, STATUS), (200, STATUS)]);
-    let r = run_with("limit off --yes", &fake, caller_is_agent(&var), None);
+    let r = run_with("limit --off --yes", &fake, caller_is_agent(&var), None);
     assert_eq!(r.code, Ok(2));
     assert_eq!(fake.sent.borrow().len(), 1, "only the status was asked for");
 }
