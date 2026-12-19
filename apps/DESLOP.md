@@ -164,3 +164,59 @@ ein", "Richten Sie Ihre erste Datenbank ein"). What few people change about a da
 
 The guide has no row for a server: a server is a runner, and "Set up your first runner" is its
 row.
+
+## 13. CI in AzWorkspace: two things to set up, the rest under "Advanced"
+
+The page of CI has the same shape as hosting (rule 12). The main view holds two rows:
+
+| Row | Words | What it is |
+| --- | --- | --- |
+| Runners and their networks | "Set up your first runner" | the azci nodes and their mesh |
+| Storage | "Set up your first storage" | an Azlin Drive that takes the logs |
+
+Without a storage, the logs stream to the node that started the run. The logs of steps that
+passed are deleted. The logs of failed steps are kept 7 days, unless they were viewed or
+exported.
+
+With a storage, the logs stream to `/logs/<run>` on the drive.
+
+One section "Advanced" follows, closed until it is opened. Its defaults work untouched. It
+holds the logs:
+
+| Label | What it sets | German |
+| --- | --- | --- |
+| Streamed | what is streamed to the drive | Gestreamt |
+| Important | what counts as important | Wichtig |
+| Shorten logs | repeated lines become one, such as the same rustc warning | Protokolle kürzen |
+| Delete after | days | Löschen nach |
+| Evict oldest when full | on, off | Ältestes entfernen, wenn voll |
+
+"Evict oldest when full" is about the last store: with it on, the oldest entries go when that
+store is full; with it off, the run fails.
+
+And the cleanup, each row with its default in the field:
+
+| Label | Default | Key of azci | German |
+| --- | --- | --- | --- |
+| Failed jobs kept | 3 | `[jobs] keep_failed`, 0 to 100 | Behaltene fehlgeschlagene Jobs |
+| Job folders, max | 8192 MiB | `[jobs] max_mb` | Job-Ordner, max. |
+| Cache on this runner, max | a tenth of the disk | `[disk] max_mb` | Cache auf diesem Runner, max. |
+| Shared cache, max | none: nothing is evicted | `max_bytes`, set by `azci cache set-capacity` | Geteilter Cache, max. |
+
+A setting is a config key of azci (`ci.toml` in the AzCI folder, read in
+`libs/azci/src/mesh/settings.rs`). The UI names no key of its own. A setting whose key azci
+does not have yet is not on the screen: no disabled row, no placeholder.
+
+| Setting | Key of azci today |
+| --- | --- |
+| A runner | `azci install --ssh USER@HOST`, `azci list`, `azci remove NAME`; its file is `nodes/<name>` |
+| A network | `azci network create NAME`, `azci join NAME`; `[mesh] relay`, `request_minutes`, `port`, `notify` |
+| Storage | missing. Job files are always in `jobs/<code>/` of the AzCI folder. `Location` (`libs/azci/src/location.rs`) reads `drive:<folder>` and serves tools only |
+| Streamed | missing. The log of every job is kept whole |
+| Important | missing |
+| Shorten logs | missing |
+| Delete after | missing. 90 days is a constant for cache metadata and hit counts |
+| Evict oldest when full | missing as a choice. Job folders and the local cache always evict the oldest; the shared cache evicts by `azci cache evict` |
+
+azci names the missing keys. The four rows of the cleanup have their keys today, so they are
+on the screen from the first build of the section.
