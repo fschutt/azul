@@ -576,8 +576,9 @@
       "name": "perl",
       "version": "5.44.0",
       "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev",
+      "why": "flock is a no-op lock: it checks its arguments and succeeds, but holds no lock, because the engine has no advisory locks (ledger L-FLOCK-NOOP). Two processes that lock one file are not kept apart; run autoreconf and cpanm on one cache at a time.",
       "get": "build",
-      "artifact": "perl-5.44.0-wasix-tree-35686a6dd5a15738.tar.gz sha256 35686a6dd5a15738dbcb0712cfd20e60efb6bfc0045b3cc8e9c1a8d8a933e311 (11944371 bytes; two builds in two paths gave equal bytes, TOOLS-LANG PERLREPRO 2026-12-19)",
+      "artifact": "perl-5.44.0-wasix-tree-e9c4d3ff2baf744d.tar.gz sha256 e9c4d3ff2baf744ddf335764bc69f7f7134cca6bfc2629ea129bf54432ff82a6 (11944808 bytes, with flock; TOOLS-FAN PERLFLOCK1 2026-12-19; the recipe gave equal bytes in two paths, TOOLS-LANG PERLREPRO)",
       "perl_tree": {"build": "perl-wasix/build.sh", "pack": "perl-wasix/pack.py"},
       "license": {
         "spdx": "Artistic-1.0-Perl OR GPL-1.0-or-later",
