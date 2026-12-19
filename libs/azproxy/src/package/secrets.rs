@@ -25,6 +25,8 @@
 //! [`Values`] (never printed, never in a [`Finding`]) for the replace file of the history rewrite (`cleanup`). That scan is
 //! the module `history`.
 
+use azlin_keyfind as keyfind;
+
 /// Whether a finding is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
