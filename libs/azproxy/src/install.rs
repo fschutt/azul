@@ -371,9 +371,10 @@ pub fn elf_arch(head: &[u8]) -> Result<&'static str, Failure> {
 /// (the musl targets) has none. `None` also for a head that is too short or not a 64-bit little-endian ELF file.
 #[must_use]
 pub fn elf_interpreter(bytes: &[u8]) -> Option<String> {
-    let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let u64_at = |at: usize| bytes.get(at..at + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+    let field = |at: usize, len: usize| bytes.get(at..at.checked_add(len)?);
+    let u16_at = |at: usize| field(at, 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| field(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64_at = |at: usize| field(at, 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
     if bytes.len() < 64 || &bytes[..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
         return None;
     }
@@ -385,8 +386,8 @@ pub fn elf_interpreter(bytes: &[u8]) -> Option<String> {
         if u32_at(at)? != 3 {
             return None;
         }
-        let start = usize::try_from(u64_at(at + 8)?).ok()?;
-        let length = usize::try_from(u64_at(at + 32)?).ok()?.min(256);
+        let start = usize::try_from(u64_at(at.checked_add(8)?)?).ok()?;
+        let length = usize::try_from(u64_at(at.checked_add(32)?)?).ok()?.min(256);
         let text = bytes.get(start..start.checked_add(length)?)?;
         Some(String::from_utf8_lossy(text).trim_end_matches('\0').to_string())
     })
