@@ -1080,30 +1080,59 @@ pub trait StepTrust {
     fn verify(&self, key_id: &str, text: &[u8], sig_hex: &str) -> Result<(), String>;
 }
 
-/// The key of this node as a signer.
+/// The key of this node as a signer: a key file read here, or the signer process behind a socket.
 pub struct NodeSigner {
-    signing: Signing,
+    how: HowSigned,
+}
+
+enum HowSigned {
+    Key(Signing),
+    /// The signer process; the key id is asked once.
+    Remote(crate::cache_signer::Remote, String),
 }
 
 impl NodeSigner {
     pub fn new(signing: Signing) -> NodeSigner {
-        NodeSigner { signing }
+        NodeSigner { how: HowSigned::Key(signing) }
     }
 
-    /// The key file of this machine; `None` when the machine has none.
+    /// A signer that signs through the process at the socket of `remote`.
+    pub fn remote(remote: crate::cache_signer::Remote) -> Result<NodeSigner, String> {
+        let id = remote.key_id()?;
+        Ok(NodeSigner { how: HowSigned::Remote(remote, id) })
+    }
+
+    /// The signer behind `AZCI_CACHE_SIGNER_SOCKET` when it is set, else the key file of this machine; `None` when the machine has neither.
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<NodeSigner>, String> {
+        if let Some(socket) = crate::cache_signer::socket_path(get) {
+            return NodeSigner::remote(crate::cache_signer::Remote::new(socket)).map(Some);
+        }
         let Some(path) = cache_trust::sign_key_path(get) else { return Ok(None) };
         Ok(cache_trust::load_signing(&path)?.map(NodeSigner::new))
+    }
+
+    /// The public keys of this signer: what a reader needs to believe the entries it signs.
+    pub fn verify_keys(&self) -> Result<VerifyKeys, String> {
+        match &self.how {
+            HowSigned::Key(signing) => Ok(signing.verify_keys()),
+            HowSigned::Remote(remote, _) => remote.public_keys(),
+        }
     }
 }
 
 impl StepSigner for NodeSigner {
     fn key_id(&self) -> String {
-        self.signing.key_id().to_string()
+        match &self.how {
+            HowSigned::Key(signing) => signing.key_id().to_string(),
+            HowSigned::Remote(_, id) => id.clone(),
+        }
     }
 
     fn sign(&self, text: &[u8]) -> Result<String, String> {
-        cache_trust::sign_bytes(&self.signing, DOMAIN_STEP, text)
+        match &self.how {
+            HowSigned::Key(signing) => cache_trust::sign_bytes(signing, DOMAIN_STEP, text),
+            HowSigned::Remote(remote, _) => remote.sign_step(text),
+        }
     }
 }
 
@@ -1129,7 +1158,7 @@ impl ListTrust {
 
     /// The key file of this machine and the pool list of the cache folder (`AZCI_CACHE_POOL_LIST`, else `pool-list` in `dir`).
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> ListTrust {
-        let own = cache_trust::sign_key_path(get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.verify_keys());
+        let own = NodeSigner::from_env(get).ok().flatten().and_then(|signer| signer.verify_keys().ok());
         ListTrust::new(own, Trust::from_get(get, dir).pool())
     }
 

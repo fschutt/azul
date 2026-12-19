@@ -35,7 +35,7 @@ fn a_request_over_the_limit_an_unknown_verb_and_a_broken_line_are_refused_with_o
     assert!(failed.unwrap().contains("at most"));
     // the pool list and every other domain are no verb of the signer
     let (reply, failed) = exchange(&signing, b"pool 2\nab");
-    assert!(reply.starts_with(b"err pool: a verb of the signer is entry or step"), "{}", String::from_utf8_lossy(&reply));
+    assert!(reply.starts_with(b"err pool: a verb of the signer is entry, step, id or public"), "{}", String::from_utf8_lossy(&reply));
     assert!(failed.is_some());
     let (reply, _) = exchange(&signing, b"nonsense\n");
     assert!(reply.starts_with(b"err a request is a verb and a length"));
@@ -91,4 +91,19 @@ fn a_client_without_a_signer_says_where_it_looked() {
     assert!(remote.sign_step(&big).unwrap_err().contains("over the limit of the signer"));
     let none = |_: &str| None;
     assert_eq!(socket_path(&none), None);
+}
+
+#[test]
+fn the_id_and_public_verbs_answer_what_a_reader_needs_to_believe_the_signer() {
+    let signing = Signing::generate().unwrap();
+    let ask = |verb: &str| {
+        let (reply, failed) = exchange(&signing, format!("{verb} 0\n").as_bytes());
+        assert_eq!(failed, None);
+        let split = reply.iter().position(|b| *b == b'\n').unwrap();
+        String::from_utf8(reply[split + 1..].to_vec()).unwrap()
+    };
+    assert_eq!(ask("id"), signing.key_id());
+    assert_eq!(ask("public"), signing.public_hex());
+    let keys = cache_trust::release_key_from(Some(&ask("public"))).unwrap();
+    assert_eq!(keys.bundle_id().to_hex(), signing.key_id());
 }

@@ -6,8 +6,8 @@
 //! reaches neither.
 //!
 //! One request per connection: a line `VERB LENGTH`, then LENGTH bytes. The verbs are `entry` (the body is the key, a line break, the
-//! entry as JSON; the answer is the signed entry as JSON) and `step` (the body is the text of a step entry; the answer is the signature in
-//! hex). The release key and the pool list are no verb: the signer holds no key that signs them. A body over [`MOST_REQUEST`] bytes, an
+//! entry as JSON; the answer is the signed entry as JSON), `step` (the body is the text of a step entry; the answer is the signature in
+//! hex), `id` (the key id) and `public` (the public keys in hex, for the list of keys a reader believes). The release key and the pool list are no verb: the signer holds no key that signs them. A body over [`MOST_REQUEST`] bytes, an
 //! unknown verb or a line that is no request is answered with one line `err WHY` and the connection ends.
 
 use std::{
@@ -80,7 +80,9 @@ fn answer(signing: &Signing, stream: &mut dyn Read) -> Result<Vec<u8>, String> {
             Ok(signed.to_json().into_bytes())
         }
         "step" => cache_trust::sign_bytes(signing, DOMAIN_STEP, &body).map(String::into_bytes),
-        other => Err(format!("{other}: a verb of the signer is entry or step")),
+        "id" => Ok(signing.key_id().as_bytes().to_vec()),
+        "public" => Ok(signing.public_hex().into_bytes()),
+        other => Err(format!("{other}: a verb of the signer is entry, step, id or public")),
     }
 }
 
@@ -171,6 +173,17 @@ impl Remote {
         let body = format!("{key}\n{}", entry.to_json());
         let answer = self.ask("entry", body.as_bytes())?;
         Entry::parse(&String::from_utf8(answer).map_err(|_| "the signer answered with bytes that are no text".to_string())?)
+    }
+
+    /// The key id of the signer.
+    pub fn key_id(&self) -> Result<String, String> {
+        String::from_utf8(self.ask("id", b"")?).map_err(|_| "the signer answered with bytes that are no text".to_string())
+    }
+
+    /// The public keys of the signer.
+    pub fn public_keys(&self) -> Result<azul_crypto::sig::VerifyKeys, String> {
+        let hex = String::from_utf8(self.ask("public", b"")?).map_err(|_| "the signer answered with bytes that are no text".to_string())?;
+        cache_trust::release_key_from(Some(hex.trim())).map_err(|why| format!("the public keys of the signer: {why}"))
     }
 
     /// The signature (hex) the signer makes over the text of an entry of the step cache.
