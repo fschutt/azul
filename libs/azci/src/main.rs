@@ -116,6 +116,18 @@ mod rustc_flags;
 mod rustc_measure;
 mod rustc_toolchain;
 mod secrets;
+// The research scheduler (`[sched] on`, off by default): built and tested, not called yet; the hooks are listed in DESIGN.md of
+// the research (2026-12-19).
+#[allow(dead_code)]
+mod sched;
+#[allow(dead_code)]
+mod sched_admit;
+#[allow(dead_code)]
+mod sched_jobserver;
+#[allow(dead_code)]
+mod sched_psi;
+#[allow(dead_code)]
+mod sched_tag;
 mod service;
 mod shell;
 mod speculate;
