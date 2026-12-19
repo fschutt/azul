@@ -62,6 +62,7 @@ fn entry_of(crate_name: &str, data: &[u8]) -> (Entry, Vec<Vec<u8>>) {
         bad: false,
         ecosystem: crate::cache::RUST.to_string(),
         action: String::new(),
+        lane: String::new(),
     };
     (entry, vec![data.to_vec()])
 }

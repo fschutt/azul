@@ -285,6 +285,7 @@ impl World {
             bad: false,
             ecosystem: crate::cache::RUST.to_string(),
             action: String::new(),
+            lane: String::new(),
         };
         sign_entry(&self.writer, &self.key, &unsigned).unwrap()
     }
