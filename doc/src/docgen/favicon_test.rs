@@ -737,6 +737,7 @@ fn the_pages_of_the_ui_the_apps_and_the_tools_have_their_products() {
         ("sdk-docs", "sdk"),
         ("ci-docs", "ci"),
         ("pages-proxy-docs", "pages"),
+        ("workspace-docs", "workspace"),
         ("ci", "ci"),
         ("pages", "pages"),
     ] {

@@ -373,8 +373,8 @@ pub fn write_site(
     for (path, html) in docgen::tool_pages::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }
-    // The docs of two tools: the commands of Azlin CI (/ci/docs) and what Page Proxy does beyond its
-    // download (/pages/proxy/docs).
+    // The docs of the tools: the commands of Azlin CI (/ci/docs), what Page Proxy does beyond its
+    // download (/pages/proxy/docs) and the screens of AzWorkspace (/workspace/docs).
     for (path, html) in docgen::tool_docs::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }

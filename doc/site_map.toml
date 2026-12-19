@@ -45,6 +45,11 @@ title = "Apps"
 href = "/apps"
 
 [[product.group.page]]
+id = "workspace-docs"
+title = "Documentation"
+href = "/workspace/docs"
+
+[[product.group.page]]
 id = "workspace-faq"
 title = "FAQ"
 href = "/#faq"

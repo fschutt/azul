@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 900 260" role="img" aria-labelledby="t d">
+<title id="t">How a workspace is set up</title>
+<desc id="d">Sign in, add a server and confirm its fingerprint, add a domain and put its DNS lines in, then set up mail with a certificate and a first address.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="170" y1="75.0" x2="218" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="420" y1="75.0" x2="468" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="670" y1="75.0" x2="718" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="805.0" y1="110" x2="805.0" y2="158" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="720" y1="195.0" x2="672" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="470" y1="195.0" x2="422" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="10" y="40" width="160" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="90.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Sign in</text>
+<text x="90.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">account key</text>
+<text x="90.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">in the keyring</text>
+<rect x="220" y="40" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="320.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Add a server</text>
+<text x="320.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">address, key,</text>
+<text x="320.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">fingerprint</text>
+<rect x="470" y="40" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="570.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">What is it for?</text>
+<text x="570.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Mail, Web pages,</text>
+<text x="570.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Runner</text>
+<rect x="720" y="40" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="805.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Add a domain</text>
+<text x="805.0" y="89.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">web address</text>
+<rect x="720" y="160" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="805.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">DNS lines</text>
+<text x="805.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">checked by</text>
+<text x="805.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">reading DNS</text>
+<rect x="470" y="160" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="570.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Mail set up</text>
+<text x="570.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">program, lines,</text>
+<text x="570.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">certificate</text>
+<rect x="220" y="160" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="320.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">First address</text>
+<text x="320.0" y="209.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Make the mailbox</text>
+</svg>
