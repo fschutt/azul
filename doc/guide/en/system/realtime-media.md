@@ -56,7 +56,9 @@ global; the data flows back to *your* state.
 
 ## Capturing video frames (camera / screen / video)
 
-The `CameraWidget`, `ScreenCaptureWidget`, and video-playback widget share one
+The [`CameraWidget`](https://azul.rs/ui/widgets/#w-CameraWidget),
+[`ScreenCaptureWidget`](https://azul.rs/ui/widgets/#w-ScreenCaptureWidget), and
+[video-playback widget](https://azul.rs/ui/widgets/#w-VideoWidget) share one
 hook: `set_on_frame` / `with_on_frame`, invoked once per decoded frame with a
 [`VideoFrame`] (`{ width, height, bytes }`, RGBA). Mount the widget anywhere in
 your DOM; the capture lives as long as the node is mounted.
@@ -119,7 +121,7 @@ the frame, so the cuts can run in parallel later without an API change.
 
 ## Capturing audio (microphone)
 
-`MicrophoneWidget` is the audio twin of the capture widgets - same shape, no GL.
+[`MicrophoneWidget`](https://azul.rs/ui/widgets/#w-MicrophoneWidget) is the audio twin of the capture widgets - same shape, no GL.
 It mounts an invisible node, starts a capture thread on mount, and calls your
 `on_frame` hook with each [`AudioFrame`] (`{ sample_rate, channels, samples }`,
 interleaved `f32`).

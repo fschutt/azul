@@ -41,6 +41,11 @@ default-search-keys:
 
 # Built-in Widgets
 
+The [widgets page](https://azul.rs/ui/widgets) lists every built-in widget. Each card shows a
+preview, the code to copy in every supported language, and a link to the API
+reference. Use it to look a widget up. This chapter explains the pattern that
+all widgets share and walks through the most common ones.
+
 ## Overview
 
 *WIP.* Most leaf widgets (`Button`, `CheckBox`, `ColorInput`, `DropDown`, `FileInput`, `ProgressBar`, `Frame`, `Titlebar`) are usable today. Container widgets with richer state (see [Structural Widgets](widgets/structural.md)) have known gaps that are called out per widget.
@@ -60,9 +65,12 @@ let dom = Dom::create_div()
 This page covers the leaf widgets. For text and numeric input, and the larger
 composite widgets, see:
 
-- [Input Widgets](widgets/inputs.md): `TextInput`, `NumberInput`.
-- [Structural Widgets](widgets/structural.md): `TabHeader`, `TreeView`,
-  `ListView`, `Ribbon`.
+- [Input Widgets](widgets/inputs.md): [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput),
+  [`NumberInput`](https://azul.rs/ui/widgets/#w-NumberInput).
+- [Structural Widgets](widgets/structural.md): [`TabHeader`](https://azul.rs/ui/widgets/#w-TabHeader),
+  [`TreeView`](https://azul.rs/ui/widgets/#w-TreeView),
+  [`ListView`](https://azul.rs/ui/widgets/#w-ListView),
+  [`Ribbon`](https://azul.rs/ui/widgets/#w-Ribbon).
 
 ## Common shape
 
@@ -79,7 +87,7 @@ application state inside the callback.
 
 ## Button
 
-`Button` renders as a button node with a label child. `ButtonType` selects one
+[`Button`](https://azul.rs/ui/widgets/#w-Button) renders as a button node with a label child. `ButtonType` selects one
 of eight variants for color and contrast.
 
 ```rust,ignore
@@ -106,7 +114,7 @@ The button is focusable. Set `Button.image` to put an icon next to the label.
 
 ## CheckBox
 
-`CheckBox` is a small box that toggles its filled state on click. The toggle
+[`CheckBox`](https://azul.rs/ui/widgets/#w-CheckBox) is a small box that toggles its filled state on click. The toggle
 callback receives the post-click `CheckBoxState`.
 
 ```rust,no_run
@@ -123,7 +131,7 @@ let dom = CheckBox::create(true)
 
 ## ColorInput
 
-`ColorInput` is a colored swatch that fires a callback when clicked. Azul does
+[`ColorInput`](https://azul.rs/ui/widgets/#w-ColorInput) is a colored swatch that fires a callback when clicked. Azul does
 not ship a built-in color-picker dialog. Open one yourself in the callback (see
 [File Dialogs](system/file-dialogs.md) for `ColorPickerDialog`).
 
@@ -141,7 +149,7 @@ let dom = ColorInput::create(ColorU { r: 255, g: 128, b: 0, a: 255 })
 
 ## FileInput
 
-`FileInput` renders as a button labelled either the placeholder text or the
+[`FileInput`](https://azul.rs/ui/widgets/#w-FileInput) renders as a button labelled either the placeholder text or the
 basename of the currently selected path. Like `ColorInput`, it does not show a
 native file dialog itself. Your callback owns that.
 
@@ -160,7 +168,7 @@ let dom = FileInput::create(None.into())
 
 ## DropDown
 
-`DropDown` shows the currently selected choice plus a dropdown indicator.
+[`DropDown`](https://azul.rs/ui/widgets/#w-DropDown) shows the currently selected choice plus a dropdown indicator.
 Receiving focus opens a native menu populated from `choices`. Selecting an item
 invokes the callback with the chosen index.
 
@@ -182,7 +190,7 @@ like a click.
 
 ## ProgressBar
 
-`ProgressBar` shows a horizontal bar filled to a percentage. The completion is
+[`ProgressBar`](https://azul.rs/ui/widgets/#w-ProgressBar) shows a horizontal bar filled to a percentage. The completion is
 clamped to `[0, 100]`. Supply your own `bar_background` and
 `container_background` for custom palettes.
 
@@ -232,7 +240,7 @@ other widget.
 
 ## Frame
 
-`Frame` is a titled border container, analogous to an HTML fieldset or a Win32
+[`Frame`](https://azul.rs/ui/widgets/#w-Frame) is a titled border container, analogous to an HTML fieldset or a Win32
 group box: a thin border with the title text inset into the top edge.
 
 ```rust,no_run
@@ -246,7 +254,7 @@ let dom = Frame::create(
 
 ## Titlebar
 
-`Titlebar` renders a custom window chrome bar. Use `Titlebar::dom` for a
+[`Titlebar`](https://azul.rs/ui/widgets/#w-Titlebar) renders a custom window chrome bar. Use `Titlebar::dom` for a
 title-only bar (the OS still draws the close, minimize, and maximize buttons).
 Use `Titlebar::domWithButtons(...)` for a windowless mode where the app draws
 its own controls.

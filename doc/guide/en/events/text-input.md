@@ -46,6 +46,7 @@ Both share the same event plumbing. A focused, editable node receives `Focus(Tex
 ## The TextInput widget
 
 `TextInput::create()` returns a default-styled widget; `dom()` consumes it into a `Dom`.
+The widgets page shows [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput) with a preview and the code in every language.
 
 ```rust,no_run
 use azul::prelude::*;

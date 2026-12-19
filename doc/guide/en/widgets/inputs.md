@@ -42,7 +42,7 @@ top of `TextInput`.
 
 ## TextInput
 
-`TextInput` is the one-line text field. State and callbacks live together in
+[`TextInput`](https://azul.rs/ui/widgets/#w-TextInput) is the one-line text field. State and callbacks live together in
 the widget value:
 
 ```rust,ignore
@@ -134,7 +134,7 @@ Three slots accept CSS replacements.
 
 ## NumberInput
 
-`NumberInput` wraps `TextInput` and adds `f32` validation. Construction takes
+[`NumberInput`](https://azul.rs/ui/widgets/#w-NumberInput) wraps `TextInput` and adds `f32` validation. Construction takes
 the initial value:
 
 ```rust,no_run

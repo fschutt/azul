@@ -376,7 +376,7 @@ extern "C" fn on_pen_move(mut data: RefAny, mut info: CallbackInfo) -> Update {
 Markers are invisible to CSS matching and **excluded from node
 equality**, so minting a fresh UUID every `layout()` never makes the
 DOM diff consider a node "changed". The full pattern — when to prefer
-it over `RefreshDom`, and how widgets like `ProgressBar` expose update
+it over `RefreshDom`, and how widgets like [`ProgressBar`](https://azul.rs/ui/widgets/#w-ProgressBar) expose update
 functions for it — is the architecture guide's
 ["inter-widget fast path"](../architecture.md#inter-widget-communication)
 section.

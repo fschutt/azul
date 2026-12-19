@@ -39,7 +39,7 @@ content and lay them out in tabbed, hierarchical, or tabular forms.
 
 ## Tabs
 
-`TabHeader` is the clickable bar of labels. Compose it with your own content
+[`TabHeader`](https://azul.rs/ui/widgets/#w-TabHeader) is the clickable bar of labels. Compose it with your own content
 DOM in a column flexbox so the header stays a fixed height and the content
 fills the rest.
 
@@ -74,7 +74,7 @@ itself. Your callback rebuilds the DOM with a new `active_tab`.
 
 ## TreeView
 
-`TreeView` renders a hierarchy where each node has a label, an optional list
+[`TreeView`](https://azul.rs/ui/widgets/#w-TreeView) renders a hierarchy where each node has a label, an optional list
 of children, and per-node expanded/selected flags.
 
 ```rust,ignore
@@ -117,7 +117,7 @@ store the tree in your `RefAny`, mutate it inside the callback, and return
 
 ## ListView
 
-`ListView` renders a tabular list with column headers and rows. The data
+[`ListView`](https://azul.rs/ui/widgets/#w-ListView) renders a tabular list with column headers and rows. The data
 shape:
 
 ```rust,ignore
@@ -146,7 +146,7 @@ data as the user scrolls.
 
 ## Ribbon
 
-`Ribbon` is an Office-style ribbon: a tab bar where each tab contains one or
+[`Ribbon`](https://azul.rs/ui/widgets/#w-Ribbon) is an Office-style ribbon: a tab bar where each tab contains one or
 more titled `RibbonGroup`s. Groups separate themselves with vertical
 dividers and stack their title below the content.
 

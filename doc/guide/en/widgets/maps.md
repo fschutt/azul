@@ -31,7 +31,7 @@ default-search-keys:
 
 ## Introduction
 
-`MapWidget` is a slippy-map widget: a Web-Mercator tile grid you can pan and
+[`MapWidget`](https://azul.rs/ui/widgets/#w-MapWidget) is a slippy-map widget: a Web-Mercator tile grid you can pan and
 zoom, with hooks for tap-to-pin and viewport changes, and projection helpers to
 place your own markers. It is the AzulMaps (P3) goal app. Like the other
 widgets it owns its state in a `RefAny` dataset that survives relayout via a

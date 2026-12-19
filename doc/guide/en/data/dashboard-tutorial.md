@@ -114,7 +114,7 @@ generates its sample data (`--sample`) instead of shipping a file.
 
 ## 3. The table
 
-The table half is the `DataTable` widget: a virtualized grid (only the rows in
+The table half is the [`DataTable`](https://azul.rs/ui/widgets/#w-DataTable) widget: a virtualized grid (only the rows in
 view are in the DOM, so 500k rows scroll smoothly) with sorting, filtering and
 editing built in, keyboard navigation and a screen-reader grid. The app keeps
 the sheet; the table tells the app which rows it shows - after its filter and
@@ -189,7 +189,7 @@ pub fn refresh(&mut self, src: &dyn ChartSource) {
 
 ## 6. Draw the charts
 
-A `Chart` is sized in pixels (its ticks, its labels and its decimation depend
+A [`Chart`](https://azul.rs/ui/widgets/#w-Chart) is sized in pixels (its ticks, its labels and its decimation depend
 on the size), takes series of `(x, y)` points and, for a category axis, the
 category names:
 
