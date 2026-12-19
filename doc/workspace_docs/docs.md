@@ -24,7 +24,7 @@ The sidebar has these sections, in this order:
 - Mail: Mailboxes, Set up, Health, Sync, Sending, Reputation, Graphs.
 - People: People, Groups, Permissions.
 - Runners: Runners, Secrets, Agents, Compute, Stores.
-- Pages: Pages, Pages VMs, Share links.
+- Pages: Pages, Pages VMs, Share links, and Advanced, collapsed, with the databases.
 - Updates: Apps, Channel.
 - Settings: Storage, Services, Language.
 
@@ -41,9 +41,11 @@ Add a server under Servers:
 3. "Is this your server?" shows the fingerprint of its host key. Compare it with the one your provider shows, then press "Yes, it is mine". "No, stop" ends the connection.
 4. Choose what it is for: Mail, Web pages, or Runner.
 
-The Programs sheet installs or updates `azproxy` for web pages and `azci` for a runner. The terminal form is `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`. The host key must be confirmed first.
+The Programs sheet installs or updates `azproxy` for web pages and `azci` for a runner. Press Install, Update or "Install both". AzWorkspace signs in over ssh with the key of the server, copies the program, sets up its service and checks that it answers. The host key must be confirmed first. The terminal form is `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`.
 
 A network groups the Pages VMs that serve the same pages. "New network" makes one, "Add a server" puts a server in, and "Take it out" removes it. The terminal form is `azproxy network create NAME`.
+
+A network is kept on every server of it: AzWorkspace signs the list of servers and gives it to each one.
 
 "Get a server" orders a new one:
 
@@ -115,7 +117,39 @@ The Pages section lists your pages, the Pages VMs that serve them, and the share
 
 The page shows the DNS lines to copy for its address. Pause, "Serve again", Rename and Remove act on one page.
 
-The deploy sheet takes "A folder" or "A .sdt file". "Keep it back until I roll it out" stages the version. "Roll out" gives a share of the visitors the new version, and 100 percent makes it live. "Roll back" returns them to the older version. "Preview" makes a link for one browser, shown once. Each step shows its `azproxy` command, such as `azproxy deploy FOLDER --network N --site HOST` and `azproxy preview --site HOST --version V --minutes M`.
+Deploy puts a version on the Pages VMs of the page:
+
+1. Choose "A folder" or "A .sdt file". A folder is packaged and signed on this computer.
+2. Choose the network and the address of the site.
+3. "Keep it back until I roll it out" puts the version on the servers without showing it. Without it, the version goes live.
+4. Press Deploy. AzWorkspace sends the file to every Pages VM of the network over ssh, and each one checks the signature.
+
+"Roll out" gives a share of the visitors the new version, and 100 percent makes it live. "Roll back" returns them to the older version. "Preview" makes a link that shows a version to one browser, shown once; "End the previews" takes the links back. "Check now" asks every Pages VM which version it serves. Each step also shows its `azproxy` command, such as `azproxy deploy FOLDER --network N --site HOST`.
+
+## Databases
+
+The databases of your pages are under Pages, Advanced. The section is collapsed. A site that never opens it runs on one database with the defaults, and the defaults work untouched. Azlin hosts no database: Page Proxy connects to yours or to a managed one.
+
+- Connections: The connections of each network, with their kind (MySQL, MariaDB or libSQL), host, the pinned TLS certificate, the secret that holds the credential (never its value), the last check, and whether the credential is read-only. "Add a connection" puts the credential in the keyring or the secret store at once. Check, Rotate and "Mark as private" act on one connection.
+- Network mapping: Which network of pages relays to which connection. A site names only the alias of a connection. A change takes effect at the next deploy.
+- Statements: For each version of a page, the new and changed statements, where each came from (file and line), its text, the lint, read or write, the binds and the tables. Approve signs the page record that pins the version. Disable stops a statement at once. "Set binding" and "Edit limits" change one statement.
+- Sign-in: The sign-in mode of the site. For the site's own users: the table, the columns, the hash kind and the claims. Save, and "Test sign-in".
+- Columns: The secret columns, and the tables owned by a user with their owner column.
+- Migration: What the packager could not rewrite in an old app, with Open and "Mark as done".
+- Audit and Health: The log of the relay and the state of each connection.
+
+Opening these screens reads no keyring. Connect, Check, Deploy and Rotate are clicks you make.
+
+**Topology.** One choice for each site:
+
+- Single: One database. This is the default.
+- Primary and replicas: Writes go to the primary, reads to a replica that has caught up with the last write of the visitor. A replica that lags more than 5 seconds is left out. Promote makes a replica the primary.
+- Multi-primary: MariaDB Galera, MySQL Group Replication or Percona XtraDB Cluster, with 3 nodes or more. Any node takes a write. This raises availability, not write throughput.
+- Sharded: Citus or Vitess, also TiDB, YugabyteDB and CockroachDB. Each query goes to its shard by a key column that the site config names. This raises write throughput.
+
+**Managed databases.** A connection can be AWS RDS or Aurora, PlanetScale, Azure Database for MySQL, Google Cloud SQL, Neon, Supabase, or Citus on Azure. TLS is required by default, with the certificate pinned or the system roots, and the server name checked.
+
+**SQL defaults.** At most 8 queries of a site run at once. Up to 256 reads and 64 writes wait, for up to 5 seconds, then get the answer 503 with Retry-After. The browser keeps the answers of reads for 10 seconds. Each number can be changed here within its hard cap.
 
 ## Runners
 
@@ -123,7 +157,7 @@ A runner is a server or computer that runs CI jobs with `azci`. "Add a runner" a
 
 - Agents: "Add an agent". A new agent waits until you press "Confirm".
 - Compute: "Confidential compute", with "Turn on" and "Only while the runner is idle".
-- A machine that asks to join the network of your runners shows "A runner wants to join". Compare the code and the fingerprint with the screen of that machine, then press Accept or Refuse.
+- A machine that asks to join the network of your runners shows "A runner wants to join". Compare the code and the fingerprint with the screen of that machine, then press Accept or Refuse. Accept adds the machine to the network at once, and it takes jobs from then on. The Runners list shows each machine and whether it is there.
 
 ## Secrets and stores
 
