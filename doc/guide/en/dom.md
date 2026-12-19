@@ -24,20 +24,18 @@ default-search-keys:
 
 # Document Object Model
 
-To create the structure of a UI, you need to construct a `Dom` object and return it to the framework. The semantics are roughly the same as on the web, although due to Azuls orientation towards making the UI a derivation of your application state, there are some differences to the web:
+`layout()` returns a `Dom` describing the UI tree for the current application state. Two rules define how `Dom` trees behave:
 
-1. **The `Dom` is consumed when `layout()` returns.** There are no node handles and no mutation observers. A callback changes single nodes with `CallbackInfo` methods such as `change_node_text`, `set_css_property` or `insert_child_node`. The framework applies these changes after the callback returns. To change the tree, your next `layout()` call returns a new `Dom`. The framework diffs the old against the new and migrates state (like focus and cursor position) across.
-2. Node hierarchy is separated from node data. Internally, the framework transforms the `Dom` into two flat `Vec<NodeHierarchyItem>` and `Vec<NodeData>` structs, and also "compress-encodes" Css values. The reason for this is that it heavily reduces layouting time and memory usage because of better cache access. While this is less noticable, it's the reason why all the `CallbackInfo` APIs hand you a `(DomId, NodeId)` pair to look up information instead of a reference-counted handle such as in a web browser.
+1. **The `Dom` is consumed when `layout()` returns.** There are no node handles and no mutation observers. A callback modifies individual nodes through `CallbackInfo` methods such as `change_node_text`, `set_css_property`, or `insert_child_node`, which the framework applies after the callback returns. To change the tree structure, `layout()` returns a new `Dom`, and the framework diffs it against the previous tree to migrate state such as focus and cursor position.
+2. **Node hierarchy is stored separately from node data.** Internally, `Dom` resolves into a `StyledDom` with flat `NodeHierarchyItemVec` and `NodeDataVec` arrays plus a `CssPropertyCachePtr` compact cache. Because of this layout, `CallbackInfo` APIs identify nodes with a `DomNodeId` (`(DomId, NodeId)` pair) rather than reference-counted handles.
 
 ## Construction
 
-Azul offers three main ways to construct a `Dom`: using the `DomBuilder` (directly filling the flat arrays mentioned above), using recursive builders (nicer to read but less efficient) or by parsing XML / SVG.
+You can construct a `Dom` with recursive builders, with `DomBuilder`, or by parsing XML.
 
 ### Recursive Construction
 
-You can build a DOM programmatically by composing nodes - you already saw this API in the "Hello World" guide. There is however still another API, the `DomBuilder` - compare:
-
-
+Build a tree by chaining `Dom` constructors and child methods:
 
 ```rust,no_run
 let my_dom = Dom::create_div()
@@ -47,7 +45,7 @@ let my_dom = Dom::create_div()
     .with_child(Button::create("Click Me".into()).dom());
 ```
 
-with the `DomBuilder` approach - which is much more performant for large lists or tables:
+For large lists or tables, `DomBuilder` writes directly into flat arenas without per-node heap allocations:
 
 ```rust,no_run
 let mut builder = DomBuilder::create();
@@ -63,48 +61,48 @@ let my_dom = builder.finish();
 
 ### Parsing
 
-Additionally to programmatic construction, a `Dom`can also be constructed from XML and the XML can be parsed from a string - whereas the XML parser is lenient enough to also parse SVG files.
+`Xml::from_str` parses XML into an `Xml` tree, and `Dom::create_from_parsed_xml` converts it into a `Dom`:
 
 ```rust,no_run
 let xml_text = "<html><body><div class=\"panel\">Hello World</div></body></html>";
-let parsed = Xml::from_str(xml_text.into()).unwrap();
+let parsed = Xml::from_str(xml_text.into()).into_result().unwrap();
 let dom: Dom = Dom::create_from_parsed_xml(parsed);
 ```
 
-XML construction is especially powerful because it natively parses `<style>` tags directly into CSS scoped to the DOM, and supports the custom components (like `<shadcn:my-button/>`). that you saw previously in the guide about [Components](architecture/components.md). The XML parser is intentionally lenient: while not a full HTML5 parser, it does have some HTML5 features such as auto-closing tags.
+`Dom::create_from_parsed_xml` resolves built-in HTML and SVG tags and collects `<style>` blocks into scoped `Css` stylesheets on the resulting `Dom`. `Xml::from_str` validates XML syntax (requiring closed root and non-void tags) while supporting HTML void elements and implied end tags; use `Xml::create_from_html` for lenient HTML parsing. For defining reusable component schemas, see [Components](architecture/components.md).
 
 ## Node Attributes
 
-The `Dom` node itself exposes various setters that allow you to customize the behavior, appearance, interactivity and accessibility. The `Dom` and its `NodeData` offer various methods:
+`Dom` and `NodeData` provide methods to configure attributes, styling, callbacks, datasets, and focus:
 
-- **`.with_id(id)`** / **`.with_class(class)`**: Standard ID and class attributes, which are familiar for any web developer. Used for matching to CSS.
-- **`.with_marker(string)`**: Adds a unique "marker" to this node, which does not affect Node equality - usually `string` will be a `Uuid`, so that callbacks can navigate to the resulting `NodeId` if they know the `Uuid` string attached to the node.
-- **`.with_css(css)`**: Pushes a new CSS stylesheet onto this subtree. Note that this is a full stylesheet (you can use `@media`, `:hover` and `.class` selectors here), but only applies to the subtree of this node, not to the global UI (for global styling, you'd use `with_css` on the `<body/>` root node. Stylesheets "stack" on top of each other (last stylesheet rules override earlier ones, parent can override styles of children, which makes theming possible).
-- **`.with_callback(filter, data, callback)`**: Adds callbacks Attaches an event listener (like a click or hover) with user data.
-- **`.with_dataset(data)`**: Attaches a `RefAny` data object that can even survive a `Dom` rebuild (if `.with_merge_callback(cb)` is also set).
-- **`.with_tab_index(index)`**: Configures this node for receiving focus events and sets up tab order withing the UI.
+- **`.with_id(id)`** / **`.with_class(class)`**: sets CSS ID and class attributes for selector matching.
+- **`.with_marker(OptionString)`**: attaches an app-defined marker string without affecting node equality or CSS matching. Callbacks resolve it to a `DomNodeId` with `CallbackInfo::get_node_id_by_marker`.
+- **`.with_css(css)`**: parses a CSS stylesheet (including `@media`, `@container`, `:hover`, and class selectors) and scopes it to the node's subtree. Attach global rules to `Dom::create_body()`. Stacked stylesheets resolve last-added-wins, and parent stylesheets can style descendants.
+- **`.with_callback(filter, data, callback)`**: registers a callback for an `EventFilter` with a `RefAny` state value.
+- **`.with_dataset(OptionRefAny)`**: attaches a `RefAny` dataset to the node. Pair with `.with_merge_callback(cb)` to carry state across `Dom` rebuilds.
+- **`.with_tab_index(TabIndex)`**: makes a node focusable and sets tab order (`TabIndex::Auto`, `TabIndex::OverrideInParent(u32)`, or `TabIndex::NoKeyboardFocus`).
 
 ## Text Editing
 
-Azul allows any text node to become a text input simply by adding the `contenteditable=true` attribute. In fact, this is how the [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput) widget itself is constructed: its container node carries the `contenteditable` flag and a tab index. By setting a node as contenteditable, the framework automatically handles cursor rendering, text selection, backspace handling, IME and clipboard integration. However, please note: the raw `text` object is always inline, but normally browsers automatically wrap a raw `::text` node in a `<p>`, `<span>` or similar node, which then receives and cascades the styling. A raw `::text` node cannot itself receive any styling, which is why the API has the scary `create_text_do_not_use_without_block_level_wrapper` and a `<p>Raw Text</p>` UI is created via `create_p_with_text` (i.e. a `<p>` block item with a `::text` node as a direct child containing the actual text).
+Setting `.with_contenteditable(true)` marks any node as editable; [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput) uses this flag on its container along with a tab index. The framework handles cursor rendering, text selection, editing keys, IME composition, and clipboard operations.
+
+A raw `NodeType::Text` node (`Dom::create_text_do_not_use_without_block_level_wrapper`) is always inline and owns no box rect, so wrap editable text in a block-level element such as `<p>` via `Dom::create_p_with_text`.
 
 ```rust,no_run
 let input = Dom::create_p_with_text("Edit this text").with_contenteditable(true);
 ```
 
-When the user types, the framework manages the internal text buffer. By default, the edit is "accepted", but a callback can also "inspect" the changeset and "block" its application (for example, only allow numeric input to go through). You can read the updated text back during events or on the next layout pass. (See the text input documentation for deeper details on binding editable text to your application state).
+Pending edits apply after callbacks return. A callback can inspect them (for example via `CallbackInfo::get_text_changeset` or `CallbackInfo::get_document_edit_clone`) and cancel application with `info.prevent_default()`.
 
 ## Virtual Views
 
-The obvious question of the `f(UI) -> Dom` idiom is "how will this ever be performant for massive datasets?". The solution here is simple: "never render much more than what's on-screen right now". In classical OOP toolkits you'd have to create a lot of objects at program startup, so that their lifetimes will stay around and you can hand their references to other UI components. In Azul however, the idea is that we can "re-generate" the UI from data just-in-time when it is then actually needed. A regular UI, even a complex one rarely goes above 5000 nodes - and with the `DomBuilder` approach listed above you can build your UI without per-node memory allocations.
+`DomBuilder` avoids per-node heap allocations for large static trees. When only the visible slice of a large dataset should exist in the DOM, or when a sub-DOM should update without rebuilding the parent tree, use a `VirtualView`.
 
-However, for large datasets, you need "virtualization", i.e. the `Dom` now contains only a callback to continuously call once the user scrolls. The node reserves its bounds in the layout tree, but its contents are filled by a invoking separate callback that runs on-demand. The nice benefit of this is that this `VirtualView` node can also be used to "swap out" only parts of a `Dom` without requiring a full reconstruction. The [`ProgressBar`](https://azul.rs/ui/widgets/#w-ProgressBar) component for example uses this technique: 
-
-
+`Dom::create_virtual_view` reserves bounds in the outer layout tree and invokes a callback on demand to build the inner `Dom`. [`ProgressBar`](https://azul.rs/ui/widgets/#w-ProgressBar) uses a `VirtualView` to update its fill without triggering a full outer layout rebuild.
 
 ```rust,no_run
 // Creates a virtual view that updates its visual representation on demand
 let progress = Dom::create_virtual_view(RefAny::new(my_state), my_progress_callback);
 ```
 
-The callback receives a `VirtualViewCallbackInfo` from the framework. Its `reason` field is a `VirtualViewCallbackReason` that says exactly why it was called (e.g., `InitialRender`, `BoundsExpanded`, etc.), and its `scroll_offset` field holds the current user scroll position.
+The callback receives a `VirtualViewCallbackInfo` containing `reason: VirtualViewCallbackReason` (`InitialRender`, `DomRecreated`, `BoundsExpanded`, `EdgeScrolled`, `ScrollBeyondContent`) and `scroll_offset: LogicalPosition`.

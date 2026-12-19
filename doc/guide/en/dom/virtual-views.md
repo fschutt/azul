@@ -30,20 +30,15 @@ default-search-keys:
 
 ## Introduction
 
-A `VirtualView` is a single node. Its inner content comes from a separate
-callback. That callback only runs when needed.
+A `VirtualView` is a node whose inner `Dom` is built on demand by a callback instead of during `layout()`.
 
-It's azul's iframe-equivalent. Use it when the inner content would be too
-expensive to build every frame. Common cases:
+Use it for subtrees that are too large or independent to rebuild every frame:
 
-- An infinite list.
-- A 100,000-row table.
-- An editor with heavy decoration layers.
-- A panel that's logically independent from its surroundings.
+- Infinite lists and large tables
+- Editors or canvases with dense layers
+- Sub-DOMs that re-render independently of their parent tree
 
-The outer `Dom` containing the `VirtualView` is built inside `layout()` like
-any other node. The inside isn't built until the framework calls the
-callback.
+`layout()` creates the `VirtualView` node with `Dom::create_virtual_view`; the inner `Dom` is only constructed when the framework invokes the callback.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -59,9 +54,10 @@ fn render_list(mut data: RefAny, info: VirtualViewCallbackInfo) -> VirtualViewRe
         None => return VirtualViewReturn::keep_current(info.materialized, info.virtual_rect) 
     };
     
-    let dom: Dom = d.items.iter()
+    let items: Vec<Dom> = d.items.iter()
         .map(|s| Dom::create_li_with_text(s.clone()))
         .collect();
+    let dom = Dom::create_ul().with_children(items);
     
     let row_h = 24.0_f32;
     let total = LogicalRect::create(
@@ -78,18 +74,12 @@ fn render_list(mut data: RefAny, info: VirtualViewCallbackInfo) -> VirtualViewRe
 let list_state = RefAny::new(ListData { 
     items: vec!["A".into(), "B".into()] 
 });
-let cb = VirtualViewCallback { 
-    cb: render_list, 
-    ctx: OptionRefAny::None 
-};
-let _ = Dom::create_virtual_view(list_state, cb);
+let _ = Dom::create_virtual_view(list_state, render_list);
 ```
 
 ## Two coordinate systems: rendered vs virtual
 
-The key idea is that the rendered size and the virtual size are separate
-numbers. That's what lets a scrollbar pretend to span 30,000 rows while
-only 30 rows actually live in the DOM.
+`VirtualViewReturn` separates the rendered slice (`materialized`) from the full scrollable extent (`virtual_rect`), allowing scrollbars to span large virtual ranges while only visible rows exist in the DOM.
 
 ```
 ┌───────────────────────────────────┐
@@ -112,77 +102,35 @@ only 30 rows actually live in the DOM.
 └───────────────────────────────────┘
 ```
 
-`VirtualViewReturn` carries two rectangles, each a `LogicalRect` with an
-`origin` and a `size`:
+`VirtualViewReturn` contains two `LogicalRect` values (`origin` and `size`):
 
-- `materialized` describes the actual rendered content. This is the box
-  of DOM you're handing back. Its `origin` is where it sits in virtual
-  coordinates.
+- `materialized`: the bounding box of the returned DOM slice in virtual coordinates (`origin` is its top-left offset in virtual space).
+- `virtual_rect`: the total virtual document bounds represented by the scrollbars (typically `origin` at `LogicalPosition::zero()`).
 
-- `virtual_rect` describes what the view pretends to be. Its `size` is
-  the size the scrollbar represents. Its `origin` is
-  `LogicalPosition::zero()`.
+When all content is rendered, `materialized` and `virtual_rect` are equal. For a virtualized slice (such as rows 10..30 of a 1,000,000-row table):
 
-If every row is materialised, the rendered values match the virtual values.
-The abstraction collapses to a plain scrollable subtree.
+- `materialized.size`: `(width, 20 * row_height)`
+- `materialized.origin`: `(0, 10 * row_height)`
+- `virtual_rect.size`: `(width, 1_000_000 * row_height)`
+- `virtual_rect.origin`: `(0, 0)`
 
-For a virtualised slice, say rows 10..30 of a million-row table:
-
-- `materialized.size` is `(width, 20 * row_height)`. That's the 20 actual
-  rows.
-- `materialized.origin` is `(0, 10 * row_height)`. The rendered rows start
-  at y = 10 * row_height in virtual coordinates.
-- `virtual_rect.size` is `(width, 1_000_000 * row_height)`. The
-  scrollbar represents the whole table.
-- `virtual_rect.origin` is `(0, 0)`.
-
-The framework paints the scrollbar from the size of `virtual_rect`. It
-places the rendered DOM at the origin of `materialized`. If the user
-scrolls near an edge of the rendered window or outside it, it re-invokes
-the callback.
+The framework sizes scrollbars from `virtual_rect`, positions the inner DOM at `materialized.origin`, and re-invokes the callback when scrolling approaches or leaves `materialized`.
 
 ## Why the callback was invoked
 
-Each invocation carries a `VirtualViewCallbackReason`. The variants are
-defined in `core/src/callbacks.rs`:
+`info.reason` (`VirtualViewCallbackReason`, defined in `core/src/callbacks.rs`) identifies why the callback ran:
 
-- `InitialRender`. The first time the `VirtualView` appears, and again
-  after `layout()` rebuilt the parent tree. You always return content
-  here.
+- `InitialRender`: first mount of the `VirtualView`, or after `layout()` rebuilt the parent tree without a matching version. Return content here.
+- `DomRecreated`: triggered explicitly by `CallbackInfo::trigger_virtual_view_rerender` or `trigger_all_virtual_view_rerender`.
+- `BoundsExpanded`: container bounds grew beyond `materialized`. Fires once per expansion.
+- `EdgeScrolled(EdgeType)`: the viewport scrolled within `200.0` px (`EDGE_THRESHOLD` in `layout/src/managers/virtual_view.rs`) of an edge of `materialized` where `virtual_rect` continues (`Top`, `Bottom`, `Left`, `Right`). Fires once per edge approach until scroll moves away.
+- `ScrollBeyondContent`: a scrollbar drag or programmatic scroll (such as `CallbackInfo::scroll_to`) moved the viewport completely outside `materialized` into an unrendered region of `virtual_rect`.
 
-- `DomRecreated`. A callback asked for a re-render of the view with
-  `CallbackInfo::trigger_virtual_view_rerender` or
-  `trigger_all_virtual_view_rerender`. The callback has to rebuild.
-
-- `BoundsExpanded`. The window grew. The view's bounds now exceed the
-  size of its `materialized` rectangle. Time to enlarge the rendered
-  content. This fires once per expansion.
-
-- `EdgeScrolled(EdgeType)`. The user scrolled within approximately
-  200 px of one of the four edges of the rendered content. Time to
-  lazy-load more rows. `EdgeType` is one of `Top`, `Bottom`, `Left`,
-  `Right`. Fires once per edge approach. The flag clears once the scroll
-  moves away.
-
-- `ScrollBeyondContent`. A scrollbar drag or a programmatic scroll (e.g.
-  `CallbackInfo::scroll_to`) moved the visible window completely outside
-  the `materialized` rectangle.
-
-The callback does not fire on a relayout of the same parent DOM, such as
-an animation frame or a restyle. A resize along an axis the view scrolls
-fires it only when the box outgrows the `materialized` rectangle. A view
-with a version (`Dom::with_virtual_view_version`) also stays when
-`layout()` rebuilds the parent with the same callback and version. That's
-the optimisation.
+Relayouts of the same parent DOM (animations, restyles) do not invoke the callback. Resizing along a scrolled axis invokes it only when the container grows past `materialized`. Attaching a version with `Dom::with_virtual_view_version` also preserves the view when `layout()` rebuilds the parent with the same callback and version.
 
 ## Returning OptionDom::None
 
-Sometimes the existing DOM is fine. The user scrolled, but stayed inside
-the already-rendered area. Or the parent re-rendered without invalidating
-the subtree.
-
-Set `dom: OptionDom::None` in the return value. The previous DOM stays in
-place. Only the scroll bounds are updated.
+When scrolling stays inside the already-rendered `materialized` bounds or the inner DOM needs no changes, return `OptionDom::None` to keep the existing DOM and update only the rectangles:
 
 ```rust,ignore
 fn render_table(data: &mut TableData, info: VirtualViewCallbackInfo) -> VirtualViewReturn {
@@ -199,11 +147,7 @@ fn render_table(data: &mut TableData, info: VirtualViewCallbackInfo) -> VirtualV
 }
 ```
 
-`VirtualViewReturn::keep_current(...)` is a shortcut for the same return
-shape.
-
-This is the cheapest re-invocation. The most expensive ones are
-`InitialRender` and `DomRecreated`, since both rebuild from nothing.
+`VirtualViewReturn::keep_current(materialized, virtual_rect)` builds this return value directly and avoids rebuilding the inner DOM (`InitialRender` and `DomRecreated` are the paths that rebuild from scratch).
 
 ## A virtualised table, end to end
 
@@ -233,11 +177,12 @@ extern "C" fn table_render(
     tdata.visible_rows = tdata.fetch_rows(first, count);
     tdata.first_visible_row = first;
 
-    let dom: Dom = tdata.visible_rows.iter().map(|r| {
+    let rows: Vec<Dom> = tdata.visible_rows.iter().map(|r| {
         Dom::create_div()
             .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(r.text.clone()))
             .with_css(&format!("height: {}px;", tdata.row_height))
     }).collect();
+    let dom = Dom::create_div().with_children(rows);
 
     VirtualViewReturn {
         dom: OptionDom::Some(dom),
@@ -259,25 +204,12 @@ extern "C" fn table_render(
 }
 ```
 
-The user sees a scrollbar that represents all million rows. The DOM holds
-about 25 row nodes. The callback runs only when the user scrolls near an
-edge, the parent rebuilds, or the window grows. It doesn't run every
-frame.
+The scrollbar spans all rows via `virtual_rect` while the DOM holds only the visible slice plus buffer rows; the callback runs only on scroll threshold crossings, parent rebuilds, or container expansion.
 
 ## Pairing with merge callbacks
 
-The data parameter on a `VirtualView` is a `RefAny`. The framework keeps
-it on the node and passes it to every invocation of the callback. The
-inner `Dom` returned by the callback is rebuilt each time the callback
-fires.
+The `RefAny` data passed to `Dom::create_virtual_view` is held on the node and passed to every callback invocation, while the returned inner `Dom` is replaced on each rebuild.
 
-If the inner content owns expensive resources (per-row decoders, GL
-textures), pair each row's root with [`with_dataset(...)`](datasets.md)
-and a [merge callback](merge-callbacks.md). That way the resources
-transfer when the table is re-rendered.
+If inner rows own heavy resources (such as decoders or GL textures), attach [`with_dataset(...)`](datasets.md) and a [merge callback](merge-callbacks.md) to each row so resources transfer across virtual view re-renders.
 
-The outer `RefAny` is also a good place to keep live state: what was
-rendered last time, the cached fetcher, in-flight requests. The callback
-can look at that state before deciding whether to return `OptionDom::None`.
-Pass a clone of one long-lived `RefAny` from `layout()`, so that this
-state survives a rebuild of the parent tree.
+Use the outer `RefAny` to cache view state (last rendered range, fetchers, in-flight requests) so the callback can return `VirtualViewReturn::keep_current` when nothing changed. Pass a clone of a long-lived `RefAny` from `layout()` so that state survives parent tree rebuilds.
