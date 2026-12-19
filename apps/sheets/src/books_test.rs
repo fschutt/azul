@@ -42,6 +42,7 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
         blank: false,
         last_change: u64::from(tag) * 10,
         charts: charts_of(tag),
+        rule_texts: texts_of(tag),
         chart_log: log_of(tag),
         chart_open: Some(tag + 1),
         chart_title: Some(format!("A1:B{tag}")),
@@ -57,6 +58,12 @@ fn charts_of(tag: u32) -> Vec<ChartSpec> {
         crate::charts::add(&mut charts, tag, (3, 2), (1, 1, 4, 2)).expect("room for a chart");
     }
     charts
+}
+
+/// The rule texts of workbook `tag`: one over the cell of that number.
+fn texts_of(tag: u32) -> Vec<crate::conditional_panel::RuleText> {
+    let area = crate::engine::CellArea { sheet: tag, row: 1, column: 1, width: 1, height: 1 };
+    vec![crate::conditional_panel::RuleText::of(area, &format!("def style(value): {tag}"), tag % 2 == 1)]
 }
 
 /// A history with `tag` steps of the engine in it.
@@ -86,6 +93,7 @@ fn same(a: &Book, b: &Book) -> bool {
         && a.blank == b.blank
         && a.last_change == b.last_change
         && a.charts == b.charts
+        && a.rule_texts == b.rule_texts
         && a.chart_log == b.chart_log
         && a.chart_open == b.chart_open
         && a.chart_title == b.chart_title
@@ -117,6 +125,7 @@ fn on_screen(s: &mut AppState) -> Book {
         blank: holder.blank,
         last_change: holder.last_change,
         charts: holder.charts.clone(),
+        rule_texts: holder.rule_texts.clone(),
         chart_log: holder.chart_log.clone(),
         chart_open: holder.chart_open,
         chart_title: holder.chart_title.clone(),
