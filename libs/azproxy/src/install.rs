@@ -367,6 +367,31 @@ pub fn elf_arch(head: &[u8]) -> Result<&'static str, Failure> {
     }
 }
 
+/// The loader an ELF program names (its `PT_INTERP`): a program linked against the C library of the system has one, a static program
+/// (the musl targets) has none. `None` also for a head that is too short or not a 64-bit little-endian ELF file.
+#[must_use]
+pub fn elf_interpreter(bytes: &[u8]) -> Option<String> {
+    let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64_at = |at: usize| bytes.get(at..at + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+    if bytes.len() < 64 || &bytes[..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
+        return None;
+    }
+    let table = usize::try_from(u64_at(0x20)?).ok()?;
+    let size = usize::from(u16_at(0x36)?);
+    let count = usize::from(u16_at(0x38)?).min(256);
+    (0..count).find_map(|index| {
+        let at = table.checked_add(index.checked_mul(size)?)?;
+        if u32_at(at)? != 3 {
+            return None;
+        }
+        let start = usize::try_from(u64_at(at + 8)?).ok()?;
+        let length = usize::try_from(u64_at(at + 32)?).ok()?.min(256);
+        let text = bytes.get(start..start.checked_add(length)?)?;
+        Some(String::from_utf8_lossy(text).trim_end_matches('\0').to_string())
+    })
+}
+
 /// Which file is the program for this server: the one named, else `azproxy-<triple>` beside this program.
 ///
 /// # Errors
@@ -705,6 +730,11 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let built_for = elf_arch(&bytes)?;
     if built_for != facts.arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
         return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {}: build it for the server", binary.display(), facts.arch)));
+    }
+    // A program that needs the loader of the system runs only where the C library is as new as the one it was built with; a server
+    // with an older one prints a warning for each start or does not start it at all.
+    if let Some(loader) = elf_interpreter(&bytes) {
+        return Err(Failure::new(exit::REFUSED, "not-static", format!("{} needs the C library of the system ({loader}), and a server with another version of it may not start it: build it with --target {}-unknown-linux-musl, which makes a program that needs nothing", binary.display(), built_for)));
     }
     let sha256 = hex(&Suite::V1.digest(&[&bytes]));
     on(&Event::step(2, format!("copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0))));

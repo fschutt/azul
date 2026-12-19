@@ -635,3 +635,30 @@ fn the_peers_of_a_server_ask_it_on_its_redirect_port_when_that_is_not_80() {
     assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=\n")), None);
     assert!(check_script(&Instance::default()).contains("REDIRECT="));
 }
+
+/// An ELF head with one program header of type PT_INTERP that names `loader`.
+fn dynamic_elf(loader: &str) -> Vec<u8> {
+    let mut bytes = elf(0x3e);
+    bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+    bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+    bytes[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+    let mut header = vec![0u8; 112];
+    header[0..4].copy_from_slice(&1u32.to_le_bytes());
+    header[56..60].copy_from_slice(&3u32.to_le_bytes());
+    header[56 + 8..56 + 16].copy_from_slice(&176u64.to_le_bytes());
+    header[56 + 32..56 + 40].copy_from_slice(&(loader.len() as u64 + 1).to_le_bytes());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(loader.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
+#[test]
+fn a_program_that_needs_the_loader_of_the_system_is_named_and_a_static_one_is_not() {
+    assert_eq!(elf_interpreter(&dynamic_elf("/lib64/ld-linux-x86-64.so.2")).as_deref(), Some("/lib64/ld-linux-x86-64.so.2"));
+    assert_eq!(elf_interpreter(&elf(0x3e)), None);
+    assert_eq!(elf_interpreter(b"\x7fELF"), None);
+    let mut broken = dynamic_elf("/lib/ld.so");
+    broken[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(elf_interpreter(&broken), None, "a table past the end is no loader, and no panic");
+}
