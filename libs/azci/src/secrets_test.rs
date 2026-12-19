@@ -98,14 +98,14 @@ fn a_secret_across_the_cut_of_a_long_line_is_blanked_whole() {
     // the piece of 1 MiB ends inside the secret: it holds 3 bytes of it
     let mut text = vec![b'a'; (1 << 20) - 3];
     text.extend_from_slice(b"hunter2xyz\nnext\n");
-    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None).join().unwrap();
+    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None, None).join().unwrap();
     let mut want = vec![b'a'; (1 << 20) - 3];
     want.extend_from_slice(b"***\nnext\n");
     assert_eq!(fs::read(&path).unwrap(), want);
     // a long line that ends on the first bytes of a secret keeps them, and the end of the input writes them
     let mut text = vec![b'b'; (1 << 20) - 3];
     text.extend_from_slice(b"hun");
-    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None).join().unwrap();
+    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None, None).join().unwrap();
     assert_eq!(fs::read(&path).unwrap(), text);
     // a secret that spans two cuts is blanked whole
     let long = "x".repeat(1 << 21);
@@ -113,7 +113,7 @@ fn a_secret_across_the_cut_of_a_long_line_is_blanked_whole() {
     let mut text = vec![b'c'; (1 << 20) - 5];
     text.extend_from_slice(long.as_bytes());
     text.extend_from_slice(b"\n");
-    relay(std::io::Cursor::new(text), fs::File::create(&path).unwrap(), hidden, None).join().unwrap();
+    relay(std::io::Cursor::new(text), fs::File::create(&path).unwrap(), hidden, None, None).join().unwrap();
     let mut want = vec![b'c'; (1 << 20) - 5];
     want.extend_from_slice(b"***\n");
     assert_eq!(fs::read(&path).unwrap(), want);
@@ -131,13 +131,32 @@ fn a_relay_with_a_cap_stops_at_the_cap_and_says_so_and_reads_the_rest() {
     let path = place.join("trace");
     let lines: String = (0..100).map(|n| format!("line {n:03}\n")).collect();
     let input = std::io::Cursor::new(lines.clone().into_bytes());
-    relay(input, fs::File::create(&path).unwrap(), Vec::new(), Some((50, "cut\n"))).join().unwrap();
+    relay(input, fs::File::create(&path).unwrap(), Vec::new(), Some((50, "cut\n")), None).join().unwrap();
     let text = fs::read_to_string(&path).unwrap();
     // a line is 9 bytes: five fit in 50, the sixth ends it
     assert_eq!(text, format!("{}cut\n", &lines[..45]));
     let input = std::io::Cursor::new(lines.clone().into_bytes());
-    relay(input, fs::File::create(&path).unwrap(), Vec::new(), None).join().unwrap();
+    relay(input, fs::File::create(&path).unwrap(), Vec::new(), None, None).join().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), lines);
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn a_relay_sees_the_host_panic_of_its_run_past_the_cap_and_not_the_one_of_the_guest() {
+    use crate::host_panic::{line, Watch};
+    let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join("azci-relay-panic-test");
+    let _ = fs::create_dir_all(&place);
+    let path = place.join("errors");
+    let tag = "0123456789abcdef0123456789abcdef";
+    let lines: String = (0..20).map(|n| format!("line {n:03}\n")).collect();
+    let text = format!("{lines}thread 'main' panicked at src/lib.rs:3:5:\n{}\n", line(tag, "lib/wasix/src/a.rs:1:2", "boom"));
+    let watch = Watch::with_tag(tag.to_string());
+    relay(std::io::Cursor::new(text.into_bytes()), fs::File::create(&path).unwrap(), Vec::new(), Some((50, "cut\n")), Some(watch.clone())).join().unwrap();
+    assert_eq!(watch.found().as_deref(), Some("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"));
+    let guest = Watch::with_tag(tag.to_string());
+    let text = format!("thread 'main' panicked at src/lib.rs:3:5:\nsays {}\n", line(tag, "x:1:1", "y"));
+    relay(std::io::Cursor::new(text.into_bytes()), fs::File::create(&path).unwrap(), Vec::new(), None, Some(guest.clone())).join().unwrap();
+    assert_eq!(guest.found(), None);
     let _ = fs::remove_file(&path);
 }
 

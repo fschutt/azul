@@ -80,10 +80,31 @@ pub fn is_engine_call(argv0: Option<&OsStr>) -> bool {
 
 /// Runs Wasmer with the arguments this process was started with and ends with its exit code. Wasmer exits the process itself when
 /// the guest ends; a start that returns is a run that went well.
+///
+/// A panic of the engine ends the process at once with 134, on any thread: Wasmer 7.6.0 would end with 0 after a panic of a worker
+/// thread, and it calls `exit` itself, so nothing here could wrap its threads. The hook first prints what Rust prints, then the line
+/// of a host panic with the tag of the run ([`host_panic::line`]) when the supervisor gave one. An unwind that Wasmer starts to end
+/// a guest is no panic and does not reach the hook.
 #[cfg(all(feature = "embedded", panic = "unwind"))]
 pub fn serve() -> ExitCode {
-    wasmer_cli::run_cli();
-    ExitCode::SUCCESS
+    use crate::host_panic;
+    let tag = std::env::var(host_panic::TAG_ENV).ok().filter(|tag| host_panic::is_tag(tag));
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        before(info);
+        if let Some(tag) = &tag {
+            let place = info.location().map_or_else(|| "an unknown place".to_string(), |at| format!("{}:{}:{}", at.file(), at.line(), at.column()));
+            let payload = info.payload();
+            let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("Box<dyn Any>");
+            eprintln!("{}", host_panic::line(tag, &place, message));
+        }
+        eprintln!("AzCI: the engine panicked (host), the run failed");
+        std::process::exit(host_panic::PANIC_EXIT);
+    }));
+    match std::panic::catch_unwind(wasmer_cli::run_cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(host_panic::PANIC_EXIT as u8),
+    }
 }
 
 #[cfg(not(all(feature = "embedded", panic = "unwind")))]

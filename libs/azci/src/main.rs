@@ -56,6 +56,7 @@ mod forge;
 mod github;
 mod ghwatch;
 mod hook;
+mod host_panic;
 mod inventory;
 mod plan;
 mod job;

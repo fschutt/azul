@@ -21,6 +21,7 @@ use crate::{
     engine::Runtime,
     github,
     clock::now_ms,
+    host_panic,
     job::{Job, Spec, State, Status, Store},
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
@@ -40,6 +41,37 @@ pub fn run_tool(command: &mut Command) -> Result<Vec<u8>, String> {
         Ok(out.stdout)
     } else {
         Err(format!("{name} failed ({})", out.status))
+    }
+}
+
+/// [`run_tool`] for a run of the engine: a new tag goes into the environment of the engine, its error output is passed on line by
+/// line, and the line of a host panic with that tag fails the run whatever the exit code.
+pub fn run_engine(command: &mut Command) -> Result<Vec<u8>, String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let watch = host_panic::Watch::new()?;
+    watch.give(command);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{name}: {e}"))?;
+    let errors = child.stderr.take().map(|err| {
+        let watch = watch.clone();
+        thread::spawn(move || watch.pass(err, std::io::stderr()))
+    });
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_end(&mut out);
+    }
+    let status = child.wait().map_err(|e| format!("{name}: {e}"))?;
+    if let Some(errors) = errors {
+        let _ = errors.join();
+    }
+    match watch.found() {
+        Some(reason) => Err(format!("{name}: {reason}")),
+        None if status.success() => Ok(out),
+        None => Err(format!("{name} failed ({status})")),
     }
 }
 
@@ -141,7 +173,7 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), S
         ..like.clone()
     };
     let base = base_folder(store, &like.tools)?;
-    run_tool(&mut engine.command(&wasmer_args(None, &spec, base.as_ref()))).map(|_| ())
+    run_engine(&mut engine.command(&wasmer_args(None, &spec, base.as_ref()))).map(|_| ())
 }
 
 /// The top folder of the git checkout we are in.
@@ -490,6 +522,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let mut relays = Vec::new();
     // the compiled modules of the store that an engine was given: checked when the job has ended
     let mut kept = Vec::new();
+    // the tag of the engine run and the host panic its error output reports
+    let mut watch: Option<host_panic::Watch> = None;
     let child = engine.and_then(|engine| {
         let mut spec = job.spec();
         let values = values?;
@@ -539,28 +573,27 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         };
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
-        // the trace of a step can be gigabytes: it goes through a relay that stops at a cap
-        if values.is_empty() && !spec.trace {
-            return command
-                .stdin(Stdio::null())
-                .stdout(log)
-                .stderr(errors)
-                .spawn()
-                .map_err(failed);
-        }
+        // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
+        let tagged = host_panic::Watch::new()?;
+        tagged.give(&mut command);
+        watch = Some(tagged.clone());
+        // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
+        // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
+        let plain = values.is_empty() && !spec.trace;
+        let out = if plain { Stdio::from(log.try_clone().map_err(|e| e.to_string())?) } else { Stdio::piped() };
         let mut child = command
             .stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() })
-            .stdout(Stdio::piped())
+            .stdout(out)
             .stderr(Stdio::piped())
             .spawn()
             .map_err(failed)?;
         let hidden = secrets::hidden(&values);
         let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
         if let Some(out) = child.stdout.take() {
-            relays.push(secrets::relay(out, log, hidden.clone(), None));
+            relays.push(secrets::relay(out, log, hidden.clone(), None, None));
         }
         if let Some(err) = child.stderr.take() {
-            relays.push(secrets::relay(err, errors, hidden, cap));
+            relays.push(secrets::relay(err, errors, hidden, cap, Some(tagged)));
         }
         // the values go to the job over its stdin, not on a command line
         if let Some(mut stdin) = child.stdin.take() {
@@ -605,12 +638,18 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             outcome
         }
     };
+    // the whole error output is read before the job is judged: the line of a host panic may come last
+    for relay in relays {
+        let _ = relay.join();
+    }
+    let panic = watch.as_ref().and_then(host_panic::Watch::found);
+    if let Some(reason) = &panic {
+        eprintln!("AzCI: {}", String::from_utf8_lossy(&secrets::mask(reason.as_bytes(), &hidden)));
+    }
+    (state.status, state.exit) = host_panic::judge((state.status, state.exit), panic.as_deref());
     if let Some(channel) = &channel {
         channel.event(Kind::End, 0);
         channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));
-    }
-    for relay in relays {
-        let _ = relay.join();
     }
     for line in kept.iter().flat_map(artifact_guard::Kept::check) {
         eprintln!("tools: {line}");

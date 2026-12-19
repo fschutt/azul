@@ -279,3 +279,38 @@ fn a_job_with_seeded_files_gets_the_folder_at_seed_read_only_and_a_job_without_g
     // the text of a spec leaves the folder of the host out
     assert!(!spec.to_text().contains("seed-out"));
 }
+
+/// A program that stands for the engine: a shell script in a scratch folder.
+#[cfg(unix)]
+fn fake_engine(name: &str, script: &str) -> Held<PathBuf> {
+    let folder = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runner-engine-{name}-{}", std::process::id())));
+    fs::create_dir_all(&*folder).unwrap();
+    let file = folder.join("wasmer");
+    crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{script}\n")).unwrap();
+    Held::new(file, folder)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_run_that_prints_the_host_panic_of_its_tag_fails_even_with_exit_0() {
+    let engine = fake_engine(
+        "panics",
+        "echo \"thread 'tokio-runtime-worker' panicked at lib/wasix/src/a.rs:1:2:\" >&2\n\
+         echo \"wasmer host panic [$WASMER_HOST_PANIC_TAG]: panicked at lib/wasix/src/a.rs:1:2: boom\" >&2\nexit 0",
+    );
+    let why = run_engine(&mut Command::new(&*engine)).unwrap_err();
+    assert!(why.ends_with("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
+    let engine = fake_engine(
+        "guest",
+        "echo out\necho \"thread 'main' panicked at src/lib.rs:3:5:\" >&2\n\
+         echo 'wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at x:1:1: y' >&2\nexit 0",
+    );
+    assert_eq!(run_engine(&mut Command::new(&*engine)).unwrap(), b"out\n");
+    let failing = fake_engine("exit3", "exit 3");
+    assert!(run_engine(&mut Command::new(&*failing)).unwrap_err().contains("failed"));
+}

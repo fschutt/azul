@@ -438,11 +438,13 @@ fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
 
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
 /// written: the line `trace_cut` ends what was written, and the rest is read and thrown away so that the program never waits.
+/// With `watch`, every line is looked at for the host panic of the engine before it is masked, also past the cap.
 pub fn relay(
     from: impl Read + Send + 'static,
     mut log: fs::File,
     hidden: Vec<String>,
     cap: Option<(u64, &'static str)>,
+    watch: Option<crate::host_panic::Watch>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut from = BufReader::new(from);
@@ -451,9 +453,15 @@ pub fn relay(
         // A line that runs on is read in pieces of 1 MiB. The last bytes of a piece (one less than the longest secret) stay in
         // `line` and are masked together with the next piece, so that a secret across the cut is blanked whole.
         let held = hidden.iter().map(String::len).max().unwrap_or(1).saturating_sub(1);
+        // whether `line` begins at the start of a line of the stream
+        let mut fresh = true;
         loop {
             let got = (&mut from).take(1 << 20).read_until(b'\n', &mut line).unwrap_or(0);
             let whole = got == 0 || line.ends_with(b"\n");
+            if let (Some(watch), true) = (&watch, fresh) {
+                watch.look(&line);
+            }
+            fresh = whole;
             if cut {
                 line.clear();
             } else {
