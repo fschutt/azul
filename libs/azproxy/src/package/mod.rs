@@ -19,6 +19,7 @@ pub mod report;
 pub mod rewrite;
 pub mod sdtwrite;
 pub mod secrets;
+pub mod serverside;
 pub mod walk;
 
 use std::{
