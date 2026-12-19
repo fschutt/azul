@@ -39,6 +39,7 @@ fn a_node_survives_its_text() {
         port: 5022,
         key: PathBuf::from("/home/me/a key=1"),
         control: None,
+        kex: Default::default(),
     };
     assert_eq!(Node::parse("vm", &node.to_text()), Some(node));
     assert_eq!(Node::parse("vm", "port=1\n"), None);
@@ -116,11 +117,28 @@ fn scratch(name: &str) -> Scratch {
 }
 
 fn node_in(control: Option<PathBuf>, port: u16) -> Node {
-    Node { name: "n".to_string(), login: "me@box".to_string(), port, key: PathBuf::from("/k"), control }
+    Node { name: "n".to_string(), login: "me@box".to_string(), port, key: PathBuf::from("/k"), control, kex: Default::default() }
 }
 
 fn args_of(command: &Command) -> Vec<String> {
     command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn every_command_of_a_node_offers_ssh_the_post_quantum_key_exchanges_only() {
+    let has = |args: &[String], option: &str| args.windows(2).any(|w| w[0] == "-o" && w[1] == option);
+    let strict = node_in(None, 22);
+    let args = args_of(&strict.ssh("true"));
+    assert!(has(&args, "KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"), "{args:?}");
+    assert!(has(&args_of(&strict.azci(&["status".to_string()])), "KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"));
+    // the exchanges this ssh knows, and with the flag the classical default after them
+    let known = Some(vec!["curve25519-sha256".to_string(), "mlkem768x25519-sha256".to_string()]);
+    let classical = Node { kex: Kex { allow_classical: true, known: known.clone() }, ..node_in(None, 22) };
+    assert!(has(&args_of(&classical.ssh("true")), "KexAlgorithms=^mlkem768x25519-sha256"));
+    let pq = Node { kex: Kex { allow_classical: false, known }, ..node_in(None, 22) };
+    assert!(has(&args_of(&pq.ssh("true")), "KexAlgorithms=mlkem768x25519-sha256"));
+    let args = args_of(&pq.ssh("true"));
+    assert_eq!(args[args.len() - 3], "--", "the options stay in front of the login: {args:?}");
 }
 
 #[test]

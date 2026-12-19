@@ -91,6 +91,7 @@ mod native_linux;
 mod native_policy;
 mod native_setup;
 mod node;
+mod ssh_kex;
 mod environment;
 mod args;
 mod fsio;

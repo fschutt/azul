@@ -22,6 +22,7 @@ use crate::{
     runner, runtime,
     shell::quote,
     split::Outcome,
+    ssh_kex::{self, Kex},
 };
 
 /// The letters of a hash in the name of a control socket (`cm-` and these).
@@ -93,6 +94,9 @@ pub struct Node {
     /// The folder for the control sockets of ssh (`<root>/ssh`): the commands of one node share one connection. `None` for a node
     /// that was made without a store.
     pub control: Option<PathBuf>,
+    /// The key exchanges ssh offers the node: the post-quantum ones, and after them the classical default only for a node added with
+    /// `--allow-classical-kex` (see [`crate::ssh_kex`]).
+    pub kex: Kex,
 }
 
 /// `user@host[:port]`
@@ -122,7 +126,8 @@ pub(crate) fn valid_name(name: &str) -> bool {
 
 impl Node {
     pub fn to_text(&self) -> String {
-        format!("login={}\nport={}\nkey={}\n", self.login, self.port, self.key.display())
+        let kex = if self.kex.allow_classical { "kex=classical\n" } else { "" };
+        format!("login={}\nport={}\nkey={}\n{kex}", self.login, self.port, self.key.display())
     }
 
     pub fn parse(name: &str, text: &str) -> Option<Node> {
@@ -136,6 +141,7 @@ impl Node {
             port: value("port")?.parse().ok()?,
             key: PathBuf::from(value("key")?),
             control: None,
+            kex: Kex { allow_classical: value("kex") == Some("classical"), known: None },
         })
     }
 
@@ -146,7 +152,8 @@ impl Node {
         }
         let text = fs::read_to_string(store.root.join("nodes").join(name)).map_err(|_| unknown())?;
         let node = Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))?;
-        Ok(Node { control: control_folder(&store.root, user_home().as_deref()).ok(), ..node })
+        let kex = Kex::of_this_computer(node.kex.allow_classical)?;
+        Ok(Node { control: control_folder(&store.root, user_home().as_deref()).ok(), kex, ..node })
     }
 
     /// The `-o` words that make the commands of one node share a connection; none when the name of the socket does not fit.
@@ -191,6 +198,9 @@ impl Node {
         }
         for option in more {
             ssh.args(["-o", option]);
+        }
+        if let Some(option) = self.kex.ssh_option() {
+            ssh.args(["-o", &option]);
         }
         // the commands of one node share one connection for a minute (a login costs half a second when the node is idle and
         // seconds when it is busy), unless the caller brought its own control socket
@@ -502,6 +512,25 @@ fn output(command: &mut Command) -> Result<String, String> {
     }
 }
 
+/// The first connection to a node: `uname -sm`, on a connection of its own with the debug lines of ssh, which say the key exchange
+/// it used. A node added with `--allow-classical-kex` that used a classical exchange says so in one line; a node that offers no
+/// post-quantum exchange is a sentence with what it offers.
+fn first_contact(node: &Node) -> Result<String, String> {
+    let out = node
+        .ssh_with(&["ControlPath=none".to_string(), "LogLevel=DEBUG1".to_string()], "uname -sm")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("ssh: {e}"))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(ssh_kex::failure(&node.login, &stderr));
+    }
+    if let Some(line) = ssh_kex::classical_line(&node.name, ssh_kex::negotiated(&stderr).as_deref()) {
+        eprintln!("AzCI: {line}");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The system and the processor of a machine from `uname -sm`: Linux, or a Mac, on x86-64 or aarch64.
 pub(crate) fn machine_of(uname: &str) -> Result<(&'static str, &'static str), String> {
     match uname.split_whitespace().collect::<Vec<_>>()[..] {
@@ -553,7 +582,7 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
 /// Installs AzCI on the machine, runs a smoke job there and keeps the node; says nothing about it on stdout.
 pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     const USAGE: &str = "usage: azci node add USER@HOST --key FILE (`azci node --help` lists the forms)";
-    let (mut target, mut key, mut name, mut binary) = (None, None, None, None);
+    let (mut target, mut key, mut name, mut binary, mut allow_classical) = (None, None, None, None, false);
     #[cfg(feature = "lan")]
     let (mut by_name, mut host_key) = (false, None::<String>);
     let mut args = args.iter();
@@ -562,6 +591,7 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
             "--key" => key = Some(args.next().ok_or(USAGE)?),
             "--name" => name = Some(args.next().ok_or(USAGE)?.clone()),
             "--binary" => binary = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            ssh_kex::FLAG => allow_classical = true,
             #[cfg(feature = "lan")]
             "--lan" => by_name = true,
             #[cfg(feature = "lan")]
@@ -587,10 +617,11 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     if !valid_name(&name) {
         return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
     }
-    let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok() };
+    let kex = Kex::of_this_computer(allow_classical)?;
+    let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok(), kex };
 
     eprintln!("[1/4] asking {} what it is", node.login);
-    let system = output(&mut node.ssh("uname -sm"))?;
+    let system = first_contact(&node)?;
     let (os, cpu) = machine_of(&system)?;
     let binary = match binary {
         Some(file) => file,
