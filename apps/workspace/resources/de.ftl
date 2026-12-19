@@ -3540,7 +3540,10 @@ azworkspace-agent-socket-failed = Der Schlüssel-Agent kann { $path } nicht öff
 azworkspace-agent-no-keys = Kein Schlüssel im Schlüsselbund für den Agenten.
 azworkspace-agent-not-here = Der Schlüssel-Agent läuft unter macOS und Linux.
 azworkspace-agent-title = Schlüssel-Agent
-azworkspace-agent-on = An, { $keys } Schlüssel
+azworkspace-agent-on = { $keys ->
+    [one] An, ein Schlüssel
+   *[other] An, { $keys } Schlüssel
+}
 azworkspace-agent-off = Aus
 azworkspace-agent-start = Agent starten
 azworkspace-agent-stop = Sperren
@@ -3548,7 +3551,10 @@ azworkspace-agent-read-log = Signaturen anzeigen
 azworkspace-agent-login = Bei Anmeldung starten
 azworkspace-agent-login-failed = Anmeldeobjekt nicht geschrieben: { $reason }
 azworkspace-agent-keys = Schlüssel
-azworkspace-agent-hosts = { $count } Server
+azworkspace-agent-hosts = { $count ->
+    [one] Ein Server
+   *[other] { $count } Server
+}
 azworkspace-agent-confirm-always = Immer fragen
 azworkspace-agent-confirm-minutes = Alle 10 Min. fragen
 azworkspace-agent-confirm-never = Nie fragen

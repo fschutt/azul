@@ -3540,7 +3540,10 @@ azworkspace-agent-socket-failed = The key agent cannot open { $path }: { $reason
 azworkspace-agent-no-keys = No key in the keyring for the agent.
 azworkspace-agent-not-here = The key agent runs on macOS and Linux.
 azworkspace-agent-title = Key agent
-azworkspace-agent-on = On, { $keys } keys
+azworkspace-agent-on = { $keys ->
+    [one] On, one key
+   *[other] On, { $keys } keys
+}
 azworkspace-agent-off = Off
 azworkspace-agent-start = Start agent
 azworkspace-agent-stop = Lock
@@ -3548,7 +3551,10 @@ azworkspace-agent-read-log = Show signatures
 azworkspace-agent-login = Start at login
 azworkspace-agent-login-failed = The login item could not be written: { $reason }
 azworkspace-agent-keys = Keys
-azworkspace-agent-hosts = { $count } servers
+azworkspace-agent-hosts = { $count ->
+    [one] One server
+   *[other] { $count } servers
+}
 azworkspace-agent-confirm-always = Always ask
 azworkspace-agent-confirm-minutes = Ask every 10 min
 azworkspace-agent-confirm-never = Never ask
