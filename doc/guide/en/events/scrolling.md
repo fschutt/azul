@@ -28,19 +28,19 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* Scrolling is functional: scroll containers, wheel and trackpad
-input, programmatic scrolling and momentum all work. Drag and drop moved
-to its own page, [Drag & Drop](drag-and-drop.md), because the two only
-share the input pipeline.
+Scroll containers, wheel and trackpad input, programmatic scrolling and
+momentum are covered here. Drag and drop has its own page,
+[Drag & Drop](drag-and-drop.md), because the two only share the input
+pipeline.
 
 Scrolling is a gesture: the framework tracks the pointer across several
 events, decides which gesture is in progress, and emits high-level
 events you handle the same way as any other event filter from
-[events](..md).
+[events](../events.md).
 
 ## Making a node scrollable
 
-CSS does the work. Set `overflow` to `scroll`, `auto`, or `hidden` on a node whose content exceeds its box, and the framework gives it scrollbars and wires the wheel/trackpad/touchpad events to it.
+CSS does the work. Set `overflow` to `scroll` or `auto` on a node whose content exceeds its box, and the framework gives it scrollbars and wires the wheel/trackpad/touchpad events to it.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -49,22 +49,22 @@ let scroll_box = Dom::create_div()
 ```
 
 - `visible` (default). Children draw outside the box. No clip, no scrollbar, no `Scroll` events.
-- `hidden`. Children clip to the box. No scrollbar. No scrolling.
+- `hidden`. Children clip to the box. No scrollbar. The wheel leaves it alone; `scroll_to` moves it.
 - `scroll`. Children clip. Scrollbar always visible, even if not needed. Wheel scrolls.
 - `auto`. Children clip. Scrollbar visible only when content overflows. Wheel scrolls.
 
 `overflow-x` and `overflow-y` set the axes independently. The shorthand `overflow: scroll` sets both.
 
-The container's scroll-clip size is its inner box (border-box minus borders, padding, and scrollbar track). The content size is the total extent of its children. Scrolling shifts which slice of the content sits inside the clip.
+The container's scroll-clip size is its padding box (border-box minus borders). The content size is the total extent of its children. Scrolling shifts which slice of the content sits inside the clip.
 
-### What you don't get
+### The viewport and focus
 
-- **No viewport-level scrolling.** The window itself doesn't scroll. Make `<body>` or a descendant the scroll container.
-- **No automatic scroll-into-view on focus.** Call `info.scroll_to(...)` from a focus callback if you want this.
+- **The window scrolls.** The root element's `overflow` applies to the viewport, and `visible` acts as `auto` there. A page taller than the window scrolls.
+- **Focus scrolls into view.** A node that receives focus is scrolled into view by the minimum needed.
 
 ## Reading scroll events
 
-`HoverEventFilter::Scroll` fires for wheel/trackpad/touch scroll over a scrollable node. `ScrollStart` and `ScrollEnd` bracket a contiguous gesture so you can debounce work.
+`HoverEventFilter::Scroll` fires at the hovered node for every wheel or trackpad scroll. `ScrollStart` and `ScrollEnd` bracket a contiguous gesture so you can debounce work.
 
 ```rust,no_run
 use azul::prelude::*;
@@ -88,12 +88,13 @@ Inside the callback, query the current scroll state through `CallbackInfo`:
 
 ```rust,ignore
 impl CallbackInfo {
-    pub fn get_scroll_offset(&self) -> Option<LogicalPosition>;
+    pub fn get_scroll_offset(&self) -> OptionLogicalPosition;
     pub fn get_scroll_offset_for_node(&self, dom_id: DomId, node_id: NodeId)
-        -> Option<LogicalPosition>;
-    pub fn get_scroll_state(&self, /* ... */) -> Option<ScrollState>;
-    pub fn get_scroll_delta(&self) -> LogicalPosition;
-    pub fn had_scroll_activity(&self) -> bool;
+        -> OptionLogicalPosition;
+    pub fn get_scroll_state(&self, dom_id: DomId, node_id: NodeId)
+        -> OptionScrollState;
+    pub fn get_scroll_delta(&self, dom_id: DomId, node_id: NodeId)
+        -> OptionLogicalPosition;
 }
 ```
 
@@ -105,7 +106,12 @@ impl CallbackInfo {
 
 ```rust,ignore
 impl CallbackInfo {
-    pub fn scroll_to(&mut self, /* ... */);
+    pub fn scroll_to(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeHierarchyItemId,
+        position: LogicalPosition,
+    );
 }
 ```
 
@@ -113,20 +119,21 @@ The position is in the scroll container's content space, so `(0, 0)` scrolls to 
 
 ## Hit-test order
 
-Front-to-back. The topmost element under the cursor is hit first; deeper nodes are tried only if the topmost doesn't claim the event. A scroll routes to the topmost scrollable ancestor of the hit node, not to whichever scroll container the cursor happens to sit inside. This matches browser behaviour: a button's `cursor: pointer` overrides the container's `cursor: text`, and a `<select>` swallows wheel events that would otherwise scroll the page.
+Front-to-back. The topmost element under the cursor is hit first; deeper nodes are tried only if the topmost doesn't claim the event. A scroll goes to the innermost scroll container under the pointer that can still move in that direction. This matches browser behaviour: a button's `cursor: pointer` overrides the container's `cursor: text`, and a `<select>` swallows wheel events that would otherwise scroll the page.
 
 ## Smooth and momentum scrolling
 
-The framework animates between scroll positions when `scroll_to` is called. Trackpad and wheel deltas are accumulated frame-to-frame; momentum drives the inertia phase after a fling. You don't manage the timer.
+`scroll_to_animated` eases to a position with spring physics; `scroll_to` jumps. Trackpad and wheel deltas are accumulated frame-to-frame; momentum drives the inertia phase after a fling. You don't manage the timer.
 
-CSS `-azul-overflow-scrolling: touch` enables momentum on a node. `overscroll-behavior: contain` prevents scroll chaining to the parent.
+CSS `-azul-overflow-scrolling: touch` forces momentum with rubber-banding on a node. `overscroll-behavior: contain` prevents scroll chaining to the parent.
 
 ## More methods
 
-**Reading** - `get_scroll_offset` is the offset of the scroll node the
-event belongs to; `get_scroll_state(dom_id, node_id)` and
-`get_scroll_delta(dom_id, node_id)` are the full state and the change
-since the last event for one node. `get_scroll_offset_for_node` and
+**Reading** - `get_scroll_offset` is the offset of the hit node if it
+scrolls; `get_scroll_state(dom_id, node_id)` is the scroll position of
+one node and `get_scroll_delta(dom_id, node_id)` the raw wheel or
+trackpad delta of the current `Scroll` event.
+`get_scroll_offset_for_node` and
 `get_scroll_node_info` answer the same per node; see
 [Node Tree & Hit Testing](node-tree.md).
 
@@ -134,22 +141,23 @@ since the last event for one node. `get_scroll_offset_for_node` and
 `scroll_to_animated(dom_id, node_id, target)` eases, and
 `scroll_to_unclamped` allows a position past the content's end - the
 overscroll region, which is what a rubber-band animation drives.
-`scroll_node_into_view(node)` and `scroll_active_cursor_into_view()`
-scroll the minimum needed to reveal a node or the text caret.
+`scroll_node_into_view(node, options)` and
+`scroll_active_cursor_into_view()` reveal a node or the text caret;
+`ScrollIntoViewOptions::nearest()` scrolls the minimum needed.
 
 **Finding the container** - `find_scroll_target(dom_id, node_id)`
-resolves which scroll container a wheel event over this node would
-actually move, following the same topmost-scrollable-ancestor rule the
-hit test uses. `find_scroll_parent` is its `DomNodeId` form.
+returns the nearest scroll container of a node, the node itself
+included. `find_scroll_parent` returns the closest scrollable ancestor.
 
-**Platform** - `get_natural_scroll()` reports the system's scroll
-direction preference, which you need only if you are synthesising
-scroll deltas yourself; the framework already applies it to real input.
-`has_system_natural_scroll()` says whether the platform reported a
-preference at all - see [Window & System](window-system.md).
+**Platform** - `get_natural_scroll()` reports whether the engine flips
+scroll deltas (`natural_scroll` in `AppConfig`), which you need only if
+you are synthesising scroll deltas yourself; the framework already applies
+it to real input. `get_system_natural_scroll()` is the platform's own
+preference and `has_system_natural_scroll()` says whether the platform
+reported one at all - see [Window & System](window-system.md).
 
 ## Cross-references
 
-- [`events`](..md): the event filter system this page builds on.
+- [`events`](../events.md): the event filter system this page builds on.
 - [`timers`](../animations/timers.md): scrolling momentum and drag auto-scroll run on reserved timers.
-- [Drag & Drop](drag-and-drop.md): the drag half of this page, moved out.
+- [Drag & Drop](drag-and-drop.md): drags, which share the input pipeline.
