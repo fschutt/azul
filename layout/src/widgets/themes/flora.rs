@@ -1158,9 +1158,6 @@ static QUIET_FACE_LIGHT: (ColorU, ColorU) =
     (ColorU::new(248, 247, 243, 204), ColorU::new(234, 232, 226, 204));
 static QUIET_FACE_DARK: (ColorU, ColorU) =
     (ColorU::new(46, 46, 46, 204), ColorU::new(37, 37, 37, 204));
-/// A disabled command's neutral edge (`--quiet-bd`).
-static QUIET_EDGE_LIGHT: ColorU = ColorU::new(150, 144, 130, 115);
-static QUIET_EDGE_DARK: ColorU = ColorU::new(90, 90, 90, 179);
 
 /// The gold edge of an enabled command: top, right, bottom, left
 /// (`--gold-edge`), lighter on top where the light falls.
@@ -1280,8 +1277,9 @@ pub(crate) fn bare_command() -> Vec<CssPropertyWithConditions> {
     v
 }
 
-/// A disabled command on leather: as bare as an enabled one (no face, no depth), a neutral hairline
-/// and grey words, and the same look under the pointer and pressed (it runs no command).
+/// A disabled command on leather: as bare as an enabled one (no face, no depth, no edge: a command
+/// on the leather changes its ink only), grey words, and the same look under the pointer and pressed
+/// (it runs no command).
 #[must_use]
 pub(crate) fn quiet_command() -> Vec<CssPropertyWithConditions> {
     use super::decl;
@@ -1293,9 +1291,6 @@ pub(crate) fn quiet_command() -> Vec<CssPropertyWithConditions> {
     v.extend(decl::hover_layers(l, d));
     let (l, d) = clear();
     v.extend(decl::active_layers(l, d));
-    let edge = |c: ColorU| [c, c, c, c];
-    v.extend(edges_in(edge(QUIET_EDGE_LIGHT), edge(QUIET_EDGE_DARK), false));
-    v.extend(edges_in(edge(QUIET_EDGE_LIGHT), edge(QUIET_EDGE_DARK), true));
     v.extend(decl::themed_ink(LIGHT_DISTX, DARK_DISTX));
     v
 }

@@ -1,7 +1,7 @@
-//! A disabled command on flora's leather is the quiet pill the design draws:
-//! a neutral edge where an enabled command has none, and grey words and
-//! icon, so the eye sees at once what cannot act (AzDrive's Paste with
-//! nothing copied).
+//! A disabled command on flora's leather is bare like the enabled ones (no
+//! tile, no edge: the owner's rule that a command on the leather changes its
+//! ink only), with grey words and icon, so the eye sees at once what cannot
+//! act (AzDrive's Paste with nothing copied).
 
 use azul_core::{
     dom::{Dom, NodeId, NodeType},
@@ -99,8 +99,8 @@ fn a_disabled_command_on_the_leather_has_grey_words_and_no_gold() {
     let buttons = classed(&sd, "__azul-native-button");
     assert_eq!(buttons.len(), 2, "the two commands");
     let (enabled, disabled) = (buttons[0], buttons[1]);
-    assert_ne!(top_edge(&sd, enabled), Some(QUIET_EDGE), "premise: the enabled one has no quiet edge");
-    assert_eq!(top_edge(&sd, disabled), Some(QUIET_EDGE), "the disabled one has the neutral edge");
+    assert_eq!(top_edge(&sd, disabled), top_edge(&sd, enabled), "the disabled one has the enabled one's edge: none drawn");
+    assert_ne!(top_edge(&sd, disabled), Some(QUIET_EDGE), "no quiet pill edge");
     let words = ink_nodes(&sd, disabled);
     assert!(!words.is_empty(), "the disabled command has words and an icon");
     for n in words {
