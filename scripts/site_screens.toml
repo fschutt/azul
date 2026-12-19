@@ -153,8 +153,9 @@ package = "AzSheets"
 slug = "sheets"
 name = "Azlin Sheets"
 sample = true
-# 687572 bytes measured in run 48363947795 (the budget was 650000).
-app_bytes = 720000
+# 687572 bytes measured in run 48363947795 (the budget was 650000), before the Rules and Styles scenes (two desktop
+# pictures, at most 200000 bytes each).
+app_bytes = 1100000
 
 [[app.scene]]
 platform = "mobile"
@@ -253,6 +254,42 @@ steps = [
   { op = "text_input", text = "/chart" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Rules"
+key = "rules"
+alt = "A rule for the selected amounts written as a short function in the drawer at the right, with the style it gives."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "/rules" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Styles"
+key = "styles"
+alt = "The Home tab with the cell styles as chips, and every style in the drawer at the right."
+steps = [
+  { op = "click", text = "HOME" },
+  # "All styles": the last place of the chips, under the fourth column
+  { op = "click", selector = "#__azsheets_style-chips > div:nth-child(4) > div:nth-child(2)" },
 ]
 
 [[app.scene]]
