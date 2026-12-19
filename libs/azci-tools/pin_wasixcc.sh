@@ -54,10 +54,12 @@ azci_pin_wasixcc() {
   echo "pin_wasixcc: llvm 21.1.206 ($llvm), binaryen version_134.a ($bin), wasix-libc v2026-10-02.1 (5 sysroots) in $dir"
 }
 
-# The second pin, azlin1: the same clang and binaryen, and the sysroots of wasix-libc v2026-10-02.1 with our patches (wasix-libc/patches/0001-0010,
-# built by wasix-libc/build.sh: the store row wasix-sysroot-azlin1). The store keeps the five as one tar (wasix-libc/bundle.py), read from the tools
-# store in parts of 1 MiB. A row of tools.json takes them with "wasixcc_pin": "azlin1"; the other rows keep the release sysroots above.
-#   azci_pin_wasixcc_azlin1 <dir>   (after azci_pin_wasixcc) fills <dir>/sysroot/<name> and exports AZCI_WASIXCC_AZLIN1_PREFIX=<dir>/sysroot
+# The lines of patched sysroots: the same clang and binaryen, and the sysroots of wasix-libc v2026-10-02.1 with our patches (wasix-libc/patches,
+# built by wasix-libc/build.sh). azlin1 is patches 0001-0010 (store row wasix-sysroot-azlin1), azlin2 adds 0011, time zones (wasix-sysroot-azlin2).
+# The store keeps the five sysroots of a line as one tar (wasix-libc/bundle.py, top folder = the row name), read from the tools store in parts of
+# 1 MiB; its sha256 and then each sysroot's are checked. A row of tools.json takes a line with "wasixcc_pin": "azlin1" or "azlin2"; the other rows keep
+# the release sysroots above.
+#   azci_pin_wasixcc_line <line> <dir>   (after azci_pin_wasixcc) fills <dir>/sysroot/<name> and exports AZCI_WASIXCC_<LINE>_PREFIX=<dir>/sysroot
 # Programs built with them run on stock Wasmer: the patches add no import.
 AZCI_WASIXCC_AZLIN1_BLOB=https://tools.azlin.io/v1/blobs/sha384-cba6c00b468702298742ef76a8c9982d19a85dab7ea31ad72ad38f21664479289cb71b00a728961e4108324604ee3594
 AZCI_WASIXCC_AZLIN1_SHA256=fd066883049f4707a30cf15fc066557c914e904c31656a7d24c9450711526306
@@ -67,29 +69,45 @@ sysroot-eh e5a77a9609cc06b6d1439000e968d1cb91c8dba3be0cedc9473a81e6d044729b
 sysroot-ehpic 6117f67d0c20913e5539db80ac4964e2b3bb9356d2acd998f8df1afe5d34b921
 sysroot-exnref-eh 30cb7563374057143f4cf4edb426f2076c59b367c2e6e2e1cdcef1b39b5f9dcd
 sysroot-exnref-ehpic b69a277bad62b888eda37f2756cb2b391d980ca515ee530960b58e49fe190d80"
+AZCI_WASIXCC_AZLIN2_BLOB=https://tools.azlin.io/v1/blobs/sha384-f800c57208fd4d37d8db698f4f1993349d74d8251ae6af7b19e70d9ce3b9b8328942d74822901513786c998e40183d17
+AZCI_WASIXCC_AZLIN2_SHA256=bc06e4b3d3f05159d1d3eb43b4032206fc5ef2721184f5632f28cd68e4723840
+AZCI_WASIXCC_AZLIN2_SIZE=30177280
+AZCI_WASIXCC_AZLIN2_SYSROOTS="sysroot ffb12363b6e98bf7403bcee5f3f9d8acf5f36a697962527dd2be97c4b6554560
+sysroot-eh 550190149c64fdefe91032cac5f733a66ca78f8ea1ab0d100b73a1a1392318cd
+sysroot-ehpic 5cc8adb08ffb020bf546b1f6a473364d8511ea236298ab859804af9bf0471b8d
+sysroot-exnref-eh f1a67453bc41ccda03a7d72836ff3c1c6b089df10d25b398eea4e7a365876e95
+sysroot-exnref-ehpic 8850bf1e0643496cfc0447ee40c40612474a1b3bf1376c9fd86c88961fa737f8"
 
-azci_pin_wasixcc_azlin1() {
-  local dir=$1 tar first last name sha
-  tar=$dir/dl/wasix-sysroot-azlin1.tar
+azci_pin_wasixcc_line() {
+  local line=$1 dir=$2 key blob sha256 size sysroots top tar first last name sha
+  case "$line" in azlin1 | azlin2) ;; *) echo "pin_wasixcc: no line $line (azlin1, azlin2)" >&2; return 2 ;; esac
+  key=AZCI_WASIXCC_$(printf %s "$line" | tr a-z A-Z)
+  blob=${key}_BLOB sha256=${key}_SHA256 size=${key}_SIZE sysroots=${key}_SYSROOTS
+  blob=${!blob} sha256=${!sha256} size=${!size} sysroots=${!sysroots}
+  top=wasix-sysroot-$line
+  tar=$dir/dl/$top.tar
   mkdir -p "$dir/dl" "$dir/sysroot"
   if [ ! -f "$tar" ]; then
     : > "$tar.part"
-    for ((first = 0; first < AZCI_WASIXCC_AZLIN1_SIZE; first += 1048576)); do
-      last=$((first + 1048575 < AZCI_WASIXCC_AZLIN1_SIZE - 1 ? first + 1048575 : AZCI_WASIXCC_AZLIN1_SIZE - 1))
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -r "$first-$last" "$AZCI_WASIXCC_AZLIN1_BLOB" >> "$tar.part" \
-        || { echo "pin_wasixcc: the tools store did not give bytes $first-$last of wasix-sysroot-azlin1" >&2; return 1; }
+    for ((first = 0; first < size; first += 1048576)); do
+      last=$((first + 1048575 < size - 1 ? first + 1048575 : size - 1))
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -r "$first-$last" "$blob" >> "$tar.part" \
+        || { echo "pin_wasixcc: the tools store did not give bytes $first-$last of $top" >&2; return 1; }
     done
     mv "$tar.part" "$tar"
   fi
-  azci_check_sha "$AZCI_WASIXCC_AZLIN1_SHA256" "$tar" >/dev/null || { echo "pin_wasixcc: wasix-sysroot-azlin1 does not match its pinned sha256" >&2; return 1; }
+  azci_check_sha "$sha256" "$tar" >/dev/null || { echo "pin_wasixcc: $top does not match its pinned sha256" >&2; return 1; }
   tar -xf "$tar" -C "$dir/dl" || return 1
   while read -r name sha; do
-    azci_check_sha "$sha" "$dir/dl/wasix-sysroot-azlin1/$name.tar.gz" >/dev/null || { echo "pin_wasixcc: azlin1 $name does not match its pinned sha256" >&2; return 1; }
+    azci_check_sha "$sha" "$dir/dl/$top/$name.tar.gz" >/dev/null || { echo "pin_wasixcc: $line $name does not match its pinned sha256" >&2; return 1; }
     mkdir -p "$dir/sysroot/$name"
-    tar -xzf "$dir/dl/wasix-sysroot-azlin1/$name.tar.gz" -C "$dir/sysroot/$name" --strip-components=2 || return 1
-  done <<< "$AZCI_WASIXCC_AZLIN1_SYSROOTS"
-  [ -f "$dir/sysroot/sysroot/lib/wasm32-wasi/crt1.o" ] || { echo "pin_wasixcc: the azlin1 sysroots in $dir lack crt1.o" >&2; return 1; }
+    tar -xzf "$dir/dl/$top/$name.tar.gz" -C "$dir/sysroot/$name" --strip-components=2 || return 1
+  done <<< "$sysroots"
+  [ -f "$dir/sysroot/sysroot/lib/wasm32-wasi/crt1.o" ] || { echo "pin_wasixcc: the $line sysroots in $dir lack crt1.o" >&2; return 1; }
   rm -r "${dir:?}/dl"
-  export AZCI_WASIXCC_AZLIN1_PREFIX="$dir/sysroot"
-  echo "pin_wasixcc: wasix-libc v2026-10-02.1 with patches 0001-0010 (azlin1, 5 sysroots) in $dir"
+  export "${key}_PREFIX=$dir/sysroot"
+  echo "pin_wasixcc: wasix-libc v2026-10-02.1 with our patches ($line, 5 sysroots) in $dir"
 }
+
+# the name of the first pin of the line, kept for the tickets that call it
+azci_pin_wasixcc_azlin1() { azci_pin_wasixcc_line azlin1 "$1"; }

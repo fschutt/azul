@@ -67,6 +67,10 @@ needs() { python3 -c 'import json,os,sys; k, n = sys.argv[2], sys.argv[3:]
 skipped = k == "wasix_program" and os.environ.get("AZCI_SKIP_WASIX_PROGRAM")
 sys.exit(skipped or not any(t["get"]=="build" and k in t and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
+# pin_lines [name ...]: the lines of patched sysroots ("wasixcc_pin") that the tools to build in the selection take, one per line
+pin_lines() { python3 -c 'import json,sys; n = sys.argv[2:]
+print("\n".join(sorted({t["wasixcc_pin"] for t in json.load(open(sys.argv[1]))["tools"] if t["get"]=="build" and "wasixcc_pin" in t and (not n or t["name"] in n)})))' "$HERE/tools.json" "$@"; }
+
 # The WASIX toolchain archive is pinned for Linux x86_64 only. A run that names no tool skips the rows with a wasix_program on another
 # machine and prints that; a run that names such a tool stops with exit 2, so a named build ends only with its tool.
 if [ "$(uname -sm)" != "Linux x86_64" ] && needs wasix_program "$@"; then
@@ -130,8 +134,9 @@ if [ "$need_cc" != 0 ]; then
   # its clang, binaryen and sysroots from pinned release assets, not `wasixccenv download-all` (which takes the newest release of each)
   . "$HERE/pin_wasixcc.sh"
   azci_pin_wasixcc "$OUT/wasixcc/toolchain"
-  # a row with "wasixcc_pin": "azlin1" builds against the sysroots of that line (the store row wasix-sysroot-azlin1); the others keep the release ones
-  if needs wasixcc_pin "$@"; then azci_pin_wasixcc_azlin1 "$OUT/wasixcc/azlin1"; fi
+  # a row with "wasixcc_pin": "azlin1" or "azlin2" builds against the sysroots of that line (the store rows wasix-sysroot-<line>); the others keep the
+  # release ones
+  for line in $(pin_lines "$@"); do azci_pin_wasixcc_line "$line" "$OUT/wasixcc/$line"; done
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
@@ -452,7 +457,8 @@ def build_sysroot(t):
     if wrong:
         raise RuntimeError("the sysroots are not the pinned bytes: " + "; ".join(wrong))
     path = OUT / "files" / f"{t['name']}-{t['version']}.tar"
-    r = subprocess.run(["python3", "-I", str(HERE / "wasix-libc" / "bundle.py"), str(work / "out"), str(path), *s["sha256"]], capture_output=True, text=True)
+    r = subprocess.run(["python3", "-I", str(HERE / "wasix-libc" / "bundle.py"), str(work / "out"), str(path), t["name"], *s["sha256"]],
+                       capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f"bundle.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
     if sha256(path) != s["bundle_sha256"]:
@@ -714,13 +720,13 @@ def smoke_build(t, path):
 
 @contextlib.contextmanager
 def sysroots_of(line):
-    """wasixcc takes its sysroots from WASIXCC_SYSROOT_PREFIX: the release ones of pin_wasixcc.sh, or for a row with "wasixcc_pin": "azlin1" the ones
-    of azci_pin_wasixcc_azlin1, for the build of that row only."""
+    """wasixcc takes its sysroots from WASIXCC_SYSROOT_PREFIX: the release ones of pin_wasixcc.sh, or for a row with "wasixcc_pin": <line> the ones
+    of azci_pin_wasixcc_line <line>, for the build of that row only."""
     if line is None:
         yield
         return
     before = os.environ.get("WASIXCC_SYSROOT_PREFIX")
-    os.environ["WASIXCC_SYSROOT_PREFIX"] = os.environ["AZCI_WASIXCC_AZLIN1_PREFIX"]
+    os.environ["WASIXCC_SYSROOT_PREFIX"] = os.environ[f"AZCI_WASIXCC_{line.upper()}_PREFIX"]
     try:
         yield
     finally:
@@ -764,8 +770,8 @@ for t in spec["tools"]:
         else:
             make, smoke = build_c, smoke_file
         line = t.get("wasixcc_pin")
-        if line not in (None, "azlin1"):
-            raise RuntimeError(f"wasixcc_pin {line!r}: the pins are the release one (no key) and azlin1")
+        if line not in (None, "azlin1", "azlin2"):
+            raise RuntimeError(f"wasixcc_pin {line!r}: the pins are the release one (no key), azlin1 and azlin2")
         with sysroots_of(line):
             path = make(t)
         r.update(file=f"files/{path.name}", sha256=sha256(path), size=path.stat().st_size)

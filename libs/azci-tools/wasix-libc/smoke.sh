@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wasix-libc/smoke.sh <bundle.tar> <scratch>: the smoke test of the row wasix-sysroot-azlin1. The five sysroots of the file are unpacked as wasixcc
+# wasix-libc/smoke.sh <bundle.tar> <scratch>: the smoke test of the rows wasix-sysroot-azlin1 and -azlin2. The five sysroots of the file are unpacked as wasixcc
 # keeps them, and wasixcc (from ingest.sh: the pinned clang and binaryen) builds one C program against them twice, with exceptions off and on. Both run
 # under $WASMER with a folder at /w. The program uses what patches 0001, 0002, 0003, 0005 and 0010 add, and the release sysroots fail it.
 set -euo pipefail
@@ -8,7 +8,7 @@ bundle=$1 dir=$2
 command -v wasixcc > /dev/null || { echo "smoke.sh: no wasixcc on PATH" >&2; exit 2; }
 mkdir -p "$dir/bundle" "$dir/sysroot" "$dir/w"
 tar -xf "$bundle" -C "$dir/bundle"
-for f in "$dir"/bundle/wasix-sysroot-azlin1/*.tar.gz; do
+for f in "$dir"/bundle/*/*.tar.gz; do
   n=$(basename "$f" .tar.gz)
   mkdir -p "$dir/sysroot/$n"
   tar -xzf "$f" -C "$dir/sysroot/$n" --strip-components=2
