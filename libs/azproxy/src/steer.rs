@@ -100,14 +100,15 @@ pub fn kind(address: IpAddr) -> &'static str {
     }
 }
 
-/// The line that names the records of `name`: `DNS: NAME has A 203.0.113.10 (fra1), AAAA 2001:db8::10 (fra1); not proxied, TTL 300`.
+/// The line that names the records `name` must have when nothing writes them (no `--token`):
+/// `DNS: NAME wants A 203.0.113.10 (fra1), AAAA 2001:db8::10 (fra1); not proxied, TTL 300; not written (no --token)`.
 #[must_use]
 pub fn records_line(name: &str, wanted: &[(IpAddr, String)]) -> String {
     if wanted.is_empty() {
-        return format!("DNS: {name} has no address record: the network has no server with an address\n");
+        return format!("DNS: {name} wants no address record (the network has no server with an address); not written (no --token)\n");
     }
     let each: Vec<String> = wanted.iter().map(|(address, server)| format!("{} {address} ({server})", kind(*address))).collect();
-    format!("DNS: {name} has {}; not proxied, TTL {TTL_SECONDS}\n", each.join(", "))
+    format!("DNS: {name} wants {}; not proxied, TTL {TTL_SECONDS}; not written (no --token)\n", each.join(", "))
 }
 
 /// Writes the records of a name at the DNS host and returns the line that says what changed ([`write_records`] with a token).

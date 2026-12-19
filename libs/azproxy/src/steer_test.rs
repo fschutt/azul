@@ -23,9 +23,9 @@ fn the_dns_name_is_a_host_name_with_a_dot() {
 }
 
 #[test]
-fn the_records_line_names_each_address_with_its_server() {
-    assert_eq!(records_line("main.pages.example.org", &wanted(&two())), "DNS: main.pages.example.org has A 203.0.113.10 (fra1), AAAA 2001:db8::10 (fra1), A 198.51.100.7 (sfo1); not proxied, TTL 300\n");
-    assert_eq!(records_line("x.example.org", &[]), "DNS: x.example.org has no address record: the network has no server with an address\n");
+fn the_records_line_names_each_address_with_its_server_and_says_it_wrote_nothing() {
+    assert_eq!(records_line("main.pages.example.org", &wanted(&two())), "DNS: main.pages.example.org wants A 203.0.113.10 (fra1), AAAA 2001:db8::10 (fra1), A 198.51.100.7 (sfo1); not proxied, TTL 300; not written (no --token)\n");
+    assert_eq!(records_line("x.example.org", &[]), "DNS: x.example.org wants no address record (the network has no server with an address); not written (no --token)\n");
 }
 
 #[test]
@@ -36,12 +36,12 @@ fn the_name_is_kept_for_the_network_and_printed_after_each_change() {
     after_change(&home, "main", Some(&two()), &DnsAsk::default(), None, &mut out).unwrap();
     assert!(out.is_empty(), "no name, no line");
     after_change(&home, "main", Some(&two()), &DnsAsk { name: Some("main.pages.example.org".to_string()) }, None, &mut out).unwrap();
-    assert!(String::from_utf8(out.clone()).unwrap().starts_with("DNS: main.pages.example.org has A 203.0.113.10"));
+    assert!(String::from_utf8(out.clone()).unwrap().starts_with("DNS: main.pages.example.org wants A 203.0.113.10"));
     assert_eq!(name_of(&home, "main").unwrap().as_deref(), Some("main.pages.example.org"));
     assert_eq!(name_of(&home, "other").unwrap(), None);
     out.clear();
     after_change(&home, "main", None, &DnsAsk::default(), None, &mut out).unwrap();
-    assert!(String::from_utf8(out).unwrap().contains("has no address record"));
+    assert!(String::from_utf8(out).unwrap().contains("wants no address record"));
     std::fs::write(home.dir().join("dns").join("main"), "azproxy-dns 1\nname a b\n").unwrap();
     assert_eq!(name_of(&home, "main").unwrap_err().exit, 78);
 }
