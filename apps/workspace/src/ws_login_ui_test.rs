@@ -33,6 +33,7 @@ fn the_art_decodes_at_its_size() {
 
 #[test]
 fn a_desktop_shows_the_form_beside_the_art_panel() {
+    let _english = crate::l10n::in_english();
     let dom = screen(&window(false), &app());
     for id in [ID, "workspace-login-form", "workspace-login-panel", "workspace-login-art", "workspace-login-title", "workspace-login-create", "workspace-login-log-in", "workspace-login-where"] {
         assert!(has_id(&dom, id), "{id}");
@@ -43,6 +44,7 @@ fn a_desktop_shows_the_form_beside_the_art_panel() {
 
 #[test]
 fn a_phone_shows_the_art_as_a_band_above_the_form() {
+    let _english = crate::l10n::in_english();
     let dom = screen(&window(true), &app());
     assert!(has_id(&dom, "workspace-login-band"));
     assert!(has_id(&dom, "workspace-login-art"));
@@ -52,6 +54,7 @@ fn a_phone_shows_the_art_as_a_band_above_the_form() {
 
 #[test]
 fn without_the_picture_the_panel_is_the_blue_alone() {
+    let _english = crate::l10n::in_english();
     let mut ws = window(false);
     ws.login_art = None;
     let dom = screen(&ws, &app());
@@ -61,6 +64,7 @@ fn without_the_picture_the_panel_is_the_blue_alone() {
 
 #[test]
 fn a_known_account_is_named_and_a_refusal_and_the_work_have_their_lines() {
+    let _english = crate::l10n::in_english();
     let mut ws = window(false);
     let store = MemoryKeyStore::new();
     ws.login.file = Some(create_now(&store, 1_800_000_000).expect("an account").file);
