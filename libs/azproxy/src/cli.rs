@@ -567,7 +567,7 @@ fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, e
     }
     let network = scoped.value("network").unwrap_or_default();
     let net = networks::members_of(job.home, network)?;
-    Ok(networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)))
+    Ok(networks::for_each_at_once(&net, "proxies took the file", out, err, &|name, out, err| push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)))
 }
 
 /// The version that the rest of the visitors keep: the live one, or the old one of the share that is on.
@@ -914,7 +914,7 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
         CertTarget::Proxy(name) => cert_proxy(name, Some(host), &obtained.bundle, &loaded, env, out, err)?,
         CertTarget::Network(name) => {
             let net = networks::members_of(&home, name)?;
-            networks::for_each(&net, "proxies took the certificate", out, err, &mut |member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
+            networks::for_each_at_once(&net, "proxies took the certificate", out, err, &|member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
         }
     };
     say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook or --dns-01) is renewed by the servers themselves.\n"))?;
