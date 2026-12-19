@@ -1,0 +1,175 @@
+From 5acd8393ba4707fa40c5e04afa0864b1e94781d5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:00:23 +0100
+Subject: [PATCH 02/10] ioctl: support FIOCLEX and FIONCLEX
+
+The WASIX sys/ioctl.h left out FIOCLEX and FIONCLEX, and ioctl() rejected
+them, so programs that mark descriptors close-on-exec this way (Nim's
+std/syncio, for one) did not compile.
+
+Define both with their Linux values and implement them like
+fcntl(F_SETFD) through fd_fdflags_set.
+---
+ expected/wasm32-wasi-eh/predefined-macros.txt |  2 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |  2 +
+ expected/wasm32-wasi/predefined-macros.txt    |  2 +
+ .../cloudlibc/src/libc/sys/ioctl/ioctl.c      | 11 ++++++
+ .../headers/public/__header_sys_ioctl.h       |  2 +
+ test/wasix/c_ioctl_fioclex/CMakeLists.txt     |  4 ++
+ test/wasix/c_ioctl_fioclex/main.c             | 39 +++++++++++++++++++
+ test/wasix/c_ioctl_fioclex/test.sh            | 12 ++++++
+ 8 files changed, 74 insertions(+)
+ create mode 100644 test/wasix/c_ioctl_fioclex/CMakeLists.txt
+ create mode 100644 test/wasix/c_ioctl_fioclex/main.c
+ create mode 100755 test/wasix/c_ioctl_fioclex/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 826a19a..02d8f8d 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -1156,7 +1156,9 @@
+ #define FIFOTYPE '6'
+ #define FILENAME_MAX 4096
+ #define FILESIZEBITS 64
++#define FIOCLEX 0x5451
+ #define FIONBIO 2
++#define FIONCLEX 0x5450
+ #define FIONREAD 1
+ #define FLOATBITS (sizeof(float) * 8)
+ #define FLT_DECIMAL_DIG 9
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 8081fbc..8e35c05 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -1156,7 +1156,9 @@
+ #define FIFOTYPE '6'
+ #define FILENAME_MAX 4096
+ #define FILESIZEBITS 64
++#define FIOCLEX 0x5451
+ #define FIONBIO 2
++#define FIONCLEX 0x5450
+ #define FIONREAD 1
+ #define FLOATBITS (sizeof(float) * 8)
+ #define FLT_DECIMAL_DIG 9
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index d75a228..dcfa306 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -1156,7 +1156,9 @@
+ #define FIFOTYPE '6'
+ #define FILENAME_MAX 4096
+ #define FILESIZEBITS 64
++#define FIOCLEX 0x5451
+ #define FIONBIO 2
++#define FIONCLEX 0x5450
+ #define FIONREAD 1
+ #define FLOATBITS (sizeof(float) * 8)
+ #define FLT_DECIMAL_DIG 9
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c b/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c
+index d3a8a1e..03f9525 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c
+@@ -78,6 +78,17 @@ int ioctl(int fildes, int request, ...) {
+       }
+       return 0;
+     }
++    case FIOCLEX:
++    case FIONCLEX: {
++      // The same as fcntl(F_SETFD): close-on-exec is the only descriptor flag.
++      __wasi_errno_t error = __wasi_fd_fdflags_set(
++          fildes, request == FIOCLEX ? __WASI_FDFLAGSEXT_CLOEXEC : 0);
++      if (error != 0) {
++        errno = error;
++        return -1;
++      }
++      return 0;
++    }
+     case TIOCGWINSZ: {
+       va_list ap;
+       va_start(ap, request);
+diff --git a/libc-bottom-half/headers/public/__header_sys_ioctl.h b/libc-bottom-half/headers/public/__header_sys_ioctl.h
+index 22c297b..f5abfdb 100644
+--- a/libc-bottom-half/headers/public/__header_sys_ioctl.h
++++ b/libc-bottom-half/headers/public/__header_sys_ioctl.h
+@@ -3,6 +3,8 @@
+ 
+ #define FIONREAD 1
+ #define FIONBIO 2
++#define FIONCLEX 0x5450
++#define FIOCLEX 0x5451
+ 
+ #define TIOCGWINSZ 0x101
+ #define TIOCSWINSZ 0x102
+diff --git a/test/wasix/c_ioctl_fioclex/CMakeLists.txt b/test/wasix/c_ioctl_fioclex/CMakeLists.txt
+new file mode 100644
+index 0000000..f3bf50a
+--- /dev/null
++++ b/test/wasix/c_ioctl_fioclex/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_ioctl_fioclex)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_ioctl_fioclex/main.c b/test/wasix/c_ioctl_fioclex/main.c
+new file mode 100644
+index 0000000..4f0797b
+--- /dev/null
++++ b/test/wasix/c_ioctl_fioclex/main.c
+@@ -0,0 +1,39 @@
++// ioctl(FIOCLEX) and ioctl(FIONCLEX) set and clear close-on-exec, the same
++// flag fcntl(F_GETFD) reports.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++int main(void)
++{
++    int fds[2];
++    if (pipe(fds) != 0) {
++        printf("pipe: %s\n", strerror(errno));
++        return 1;
++    }
++    if (ioctl(fds[0], FIOCLEX) != 0) {
++        printf("FIOCLEX: %s\n", strerror(errno));
++        return 1;
++    }
++    if ((fcntl(fds[0], F_GETFD) & FD_CLOEXEC) == 0) {
++        printf("FIOCLEX did not set FD_CLOEXEC\n");
++        return 1;
++    }
++    if (ioctl(fds[0], FIONCLEX) != 0) {
++        printf("FIONCLEX: %s\n", strerror(errno));
++        return 1;
++    }
++    if ((fcntl(fds[0], F_GETFD) & FD_CLOEXEC) != 0) {
++        printf("FIONCLEX did not clear FD_CLOEXEC\n");
++        return 1;
++    }
++    if (ioctl(-1, FIOCLEX) != -1 || errno != EBADF) {
++        printf("FIOCLEX on a bad descriptor: errno %d, want EBADF\n", errno);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_ioctl_fioclex/test.sh b/test/wasix/c_ioctl_fioclex/test.sh
+new file mode 100755
+index 0000000..3329677
+--- /dev/null
++++ b/test/wasix/c_ioctl_fioclex/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_ioctl_fioclex test passed"

@@ -1,0 +1,146 @@
+From 0b2e50919006473b09794fe472f2dc5d3acba40b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:55:04 +0100
+Subject: [PATCH 10/10] stat: report default permission bits instead of 0
+
+The WASIX filestat carries no permission bits, so stat, fstat, lstat and
+fstatat reported st_mode & 0777 == 0 for every file. Programs that compare
+or copy modes then took every file as inaccessible: SQLite went down its
+fchmod path, Node's fs.stat showed mode 0, and copies lost all access.
+
+Report the usual defaults for each file type: 0644 for regular files,
+0755 for directories and sockets, 0777 for symbolic links, 0666 for
+character devices and 0660 for block devices. No new imports, so
+binaries still run on any WASIX runtime. Real modes need a filestat
+with a mode field from the runtime.
+---
+ .../cloudlibc/src/libc/sys/stat/stat_impl.h   | 18 +++++---
+ test/wasix/c_stat_default_mode/CMakeLists.txt |  4 ++
+ test/wasix/c_stat_default_mode/main.c         | 43 +++++++++++++++++++
+ test/wasix/c_stat_default_mode/test.sh        | 12 ++++++
+ 4 files changed, 70 insertions(+), 7 deletions(-)
+ create mode 100644 test/wasix/c_stat_default_mode/CMakeLists.txt
+ create mode 100644 test/wasix/c_stat_default_mode/main.c
+ create mode 100755 test/wasix/c_stat_default_mode/test.sh
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+index 99269cc..4f05b5b 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+@@ -44,28 +44,32 @@ static inline void to_public_stat(const __wasi_filestat_t *in,
+       .st_ctim = timestamp_to_timespec(in->ctim),
+   };
+ 
+-  // Convert file type to legacy types encoded in st_mode.
++  // Convert file type to legacy types encoded in st_mode. The filestat
++  // carries no permission bits, so report the usual defaults for each type
++  // instead of 0: programs that compare or copy modes (SQLite, Node's
++  // fs.stat, cp -p, package managers) would otherwise see every file as
++  // inaccessible and try to repair it.
+   switch (in->filetype) {
+     case __WASI_FILETYPE_BLOCK_DEVICE:
+-      out->st_mode |= S_IFBLK;
++      out->st_mode |= S_IFBLK | 0660;
+       break;
+     case __WASI_FILETYPE_CHARACTER_DEVICE:
+-      out->st_mode |= S_IFCHR;
++      out->st_mode |= S_IFCHR | 0666;
+       break;
+     case __WASI_FILETYPE_DIRECTORY:
+-      out->st_mode |= S_IFDIR;
++      out->st_mode |= S_IFDIR | 0755;
+       break;
+     case __WASI_FILETYPE_REGULAR_FILE:
+-      out->st_mode |= S_IFREG;
++      out->st_mode |= S_IFREG | 0644;
+       break;
+     case __WASI_FILETYPE_SOCKET_DGRAM:
+     case __WASI_FILETYPE_SOCKET_STREAM:
+     case __WASI_FILETYPE_SOCKET_SEQPACKET:
+     case __WASI_FILETYPE_SOCKET_RAW:
+-      out->st_mode |= S_IFSOCK;
++      out->st_mode |= S_IFSOCK | 0755;
+       break;
+     case __WASI_FILETYPE_SYMBOLIC_LINK:
+-      out->st_mode |= S_IFLNK;
++      out->st_mode |= S_IFLNK | 0777;
+       break;
+   }
+ }
+diff --git a/test/wasix/c_stat_default_mode/CMakeLists.txt b/test/wasix/c_stat_default_mode/CMakeLists.txt
+new file mode 100644
+index 0000000..fae6b44
+--- /dev/null
++++ b/test/wasix/c_stat_default_mode/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_stat_default_mode)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_stat_default_mode/main.c b/test/wasix/c_stat_default_mode/main.c
+new file mode 100644
+index 0000000..6047d84
+--- /dev/null
++++ b/test/wasix/c_stat_default_mode/main.c
+@@ -0,0 +1,43 @@
++// stat reports default permission bits (0644 files, 0755 directories,
++// 0777 symlinks) instead of 0, as the filestat carries none.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static int check(const char *what, int r, const struct stat *st, mode_t type, mode_t perm)
++{
++    if (r != 0) {
++        printf("%s: %s\n", what, strerror(errno));
++        return 1;
++    }
++    if ((st->st_mode & S_IFMT) != type || (st->st_mode & 07777) != perm) {
++        printf("%s: st_mode %o, want %o\n", what, (unsigned)st->st_mode, (unsigned)(type | perm));
++        return 1;
++    }
++    return 0;
++}
++
++int main(void)
++{
++    struct stat st;
++    int fd = open("/work/f", O_WRONLY | O_CREAT | O_TRUNC, 0600);
++    if (fd < 0) {
++        printf("open: %s\n", strerror(errno));
++        return 1;
++    }
++    if (check("fstat(file)", fstat(fd, &st), &st, S_IFREG, 0644))
++        return 1;
++    close(fd);
++    if (check("stat(file)", stat("/work/f", &st), &st, S_IFREG, 0644))
++        return 1;
++    if (check("stat(dir)", stat("/work", &st), &st, S_IFDIR, 0755))
++        return 1;
++    if (symlink("f", "/work/l") == 0 &&
++        check("lstat(symlink)", lstat("/work/l", &st), &st, S_IFLNK, 0777))
++        return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_stat_default_mode/test.sh b/test/wasix/c_stat_default_mode/test.sh
+new file mode 100755
+index 0000000..9c302c2
+--- /dev/null
++++ b/test/wasix/c_stat_default_mode/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_stat_default_mode test passed"

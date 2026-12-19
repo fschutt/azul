@@ -1,0 +1,908 @@
+From 8706427be4b7312026bfe76fae036d130974d5cd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:04:22 +0100
+Subject: [PATCH 08/10] misc: build musl's mount table and utmpx functions
+
+mntent.h and utmpx.h were left out of the sysroot, so programs that read
+the mount table or login records (HotSpot, for one) did not compile.
+
+Install both headers and build musl's mntent.c and utmpx.c as they are.
+setmntent opens whatever mount table file it is given (WASIX has no
+/etc/mtab by default, so that fails with ENOENT), and the utmpx functions
+report no records, as they do in musl. utmp.h stays out: it declares
+login_tty, which is not built.
+---
+ Makefile                                      |  5 +-
+ Makefile-eh                                   |  5 +-
+ expected/wasm32-wasi-eh/defined-symbols.txt   | 22 ++++++++
+ expected/wasm32-wasi-eh/include-all.c         |  2 +
+ expected/wasm32-wasi-eh/predefined-macros.txt | 23 ++++++++
+ .../wasm32-wasi-ehpic/defined-symbols.txt     | 22 ++++++++
+ expected/wasm32-wasi-ehpic/include-all.c      |  2 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   | 23 ++++++++
+ expected/wasm32-wasi/defined-symbols.txt      | 22 ++++++++
+ expected/wasm32-wasi/include-all.c            |  2 +
+ expected/wasm32-wasi/predefined-macros.txt    | 23 ++++++++
+ test/wasix/c_mntent_utmpx/CMakeLists.txt      |  4 ++
+ test/wasix/c_mntent_utmpx/main.c              | 55 +++++++++++++++++++
+ test/wasix/c_mntent_utmpx/test.sh             | 12 ++++
+ 14 files changed, 218 insertions(+), 4 deletions(-)
+ create mode 100644 test/wasix/c_mntent_utmpx/CMakeLists.txt
+ create mode 100644 test/wasix/c_mntent_utmpx/main.c
+ create mode 100755 test/wasix/c_mntent_utmpx/test.sh
+
+diff --git a/Makefile b/Makefile
+index fc194dd..7b28c03 100644
+--- a/Makefile
++++ b/Makefile
+@@ -224,6 +224,8 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         legacy/getpagesize.c \
+         legacy/getloadavg.c \
+         legacy/getpass.c \
++        legacy/utmpx.c \
++        misc/mntent.c \
+         thread/thrd_sleep.c \
+         wasix/call_dynamic.c \
+         wasix/closure_allocate.c \
+@@ -503,7 +505,7 @@ MUSL_OMIT_HEADERS += \
+     "sys/vfs.h" \
+     "sys/syslog.h" \
+     "ucontext.h" "sys/ucontext.h" \
+-    "utmp.h" "utmpx.h" \
++    "utmp.h" \
+     "lastlog.h" \
+     "sys/acct.h" \
+     "sys/cachectl.h" \
+@@ -521,7 +523,6 @@ MUSL_OMIT_HEADERS += \
+     "link.h" "bits/link.h" \
+     "scsi/scsi.h" "scsi/scsi_ioctl.h" "scsi/sg.h" \
+     "sys/auxv.h" \
+-    "mntent.h" \
+     "resolv.h" \
+     "pty.h" \
+     "ulimit.h" \
+diff --git a/Makefile-eh b/Makefile-eh
+index d883253..e4039f7 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -227,6 +227,8 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         legacy/getpagesize.c \
+         legacy/getloadavg.c \
+         legacy/getpass.c \
++        legacy/utmpx.c \
++        misc/mntent.c \
+         thread/thrd_sleep.c \
+         wasix/call_dynamic.c \
+         wasix/closure_allocate.c \
+@@ -526,7 +528,7 @@ MUSL_OMIT_HEADERS += \
+     "sys/vfs.h" \
+     "sys/syslog.h" \
+     "ucontext.h" "sys/ucontext.h" \
+-    "utmp.h" "utmpx.h" \
++    "utmp.h" \
+     "lastlog.h" \
+     "sys/acct.h" \
+     "sys/cachectl.h" \
+@@ -544,7 +546,6 @@ MUSL_OMIT_HEADERS += \
+     "link.h" "bits/link.h" \
+     "scsi/scsi.h" "scsi/scsi_ioctl.h" "scsi/sg.h" \
+     "sys/auxv.h" \
+-    "mntent.h" \
+     "resolv.h" \
+     "pty.h" \
+     "ulimit.h" \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index caae937..b48dd4b 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -607,6 +607,7 @@ acoshf
+ acoshl
+ acosl
+ add_entry
++addmntent
+ alarm
+ aligned_alloc
+ alphasort
+@@ -790,9 +791,12 @@ duplocale
+ ecvt
+ encrypt
+ endgrent
++endmntent
+ endprotoent
+ endpwent
+ endspent
++endutent
++endutxent
+ environ
+ epoll_create
+ epoll_create1
+@@ -997,6 +1001,8 @@ getif_addrs
+ getitimer
+ getline
+ getloadavg
++getmntent
++getmntent_r
+ getnameinfo
+ getopt
+ getopt_long
+@@ -1034,6 +1040,12 @@ gettext
+ gettid
+ gettimeofday
+ getuid
++getutent
++getutid
++getutline
++getutxent
++getutxid
++getutxline
+ getw
+ getwc
+ getwc_unlocked
+@@ -1046,6 +1058,7 @@ globfree64
+ gmtime
+ gmtime_r
+ h_errno
++hasmntopt
+ hcreate
+ hcreate_r
+ hdestroy
+@@ -1441,6 +1454,8 @@ putgrent
+ putpwent
+ puts
+ putspent
++pututline
++pututxline
+ putw
+ putwc
+ putwc_unlocked
+@@ -1536,6 +1551,7 @@ setkey
+ setlinebuf
+ setlocale
+ setlogmask
++setmntent
+ setpgid
+ setpgrp
+ setprotoent
+@@ -1547,6 +1563,8 @@ setsockopt
+ setspent
+ setstate
+ setuid
++setutent
++setutxent
+ setvbuf
+ shm_open
+ shm_unlink
+@@ -1743,11 +1761,15 @@ ungetwc
+ unlink
+ unlinkat
+ unsetenv
++updwtmp
++updwtmpx
+ uselocale
+ usleep
+ utime
+ utimensat
+ utimes
++utmpname
++utmpxname
+ vasprintf
+ vdprintf
+ versionsort
+diff --git a/expected/wasm32-wasi-eh/include-all.c b/expected/wasm32-wasi-eh/include-all.c
+index 6f38fc9..1eb51a1 100644
+--- a/expected/wasm32-wasi-eh/include-all.c
++++ b/expected/wasm32-wasi-eh/include-all.c
+@@ -114,6 +114,7 @@
+ #include <malloc.h>
+ #include <math.h>
+ #include <memory.h>
++#include <mntent.h>
+ #include <monetary.h>
+ #include <mqueue.h>
+ #include <net/if.h>
+@@ -190,6 +191,7 @@
+ #include <uchar.h>
+ #include <unistd.h>
+ #include <utime.h>
++#include <utmpx.h>
+ #include <values.h>
+ #include <wait.h>
+ #include <wasi/api.h>
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index ed7079c..8fefb39 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -157,6 +157,7 @@
+ #define BLK_EOR 0x80
+ #define BLK_ERRORS 0x20
+ #define BLK_RESTART 0x10
++#define BOOT_TIME 2
+ #define BREAK 243
+ #define BRKINT 0000002
+ #define BS0 0000000
+@@ -319,6 +320,7 @@
+ #define DBL_MIN_10_EXP (-307)
+ #define DBL_MIN_EXP (-1021)
+ #define DBL_TRUE_MIN 4.94065645841246544177e-324
++#define DEAD_PROCESS 8
+ #define DECIMAL_DIG 36
+ #define DELAYTIMER_MAX 0x7fffffff
+ #define DELETE ns_uop_delete
+@@ -791,6 +793,7 @@
+ #define EMEMVIOLATION __WASI_ERRNO_MEMVIOLATION
+ #define EMFILE __WASI_ERRNO_MFILE
+ #define EMLINK __WASI_ERRNO_MLINK
++#define EMPTY 0
+ #define EMSGSIZE __WASI_ERRNO_MSGSIZE
+ #define EMULTIHOP __WASI_ERRNO_MULTIHOP
+ #define EM_386 3
+@@ -1462,6 +1465,7 @@
+ #define INET6_ADDRSTRLEN 46
+ #define INET_ADDRSTRLEN 16
+ #define INFINITY 1e5000f
++#define INIT_PROCESS 5
+ #define INLCR 0000100
+ #define INPCK 0000020
+ #define INT16SZ NS_INT16SZ
+@@ -1869,6 +1873,7 @@
+ #define LOCK_SH 1
+ #define LOCK_UN 8
+ #define LOGIN_NAME_MAX 256
++#define LOGIN_PROCESS 6
+ #define LOG_ALERT 1
+ #define LOG_AUTH (4<<3)
+ #define LOG_AUTHPRIV (10<<3)
+@@ -2022,6 +2027,15 @@
+ #define MM_SOFT 2
+ #define MM_UTIL 16
+ #define MM_WARNING 3
++#define MNTOPT_DEFAULTS "defaults"
++#define MNTOPT_NOAUTO "noauto"
++#define MNTOPT_NOSUID "nosuid"
++#define MNTOPT_RO "ro"
++#define MNTOPT_RW "rw"
++#define MNTOPT_SUID "suid"
++#define MNTTYPE_IGNORE "ignore"
++#define MNTTYPE_NFS "nfs"
++#define MNTTYPE_SWAP "swap"
+ #define MODE_ACK 0x04
+ #define MODE_B 2
+ #define MODE_C 3
+@@ -2061,6 +2075,7 @@
+ #define MON_9 0x20022
+ #define MORECTL 1
+ #define MOREDATA 2
++#define MOUNTED "/etc/mtab"
+ #define MSG_ANY 0x02
+ #define MSG_BAND 0x04
+ #define MSG_BATCH 0x40000
+@@ -2129,6 +2144,7 @@
+ #define ND_ROUTER_SOLICIT 133
+ #define NEW_ENV_VALUE 1
+ #define NEW_ENV_VAR 0
++#define NEW_TIME 3
+ #define NGROUPS 32
+ #define NGROUPS_MAX 32
+ #define NI_DGRAM 0x10
+@@ -2365,6 +2381,7 @@
+ #define OLCUC 0000002
+ #define OLD_ENV_VALUE 0
+ #define OLD_ENV_VAR 1
++#define OLD_TIME 4
+ #define ONCE_FLAG_INIT 0
+ #define ONLCR 0000004
+ #define ONLRET 0000040
+@@ -2737,6 +2754,7 @@
+ #define RRFIXEDSZ NS_RRFIXEDSZ
+ #define RRQ 01
+ #define RS_HIPRI 0x01
++#define RUN_LVL 1
+ #define RUSAGE_CHILDREN 2
+ #define RUSAGE_SELF 1
+ #define R_386_16 20
+@@ -4932,6 +4950,7 @@
+ #define UIO_MAXIOV 1024
+ #define ULLONG_MAX (2ULL*LLONG_MAX+1)
+ #define ULONG_MAX (2UL*LONG_MAX+1)
++#define USER_PROCESS 7
+ #define USHRT_MAX 0xffff
+ #define UTIME_NOW (-1)
+ #define UTIME_OMIT (-2)
+@@ -5095,6 +5114,7 @@
+ #define _LOCALE_H 
+ #define _MALLOC_H 
+ #define _MATH_H 
++#define _MNTENT_H 
+ #define _MONETARY_H 
+ #define _MQUEUE_H 
+ #define _NETDB_H 
+@@ -5435,6 +5455,7 @@
+ #define _UCHAR_H 
+ #define _UNISTD_H 
+ #define _UTIME_H 
++#define _UTMPX_H 
+ #define _VALUES_H 
+ #define _VA_LIST 
+ #define _WASI_EMULATED_MMAN 1
+@@ -6704,6 +6725,8 @@
+ #define d_fileno d_ino
+ #define direct dirent
+ #define dirent64 dirent
++#define e_exit __e_exit
++#define e_termination __e_termination
+ #define erf(x) __tg_real(erf, (x))
+ #define erfc(x) __tg_real(erfc, (x))
+ #define errno errno
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 78b4d3d..6ca53ea 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -610,6 +610,7 @@ acoshf
+ acoshl
+ acosl
+ add_entry
++addmntent
+ alarm
+ aligned_alloc
+ alphasort
+@@ -798,9 +799,12 @@ duplocale
+ ecvt
+ encrypt
+ endgrent
++endmntent
+ endprotoent
+ endpwent
+ endspent
++endutent
++endutxent
+ environ
+ epoll_create
+ epoll_create1
+@@ -1005,6 +1009,8 @@ getif_addrs
+ getitimer
+ getline
+ getloadavg
++getmntent
++getmntent_r
+ getnameinfo
+ getopt
+ getopt_long
+@@ -1042,6 +1048,12 @@ gettext
+ gettid
+ gettimeofday
+ getuid
++getutent
++getutid
++getutline
++getutxent
++getutxid
++getutxline
+ getw
+ getwc
+ getwc_unlocked
+@@ -1054,6 +1066,7 @@ globfree64
+ gmtime
+ gmtime_r
+ h_errno
++hasmntopt
+ hcreate
+ hcreate_r
+ hdestroy
+@@ -1449,6 +1462,8 @@ putgrent
+ putpwent
+ puts
+ putspent
++pututline
++pututxline
+ putw
+ putwc
+ putwc_unlocked
+@@ -1544,6 +1559,7 @@ setkey
+ setlinebuf
+ setlocale
+ setlogmask
++setmntent
+ setpgid
+ setpgrp
+ setprotoent
+@@ -1555,6 +1571,8 @@ setsockopt
+ setspent
+ setstate
+ setuid
++setutent
++setutxent
+ setvbuf
+ shm_open
+ shm_unlink
+@@ -1751,11 +1769,15 @@ ungetwc
+ unlink
+ unlinkat
+ unsetenv
++updwtmp
++updwtmpx
+ uselocale
+ usleep
+ utime
+ utimensat
+ utimes
++utmpname
++utmpxname
+ vasprintf
+ vdprintf
+ versionsort
+diff --git a/expected/wasm32-wasi-ehpic/include-all.c b/expected/wasm32-wasi-ehpic/include-all.c
+index 984a5e6..ebce5a6 100644
+--- a/expected/wasm32-wasi-ehpic/include-all.c
++++ b/expected/wasm32-wasi-ehpic/include-all.c
+@@ -115,6 +115,7 @@
+ #include <malloc.h>
+ #include <math.h>
+ #include <memory.h>
++#include <mntent.h>
+ #include <monetary.h>
+ #include <mqueue.h>
+ #include <net/if.h>
+@@ -191,6 +192,7 @@
+ #include <uchar.h>
+ #include <unistd.h>
+ #include <utime.h>
++#include <utmpx.h>
+ #include <values.h>
+ #include <wait.h>
+ #include <wasi/api.h>
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 24c9eb3..4f6cd07 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -157,6 +157,7 @@
+ #define BLK_EOR 0x80
+ #define BLK_ERRORS 0x20
+ #define BLK_RESTART 0x10
++#define BOOT_TIME 2
+ #define BREAK 243
+ #define BRKINT 0000002
+ #define BS0 0000000
+@@ -319,6 +320,7 @@
+ #define DBL_MIN_10_EXP (-307)
+ #define DBL_MIN_EXP (-1021)
+ #define DBL_TRUE_MIN 4.94065645841246544177e-324
++#define DEAD_PROCESS 8
+ #define DECIMAL_DIG 36
+ #define DELAYTIMER_MAX 0x7fffffff
+ #define DELETE ns_uop_delete
+@@ -791,6 +793,7 @@
+ #define EMEMVIOLATION __WASI_ERRNO_MEMVIOLATION
+ #define EMFILE __WASI_ERRNO_MFILE
+ #define EMLINK __WASI_ERRNO_MLINK
++#define EMPTY 0
+ #define EMSGSIZE __WASI_ERRNO_MSGSIZE
+ #define EMULTIHOP __WASI_ERRNO_MULTIHOP
+ #define EM_386 3
+@@ -1462,6 +1465,7 @@
+ #define INET6_ADDRSTRLEN 46
+ #define INET_ADDRSTRLEN 16
+ #define INFINITY 1e5000f
++#define INIT_PROCESS 5
+ #define INLCR 0000100
+ #define INPCK 0000020
+ #define INT16SZ NS_INT16SZ
+@@ -1869,6 +1873,7 @@
+ #define LOCK_SH 1
+ #define LOCK_UN 8
+ #define LOGIN_NAME_MAX 256
++#define LOGIN_PROCESS 6
+ #define LOG_ALERT 1
+ #define LOG_AUTH (4<<3)
+ #define LOG_AUTHPRIV (10<<3)
+@@ -2022,6 +2027,15 @@
+ #define MM_SOFT 2
+ #define MM_UTIL 16
+ #define MM_WARNING 3
++#define MNTOPT_DEFAULTS "defaults"
++#define MNTOPT_NOAUTO "noauto"
++#define MNTOPT_NOSUID "nosuid"
++#define MNTOPT_RO "ro"
++#define MNTOPT_RW "rw"
++#define MNTOPT_SUID "suid"
++#define MNTTYPE_IGNORE "ignore"
++#define MNTTYPE_NFS "nfs"
++#define MNTTYPE_SWAP "swap"
+ #define MODE_ACK 0x04
+ #define MODE_B 2
+ #define MODE_C 3
+@@ -2061,6 +2075,7 @@
+ #define MON_9 0x20022
+ #define MORECTL 1
+ #define MOREDATA 2
++#define MOUNTED "/etc/mtab"
+ #define MSG_ANY 0x02
+ #define MSG_BAND 0x04
+ #define MSG_BATCH 0x40000
+@@ -2129,6 +2144,7 @@
+ #define ND_ROUTER_SOLICIT 133
+ #define NEW_ENV_VALUE 1
+ #define NEW_ENV_VAR 0
++#define NEW_TIME 3
+ #define NGROUPS 32
+ #define NGROUPS_MAX 32
+ #define NI_DGRAM 0x10
+@@ -2365,6 +2381,7 @@
+ #define OLCUC 0000002
+ #define OLD_ENV_VALUE 0
+ #define OLD_ENV_VAR 1
++#define OLD_TIME 4
+ #define ONCE_FLAG_INIT 0
+ #define ONLCR 0000004
+ #define ONLRET 0000040
+@@ -2744,6 +2761,7 @@
+ #define RTLD_NODELETE __WASI_DL_FLAGS_NODELETE
+ #define RTLD_NOLOAD __WASI_DL_FLAGS_NOLOAD
+ #define RTLD_NOW __WASI_DL_FLAGS_NOW
++#define RUN_LVL 1
+ #define RUSAGE_CHILDREN 2
+ #define RUSAGE_SELF 1
+ #define R_386_16 20
+@@ -4939,6 +4957,7 @@
+ #define UIO_MAXIOV 1024
+ #define ULLONG_MAX (2ULL*LLONG_MAX+1)
+ #define ULONG_MAX (2UL*LONG_MAX+1)
++#define USER_PROCESS 7
+ #define USHRT_MAX 0xffff
+ #define UTIME_NOW (-1)
+ #define UTIME_OMIT (-2)
+@@ -5103,6 +5122,7 @@
+ #define _LOCALE_H 
+ #define _MALLOC_H 
+ #define _MATH_H 
++#define _MNTENT_H 
+ #define _MONETARY_H 
+ #define _MQUEUE_H 
+ #define _NETDB_H 
+@@ -5443,6 +5463,7 @@
+ #define _UCHAR_H 
+ #define _UNISTD_H 
+ #define _UTIME_H 
++#define _UTMPX_H 
+ #define _VALUES_H 
+ #define _VA_LIST 
+ #define _WASI_EMULATED_MMAN 1
+@@ -6714,6 +6735,8 @@
+ #define d_fileno d_ino
+ #define direct dirent
+ #define dirent64 dirent
++#define e_exit __e_exit
++#define e_termination __e_termination
+ #define erf(x) __tg_real(erf, (x))
+ #define erfc(x) __tg_real(erfc, (x))
+ #define errno errno
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 01559f6..4beda70 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -606,6 +606,7 @@ acoshf
+ acoshl
+ acosl
+ add_entry
++addmntent
+ alarm
+ aligned_alloc
+ alphasort
+@@ -794,9 +795,12 @@ duplocale
+ ecvt
+ encrypt
+ endgrent
++endmntent
+ endprotoent
+ endpwent
+ endspent
++endutent
++endutxent
+ environ
+ epoll_create
+ epoll_create1
+@@ -1002,6 +1006,8 @@ getif_addrs
+ getitimer
+ getline
+ getloadavg
++getmntent
++getmntent_r
+ getnameinfo
+ getopt
+ getopt_long
+@@ -1039,6 +1045,12 @@ gettext
+ gettid
+ gettimeofday
+ getuid
++getutent
++getutid
++getutline
++getutxent
++getutxid
++getutxline
+ getw
+ getwc
+ getwc_unlocked
+@@ -1051,6 +1063,7 @@ globfree64
+ gmtime
+ gmtime_r
+ h_errno
++hasmntopt
+ hcreate
+ hcreate_r
+ hdestroy
+@@ -1447,6 +1460,8 @@ putgrent
+ putpwent
+ puts
+ putspent
++pututline
++pututxline
+ putw
+ putwc
+ putwc_unlocked
+@@ -1543,6 +1558,7 @@ setkey
+ setlinebuf
+ setlocale
+ setlogmask
++setmntent
+ setpgid
+ setpgrp
+ setprotoent
+@@ -1554,6 +1570,8 @@ setsockopt
+ setspent
+ setstate
+ setuid
++setutent
++setutxent
+ setvbuf
+ shm_open
+ shm_unlink
+@@ -1750,11 +1768,15 @@ ungetwc
+ unlink
+ unlinkat
+ unsetenv
++updwtmp
++updwtmpx
+ uselocale
+ usleep
+ utime
+ utimensat
+ utimes
++utmpname
++utmpxname
+ vasprintf
+ vdprintf
+ versionsort
+diff --git a/expected/wasm32-wasi/include-all.c b/expected/wasm32-wasi/include-all.c
+index 984a5e6..ebce5a6 100644
+--- a/expected/wasm32-wasi/include-all.c
++++ b/expected/wasm32-wasi/include-all.c
+@@ -115,6 +115,7 @@
+ #include <malloc.h>
+ #include <math.h>
+ #include <memory.h>
++#include <mntent.h>
+ #include <monetary.h>
+ #include <mqueue.h>
+ #include <net/if.h>
+@@ -191,6 +192,7 @@
+ #include <uchar.h>
+ #include <unistd.h>
+ #include <utime.h>
++#include <utmpx.h>
+ #include <values.h>
+ #include <wait.h>
+ #include <wasi/api.h>
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 5ee0ac2..95c9b03 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -157,6 +157,7 @@
+ #define BLK_EOR 0x80
+ #define BLK_ERRORS 0x20
+ #define BLK_RESTART 0x10
++#define BOOT_TIME 2
+ #define BREAK 243
+ #define BRKINT 0000002
+ #define BS0 0000000
+@@ -319,6 +320,7 @@
+ #define DBL_MIN_10_EXP (-307)
+ #define DBL_MIN_EXP (-1021)
+ #define DBL_TRUE_MIN 4.94065645841246544177e-324
++#define DEAD_PROCESS 8
+ #define DECIMAL_DIG 36
+ #define DELAYTIMER_MAX 0x7fffffff
+ #define DELETE ns_uop_delete
+@@ -791,6 +793,7 @@
+ #define EMEMVIOLATION __WASI_ERRNO_MEMVIOLATION
+ #define EMFILE __WASI_ERRNO_MFILE
+ #define EMLINK __WASI_ERRNO_MLINK
++#define EMPTY 0
+ #define EMSGSIZE __WASI_ERRNO_MSGSIZE
+ #define EMULTIHOP __WASI_ERRNO_MULTIHOP
+ #define EM_386 3
+@@ -1462,6 +1465,7 @@
+ #define INET6_ADDRSTRLEN 46
+ #define INET_ADDRSTRLEN 16
+ #define INFINITY 1e5000f
++#define INIT_PROCESS 5
+ #define INLCR 0000100
+ #define INPCK 0000020
+ #define INT16SZ NS_INT16SZ
+@@ -1869,6 +1873,7 @@
+ #define LOCK_SH 1
+ #define LOCK_UN 8
+ #define LOGIN_NAME_MAX 256
++#define LOGIN_PROCESS 6
+ #define LOG_ALERT 1
+ #define LOG_AUTH (4<<3)
+ #define LOG_AUTHPRIV (10<<3)
+@@ -2022,6 +2027,15 @@
+ #define MM_SOFT 2
+ #define MM_UTIL 16
+ #define MM_WARNING 3
++#define MNTOPT_DEFAULTS "defaults"
++#define MNTOPT_NOAUTO "noauto"
++#define MNTOPT_NOSUID "nosuid"
++#define MNTOPT_RO "ro"
++#define MNTOPT_RW "rw"
++#define MNTOPT_SUID "suid"
++#define MNTTYPE_IGNORE "ignore"
++#define MNTTYPE_NFS "nfs"
++#define MNTTYPE_SWAP "swap"
+ #define MODE_ACK 0x04
+ #define MODE_B 2
+ #define MODE_C 3
+@@ -2061,6 +2075,7 @@
+ #define MON_9 0x20022
+ #define MORECTL 1
+ #define MOREDATA 2
++#define MOUNTED "/etc/mtab"
+ #define MSG_ANY 0x02
+ #define MSG_BAND 0x04
+ #define MSG_BATCH 0x40000
+@@ -2129,6 +2144,7 @@
+ #define ND_ROUTER_SOLICIT 133
+ #define NEW_ENV_VALUE 1
+ #define NEW_ENV_VAR 0
++#define NEW_TIME 3
+ #define NGROUPS 32
+ #define NGROUPS_MAX 32
+ #define NI_DGRAM 0x10
+@@ -2365,6 +2381,7 @@
+ #define OLCUC 0000002
+ #define OLD_ENV_VALUE 0
+ #define OLD_ENV_VAR 1
++#define OLD_TIME 4
+ #define ONCE_FLAG_INIT 0
+ #define ONLCR 0000004
+ #define ONLRET 0000040
+@@ -2744,6 +2761,7 @@
+ #define RTLD_NODELETE __WASI_DL_FLAGS_NODELETE
+ #define RTLD_NOLOAD __WASI_DL_FLAGS_NOLOAD
+ #define RTLD_NOW __WASI_DL_FLAGS_NOW
++#define RUN_LVL 1
+ #define RUSAGE_CHILDREN 2
+ #define RUSAGE_SELF 1
+ #define R_386_16 20
+@@ -4939,6 +4957,7 @@
+ #define UIO_MAXIOV 1024
+ #define ULLONG_MAX (2ULL*LLONG_MAX+1)
+ #define ULONG_MAX (2UL*LONG_MAX+1)
++#define USER_PROCESS 7
+ #define USHRT_MAX 0xffff
+ #define UTIME_NOW (-1)
+ #define UTIME_OMIT (-2)
+@@ -5103,6 +5122,7 @@
+ #define _LOCALE_H 
+ #define _MALLOC_H 
+ #define _MATH_H 
++#define _MNTENT_H 
+ #define _MONETARY_H 
+ #define _MQUEUE_H 
+ #define _NETDB_H 
+@@ -5443,6 +5463,7 @@
+ #define _UCHAR_H 
+ #define _UNISTD_H 
+ #define _UTIME_H 
++#define _UTMPX_H 
+ #define _VALUES_H 
+ #define _VA_LIST 
+ #define _WASI_EMULATED_MMAN 1
+@@ -6710,6 +6731,8 @@
+ #define d_fileno d_ino
+ #define direct dirent
+ #define dirent64 dirent
++#define e_exit __e_exit
++#define e_termination __e_termination
+ #define erf(x) __tg_real(erf, (x))
+ #define erfc(x) __tg_real(erfc, (x))
+ #define errno errno
+diff --git a/test/wasix/c_mntent_utmpx/CMakeLists.txt b/test/wasix/c_mntent_utmpx/CMakeLists.txt
+new file mode 100644
+index 0000000..c3ea135
+--- /dev/null
++++ b/test/wasix/c_mntent_utmpx/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_mntent_utmpx)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_mntent_utmpx/main.c b/test/wasix/c_mntent_utmpx/main.c
+new file mode 100644
+index 0000000..a902ff3
+--- /dev/null
++++ b/test/wasix/c_mntent_utmpx/main.c
+@@ -0,0 +1,55 @@
++// The mount table functions parse a mount table file; the login records
++// are empty, as in musl.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <mntent.h>
++#include <stdio.h>
++#include <string.h>
++#include <utmpx.h>
++
++int main(void)
++{
++    FILE *w = fopen("/work/mtab", "w");
++    if (!w) {
++        printf("fopen: %s\n", strerror(errno));
++        return 1;
++    }
++    fputs("proc /proc proc rw,nosuid 0 0\n/dev/sda1 / ext4 rw,relatime 1 2\n", w);
++    fclose(w);
++
++    FILE *f = setmntent("/work/mtab", "r");
++    if (!f) {
++        printf("setmntent: %s\n", strerror(errno));
++        return 1;
++    }
++    struct mntent *m = getmntent(f);
++    if (!m || strcmp(m->mnt_dir, "/proc") || strcmp(m->mnt_type, "proc") || !hasmntopt(m, "nosuid")) {
++        printf("first entry wrong\n");
++        return 1;
++    }
++    struct mntent ent;
++    char buf[256];
++    m = getmntent_r(f, &ent, buf, sizeof buf);
++    if (!m || strcmp(m->mnt_fsname, "/dev/sda1") || m->mnt_freq != 1 || m->mnt_passno != 2) {
++        printf("second entry wrong\n");
++        return 1;
++    }
++    if (getmntent(f) != NULL) {
++        printf("a third entry\n");
++        return 1;
++    }
++    endmntent(f);
++    if (setmntent("/work/missing", "r") != NULL || errno != ENOENT) {
++        printf("setmntent on a missing file: errno %d\n", errno);
++        return 1;
++    }
++
++    setutxent();
++    if (getutxent() != NULL) {
++        printf("getutxent returned a record\n");
++        return 1;
++    }
++    endutxent();
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_mntent_utmpx/test.sh b/test/wasix/c_mntent_utmpx/test.sh
+new file mode 100755
+index 0000000..d0dcc9a
+--- /dev/null
++++ b/test/wasix/c_mntent_utmpx/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_mntent_utmpx test passed"

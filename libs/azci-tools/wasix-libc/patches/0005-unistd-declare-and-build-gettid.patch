@@ -1,0 +1,169 @@
+From 02223f5ff58c9af406db8c9137e05e76739058ff Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:01:40 +0100
+Subject: [PATCH 05/10] unistd: declare and build gettid
+
+gettid was hidden from unistd.h and not built, although every thread
+already has a unique id in its pthread structure: the host thread id for
+spawned threads, and 0x3fffffff for the main thread.
+
+Build musl's gettid, which returns that id. Unlike Linux, the main
+thread's id is not the process id.
+---
+ Makefile                                      |  1 +
+ Makefile-eh                                   |  1 +
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  1 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  1 +
+ expected/wasm32-wasi/defined-symbols.txt      |  1 +
+ libc-top-half/musl/include/unistd.h           |  2 +-
+ test/wasix/c_gettid/CMakeLists.txt            |  4 ++
+ test/wasix/c_gettid/main.c                    | 37 +++++++++++++++++++
+ test/wasix/c_gettid/test.sh                   | 10 +++++
+ 9 files changed, 57 insertions(+), 1 deletion(-)
+ create mode 100644 test/wasix/c_gettid/CMakeLists.txt
+ create mode 100644 test/wasix/c_gettid/main.c
+ create mode 100755 test/wasix/c_gettid/test.sh
+
+diff --git a/Makefile b/Makefile
+index 7d3a313..fc194dd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -208,6 +208,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         unistd/fchownat.c \
+         unistd/lchown.c \
+         linux/wait3.c \
++        linux/gettid.c \
+         linux/wait4.c \
+         sched/affinity.c \
+         sched/sched_cpucount.c \
+diff --git a/Makefile-eh b/Makefile-eh
+index 0f10747..d883253 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -216,6 +216,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         unistd/fchownat.c \
+         unistd/lchown.c \
+         linux/wait3.c \
++        linux/gettid.c \
+         linux/wait4.c \
+         sched/affinity.c \
+         sched/sched_cpucount.c \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index f4abd4c..ad6a9ad 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -1030,6 +1030,7 @@ getspnam
+ getspnam_r
+ getsubopt
+ gettext
++gettid
+ gettimeofday
+ getuid
+ getw
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index a651d79..96d299a 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -1038,6 +1038,7 @@ getspnam
+ getspnam_r
+ getsubopt
+ gettext
++gettid
+ gettimeofday
+ getuid
+ getw
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 0efaf48..6481b4a 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -1035,6 +1035,7 @@ getspnam
+ getspnam_r
+ getsubopt
+ gettext
++gettid
+ gettimeofday
+ getuid
+ getw
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index 95a3ee7..c6bbc6a 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -286,8 +286,8 @@ int syncfs(int);
+ int euidaccess(const char *, int);
+ int eaccess(const char *, int);
+ ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
+-pid_t gettid(void);
+ #endif
++pid_t gettid(void);
+ #endif
+ 
+ #if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+diff --git a/test/wasix/c_gettid/CMakeLists.txt b/test/wasix/c_gettid/CMakeLists.txt
+new file mode 100644
+index 0000000..7d6605f
+--- /dev/null
++++ b/test/wasix/c_gettid/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_gettid)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_gettid/main.c b/test/wasix/c_gettid/main.c
+new file mode 100644
+index 0000000..d25f416
+--- /dev/null
++++ b/test/wasix/c_gettid/main.c
+@@ -0,0 +1,37 @@
++// gettid() gives each thread its own positive id, the same on every call.
++#define _GNU_SOURCE
++#include <pthread.h>
++#include <stdio.h>
++#include <unistd.h>
++
++static void *thread(void *arg)
++{
++    pid_t *out = arg;
++    out[0] = gettid();
++    out[1] = gettid();
++    return NULL;
++}
++
++int main(void)
++{
++    pid_t main_tid = gettid();
++    pid_t a[2], b[2];
++    pthread_t ta, tb;
++    if (main_tid <= 0 || gettid() != main_tid) {
++        printf("main thread: gettid %d\n", (int)main_tid);
++        return 1;
++    }
++    if (pthread_create(&ta, NULL, thread, a) || pthread_create(&tb, NULL, thread, b)) {
++        printf("pthread_create failed\n");
++        return 1;
++    }
++    pthread_join(ta, NULL);
++    pthread_join(tb, NULL);
++    if (a[0] <= 0 || b[0] <= 0 || a[0] != a[1] || b[0] != b[1] ||
++        a[0] == b[0] || a[0] == main_tid || b[0] == main_tid) {
++        printf("ids: main %d, a %d/%d, b %d/%d\n", (int)main_tid, (int)a[0], (int)a[1], (int)b[0], (int)b[1]);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_gettid/test.sh b/test/wasix/c_gettid/test.sh
+new file mode 100755
+index 0000000..3b03ac8
+--- /dev/null
++++ b/test/wasix/c_gettid/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_gettid test passed"

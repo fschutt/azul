@@ -1,0 +1,563 @@
+From 00ad801d5845fcf0e17c6da2c9ba47a6240e5518 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:04:02 +0100
+Subject: [PATCH 07/10] mman: add mprotect, madvise, posix_madvise and mincore
+
+sys/mman.h declared these four, but no library defined them, so programs
+that use them did not link (issue #137). HotSpot and LLVM carry local
+replacements.
+
+Add them to libwasi-emulated-mman, each in its own object. They treat all
+linear memory below its current size as mapped, except pages the mmap
+emulation holds in its free pool, which are unmapped (ENOMEM). They ask
+mman.c through a weak hidden hook, so a program with its own mmap does not
+pull mman.c in through them.
+
+- mprotect grants requests that keep memory accessible, as mmap does, and
+  fails PROT_NONE and PROT_EXEC with ENOTSUP. It also refuses write access
+  to a shared file mapping made without it, whose writes would be lost.
+- madvise ignores performance advice; MADV_DONTNEED zero-fills anonymous
+  memory and fails on file pages, which cannot be read in again.
+- posix_madvise checks the advice and ignores it.
+- mincore reports every mapped page as resident.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  5 ++
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  5 ++
+ expected/wasm32-wasi/defined-symbols.txt      |  5 ++
+ libc-bottom-half/mman/madvise.c               | 55 +++++++++++++
+ libc-bottom-half/mman/mincore.c               | 26 ++++++
+ libc-bottom-half/mman/mman.c                  | 30 +++++++
+ libc-bottom-half/mman/mman_range.h            | 47 +++++++++++
+ libc-bottom-half/mman/mprotect.c              | 36 +++++++++
+ libc-bottom-half/mman/posix_madvise.c         | 31 +++++++
+ .../c_mman_protect_advise/CMakeLists.txt      |  6 ++
+ test/wasix/c_mman_protect_advise/main.c       | 80 +++++++++++++++++++
+ test/wasix/c_mman_protect_advise/test.sh      | 12 +++
+ 12 files changed, 338 insertions(+)
+ create mode 100644 libc-bottom-half/mman/madvise.c
+ create mode 100644 libc-bottom-half/mman/mincore.c
+ create mode 100644 libc-bottom-half/mman/mman_range.h
+ create mode 100644 libc-bottom-half/mman/mprotect.c
+ create mode 100644 libc-bottom-half/mman/posix_madvise.c
+ create mode 100644 test/wasix/c_mman_protect_advise/CMakeLists.txt
+ create mode 100644 test/wasix/c_mman_protect_advise/main.c
+ create mode 100755 test/wasix/c_mman_protect_advise/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index ad6a9ad..caae937 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -540,6 +540,7 @@ __wasilibc_link_newat
+ __wasilibc_link_oldat
+ __wasilibc_longjmp
+ __wasilibc_maybe_reinitialize_environ_eagerly
++__wasilibc_mman_query
+ __wasilibc_nocwd___wasilibc_rmdirat
+ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+@@ -1195,6 +1196,7 @@ lroundl
+ lsearch
+ lseek
+ lstat
++madvise
+ malloc
+ malloc_usable_size
+ mblen
+@@ -1216,6 +1218,7 @@ memmove
+ mempcpy
+ memrchr
+ memset
++mincore
+ mkdir
+ mkdirat
+ mkdtemp
+@@ -1233,6 +1236,7 @@ mmap
+ modf
+ modff
+ modfl
++mprotect
+ mrand48
+ msync
+ mtx_destroy
+@@ -1286,6 +1290,7 @@ popen
+ posix_close
+ posix_fadvise
+ posix_fallocate
++posix_madvise
+ posix_memalign
+ posix_spawn
+ posix_spawn_file_actions_addchdir_np
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 96d299a..78b4d3d 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -543,6 +543,7 @@ __wasilibc_link_newat
+ __wasilibc_link_oldat
+ __wasilibc_longjmp
+ __wasilibc_maybe_reinitialize_environ_eagerly
++__wasilibc_mman_query
+ __wasilibc_nocwd___wasilibc_rmdirat
+ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+@@ -1203,6 +1204,7 @@ lroundl
+ lsearch
+ lseek
+ lstat
++madvise
+ malloc
+ malloc_usable_size
+ mblen
+@@ -1224,6 +1226,7 @@ memmove
+ mempcpy
+ memrchr
+ memset
++mincore
+ mkdir
+ mkdirat
+ mkdtemp
+@@ -1241,6 +1244,7 @@ mmap
+ modf
+ modff
+ modfl
++mprotect
+ mrand48
+ msync
+ mtx_destroy
+@@ -1294,6 +1298,7 @@ popen
+ posix_close
+ posix_fadvise
+ posix_fallocate
++posix_madvise
+ posix_memalign
+ posix_spawn
+ posix_spawn_file_actions_addchdir_np
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 6481b4a..01559f6 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -541,6 +541,7 @@ __wasilibc_link_newat
+ __wasilibc_link_oldat
+ __wasilibc_longjmp
+ __wasilibc_maybe_reinitialize_environ_eagerly
++__wasilibc_mman_query
+ __wasilibc_nocwd___wasilibc_rmdirat
+ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+@@ -1201,6 +1202,7 @@ lroundl
+ lsearch
+ lseek
+ lstat
++madvise
+ malloc
+ malloc_usable_size
+ mblen
+@@ -1222,6 +1224,7 @@ memmove
+ mempcpy
+ memrchr
+ memset
++mincore
+ mkdir
+ mkdirat
+ mkdtemp
+@@ -1239,6 +1242,7 @@ mmap
+ modf
+ modff
+ modfl
++mprotect
+ mrand48
+ msync
+ mtx_destroy
+@@ -1292,6 +1296,7 @@ popen
+ posix_close
+ posix_fadvise
+ posix_fallocate
++posix_madvise
+ posix_memalign
+ posix_spawn
+ posix_spawn_file_actions_addchdir_np
+diff --git a/libc-bottom-half/mman/madvise.c b/libc-bottom-half/mman/madvise.c
+new file mode 100644
+index 0000000..3be4418
+--- /dev/null
++++ b/libc-bottom-half/mman/madvise.c
+@@ -0,0 +1,55 @@
++// madvise for the mmap emulation. Advice that only affects performance is
++// accepted and ignored. MADV_DONTNEED zero-fills anonymous memory, as Linux
++// does for private anonymous mappings; file-backed pages would have to be
++// read from the file again, which the emulation cannot do, so that fails.
++
++#define _GNU_SOURCE
++#ifdef __wasilibc_unmodified_upstream
++#define _WASI_EMULATED_MMAN
++#else
++#define _WASI_EMULATED_MMAN 1
++#endif
++#include <errno.h>
++#include <string.h>
++#include <sys/mman.h>
++
++#include "mman_range.h"
++
++int madvise(void *addr, size_t len, int advice) {
++    uintptr_t start, end;
++    int flags;
++    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    switch (advice) {
++    case MADV_NORMAL:
++    case MADV_RANDOM:
++    case MADV_SEQUENTIAL:
++    case MADV_WILLNEED:
++    case MADV_FREE:
++    case MADV_DONTFORK:
++    case MADV_DOFORK:
++    case MADV_MERGEABLE:
++    case MADV_UNMERGEABLE:
++    case MADV_HUGEPAGE:
++    case MADV_NOHUGEPAGE:
++    case MADV_DONTDUMP:
++    case MADV_DODUMP:
++    case MADV_KEEPONFORK:
++    case MADV_COLD:
++    case MADV_PAGEOUT:
++        return 0;
++    case MADV_DONTNEED:
++        if ((flags & __WASILIBC_MMAN_FILE) != 0) {
++            errno = EINVAL;
++            return -1;
++        }
++        memset((void *)start, 0, end - start);
++        return 0;
++    default:
++        errno = EINVAL;
++        return -1;
++    }
++}
+diff --git a/libc-bottom-half/mman/mincore.c b/libc-bottom-half/mman/mincore.c
+new file mode 100644
+index 0000000..4fee2f8
+--- /dev/null
++++ b/libc-bottom-half/mman/mincore.c
+@@ -0,0 +1,26 @@
++// mincore for the mmap emulation. Linear memory is never paged out from
++// the program's point of view, so every mapped page is resident.
++
++#define _GNU_SOURCE
++#ifdef __wasilibc_unmodified_upstream
++#define _WASI_EMULATED_MMAN
++#else
++#define _WASI_EMULATED_MMAN 1
++#endif
++#include <errno.h>
++#include <string.h>
++#include <sys/mman.h>
++
++#include "mman_range.h"
++
++int mincore(void *addr, size_t len, unsigned char *vec) {
++    uintptr_t start, end;
++    int flags;
++    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    memset(vec, 1, (end - start) / PAGESIZE);
++    return 0;
++}
+diff --git a/libc-bottom-half/mman/mman.c b/libc-bottom-half/mman/mman.c
+index 5c436eb..a03e305 100644
+--- a/libc-bottom-half/mman/mman.c
++++ b/libc-bottom-half/mman/mman.c
+@@ -39,6 +39,9 @@
+ 
+ #include <__macro_PAGESIZE.h>
+ 
++#define __WASILIBC_MMAN_QUERY_DEFINITION
++#include "mman_range.h"
++
+ #define PAGE ((size_t)PAGESIZE)
+ 
+ // A shared-writable file mapping keeps a duplicated file descriptor for
+@@ -517,3 +520,30 @@ int msync(void *addr, size_t length, int flags) {
+     pthread_mutex_unlock(&mman_lock);
+     return result;
+ }
++
++// Used by mprotect, madvise, posix_madvise and mincore, which live in
++// objects of their own and reference this weakly, so that a program with
++// its own mmap does not pull this file in through them.
++//
++// Fails if [start, end) holds pages of the free pool (unmapped). Otherwise
++// sets in *flags whether the range holds file-backed pages, and whether it
++// holds MAP_SHARED file pages whose writes would never reach the file.
++__attribute__((__visibility__("hidden")))
++int __wasilibc_mman_query(uintptr_t start, uintptr_t end, int *flags) {
++    int result = 0;
++    pthread_mutex_lock(&mman_lock);
++    for (size_t i = first_overlap(start); i < nregs && regs[i].base < end; i++) {
++        const struct region *r = &regs[i];
++        if (r->kind == R_FREE) {
++            result = -1;
++            break;
++        }
++        if (r->kind == R_FILE) {
++            *flags |= __WASILIBC_MMAN_FILE;
++            if ((r->flags & MAP_SHARED) != 0 && !r->fref)
++                *flags |= __WASILIBC_MMAN_SHARED_NO_WRITEBACK;
++        }
++    }
++    pthread_mutex_unlock(&mman_lock);
++    return result;
++}
+diff --git a/libc-bottom-half/mman/mman_range.h b/libc-bottom-half/mman/mman_range.h
+new file mode 100644
+index 0000000..0f81751
+--- /dev/null
++++ b/libc-bottom-half/mman/mman_range.h
+@@ -0,0 +1,47 @@
++// Range checks shared by mprotect, madvise, posix_madvise and mincore.
++//
++// Without an MMU every byte of linear memory below its current size is
++// mapped readable and writable. Pages that the mmap emulation in mman.c has
++// taken back into its free pool count as unmapped, as they would be after
++// munmap on any system.
++
++#ifndef __wasilibc_mman_range_h
++#define __wasilibc_mman_range_h
++
++#include <errno.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include <__macro_PAGESIZE.h>
++
++#define __WASILIBC_MMAN_FILE 1
++#define __WASILIBC_MMAN_SHARED_NO_WRITEBACK 2
++
++#ifndef __WASILIBC_MMAN_QUERY_DEFINITION
++// Defined in mman.c. Weak, so that these functions do not link mman.c in.
++__attribute__((__weak__, __visibility__("hidden")))
++int __wasilibc_mman_query(uintptr_t start, uintptr_t end, int *flags);
++
++// Returns 0 or an errno value; on success [*start, *end) is the range
++// rounded up to whole pages and *flags describes it.
++static inline int __wasilibc_mman_range(void *addr, size_t len,
++                                        uintptr_t *start, uintptr_t *end,
++                                        int *flags) {
++    uintptr_t s = (uintptr_t)addr;
++    if ((s & (PAGESIZE - 1)) != 0)
++        return EINVAL;
++    uint64_t e = (uint64_t)s + (((uint64_t)len + PAGESIZE - 1) & ~(uint64_t)(PAGESIZE - 1));
++    uint64_t mem = (uint64_t)__builtin_wasm_memory_size(0) * 65536;
++    if (e > mem || e > UINTPTR_MAX)
++        return ENOMEM;
++    *start = s;
++    *end = (uintptr_t)e;
++    *flags = 0;
++    if (s != *end && __wasilibc_mman_query &&
++        __wasilibc_mman_query(s, *end, flags) != 0)
++        return ENOMEM;
++    return 0;
++}
++#endif
++
++#endif
+diff --git a/libc-bottom-half/mman/mprotect.c b/libc-bottom-half/mman/mprotect.c
+new file mode 100644
+index 0000000..31edfb5
+--- /dev/null
++++ b/libc-bottom-half/mman/mprotect.c
+@@ -0,0 +1,36 @@
++// mprotect for the mmap emulation. There is no MMU, so memory stays
++// readable and writable whatever is asked. A request that keeps memory
++// accessible is granted, as mmap grants it; PROT_NONE and PROT_EXEC cannot
++// be honoured and fail with ENOTSUP, as POSIX allows.
++
++#ifdef __wasilibc_unmodified_upstream
++#define _WASI_EMULATED_MMAN
++#else
++#define _WASI_EMULATED_MMAN 1
++#endif
++#include <errno.h>
++#include <sys/mman.h>
++
++#include "mman_range.h"
++
++int mprotect(void *addr, size_t len, int prot) {
++    uintptr_t start, end;
++    int flags;
++    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    if (error != 0) {
++        errno = error;
++        return -1;
++    }
++    if (prot == PROT_NONE || (prot & ~(PROT_READ | PROT_WRITE)) != 0) {
++        errno = ENOTSUP;
++        return -1;
++    }
++    // A shared file mapping made without PROT_WRITE keeps no descriptor to
++    // write back through, so writes would silently never reach the file.
++    if ((prot & PROT_WRITE) != 0 &&
++        (flags & __WASILIBC_MMAN_SHARED_NO_WRITEBACK) != 0) {
++        errno = ENOTSUP;
++        return -1;
++    }
++    return 0;
++}
+diff --git a/libc-bottom-half/mman/posix_madvise.c b/libc-bottom-half/mman/posix_madvise.c
+new file mode 100644
+index 0000000..ee6bb98
+--- /dev/null
++++ b/libc-bottom-half/mman/posix_madvise.c
+@@ -0,0 +1,31 @@
++// posix_madvise for the mmap emulation. All POSIX advice only affects
++// performance (POSIX_MADV_DONTNEED included, unlike MADV_DONTNEED), so it is
++// checked and ignored.
++
++#ifdef __wasilibc_unmodified_upstream
++#define _WASI_EMULATED_MMAN
++#else
++#define _WASI_EMULATED_MMAN 1
++#endif
++#include <errno.h>
++#include <sys/mman.h>
++
++#include "mman_range.h"
++
++int posix_madvise(void *addr, size_t len, int advice) {
++    uintptr_t start, end;
++    int flags;
++    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    if (error != 0)
++        return error;
++    switch (advice) {
++    case POSIX_MADV_NORMAL:
++    case POSIX_MADV_RANDOM:
++    case POSIX_MADV_SEQUENTIAL:
++    case POSIX_MADV_WILLNEED:
++    case POSIX_MADV_DONTNEED:
++        return 0;
++    default:
++        return EINVAL;
++    }
++}
+diff --git a/test/wasix/c_mman_protect_advise/CMakeLists.txt b/test/wasix/c_mman_protect_advise/CMakeLists.txt
+new file mode 100644
+index 0000000..7489ac8
+--- /dev/null
++++ b/test/wasix/c_mman_protect_advise/CMakeLists.txt
+@@ -0,0 +1,6 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_mman_protect_advise)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_MMAN)
++target_link_libraries(main wasi-emulated-mman)
+diff --git a/test/wasix/c_mman_protect_advise/main.c b/test/wasix/c_mman_protect_advise/main.c
+new file mode 100644
+index 0000000..f3d0a4e
+--- /dev/null
++++ b/test/wasix/c_mman_protect_advise/main.c
+@@ -0,0 +1,80 @@
++// mprotect, madvise, posix_madvise and mincore on the mmap emulation.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++#define CHECK(cond)                                                      \
++    do {                                                                 \
++        if (!(cond)) {                                                   \
++            printf("line %d: %s (errno %d)\n", __LINE__, #cond, errno);  \
++            return 1;                                                    \
++        }                                                                \
++    } while (0)
++
++int main(void)
++{
++    size_t page = (size_t)sysconf(_SC_PAGESIZE);
++    unsigned char *p = mmap(NULL, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    CHECK(p != MAP_FAILED);
++    memset(p, 0xab, 3 * page);
++
++    // mprotect: accessible requests succeed, the rest fail loudly.
++    CHECK(mprotect(p, 3 * page, PROT_READ | PROT_WRITE) == 0);
++    CHECK(mprotect(p, page, PROT_READ) == 0);
++    CHECK(mprotect(p, 0, PROT_READ | PROT_WRITE) == 0);
++    errno = 0;
++    CHECK(mprotect(p, page, PROT_NONE) == -1 && errno == ENOTSUP);
++    errno = 0;
++    CHECK(mprotect(p, page, PROT_READ | PROT_EXEC) == -1 && errno == ENOTSUP);
++    errno = 0;
++    CHECK(mprotect(p + 1, page, PROT_READ | PROT_WRITE) == -1 && errno == EINVAL);
++    uint64_t mem = (uint64_t)__builtin_wasm_memory_size(0) * 65536;
++    if (mem + page <= UINTPTR_MAX) {
++        errno = 0;
++        CHECK(mprotect((void *)(uintptr_t)mem, page, PROT_READ | PROT_WRITE) == -1 && errno == ENOMEM);
++    }
++
++    // madvise: MADV_DONTNEED zero-fills, other advice is ignored.
++    CHECK(madvise(p, page, MADV_DONTNEED) == 0);
++    CHECK(p[0] == 0 && p[page - 1] == 0 && p[page] == 0xab);
++    CHECK(madvise(p, 3 * page, MADV_WILLNEED) == 0);
++    CHECK(p[page] == 0xab);
++    errno = 0;
++    CHECK(madvise(p, page, 12345) == -1 && errno == EINVAL);
++    CHECK(posix_madvise(p, page, POSIX_MADV_SEQUENTIAL) == 0);
++    CHECK(posix_madvise(p, page, POSIX_MADV_DONTNEED) == 0);
++    CHECK(p[page] == 0xab);
++    CHECK(posix_madvise(p, page, 99) == EINVAL);
++
++    // mincore: every mapped page is resident; an unmapped page is ENOMEM.
++    unsigned char vec[3] = {0, 0, 0};
++    CHECK(mincore(p, 3 * page, vec) == 0);
++    CHECK(vec[0] == 1 && vec[1] == 1 && vec[2] == 1);
++    CHECK(munmap(p + page, page) == 0);
++    errno = 0;
++    CHECK(mincore(p, 3 * page, vec) == -1 && errno == ENOMEM);
++    CHECK(munmap(p, 3 * page) == 0);
++
++    // A shared file mapping made read-only cannot be made writable: its
++    // writes would never reach the file.
++    int fd = open("/work/m.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
++    CHECK(fd >= 0);
++    CHECK(ftruncate(fd, (off_t)page) == 0);
++    unsigned char *f = mmap(NULL, page, PROT_READ, MAP_SHARED, fd, 0);
++    CHECK(f != MAP_FAILED);
++    CHECK(mprotect(f, page, PROT_READ) == 0);
++    errno = 0;
++    CHECK(mprotect(f, page, PROT_READ | PROT_WRITE) == -1 && errno == ENOTSUP);
++    errno = 0;
++    CHECK(madvise(f, page, MADV_DONTNEED) == -1 && errno == EINVAL);
++    CHECK(munmap(f, page) == 0);
++    close(fd);
++
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_mman_protect_advise/test.sh b/test/wasix/c_mman_protect_advise/test.sh
+new file mode 100755
+index 0000000..d35a824
+--- /dev/null
++++ b/test/wasix/c_mman_protect_advise/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_mman_protect_advise test passed"

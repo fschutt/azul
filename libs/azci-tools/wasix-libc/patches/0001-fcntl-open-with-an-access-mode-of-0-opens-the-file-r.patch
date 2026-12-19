@@ -1,0 +1,123 @@
+From e33728bf840cb02ef037cf618e805d7f09931ad0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:00:08 +0100
+Subject: [PATCH 01/10] fcntl: open with an access mode of 0 opens the file
+ read-only
+
+O_RDONLY is a bit of its own in WASIX (0x4000000), so open(path, 0) and
+openat(fd, path, O_CLOEXEC), which mean read-only on every POSIX system,
+failed with EINVAL. Programs and language runtimes that pass the Linux
+value 0 (HotSpot's os::open, for one) could not read files.
+
+Treat an access mode of 0 as O_RDONLY in __wasilibc_nocwd_openat_nomode,
+which every open path goes through. The O_* values do not change.
+---
+ .../cloudlibc/src/libc/fcntl/openat.c         |  7 +++
+ test/wasix/c_open_accmode_zero/CMakeLists.txt |  4 ++
+ test/wasix/c_open_accmode_zero/main.c         | 48 +++++++++++++++++++
+ test/wasix/c_open_accmode_zero/test.sh        | 12 +++++
+ 4 files changed, 71 insertions(+)
+ create mode 100644 test/wasix/c_open_accmode_zero/CMakeLists.txt
+ create mode 100644 test/wasix/c_open_accmode_zero/main.c
+ create mode 100755 test/wasix/c_open_accmode_zero/test.sh
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c b/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c
+index 8e469c6..73a5e78 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c
+@@ -23,6 +23,13 @@ static_assert(O_TRUNC >> 12 == __WASI_OFLAGS_TRUNC, "Value mismatch");
+ static_assert(O_CLOEXEC >> 30 == __WASI_FDFLAGSEXT_CLOEXEC, "Value mismatch");
+ 
+ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
++  // In POSIX ABIs O_RDONLY is 0, so programs (and other languages' runtimes
++  // that hard-code the Linux value) pass an access mode of 0 to mean
++  // read-only. Here O_RDONLY is a bit of its own and 0 names no access mode
++  // at all, so treat it as O_RDONLY instead of failing with EINVAL.
++  if ((oflag & O_ACCMODE) == 0)
++    oflag |= O_RDONLY;
++
+   // Compute rights corresponding with the access modes provided.
+   // Attempt to obtain all rights, except the ones that contradict the
+   // access mode provided to openat().
+diff --git a/test/wasix/c_open_accmode_zero/CMakeLists.txt b/test/wasix/c_open_accmode_zero/CMakeLists.txt
+new file mode 100644
+index 0000000..e30d549
+--- /dev/null
++++ b/test/wasix/c_open_accmode_zero/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_open_accmode_zero)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_open_accmode_zero/main.c b/test/wasix/c_open_accmode_zero/main.c
+new file mode 100644
+index 0000000..20631ae
+--- /dev/null
++++ b/test/wasix/c_open_accmode_zero/main.c
+@@ -0,0 +1,48 @@
++// open() and openat() with an access mode of 0 must open the file read-only,
++// as on every POSIX system where O_RDONLY is 0.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int read_hello(int fd, const char *what)
++{
++    char buf[8] = {0};
++    if (fd < 0) {
++        printf("%s: open failed: %s\n", what, strerror(errno));
++        return 1;
++    }
++    ssize_t n = read(fd, buf, sizeof buf);
++    if (n != 5 || memcmp(buf, "hello", 5) != 0) {
++        printf("%s: read returned %zd: %s\n", what, n, strerror(errno));
++        return 1;
++    }
++    close(fd);
++    return 0;
++}
++
++int main(void)
++{
++    int w = open("/work/f.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (w < 0 || write(w, "hello", 5) != 5) {
++        printf("create: %s\n", strerror(errno));
++        return 1;
++    }
++    close(w);
++
++    if (read_hello(open("/work/f.txt", 0), "open(path, 0)"))
++        return 1;
++
++    int dir = open("/work", O_RDONLY | O_DIRECTORY);
++    if (dir < 0) {
++        printf("open dir: %s\n", strerror(errno));
++        return 1;
++    }
++    if (read_hello(openat(dir, "f.txt", O_CLOEXEC), "openat(dir, path, O_CLOEXEC)"))
++        return 1;
++    close(dir);
++
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_open_accmode_zero/test.sh b/test/wasix/c_open_accmode_zero/test.sh
+new file mode 100755
+index 0000000..8ecb2c4
+--- /dev/null
++++ b/test/wasix/c_open_accmode_zero/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_open_accmode_zero test passed"

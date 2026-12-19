@@ -1,0 +1,219 @@
+From 3035f7dced35f70c28eb198c789578b8407299a5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:01:25 +0100
+Subject: [PATCH 04/10] stdlib: add getloadavg, read from /proc/loadavg
+
+getloadavg was neither declared nor built, so ninja (util.cc) and make
+(-l) did not compile against wasix-libc.
+
+WASIX has no sysinfo(). Read /proc/loadavg when the runtime provides one
+and return -1 otherwise, which is what getloadavg returns on any system
+where the load average cannot be obtained. Callers such as ninja already
+treat -1 as unknown.
+---
+ Makefile                                      |  1 +
+ Makefile-eh                                   |  1 +
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  1 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  1 +
+ expected/wasm32-wasi/defined-symbols.txt      |  1 +
+ libc-top-half/musl/include/stdlib.h           |  2 +-
+ libc-top-half/musl/src/legacy/getloadavg.c    | 32 +++++++++++++++++++
+ test/wasix/c_getloadavg/CMakeLists.txt        |  4 +++
+ test/wasix/c_getloadavg/main.c                | 29 +++++++++++++++++
+ test/wasix/c_getloadavg/test.sh               | 22 +++++++++++++
+ 10 files changed, 93 insertions(+), 1 deletion(-)
+ create mode 100644 test/wasix/c_getloadavg/CMakeLists.txt
+ create mode 100644 test/wasix/c_getloadavg/main.c
+ create mode 100755 test/wasix/c_getloadavg/test.sh
+
+diff --git a/Makefile b/Makefile
+index e5cbb1f..7d3a313 100644
+--- a/Makefile
++++ b/Makefile
+@@ -221,6 +221,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         ldso/dlsym.c \
+         stat/futimesat.c \
+         legacy/getpagesize.c \
++        legacy/getloadavg.c \
+         legacy/getpass.c \
+         thread/thrd_sleep.c \
+         wasix/call_dynamic.c \
+diff --git a/Makefile-eh b/Makefile-eh
+index 3d55759..0f10747 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -224,6 +224,7 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         linux/setgroups.c \
+         stat/futimesat.c \
+         legacy/getpagesize.c \
++        legacy/getloadavg.c \
+         legacy/getpass.c \
+         thread/thrd_sleep.c \
+         wasix/call_dynamic.c \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index 50dd5fc..f4abd4c 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -995,6 +995,7 @@ gethostname
+ getif_addrs
+ getitimer
+ getline
++getloadavg
+ getnameinfo
+ getopt
+ getopt_long
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 61cf8ac..a651d79 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -1003,6 +1003,7 @@ gethostname
+ getif_addrs
+ getitimer
+ getline
++getloadavg
+ getnameinfo
+ getopt
+ getopt_long
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index d8d780a..0efaf48 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -1000,6 +1000,7 @@ gethostname
+ getif_addrs
+ getitimer
+ getline
++getloadavg
+ getnameinfo
+ getopt
+ getopt_long
+diff --git a/libc-top-half/musl/include/stdlib.h b/libc-top-half/musl/include/stdlib.h
+index eb7db4a..fa42273 100644
+--- a/libc-top-half/musl/include/stdlib.h
++++ b/libc-top-half/musl/include/stdlib.h
+@@ -163,8 +163,8 @@ int mkostemps (char *, int, int);
+ #ifdef __wasilibc_unmodified_upstream /* WASI libc doesn't build the legacy functions */
+ void *valloc (size_t);
+ void *memalign(size_t, size_t);
+-int getloadavg(double *, int);
+ #endif
++int getloadavg(double *, int);
+ int clearenv(void);
+ #ifdef __wasilibc_unmodified_upstream /* WASI has no wait */
+ #define WCOREDUMP(s) ((s) & 0x80)
+diff --git a/libc-top-half/musl/src/legacy/getloadavg.c b/libc-top-half/musl/src/legacy/getloadavg.c
+index ff06de0..7e38bbf 100644
+--- a/libc-top-half/musl/src/legacy/getloadavg.c
++++ b/libc-top-half/musl/src/legacy/getloadavg.c
+@@ -1,3 +1,4 @@
++#ifdef __wasilibc_unmodified_upstream
+ #define _GNU_SOURCE
+ #include <stdlib.h>
+ #include <sys/sysinfo.h>
+@@ -12,3 +13,34 @@ int getloadavg(double *a, int n)
+ 		a[i] = 1.0/(1<<SI_LOAD_SHIFT) * si.loads[i];
+ 	return n;
+ }
++#else
++#include <fcntl.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++/*
++ * WASIX has no sysinfo(). Read /proc/loadavg if the runtime provides one;
++ * otherwise the load average cannot be obtained, and getloadavg returns -1
++ * as it does on other systems in that case.
++ */
++int getloadavg(double *a, int n)
++{
++	char buf[128], *p, *end;
++	ssize_t len;
++	int fd, i;
++
++	if (n <= 0) return n ? -1 : 0;
++	fd = open("/proc/loadavg", O_RDONLY | O_CLOEXEC);
++	if (fd < 0) return -1;
++	len = read(fd, buf, sizeof buf - 1);
++	close(fd);
++	if (len <= 0) return -1;
++	buf[len] = 0;
++	if (n > 3) n = 3;
++	for (i = 0, p = buf; i < n; i++, p = end) {
++		a[i] = strtod(p, &end);
++		if (end == p) return i ? i : -1;
++	}
++	return n;
++}
++#endif
+diff --git a/test/wasix/c_getloadavg/CMakeLists.txt b/test/wasix/c_getloadavg/CMakeLists.txt
+new file mode 100644
+index 0000000..7b00d2f
+--- /dev/null
++++ b/test/wasix/c_getloadavg/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_getloadavg)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_getloadavg/main.c b/test/wasix/c_getloadavg/main.c
+new file mode 100644
+index 0000000..2b2b32b
+--- /dev/null
++++ b/test/wasix/c_getloadavg/main.c
+@@ -0,0 +1,29 @@
++// getloadavg() reads /proc/loadavg when there is one and returns -1 when
++// there is none.
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++int main(void)
++{
++    double a[3] = {-1, -1, -1};
++    int r = getloadavg(a, 3);
++    if (access("/proc/loadavg", R_OK) != 0) {
++        if (r != -1) {
++            printf("no /proc/loadavg, but getloadavg returned %d\n", r);
++            return 1;
++        }
++        printf("ok, no load average\n");
++        return 0;
++    }
++    if (r != 3 || a[0] != 0.5 || a[1] != 1.25 || a[2] != 2.0) {
++        printf("getloadavg returned %d: %g %g %g\n", r, a[0], a[1], a[2]);
++        return 1;
++    }
++    if (getloadavg(a, 1) != 1 || getloadavg(a, 0) != 0 || getloadavg(a, -1) != -1) {
++        printf("wrong count for n = 1, 0 or -1\n");
++        return 1;
++    }
++    printf("ok, %g %g %g\n", a[0], a[1], a[2]);
++    return 0;
++}
+diff --git a/test/wasix/c_getloadavg/test.sh b/test/wasix/c_getloadavg/test.sh
+new file mode 100755
+index 0000000..8e1c8bb
+--- /dev/null
++++ b/test/wasix/c_getloadavg/test.sh
+@@ -0,0 +1,22 @@
++#!/usr/bin/env bash
++
++# Without a /proc/loadavg the load average is unknown (-1); with one mounted,
++# getloadavg reads it.
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed without /proc/loadavg ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++dir=$(mktemp -d)
++echo "0.50 1.25 2.00 1/100 1234" > "$dir/loadavg"
++wasmer run --volume "$dir:/proc" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed with /proc/loadavg ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_getloadavg test passed"

@@ -1,0 +1,228 @@
+From 50e389e2f7df4d30b3f7879094c05f4bc55805e4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:02:25 +0100
+Subject: [PATCH 06/10] setjmp: declare sigsetjmp and _setjmp as setjmp in the
+ caller
+
+Without wasm exceptions, setjmp.h declared no sigsetjmp or siglongjmp,
+although libc defines both, so HotSpot and other users of sigsetjmp did not
+compile. _setjmp and _longjmp were declared (with exceptions) or missing
+(without), but never defined.
+
+setjmp only works when it is called by the function the jump returns to.
+With exceptions the compiler lowers the setjmp call there; without them
+the runtime snapshots that frame. A sigsetjmp function that calls setjmp
+itself hands out a jump into a returned frame. So make sigsetjmp and
+_setjmp macros for setjmp, _longjmp a macro for longjmp, and declare
+siglongjmp in both builds. The sigsetjmp function stays for old binaries.
+The signal mask is still not saved.
+---
+ expected/wasm32-wasi-eh/predefined-macros.txt |  3 ++
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |  3 ++
+ expected/wasm32-wasi/predefined-macros.txt    |  3 ++
+ libc-top-half/musl/include/setjmp.h           | 26 ++++++++++
+ libc-top-half/musl/src/setjmp/setjmplongjmp.c |  4 +-
+ test/wasix/c_sigsetjmp/CMakeLists.txt         |  4 ++
+ test/wasix/c_sigsetjmp/main.c                 | 49 +++++++++++++++++++
+ test/wasix/c_sigsetjmp/test.sh                | 10 ++++
+ 8 files changed, 101 insertions(+), 1 deletion(-)
+ create mode 100644 test/wasix/c_sigsetjmp/CMakeLists.txt
+ create mode 100644 test/wasix/c_sigsetjmp/main.c
+ create mode 100755 test/wasix/c_sigsetjmp/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 02d8f8d..ed7079c 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -6652,6 +6652,8 @@
+ #define __wasm_multivalue__ 1
+ #define __wasm_nontrapping_fptoint__ 1
+ #define __wasm_reference_types__ 1
++#define _longjmp(env,val) longjmp(env, val)
++#define _setjmp(env) setjmp(env)
+ #define _tolower(a) ((a)|0x20)
+ #define _toupper(a) ((a)&0x5f)
+ #define acos(x) __tg_real_complex(acos, (x))
+@@ -6929,6 +6931,7 @@
+ #define setbit(x,i) __bitop(x,i,|=)
+ #define setjmp setjmp
+ #define signbit(x) (__builtin_signbit(x))
++#define sigsetjmp(env,savesigs) setjmp(env)
+ #define sin(x) __tg_real_complex(sin, (x))
+ #define sinh(x) __tg_real_complex(sinh, (x))
+ #define sqrt(x) __tg_real_complex(sqrt, (x))
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 8e35c05..24c9eb3 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -6662,6 +6662,8 @@
+ #define __wasm_multivalue__ 1
+ #define __wasm_nontrapping_fptoint__ 1
+ #define __wasm_reference_types__ 1
++#define _longjmp(env,val) longjmp(env, val)
++#define _setjmp(env) setjmp(env)
+ #define _tolower(a) ((a)|0x20)
+ #define _toupper(a) ((a)&0x5f)
+ #define acos(x) __tg_real_complex(acos, (x))
+@@ -6939,6 +6941,7 @@
+ #define setbit(x,i) __bitop(x,i,|=)
+ #define setjmp setjmp
+ #define signbit(x) (__builtin_signbit(x))
++#define sigsetjmp(env,savesigs) setjmp(env)
+ #define sin(x) __tg_real_complex(sin, (x))
+ #define sinh(x) __tg_real_complex(sinh, (x))
+ #define sqrt(x) __tg_real_complex(sqrt, (x))
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index dcfa306..5ee0ac2 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -6658,6 +6658,8 @@
+ #define __wasm_multivalue__ 1
+ #define __wasm_nontrapping_fptoint__ 1
+ #define __wasm_reference_types__ 1
++#define _longjmp(env,val) longjmp(env, val)
++#define _setjmp(env) setjmp(env)
+ #define _tolower(a) ((a)|0x20)
+ #define _toupper(a) ((a)&0x5f)
+ #define acos(x) __tg_real_complex(acos, (x))
+@@ -6935,6 +6937,7 @@
+ #define setbit(x,i) __bitop(x,i,|=)
+ #define setjmp setjmp
+ #define signbit(x) (__builtin_signbit(x))
++#define sigsetjmp(env,savesigs) setjmp(env)
+ #define sin(x) __tg_real_complex(sin, (x))
+ #define sinh(x) __tg_real_complex(sinh, (x))
+ #define sqrt(x) __tg_real_complex(sqrt, (x))
+diff --git a/libc-top-half/musl/include/setjmp.h b/libc-top-half/musl/include/setjmp.h
+index 3961c02..3856c09 100644
+--- a/libc-top-half/musl/include/setjmp.h
++++ b/libc-top-half/musl/include/setjmp.h
+@@ -70,6 +70,32 @@ _Noreturn void longjmp (jmp_buf, int);
+ 
+ #define setjmp setjmp
+ 
++#ifndef __wasilibc_unmodified_upstream
++/*
++ * setjmp only works when it is called by the function the jump returns to:
++ * the compiler lowers that call (wasm exception handling), or the runtime
++ * takes a snapshot of that frame. A sigsetjmp or _setjmp function that
++ * called setjmp itself would hand out a jump into a frame that has already
++ * returned, so both expand to setjmp in the caller. The signal mask is not
++ * saved or restored.
++ */
++#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
++ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
++ || defined(_BSD_SOURCE)
++#ifndef __wasm_exception_handling__
++int sigsetjmp (sigjmp_buf, int);
++_Noreturn void siglongjmp (sigjmp_buf, int);
++#endif
++#define sigsetjmp(env, savesigs) setjmp(env)
++#endif
++
++#if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
++ || defined(_BSD_SOURCE)
++#define _setjmp(env) setjmp(env)
++#define _longjmp(env, val) longjmp(env, val)
++#endif
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libc-top-half/musl/src/setjmp/setjmplongjmp.c b/libc-top-half/musl/src/setjmp/setjmplongjmp.c
+index 05ebc4a..2162108 100644
+--- a/libc-top-half/musl/src/setjmp/setjmplongjmp.c
++++ b/libc-top-half/musl/src/setjmp/setjmplongjmp.c
+@@ -94,7 +94,9 @@ int setjmp (jmp_buf buf) {
+ #  endif
+ 
+ // TODO: ignoring signal masking for now
+-int sigsetjmp(jmp_buf  buf, int savesigs) {
++// setjmp.h makes sigsetjmp a macro for setjmp in the caller; this function
++// stays for programs that were built before that.
++int (sigsetjmp)(jmp_buf  buf, int savesigs) {
+     return setjmp(buf);
+ }
+ 
+diff --git a/test/wasix/c_sigsetjmp/CMakeLists.txt b/test/wasix/c_sigsetjmp/CMakeLists.txt
+new file mode 100644
+index 0000000..3a4682a
+--- /dev/null
++++ b/test/wasix/c_sigsetjmp/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_sigsetjmp)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_sigsetjmp/main.c b/test/wasix/c_sigsetjmp/main.c
+new file mode 100644
+index 0000000..38b048e
+--- /dev/null
++++ b/test/wasix/c_sigsetjmp/main.c
+@@ -0,0 +1,49 @@
++// sigsetjmp/siglongjmp and _setjmp/_longjmp are declared and jump back into
++// the calling function, with and without wasm exception handling.
++#define _GNU_SOURCE
++#include <setjmp.h>
++#include <stdio.h>
++
++static sigjmp_buf senv;
++static jmp_buf env;
++static volatile int calls;
++
++static void deep_siglongjmp(int depth)
++{
++    if (depth == 0)
++        siglongjmp(senv, 7);
++    deep_siglongjmp(depth - 1);
++}
++
++static void deep_longjmp(void)
++{
++    _longjmp(env, 3);
++}
++
++int main(void)
++{
++    int r = sigsetjmp(senv, 1);
++    if (r == 0) {
++        calls++;
++        deep_siglongjmp(5);
++        printf("siglongjmp returned\n");
++        return 1;
++    }
++    if (r != 7 || calls != 1) {
++        printf("sigsetjmp returned %d after %d calls\n", r, calls);
++        return 1;
++    }
++    r = _setjmp(env);
++    if (r == 0) {
++        calls++;
++        deep_longjmp();
++        printf("_longjmp returned\n");
++        return 1;
++    }
++    if (r != 3 || calls != 2) {
++        printf("_setjmp returned %d after %d calls\n", r, calls);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_sigsetjmp/test.sh b/test/wasix/c_sigsetjmp/test.sh
+new file mode 100755
+index 0000000..ce30379
+--- /dev/null
++++ b/test/wasix/c_sigsetjmp/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_sigsetjmp test passed"

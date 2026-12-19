@@ -1,0 +1,539 @@
+From c88c5f2a4eeaa43c1e86868985bb45ac7eddded4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:04:54 +0100
+Subject: [PATCH 09/10] add flock, fchdir, statfs, fstatfs and sched_getcpu as
+ ENOSYS
+
+These were declared (flock, sched_getcpu), hidden (fchdir) or left out
+with their headers (statfs, sys/vfs.h), and none was built, so programs
+that call them did not link. Each build then carried its own stub, often
+one that pretends to succeed (Nim and HotSpot take every flock as granted).
+
+WASIX has no call to implement them: file locks must be held by the
+runtime to be seen by other processes, a descriptor does not tell its
+path, there are no file system statistics, and a thread does not learn
+its CPU. Define them to check their arguments (EINVAL, EBADF, ENOENT,
+ENOTDIR as usual) and then fail with ENOSYS, so callers can fall back.
+Install sys/statfs.h and sys/vfs.h.
+---
+ Makefile                                      |  3 --
+ Makefile-eh                                   |  3 --
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  5 +++
+ expected/wasm32-wasi-eh/include-all.c         |  2 +
+ expected/wasm32-wasi-eh/predefined-macros.txt |  3 ++
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  5 +++
+ expected/wasm32-wasi-ehpic/include-all.c      |  2 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |  3 ++
+ expected/wasm32-wasi/defined-symbols.txt      |  5 +++
+ expected/wasm32-wasi/include-all.c            |  2 +
+ expected/wasm32-wasi/predefined-macros.txt    |  3 ++
+ libc-bottom-half/sources/fchdir.c             | 18 ++++++++
+ libc-bottom-half/sources/flock.c              | 19 ++++++++
+ libc-bottom-half/sources/sched_getcpu.c       |  9 ++++
+ libc-bottom-half/sources/statfs.c             | 22 +++++++++
+ libc-top-half/musl/include/unistd.h           |  2 -
+ test/wasix/c_enosys_stubs/CMakeLists.txt      |  4 ++
+ test/wasix/c_enosys_stubs/main.c              | 45 +++++++++++++++++++
+ test/wasix/c_enosys_stubs/test.sh             | 12 +++++
+ 19 files changed, 159 insertions(+), 8 deletions(-)
+ create mode 100644 libc-bottom-half/sources/fchdir.c
+ create mode 100644 libc-bottom-half/sources/flock.c
+ create mode 100644 libc-bottom-half/sources/sched_getcpu.c
+ create mode 100644 libc-bottom-half/sources/statfs.c
+ create mode 100644 test/wasix/c_enosys_stubs/CMakeLists.txt
+ create mode 100644 test/wasix/c_enosys_stubs/main.c
+ create mode 100755 test/wasix/c_enosys_stubs/test.sh
+
+diff --git a/Makefile b/Makefile
+index 7b28c03..f205fae 100644
+--- a/Makefile
++++ b/Makefile
+@@ -498,11 +498,8 @@ MUSL_OMIT_HEADERS += \
+     "sys/user.h" \
+     "sys/kd.h" "sys/vt.h" "sys/soundcard.h" "sys/sem.h" \
+     "sys/shm.h" "sys/msg.h" "sys/ipc.h" "sys/ptrace.h" \
+-    "sys/statfs.h" \
+     "bits/kd.h" "bits/vt.h" "bits/soundcard.h" "bits/sem.h" \
+     "bits/shm.h" "bits/msg.h" "bits/ipc.h" "bits/ptrace.h" \
+-    "bits/statfs.h" \
+-    "sys/vfs.h" \
+     "sys/syslog.h" \
+     "ucontext.h" "sys/ucontext.h" \
+     "utmp.h" \
+diff --git a/Makefile-eh b/Makefile-eh
+index e4039f7..c24f6bf 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -521,11 +521,8 @@ MUSL_OMIT_HEADERS += \
+     "sys/user.h" \
+     "sys/kd.h" "sys/vt.h" "sys/soundcard.h" "sys/sem.h" \
+     "sys/shm.h" "sys/msg.h" "sys/ipc.h" "sys/ptrace.h" \
+-    "sys/statfs.h" \
+     "bits/kd.h" "bits/vt.h" "bits/soundcard.h" "bits/sem.h" \
+     "bits/shm.h" "bits/msg.h" "bits/ipc.h" "bits/ptrace.h" \
+-    "bits/statfs.h" \
+-    "sys/vfs.h" \
+     "sys/syslog.h" \
+     "ucontext.h" "sys/ucontext.h" \
+     "utmp.h" \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index b48dd4b..b847cda 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -839,6 +839,7 @@ fabs
+ fabsf
+ fabsl
+ faccessat
++fchdir
+ fchmod
+ fchmodat
+ fchown
+@@ -892,6 +893,7 @@ fileno
+ fileno_unlocked
+ finite
+ finitef
++flock
+ flockfile
+ floor
+ floorf
+@@ -944,6 +946,7 @@ fsetpos
+ fsetpos64
+ fstat
+ fstatat
++fstatfs
+ fstatvfs
+ fsync
+ ftell
+@@ -1517,6 +1520,7 @@ scandir
+ scandirat
+ scanf
+ sched_getaffinity
++sched_getcpu
+ sched_setaffinity
+ sched_yield
+ secure_getenv
+@@ -1621,6 +1625,7 @@ srand48
+ srandom
+ sscanf
+ stat
++statfs
+ statvfs
+ stderr
+ stdin
+diff --git a/expected/wasm32-wasi-eh/include-all.c b/expected/wasm32-wasi-eh/include-all.c
+index 1eb51a1..94af881 100644
+--- a/expected/wasm32-wasi-eh/include-all.c
++++ b/expected/wasm32-wasi-eh/include-all.c
+@@ -167,6 +167,7 @@
+ #include <sys/sendfile.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/statfs.h>
+ #include <sys/statvfs.h>
+ #include <sys/stropts.h>
+ #include <sys/syscall.h>
+@@ -179,6 +180,7 @@
+ #include <sys/uio.h>
+ #include <sys/un.h>
+ #include <sys/utsname.h>
++#include <sys/vfs.h>
+ #include <sys/wait.h>
+ #include <syscall.h>
+ #include <sysexits.h>
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 8fefb39..7f3edd6 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -5434,6 +5434,7 @@
+ #define _SYS_SELECT_H 
+ #define _SYS_SENDFILE_H 
+ #define _SYS_SOCKET_H 
++#define _SYS_STATFS_H 
+ #define _SYS_STATVFS_H 
+ #define _SYS_STAT_H 
+ #define _SYS_SYSCALL_H 
+@@ -6753,6 +6754,7 @@
+ #define fsfilcnt64_t fsfilcnt_t
+ #define fstat64 fstat
+ #define fstatat64 fstatat
++#define fstatfs64 fstatfs
+ #define fstatvfs64 fstatvfs
+ #define ftello64 ftello
+ #define ftruncate64 ftruncate
+@@ -6962,6 +6964,7 @@
+ #define st_ctime st_ctim.tv_sec
+ #define st_mtime st_mtim.tv_sec
+ #define stat64 stat
++#define statfs64 statfs
+ #define static_assert _Static_assert
+ #define statvfs64 statvfs
+ #define stderr (stderr)
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 6ca53ea..d2fcb85 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -847,6 +847,7 @@ fabs
+ fabsf
+ fabsl
+ faccessat
++fchdir
+ fchmod
+ fchmodat
+ fchown
+@@ -900,6 +901,7 @@ fileno
+ fileno_unlocked
+ finite
+ finitef
++flock
+ flockfile
+ floor
+ floorf
+@@ -952,6 +954,7 @@ fsetpos
+ fsetpos64
+ fstat
+ fstatat
++fstatfs
+ fstatvfs
+ fsync
+ ftell
+@@ -1525,6 +1528,7 @@ scandir
+ scandirat
+ scanf
+ sched_getaffinity
++sched_getcpu
+ sched_setaffinity
+ sched_yield
+ secure_getenv
+@@ -1629,6 +1633,7 @@ srand48
+ srandom
+ sscanf
+ stat
++statfs
+ statvfs
+ stderr
+ stdin
+diff --git a/expected/wasm32-wasi-ehpic/include-all.c b/expected/wasm32-wasi-ehpic/include-all.c
+index ebce5a6..5660f9a 100644
+--- a/expected/wasm32-wasi-ehpic/include-all.c
++++ b/expected/wasm32-wasi-ehpic/include-all.c
+@@ -168,6 +168,7 @@
+ #include <sys/sendfile.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/statfs.h>
+ #include <sys/statvfs.h>
+ #include <sys/stropts.h>
+ #include <sys/syscall.h>
+@@ -180,6 +181,7 @@
+ #include <sys/uio.h>
+ #include <sys/un.h>
+ #include <sys/utsname.h>
++#include <sys/vfs.h>
+ #include <sys/wait.h>
+ #include <syscall.h>
+ #include <sysexits.h>
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 4f6cd07..f848fd6 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -5442,6 +5442,7 @@
+ #define _SYS_SELECT_H 
+ #define _SYS_SENDFILE_H 
+ #define _SYS_SOCKET_H 
++#define _SYS_STATFS_H 
+ #define _SYS_STATVFS_H 
+ #define _SYS_STAT_H 
+ #define _SYS_SYSCALL_H 
+@@ -6763,6 +6764,7 @@
+ #define fsfilcnt64_t fsfilcnt_t
+ #define fstat64 fstat
+ #define fstatat64 fstatat
++#define fstatfs64 fstatfs
+ #define fstatvfs64 fstatvfs
+ #define ftello64 ftello
+ #define ftruncate64 ftruncate
+@@ -6972,6 +6974,7 @@
+ #define st_ctime st_ctim.tv_sec
+ #define st_mtime st_mtim.tv_sec
+ #define stat64 stat
++#define statfs64 statfs
+ #define static_assert _Static_assert
+ #define statvfs64 statvfs
+ #define stderr (stderr)
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 4beda70..9295ea3 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -843,6 +843,7 @@ fabs
+ fabsf
+ fabsl
+ faccessat
++fchdir
+ fchmod
+ fchmodat
+ fchown
+@@ -896,6 +897,7 @@ fileno
+ fileno_unlocked
+ finite
+ finitef
++flock
+ flockfile
+ floor
+ floorf
+@@ -949,6 +951,7 @@ fsetpos
+ fsetpos64
+ fstat
+ fstatat
++fstatfs
+ fstatvfs
+ fsync
+ ftell
+@@ -1523,6 +1526,7 @@ scandir
+ scandirat
+ scanf
+ sched_getaffinity
++sched_getcpu
+ sched_setaffinity
+ sched_yield
+ secure_getenv
+@@ -1628,6 +1632,7 @@ srand48
+ srandom
+ sscanf
+ stat
++statfs
+ statvfs
+ stderr
+ stdin
+diff --git a/expected/wasm32-wasi/include-all.c b/expected/wasm32-wasi/include-all.c
+index ebce5a6..5660f9a 100644
+--- a/expected/wasm32-wasi/include-all.c
++++ b/expected/wasm32-wasi/include-all.c
+@@ -168,6 +168,7 @@
+ #include <sys/sendfile.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/statfs.h>
+ #include <sys/statvfs.h>
+ #include <sys/stropts.h>
+ #include <sys/syscall.h>
+@@ -180,6 +181,7 @@
+ #include <sys/uio.h>
+ #include <sys/un.h>
+ #include <sys/utsname.h>
++#include <sys/vfs.h>
+ #include <sys/wait.h>
+ #include <syscall.h>
+ #include <sysexits.h>
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 95c9b03..0f15647 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -5442,6 +5442,7 @@
+ #define _SYS_SELECT_H 
+ #define _SYS_SENDFILE_H 
+ #define _SYS_SOCKET_H 
++#define _SYS_STATFS_H 
+ #define _SYS_STATVFS_H 
+ #define _SYS_STAT_H 
+ #define _SYS_SYSCALL_H 
+@@ -6759,6 +6760,7 @@
+ #define fsfilcnt64_t fsfilcnt_t
+ #define fstat64 fstat
+ #define fstatat64 fstatat
++#define fstatfs64 fstatfs
+ #define fstatvfs64 fstatvfs
+ #define ftello64 ftello
+ #define ftruncate64 ftruncate
+@@ -6968,6 +6970,7 @@
+ #define st_ctime st_ctim.tv_sec
+ #define st_mtime st_mtim.tv_sec
+ #define stat64 stat
++#define statfs64 statfs
+ #define static_assert _Static_assert
+ #define statvfs64 statvfs
+ #define stderr (stderr)
+diff --git a/libc-bottom-half/sources/fchdir.c b/libc-bottom-half/sources/fchdir.c
+new file mode 100644
+index 0000000..c739691
+--- /dev/null
++++ b/libc-bottom-half/sources/fchdir.c
+@@ -0,0 +1,18 @@
++// WASIX changes the working directory by path only, and a descriptor does
++// not tell its path. fchdir checks the descriptor and then fails with
++// ENOSYS until the runtime can change directory by descriptor.
++#include <errno.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++int fchdir(int fd) {
++    struct stat st;
++    if (fstat(fd, &st) != 0)
++        return -1;
++    if (!S_ISDIR(st.st_mode)) {
++        errno = ENOTDIR;
++        return -1;
++    }
++    errno = ENOSYS;
++    return -1;
++}
+diff --git a/libc-bottom-half/sources/flock.c b/libc-bottom-half/sources/flock.c
+new file mode 100644
+index 0000000..56a78e6
+--- /dev/null
++++ b/libc-bottom-half/sources/flock.c
+@@ -0,0 +1,19 @@
++// WASIX has no file locks yet: the runtime would have to hold them, so that
++// other processes see them. flock checks its arguments and then fails with
++// ENOSYS rather than pretending that a lock is held.
++#include <errno.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++
++int flock(int fd, int op) {
++    int kind = op & ~LOCK_NB;
++    if (kind != LOCK_SH && kind != LOCK_EX && kind != LOCK_UN) {
++        errno = EINVAL;
++        return -1;
++    }
++    struct stat st;
++    if (fstat(fd, &st) != 0)
++        return -1;
++    errno = ENOSYS;
++    return -1;
++}
+diff --git a/libc-bottom-half/sources/sched_getcpu.c b/libc-bottom-half/sources/sched_getcpu.c
+new file mode 100644
+index 0000000..1704f24
+--- /dev/null
++++ b/libc-bottom-half/sources/sched_getcpu.c
+@@ -0,0 +1,9 @@
++// WASIX does not tell a thread which CPU it runs on.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <sched.h>
++
++int sched_getcpu(void) {
++    errno = ENOSYS;
++    return -1;
++}
+diff --git a/libc-bottom-half/sources/statfs.c b/libc-bottom-half/sources/statfs.c
+new file mode 100644
+index 0000000..98a4134
+--- /dev/null
++++ b/libc-bottom-half/sources/statfs.c
+@@ -0,0 +1,22 @@
++// WASIX has no call that reports file system statistics (statvfs fails
++// too). statfs and fstatfs report a bad path or descriptor as such and
++// otherwise fail with ENOSYS.
++#include <errno.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++
++int statfs(const char *path, struct statfs *buf) {
++    struct stat st;
++    if (stat(path, &st) != 0)
++        return -1;
++    errno = ENOSYS;
++    return -1;
++}
++
++int fstatfs(int fd, struct statfs *buf) {
++    struct stat st;
++    if (fstat(fd, &st) != 0)
++        return -1;
++    errno = ENOSYS;
++    return -1;
++}
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index c6bbc6a..15b198d 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -122,9 +122,7 @@ int ftruncate(int, off_t);
+ int access(const char *, int);
+ int faccessat(int, const char *, int, int);
+ 
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no fchdir */
+ int fchdir(int);
+-#endif
+ int chdir(const char *);
+ char *getcwd(char *, size_t);
+ 
+diff --git a/test/wasix/c_enosys_stubs/CMakeLists.txt b/test/wasix/c_enosys_stubs/CMakeLists.txt
+new file mode 100644
+index 0000000..1250458
+--- /dev/null
++++ b/test/wasix/c_enosys_stubs/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_enosys_stubs)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_enosys_stubs/main.c b/test/wasix/c_enosys_stubs/main.c
+new file mode 100644
+index 0000000..0efa0d6
+--- /dev/null
++++ b/test/wasix/c_enosys_stubs/main.c
+@@ -0,0 +1,45 @@
++// flock, fchdir, statfs, fstatfs and sched_getcpu link, report bad
++// arguments as such, and otherwise fail with ENOSYS.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <sched.h>
++#include <stdio.h>
++#include <sys/file.h>
++#include <sys/statfs.h>
++#include <sys/vfs.h>
++#include <unistd.h>
++
++#define EXPECT(call, err)                                                       \
++    do {                                                                        \
++        errno = 0;                                                              \
++        if ((call) != -1 || errno != (err)) {                                   \
++            printf("line %d: %s: errno %d, want %d\n", __LINE__, #call, errno, err); \
++            return 1;                                                           \
++        }                                                                       \
++    } while (0)
++
++int main(void)
++{
++    int fd = open("/work/f", O_RDWR | O_CREAT, 0644);
++    int dir = open("/work", O_RDONLY | O_DIRECTORY);
++    struct statfs sfs;
++    if (fd < 0 || dir < 0) {
++        printf("open failed: errno %d\n", errno);
++        return 1;
++    }
++    EXPECT(flock(fd, LOCK_EX), ENOSYS);
++    EXPECT(flock(fd, LOCK_SH | LOCK_NB), ENOSYS);
++    EXPECT(flock(fd, 99), EINVAL);
++    EXPECT(flock(-1, LOCK_EX), EBADF);
++    EXPECT(fchdir(dir), ENOSYS);
++    EXPECT(fchdir(fd), ENOTDIR);
++    EXPECT(fchdir(-1), EBADF);
++    EXPECT(statfs("/work", &sfs), ENOSYS);
++    EXPECT(statfs("/work/missing", &sfs), ENOENT);
++    EXPECT(fstatfs(fd, &sfs), ENOSYS);
++    EXPECT(fstatfs(-1, &sfs), EBADF);
++    EXPECT(sched_getcpu(), ENOSYS);
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_enosys_stubs/test.sh b/test/wasix/c_enosys_stubs/test.sh
+new file mode 100755
+index 0000000..6a58c61
+--- /dev/null
++++ b/test/wasix/c_enosys_stubs/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_enosys_stubs test passed"

@@ -1,0 +1,335 @@
+From e282eb5e5c42da5e20d5131d4a7b74c3e529724e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 03:01:01 +0100
+Subject: [PATCH 03/10] sched: add sched_getaffinity, sched_setaffinity and
+ CPU_COUNT
+
+sched.h declared sched_getaffinity, sched_setaffinity and __sched_cpucount
+(the function behind CPU_COUNT), but libc did not define them, so programs
+that size their thread pools from the affinity mask (ninja, HotSpot) did
+not link.
+
+WASIX cannot pin threads. Report the CPUs that thread_parallelism gives
+(the same count as sysconf(_SC_NPROCESSORS_ONLN)) as every thread's mask,
+accept a mask that keeps all of them, and fail a smaller one with ENOSYS.
+pthread_getaffinity_np and pthread_setaffinity_np follow the same rule.
+__sched_cpucount is musl's own.
+---
+ Makefile                                      |  2 +
+ Makefile-eh                                   |  2 +
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  5 ++
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  5 ++
+ expected/wasm32-wasi/defined-symbols.txt      |  5 ++
+ libc-top-half/musl/src/sched/affinity.c       | 74 +++++++++++++++++++
+ test/wasix/c_sched_affinity/CMakeLists.txt    |  4 +
+ test/wasix/c_sched_affinity/main.c            | 49 ++++++++++++
+ test/wasix/c_sched_affinity/test.sh           | 10 +++
+ 9 files changed, 156 insertions(+)
+ create mode 100644 test/wasix/c_sched_affinity/CMakeLists.txt
+ create mode 100644 test/wasix/c_sched_affinity/main.c
+ create mode 100755 test/wasix/c_sched_affinity/test.sh
+
+diff --git a/Makefile b/Makefile
+index bc92140..e5cbb1f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -209,6 +209,8 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         unistd/lchown.c \
+         linux/wait3.c \
+         linux/wait4.c \
++        sched/affinity.c \
++        sched/sched_cpucount.c \
+         linux/epoll.c \
+         linux/eventfd.c \
+         linux/setgroups.c \
+diff --git a/Makefile-eh b/Makefile-eh
+index 8c1d75d..3d55759 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -217,6 +217,8 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+         unistd/lchown.c \
+         linux/wait3.c \
+         linux/wait4.c \
++        sched/affinity.c \
++        sched/sched_cpucount.c \
+         linux/epoll.c \
+         linux/eventfd.c \
+         linux/setgroups.c \
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index 0d1ad2f..50dd5fc 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -269,6 +269,7 @@ __restore
+ __restore_rt
+ __restore_sigs
+ __rsqrt_tab
++__sched_cpucount
+ __secs_to_tm
+ __secs_to_zone
+ __seed48
+@@ -1361,6 +1362,7 @@ pthread_create
+ pthread_detach
+ pthread_equal
+ pthread_exit
++pthread_getaffinity_np
+ pthread_getattr_default_np
+ pthread_getattr_np
+ pthread_getconcurrency
+@@ -1405,6 +1407,7 @@ pthread_rwlockattr_getpshared
+ pthread_rwlockattr_init
+ pthread_rwlockattr_setpshared
+ pthread_self
++pthread_setaffinity_np
+ pthread_setattr_default_np
+ pthread_setcancelstate
+ pthread_setcanceltype
+@@ -1491,6 +1494,8 @@ scalbnl
+ scandir
+ scandirat
+ scanf
++sched_getaffinity
++sched_setaffinity
+ sched_yield
+ secure_getenv
+ seed48
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index bac9f2e..61cf8ac 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -272,6 +272,7 @@ __restore
+ __restore_rt
+ __restore_sigs
+ __rsqrt_tab
++__sched_cpucount
+ __secs_to_tm
+ __secs_to_zone
+ __seed48
+@@ -1369,6 +1370,7 @@ pthread_create
+ pthread_detach
+ pthread_equal
+ pthread_exit
++pthread_getaffinity_np
+ pthread_getattr_default_np
+ pthread_getattr_np
+ pthread_getconcurrency
+@@ -1413,6 +1415,7 @@ pthread_rwlockattr_getpshared
+ pthread_rwlockattr_init
+ pthread_rwlockattr_setpshared
+ pthread_self
++pthread_setaffinity_np
+ pthread_setattr_default_np
+ pthread_setcancelstate
+ pthread_setcanceltype
+@@ -1499,6 +1502,8 @@ scalbnl
+ scandir
+ scandirat
+ scanf
++sched_getaffinity
++sched_setaffinity
+ sched_yield
+ secure_getenv
+ seed48
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index cf024da..d8d780a 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -274,6 +274,7 @@ __restore
+ __restore_rt
+ __restore_sigs
+ __rsqrt_tab
++__sched_cpucount
+ __secs_to_tm
+ __secs_to_zone
+ __seed48
+@@ -1367,6 +1368,7 @@ pthread_create
+ pthread_detach
+ pthread_equal
+ pthread_exit
++pthread_getaffinity_np
+ pthread_getattr_default_np
+ pthread_getattr_np
+ pthread_getconcurrency
+@@ -1411,6 +1413,7 @@ pthread_rwlockattr_getpshared
+ pthread_rwlockattr_init
+ pthread_rwlockattr_setpshared
+ pthread_self
++pthread_setaffinity_np
+ pthread_setattr_default_np
+ pthread_setcancelstate
+ pthread_setcanceltype
+@@ -1497,6 +1500,8 @@ scalbnl
+ scandir
+ scandirat
+ scanf
++sched_getaffinity
++sched_setaffinity
+ sched_yield
+ secure_getenv
+ seed48
+diff --git a/libc-top-half/musl/src/sched/affinity.c b/libc-top-half/musl/src/sched/affinity.c
+index 948ece4..3fa70dd 100644
+--- a/libc-top-half/musl/src/sched/affinity.c
++++ b/libc-top-half/musl/src/sched/affinity.c
+@@ -1,3 +1,4 @@
++#ifdef __wasilibc_unmodified_upstream
+ #define _GNU_SOURCE
+ #include <sched.h>
+ #include <string.h>
+@@ -31,3 +32,76 @@ int pthread_getaffinity_np(pthread_t td, size_t size, cpu_set_t *set)
+ {
+ 	return -do_getaffinity(td->tid, size, set);
+ }
++#else
++#define _GNU_SOURCE
++#include <errno.h>
++#include <pthread.h>
++#include <sched.h>
++#include <string.h>
++#include <wasi/api.h>
++
++/*
++ * WASIX cannot pin a thread to CPUs. Every thread may run on all the CPUs
++ * the host offers to the instance (thread_parallelism, the number that
++ * sysconf(_SC_NPROCESSORS_ONLN) reports), so that is the mask every thread
++ * has. A mask that keeps all of these CPUs asks for nothing new and is
++ * accepted; a smaller mask cannot be honoured and fails with ENOSYS.
++ */
++static size_t online_cpus(void)
++{
++	__wasi_size_t n = 1;
++	if (__wasi_thread_parallelism(&n) != 0 || n < 1)
++		n = 1;
++	return n;
++}
++
++static int get_mask(size_t size, cpu_set_t *set)
++{
++	size_t n = online_cpus();
++	if (size * 8 < n)
++		return EINVAL;
++	memset(set, 0, size);
++	for (size_t i = 0; i < n; i++)
++		((unsigned char *)set)[i / 8] |= 1u << (i % 8);
++	return 0;
++}
++
++static int set_mask(size_t size, const cpu_set_t *set)
++{
++	size_t n = online_cpus();
++	for (size_t i = 0; i < n; i++)
++		if (i / 8 >= size || !(((const unsigned char *)set)[i / 8] & (1u << (i % 8))))
++			return ENOSYS;
++	return 0;
++}
++
++int sched_getaffinity(pid_t tid, size_t size, cpu_set_t *set)
++{
++	int r = get_mask(size, set);
++	if (r) {
++		errno = r;
++		return -1;
++	}
++	return 0;
++}
++
++int sched_setaffinity(pid_t tid, size_t size, const cpu_set_t *set)
++{
++	int r = set_mask(size, set);
++	if (r) {
++		errno = r;
++		return -1;
++	}
++	return 0;
++}
++
++int pthread_getaffinity_np(pthread_t td, size_t size, cpu_set_t *set)
++{
++	return get_mask(size, set);
++}
++
++int pthread_setaffinity_np(pthread_t td, size_t size, const cpu_set_t *set)
++{
++	return set_mask(size, set);
++}
++#endif
+diff --git a/test/wasix/c_sched_affinity/CMakeLists.txt b/test/wasix/c_sched_affinity/CMakeLists.txt
+new file mode 100644
+index 0000000..95590b6
+--- /dev/null
++++ b/test/wasix/c_sched_affinity/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_sched_affinity)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_sched_affinity/main.c b/test/wasix/c_sched_affinity/main.c
+new file mode 100644
+index 0000000..e000277
+--- /dev/null
++++ b/test/wasix/c_sched_affinity/main.c
+@@ -0,0 +1,49 @@
++// sched_getaffinity() reports the CPUs that sysconf(_SC_NPROCESSORS_ONLN)
++// counts; sched_setaffinity() accepts that mask and refuses a smaller one.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <pthread.h>
++#include <sched.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++int main(void)
++{
++    cpu_set_t set;
++    if (sched_getaffinity(0, sizeof set, &set) != 0) {
++        printf("sched_getaffinity: %s\n", strerror(errno));
++        return 1;
++    }
++    long n = sysconf(_SC_NPROCESSORS_ONLN);
++    if (n < 1 || CPU_COUNT(&set) != n) {
++        printf("CPU_COUNT %d, sysconf %ld\n", CPU_COUNT(&set), n);
++        return 1;
++    }
++    for (long i = 0; i < n; i++) {
++        if (!CPU_ISSET(i, &set)) {
++            printf("CPU %ld missing from the mask\n", i);
++            return 1;
++        }
++    }
++    cpu_set_t other;
++    if (pthread_getaffinity_np(pthread_self(), sizeof other, &other) != 0 ||
++        !CPU_EQUAL(&set, &other)) {
++        printf("pthread_getaffinity_np differs\n");
++        return 1;
++    }
++    if (sched_setaffinity(0, sizeof set, &set) != 0) {
++        printf("sched_setaffinity(full mask): %s\n", strerror(errno));
++        return 1;
++    }
++    if (n > 1) {
++        CPU_ZERO(&other);
++        CPU_SET(0, &other);
++        if (sched_setaffinity(0, sizeof other, &other) != -1 || errno != ENOSYS) {
++            printf("sched_setaffinity(one CPU) did not fail with ENOSYS\n");
++            return 1;
++        }
++    }
++    printf("ok, %ld CPUs\n", n);
++    return 0;
++}
+diff --git a/test/wasix/c_sched_affinity/test.sh b/test/wasix/c_sched_affinity/test.sh
+new file mode 100755
+index 0000000..1a3c932
+--- /dev/null
++++ b/test/wasix/c_sched_affinity/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_sched_affinity test passed"
