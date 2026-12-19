@@ -7,7 +7,8 @@
 //! its own, in Markdown, and a sub-page links back in its last section.
 //!
 //! A family is a folder: the product whose colors and menu the pages take, the page of the site map that they light, and the address
-//! of the entry page. The family `site` holds the pages of the site itself (`/docs/browsers`).
+//! of the entry page. The family `site` holds the pages of the site itself (`/docs/browsers`), the family `legal` the pages the
+//! footer links (`/legal/privacy`).
 //!
 //! A file `<slug>.<code>.md` is the translation of `<slug>.md` in the language `<code>` (`doc/l10n/DOCS.md`). It is written at
 //! `/<code>/<address>/<slug>` with `lang="<code>"`.
@@ -42,6 +43,7 @@ pub static FAMILIES: &[Family] = &[
     Family { folder: "ci", product: "ci", page_id: "ci-docs", base: "" },
     Family { folder: "pages", product: "pages", page_id: "pages-proxy-docs", base: "" },
     Family { folder: "site", product: "workspace", page_id: "workspace", base: "docs" },
+    Family { folder: "legal", product: "workspace", page_id: "workspace", base: "legal" },
 ];
 
 /// One sub-page as it is in the checkout.
