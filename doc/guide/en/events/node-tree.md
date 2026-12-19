@@ -69,7 +69,7 @@ the two halves and want to avoid rebuilding the pair. A
 such node" state, so check it before use.
 
 Most apps have a single root DOM, `DomId::ROOT_ID`. Sub-DOMs come from
-`IFrame` nodes and virtual views; `get_dom_ids()` lists them all.
+virtual views; `get_dom_ids()` lists them all.
 
 ## Which node fired
 
@@ -88,7 +88,8 @@ For a callback attached to many nodes - one "submit" shared by several
 forms - the dataset is how you tell instances apart:
 
 ```rust,ignore
-let me = match info.get_dataset(info.get_hit_node()) {
+let hit = info.get_hit_node();
+let me = match info.get_dataset(hit).into_option() {
     Some(d) => d,
     None => return Update::DoNothing,
 };
@@ -97,7 +98,7 @@ let me = match info.get_dataset(info.get_hit_node()) {
 To reach a node that did *not* fire, give it an address in `layout()`
 and resolve it here. A marker is the cheapest one, because it is
 invisible to CSS and does not affect node equality, so minting a fresh
-one every frame costs no `Mount` / `Unmount` churn:
+one every frame costs no `AfterMount` / `BeforeUnmount` churn:
 
 ```rust,ignore
 // layout()
