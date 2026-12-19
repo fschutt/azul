@@ -98,11 +98,11 @@ fn a_program_is_for_the_cpu_its_header_says() {
 fn the_program_is_the_one_named_or_the_one_beside_this_program_or_an_error_that_says_what_to_build() {
     let dir = TempDir::new("azproxy-install");
     let file = dir.path().join("azproxy-x86_64-unknown-linux-musl");
-    assert!(find_binary(None, Some(dir.path()), "x86_64-unknown-linux-musl").unwrap_err().message.contains("cargo build --release --no-default-features --target x86_64-unknown-linux-musl"));
+    assert!(find_binary(None, Some(dir.path()), None, "x86_64-unknown-linux-musl").unwrap_err().message.contains("cargo build --release --no-default-features --target x86_64-unknown-linux-musl"));
     std::fs::write(&file, elf(0x3e)).unwrap();
-    assert_eq!(find_binary(None, Some(dir.path()), "x86_64-unknown-linux-musl").unwrap(), file);
-    assert_eq!(find_binary(Some(&file), None, "x").unwrap(), file);
-    assert_eq!(find_binary(Some(&dir.path().join("none")), Some(dir.path()), "x").unwrap_err().code, "no-binary");
+    assert_eq!(find_binary(None, Some(dir.path()), None, "x86_64-unknown-linux-musl").unwrap(), file);
+    assert_eq!(find_binary(Some(&file), None, None, "x").unwrap(), file);
+    assert_eq!(find_binary(Some(&dir.path().join("none")), Some(dir.path()), None, "x").unwrap_err().code, "no-binary");
 }
 
 struct Bench {

@@ -20,7 +20,7 @@ static INSTALL_FLAGS: [Flag; 24] = [
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (default: the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)" },
     Flag { name: "name", value: Some("NAME"), help: "what to call this proxy on this computer (default: the host; for an instance: the host and the instance)" },
     Flag { name: "instance", value: Some("NAME"), help: "a second proxy on a server that has one: it gets a service, a user, a state folder and a settings file of its own, made from this name (azproxy-NAME). The program is the same file. Needs --port, because two proxies cannot listen on one port. Without this flag the names are the ones azproxy has always used" },
-    Flag { name: "binary", value: Some("FILE"), help: "the program for the server (default: azproxy-<triple> beside this program)" },
+    Flag { name: "binary", value: Some("FILE"), help: "the program for the server (default: azproxy-<triple> beside this program, else the one of the signed release manifest)" },
     Flag { name: "port", value: Some("N"), help: "the port the proxy listens on (default 8080); rewrites the settings" },
     Flag { name: "bind", value: Some("ADDRESS"), help: "the address of the plain listener: 127.0.0.1 (the default) or ::1, this computer only; rewrites the settings" },
     Flag { name: "https-bind", value: Some("ADDRESS"), help: "turn HTTPS on, on this address (0.0.0.0 is every address of the server); rewrites the settings" },
@@ -239,7 +239,7 @@ static REMOVE_FLAGS: [Flag; 5] = [
     JSON_FLAG,
 ];
 
-static UPDATE_FLAGS: [Flag; 2] = [Flag { name: "binary", value: Some("FILE"), help: "the program for the servers (default: azproxy-<triple> beside this program)" }, JSON_FLAG];
+static UPDATE_FLAGS: [Flag; 2] = [Flag { name: "binary", value: Some("FILE"), help: "the program for the servers (default: azproxy-<triple> beside this program, else the one of the signed release manifest)" }, JSON_FLAG];
 
 static DISCOVER_FLAGS: [Flag; 2] = [Flag { name: "seconds", value: Some("N"), help: "how long to listen: from 1 to 30 seconds; default 3" }, JSON_FLAG];
 

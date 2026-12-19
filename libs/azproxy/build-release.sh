@@ -6,11 +6,19 @@
 # AzWorkspace and AzDrive read), azul linked into the program. The keyring is asked when a command needs a key, never at start.
 # Writes OUT_DIR/azproxy-<platform>[.exe], the file that make-manifest.sh takes as PLATFORM[@LEVEL]=FILE. An x86_64 program
 # is built for the level x86-64-v2 and named azproxy-<platform>-x86-64-v2.
-# The program of a server keeps its keys in files: libs/deliver/build-server-binaries.sh builds it (musl, no keyring).
+# Then the two programs for a server, static musl builds that keep their keys in files: OUT_DIR/azproxy-server-x86_64-linux and
+# OUT_DIR/azproxy-server-aarch64-linux, for make-manifest.sh as server-x86_64-linux=FILE and server-aarch64-linux=FILE. `azproxy
+# install` fetches them from the signed manifest when none is beside the program. The aarch64 one is linked with
+# CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER (default aarch64-linux-gnu-gcc).
+# AZPROXY_RELEASE_PUBLIC_KEY (the public release key, hex) is built into the desktop program: it checks the manifest with it.
 set -euo pipefail
 
 if [ $# -ne 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+fi
+if [ -z "${AZPROXY_RELEASE_PUBLIC_KEY:-}" ]; then
+  echo "build-release.sh: set AZPROXY_RELEASE_PUBLIC_KEY to the public release key (hex): the program checks the manifest of the server programs with it" >&2
   exit 2
 fi
 mkdir -p "$1"
@@ -42,9 +50,19 @@ cd "$root"
 cargo run --locked --release -p azul-doc -- codegen all
 RUSTFLAGS="$flags" cargo build --locked --release -p azlin-azproxy --features desktop
 cp "target/release/azproxy$exe" "$out/$name$exe"
-if command -v sha256sum > /dev/null; then
-  sum="$(sha256sum "$out/$name$exe" | cut -d' ' -f1)"
-else
-  sum="$(shasum -a 256 "$out/$name$exe" | cut -d' ' -f1)"
-fi
-echo "$out/$name$exe $sum"
+
+# The programs for a server: no ssh part, no keyring, no symbols.
+export CARGO_PROFILE_RELEASE_DEBUG=false
+export CARGO_PROFILE_RELEASE_STRIP=symbols
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER:-aarch64-linux-gnu-gcc}"
+for server in x86_64 aarch64; do
+  RUSTFLAGS= cargo build --locked --release --target "$server-unknown-linux-musl" -p azlin-azproxy --no-default-features
+  cp "target/$server-unknown-linux-musl/release/azproxy" "$out/azproxy-server-$server-linux"
+done
+
+sha() {
+  if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+for file in "$out/$name$exe" "$out/azproxy-server-x86_64-linux" "$out/azproxy-server-aarch64-linux"; do
+  echo "$file $(sha "$file")"
+done

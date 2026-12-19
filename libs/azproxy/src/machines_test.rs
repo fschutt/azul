@@ -261,7 +261,7 @@ mod remote {
         // `one` is brought to the new program; the answers of `two` are missing, so it fails.
         *ssh.answers.lock().unwrap() = answers("changed");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let done = update(&ssh, &home, &[], Some(&binary), None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
+        let done = update(&ssh, &home, &[], Some(&binary), None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
         assert_eq!(done.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
         let first = done[0].result.as_ref().unwrap();
         assert_eq!((first.name.as_str(), first.version.as_str(), first.changed), ("one", "azproxy 0.2.0", true));
@@ -289,12 +289,12 @@ mod remote {
         pinned(&home, &ssh);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let names = ["second".to_string(), "nope".to_string()];
-        let done = update(&ssh, &home, &names, Some(&binary), None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
+        let done = update(&ssh, &home, &names, Some(&binary), None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
         assert_eq!(done[0].result.as_ref().unwrap().instance.as_deref(), Some("two"));
         assert_eq!(done[1].result.as_ref().unwrap_err().code, "unknown-proxy");
         let install = &ssh.scripts()[1];
         assert!(install.contains("PORT=8081") && install.contains("azproxy-two"), "{install}");
         let none = Home::new(dir.path().join("empty"));
-        assert_eq!(update(&ssh, &none, &[], None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap_err().code, "no-proxies");
+        assert_eq!(update(&ssh, &none, &[], None, None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap_err().code, "no-proxies");
     }
 }

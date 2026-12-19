@@ -1150,6 +1150,18 @@ fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bo
     Err(no_ssh())
 }
 
+/// Where `install` and `update` fetch the program for a server that is not beside this program: the source of the install scripts
+/// (`AZLIN_INSTALL_SOURCE`, else the tools host), kept in the folder `programs` of azproxy.
+#[cfg(feature = "install")]
+fn server_source(home: &Home, env: &Env) -> crate::server_program::ServerSource {
+    crate::server_program::ServerSource {
+        base: env.vars.get(crate::server_program::SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| crate::server_program::DEFAULT_SOURCE.to_string()),
+        cache: home.programs_dir(),
+        release: crate::server_program::RELEASE_KEY.map(str::to_string),
+        now: env.now,
+    }
+}
+
 #[cfg(feature = "install")]
 fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
@@ -1158,9 +1170,9 @@ fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     let json = parsed.has("json");
     let beside = env.exe_dir.as_deref();
     let done = if json {
-        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), err)?
+        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, Some(&server_source(&home, env)), &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), err)?
     } else {
-        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, out, err)?
+        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, Some(&server_source(&home, env)), &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, out, err)?
     };
     let failed: Vec<&str> = done.iter().filter(|one| one.result.is_err()).map(|one| one.name.as_str()).collect();
     if json {
@@ -1281,6 +1293,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         runner: parsed.has("runner"),
         runner_files: parsed.value("runner-files").map(PathBuf::from),
         mode: parsed.value("mode").map(mode_of).transpose()?,
+        server_source: Some(server_source(&home, env)),
     };
     if parsed.has("lan") {
         let located = crate::install::locate_on_lan(&args.ssh, &lan::DiscoverSettings::lan(std::time::Duration::from_secs(2)))?;

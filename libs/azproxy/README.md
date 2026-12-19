@@ -442,6 +442,17 @@ written. It also shows that a command that needs no key gets the keyring behind 
 before the system is asked. The other tests use a keyring in memory, which is not the system keyring. What the system
 keyring does (its prompt, its entry) is untested until `azproxy package` runs with this build on a computer that has one.
 
+## The program for a server
+
+`install` and `update` copy `azproxy-<triple>` (a static musl build, keys in files) to the server: the file `--binary` names, else
+the one beside this program, else the one of the signed manifest of the release. That manifest is the one of the install
+scripts: `<source>/azproxy/manifest` and `manifest.sig` (the source is `AZLIN_INSTALL_SOURCE`, else `https://tools.azlin.io/install`),
+signed by the release key under `azlin-install-manifest v1`, suite 3. Its line `file server-x86_64-linux NAME SHA256 SIZE` (or
+`server-aarch64-linux`) names the program; its size and SHA-256 are checked, and it is kept in `programs/` of the folder of
+azproxy while the manifest names the same SHA-256. The release key is the one the program was built with
+(`AZPROXY_RELEASE_PUBLIC_KEY`); a build without one fetches nothing. `build-release.sh` builds both server programs beside the
+desktop program, named for `make-manifest.sh` (`server-x86_64-linux=...`, `server-aarch64-linux=...`).
+
 ## The record of a proxy
 
 `azproxy connect` keeps one file per proxy in the folder of azproxy on this computer (`proxies/NAME`). The lines are in a

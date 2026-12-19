@@ -52,6 +52,8 @@ pub mod http;
 pub mod app_install;
 #[cfg(feature = "install")]
 pub mod install;
+#[cfg(feature = "install")]
+pub mod server_program;
 pub mod issue;
 pub mod keychain;
 pub mod lan;

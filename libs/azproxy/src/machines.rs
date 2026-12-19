@@ -380,14 +380,14 @@ mod remote_part {
     ///
     /// A failure (2) when there is no proxy to update.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(ssh: &dyn SshTransport, home: &Home, names: &[String], binary: Option<&Path>, beside: Option<&Path>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<Updated>, Failure> {
+    pub fn update(ssh: &dyn SshTransport, home: &Home, names: &[String], binary: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<Updated>, Failure> {
         let names: Vec<String> = if names.is_empty() { home.names() } else { names.to_vec() };
         if names.is_empty() {
             return Err(Failure::new(exit::REFUSED, "no-proxies", "there is no proxy to update. Install one: azproxy install --ssh USER@HOST"));
         }
         let mut done = Vec::new();
         for name in names {
-            let result = update_one(ssh, home, &name, binary, beside, ask, rng, out, err);
+            let result = update_one(ssh, home, &name, binary, beside, source, ask, rng, out, err);
             if let Err(failure) = &result {
                 let _ = writeln!(err, "azproxy: {name}: {}", failure.message);
             }
@@ -397,12 +397,12 @@ mod remote_part {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn update_one(ssh: &dyn SshTransport, home: &Home, name: &str, binary: Option<&Path>, beside: Option<&Path>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
+    fn update_one(ssh: &dyn SshTransport, home: &Home, name: &str, binary: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
         let record = home.record(name)?;
         let label = record.login.clone();
         // An instance needs its port, and gets the one it has: what is on the server is written again as it is.
         let (port, bind) = if record.instance.is_some() { (Some(record.port), Some(record.bind.clone())) } else { (None, None) };
-        let args = InstallArgs { ssh: format!("{}:{}", record.login, record.ssh_port), key: record.key.clone(), name: Some(record.name.clone()), binary: binary.map(Path::to_path_buf), port, bind, instance: record.instance.clone(), ..InstallArgs::default() };
+        let args = InstallArgs { ssh: format!("{}:{}", record.login, record.ssh_port), key: record.key.clone(), name: Some(record.name.clone()), binary: binary.map(Path::to_path_buf), port, bind, instance: record.instance.clone(), server_source: source.cloned(), ..InstallArgs::default() };
         install::run(ssh, home, &args, beside, &mut |key| ask(&label, key), rng, out, err)
     }
 }

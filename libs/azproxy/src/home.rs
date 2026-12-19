@@ -462,6 +462,12 @@ impl Home {
         Position::from_text(&text).map(Some)
     }
 
+    /// The programs for the servers that were fetched from the manifest of the release ([`crate::server_program`]).
+    #[must_use]
+    pub fn programs_dir(&self) -> PathBuf {
+        self.dir.join("programs")
+    }
+
     /// The folder of the servers, one file for each ([`crate::servers`]).
     #[must_use]
     pub fn servers_dir(&self) -> PathBuf {

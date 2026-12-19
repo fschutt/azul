@@ -76,6 +76,9 @@ pub struct InstallArgs {
     pub runner_files: Option<PathBuf>,
     /// A service of the system or of the user (`--mode`); when not given, what the record of the proxy says, else the system.
     pub mode: Option<Mode>,
+    /// Where the program for the server is fetched from when none is named and none is beside this program (see
+    /// [`crate::server_program`]); none: it is not fetched.
+    pub server_source: Option<crate::server_program::ServerSource>,
 }
 
 /// Whether the proxy takes records of the control key of this computer.
@@ -449,18 +452,23 @@ pub fn elf_interpreter(bytes: &[u8]) -> Option<String> {
     })
 }
 
-/// Which file is the program for this server: the one named, else `azproxy-<triple>` beside this program.
+/// Which file is the program for this server: the one named, else `azproxy-<triple>` beside this program, else the one of the
+/// signed manifest of the release, fetched from `source` and kept ([`crate::server_program::fetch`]).
 ///
 /// # Errors
 ///
-/// A failure (2) that says what to build and how to name it.
-pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str) -> Result<PathBuf, Failure> {
+/// A failure (2) that says what to build and how to name it, when there is no source; the failure of the fetch otherwise.
+pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, triple: &str) -> Result<PathBuf, Failure> {
     if let Some(file) = explicit {
         return if file.is_file() { Ok(file.to_path_buf()) } else { Err(Failure::new(exit::REFUSED, "no-binary", format!("there is no program file {}", file.display()))) };
     }
     let name = format!("azproxy-{triple}");
     if let Some(found) = beside.map(|dir| dir.join(&name)).filter(|file| file.is_file()) {
         return Ok(found);
+    }
+    // A build without the release key cannot check a manifest: it says what to build, as before.
+    if let Some(source) = source.filter(|source| source.release.is_some()) {
+        return crate::server_program::fetch(source, triple);
     }
     Err(Failure::new(
         exit::REFUSED,
@@ -811,7 +819,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     // The files of the runner are found and read as soon as the CPU is known: a missing one stops the install before the proxy is copied.
     let runner_files = if args.runner { Some(crate::app_install::prepare(runner_folder, &facts)?) } else { None };
 
-    let binary = find_binary(args.binary.as_deref(), beside, facts.triple)?;
+    let binary = find_binary(args.binary.as_deref(), beside, args.server_source.as_ref(), facts.triple)?;
     let bytes = perm::read_capped(&binary, BINARY_MAX)?;
     let built_for = elf_arch(&bytes)?;
     if built_for != facts.arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
