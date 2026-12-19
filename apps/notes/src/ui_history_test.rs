@@ -1,32 +1,29 @@
-//! The header of the version history keeps clear of the window controls.
+//! The rows of the history drawer.
 
 use super::*;
 
-fn insets(left: f32, right: f32, height: f32) -> TitleInsets {
-    TitleInsets { left, right, height }
+#[test]
+fn a_row_is_forty_px_tall_on_a_desktop_and_forty_eight_on_a_phone() {
+    assert!(row_css(false, false).contains("height: 40px; min-height: 40px;"), "{}", row_css(false, false));
+    assert!(row_css(true, false).contains("height: 48px; min-height: 48px;"), "{}", row_css(true, false));
 }
 
 #[test]
-fn the_header_keeps_the_room_of_the_controls_at_the_right_on_linux_and_windows() {
-    let css = header_css(insets(0.0, 138.0, 35.0));
-    assert!(css.contains("padding: 6px 150px 6px 12px;"), "{css}");
+fn only_the_chosen_row_is_lit() {
+    assert!(row_css(false, true).contains("background: system:selection-background-inactive;"));
+    assert!(!row_css(false, false).contains("selection-background"));
 }
 
 #[test]
-fn the_header_keeps_the_room_of_the_traffic_lights_at_the_left_on_macos() {
-    let css = header_css(insets(78.0, 0.0, 28.0));
-    assert!(css.contains("padding: 6px 12px 6px 90px;"), "{css}");
+fn a_row_puts_its_date_at_the_left_and_its_words_at_the_right() {
+    let css = row_css(false, false);
+    assert!(css.contains("flex-direction: row;") && css.contains("justify-content: space-between;"), "{css}");
 }
 
 #[test]
-fn a_window_with_no_controls_over_its_content_keeps_the_plain_padding() {
-    let css = header_css(insets(0.0, 0.0, 0.0));
-    assert!(css.contains("padding: 6px 12px 6px 12px;"), "{css}");
-}
-
-#[test]
-fn the_header_is_as_tall_as_the_title_bar_and_a_negative_inset_is_none() {
-    let css = header_css(insets(-5.0, -5.0, 35.0));
-    assert!(css.contains("min-height: 35px;"), "{css}");
-    assert!(css.contains("padding: 6px 12px 6px 12px;"), "{css}");
+fn a_version_says_its_words_and_one_that_was_not_counted_says_none() {
+    let _words = crate::l10n::in_english();
+    assert_eq!(words_text(Some(1)), "1 word");
+    assert_eq!(words_text(Some(41)), "41 words");
+    assert_eq!(words_text(None), "");
 }

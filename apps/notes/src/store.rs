@@ -24,6 +24,20 @@ pub struct FileText {
     pub modified: u64,
 }
 
+/// One kept version of a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub key: String,
+    /// When it was kept, seconds since 1970.
+    pub time: u64,
+    /// The words of its text, as far as the history counted them ([`MAX_COUNTED_VERSIONS`]); `None`: not counted.
+    pub words: Option<usize>,
+}
+
+/// The most versions of one history whose words are counted (the newest ones): each is read once for it. An older version is listed
+/// with its date alone.
+pub const MAX_COUNTED_VERSIONS: usize = 200;
+
 /// A note to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveJob {
@@ -117,7 +131,7 @@ pub enum Outcome {
     },
     History {
         id: String,
-        versions: Vec<(String, u64)>,
+        versions: Vec<Version>,
         result: Result<(), String>,
     },
     Version {
@@ -389,11 +403,23 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         },
         Job::History { id } => match list_all(drive, &model::history_prefix(&id)) {
             Ok(objects) => {
-                let mut versions: Vec<(String, u64)> = objects
+                let mut found: Vec<(String, u64, u64)> = objects
                     .into_iter()
-                    .filter_map(|info| model::history_time(&info.key).map(|t| (info.key, t)))
+                    .filter_map(|info| model::history_time(&info.key).map(|t| (info.key, t, info.size)))
                     .collect();
-                versions.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+                found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+                let versions = found
+                    .into_iter()
+                    .enumerate()
+                    .map(|(place, (key, time, size))| {
+                        // the newest versions say their words; a file past the size limit is left unread
+                        let words = (place < MAX_COUNTED_VERSIONS && size <= MAX_NOTE_BYTES)
+                            .then(|| drive.get(&key).ok())
+                            .flatten()
+                            .map(|bytes| crate::markdown::body_words(&String::from_utf8_lossy(&bytes)));
+                        Version { key, time, words }
+                    })
+                    .collect();
                 Outcome::History {
                     id,
                     versions,
@@ -715,12 +741,13 @@ mod tests {
             panic!("a history answers History");
         };
         assert_eq!(versions.len(), 1);
-        assert_eq!(versions[0].1, 1_790_769_600);
+        assert_eq!(versions[0].time, 1_790_769_600);
+        assert_eq!(versions[0].words, Some(1), "the one word of the text \"two\" is counted");
         let Outcome::Version { result, .. } = run_job(
             &drive,
             Job::Version {
                 id: "a".to_string(),
-                key: versions[0].0.clone(),
+                key: versions[0].key.clone(),
             },
         ) else {
             panic!("a version answers Version");

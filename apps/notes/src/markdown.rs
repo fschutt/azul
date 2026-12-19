@@ -68,6 +68,14 @@ fn split_front_matter(text: &str) -> (Option<Vec<&str>>, &str) {
     (None, text)
 }
 
+/// How many words the body of the note file `text` holds, counted on the text as written (no document is made): the front matter is left
+/// out, and so is every piece that holds no letter or digit - the marks of Markdown that stand alone (`#`, `-`, `>`, `---`) are no words.
+#[must_use]
+pub fn body_words(text: &str) -> usize {
+    let (_, body) = split_front_matter(text);
+    body.split_whitespace().filter(|piece| piece.chars().any(char::is_alphanumeric)).count()
+}
+
 /// A YAML scalar as written by hand or by [`yaml_string`]: double-quoted
 /// (with `\"`, `\\`, `\n`, `\t`), single-quoted (with `''`), or bare.
 fn yaml_scalar(value: &str) -> String {
@@ -358,6 +366,14 @@ pub fn derived_title(doc: &RichTextDoc) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_of_a_file_leave_out_its_front_matter_and_the_marks_that_stand_alone() {
+        assert_eq!(body_words(""), 0);
+        assert_eq!(body_words("two"), 1);
+        assert_eq!(body_words("---\ntitle: Offsite agenda\n---\n# Goals\n\n- one two\n- 3\n\n---\n> quoted words\n"), 6);
+        assert_eq!(body_words("no closing fence ---\nstill three"), 5, "text without a closing fence is all body");
+    }
 
     #[test]
     fn front_matter_round_trips_and_keeps_unknown_keys() {

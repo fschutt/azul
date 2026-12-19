@@ -9,7 +9,7 @@
 //! |side| like a mobile Markdown editor     |     |a| flowing, all the room  |
 //! |bar |                                   |     |i|                        |
 //! |    +-----------------------------------+     +-+------------------------+
-//! |    | status: pages, words, saved       |     | status                   |
+//! |    | (a footer only for a notice)      |     | (the same)               |
 //! +----+-----------------------------------+     +--------------------------+
 //! ```
 //!
@@ -21,9 +21,11 @@
 //!   LOCATION (`ui_location`: the notebooks over the page's title, a (?) for the page's info, tags
 //!   and links, `...` for File's old items), then Home, Insert and View (`ui_ribbon`). Home starts
 //!   with the band: the page's title, four buttons and the bar (`ui_location::band`).
-//! - The body is the PAGE and nothing else (`ui_page`): no list, no Preview, so the text gets all the
-//!   room; the footer is the status line (`ui_status`). A phone's quick-action sheets (`ui_sheet`) lie
-//!   over it all.
+//! - The body is the PAGE (`ui_page`): no list and no Preview of its own, so the text gets all the
+//!   room. While the history of the page is open, the page's versions are the frame's Preview, a drawer at the
+//!   right of a desktop and at the bottom of a phone (`ui_history`), and the version chosen stands in the page's place as
+//!   read-only text. The footer (`ui_status`) exists only for a notice or a failed save. A phone's quick-action sheets
+//!   (`ui_sheet`) lie over it all.
 //!
 //! The window is made for the right hand and AzNotes decides no side of its own: the sidebar's edge
 //! is the widget family's (`sidebar_edge`, read from one `Handedness`).
@@ -31,7 +33,7 @@
 use azul::prelude::*;
 use azul_appkit::shell::Shell;
 
-use crate::{ids, look::Look, ui_page, ui_ribbon, ui_sheet, ui_sidebar, ui_status, AppState};
+use crate::{ids, look::Look, ui_history, ui_page, ui_ribbon, ui_sheet, ui_sidebar, ui_status, AppState};
 
 /// Whether the window is a phone's now: what the last layout was (an event handler asks it; the
 /// layout itself decided it by the engine's rule, `azul_appkit::form::phone_of`).
@@ -47,8 +49,10 @@ pub(crate) fn frame(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo, look:
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip);
-    let body = ui_page::body(s, app, look);
-    let root = shell.frame(header, body, ui_status::footer(s), None, ui_sheet::sheet(s, app, s.phone), ids::FRAME);
+    // the version chosen in the history stands in the page's place
+    let body = ui_history::body(s, look).unwrap_or_else(|| ui_page::body(s, app, look));
+    let drawer = ui_history::pane(s, app);
+    let root = shell.frame(header, body, ui_status::footer(s), drawer, ui_sheet::sheet(s, app, s.phone), ids::FRAME);
     // Ctrl or Cmd with F takes the keyboard to the bar from anywhere in the window
     azul_appkit::command_bar::attach_shortcut::<AppState>(root, app)
 }

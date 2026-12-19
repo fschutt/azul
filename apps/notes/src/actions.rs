@@ -14,7 +14,7 @@ use crate::{
     editor, jobs,
     look::TextSize,
     model::{self, Scope, SortKey},
-    ui, ui_frame, with_state, AppState, Overlay, Screen,
+    ui, ui_frame, ui_history, with_state, AppState, Overlay,
 };
 
 /// A command of the window.
@@ -154,7 +154,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::TrashNotebook(path) => ui::trash_notebook(info, app, s, &path),
         Action::OpenFile => ui::open_file_dialog(app),
         Action::Pin => return ui::toggle_pin(info, app, s),
-        Action::History => ui::show_history(info, app, s),
+        Action::History => ui_history::show_history(info, app, s),
         Action::Trash => {
             let Some(id) = s.open.clone() else {
                 return Update::DoNothing;
@@ -229,7 +229,6 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
             }
         }
         Action::Open(id) => {
-            s.screen = Screen::Notes;
             if !s.library.get(&id).is_some_and(|n| model::in_scope(n, &s.query.scope)) {
                 s.query.scope = Scope::All;
             }

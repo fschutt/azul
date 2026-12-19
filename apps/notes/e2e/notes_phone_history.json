@@ -1,7 +1,7 @@
 [
   {
-    "name": "aznotes_phone_the_version_history_is_one_column",
-    "description": "The version history on a phone (a window of its own, replacing the frame): the header wraps, the versions are a short list above the version, not a column beside it. File's ... sheet opens it; Back returns to the page.",
+    "name": "aznotes_phone_the_version_history_is_a_drawer_at_the_bottom",
+    "description": "The version history on a phone: the versions stand in a drawer at the bottom of the window, the page above it, under the title History with the bare cross at the end of its header. File's ... sheet opens it; the cross closes it and the frame stays.",
     "only_on": [
       "linux",
       "windows",
@@ -133,22 +133,30 @@
       },
       {
         "op": "assert_exists",
+        "selector": ".__azul-native-preview-bottom"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#__aznotes_history-versions"
       },
       {
         "op": "assert_exists",
-        "selector": "#__aznotes_history-back"
+        "selector": "#__aznotes_history-close"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame-phone"
       },
       {
         "op": "print",
-        "text": "SHOT The version history on a phone: the header with Back and Restore, the versions above the version"
+        "text": "SHOT The version history on a phone: the versions in a drawer at the bottom, the page above it"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__aznotes_history-back"
+        "selector": "#__aznotes_history-close"
       },
       {
         "op": "wait_frame"
@@ -173,7 +181,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Back: the frame again"
+        "text": "SHOT The cross closed the drawer: the frame again"
       },
       {
         "op": "take_screenshot"

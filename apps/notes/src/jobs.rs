@@ -25,7 +25,7 @@ use crate::{
     arrive, editor,
     model::{self, Note, Scope},
     store::{self, Job, Outcome, SaveJob},
-    AppState, Overlay, Screen, Status,
+    AppState, Overlay, Status,
 };
 
 /// A thread's start data, taken out once.
@@ -304,10 +304,8 @@ pub fn open_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
         .get(id)
         .map_or_else(azul::widgets::RichTextDoc::create, |n| n.doc.clone());
     state.editor = editor::state_for(&doc);
-    if state.screen == Screen::History {
-        state.screen = Screen::Notes;
-        state.history = None;
-    }
+    // the history shown is the history of the page that was open
+    state.history = None;
     println!("AZNOTES_OPEN {id}");
     request_images(info, app, state);
 }
@@ -346,7 +344,6 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     state.query.search.clear();
     state.library.upsert(note);
     state.overlay = Overlay::None;
-    state.screen = Screen::Notes;
     println!("AZNOTES_NEW {id}");
     open_note(info, app, state, &id);
     state.last_edit = Some(std::time::Instant::now());
@@ -455,7 +452,6 @@ fn open_arrivals(
         }
         state.query.search.clear();
         state.overlay = Overlay::None;
-        state.screen = Screen::Notes;
         open_note(info, app, state, &last);
         for id in &made {
             save_note(info, app, state, id, false);
@@ -533,8 +529,9 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             for opened in std::mem::take(&mut state.pending_open) {
                 open_opened(info, app, state, &opened);
             }
-            if state.screen == Screen::History {
-                crate::ui::show_history(info, app, state);
+            // `--screen history` starts with the history of the first page open
+            if state.args.screen == crate::args::Screen::History {
+                crate::ui_history::show_history(info, app, state);
             }
             Update::RefreshDom
         }
@@ -694,7 +691,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
         }
         Outcome::Version { id, key, result } => {
             if let Some(view) = state.history.as_mut().filter(|h| h.id == id) {
-                let selected = view.selected.and_then(|i| view.versions.get(i)).map(|(k, _)| k.clone());
+                let selected = view.selected.and_then(|i| view.versions.get(i)).map(|v| v.key.clone());
                 if selected.as_deref() == Some(key.as_str()) {
                     match result {
                         Ok(text) => view.text = Some(text),

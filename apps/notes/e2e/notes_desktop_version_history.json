@@ -1,7 +1,7 @@
 [
   {
-    "name": "aznotes_desktop_the_version_history_header_keeps_clear_of_the_window_controls",
-    "description": "The version history on a desktop (a window of its own, replacing the frame; the shortcut Mod+Shift+H opens it): the header holds Back, the title and Restore, and the Restore button at the right end stands clear of the window's controls, not under them. The numbers of the layout asserts are those of the Linux test host.",
+    "name": "aznotes_desktop_the_version_history_is_a_drawer_at_the_right",
+    "description": "The version history on a desktop (the shortcut Mod+Shift+H opens it): the versions stand in a drawer at the right of the window, 320 px wide, under the title History with the bare cross at the end of its header, and one button Restore this version at its foot. The tab strip, the band and the sidebar stay. The cross closes the drawer. The numbers of the layout asserts are those of the Linux test host.",
     "only_on": [
       "linux"
     ],
@@ -92,37 +92,74 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__aznotes_history-back"
+        "selector": ".__azul-native-preview-right"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_history-close"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_history-versions"
       },
       {
         "op": "assert_exists",
         "selector": "#__aznotes_history-restore"
       },
       {
-        "op": "assert_layout",
-        "selector": "#__aznotes_history-restore",
-        "property": "x",
-        "expected": 967,
-        "tolerance": 15,
-        "within": "#__aznotes_history"
+        "op": "assert_exists",
+        "selector": "#__aznotes_sidebar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_ribbon"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_band"
       },
       {
         "op": "assert_layout",
-        "selector": "#__aznotes_history-restore",
+        "selector": ".__azul-native-preview-pane",
         "property": "width",
-        "expected": 189,
-        "tolerance": 15
-      },
-      {
-        "op": "assert_layout",
-        "selector": "#__aznotes_history-restore",
-        "property": "y",
-        "expected": 20,
-        "tolerance": 20
+        "expected": 320,
+        "tolerance": 2
       },
       {
         "op": "print",
-        "text": "SHOT The version history on a desktop: the header with Back, the title and Restore, the Restore button clear of the window controls at the right edge"
+        "text": "SHOT The version history on a desktop: the versions in a drawer at the right, under the title History and the cross, the tab strip, the band and the sidebar kept"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__aznotes_history-close"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__aznotes_history"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-preview"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The cross closed the drawer: the page has the window again"
       },
       {
         "op": "take_screenshot"

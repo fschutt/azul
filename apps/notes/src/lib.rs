@@ -140,15 +140,6 @@ pub const SHORTCUTS: [Shortcut; 16] = [
 
 // ==== State ====
 
-/// What the window shows in place of the notes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Screen {
-    #[default]
-    Notes,
-    /// The open note's versions.
-    History,
-}
-
 /// A sheet over the window.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Overlay {
@@ -228,12 +219,12 @@ pub enum Sheet {
     Notebook(String),
 }
 
-/// The open note's versions (the History screen).
+/// The open note's versions (the drawer of the history, open while the note's [`HistoryView`] is kept).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryView {
     pub id: String,
-    /// `(key, time)`, newest first.
-    pub versions: Vec<(String, u64)>,
+    /// The versions, newest first.
+    pub versions: Vec<store::Version>,
     pub selected: Option<usize>,
     /// The selected version's file.
     pub text: Option<String>,
@@ -321,8 +312,10 @@ pub struct AppState {
     pub bar: azul_appkit::command_bar::BarState,
     /// An action the bar left to run once its own call is over (an export renders with the state let go).
     pub(crate) deferred: Option<actions::Action>,
-    pub screen: Screen,
+    /// The history of the open note: the drawer at the right of a desktop (at the bottom of a phone) is open while this is set.
     pub history: Option<HistoryView>,
+    /// The history drawer's width or height as the person left it (0: the widget's own).
+    pub history_size: f32,
     pub settings: Settings,
     /// The About box is open.
     pub about_open: bool,
@@ -407,22 +400,13 @@ pub fn start(args: Args) {
     let drive: Arc<dyn Drive> = Arc::new(LocalDrive::new(&root));
     println!("AZNOTES_DATA {}", root.display());
 
-    let screen = match args.screen {
-        args::Screen::Settings => {
-            kit::open_settings(&kit_ref, None);
-            Screen::Notes
-        }
-        args::Screen::About => {
-            kit::open_settings(&kit_ref, Some("About"));
-            Screen::Notes
-        }
-        args::Screen::Shortcuts => {
-            kit::open_settings(&kit_ref, Some("Shortcuts"));
-            Screen::Notes
-        }
-        args::Screen::History => Screen::History,
-        args::Screen::Notes => Screen::Notes,
-    };
+    match args.screen {
+        args::Screen::Settings => kit::open_settings(&kit_ref, None),
+        args::Screen::About => kit::open_settings(&kit_ref, Some("About")),
+        args::Screen::Shortcuts => kit::open_settings(&kit_ref, Some("Shortcuts")),
+        // the history opens once the library is read (`jobs`)
+        args::Screen::History | args::Screen::Notes => {}
+    }
     let overlay = Overlay::None;
     let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzNotes");
     let _words = crate::l10n::register(&mut config);
@@ -455,8 +439,8 @@ pub fn start(args: Args) {
         overlay,
         bar: azul_appkit::command_bar::BarState::default(),
         deferred: None,
-        screen,
         history: None,
+        history_size: 0.0,
         settings,
         about_open: false,
         saving: BTreeSet::new(),

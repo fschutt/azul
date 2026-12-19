@@ -1,9 +1,9 @@
-//! The window: the notes in azul's app frame (`ui_frame.rs`), or the settings or a note's history
-//! in its place, with the sheets (the command palette, a notebook's name, a link, a confirmation)
-//! over it. The frame's parts have their files (`ui_sidebar`, `ui_ribbon`, `ui_location`,
-//! `ui_page`, `ui_status`, `ui_sheet`, `ui_more`); what runs is `actions.rs`. What stays here is the
-//! window's layout and its keys, the dropped files, the sheets over the window, the command
-//! palette, the settings page, About, the exports and the version history.
+//! The window: the notes in azul's app frame (`ui_frame.rs`), or the settings in its place, with the
+//! sheets (the command palette, a notebook's name, a link, a confirmation) over it. The frame's parts
+//! have their files (`ui_sidebar`, `ui_ribbon`, `ui_location`, `ui_page`, `ui_status`, `ui_sheet`,
+//! `ui_more`, `ui_history`); what runs is `actions.rs`. What stays here is the window's layout and its
+//! keys, the dropped files, the sheets over the window, the command palette, the settings page,
+//! About and the exports.
 //! The editor's own callbacks are in `editor.rs`, the storage answers in `jobs.rs`.
 
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use azul::{
     dialog::{FileDialog, FileOpenResult},
     dom::{Dom, VirtualKeyCode},
     option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
-    shells::{ShellEmptyState, ShellThemeAccent, ShellThemeScope},
+    shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     vec::StringVec,
     widgets::{
@@ -40,7 +40,7 @@ use crate::{
     look::{self, Look, TextSize},
     model::{self, Scope},
     store::Job,
-    ui_frame, ui_history, ui_sidebar, with_state, AppState, HistoryView, Overlay, Screen,
+    ui_frame, ui_history, ui_sidebar, with_state, AppState, Overlay,
 };
 
 // ==== The window ====
@@ -66,17 +66,11 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let s = &*guard;
-    // a page that is no frame (the settings, a page's versions) keeps clear of the system's bars itself: a phone's window draws under them
+    // a page that is no frame (the settings) keeps clear of the system's bars itself: a phone's window draws under them
     let content = if kit::settings_open(&s.kit) {
         azul_appkit::shell::clear_of_bars(settings_screen(s, &app, look), &info)
     } else {
-        match s.screen {
-            Screen::Notes => ui_frame::frame(s, &app, &info, look),
-            Screen::History => {
-                let insets = azul_appkit::ui::title_insets(&info);
-                azul_appkit::shell::clear_of_bars(history_screen(s, &app, look, insets), &info)
-            }
-        }
+        ui_frame::frame(s, &app, &info, look)
     };
     let area = Dom::create_div()
         .with_id(ids::NOTES_AREA)
@@ -174,7 +168,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         }
         (VirtualKeyCode::H, true, true) => {
             info.prevent_default();
-            show_history(info, app, s);
+            ui_history::show_history(info, app, s);
             Update::RefreshDom
         }
         (VirtualKeyCode::Escape, _, _) => {
@@ -184,10 +178,8 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             } else if s.overlay != Overlay::None {
                 s.overlay = Overlay::None;
                 Update::RefreshDom
-            } else if s.screen != Screen::Notes {
-                s.screen = Screen::Notes;
-                s.history = None;
-                println!("AZNOTES_SCREEN notes");
+            } else if s.history.is_some() {
+                ui_history::close(s);
                 Update::RefreshDom
             } else {
                 Update::DoNothing
@@ -291,7 +283,6 @@ extern "C" fn on_file_picked(mut data: RefAny, mut info: CallbackInfo, result: R
 /// opens.
 pub fn show_scope(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, scope: Scope) {
     s.query.scope = scope;
-    s.screen = Screen::Notes;
     let listed: Vec<String> = ui_sidebar::pages_listed(s)
         .into_iter()
         .map(|i| s.library.notes[i].id.clone())
@@ -1149,16 +1140,6 @@ extern "C" fn on_reload(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-/// Back from the history to the notes.
-extern "C" fn on_back_to_notes(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |s, _, _| {
-        s.screen = Screen::Notes;
-        s.history = None;
-        println!("AZNOTES_SCREEN notes");
-        Update::RefreshDom
-    })
-}
-
 // ==== About ====
 
 /// The About box: azul's standard AboutDialog in a Modal (open while
@@ -1202,251 +1183,6 @@ extern "C" fn on_about(mut data: RefAny, mut info: CallbackInfo, _event: Standar
 extern "C" fn on_about_close(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
     with_state(&mut data, &mut info, |s, _, _| {
         s.about_open = false;
-        Update::RefreshDom
-    })
-}
-
-// ==== Version history ====
-
-/// Shows the open note's versions (the newest first).
-pub fn show_history(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
-    let Some(id) = s.open.clone() else {
-        return;
-    };
-    // The note as it is now becomes a version too, once saved.
-    if s.open_note().is_some_and(|n| n.dirty) {
-        jobs::save_note(info, app, s, &id, true);
-    }
-    s.history = Some(HistoryView {
-        id: id.clone(),
-        loading: true,
-        ..HistoryView::default()
-    });
-    s.screen = Screen::History;
-    s.overlay = Overlay::None;
-    println!("AZNOTES_SCREEN history");
-    jobs::spawn(info, app, s, Job::History { id });
-}
-
-/// The payload of a version row.
-struct VersionRef {
-    app: RefAny,
-    index: usize,
-}
-
-/// The window of a page's versions: `insets` are the room the window's controls take at the edges (`ui_history`).
-fn history_screen(s: &AppState, app: &RefAny, look: &Look, insets: azul_appkit::ui::TitleInsets) -> Dom {
-    let (Some(view), Some(note)) = (s.history.as_ref(), s.open_note()) else {
-        return ShellEmptyState::create(label("aznotes-no-note-open"))
-            .with_icon("history")
-            .with_action_label(label("aznotes-back-notes"))
-            .with_on_action(app.clone(), on_back_to_notes as ButtonOnClickCallbackType)
-            .dom();
-    };
-    let offset = AppState::utc_offset();
-    // a phone's window is one column: the versions above the version, the header's buttons wrap
-    let phone = ui_frame::phone_now(s);
-    let header = Dom::create_div()
-        .with_css(ui_history::header_css(insets))
-        .with_child(
-            Button::create(label("aznotes-back-note"))
-                .with_icon("arrow_back")
-                .with_on_click(app.clone(), on_back_to_notes as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::HISTORY_BACK),
-        )
-        .with_child(text_line(
-            &t_args("aznotes-history-of", &[("title", Arg::from(note.display_title()))]),
-            "flex-grow: 1; min-width: 8rem; font-size: 15px; font-weight: bold; margin-left: 12px;",
-        ))
-        .with_child(
-            Button::create(label("aznotes-restore-version"))
-                .with_icon("restore")
-                .with_button_type(ButtonType::Primary)
-                .with_on_click(app.clone(), on_restore_version as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::HISTORY_RESTORE),
-        );
-
-    // The versions, newest first.
-    let mut list = Dom::create_div().with_id(ids::HISTORY_VERSIONS).with_css(if phone {
-        format!(
-            "display: flex; flex-direction: column; width: 100%; max-height: 12rem; flex-shrink: 0; overflow-y: auto; \
-             border-bottom: 1px solid {}; padding: 6px; box-sizing: border-box;",
-            look.line
-        )
-    } else {
-        format!(
-            "display: flex; flex-direction: column; width: 240px; flex-shrink: 0; overflow-y: auto; \
-             border-right: 1px solid {}; padding: 6px;",
-            look.line
-        )
-    });
-    if view.loading {
-        list.add_child(text_line("aznotes-loading-versions", "font-size: 13px; padding: 6px;"));
-    } else if view.versions.is_empty() {
-        list.add_child(text_line("aznotes-no-versions-yet-aznotes",
-            &format!("font-size: 13px; padding: 6px; color: {};", look.muted),
-        ));
-    }
-    for (index, (_, time)) in view.versions.iter().enumerate() {
-        let selected = view.selected == Some(index);
-        let mut row = Button::create(model::long_date(*time, offset)).with_on_click(
-            RefAny::new(VersionRef {
-                app: app.clone(),
-                index,
-            }),
-            on_version_click as ButtonOnClickCallbackType,
-        );
-        if selected {
-            row = row.with_button_type(ButtonType::Primary);
-        }
-        list.add_child(
-            row.dom()
-                .with_id(format!("{}{index}", ids::VERSION_PREFIX))
-                .with_css("margin-bottom: 4px;"),
-        );
-    }
-
-    // The selected version, then what changed from it to now.
-    let mut detail = Dom::create_div().with_id(ids::HISTORY_DETAIL).with_css(format!(
-        "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; overflow-y: auto; \
-         padding: 12px 24px; background: {}; color: {};",
-        look.paper, look.text
-    ));
-    if !view.error.is_empty() {
-        detail.add_child(text_line(&view.error, &format!("color: {}; font-size: 13px;", look.error)));
-    }
-    match &view.text {
-        None => detail.add_child(text_line(
-            if view.selected.is_some() {
-                "aznotes-loading-version"
-            } else {
-                "aznotes-choose-version"
-            },
-            &format!("font-size: 13px; color: {};", look.muted),
-        )),
-        Some(text) => {
-            let (meta, doc) = crate::markdown::parse_note(text, 0);
-            let title = if meta.title.trim().is_empty() {
-                model::UNTITLED
-            } else {
-                meta.title.as_str()
-            };
-            detail.add_child(
-                editor::print_dom(s, note, &doc, title, s.settings.text_size.px_for(look.flora), look.flora)
-                    .with_id(ids::HISTORY_VERSION),
-            );
-            let then = doc.to_markdown();
-            let now = note.doc.to_markdown();
-            if let Some(diff) = model::line_diff(then.as_str(), now.as_str()) {
-                let mut changes = Dom::create_div().with_id(ids::HISTORY_CHANGES).with_css(format!(
-                    "display: flex; flex-direction: column; margin-top: 18px; padding-top: 8px; \
-                     border-top: 1px solid {}; font-family: monospace; font-size: 12px;",
-                    look.line
-                ));
-                // The heading over the (monospace) diff, in the theme's hand.
-                changes.add_child(text_line("aznotes-changes-from-version-now",
-                    &format!(
-                        "font-family: {}; font-weight: bold; margin-bottom: 6px;",
-                        look::paper_font(look.flora)
-                    ),
-                ));
-                let changed = diff.iter().filter(|(c, _)| *c != model::Change::Kept).count();
-                if changed == 0 {
-                    changes.add_child(text_line("aznotes-no-changes", ""));
-                }
-                for (change, line) in diff {
-                    let (mark, color) = match change {
-                        model::Change::Kept => continue,
-                        model::Change::Removed => ("- ", look.error),
-                        model::Change::Added => ("+ ", look.accent),
-                    };
-                    changes.add_child(
-                        Dom::create_p_with_text(format!("{mark}{line}"))
-                            .with_css(format!("margin: 0px; white-space: pre-wrap; color: {color};")),
-                    );
-                }
-                detail.add_child(changes);
-            }
-        }
-    }
-    Dom::create_div()
-        .with_id(ids::HISTORY)
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(header)
-        .with_child(
-            Dom::create_div()
-                .with_css(if phone {
-                    "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;"
-                } else {
-                    "display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;"
-                })
-                .with_child(list)
-                .with_child(detail),
-        )
-}
-
-extern "C" fn on_version_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let (mut app, index) = match data.downcast_ref::<VersionRef>() {
-        Some(r) => (r.app.clone(), r.index),
-        None => return Update::DoNothing,
-    };
-    let handle = app.clone();
-    let Some(mut guard) = app.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    let s = &mut *guard;
-    let Some(view) = s.history.as_mut() else {
-        return Update::DoNothing;
-    };
-    let Some((key, _)) = view.versions.get(index).cloned() else {
-        return Update::DoNothing;
-    };
-    view.selected = Some(index);
-    view.text = None;
-    view.error.clear();
-    let id = view.id.clone();
-    jobs::spawn(&mut info, &handle, s, Job::Version { id, key });
-    Update::RefreshDom
-}
-
-/// Restores the selected version: the note as it is now is kept as a
-/// version first, then the version's title, tags and text become the
-/// note's (saved, with the editor's content replaced).
-extern "C" fn on_restore_version(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |s, info, app| {
-        let Some(text) = s.history.as_ref().and_then(|h| h.text.clone()) else {
-            return Update::DoNothing;
-        };
-        let Some(id) = s.open.clone() else {
-            return Update::DoNothing;
-        };
-        let now = azul_storage::time::now_unix();
-        if let Some(current) = s.library.get(&id).filter(|n| !n.saved.is_empty()) {
-            let job = Job::PutText {
-                key: model::history_key(&id, now),
-                text: current.saved.clone(),
-            };
-            jobs::spawn(info, app, s, job);
-        }
-        let (meta, doc) = crate::markdown::parse_note(&text, now);
-        if let Some(host) = editor::host_node(info, editor::root_dom()) {
-            info.reset_editor_content(host, false);
-        }
-        s.editor = editor::state_for(&doc);
-        if let Some(note) = s.library.get_mut(&id) {
-            note.meta.title = meta.title;
-            note.meta.tags = meta.tags;
-            note.meta.pinned = meta.pinned;
-            note.doc = doc;
-            note.touch(now + 1);
-            note.refresh();
-        }
-        s.screen = Screen::Notes;
-        s.history = None;
-        println!("AZNOTES_RESTORED {id}");
-        jobs::save_note(info, app, s, &id, false);
         Update::RefreshDom
     })
 }
