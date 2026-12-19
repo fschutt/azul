@@ -13,9 +13,207 @@ pub fn generate_loader_js() -> String {
     generate_m8_loader()
 }
 
+/// The line of the loader that [`HOST_REQUEST_JS`] replaces.
+const HOST_REQUEST_JS_MARKER: &str = "// @@AZ_HOST_REQUEST_JS@@";
+
+/// The host-request part of the loader (B3 R3), on its own so a test can run it under node
+/// against a mock `azMini` (`loader_js_host_test.rs`).
+#[must_use]
+pub fn host_request_js() -> &'static str {
+    HOST_REQUEST_JS
+}
+
+/// Requests the host answers. Lifted code hands a request over through the import
+/// `__az_host_request(id: i64, msg_ptr: i64, msg_len: i64)` (the bridge of `__az_host_post`); the
+/// registry runs the kind's handler later and answers through `AzStartup_answer`.
+///
+/// `azMakeHostRegistry(env)` takes what it needs as functions: `mini()`, `state()`, `memory()`,
+/// `applyPatches(ptr, len)`, and optionally `reportUnmatched()` and `pending(delta)`.
+const HOST_REQUEST_JS: &str = r#"// =====================================================================
+// B3 R3: requests the host answers. Lifted code hands a request over
+// through the import `__az_host_request(id, msg_ptr, msg_len)` (all i64,
+// BigInt here): msg is the kind (ASCII), a 0 byte, then the args. The
+// handler registered for the kind runs LATER - on a microtask, never
+// inside the lifted caller - as `async (args: Uint8Array, kind) ->
+// Uint8Array | string | ArrayBuffer`. When it settles, the answer is
+// written into linear memory and handed to mini's
+// AzStartup_answer(state, id, ptr, len, ok, outLenPtr); its patches are
+// applied like a dispatch's. A missing handler or a rejected promise
+// answers ok=0: the API then reports "not available" or "failed" in its
+// own result, it never hangs.
+// =====================================================================
+// Must match REQUEST_STATUS_* in dll/src/web/eventloop.rs.
+var AZ_REQUEST_STATUS_ANSWERED    = 1;
+var AZ_REQUEST_STATUS_PUMP_FAILED = 2;
+var AZ_REQUEST_STATUS_NO_ENTRIES  = 4;
+// The unmatched-indirect-dispatch counter of the lifted dispatchers
+// (see azUnmatchedDispatches).
+var AZ_UNMATCHED_DISPATCH_COUNT = 0x40158;
+
+function azMakeHostRegistry(env) {
+    var handlers = Object.create(null);
+    // Built in: answers its args. Tests and the e2e scenario use it.
+    handlers['echo'] = function(args) { return args; };
+    var later = (typeof queueMicrotask === 'function')
+        ? queueMicrotask
+        : function(f) { Promise.resolve().then(f); };
+    var empty = new Uint8Array(0);
+
+    function register(kind, fn) {
+        if (typeof kind !== 'string' || kind.length === 0 || typeof fn !== 'function') {
+            throw new TypeError('azRegisterHostHandler(kind: string, fn: async (args: Uint8Array, kind) => bytes)');
+        }
+        handlers[kind] = fn;
+    }
+
+    function toBytes(v) {
+        if (v instanceof Uint8Array) return v;
+        if (typeof v === 'string') return new TextEncoder().encode(v);
+        if (v instanceof ArrayBuffer) return new Uint8Array(v);
+        if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+        if (v === undefined || v === null) return empty;
+        return new TextEncoder().encode(JSON.stringify(v));
+    }
+
+    function unmatched() {
+        var m = env.memory();
+        if (!m || m.buffer.byteLength < AZ_UNMATCHED_DISPATCH_COUNT + 4) return 0;
+        return new DataView(m.buffer).getUint32(AZ_UNMATCHED_DISPATCH_COUNT, true);
+    }
+
+    function pending(delta) {
+        if (typeof env.pending === 'function') env.pending(delta);
+    }
+
+    // Hands the answer to mini and applies what the resumes changed.
+    function answer(id, bytes, ok) {
+        var mini = env.mini();
+        var memory = env.memory();
+        if (!mini || typeof mini.AzStartup_answer !== 'function' || !memory) {
+            console.error('[azul-web] host answer for request ' + id +
+                          ' dropped: mini has no AzStartup_answer');
+            return;
+        }
+        var len = bytes.length;
+        var ptr = 0;
+        if (len > 0) {
+            ptr = mini.AzStartup_alloc(len) >>> 0;
+            if (!ptr) {
+                console.error('[azul-web] host answer: alloc(' + len + ') failed; answering ok=0');
+                len = 0;
+                ok = 0;
+            } else {
+                new Uint8Array(memory.buffer, ptr, len).set(bytes);
+            }
+        }
+        var outLenPtr = mini.AzStartup_alloc(4) >>> 0;
+        if (!outLenPtr) {
+            console.error('[azul-web] host answer: alloc(4) failed; request ' + id + ' stays open');
+            if (ptr) mini.AzStartup_free(ptr, len);
+            return;
+        }
+        new DataView(memory.buffer).setUint32(outLenPtr, 0, true);
+        var missesBefore = unmatched();
+        var patchesPtr = 0;
+        try {
+            patchesPtr = mini.AzStartup_answer(
+                env.state(), typeof id === 'bigint' ? id : BigInt(id), ptr, len, ok ? 1 : 0, outLenPtr
+            ) >>> 0;
+        } catch (e) {
+            console.error('[azul-web] AzStartup_answer TRAPPED for request ' + id + ':',
+                          (e && (e.stack || e.message)) || e);
+        }
+        // a fresh view: the answer may have grown the memory
+        var view = new DataView(memory.buffer);
+        var patchesLen = view.getUint32(outLenPtr, true);
+        // The same recovery as azDispatch: the SetText TLV describes itself
+        // when the lifted out_len store is lost.
+        if (patchesLen === 0 && patchesPtr) {
+            var pl0 = view.getUint32(patchesPtr + 5, true);
+            if (pl0 > 0 && pl0 < 64) patchesLen = 9 + pl0;
+        }
+        if (patchesPtr && patchesLen) env.applyPatches(patchesPtr, patchesLen);
+        var status = (typeof mini.AzStartup_getRequestStatus === 'function')
+            ? (mini.AzStartup_getRequestStatus(env.state()) >>> 0) : 0;
+        if (status & AZ_REQUEST_STATUS_NO_ENTRIES) {
+            console.error('[azul-web] request ' + id + ' answered, but the page loaded no ' +
+                          'request entries (AzRequest_hostAnswer / AzRequest_pump)');
+        }
+        if ((status & AZ_REQUEST_STATUS_PUMP_FAILED) || unmatched() !== missesBefore) {
+            console.error('[azul-web] request ' + id + ': a decoder or a resume callback ' +
+                          'is not among the lifted request entries\' indirect targets ' +
+                          '(name it in AZ_RESUME_CALLBACKS)');
+            if (typeof env.reportUnmatched === 'function') env.reportUnmatched();
+        }
+        mini.AzStartup_free(outLenPtr, 4);
+        if (ptr) mini.AzStartup_free(ptr, len);
+    }
+
+    // The import `__az_host_request`: copies the message at once (it is a
+    // Vec the lifted caller drops when it returns) and answers later.
+    function request(id, msgPtr, msgLen) {
+        var msg;
+        try {
+            msg = new Uint8Array(env.memory().buffer, Number(msgPtr), Number(msgLen)).slice();
+        } catch (e) {
+            console.error('[azul-web] host request ' + id + ': message out of bounds:',
+                          e && e.message);
+            pending(1);
+            later(function() {
+                try { answer(id, empty, 0); } finally { pending(-1); }
+            });
+            return;
+        }
+        var zero = msg.indexOf(0);
+        var kindBytes = zero < 0 ? msg : msg.subarray(0, zero);
+        var args = zero < 0 ? empty : msg.slice(zero + 1);
+        var kind = '';
+        for (var i = 0; i < kindBytes.length; i++) kind += String.fromCharCode(kindBytes[i]);
+        var handler = Object.prototype.hasOwnProperty.call(handlers, kind) ? handlers[kind] : null;
+        pending(1);
+        if (typeof handler !== 'function') {
+            console.warn('[azul-web] no host handler for "' + kind + '" (request ' + id +
+                         '): answering ok=0');
+            later(function() {
+                try { answer(id, empty, 0); } finally { pending(-1); }
+            });
+            return;
+        }
+        later(function() {
+            var settled;
+            try {
+                settled = Promise.resolve(handler(args, kind));
+            } catch (e) {
+                settled = Promise.reject(e);
+            }
+            settled.then(
+                function(v) { answer(id, toBytes(v), 1); },
+                function(e) {
+                    console.warn('[azul-web] host handler "' + kind + '" failed (request ' +
+                                 id + '):', (e && (e.message || e)) || e);
+                    answer(id, empty, 0);
+                }
+            ).then(
+                function() { pending(-1); },
+                function(e) {
+                    pending(-1);
+                    console.error('[azul-web] host answer for request ' + id + ' failed:', e);
+                }
+            );
+        });
+    }
+
+    return { handlers: handlers, register: register, request: request, answer: answer };
+}
+"#;
+
 /// Builds the bootstrap loader script.
 fn generate_m8_loader() -> String {
-    r#"(function(){
+    M8_LOADER_JS.replace(HOST_REQUEST_JS_MARKER, HOST_REQUEST_JS)
+}
+
+/// The loader with [`HOST_REQUEST_JS_MARKER`] where [`HOST_REQUEST_JS`] goes.
+const M8_LOADER_JS: &str = r#"(function(){
 'use strict';
 
 // =====================================================================
@@ -207,6 +405,29 @@ var azFnAddrToTableIdx = new Map();
 var azManifest = null;
 var azBoundarySymbols = new Map();   // sub_<synth_hex> → exported wasm fn
 
+// @@AZ_HOST_REQUEST_JS@@
+
+// The page's host: `__az_host_request` of every lifted module goes here, and
+// `window.azRegisterHostHandler(kind, async (args, kind) => bytes)` adds a
+// handler (the passkey handler is a later task; `echo` is built in).
+var azHost = azMakeHostRegistry({
+    mini: function() { return azMini; },
+    state: function() { return azState; },
+    memory: function() { return azMemory; },
+    applyPatches: function(ptr, len) { azApplyPatches(ptr, len); },
+    reportUnmatched: function() { azUnmatchedDispatches(); },
+    // Settle protocol: a host request in flight is async work.
+    pending: function(delta) { window.__az_pending += delta; },
+});
+if (typeof window !== 'undefined') {
+    window.azRegisterHostHandler = azHost.register;
+}
+
+// B3 R4: table slots of the lifted request entries (0 = not loaded), handed
+// to mini with AzStartup_setRequestEntries after AzStartup_init.
+var azRequestAnswerTableIdx = 0;
+var azRequestPumpTableIdx = 0;
+
 // =====================================================================
 // Imports given to mini.wasm at instantiate-time.
 // `__indirect_function_table` + `__az_resolve_callback` are the
@@ -247,6 +468,9 @@ function azMakeMiniImports() {
         powf: Math.pow, pow: Math.pow,
         __multi3: azMulti3,
         memset: azMemset, memcpy: azMemcpy, memmove: azMemcpy, __udivti3: azUdivti3,
+        // B3 R3: a request leaves lifted code here (never a Proxy no-op:
+        // a dropped request would wait forever).
+        __az_host_request: azHost.request,
     };
     // Real remill memory/atomic intrinsics for EVERY lifted wasm (see
     // azRemillIntrinsics): the stub Proxy both corrupts memory semantics and
@@ -308,6 +532,8 @@ function azCallbackImports() {
         __indirect_function_table: azTable,
         __multi3: azMulti3,
         memset: azMemset, memcpy: azMemcpy, memmove: azMemcpy, __udivti3: azUdivti3,
+        // B3 R3: the request of an app callback, a resume or the pump.
+        __az_host_request: azHost.request,
     };
     // Real remill memory/atomic intrinsics for EVERY lifted wasm (see
     // azRemillIntrinsics): the stub Proxy both corrupts memory semantics and
@@ -389,6 +615,42 @@ async function azLoadBoundaryShards() {
     await Promise.all(loads);
     console.info('[azul-web] boundary shards ready: ' +
                  azBoundarySymbols.size + '/' + azManifest.boundaries.length);
+}
+
+// B3 R4: instantiate the lifted request entries the manifest lists among its
+// callbacks and put each into a table slot of its own. A failed lift (no-op
+// module, client_side=false) is left out: its export has another type, and
+// mini's call_indirect would trap on it.
+async function azLoadRequestEntries() {
+    var list = (azManifest && Array.isArray(azManifest.callbacks)) ? azManifest.callbacks : [];
+    for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        if (entry.name !== 'AzRequest_hostAnswer' && entry.name !== 'AzRequest_pump') continue;
+        if (!entry.client_side) {
+            console.warn('[azul-web] request entry ' + entry.name +
+                         ' did not lift: host requests are not answered on this page');
+            continue;
+        }
+        try {
+            var mod = await WebAssembly.instantiateStreaming(fetch(entry.url), azCallbackImports());
+            var fn = mod.instance.exports.callback;
+            if (typeof fn !== 'function') {
+                console.warn('[azul-web] ' + entry.url + ' has no `callback` export');
+                continue;
+            }
+            var idx = azTable.length;
+            azTable.grow(1);
+            azTable.set(idx, fn);
+            if (entry.name === 'AzRequest_hostAnswer') {
+                azRequestAnswerTableIdx = idx;
+            } else {
+                azRequestPumpTableIdx = idx;
+            }
+            console.debug('[azul-web] request entry ' + entry.name + ' → table[' + idx + ']');
+        } catch (e) {
+            console.warn('[azul-web] failed to instantiate ' + entry.url + ':', e);
+        }
+    }
 }
 
 // =====================================================================
@@ -516,6 +778,11 @@ async function azBootstrap() {
         }
     }
 
+    // 4.55. B3 R4: the request entries (AzRequest_hostAnswer, AzRequest_pump),
+    //       listed in the manifest's callbacks. Instantiated before init like
+    //       every other module (their data segments land in the shared memory).
+    await azLoadRequestEntries();
+
     // 4.6. ( BOOTSTRAP-ORDER FIX) Every wasm is instantiated — the shared
     //      memory's data segments are final. NOW seed the bump heap (each module's
     //      segments can clobber @__az_bump_ptr's linear-memory copy), build the state,
@@ -544,6 +811,10 @@ async function azBootstrap() {
         } else if (typeof azMini.AzStartup_registerCbNode === 'function') {
             azMini.AzStartup_registerCbNode(azState, azCbNodeIdxs[ri].idx);
         }
+    }
+    if ((azRequestAnswerTableIdx || azRequestPumpTableIdx) &&
+        typeof azMini.AzStartup_setRequestEntries === 'function') {
+        azMini.AzStartup_setRequestEntries(azState, azRequestAnswerTableIdx, azRequestPumpTableIdx);
     }
     if (azLayoutCb) {
         if (typeof azMini.AzStartup_setLayoutCbTableIdx === 'function') {
@@ -672,6 +943,9 @@ async function azBootstrap() {
             // wasm-side producer for the PointerLock patch (see
             // PATCH_KIND_POINTER_LOCK in eventloop.rs).
             setPointerLock: azSetPointerLock,
+            // B3: the host registry and the request entries' table slots.
+            host: azHost,
+            requestEntries: { answer: azRequestAnswerTableIdx, pump: azRequestPumpTableIdx },
         };
     }
 
@@ -1521,8 +1795,11 @@ if (document.readyState === 'loading') {
     azBootstrapTracked();
 }
 })();
-"#.to_string()
-}
+"#;
+
+#[cfg(test)]
+#[path = "loader_js_host_test.rs"]
+mod loader_js_host_test;
 
 #[cfg(test)]
 mod tests {
