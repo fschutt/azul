@@ -3458,6 +3458,8 @@ azworkspace-mesh-notify-setting = Tell me when a runner wants to join
 azworkspace-notify-title = Notifications
 azworkspace-notify-note = A notification names the machine and nothing else. Every request is also on the Runners page.
 
+## SSH keys (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
+
 # SSH keys: the hybrid key, the steps of the hosting companies, the audit of this computer
 azworkspace-ssh-key-type-unknown = The suite { $suite } is no SSH key type of this version.
 azworkspace-ssh-key-test-failed = The sign-in test on { $host } did not answer as it should (code { $code }).
