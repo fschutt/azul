@@ -9,6 +9,8 @@ set -euo pipefail
 command -v m4 >/dev/null || { echo "bison-wasix: configure needs a host m4" >&2; exit 2; }
 export WASIXCC_WASM_EXCEPTIONS=no      # no -fPIC, no exception sysroot: a plain C program
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes # without it every function test of configure fails in wasm-opt and gnulib replaces sigaction
+# the same bytes from any build folder: no debug info (it records the folder and the toolchain path) and __FILE__ relative to the source
+export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 CC=wasixcc AR=wasixar RANLIB=wasixranlib M4="$(command -v m4)" ./configure --host=wasm32-wasmer-wasi --build="$(build-aux/config.guess)" \
   --prefix=/bison --disable-nls --disable-yacc
 make -j"${AZCI_JOBS:-2}"

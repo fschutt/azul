@@ -13,6 +13,8 @@ cp "${bison_dir}build-aux/config.sub" build-aux/config.sub
 chmod +x build-aux/config.sub
 export WASIXCC_WASM_EXCEPTIONS=no
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
+# the same bytes from any build folder: no debug info (it records the folder and the toolchain path) and __FILE__ relative to the source
+export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 CC_FOR_BUILD="$build_cc" CC=wasixcc AR=wasixar RANLIB=wasixranlib M4="$(command -v m4)" ./configure --host=wasm32-wasmer-wasi \
   --build="$(build-aux/config.guess)" --prefix=/flex --disable-nls --disable-shared ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes
 make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
