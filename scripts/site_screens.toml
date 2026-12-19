@@ -376,7 +376,8 @@ key = "notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
 steps = [
   { op = "click", text = "Three days on the waterfront" },
-  { op = "click", text = "NOTES (HIDDEN)" },
+  # the notes tool of the sidebar: the second of its tools
+  { op = "click", selector = ".__azul-native-sidebar-tool-button:nth-child(2)" },
 ]
 
 [[app.scene]]
@@ -445,8 +446,7 @@ steps = [
 platform = "desktop"
 name = "History"
 key = "history"
-strip = false
-alt = "The version history of a note with a list of versions and the changes since the chosen one."
+alt = "A note with its version history in a drawer at the right: the versions, and the changes since the chosen one."
 data = "scripts/site_screens/samples/notes-history"
 steps = [
   { op = "key_down", key = "f", modifiers = { ctrl = true } },
@@ -660,6 +660,8 @@ name = "To-Do bar"
 key = "todo"
 alt = "The mail window with the To-Do bar at the right, holding three tasks."
 steps = [
+  # the To-Do bar stands where the list keeps 360 px beside a 480 px reading pane: the sidebar folds to its rail first
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
   { op = "click", text = "Offer for Q4" },
   { op = "click", selector = ".__azul-native-todo-bar-task-input .__azul-native-text-input-container" },
   { op = "key_down", key = "a", modifiers = { ctrl = true } },

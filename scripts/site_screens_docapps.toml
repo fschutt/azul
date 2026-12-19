@@ -225,5 +225,6 @@ name = "Notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
 steps = [
   { op = "click", text = "Three days on the waterfront" },
-  { op = "click", text = "NOTES (HIDDEN)" },
+  # the notes tool of the sidebar: the second of its tools
+  { op = "click", selector = ".__azul-native-sidebar-tool-button:nth-child(2)" },
 ]
