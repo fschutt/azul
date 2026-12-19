@@ -139,10 +139,13 @@ fn the_search_text_is_centered_on_the_magnifier() {
 }
 
 #[test]
-fn the_gold_cross_of_the_quadrant_is_16_dp_across() {
-    assert_eq!(CROSS_ARM_PX, 16);
-    assert_eq!(CROSS_ARM_PX / 2, 8, "half an arm from the centre to the end of each line");
+fn the_gold_cross_of_the_quadrant_is_12_dp_across_and_fades_to_its_ends() {
+    assert_eq!(CROSS_ARM_PX, 12);
+    assert_eq!(CROSS_ARM_PX / 2, 6, "half an arm from the centre to the end of each line");
     assert_eq!(CROSS_GOLD, "rgba(217, 184, 102, 0.8)", "the gold stays");
+    let across = cross_arm_background("to right");
+    assert!(across.starts_with("linear-gradient(to right, rgba(217, 184, 102, 0) 0%"), "{across}");
+    assert!(across.contains("rgba(217, 184, 102, 0.8) 50%") && across.ends_with("rgba(217, 184, 102, 0) 100%)"), "{across}");
 }
 
 #[test]

@@ -32,8 +32,9 @@ use azul::{
 
 pub use crate::edit_line_rules::{container_css, metrics, EditLineSize, Metrics, LABEL_CSS};
 use crate::edit_line_rules::{
+    cross_arm_background,
     search_css, search_metrics, BAND_CELL_PX, BAND_FACE_PX, BAND_GLYPH_PX, BAND_ICON_COLUMN_PX, BAND_ICON_GAP_PX, BAND_QUADRANT_GAP_PX,
-    BAND_SIDE_PX, CROSS_ARM_PX, CROSS_GOLD, HEADING_WEIGHT, TITLE_LINE_HEIGHT_PERCENT,
+    BAND_SIDE_PX, CROSS_ARM_PX, HEADING_WEIGHT, TITLE_LINE_HEIGHT_PERCENT,
 };
 use crate::l10n::{label, t_args, t_label, Arg};
 
@@ -674,11 +675,13 @@ pub fn button_grid(id: &str, cells: Vec<Dom>) -> Dom {
     let half = CROSS_ARM_PX / 2;
     grid.add_child(Dom::create_div().with_css(format!(
         "position: absolute; left: 50%; top: 50%; width: {CROSS_ARM_PX}px; height: 1px; margin-left: -{half}px; margin-top: 0px; \
-         background: {CROSS_GOLD};"
+         background: {};",
+        cross_arm_background("to right")
     )));
     grid.add_child(Dom::create_div().with_css(format!(
         "position: absolute; left: 50%; top: 50%; width: 1px; height: {CROSS_ARM_PX}px; margin-left: 0px; margin-top: -{half}px; \
-         background: {CROSS_GOLD};"
+         background: {};",
+        cross_arm_background("to bottom")
     )));
     grid
 }

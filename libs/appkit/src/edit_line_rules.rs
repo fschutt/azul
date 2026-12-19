@@ -211,9 +211,17 @@ pub fn search_css(m: Metrics) -> String {
 }
 
 /// The arm of the small cross at the centre of the quadrant, in px, and its gold: the thin lines that tell the four buttons are one group
-/// (`#d9b866`, the gold of the golden line under the band, at 80 percent).
-pub const CROSS_ARM_PX: u32 = 16;
+/// (`#d9b866`, the gold of the golden line under the band, at 80 percent). Each line is shaded as the golden line is: full gold at the
+/// centre, fading out to its two ends ([`cross_arm_background`]).
+pub const CROSS_ARM_PX: u32 = 12;
 pub const CROSS_GOLD: &str = "rgba(217, 184, 102, 0.8)";
+
+/// The background of one line of the cross, `to right` (the across line) or `to bottom` (the down line): clear at the ends, the gold
+/// in the middle.
+#[must_use]
+pub fn cross_arm_background(direction: &str) -> String {
+    format!("linear-gradient({direction}, rgba(217, 184, 102, 0) 0%, {CROSS_GOLD} 50%, rgba(217, 184, 102, 0) 100%)")
+}
 
 /// The CSS of the line's text. It replaces the widget's own, so it keeps what lets a long text scroll sideways on one line.
 pub const LABEL_CSS: &str = "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; \
