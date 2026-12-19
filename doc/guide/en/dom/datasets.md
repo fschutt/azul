@@ -101,7 +101,7 @@ struct EditorState {
 
 extern "C" fn on_keydown(_unused: RefAny, mut info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
-    let mut ds = match info.get_dataset(hit) {
+    let mut ds = match info.get_dataset(hit).into_option() {
         Some(d) => d,
         None => return Update::DoNothing,
     };
@@ -147,7 +147,7 @@ fn dialog_buttons() -> Dom {
 extern "C" 
 fn on_dialog_click(_unused: RefAny, mut info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
-    let mut ds = match info.get_dataset(hit) {
+    let mut ds = match info.get_dataset(hit).into_option() {
         Some(d) => d,
         None => return Update::DoNothing,
     };
@@ -190,7 +190,7 @@ fn row(row_id: u64, kind: ColumnKind, label: &str) -> Dom {
 extern "C" 
 fn on_cell_click(_unused: RefAny, mut info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
-    let mut ds = match info.get_dataset(hit) {
+    let mut ds = match info.get_dataset(hit).into_option() {
         Some(d) => d,
         None => return Update::DoNothing,
     };
@@ -210,7 +210,7 @@ walk. No DOM query.
 ## Walking the tree from a hit node
 
 `CallbackInfo` exposes a small set of navigators. Each takes a
-`DomNodeId` and returns `Option<DomNodeId>`. They read the styled-DOM
+`DomNodeId` and returns `OptionDomNodeId`. They read the styled-DOM
 hierarchy.
 
 ```rust,ignore
@@ -269,8 +269,8 @@ The handful of methods that matter on this page:
   one.
 - `info.get_parent` / `get_next_sibling` / `get_previous_sibling` /
   `get_first_child` / `get_last_child` walk the styled-DOM hierarchy.
-- `info.get_string_contents(node_id)` returns the node's resolved text
-  content, useful for reading what was typed into an editable node.
+- `info.get_string_contents(node_id)` returns the text of a text node,
+  or `None` for any other node.
 
 Drop any active dataset borrow before calling another method that
 might re-borrow the same `RefAny`.
