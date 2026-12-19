@@ -29,15 +29,7 @@ default-search-keys:
 
 ## Overview
 
-Inline content flows from left to right (or right to left, in RTL scripts)
-inside a block. The browser-style line box wraps when it runs out of room
-and pushes the next chunk down. Block elements stack vertically; inline
-elements stack horizontally and wrap.
-
-`display: inline` participates in line layout. It gets no explicit width
-or height, paints between text runs, and breaks across lines if it has to.
-`display: inline-block` *does* accept `width` and `height` (and so behaves
-like a small block), but otherwise still rides along inline content.
+Inline content lays out sequentially along the inline axis inside a block formatting context, wrapping across lines when reaching the available width. `display: inline` ignores `width` and `height` and splits across line breaks; `display: inline-block` accepts `width` and `height` and stays atomic on a line.
 
 ```html
 <p>
@@ -51,46 +43,36 @@ like a small block), but otherwise still rides along inline content.
 
 ## Choosing between inline and inline-block
 
-- `inline`. Doesn't accept `width`/`height`. Breaks across lines. Use for
-  text emphasis, anchors, icons inside prose.
-- `inline-block`. Accepts `width`/`height`. Doesn't break across lines.
-  Use for tags, chips, fixed-size inline buttons.
+- `inline`: ignores `width`/`height`, splits across lines (prose spans, links).
+- `inline-block`: honors `width`/`height`, stays unsplit on one line (tags, badges, buttons).
 
-`inline-flex` and `inline-grid` are flex and grid containers that
-participate inline. Their content lays out as flex or grid, but the box
-itself rides the surrounding line.
+`inline-flex` and `inline-grid` behave as inline boxes externally while laying out children as flex or grid.
 
 ## How text becomes lines
 
-You don't drive text layout directly. Set CSS properties on the container.
-The engine shapes glyphs, picks line breaks, reorders bidirectional runs,
-and positions output at layout time.
+Set text and box properties via CSS on containers or text nodes; layout handles glyph shaping, line breaking, bidirectional reordering, and positioning.
 
 ## Wrapping: white-space, word-break, overflow-wrap
 
-`white-space` controls whitespace collapsing and wrapping:
+`white-space`:
 
-- `normal` (default). Collapses whitespace. Wraps.
-- `pre`. Preserves whitespace. No wrapping except at explicit breaks.
-- `nowrap`. Collapses whitespace. No wrapping.
-- `pre-wrap`. Preserves whitespace. Wraps.
-- `pre-line`. Collapses whitespace but preserves newlines. Wraps.
-- `break-spaces`. Preserves whitespace. Breaks at every space.
+- `normal` (default): collapses whitespace, wraps.
+- `pre`: preserves whitespace; wraps only at explicit newlines.
+- `nowrap`: collapses whitespace, never wraps.
+- `pre-wrap`: preserves whitespace and wraps.
+- `pre-line`: collapses spaces/tabs, preserves newlines, wraps.
+- `break-spaces`: preserves whitespace and allows breaks at every space.
 
-`word-break` decides what to do with sequences that have no soft breaks
-(URLs, code, CJK):
+`word-break`:
 
-- `normal` (default).
-- `break-all`. Allows break between any two characters.
-- `keep-all`. Forbids break inside CJK.
-- `break-word`. Deprecated alias.
+- `normal` (default): uses standard word break boundaries.
+- `break-all`: allows breaks between any two characters.
+- `keep-all`: forbids breaks inside CJK sequences.
+- `break-word`: deprecated alias.
 
-`overflow-wrap` accepts `normal` (only at allowed break points),
-`anywhere` (break anywhere to prevent overflow), and `break-word`.
+`overflow-wrap`: `normal`, `anywhere`, or `break-word`.
 
-`hyphens: none | manual | auto` enables soft-hyphen breaking. `auto`
-requires the layout crate's hyphenation resources for the active
-language.
+`hyphens: none | manual | auto` controls soft-hyphen and dictionary hyphenation. `auto` uses US English hyphenation patterns by default; enable the `text_layout_hyphenation_all` crate feature on `azul-layout` to bundle all 82 supported languages.
 
 ```css
 .code { white-space: pre; tab-size: 4em; }
@@ -100,48 +82,35 @@ language.
 
 ## Spacing and metrics
 
-The properties that modulate inline flow:
-
-- `line-height`. `<percentage>` or `<length>`. Default `120%`.
-  Baseline-to-baseline distance.
-- `letter-spacing`. `<length>`. Default `0px`. Added between every glyph.
-- `word-spacing`. `<length>`. Default `0px`. Added between words.
-- `tab-size`. `<length>`. Default `8em`. Width of a tab character.
-- `vertical-align`. Default `baseline`. How inline-blocks line up against
-  the line box.
+- `line-height`: `normal` (`120%` default), unitless factor, `<length>`, or `<percentage>`.
+- `letter-spacing`: `<length>` added between glyphs (default `0px`).
+- `word-spacing`: `<length>` added between words (default `0px`).
+- `tab-size`: number or `<length>` width per tab stop (default `8em`).
+- `vertical-align`: aligns inline boxes vertically within the line box (`baseline` default).
 
 ```css
 .body { line-height: 150%; letter-spacing: 0.02em; }
 pre   { tab-size: 4em; }
 ```
 
-`vertical-align` accepts `baseline`, `top`, `middle`, `bottom`, `sub`,
-`super`, `text-top`, `text-bottom`, a `<percentage>`, or a `<length>`.
-The line box is sized by the tallest inline-block on the line, so mixing
-`vertical-align: top` and `vertical-align: middle` produces the same line
-height. Only the glyph placement within that line changes.
+`vertical-align` accepts `baseline`, `top`, `middle`, `bottom`, `sub`, `super`, `text-top`, `text-bottom`, `<percentage>`, or `<length>`. The line height covers the tallest aligned item; `vertical-align` moves items within that line box.
 
 ## Direction and writing modes
 
-For bidirectional text, set `direction` on the block container:
+`direction` sets inline base direction:
 
-- `ltr` (default). Left-to-right.
-- `rtl`. Right-to-left.
+- `ltr` (default): left-to-right.
+- `rtl`: right-to-left.
 
-`unicode-bidi` sets the bidi-override embedding for an inline element.
-Most apps don't touch it. The bidi pass handles mixed text correctly
-without help.
+`unicode-bidi` configures explicit embedding or isolation overrides alongside UBA reordering.
 
-`writing-mode` swaps the block and inline axes. Inline text then flows
-down (or up) instead of across:
+`writing-mode` swaps block and inline axes:
 
-- `horizontal-tb` (default). Latin scripts.
-- `vertical-rl`. CJK vertical.
-- `vertical-lr`. Mongolian.
+- `horizontal-tb` (default): horizontal lines stacked top-to-bottom.
+- `vertical-rl`: vertical lines stacked right-to-left.
+- `vertical-lr`: vertical lines stacked left-to-right.
 
-Properties that follow the inline axis (`padding-inline-start`,
-`padding-inline-end`, `margin-inline-*`, `gap`'s row/column meaning)
-re-orient when the writing mode is vertical.
+Logical properties (`padding-inline-start`, `padding-inline-end`, margin equivalents, and grid/flex axes) re-orient automatically with `writing-mode` and `direction`.
 
 ```html
 <div style='writing-mode: vertical-rl; height: 200px;'>
@@ -151,41 +120,31 @@ re-orient when the writing mode is vertical.
 
 ## Multi-column
 
-`column-count`, `column-width`, and the `column-rule-*` longhands flow
-block content into multiple columns:
+`column-count`, `column-width`, `column-gap`, `column-span`, `column-fill`, and `column-rule*` split block content into columns:
 
 ```css
 article { column-count: 2; column-gap: 24px; column-rule: 1px solid #ccc; }
 ```
 
-- `column-count`. Integer or `auto`.
-- `column-width`. `<length>` or `auto`.
-- `column-gap`. `<length>`.
-- `column-rule`. Shorthand for `width style color`.
-- `column-span`. `none` or `all` (span every column).
-- `column-fill`. `balance` (default, even split) or `auto` (fill columns
-  one by one).
+- `column-count`: integer or `auto`.
+- `column-width`: `<length>` or `auto`.
+- `column-gap`: `<length>`.
+- `column-rule`: `<width> <style> <color>`.
+- `column-span`: `none` or `all`.
+- `column-fill`: `balance` (default) or `auto`.
 
 ## Pagination and fragmentation
 
-For print and paginated views, fragmentation properties decide where
-breaks may occur:
+Fragmentation properties control page and column breaks for paginated/PDF output:
 
-- `page-break-before` / `page-break-after`. `auto`, `always`, `avoid`,
-  `left`, `right`.
-- `break-inside`. `auto`, `avoid`, `avoid-page`, `avoid-column`.
-- `widows`, `orphans`. Minimum lines kept together.
-- `box-decoration-break`. `slice` or `clone`.
-
-These have no visible effect inside a window. They fire when the layout
-is rendered to PDF.
+- `page-break-before` / `page-break-after` (`break-before` / `break-after`): `auto`, `always`, `avoid`, `left`, `right`.
+- `break-inside`: `auto`, `avoid`, `avoid-page`, `avoid-column`.
+- `widows`, `orphans`: minimum line counts at fragment boundaries (default `2`).
+- `box-decoration-break`: `slice` or `clone`.
 
 ## Floats and clear
 
-`clear: left | right | both | none` interacts only with floats. It's
-honoured on block elements next to `float` siblings. Floats are rare in
-modern UI code. Flexbox and grid handle the same problems with fewer
-surprises.
+`float` (`left | right | none`) and `clear` (`left | right | both | none`) float boxes within block containers and clear floated siblings.
 
 ## Recipes
 

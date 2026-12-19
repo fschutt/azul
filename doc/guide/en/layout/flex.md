@@ -130,6 +130,7 @@ When the container has free space on the main axis, items split it in proportion
 The `flex` property combines `flex-grow`, `flex-shrink`, and `flex-basis`.
 
 * `flex: none` sets grow to `0`, shrink to `0`, and basis to `auto`.
+* `flex: auto` sets grow to `1`, shrink to `1`, and basis to `auto`.
 * `flex: <number>` sets grow. Shrink defaults to `1` and basis becomes `0px`.
 * `flex: <basis>` sets basis.
 * `flex: <grow> <shrink>` sets grow and shrink. Basis becomes `0px`.

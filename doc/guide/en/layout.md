@@ -36,29 +36,22 @@ default-search-keys:
 
 ## Overview
 
-Azul lays out content according to the W3C browser specifications, so this page will just give a main overview of the *differences* of Azul vs Google Chrome, which mainly revolves around APIs for measuring / retrieving layout. The layout modes (box, inline, flex, grid, table, ...) are exactly modeled after the W3C specification, any deviation from that can be reported as a bug.
+Azul implements W3C CSS box, inline, flexbox, grid, and table layout algorithms. Sub-pages cover each formatting mode:
 
-If you already know how CSS values work, then you can skip all sub-pages referenced here and only read this page. The sub-pages only contain examples and descriptions of the various main layout modes, which are:
+- **Block**: stacked block boxes, sizing, positioning, overflow, and gaps. See [Blocks, Sizing, and Positioning](layout/blocks.md).
+- **Inline**: text shaping, bidirectional runs, vertical writing modes, ruby annotations, and multi-column flow. See [Inline Layout](layout/inline.md).
+- **Flex**: one-axis flexible containers. See [Flexbox](layout/flex.md).
+- **Grid**: two-axis grid containers and areas. See [Grid](layout/grid.md).
 
-- **Block** - default, full-width stacked boxes. See
-  [Blocks, Sizing, and Positioning](layout/blocks.md).
-- **Inline** - text and inline-block runs inside a block. See [Inline Layout](layout/inline.md).
-- **Flex** - one-axis containers (rows or columns). See [Flexbox](layout/flex.md).
-- **Grid** - two-axis containers (columns and rows). See [Grid](layout/grid.md).
+General CSS layout references:
 
-Please also see the way better documentation on HTML layout modes:
-
-- [MDN - Box Model](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Box_model): extensive documentation, however Azul does not support all properties, only common ones
-- [W3CSchools - Box Model](https://www.w3schools.com/css/css_boxmodel.asp): simpler, but more approachable documentation
-- [Every Layout](https://every-layout.dev/rudiments/boxes/) - explains the box model more visually
-
-Azul does support (with tests) even advanced writing modes such as vertical text in various directions, as well as of course RTL text (which affects properties such as `start` and `end`). Currently, there is however no support of `<ruby>` text.
+- [MDN - Box Model](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Box_model): CSS box model reference (Azul implements the common property subset).
+- [W3CSchools - Box Model](https://www.w3schools.com/css/css_boxmodel.asp): box model introduction.
+- [Every Layout](https://every-layout.dev/rudiments/boxes/): visual layout primitives.
 
 ## Adding stylesheets
 
-In the previous documentation, and even in the hello-world example, you already came across
-the single way stylesheets are added to the `Dom`: setting `.with_css("...")`. However, it's
-very important to see what that does internally:
+Attach CSS strings or parsed `Css` stylesheets directly to `Dom` nodes with `.with_css(...)` or `.with_component_css(...)`:
 
 ```rust
 impl Dom {
@@ -67,9 +60,9 @@ impl Dom {
         self.set_css(style);
         self
     }
-    
+
     pub fn set_css(&mut self, style: &str) {
-        self.add_component_css(Css::parse_inline(style));
+        self.add_component_css(Css::parse_scoped(style));
     }
 
     pub fn add_component_css(&mut self, css: Css) {
@@ -78,18 +71,9 @@ impl Dom {
 }
 ```
 
-Azul does not immediately cascade the CSS and applies it to the nodes, instead it 
-"stores" the CSS in an order and then applies / cascades it later in one go. Another
-difference is that there is no `<style>` node like in HTML, as the CSS stylesheet can
-only cascade within one subtree, not affect anything outside of it. 
+Attached stylesheets are stored in order on each `Dom` node and evaluated in one cascade pass after `layout()` returns. Each stylesheet is scoped to its node's subtree (matching [BEM](https://css-tricks.com/bem-101/)-style component isolation without manual class prefixes), while XML documents parsed via `Dom::create_from_parsed_xml` also apply `<style>` blocks across the parsed tree.
 
-This is crucial for components, so you don't have to hack together anything like 
-[BEM](https://css-tricks.com/bem-101/) or generate unique IDs for your styling blocks, 
-so that they don't collide with other styling rules.
-
-Another difference is that, as seen above, the "inline style" can take a *full* CSS
-stylesheet verbatim, including `@media` rules, `:hover`, `:focus` and `:active` rules,
-which browsers famously cannot do:
+`Dom::with_css` parses full scoped rulesets, including `@media`, `@container`, `:hover`, `:focus`, and `:active` blocks:
 
 ```rust
 let dom = Dom::create_div()
@@ -102,12 +86,7 @@ let dom = Dom::create_div()
     ");
 ```
 
-So, here this `*` applies only to this div and will style the background 
-color as `lightblue` if the width of the window. You can also use 
-`@container` to make the rule based on the size of the div instead.
-
-A third difference is that you can "stack" entire stylesheets on top of each 
-other within a single subtree: the rule is that the last-applied stylesheet wins:
+Multiple `.with_css(...)` or `.with_component_css(...)` calls on the same node stack in push order: later stylesheets override earlier ones at equal specificity, allowing callers to override component defaults cleanly:
 
 ```rust
 // red background gets stacked on top, replaces blue background
@@ -116,22 +95,12 @@ let dom = Dom::create_div()
     .with_css("background:red");
 ```
 
-Notably, this stacking happens *before* cascading happens, which allows designers to 
-override the default widget stylesheet configuration before the properties of the 
-widget component are applied to the subtree.
-
 ## Measuring layout
 
-A big issue when layouting items in a `VirtualView` callback (see [Virtual Views](dom/virtual-views.md)) 
-is that you need to know or at least estimage the size of a DOM tree before actually rendering it in a 
-layout, and you need to "readjust" the scrolling position once you know the actual size more accurately.
-For example, you might want to have a file browser view with 100.000 images (which all have different aspect ratios),
-but only materialize 100 images. But to determine the scroll positions, you need to calculate the scroll position,
-which is usually only know *after* the layout is finished.
+When building virtualized containers or custom positioning logic, you often need laid-out node geometry or scroll state across rebuilds. See [Virtual Views](dom/virtual-views.md) for returning lazy viewports via `VirtualViewReturn` (`materialized` and `virtual_rect`).
 
-To solve this problem, you can use the ``
+Inside event callbacks, `CallbackInfo` provides post-layout queries such as `get_node_rect`, `get_node_size`, `get_hit_node_layout_rect`, `get_scroll_offset_for_node`, and `scroll_to` / `scroll_to_animated`.
 
 ## Performance and relayouting
 
-As a general rule of thumb, parsing CSS stylesheets is very fast as it does not use a lot of allocations.
-You can
+`Css::from_string` caches parsed stylesheets per thread and `StyledDom` caches resolved property values across rebuilds. During DOM reconciliation, changes are classified into `RelayoutScope` tiers (`None`, `IfcOnly`, `SizingOnly`, `Full`) and display-list damage so paint-only edits (such as colors, opacity, transforms, or `clip`) skip full layout.
