@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 
 /// No rule is broken.
-const NONE: [&str; 0] = [];
+static NONE: [&str; 0] = [];
 
 /// The rules a text breaks, by name, when its key is `key` and it is a button or not.
 fn broken(key: &str, value: &str, lang: Lang, is_button: bool) -> Vec<&'static str> {

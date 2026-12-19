@@ -8,7 +8,7 @@ use super::*;
 use crate::{has_id, ws::Services};
 
 /// The day of the tests: the lord in the blue robe of April.
-const DAY: (u32, u32) = (4, 14);
+static DAY: (u32, u32) = (4, 14);
 
 fn app() -> RefAny {
     RefAny::new(())
