@@ -15,6 +15,22 @@ What can be built:
 - Fleet-wide device settings.
 - Persistent agent working folders.
 
+## Quick start
+
+Connect, open a space, add a folder and sync it once:
+
+```
+let client = SyncClient.connect(service, login)
+let space = client.create_space("notes")
+let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
+let report = folder.sync_now()
+folder.start()
+```
+
+`create_space` makes the space, or opens it when it is there. `sync_now` runs one pass and waits for it. `start` runs passes in the background until `stop`.
+
+![The app connects, opens a space, adds a folder, and passes send events and leave problems for the app to resolve](/docs-flow/sdk/sync.svg)
+
 ## Use cases
 
 <!-- insert:use-cases -->
@@ -29,37 +45,68 @@ Azlin storage and a self-hosted cluster work the same; only the profile differs.
 
 Files encrypt on the device before upload, with no unencrypted upload call. Keys stay on member devices, so servers hold only unreadable chunks.
 
-One call replaces a leaked login: it rotates space keys, revokes the old device, and issues a new device key. Data already downloaded stays on that machine.
+Give each server its own login. After a leak, `lockdown()` refuses every other device at once. Data already downloaded stays on that machine.
 
-- Give each server its own login so one leaked host can be revoked alone.
-- Use the recovery code or a second device to revoke all devices.
+## Spaces and devices
 
-## Spaces and teams
+A space is a named store with its own keys. One account holds many spaces.
 
-Each space has its own keys, members, groups, and quota, managed with audit and retention in AzWorkspace.
+- `create_space(name)`: Make a space, or open it when it is there. The name is one word, at most 255 bytes, with no `/`, `\`, `.` or `..`.
+- `open_space(name)`: Open a space. `NotFound` when it is not there.
+- `list_spaces()`: The names of the spaces.
+- `invite()`: Make a join code for another device. The code is a secret and works once.
+- `SyncClient.join(service, join_code)`: Join with a code on the new device.
+- `lockdown()`: Refuse every other device until the lockdown is cancelled. `lockdown_cancel(recovery_code)` ends it with the recovery code.
+- `info()`: The account, with `locked_down`.
 
-- Roles: manager, editor, viewer, and uploader.
-- Grant access to a person, group, or single app per space.
-- Removing a member blocks future access and writes with new keys.
-- Single sign-on and group sync from an identity provider.
+## Sync folders
 
-## Sync and versions
+`add_sync_folder(local_path, path, mode)` ties a folder on the device to a path in the space. `add_sync_folder_with` takes a `StorageSyncConfig` too. `estimate` says what a first pass would move and moves nothing.
 
-Only changed parts of a file upload and download, running in parallel and resuming after interruptions.
+- `SyncMode.TwoWay`: Changes go both ways. The local folder is made when it is missing.
+- `SyncMode.UploadOnly`: A backup. The local folder must be there.
 
-The app gets an event when a sync pass plans its work, when it starts, and when it ends. Two-way sync never overwrites conflicts: one copy keeps its name, the other gets the device name and date, and edits beat deletes.
+The config:
 
-Every change keeps version history according to the plan, so one file or an entire space can be restored.
+- `exclude`: Rules for paths to leave out, at most 10,000.
+- `parallel`: Transfers at once. 0 picks the default; at most 64.
+- `dry_run`: Plan and move nothing.
+- `paused`: Start paused.
+- `transfer_limit_bytes`: The most bytes one pass moves.
 
-## Sharing
+A folder runs passes:
 
-Share links put the decryption key after `#` in the URL, so servers never see it.
+- `start()`: Run a pass in the background, then again after each wait of 15 seconds. A second `start` does nothing.
+- `stop()`: End the background passes.
+- `sync_now()`: Run one pass and wait for it. `Conflict` when a pass is running. `sync_now_with(cancel)` takes a `StorageCancel`.
+- `cancel()`: Stop the current pass at its next file.
+- `pause()` and `resume()`: Hold back the background passes, and let them go on. A running pass finishes first. `sync_now` still runs while paused.
+- `status()`: The state (`Idle`, `Syncing`, `Paused`, `Stopped`, `NeedsAttention`), the pending changes, the conflicts and the last sync. It reads only local data.
+- `verify()`: Read the files again and compare them with the space. A damaged copy is healed from the good side.
 
-- Open to anyone, signed-in users, space members, or named people.
-- Optional password, expiry, and view or download limits.
-- Preview-only or download-only modes where supported by the viewing app.
-- Rotating a link key revokes the old link at once.
-- Each setting labels whether keys, the server, or the viewer enforces it.
+Only changed parts of a file move, in parallel, and a pass resumes after an interruption. `set_on_event` gives the app an event when a pass plans its work (`Planned`, with files and bytes each way), when a file starts (`Started`) and when it ends (`Finished`).
+
+## Files on demand
+
+A file of a two-way folder is on the device or only in the space. `files()` lists each file with its state: `CloudOnly`, `Downloading`, `Uploading`, `OnDevice`, `OnDeviceEncrypted`, `Pinned`, `Conflict` or `Error`.
+
+![free_up moves a file to cloud only, fetch brings it back, pin keeps it on the device](/docs-flow/sdk/on-demand.svg)
+
+- `free_up(paths)`: Remove the bytes from the device; the space keeps them. It returns the paths it freed. A file with changes that are not synced stays, and so does a file inside a pinned folder. Freeing a pinned path unpins it.
+- `pin(paths, true)`: Keep files on the device. A pinned file is never freed, and the next pass downloads it when it is cloud only. `pin(paths, false)` unpins. A folder path ends in `/`. At most 100,000 paths.
+- `fetch(path)`: Bring one cloud-only file down now, and return its local path.
+
+## Problems and conflicts
+
+Two-way sync never overwrites a conflict. A file changed on both sides is held until the app decides.
+
+- `conflicts()`: The held files, each with this side, the other side, its size and the device it came from.
+- `resolve(path, choice)`: `KeepMine`, `TakeTheirs` or `KeepBoth`. `KeepBoth` gives the other file a conflict name. The next pass carries it out.
+- `problems()`: The files a pass could not sync, worst first, each with a code, a severity (`Error` or `Warning`), the path, a detail and `more`, the number of problems of the same kind left out. Codes include `SymlinkSkipped`, `BadName`, `NameCollision`, `Unreadable`, `ChangedDuringSync`, `Locked`, `TooLarge` and `DiskReserve`.
+- `answer_mass_delete(delete_too)`: Answer the question a pass asks when many files were deleted at once: delete them in the space too, or not.
+- `answer_burst()`: Confirm that a burst of changes is your own.
+
+The state of the folder is `NeedsAttention` while there is a conflict, a question, a file that cannot sync, or an error.
 
 ## API
 

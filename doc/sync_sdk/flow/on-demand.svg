@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="230" viewBox="0 0 900 230" role="img" aria-labelledby="t d">
+<title id="t">Files on demand</title>
+<desc id="d">A file is on the device or only in the space. free_up removes the bytes from the device, fetch brings them back, and pin keeps a file on the device for good.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="250" y1="105.0" x2="328" y2="105.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="289.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">free_up(paths)</text>
+<line x1="570" y1="105.0" x2="648" y2="105.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="609.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">pin(paths, true)</text>
+<rect x="10" y="50" width="240" height="110" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="130.0" y="92.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">On the device</text>
+<text x="130.0" y="110.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">bytes here and</text>
+<text x="130.0" y="128.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">in the space</text>
+<rect x="330" y="50" width="240" height="110" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="450.0" y="92.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Cloud only</text>
+<text x="450.0" y="110.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">the space keeps</text>
+<text x="450.0" y="128.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">the bytes</text>
+<rect x="650" y="50" width="240" height="110" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="770.0" y="83.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Pinned</text>
+<text x="770.0" y="101.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">never freed;</text>
+<text x="770.0" y="119.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">the next pass</text>
+<text x="770.0" y="137.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">downloads it</text>
+<text x="290" y="200" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" fill="#66645C">fetch(path) brings a cloud-only file back to the device</text>
+</svg>
