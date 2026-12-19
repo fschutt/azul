@@ -355,6 +355,7 @@ for p in apt-get dnf; do command -v "$p" >/dev/null 2>&1 && { echo "PACKAGES=$p"
 $SUDO ss -ltnpH 2>/dev/null | awk '{ print "LISTEN=" $4 " " $NF }'
 echo "INSTALLED=$(/opt/stalwart/bin/stalwart --version 2>/dev/null | head -1)"
 echo "SERVICE=$(systemctl is-active stalwart.service 2>/dev/null || true)"
+echo "OPENSSH=$( { /usr/sbin/sshd -V 2>&1; sshd -V 2>&1; ssh -V 2>&1; } | grep -m1 -o 'OpenSSH_[0-9][0-9.p]*' || true)"
 "#;
 
 /// Shell functions the steps that write files share. They read `MODE`, `SUDO`, `TMP` and the
@@ -1167,6 +1168,9 @@ pub struct HostReport {
     /// The Stalwart version already installed.
     pub installed: Option<String>,
     pub service: String,
+    /// The OpenSSH version of the server (`OpenSSH_9.6p1`); empty when it could not be told.
+    #[serde(default)]
+    pub openssh: String,
 }
 
 fn number(text: &str) -> u64 {
@@ -1208,6 +1212,7 @@ pub fn parse_probe(stdout: &str, limits: &Limits) -> HostReport {
         listening,
         installed: Some(installed).filter(|v| !v.is_empty()),
         service: one("SERVICE"),
+        openssh: one("OPENSSH"),
     }
 }
 

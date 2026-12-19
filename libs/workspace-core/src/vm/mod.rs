@@ -33,6 +33,7 @@ pub mod linode;
 pub mod list;
 pub mod model;
 pub mod order;
+pub mod paste_places;
 pub mod picker;
 pub mod provider;
 pub mod stock;
