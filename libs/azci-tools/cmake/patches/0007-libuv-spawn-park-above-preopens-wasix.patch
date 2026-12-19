@@ -1,0 +1,25 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): spawn fd parking.
+
+libuv's posix_spawn path first moves a low stdio fd out of the way, to fd
+stdio_count (3), and then dup2s it into place.  In the engine fds 3, 4 and
+5 are preopens and dup2 onto them fails with ENOTSUP ("Refusing dup2(0, 3)
+because FD 3 is pre-opened"), so no child process started.  Under __wasi__
+the fd is parked at 16 or above; it is closed in the child as before.
+Applies after 0006.
+
+--- a/Utilities/cmlibuv/src/unix/process.c
++++ b/Utilities/cmlibuv/src/unix/process.c
+@@ -715,7 +715,13 @@
+     if (use_fd < 0 || use_fd > fd)
+       continue;
+ #endif
++#if defined(__wasi__)
++    /* WASIX: fds 3, 4 and 5 are the engine's preopens, and the engine
++     * refuses a dup2 onto them (ENOTSUP).  Park the fd above them. */
++    use_fd = stdio_count < 16 ? 16 : stdio_count;
++#else
+     use_fd = stdio_count;
++#endif
+     for (fd2 = 0; fd2 < stdio_count; fd2++) {
+       /* If we were not setting POSIX_SPAWN_CLOEXEC_DEFAULT, we would need to
+        * also consider whether fcntl(fd, F_GETFD) returned without the
