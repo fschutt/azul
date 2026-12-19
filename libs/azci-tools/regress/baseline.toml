@@ -2,3 +2,21 @@
 #   regress/run-case.sh --record <engine> <case>
 # never by hand and never by a run. seconds and tolerance: a run fails when it takes longer than seconds * (1 + tolerance).
 format = 1
+
+[case.tool-clang23-cxx]
+seconds = 12.2
+tolerance = 1.0
+machine = "x86_64, 8 cpus, Linux-6.8.0-155-generic-x86_64-with-glibc2.39"
+recorded = "2026-12-19"
+
+[case.tool-lfortran]
+seconds = 5.1
+tolerance = 1.0
+machine = "x86_64, 8 cpus, Linux-6.8.0-155-generic-x86_64-with-glibc2.39"
+recorded = "2026-12-19"
+
+[case.tool-ninja]
+seconds = 0.5
+tolerance = 1.0
+machine = "x86_64, 8 cpus, Linux-6.8.0-155-generic-x86_64-with-glibc2.39"
+recorded = "2026-12-19"
