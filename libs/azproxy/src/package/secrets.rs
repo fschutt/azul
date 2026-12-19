@@ -17,12 +17,13 @@
 //! - `.env` files (not `.env.example`).
 //!
 //! Placeholders (`secret`, `changeme`, `your_key_here`, `env('X')`, `${X}`, `xxxx`, `password2`) are not findings.
-
-use std::{
-    io::{BufRead, BufReader, Read},
-    path::Path,
-    process::{Command, Stdio},
-};
+//!
+//! The history is scanned by blob, not by diff: one `git log --raw` (tree ids only, no file contents) lists every blob that a
+//! commit of any branch or tag added, with the commit and the path; each distinct blob is then read once through
+//! `git cat-file --batch` and scanned like a file. A blob with a finding is checked against the tree of every ref, so a finding
+//! says which commits added it and which branches and tags still hold it. The values of the findings in the history are kept in
+//! [`Values`] (never printed, never in a [`Finding`]) for the replace file of the history rewrite (`cleanup`). That scan is
+//! the module `history`.
 
 /// Whether a finding is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +42,41 @@ pub struct Finding {
     pub line: usize,
     pub kind: &'static str,
     pub class: Class,
-    /// The commit (12 hex digits) that added it, for a finding in history.
+    /// The first commit (12 hex digits) that added it, for a finding in history.
     pub commit: Option<String>,
+    /// For a finding in history: where else the blob was, and who still holds it.
+    pub seen: Option<Box<Seen>>,
 }
 
+/// Where a blob of the history was: the commits that added it, its paths, and the refs whose tree still holds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The commits (12 hex digits) that added the blob, oldest first, at most [`MAX_SEEN`].
+    pub commits: Vec<String>,
+    /// How many commits added it (more than `commits` holds when the cap was reached).
+    pub commit_count: usize,
+    /// Every path the blob had, at most [`MAX_SEEN`] (the first is the path of the finding).
+    pub paths: Vec<String>,
+    /// The branches and tags (`refs/heads/main`, `refs/tags/v1`) whose tree still holds the blob.
+    pub refs: Vec<String>,
+}
+
+/// The most commits and paths kept for one blob.
+pub const MAX_SEEN: usize = 64;
+
 impl Finding {
+    /// A finding in the working tree.
+    #[must_use]
+    pub fn new(path: &str, line: usize, kind: &'static str, class: Class) -> Finding {
+        Finding { path: path.to_string(), line, kind, class, commit: None, seen: None }
+    }
+
+    /// Whether the kind is about the whole file (its name), so the history rewrite removes the file.
+    #[must_use]
+    pub fn whole_file(&self) -> bool {
+        self.line == 0
+    }
+
     /// `path:line`, or `commit:path:line` for history.
     #[must_use]
     pub fn place(&self) -> String {
@@ -70,14 +101,28 @@ impl Finding {
 pub struct ScanLimits {
     /// The most findings kept; the rest are counted.
     pub max_findings: usize,
-    /// The most bytes of `git log -p` read.
+    /// The most bytes of blobs read from the history (each distinct blob counts once).
     pub max_history_bytes: u64,
     /// The longest line looked at (a longer one is looked at up to here).
     pub max_line_bytes: usize,
+    /// The largest blob of the history that is read; a larger one is judged by its name only.
+    pub max_blob_bytes: u64,
+    /// The most distinct blobs of the history that are looked at.
+    pub max_blobs: usize,
+    /// The most branches and tags whose trees are checked for the blobs with findings.
+    pub max_refs: usize,
 }
 
-pub const DEFAULT_SCAN: ScanLimits = ScanLimits { max_findings: 1000, max_history_bytes: 512 * 1024 * 1024, max_line_bytes: 1024 * 1024 };
-pub const HARD_SCAN: ScanLimits = ScanLimits { max_findings: 100_000, max_history_bytes: 8 * 1024 * 1024 * 1024, max_line_bytes: 16 * 1024 * 1024 };
+pub const DEFAULT_SCAN: ScanLimits =
+    ScanLimits { max_findings: 1000, max_history_bytes: 512 * 1024 * 1024, max_line_bytes: 1024 * 1024, max_blob_bytes: 4 * 1024 * 1024, max_blobs: 1_000_000, max_refs: 200 };
+pub const HARD_SCAN: ScanLimits = ScanLimits {
+    max_findings: 100_000,
+    max_history_bytes: 8 * 1024 * 1024 * 1024,
+    max_line_bytes: 16 * 1024 * 1024,
+    max_blob_bytes: 256 * 1024 * 1024,
+    max_blobs: 20_000_000,
+    max_refs: 10_000,
+};
 
 impl Default for ScanLimits {
     fn default() -> ScanLimits {
@@ -92,6 +137,9 @@ impl ScanLimits {
             max_findings: self.max_findings.clamp(1, HARD_SCAN.max_findings),
             max_history_bytes: self.max_history_bytes.clamp(1, HARD_SCAN.max_history_bytes),
             max_line_bytes: self.max_line_bytes.clamp(64, HARD_SCAN.max_line_bytes),
+            max_blob_bytes: self.max_blob_bytes.clamp(1, HARD_SCAN.max_blob_bytes),
+            max_blobs: self.max_blobs.clamp(1, HARD_SCAN.max_blobs),
+            max_refs: self.max_refs.clamp(1, HARD_SCAN.max_refs),
         }
     }
 }
@@ -112,13 +160,72 @@ pub fn scan_name(path: &str) -> Option<Finding> {
     } else {
         return None;
     };
-    Some(Finding { path: path.to_string(), line: 0, kind, class: Class::Live, commit: None })
+    Some(Finding::new(path, 0, kind, Class::Live))
+}
+
+/// The values of the live findings of the history, for the replace file of the history rewrite, each with the places
+/// (`path:line` in the blob) where it was found. It never prints them: its `Debug` says how many there are, and nothing reads the
+/// values but [`Values::lines`].
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Values {
+    values: Vec<(Vec<u8>, Vec<String>)>,
+    /// Values that were left out: longer than [`MAX_VALUE_BYTES`], with a line break, or over the cap.
+    pub left_out: usize,
+}
+
+/// The longest value kept for the replace file.
+pub const MAX_VALUE_BYTES: usize = 4096;
+
+impl std::fmt::Debug for Values {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "Values({} kept, {} left out)", self.values.len(), self.left_out)
+    }
+}
+
+impl Values {
+    pub(crate) fn keep(&mut self, value: &[u8], place: String, cap: usize) {
+        if value.is_empty() {
+            return;
+        }
+        if let Some((_, places)) = self.values.iter_mut().find(|(known, _)| known == value) {
+            if !places.contains(&place) && places.len() < MAX_SEEN {
+                places.push(place);
+            }
+            return;
+        }
+        if value.len() > MAX_VALUE_BYTES || value.contains(&b'\n') || value.contains(&b'\r') || self.values.len() >= cap {
+            self.left_out += 1;
+            return;
+        }
+        self.values.push((value.to_vec(), vec![place]));
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// The values found at a place that `wanted` takes (`path:line`), for the files of `cleanup` (mode 0600). Never for a
+    /// terminal or a report.
+    pub fn lines<'a>(&'a self, wanted: &'a dyn Fn(&str) -> bool) -> impl Iterator<Item = &'a [u8]> + 'a {
+        self.values.iter().filter(move |(_, places)| places.iter().any(|place| wanted(place))).map(|(value, _)| value.as_slice())
+    }
 }
 
 /// The findings in the bytes of one file (and in its name). A file with a NUL byte in its first 8000 bytes is binary: only its name
 /// is looked at.
 #[must_use]
 pub fn scan_file(path: &str, bytes: &[u8], limits: ScanLimits) -> Vec<Finding> {
+    scan_bytes(path, bytes, limits, None)
+}
+
+/// [`scan_file`], and the values of the live findings go into `values`.
+pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut values: Option<&mut Values>) -> Vec<Finding> {
     let limits = limits.capped();
     let mut out: Vec<Finding> = scan_name(path).into_iter().collect();
     if bytes[..bytes.len().min(8000)].contains(&0) {
@@ -133,9 +240,16 @@ pub fn scan_file(path: &str, bytes: &[u8], limits: ScanLimits) -> Vec<Finding> {
             break;
         }
         let line = &line[..line.len().min(limits.max_line_bytes)];
-        for (kind, class) in scan_line(line, browser) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        for (kind, class, span) in scan_line_spans(line, browser) {
+            if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
+                values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
+            }
+            if out.iter().any(|known| known.line == at + 1 && known.kind == kind) {
+                continue;
+            }
             let kind = if kind == "private-key" && encrypted(at + 1) { "private-key-encrypted" } else { kind };
-            out.push(Finding { path: path.to_string(), line: at + 1, kind, class, commit: None });
+            out.push(Finding::new(path, at + 1, kind, class));
         }
     }
     out.truncate(limits.max_findings);
@@ -151,20 +265,36 @@ fn is_browser_file(path: &str) -> bool {
 /// The kinds found in one line, each once.
 #[must_use]
 pub fn scan_line(line: &[u8], browser: bool) -> Vec<(&'static str, Class)> {
+    let mut out: Vec<(&'static str, Class)> = Vec::new();
+    for (kind, class, _) in scan_line_spans(line, browser) {
+        if !out.contains(&(kind, class)) {
+            out.push((kind, class));
+        }
+    }
+    out
+}
+
+/// What the detectors push: the kind, the class, and where the value is in the line (`None` for a private key, whose lines the
+/// rewrite removes by its markers).
+pub type Hits = Vec<(&'static str, Class, Option<(usize, usize)>)>;
+
+/// The start and end of `part` inside `line`; `part` is a slice of `line`.
+fn span_of(line: &[u8], part: &[u8]) -> (usize, usize) {
+    let start = (part.as_ptr() as usize).saturating_sub(line.as_ptr() as usize).min(line.len());
+    (start, (start + part.len()).min(line.len()))
+}
+
+/// [`scan_line`] with the place of each value in the line (an entry for each value, a kind can come more than once).
+#[must_use]
+pub fn scan_line_spans(line: &[u8], browser: bool) -> Hits {
     let mut out = Vec::new();
     if !keyfind::scan(line, &keyfind::Limits { max_bytes: line.len().max(1), max_hits: 1 }).hits.is_empty() {
-        out.push(("private-key", Class::Live));
+        out.push(("private-key", Class::Live, None));
     }
     prefixed(line, &mut out);
     assignments(line, browser, &mut out);
     identified_by(line, &mut out);
     connect_calls(line, &mut out);
-    let mut seen = Vec::new();
-    out.retain(|item| {
-        let fresh = !seen.contains(item);
-        seen.push(*item);
-        fresh
-    });
     out
 }
 
@@ -212,7 +342,7 @@ static PREFIXES: [Prefix; 24] = [
     prefix(b"SG.", "sendgrid-key", Class::Live, 60, b"_-."),
 ];
 
-fn prefixed(line: &[u8], out: &mut Vec<(&'static str, Class)>) {
+fn prefixed(line: &[u8], out: &mut Hits) {
     for known in &PREFIXES {
         let mut from = 0;
         while let Some(at) = find(line, known.text, from) {
@@ -229,7 +359,7 @@ fn prefixed(line: &[u8], out: &mut Vec<(&'static str, Class)>) {
                 None => body.len() >= known.min,
             };
             if fits && !placeholder_token(body) {
-                out.push((known.kind, known.class));
+                out.push((known.kind, known.class, Some((at, end))));
             }
         }
     }
@@ -330,7 +460,7 @@ fn literal_value(value: &[u8], quoted: bool) -> bool {
 }
 
 /// `NAME = value`, `"name": "value"`, `'name' => 'value'`, `define('NAME', 'value')`, `?key=value`.
-fn assignments(line: &[u8], browser: bool, out: &mut Vec<(&'static str, Class)>) {
+fn assignments(line: &[u8], browser: bool, out: &mut Hits) {
     let mut at = 0;
     while at < line.len() {
         let start = at;
@@ -375,7 +505,7 @@ fn assignments(line: &[u8], browser: bool, out: &mut Vec<(&'static str, Class)>)
         let Some((value, quoted)) = value_at(line, skip_space(line, sep + sep_len)) else { continue };
         if key.eq_ignore_ascii_case("app_key") {
             if value.starts_with(b"base64:") && value.len() >= 27 {
-                out.push(("laravel-app-key", Class::Live));
+                out.push(("laravel-app-key", Class::Live, Some(span_of(line, value))));
             }
             continue;
         }
@@ -385,7 +515,7 @@ fn assignments(line: &[u8], browser: bool, out: &mut Vec<(&'static str, Class)>)
         }
         if literal_value(value, quoted) {
             let class = if kind == "api-key" && browser { Class::Public } else { Class::Live };
-            out.push((kind, class));
+            out.push((kind, class, Some(span_of(line, value))));
         }
     }
 }
@@ -407,14 +537,14 @@ fn before_is(line: &[u8], at: usize, word: &[u8]) -> bool {
 }
 
 /// `IDENTIFIED BY 'value'` of SQL.
-fn identified_by(line: &[u8], out: &mut Vec<(&'static str, Class)>) {
+fn identified_by(line: &[u8], out: &mut Hits) {
     let lower = line.to_ascii_lowercase();
     let mut from = 0;
     while let Some(at) = find(&lower, b"identified by", from) {
         from = at + 1;
         if let Some((value, true)) = value_at(line, skip_space(line, at + "identified by".len())) {
             if literal_value(value, true) {
-                out.push(("sql-password", Class::Live));
+                out.push(("sql-password", Class::Live, Some(span_of(line, value))));
             }
         }
     }
@@ -422,7 +552,7 @@ fn identified_by(line: &[u8], out: &mut Vec<(&'static str, Class)>) {
 
 /// A literal password in the call that opens a database connection: the third argument of `new PDO(`, `new mysqli(`,
 /// `mysqli_connect(`, `mysql_connect(`, the fourth of `mysqli_real_connect(`.
-fn connect_calls(line: &[u8], out: &mut Vec<(&'static str, Class)>) {
+fn connect_calls(line: &[u8], out: &mut Hits) {
     let lower = line.to_ascii_lowercase();
     for (call, index) in [("new pdo(", 2), ("new mysqli(", 2), ("mysqli_connect(", 2), ("mysql_connect(", 2), ("mysqli_real_connect(", 3)] {
         let call = call.as_bytes();
@@ -431,7 +561,7 @@ fn connect_calls(line: &[u8], out: &mut Vec<(&'static str, Class)>) {
             from = at + 1;
             if let Some((value, quoted)) = argument(line, at + call.len(), index) {
                 if quoted && literal_value(value, true) {
-                    out.push(("db-password", Class::Live));
+                    out.push(("db-password", Class::Live, Some(span_of(line, value))));
                 }
             }
         }
@@ -482,162 +612,6 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         return None;
     }
     hay[from..].windows(needle.len()).position(|window| window == needle).map(|at| at + from)
-}
-
-/// What the history scan found.
-#[derive(Clone, Debug, Default)]
-pub struct History {
-    pub findings: Vec<Finding>,
-    /// More findings than the cap, or more history than the cap of bytes.
-    pub capped: bool,
-    pub commits: usize,
-}
-
-/// Reads the text of `git log -p` and finds what each commit added. The line numbers are those of the file in that commit.
-#[derive(Debug, Default)]
-pub struct LogScanner {
-    commit: String,
-    path: Option<String>,
-    line: usize,
-    added_left: usize,
-    removed_left: usize,
-    browser: bool,
-    pub history: History,
-    max_findings: usize,
-}
-
-impl LogScanner {
-    #[must_use]
-    pub fn new(limits: ScanLimits) -> LogScanner {
-        LogScanner { max_findings: limits.capped().max_findings, ..LogScanner::default() }
-    }
-
-    fn push(&mut self, finding: Finding) {
-        if self.history.findings.contains(&finding) {
-            return;
-        }
-        if self.history.findings.len() >= self.max_findings {
-            self.history.capped = true;
-            return;
-        }
-        self.history.findings.push(finding);
-    }
-
-    /// One line of the log, without its newline.
-    pub fn line(&mut self, text: &[u8]) {
-        if self.added_left > 0 || self.removed_left > 0 {
-            match text.first() {
-                Some(b'+') if self.added_left > 0 => {
-                    self.added_left -= 1;
-                    let at = self.line;
-                    self.line += 1;
-                    if let Some(path) = self.path.clone() {
-                        for (kind, class) in scan_line(&text[1..], self.browser) {
-                            self.push(Finding { path: path.clone(), line: at, kind, class, commit: Some(self.commit.clone()) });
-                        }
-                    }
-                    return;
-                }
-                Some(b'-') if self.removed_left > 0 => {
-                    self.removed_left -= 1;
-                    return;
-                }
-                Some(b'\\') => return,
-                _ => {
-                    self.added_left = 0;
-                    self.removed_left = 0;
-                }
-            }
-        }
-        if let Some(rest) = text.strip_prefix(b"commit ") {
-            self.commit = String::from_utf8_lossy(&rest[..rest.len().min(12)]).into_owned();
-            self.path = None;
-            self.history.commits += 1;
-        } else if text.starts_with(b"diff --git ") {
-            self.path = None;
-        } else if let Some(rest) = text.strip_prefix(b"+++ ") {
-            let shown = String::from_utf8_lossy(rest).trim_matches('"').to_string();
-            self.path = shown.strip_prefix("b/").map(str::to_string);
-            if let Some(path) = self.path.clone() {
-                self.browser = is_browser_file(&path);
-                if let Some(mut finding) = scan_name(&path) {
-                    finding.commit = Some(self.commit.clone());
-                    self.push(finding);
-                }
-            }
-        } else if text.starts_with(b"@@ ") {
-            let header = String::from_utf8_lossy(text);
-            let mut parts = header.split(' ').skip(1);
-            let (removed, added) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-            let count = |part: &str| -> (usize, usize) {
-                let part = &part[1.min(part.len())..];
-                let (start, count) = part.split_once(',').unwrap_or((part, "1"));
-                (start.parse().unwrap_or(0), count.parse().unwrap_or(0))
-            };
-            let (_, removed_count) = count(removed);
-            let (start, added_count) = count(added);
-            self.line = start;
-            self.added_left = added_count;
-            self.removed_left = removed_count;
-        }
-    }
-}
-
-/// Scans the history of the repository at `repo`: what every commit of every branch and tag added. It runs `git log` with the hooks,
-/// the file monitor, the text conversion and the external diff of the repository turned off (the repository is not trusted), and
-/// reads at most `max_history_bytes` of its output.
-///
-/// # Errors
-///
-/// A sentence when git is not on this computer or `git log` fails. A folder that is no git repository has no history: no error.
-pub fn scan_history(repo: &Path, limits: ScanLimits) -> Result<History, String> {
-    let limits = limits.capped();
-    if !repo.join(".git").exists() {
-        return Ok(History::default());
-    }
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "core.quotePath=false", "-c", "log.showRoot=true"])
-        .args(["--no-pager", "log", "--all", "-p", "-U0", "--no-textconv", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--format=commit %H"])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("git cannot be started ({error}): the history of {} was not scanned", repo.display()))?;
-    let stdout = child.stdout.take().ok_or("git gave no output")?;
-    let mut reader = BufReader::new(stdout.take(limits.max_history_bytes));
-    let mut scanner = LogScanner::new(limits);
-    let mut buffer = Vec::new();
-    let mut read: u64 = 0;
-    loop {
-        buffer.clear();
-        let count = reader.read_until(b'\n', &mut buffer).map_err(|error| format!("the output of git log cannot be read: {error}"))?;
-        if count == 0 {
-            break;
-        }
-        read += count as u64;
-        if buffer.last() == Some(&b'\n') {
-            buffer.pop();
-        }
-        let line = &buffer[..buffer.len().min(limits.max_line_bytes)];
-        scanner.line(line);
-    }
-    let mut history = std::mem::take(&mut scanner.history);
-    if read >= limits.max_history_bytes {
-        history.capped = true;
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(history);
-    }
-    let status = child.wait().map_err(|error| format!("git log did not end: {error}"))?;
-    if !status.success() {
-        return Err(format!("git log failed in {} ({status})", repo.display()));
-    }
-    Ok(history)
 }
 
 #[cfg(test)]

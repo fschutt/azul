@@ -21,7 +21,20 @@ const SITE: [(&str, &str); 7] = [
 ];
 
 fn request<'a>(repo: &'a Path, overlay: Option<&'a Path>, secret_ok: &'a [String], sql: SqlMode) -> Request<'a> {
-    Request { repo, host: "old.example.test", overlay, secret_ok, sql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true }
+    Request {
+        repo,
+        host: "old.example.test",
+        overlay,
+        secret_ok,
+        sql,
+        site_key: KEY,
+        walk: WalkLimits::default(),
+        scan: ScanLimits::default(),
+        history: true,
+        private_dir: None,
+        filter_repo: false,
+        fix_history: false,
+    }
 }
 
 #[test]
@@ -88,7 +101,7 @@ fn a_live_secret_is_refused_with_the_ways_out_and_a_mark_lets_it_through() {
     let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
     let secret = outcome.refusals.iter().find(|refusal| refusal.code == "pkg-secret").unwrap();
     assert_eq!(secret.text, "1 secrets that look live: README.md:4 (password)");
-    assert!(secret.fix.contains("azproxy set --site old.example.test --secret NAME") && secret.fix.contains("--secret-ok PATH:LINE"));
+    assert!(secret.fix.contains("getenv(NAME)") && secret.fix.contains("the report has the commands") && secret.fix.contains("--secret-ok PATH:LINE"));
     assert!(outcome.warnings.iter().any(|warning| warning.starts_with("1 secret-like findings in files of a package manager")));
     let report = fs::read_to_string(outcome.out_dir.join("report.txt")).unwrap();
     assert!(report.contains("LIVE    README.md:4 password (working tree)"), "{report}");
@@ -96,6 +109,38 @@ fn a_live_secret_is_refused_with_the_ways_out_and_a_mark_lets_it_through() {
     let marked = ["README.md:4".to_string()];
     let outcome = prepare(&request(repo.path(), None, &marked, SqlMode::Text)).unwrap();
     assert!(outcome.refusals.iter().all(|refusal| refusal.code != "pkg-secret"));
+}
+
+#[test]
+fn a_secret_in_the_history_gets_the_clean_up_commands_and_fix_history_writes_them() {
+    let token = ["sk_", "live_", &"q7Lm2Zr9Tb4Wk8Hd3Np6".repeat(2)].concat();
+    let repo = fixture("pkg-repo-history", &[("index.php", "<?php echo 1;"), ("pay.php", &["<?php\n$k = '", &token, "';\n"].concat())]);
+    let git = crate::package::history::tests::git;
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "one"]);
+    fs::write(repo.path().join("pay.php"), "<?php\n$k = getenv('STRIPE_SECRET');\n").unwrap();
+    git(repo.path(), &["commit", "-q", "-am", "two"]);
+    let private = fixture("pkg-repo-history-private", &[]);
+    let request = Request { private_dir: Some(private.path()), fix_history: true, ..request(repo.path(), None, &[], SqlMode::Text) };
+    let outcome = prepare(&request).unwrap();
+    let secret = outcome.refusals.iter().find(|refusal| refusal.code == "pkg-secret").unwrap();
+    assert!(secret.text.contains(":pay.php:2 (stripe-secret-key)"), "{}", secret.text);
+    let stats = outcome.history.as_ref().unwrap();
+    assert_eq!((stats.commits, stats.blobs), (2, 3));
+    let report = fs::read_to_string(outcome.out_dir.join("report.txt")).unwrap();
+    for part in ["(history: added in ", "History: 2 commits, 3 distinct blobs", "1. Rotate first", "3. Rewrite the history", "git filter-branch", "fix-history.sh for review"] {
+        assert!(report.contains(part), "{part} in:\n{report}");
+    }
+    assert!(!report.contains("2. Take it out of the tree"), "the tree holds no secret any more");
+    let script_path = outcome.fix_script.as_ref().unwrap();
+    let script = fs::read_to_string(script_path).unwrap();
+    assert!(script.contains("filter-branch") && script.contains("exit 1"));
+    assert!(fs::read_to_string(outcome.out_dir.join(".gitignore")).unwrap().contains("fix-history.sh"));
+    for text in [&report, &script] {
+        assert!(!text.contains(&token), "a value is printed");
+    }
+    assert!(fs::read_to_string(private.path().join("values.txt")).unwrap().contains(&token), "the value is only in the private file");
 }
 
 #[test]

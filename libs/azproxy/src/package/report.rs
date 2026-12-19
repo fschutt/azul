@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::{
     phpscan::Class,
-    secrets::Class as SecretClass,
+    secrets::{Class as SecretClass, Finding},
     Outcome, SqlMode,
 };
 
@@ -24,6 +24,20 @@ pub fn site_counts(outcome: &Outcome) -> [usize; 5] {
         counts[at] += 1;
     }
     counts
+}
+
+/// Where a finding is: `working tree`, or the commits of the history that added it and the branches and tags that still hold it.
+#[must_use]
+pub fn source_of(finding: &Finding) -> String {
+    let Some(seen) = finding.seen.as_deref() else {
+        return if finding.commit.is_some() { "history".to_string() } else { "working tree".to_string() };
+    };
+    let shown: Vec<&str> = seen.commits.iter().take(6).map(String::as_str).collect();
+    let more = seen.commit_count.saturating_sub(shown.len());
+    let added = format!("added in {}{}", shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+    let held = if seen.refs.is_empty() { "no branch or tag holds it in its newest commit".to_string() } else { format!("still in {}", seen.refs.join(", ")) };
+    let also = if seen.paths.len() > 1 { format!("; also as {}", seen.paths[1..].join(", ")) } else { String::new() };
+    format!("history: {added}; {held}{also}")
 }
 
 /// The whole report.
@@ -71,8 +85,34 @@ pub fn text(outcome: &Outcome) -> String {
                 (SecretClass::Live, true) => "marked ",
                 (SecretClass::Public, _) => "public ",
             };
-            let source = if finding.commit.is_some() { "history" } else { "working tree" };
-            let _ = writeln!(out, "  {class} {} {} ({source})", finding.place(), finding.kind);
+            let _ = writeln!(out, "  {class} {} {} ({})", finding.place(), finding.kind, source_of(finding));
+        }
+    }
+    if let Some(stats) = &outcome.history {
+        let _ = writeln!(
+            out,
+            "\nHistory: {} commits, {} distinct blobs, {} read ({:.1} MiB), {} over the cap of a blob, {} refs checked, in {} ms.",
+            stats.commits,
+            stats.blobs,
+            stats.blobs_read,
+            stats.bytes_read as f64 / (1024.0 * 1024.0),
+            stats.over_size,
+            stats.refs_checked,
+            outcome.history_millis
+        );
+        for note in &stats.notes {
+            let _ = writeln!(out, "  {note}");
+        }
+    }
+    if !outcome.cleanup.text.is_empty() {
+        let _ = write!(out, "\n{}", outcome.cleanup.text);
+        match &outcome.fix_script {
+            Some(path) => {
+                let _ = writeln!(out, "The same commands are in {} for review; azproxy runs none of them.", path.display());
+            }
+            None => {
+                let _ = writeln!(out, "With --fix-history the same commands go into .azproxy/fix-history.sh for review.");
+            }
         }
     }
     if !detection.facts.is_empty() {
