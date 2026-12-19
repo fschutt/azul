@@ -24,7 +24,7 @@
 //! they only meet in the accent block. Green, purple and red are the
 //! specimen's stones as they are. Gold and rose are cut one step deeper than
 //! the specimen's `#B08D2E` / `#B76E79` (which carry the paper ink at 2.8:1
-//! and 3.4:1): flora writes `--fl-on-acc` (#F4F2EA) on every stone, and every
+//! and 3.4:1): flora writes `--fl-on-acc` (#F1F2F3) on every stone, and every
 //! stone here carries it at 4.5:1 or better. `flora:blue` names the base.
 //!
 //! # How a spin reaches the paint
@@ -574,7 +574,7 @@ mod tests {
     use super::*;
 
     /// The ink flora lays on every stone (`--fl-on-acc`).
-    const ON_ACC: ColorU = rgb(0xF4, 0xF2, 0xEA);
+    const ON_ACC: ColorU = rgb(0xF1, 0xF2, 0xF3);
 
     fn luminance(c: ColorU) -> f32 {
         let lin = |x: u8| {

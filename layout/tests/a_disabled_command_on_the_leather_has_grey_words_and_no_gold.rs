@@ -18,7 +18,7 @@ use azul_layout::widgets::{
 };
 
 /// The design's `--distx` by day.
-const GREY: ColorU = ColorU::rgb(163, 160, 153);
+const GREY: ColorU = ColorU::rgb(159, 160, 161);
 /// The quiet pill's neutral edge by day.
 const QUIET_EDGE: ColorU = ColorU::new(150, 144, 130, 115);
 
