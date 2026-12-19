@@ -411,13 +411,19 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
         signer,
         account: account()?,
         base,
-        agent: crate::agent::caller().is_agent(),
+        agent: caller_is_agent(&|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())),
         now_s: &now_s,
         sleep: &sleep,
         confirm: &mut confirm,
         say: &mut say,
     };
     run(&args, &mut ctx)
+}
+
+/// Whether an agent runs this command. The markers of an agent decide even when `AZCI_AGENT=off`
+/// is set: an agent may not make itself the owner of the limit.
+fn caller_is_agent(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    crate::agent::strict_from(var).is_agent()
 }
 
 #[cfg(test)]

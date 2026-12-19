@@ -312,3 +312,18 @@ fn the_whole_command_runs_against_the_sandbox_over_http() {
     assert!(shown.iter().any(|l| l.ends_with("job abc-defg-hij (azul): cost 0.0123 USD")), "{shown:?}");
     running.stop();
 }
+
+#[test]
+fn an_agent_cannot_lift_the_limit_by_setting_the_override_to_off() {
+    let var = |name: &str| match name {
+        "CLAUDECODE" => Some("1".to_string()),
+        "AZCI_AGENT" => Some("off".to_string()),
+        _ => None,
+    };
+    assert!(caller_is_agent(&var));
+    assert!(!caller_is_agent(&|_: &str| None));
+    let fake = Fake::with(&[(200, STATUS), (200, STATUS)]);
+    let r = run_with("limit off --yes", &fake, caller_is_agent(&var), None);
+    assert_eq!(r.code, Ok(2));
+    assert_eq!(fake.sent.borrow().len(), 1, "only the status was asked for");
+}
