@@ -26,7 +26,7 @@ use azul_css::{
     impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_eq,
     impl_vec_mut, impl_vec_partialeq,
     props::basic::color::{ColorU, OptionColorU},
-    AzString, OptionString, StringVec,
+    AzString, OptionString, StringVec, U32Vec,
 };
 
 // ==== Formats ====
@@ -620,6 +620,12 @@ pub struct RichTable {
     pub rows: RichTableRowVec,
     /// The first row is the header row.
     pub has_header: bool,
+    /// The width of each column in px, left to right. Empty (or not one width per column): the layout
+    /// sizes the columns from their text.
+    pub column_widths: U32Vec,
+    /// The least height of each row in px, top to bottom; 0 (or past the end of the list): the row is as
+    /// high as its text.
+    pub row_heights: U32Vec,
 }
 
 impl RichTable {
@@ -635,7 +641,12 @@ impl RichTable {
     /// A newly constructed `RichTable` instance ready for configuration or use.
     #[must_use]
     pub const fn create(rows: RichTableRowVec, has_header: bool) -> Self {
-        Self { rows, has_header }
+        Self {
+            rows,
+            has_header,
+            column_widths: U32Vec::from_vec(Vec::new()),
+            row_heights: U32Vec::from_vec(Vec::new()),
+        }
     }
 
     /// An empty `rows` x `columns` table.
@@ -654,6 +665,8 @@ impl RichTable {
         Self {
             rows: RichTableRowVec::from_vec(rows),
             has_header: false,
+            column_widths: U32Vec::from_vec(Vec::new()),
+            row_heights: U32Vec::from_vec(Vec::new()),
         }
     }
 

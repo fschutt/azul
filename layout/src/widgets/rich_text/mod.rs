@@ -11,6 +11,8 @@
 //! - [`html`]: the document as HTML (a mail's `text/html` part, a paste) and
 //!   as plain text (a mail's `text/plain` part), and HTML back into blocks.
 //! - [`history`]: the editor's ONE undo / redo history.
+//! - [`table`]: a table's column widths and row heights, a border moved, a row
+//!   or a column added.
 //!
 //! [`RichTextEditor`]: crate::widgets::rich_text_editor::RichTextEditor
 
@@ -19,6 +21,7 @@ pub mod history;
 pub mod html;
 pub mod markdown;
 pub mod petal;
+pub mod table;
 
 pub use self::{
     doc::{

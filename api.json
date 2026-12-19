@@ -143372,6 +143372,18 @@
                                     "doc": [
                                         "The first row is the header row."
                                     ]
+                                },
+                                "column_widths": {
+                                    "type": "U32Vec",
+                                    "doc": [
+                                        "The width of each column in px, left to right. Empty (or not one width per column): the layout sizes the columns from their text."
+                                    ]
+                                },
+                                "row_heights": {
+                                    "type": "U32Vec",
+                                    "doc": [
+                                        "The least height of each row in px, top to bottom; 0 (or past the end of the list): the row is as high as its text."
+                                    ]
                                 }
                             }
                         ],

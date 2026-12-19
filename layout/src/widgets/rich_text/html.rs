@@ -385,9 +385,22 @@ pub fn doc_to_html(doc: &RichTextDoc) -> String {
             }
             RichBlockKind::Table(table) => {
                 out.push_str("<table>");
+                // The column widths as `<col>`s, the row heights as the rows' `height`.
+                if let Some(widths) = table.column_widths_px() {
+                    out.push_str("<colgroup>");
+                    for width in widths {
+                        let _ = write!(out, "<col style=\"width: {width}px\">");
+                    }
+                    out.push_str("</colgroup>");
+                }
                 for (r, row) in table.rows.as_ref().iter().enumerate() {
                     let cell_tag = if table.has_header && r == 0 { "th" } else { "td" };
-                    out.push_str("<tr>");
+                    match table.row_height_px(r) {
+                        Some(height) => {
+                            let _ = write!(out, "<tr style=\"height: {height}px\">");
+                        }
+                        None => out.push_str("<tr>"),
+                    }
                     for cell in row.cells.as_ref() {
                         let text = encode_text(cell.as_str());
                         let _ = write!(out, "<{cell_tag}>{text}</{cell_tag}>");
@@ -757,10 +770,10 @@ impl Collector {
                 let mut has_header = false;
                 table_rows(dom, &mut rows, &mut has_header);
                 self.out.push(PastedBlock {
-                    kind: Some(RichBlockKind::Table(RichTable {
-                        rows: RichTableRowVec::from_vec(rows),
+                    kind: Some(RichBlockKind::Table(RichTable::create(
+                        RichTableRowVec::from_vec(rows),
                         has_header,
-                    })),
+                    ))),
                     quote_depth: self.depth,
                     runs: Vec::new(),
                 });
@@ -958,8 +971,8 @@ mod tests {
             RichBlock::text(RichBlockKind::Code(AzString::from("rust")), "let x = 1 < 2;"),
             RichBlock::new(RichBlockKind::Rule, vec![]),
             RichBlock::new(
-                RichBlockKind::Table(RichTable {
-                    rows: RichTableRowVec::from_vec(vec![
+                RichBlockKind::Table(RichTable::create(
+                    RichTableRowVec::from_vec(vec![
                         RichTableRow::create(azul_css::StringVec::from(vec![
                             String::from("Q"),
                             String::from("Goal"),
@@ -969,8 +982,8 @@ mod tests {
                             String::from("Ship"),
                         ])),
                     ]),
-                    has_header: true,
-                }),
+                    true,
+                )),
                 vec![],
             ),
         ]);

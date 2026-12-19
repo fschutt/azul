@@ -348,10 +348,7 @@ pub fn markdown_to_doc(markdown: &str) -> RichTextDoc {
                         .into_iter()
                         .map(|cells| RichTableRow::create(azul_css::StringVec::from(cells)))
                         .collect();
-                    let table = super::doc::RichTable {
-                        rows: RichTableRowVec::from_vec(rows),
-                        has_header,
-                    };
+                    let table = super::doc::RichTable::create(RichTableRowVec::from_vec(rows), has_header);
                     b.push_block(RichBlockKind::Table(table), Vec::new());
                 }
                 b.sink = None;
