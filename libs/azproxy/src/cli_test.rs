@@ -202,7 +202,7 @@ fn a_file_is_taken_by_connect_and_sync_and_the_proxy_is_tied_to_the_owner_key_of
     let kept = std::fs::read_to_string(root.join("sites").join("pages.test").join("place.txt")).unwrap();
     assert!(kept.contains(&format!("publisher {publisher}")), "the owner key is pinned by default: {kept}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
-    assert_eq!((code, out.as_str()), (0, "serving: version 7: version 7 is live (3 files)\n"));
+    assert_eq!((code, out.as_str()), (0, "serving: version 7: version 7 is live (4 files)\n"));
 
     // a file that another key signed is refused by the proxy that is tied to the owner key
     let other = crate::fixtures::keyset();
@@ -224,7 +224,7 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     assert_eq!(code, 0, "{err}");
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 3, "{out}");
-    assert!(lines[0].starts_with(&format!("packaged {}: 3 files, 0 variants, ", site.display())) && lines[0].contains(", version 7, root "), "{out}");
+    assert!(lines[0].starts_with(&format!("packaged {}: 4 files, 0 variants, ", site.display())) && lines[0].contains(", version 7, root "), "{out}");
     let pk = "a link to this page ends with #pk=";
     assert!(lines[1].starts_with(pk) && lines[1].len() == pk.len() + 64, "{out}");
     assert_eq!(lines[2], format!("Next: azproxy deploy {}", file.display()));
@@ -489,7 +489,7 @@ fn accept_puts_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2() {
     let file = dir.path().join("site.sdt");
     zip_file(&env, &site, &file, 7);
     let (code, out, err) = go(&env, &format!("accept {} --root {} --site pages.test", file.display(), root.display()));
-    assert_eq!((code, out.as_str()), (0, "accepted: version 7 is live (3 files)\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "accepted: version 7 is live (4 files)\n"), "{err}");
     let (code, out, _) = go(&env, &format!("accept {} --root {}", file.display(), root.display()));
     assert_eq!((code, out.as_str()), (0, "accepted: version 7 is the live version already\n"));
     let (_, status, _) = go(&env, &format!("status --root {}", root.display()));
@@ -499,7 +499,7 @@ fn accept_puts_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2() {
     assert_eq!(code, 2, "{out}");
     assert!(out.is_empty() && err.contains("older") && err.contains("refuse-older"), "{err}");
     let (code, out, _) = go(&env, &format!("accept {} --root {} --limit refuse-older=0", older.display(), root.display()));
-    assert_eq!((code, out.as_str()), (0, "accepted: version 3 is live (3 files)\n"));
+    assert_eq!((code, out.as_str()), (0, "accepted: version 3 is live (4 files)\n"));
 
     // a file of the first form is refused with the command that makes the zip form of it
     let plain = dir.path().join("plain");
@@ -527,7 +527,7 @@ fn accept_staged_sets_the_mode_first_and_the_first_file_is_kept_back() {
     zip_file(&env, &site, &file, 1);
     let (code, out, err) = go(&env, &format!("accept {} --root {} --site pages.test --staged", file.display(), root.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.starts_with("accepted: version 1 is kept, not live (3 files)"), "{out}");
+    assert!(out.starts_with("accepted: version 1 is kept, not live (4 files)"), "{out}");
     let (_, shown, _) = go(&env, &format!("site show pages.test --root {}", root.display()));
     assert!(shown.contains("  mode       staged\n"), "{shown}");
 }
@@ -1642,8 +1642,8 @@ fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_
     // the first version is live for everybody, and the site is in the mode staged from then on
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.starts_with(&format!("packaged {}: 3 files, 0 variants, ", site.display())) && out.contains(", version 1, root "), "{out}");
-    assert!(out.contains("accepted: version 1 is live (3 files)\n"), "{out}");
+    assert!(out.starts_with(&format!("packaged {}: 4 files, 0 variants, ", site.display())) && out.contains(", version 1, root "), "{out}");
+    assert!(out.contains("accepted: version 1 is live (4 files)\n"), "{out}");
     assert!(out.contains("pages.test: version 1 is live for everybody. From now on the site is in the mode staged"), "{out}");
     assert!(out.lines().last().unwrap().starts_with("Next: azproxy site list --root "), "{out}");
     let (_, shown, _) = go(&env, &format!("site show pages.test --root {}", root.display()));
@@ -1654,7 +1654,7 @@ fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
     let (code, out, err) = go(&env, &format!("deploy {} --root {} --percent 50", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("accepted: version 2 is kept, not live (3 files)"), "{out}");
+    assert!(out.contains("accepted: version 2 is kept, not live (4 files)"), "{out}");
     assert!(out.contains("pages.test: v2 to 50 of every 100 visitors, v1 to the rest\n"), "{out}");
     let last = out.lines().last().unwrap();
     assert!(last.starts_with("Next: azproxy deploy --percent 100 --site pages.test --root ") && last.contains("to undo: azproxy rollback --site pages.test"), "{out}");
@@ -1698,7 +1698,7 @@ fn a_first_version_with_first_staged_in_sdt_toml_is_kept_back_until_a_share_is_g
     std::fs::write(&toml, format!("{text}\n[deploy]\nfirst = \"staged\"\n")).unwrap();
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("accepted: version 1 is kept, not live (3 files)"), "{out}");
+    assert!(out.contains("accepted: version 1 is kept, not live (4 files)"), "{out}");
     assert!(out.contains("pages.test: version 1 is on every server and nobody sees it yet"), "{out}");
     assert!(out.lines().last().unwrap().starts_with("Next: azproxy deploy --percent 100 --site pages.test --root "), "{out}");
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --root {}", root.display()));

@@ -224,7 +224,7 @@ fn the_app_is_packaged_as_one_signed_file_and_no_work_folder_stays() {
     assert_eq!(names(dir.path()), ["Tiny.sdt"], "the folder of the app and the part file are gone");
     let packaged = &made.packaged;
     assert_eq!((packaged.name.as_str(), packaged.hosts.clone(), packaged.kind, packaged.version, packaged.site_id), ("Tiny", vec!["tiny.test".to_string()], Kind::ClientRun, 1, SITE_ID));
-    assert_eq!((packaged.files, made.routes, made.rewrites), (desc.files.len() + 1, 4, 6));
+    assert_eq!((packaged.files, made.routes, made.rewrites), (desc.files.len() + 2, 4, 6), "the files, routes.json and the script of the browser check");
     assert_eq!(packaged.publisher, keys.publisher());
     assert!(made.warnings.iter().all(|warning| !warning.contains("is not in the folder")), "{:?}", made.warnings);
     let source = FileSource::open(&made.path).unwrap();
@@ -242,6 +242,7 @@ fn the_app_is_packaged_as_one_signed_file_and_no_work_folder_stays() {
     seen.sort();
     let mut expected: Vec<String> = desc.files.iter().map(|file| format!("files{}", file.path)).collect();
     expected.push("files/app/routes.json".to_string());
+    expected.push(format!("files/{}", crate::browser_check::file_name(&crate::browser_check::script(&crate::browser_check::server_baseline()))));
     expected.sort();
     assert_eq!(seen, expected);
     assert_eq!(opened.meta.client.as_ref().unwrap().runtimes.len(), 3);

@@ -9,9 +9,9 @@
 //!   no `eval` and no inline style or script, so a strict CSP lets it run (same origin, with its hash in `script-src`).
 //! - The packager injects; the proxy serves the bytes as they are.
 //!
-//! `sdt.toml`: `[package] browser_baseline = ["es2020", ...]` names the features, `browser_check = false` turns the check off.
-//! With no list there is no check: a site of plain files needs no feature. `azproxy package REPO` writes the list of the mode
-//! of the site ([`server_baseline`], [`client_baseline`]). Both keys are read from the folder's `sdt.toml` only: the packager
+//! `sdt.toml`: the check is on for every site; `[package] browser_check = false` turns it off. `browser_baseline = ["es2020",
+//! ...]` names the features; without it the list is [`server_baseline`]. `azproxy package REPO` writes the list of the mode of
+//! the site ([`server_baseline`], [`client_baseline`]). Both keys are read from the folder's `sdt.toml` only: the packager
 //! takes them out of the `sdt.toml` that goes into the `.sdt` ([`strip_author_keys`]), so no reader of a `.sdt` meets them.
 
 use azul_crypto::hash::sha256_parts;
@@ -22,7 +22,7 @@ use crate::text::{base64_std, hex};
 pub const BASELINE_VERSION: u32 = 1;
 
 /// The page that the Update link opens.
-pub const UPDATE_URL: &str = "https://browser-update.org/update-browser.html";
+pub const UPDATE_URL: &str = "https://azlin.io/docs/browsers";
 
 /// One feature of the baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

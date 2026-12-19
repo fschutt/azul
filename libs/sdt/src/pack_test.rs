@@ -97,7 +97,7 @@ fn the_static_template_packages_and_the_file_reads_back_as_signed() {
     let out = out_dir.path().join("docs.sdt");
     let made = run(dir.path(), &out).unwrap();
     assert_eq!((made.name.as_str(), made.hosts.clone(), made.kind, made.version, made.site_id), ("docs", vec!["docs.example.org".to_string()], Kind::Static, 1, SITE_ID));
-    assert_eq!(made.files, 3, "sdt.toml is the description, not a file of the site");
+    assert_eq!(made.files, 4, "sdt.toml is the description, not a file of the site; the script of the browser check is one");
     assert_eq!(made.variants, 0, "the files are under 512 bytes");
     assert!(made.warnings.iter().any(|warning| warning.contains("docs.example.org is the example host of the templates")), "{:?}", made.warnings);
     assert_eq!(names(out_dir.path()), ["docs.sdt"], "no part file stays");
@@ -105,14 +105,15 @@ fn the_static_template_packages_and_the_file_reads_back_as_signed() {
     let (source, opened) = open(&out, &made);
     let generated = opened.meta.generated.as_ref().unwrap();
     assert_eq!((generated.version, generated.built_at, generated.site_id.as_str()), (1, NOW, hex(&SITE_ID).as_str()));
-    assert_eq!(opened.index.entries.len(), 2 + 3);
+    assert_eq!(opened.index.entries.len(), 2 + 4);
     assert_eq!(opened.build_id, made.build_id);
     let mut seen = Vec::new();
     opened.verify_all(&source, |entry, bytes| {
         seen.push((entry.name.clone(), bytes.len()));
         Ok(())
     }).unwrap();
-    assert_eq!(seen.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["files/404.html", "files/assets/site.css", "files/index.html"]);
+    let check = format!("files/{}", browser_check::file_name(&browser_check::script(&browser_check::server_baseline())));
+    assert_eq!(seen.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["files/404.html", "files/assets/site.css", check.as_str(), "files/index.html"]);
 }
 
 #[test]
@@ -557,7 +558,7 @@ fn the_client_run_template_packages_and_its_runtime_file_must_exist() {
     put(dir.path(), "sdt.toml", &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n"));
     fails(run(dir.path(), &out), "sdt-pack-file", "sdt.toml [[client.runtimes]] engine: src /az/engine.wasm is not in the folder (it would be az/engine.wasm)");
     put_bytes(dir.path(), "az/engine.wasm", b"\0asm\x01\0\0\0");
-    assert_eq!(run(dir.path(), &out).unwrap().files, 2);
+    assert_eq!(run(dir.path(), &out).unwrap().files, 3, "the shell, the engine and the script of the browser check");
     put(dir.path(), "sdt.toml", &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n[types]\nwasm = \"text/plain\"\n"));
     fails(run(dir.path(), &out), "sdt-pack-file", "/az/engine.wasm is served as text/plain and a .wasm file is application/wasm");
 }
@@ -648,7 +649,6 @@ fn the_browser_check_goes_into_the_html_pages_only_and_its_hash_into_the_csp() {
     assert_eq!(entry_text(&out, &made, "files/data.json").unwrap(), "{\"a\": \"</head>\"}");
     assert_eq!(entry_text(&out, &made, "files/logo.svg").unwrap(), "<svg xmlns=\"http://www.w3.org/2000/svg\"><head/></svg>");
     assert_eq!(entry_text(&out, &made, "files/part.html").unwrap(), "<p>a fragment</p>");
-    assert!(made.warnings.iter().any(|warning| warning.starts_with("1 HTML pages have no browser check")), "{:?}", made.warnings);
     let (_, opened) = open(&out, &made);
     let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
     assert!(!text.contains("browser_baseline") && !text.contains("browser_check"), "{text}");
@@ -664,8 +664,17 @@ fn base64_hash(text: &str) -> String {
 }
 
 #[test]
-fn the_browser_check_is_off_without_a_list_and_with_browser_check_false() {
-    for package in ["root = \".\"", "browser_check = false\nbrowser_baseline = [\"es2020\", \"wasm\"]"] {
+fn the_browser_check_is_on_by_default_and_off_with_browser_check_false() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    checked_site(dir.path(), "root = \".\"", "default-src 'self'");
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    let name = browser_check::file_name(&browser_check::script(&browser_check::server_baseline()));
+    assert_eq!(made.files, 6, "the script of the default list is in");
+    assert!(entry_text(&out, &made, "files/index.html").unwrap().contains(&format!("<script src=\"/{name}\"")));
+    assert_eq!(open(&out, &made).1.meta.headers[0].set[0].1, "default-src 'self'", "'self' runs the file: the CSP stays");
+    for package in ["browser_check = false", "browser_check = false\nbrowser_baseline = [\"es2020\", \"wasm\"]", "browser_baseline = []"] {
         let dir = TempDir::new("sdt-pack");
         let out_dir = TempDir::new("sdt-pack-out");
         checked_site(dir.path(), package, "script-src 'strict-dynamic'");

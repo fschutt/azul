@@ -96,10 +96,11 @@ pub struct Package {
     pub exclude: Vec<String>,
     /// The paths that look like secrets and go in on purpose.
     pub allow: Vec<String>,
-    /// The browser check goes into the pages (`browser_check`, default on). Read from the folder's `sdt.toml` only: the packager
+    /// The browser check goes into the pages (`browser_check`, on unless it is `false`). Read from the folder's `sdt.toml` only: the packager
     /// takes the key out of the `.sdt`, where it is refused like any unknown key.
     pub browser_check: bool,
-    /// The features of the check (`browser_baseline`, names of [`crate::browser_check::FEATURES`]); `None` is the default list.
+    /// The features of the check (`browser_baseline`, names of [`crate::browser_check::FEATURES`]); `None` is
+    /// [`crate::browser_check::server_baseline`].
     pub browser_baseline: Option<Vec<String>>,
 }
 

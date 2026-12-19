@@ -232,18 +232,16 @@ fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &
     }
     let mut held: u64 = 0;
     let mut skipped = 0usize;
-    let mut sources: Vec<(&str, Option<&crate::pack_walk::Walked>, u64)> = files.iter().map(|file| (file.path.as_str(), Some(file), changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64))).collect();
-    if let Some((path, bytes)) = &changed.script {
-        sources.push((path.as_str(), None, bytes.len() as u64));
-    }
-    for (path, walked, len) in sources {
+    // The script of the browser check gets no variant: it is about 2 KiB and cached for good after the first page.
+    for file in files {
+        let path = file.path.as_str();
+        let len = changed.page(path).map_or(file.len, |bytes| bytes.len() as u64);
         if len < VARIANT_MIN_BYTES || len > VARIANT_MAX_BYTES || !compressible(meta, path) {
             continue;
         }
-        let bytes = match (changed.page(path), walked) {
-            (Some(bytes), _) => bytes.clone(),
-            (None, Some(file)) => read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?,
-            (None, None) => changed.script.as_ref().map(|(_, bytes)| bytes.clone()).unwrap_or_default(),
+        let bytes = match changed.page(path) {
+            Some(bytes) => bytes.clone(),
+            None => read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?,
         };
         for variant in wanted {
             let packed = match variant {
@@ -285,11 +283,19 @@ impl Changed {
 }
 
 /// The browser check (DESIGN 5.10): the script, and every HTML page with its tag before `</head>`. A page of more than
-/// [`VARIANT_MAX_BYTES`] and a page without a head or a body are left as they are. The script goes in at the top of the site,
+/// [`VARIANT_MAX_BYTES`] and a page without a head or a body (a fragment) are left as they are. The script goes in at the top of the site,
 /// unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it into the docroot).
-fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], warnings: &mut Vec<String>) -> Result<Changed> {
-    let Some(names) = meta.package.browser_baseline.as_ref().filter(|names| meta.package.browser_check && !names.is_empty()) else { return Ok(Changed::default()) };
-    let baseline: Vec<&str> = names.iter().map(String::as_str).collect();
+fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Result<Changed> {
+    if !meta.package.browser_check {
+        return Ok(Changed::default());
+    }
+    let baseline: Vec<&str> = match &meta.package.browser_baseline {
+        Some(names) => names.iter().map(String::as_str).collect(),
+        None => browser_check::server_baseline(),
+    };
+    if baseline.is_empty() {
+        return Ok(Changed::default());
+    }
     let script = browser_check::script(&baseline);
     let name = browser_check::file_name(&script);
     let path = format!("/{name}");
@@ -303,20 +309,11 @@ fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], warning
     }
     let tag = browser_check::tag(&script, "/");
     let mut pages = Vec::new();
-    let mut left = 0usize;
-    for file in files.iter().filter(|file| browser_check::is_page(&file.path)) {
-        if file.len > VARIANT_MAX_BYTES {
-            left += 1;
-            continue;
-        }
+    for file in files.iter().filter(|file| browser_check::is_page(&file.path) && file.len <= VARIANT_MAX_BYTES) {
         let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
-        match browser_check::inject(&bytes, &tag) {
-            Some(with) => pages.push((file.path.clone(), with)),
-            None => left += 1,
+        if let Some(with) = browser_check::inject(&bytes, &tag) {
+            pages.push((file.path.clone(), with));
         }
-    }
-    if left > 0 {
-        warnings.push(format!("{left} HTML pages have no browser check: they have no </head> or <body>, hold one already or are over {}", bytes_text(VARIANT_MAX_BYTES)));
     }
     pages.sort_by(|a, b| a.0.cmp(&b.0));
     let hash = browser_check::hash_source(&script);
@@ -427,7 +424,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
         return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number sdt.toml carries")));
     }
     let site_id = ledger.site_id(&meta)?;
-    let changed = browser_check_of(&meta, &found.files, &mut warnings)?;
+    let changed = browser_check_of(&meta, &found.files)?;
     let built = built_text(&authored, &meta, &changed, &mut warnings);
     let variants = make_variants(&meta, &found.files, &changed, &wanted, &mut warnings)?;
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
