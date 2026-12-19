@@ -8,8 +8,8 @@
 # getmntent, so gnulib's mountlist reads the mount table. With the release sysroot stat does not build (no statfs) and mountlist has
 # no method at all: patches/0002 then gives an empty list (with azlin3 it changes nothing).
 # gnulib's getlocalename_l-unsafe.c takes musl's branch only on __linux__: patches/0003 gives __wasi__ the same (or "C").
-# wasix-libc's IFTODT compares the whole st_mode with S_IFDIR etc., so once stat reports permission bits (azlin2 and later) ls
-# took every directory for DT_UNKNOWN and never listed one: patches/0004 passes only the file type bits (st_mode & S_IFMT).
+# wasix-libc's IFTODT compares the whole st_mode with S_IFDIR etc., so once stat reports permission bits (azlin1 and later, patch 0010) ls
+# took every directory for DT_UNKNOWN and never listed one: patches/0004 passes only the file type bits (st_mode & S_IFMT). It can go once the row pins an azlin line with the fixed IFTODT.
 # Needs: wasixcc on PATH with its pinned toolchain, a host make, perl and patch.
 set -euo pipefail
 : "${AZCI_STAGE:?}"
@@ -18,7 +18,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PATCHES="0001-gnulib-opendirat-rename.patch e49234050289c3e26eb95ff790168a2f4ab83b206e063dba07c580846ad598d2
 0002-gnulib-mountlist-wasi-empty.patch e385f39f6db1ab04cc4b0d76c55f040d27e77725ecbab67db3fb826a9cd56bfc
 0003-gnulib-getlocalename-wasi.patch 2997f3a4fc8a9af1b9eb4aa2ef8670e02ead23714d065e80ff0a0741dbfb77e9
-0004-ls-iftodt-file-type-bits-only.patch a7520fb95cd465031bb7f2a89ff5da3f67aac4ff282883eb51f69ac8c89d3aa8"
+0004-ls-iftodt-file-type-bits-only.patch 6f9c746580bdbd800357332cdefba4d6ff253d4f334491145d8b5438303cceb2"
 while read -r p s; do
   [ "$(sha256sum "$here/patches/$p" | cut -d' ' -f1)" = "$s" ] || { echo "coreutils-wasix: patches/$p missing or its sha256 differs from $s" >&2; exit 5; }
   patch -p1 --no-backup-if-mismatch < "$here/patches/$p" > /dev/null || { echo "coreutils-wasix: patches/$p does not apply" >&2; exit 5; }

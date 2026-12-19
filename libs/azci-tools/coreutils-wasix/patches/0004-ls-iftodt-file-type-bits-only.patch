@@ -1,3 +1,11 @@
+ls: pass only the file type bits to IFTODT
+
+wasix-libc's __wasilibc_iftodt (libc-bottom-half/sources/__wasilibc_dt.c)
+switches on the whole mode, so with permission bits in st_mode (azlin
+sysroots, patch 0010) IFTODT gives DT_UNKNOWN and ls never lists a
+directory. Masking with S_IFMT is right on every libc. This patch can go
+once the row moves to an azlin line with the fixed __wasilibc_iftodt.
+
 --- a/src/ls.c
 +++ b/src/ls.c
 @@ -3471,7 +3471,7 @@
