@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_login",
-    "description": "The login screen on a desktop window (1280 x 800, flora): the form on the left, the art panel on the right with the portrait of St. Jean-Marie Vianney over the blue of the Azlin site. Create new account and Log in, the account this device knows, a refusal with its reason, and dark mode.",
+    "description": "The login screen on a desktop window (1280 x 800, flora): the form on the left, the art panel on the right with the portrait of St. Jean-Marie Vianney over the blue of the Azlin site. Create new account and Log in, the account this device knows, a refusal with its reason, the workspace after the sign-in with Sign out, and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -210,6 +210,55 @@
       {
         "op": "print",
         "text": "SHOT The key on the device belongs to another account: the reason under the buttons"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-signed-in"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-account"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-account-sign-out"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.signed_in",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.login",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Signed in: the workspace opens on Settings, the account named with Sign out"
       },
       {
         "op": "take_screenshot"

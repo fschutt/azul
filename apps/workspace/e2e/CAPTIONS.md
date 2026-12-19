@@ -1037,7 +1037,8 @@ The login screen on a desktop window (1280 x 800, flora). The form is on the lef
 1. The first start: Create new account leads, Log in beside it
 2. A device that knows its account: Log in leads and the account is named
 3. The key on the device belongs to another account: the reason under the buttons
-4. The same in dark mode
+4. Signed in: the workspace opens on Settings, the account named with Sign out
+5. The same login in dark mode
 
 ## workspace_phone_login
 
@@ -1046,4 +1047,5 @@ The login screen on the phone's layout (Pixel 8, 412 x 915, flora). The art is a
 1. The first start: Create new account leads, Log in beside it
 2. A device that knows its account: Log in leads and the account is named
 3. The key on the device belongs to another account: the reason under the buttons
-4. The same in dark mode
+4. Signed in: the workspace opens on Settings, the account named with Sign out
+5. The same login in dark mode
