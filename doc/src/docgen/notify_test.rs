@@ -233,7 +233,7 @@ fn the_form_page_shows_a_message_for_each_answer_of_the_worker() {
     assert!(html.contains("<meta name=\"robots\" content=\"noindex\">"));
     assert!(html.contains("<h1>Get product news</h1>"));
     assert!(html.contains("<title>Get product news - Azlin</title>"));
-    assert!(html.contains(&format!("<p>{PAGE_LINE}</p>")));
+    assert!(html.contains(&format!("<div class=\"fl-notify-lead\">{PAGE_LINE}</div>")));
     assert!(!html.contains("ships"), "the page offers news of a product that is there");
     assert!(!html.contains("aria-hidden=\"false\""));
 }

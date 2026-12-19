@@ -51,13 +51,9 @@ pub static CONSENT_HISTORY: &[(&str, &str, &str)] = &[
     (
         "1",
         "We use your address only to tell you when this product ships.",
-        "We use your address only to tell you about new posts.",
+        PRIVACY_BLOG,
     ),
-    (
-        "2",
-        "We use your address only to send you news about this product.",
-        "We use your address only to tell you about new posts.",
-    ),
+    ("2", PRIVACY_PRODUCT, PRIVACY_BLOG),
 ];
 
 /// The settings of `doc/notify.toml`.
@@ -270,7 +266,7 @@ pub fn page_html(config: &Config, map: &SiteMap) -> String {
         "<div class=\"docs-content\">\n\
          <div class=\"fl-notify-result\" id=\"sent\" role=\"status\">{SENT}</div>\n\
          <div class=\"fl-notify-result fl-notify-failed\" id=\"failed\" role=\"status\">{FAILED}</div>\n\
-         <p>{PAGE_LINE}</p>\n\
+         <div class=\"fl-notify-lead\">{PAGE_LINE}</div>\n\
          <div class=\"fl-notify-inline\">\n{form}\n</div>\n\
          </div>\n",
         form = form_html(Placement::Page, config, map)
