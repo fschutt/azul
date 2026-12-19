@@ -9527,6 +9527,8 @@ impl LayoutWindow {
         // Both focus flags, read through the one helper: every backend
         // writes `window_focused`, only Win32 `flags.has_focus`.
         ctx.window_focused = window_state.is_window_active();
+        // a simulated phone's scrollbars are a phone's (R-098)
+        ctx.simulated_phone = window_state.flags.display_preset.is_simulated();
         ctx.mode = match self.window_mode_for(window_state.mode) {
             DarkLightMode::Dark => DarkLightMode::Dark,
             DarkLightMode::Light => DarkLightMode::Light,

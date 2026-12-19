@@ -1463,6 +1463,10 @@ pub struct DynamicSelectorContext {
     /// Part of the equality like the palette: a changed preference is a new context, which bumps
     /// the cascade epoch every style memo keys on. APPENDED for ABI stability.
     pub preferences: crate::accessibility::AccessibilityPreferences,
+    /// The window simulates a phone (`WindowFlags::display_preset`) on a host of another OS: what
+    /// a phone decides by its OS alone - its scrollbars overlay the content and keep no room - it
+    /// decides by this too (ledger R-098). APPENDED for ABI stability.
+    pub simulated_phone: bool,
 }
 
 impl PartialEq for DynamicSelectorContext {
@@ -1500,6 +1504,7 @@ impl PartialEq for DynamicSelectorContext {
             && self.titlebar_area_height.to_bits() == other.titlebar_area_height.to_bits()
             && self.system_metrics == other.system_metrics
             && self.preferences == other.preferences
+            && self.simulated_phone == other.simulated_phone
     }
 }
 
@@ -1512,7 +1517,7 @@ impl DynamicSelectorContext {
     #[must_use]
     pub fn differs_in(&self, other: &Self) -> Vec<&'static str> {
         let bits = |a: f32, b: f32| a.to_bits() != b.to_bits();
-        let checks: [(bool, &'static str); 27] = [
+        let checks: [(bool, &'static str); 28] = [
             (self.os != other.os, "os"),
             (self.os_version != other.os_version, "os_version"),
             (self.desktop_env != other.desktop_env, "desktop_env"),
@@ -1546,6 +1551,7 @@ impl DynamicSelectorContext {
             ),
             (self.system_metrics != other.system_metrics, "system_metrics"),
             (self.preferences != other.preferences, "preferences"),
+            (self.simulated_phone != other.simulated_phone, "simulated_phone"),
         ];
         checks
             .iter()
@@ -1590,6 +1596,7 @@ impl Default for DynamicSelectorContext {
             titlebar_area_height: f32::NAN,
             system_metrics: crate::system::SystemMetrics::default(),
             preferences: crate::accessibility::AccessibilityPreferences::default(),
+            simulated_phone: false,
         }
     }
 }
@@ -1669,6 +1676,7 @@ impl DynamicSelectorContext {
             titlebar_area_height: f32::NAN,
             system_metrics: system_style.metrics.clone(),
             preferences: system_style.preferences,
+            simulated_phone: false,
         }
     }
 

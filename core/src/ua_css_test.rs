@@ -1765,3 +1765,25 @@ fn only_an_a_with_an_href_is_underlined() {
     // <u> and <ins> keep theirs.
     assert!(underline(&NodeData::create_node(NodeType::U)));
 }
+
+/// R-098: a window that simulates a phone on a desktop host (`WindowFlags::display_preset`) has a phone's scrollbars: they overlay the
+/// content, so a scroller keeps no room for them and a phone's flow is as wide on a Linux host as on a Mac (writer_view_switch: 364).
+#[test]
+fn a_simulated_phone_on_a_desktop_host_has_a_phones_overlay_scrollbars() {
+    use azul_css::{
+        dynamic_selector::{DynamicSelectorContext, OsCondition},
+        props::style::scrollbar::ScrollbarVisibilityMode,
+    };
+    for host in [OsCondition::Linux, OsCondition::Windows, OsCondition::MacOS] {
+        let desktop = DynamicSelectorContext { os: host, ..DynamicSelectorContext::default() };
+        let phone = DynamicSelectorContext { simulated_phone: true, ..desktop.clone() };
+        let android = DynamicSelectorContext { os: OsCondition::Android, ..desktop.clone() };
+        let (on_phone, on_android) = (evaluate_ua_scrollbar_css(&phone), evaluate_ua_scrollbar_css(&android));
+        assert_eq!(on_phone.visibility, ScrollbarVisibilityMode::WhenScrolling, "{host:?}: an overlay bar");
+        assert_eq!(on_phone.visibility, on_android.visibility, "{host:?}");
+        assert_eq!(on_phone.width, on_android.width, "{host:?}");
+    }
+    // The desktop itself keeps its own: Linux's classic bar.
+    let linux = DynamicSelectorContext { os: OsCondition::Linux, ..DynamicSelectorContext::default() };
+    assert_ne!(evaluate_ua_scrollbar_css(&linux).visibility, ScrollbarVisibilityMode::WhenScrolling);
+}

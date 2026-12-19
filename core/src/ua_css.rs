@@ -1703,8 +1703,19 @@ pub fn evaluate_ua_root_text_color(
     }
 }
 
+/// The UA's scrollbar for `ctx`: the first value of each property whose condition matches.
+///
+/// A window that simulates a phone ([`DynamicSelectorContext::simulated_phone`]) on a desktop host
+/// gets a phone's scrollbars, Android's: they overlay the content and keep no room (R-098).
 #[must_use]
 pub fn evaluate_ua_scrollbar_css(ctx: &DynamicSelectorContext) -> ResolvedUaScrollbar {
+    let phone;
+    let ctx = if ctx.simulated_phone && !matches!(ctx.os, OsCondition::Android | OsCondition::IOS) {
+        phone = DynamicSelectorContext { os: OsCondition::Android, ..ctx.clone() };
+        &phone
+    } else {
+        ctx
+    };
     let mut color: Option<StyleScrollbarColor> = None;
     let mut width: Option<LayoutScrollbarWidth> = None;
     let mut visibility: Option<ScrollbarVisibilityMode> = None;
