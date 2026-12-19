@@ -106,7 +106,7 @@ fn the_wordpress_template_installs_the_site_in_a_job_before_the_first_version_is
 
 #[test]
 fn the_runtime_that_three_templates_name_is_one_pinned_digest() {
-    let digest = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
+    let digest = "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0";
     for name in ["php", "wordpress", "laravel"] {
         let text = &find(name).unwrap().files[0].text;
         assert!(text.contains(digest) && text.contains("version = \"8.3.2102\""), "{name}");
