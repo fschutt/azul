@@ -89,7 +89,8 @@ pub struct Agent {
 pub fn bind_holds(bind: &Bind) -> bool {
     let Ok(host) = PublicKey::from_bytes(&bind.host_key) else { return false };
     let Ok(signature) = Signature::try_from(bind.signature.as_slice()) else { return false };
-    host.verify(&bind.session_id, &signature).is_ok()
+    // the signature crate's Verifier, not ssh-key's SSHSIG verify of the same name
+    Verifier::verify(&host, &bind.session_id, &signature).is_ok()
 }
 
 impl Agent {
@@ -271,10 +272,10 @@ pub fn start(path: &Path, agent: Arc<Agent>) -> Outcome<Running> {
                     continue; // dropped: the client sees the socket close and may retry
                 }
                 open.fetch_add(1, Ordering::SeqCst);
-                let (agent, open) = (agent.clone(), open.clone());
+                let (agent, done) = (agent.clone(), open.clone());
                 let spawned = std::thread::Builder::new().name("azlin-ssh-agent-conn".into()).spawn(move || {
                     connection(stream, &agent);
-                    open.fetch_sub(1, Ordering::SeqCst);
+                    done.fetch_sub(1, Ordering::SeqCst);
                 });
                 if spawned.is_err() {
                     open.fetch_sub(1, Ordering::SeqCst);
