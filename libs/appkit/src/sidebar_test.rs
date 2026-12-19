@@ -93,11 +93,11 @@ fn a_tool_keeps_its_tag_state_place_group_and_swatch() {
         state: ToolState::On,
         place: ToolPlace::Both,
         group: "Character".to_string(),
-        swatch: Some((200, 0, 0)),
+        swatch: Some((200, 0, 0, 128)),
     });
     assert_eq!((bold.tag, bold.state, bold.place), (9, SidebarQuickState::On, SidebarToolPlace::Both));
     assert_eq!(bold.group.as_str(), "Character");
-    assert_eq!(bold.swatch.into_option(), Some(ColorU::rgb(200, 0, 0)));
+    assert_eq!(bold.swatch.into_option(), Some(ColorU { r: 200, g: 0, b: 0, a: 128 }));
     assert_eq!(tool_state(ToolState::Disabled), SidebarQuickState::Disabled);
     assert_eq!(tool_state(ToolState::Off), SidebarQuickState::Off);
     assert_eq!(tool_place(ToolPlace::Zone), SidebarToolPlace::Zone);
@@ -118,7 +118,7 @@ fn a_status_is_a_pie_or_a_badge_with_its_text_and_detail() {
 fn the_whole_plan_is_the_whole_sidebar() {
     let plan = Plan {
         label: "Sections".to_string(),
-        dom_id: "app-sidebar",
+        dom_id: "app-sidebar".to_string(),
         sections: vec![Section::fixed("", vec![Row::page(1, "Overview", "dashboard")])],
         tools: vec![Tool::plain(1, "New", "add")],
         statuses: vec![Status::badge("State", "2", Tone::Warning)],

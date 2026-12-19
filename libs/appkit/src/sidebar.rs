@@ -128,8 +128,8 @@ pub fn tool(plan: &Tool) -> SidebarQuickAction {
     if !plan.group.is_empty() {
         built = built.with_group(plan.group.as_str());
     }
-    if let Some((r, g, b)) = plan.swatch {
-        built = built.with_swatch(ColorU::rgb(r, g, b));
+    if let Some((r, g, b, a)) = plan.swatch {
+        built = built.with_swatch(ColorU { r, g, b, a });
     }
     built
 }
@@ -188,7 +188,7 @@ pub fn build(plan: &Plan, place: &Place, data: &RefAny, on_event: SidebarOnEvent
         sidebar = sidebar.with_label(label(&plan.label));
     }
     if !plan.dom_id.is_empty() {
-        sidebar = sidebar.with_dom_id(plan.dom_id);
+        sidebar = sidebar.with_dom_id(plan.dom_id.as_str());
     }
     if !plan.user.is_empty() {
         sidebar = sidebar.with_user(user(&plan.user));

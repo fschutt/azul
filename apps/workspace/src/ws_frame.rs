@@ -154,7 +154,7 @@ pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     }
     Plan {
         label: "azworkspace-sections".to_string(),
-        dom_id: "workspace-sidebar",
+        dom_id: "workspace-sidebar".to_string(),
         sections: vec![plan::Section::fixed(t("azworkspace-title"), plan::tree(&pages, open, rail))],
         tools: Vec::new(),
         statuses,

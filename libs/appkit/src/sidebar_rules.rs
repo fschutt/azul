@@ -191,8 +191,8 @@ pub struct Tool {
     pub place: ToolPlace,
     /// The title over the tool's group in the tools zone, as shown; empty for none.
     pub group: String,
-    /// A colour bar under the icon (the font colour).
-    pub swatch: Option<(u8, u8, u8)>,
+    /// A colour bar under the icon (the font colour): red, green, blue, alpha.
+    pub swatch: Option<(u8, u8, u8, u8)>,
 }
 
 impl Tool {
@@ -279,7 +279,7 @@ pub struct Plan {
     /// The sidebar's spoken name: a key of the app's words, or the words.
     pub label: String,
     /// The DOM id of the sidebar; empty for none.
-    pub dom_id: &'static str,
+    pub dom_id: String,
     /// The sections, top to bottom.
     pub sections: Vec<Section>,
     /// The tools.

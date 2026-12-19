@@ -51,7 +51,7 @@ fn plan(s: &ChatApp, facts: &Facts) -> Plan {
     .collect();
     Plan {
         label: "azchat-conversations".to_string(),
-        dom_id: ids::SIDEBAR,
+        dom_id: ids::SIDEBAR.as_str().to_string(),
         sections,
         tools: tools(),
         statuses: statuses(s, facts),
