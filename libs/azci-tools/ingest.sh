@@ -75,7 +75,7 @@ if [ "$(uname -sm)" != "Linux x86_64" ] && needs wasix_program "$@"; then
   export AZCI_SKIP_WASIX_PROGRAM=1
 fi
 
-if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@"; then
+if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@"; then
   export AZCI_WORK="${AZCI_WORK:-/work}"
   [ -w "$AZCI_WORK" ] || { sudo mkdir -p "$AZCI_WORK" && sudo chown "$(id -u)" "$AZCI_WORK"; }
 fi
@@ -114,7 +114,7 @@ fi
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
 # smoke test compiles a reproduction with it (on a machine that has a wasixcc pin: Linux x86_64, Linux aarch64, macOS arm64).
 need_cc=0
-{ needs source "$@" || needs cargo "$@" || needs wasix_program "$@" || needs perl_tree "$@"; } && need_cc=2 # the build of a tool needs it
+{ needs source "$@" || needs cargo "$@" || needs wasix_program "$@" || needs perl_tree "$@" || needs sysroot "$@"; } && need_cc=2 # the build of a tool needs it
 [ "$need_cc" = 0 ] && azci_has_pin wasixcc && needs wasixcc "$@" && need_cc=1 # only its own smoke test
 if [ "$need_cc" != 0 ]; then
   if ! azci_has_pin wasixcc; then
@@ -130,10 +130,12 @@ if [ "$need_cc" != 0 ]; then
   # its clang, binaryen and sysroots from pinned release assets, not `wasixccenv download-all` (which takes the newest release of each)
   . "$HERE/pin_wasixcc.sh"
   azci_pin_wasixcc "$OUT/wasixcc/toolchain"
+  # a row with "wasixcc_pin": "azlin1" builds against the sysroots of that line (the store row wasix-sysroot-azlin1); the others keep the release ones
+  if needs wasixcc_pin "$@"; then azci_pin_wasixcc_azlin1 "$OUT/wasixcc/azlin1"; fi
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import gzip, hashlib, http.client, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
+import contextlib, gzip, hashlib, http.client, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
 WASMER = os.environ["WASMER"]
@@ -245,13 +247,16 @@ def provenance(t):
         git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
         commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
+    elif "sysroot" in t:  # the tag archive of wasix-libc
+        source = t["sysroot"]["source"]
+        base = {"repo": source["url"], "ref": source["tag"], "commit": source["commit"]}
     elif "perl_tree" in t:  # the perl release, with perl-cross unpacked over it
         pins = spec["perl_build"]
         base = {"repo": pins["perl_url"], "ref": pins["perl_version"], "commit": None, "overlay": {"repo": pins["cross_url"], "ref": pins["cross_version"], "commit": pins["cross_commit"]}}
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
     patches = t.get("patches", [])
-    if patches and not ("base" in t or "source" in t or "perl_tree" in t):
+    if patches and not ("base" in t or "source" in t or "perl_tree" in t or "sysroot" in t):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
     # a file of ours that goes into a package built from an archive has its own list: it is a file of this project, and a patch changes a program of somebody else
     record = {"base": base, "patches": patches}
@@ -413,6 +418,58 @@ def smoke_native(t, path):
     ok, out = run(["bash", str(HERE / s["script"]), str(path), str(OUT / "tmp" / t["name"])], timeout=1800)
     print(out[-3000:], flush=True)
     return ok and s["expect"] in out, {"smoke": f"bash libs/azci-tools/{s['script']} {path.name} <scratch>"}
+
+
+def build_sysroot(t):
+    """The sysroots of wasix-libc for wasixcc: the pinned tag with our patches, built by the script "sysroot"."build" (wasix-libc/build.sh) with the
+    clang of pin_wasixcc.sh, over the release sysroots of that pin. Each sysroot must have its sha256 in "sysroot"."sha256" (two builds in two folders
+    gave those bytes). The store keeps one file for a tool, so the file of the row is one tar of the sysroots (wasix-libc/bundle.py, in the order of
+    "sha256"), and it must have the sha256 "sysroot"."bundle_sha256", which the pin of the line names."""
+    s = t["sysroot"]
+    work = pathlib.Path(os.environ["AZCI_WORK"]) / "sysroot" / t["name"]
+    if work.exists():
+        shutil.rmtree(work)
+    (work / "out").mkdir(parents=True)
+    source = download(s["source"]["url"], work / "source.tar.gz", s["source"]["sha256"])
+    patches = []
+    for p in t.get("patches", []):
+        path = REPO / p["file"]
+        got = hashlib.sha384(path.read_bytes()).hexdigest()
+        if got != p["sha384"]:
+            raise RuntimeError(f"{p['file']}: its sha384 is {got}, tools.json records {p['sha384']}")
+        patches.append(str(path))
+    env = dict(os.environ, AZCI_SYSROOT_SOURCE=str(source), AZCI_SYSROOT_PATCHES="\n".join(patches), AZCI_SYSROOT_WORK=str(work),
+               AZCI_SYSROOT_OUT=str(work / "out"), AZCI_JOBS=str(min(os.cpu_count() or 2, 8)))
+    env.pop("GH_TOKEN", None)  # the build scripts of wasix-libc do not get the token
+    env.pop("GITHUB_TOKEN", None)
+    p = subprocess.run(["bash", str(HERE / s["build"])], env=env, capture_output=True, timeout=5400)
+    text = (p.stdout + p.stderr).decode("utf-8", "replace")
+    print(text[-3000:], flush=True)
+    if p.returncode:
+        raise RuntimeError("the sysroot build failed")
+    wrong = [f"{v} is {sha256(work / 'out' / f'{v}.tar.gz')}, tools.json says {want}" for v, want in s["sha256"].items()
+             if sha256(work / "out" / f"{v}.tar.gz") != want]
+    if wrong:
+        raise RuntimeError("the sysroots are not the pinned bytes: " + "; ".join(wrong))
+    path = OUT / "files" / f"{t['name']}-{t['version']}.tar"
+    r = subprocess.run(["python3", "-I", str(HERE / "wasix-libc" / "bundle.py"), str(work / "out"), str(path), *s["sha256"]], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"bundle.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
+    if sha256(path) != s["bundle_sha256"]:
+        raise RuntimeError(f"the tar of the sysroots is {sha256(path)}, tools.json says {s['bundle_sha256']}")
+    shutil.rmtree(work)
+    return path
+
+
+def smoke_sysroot(t, path):
+    """The script "sysroot"."smoke" (wasix-libc/smoke.sh) builds programs with wasixcc against the sysroots of the file and runs them under wasmer."""
+    script, scratch = t["sysroot"]["smoke"], OUT / "tmp" / t["name"]
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    scratch.mkdir(parents=True)
+    ok, out = run(["bash", str(HERE / script), str(path), str(scratch)], timeout=1800)
+    print(out[-3000:], flush=True)
+    return ok and t["smoke"]["expect"] in out, {"smoke": f"bash libs/azci-tools/{script} {path.name} <scratch>"}
 
 
 def fetch(t):
@@ -655,6 +712,24 @@ def smoke_build(t, path):
     return s["module"] in passed, {"smoke": cmd, "modules_passed": len(passed), "modules_failed": failed}
 
 
+@contextlib.contextmanager
+def sysroots_of(line):
+    """wasixcc takes its sysroots from WASIXCC_SYSROOT_PREFIX: the release ones of pin_wasixcc.sh, or for a row with "wasixcc_pin": "azlin1" the ones
+    of azci_pin_wasixcc_azlin1, for the build of that row only."""
+    if line is None:
+        yield
+        return
+    before = os.environ.get("WASIXCC_SYSROOT_PREFIX")
+    os.environ["WASIXCC_SYSROOT_PREFIX"] = os.environ["AZCI_WASIXCC_AZLIN1_PREFIX"]
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("WASIXCC_SYSROOT_PREFIX", None)
+        else:
+            os.environ["WASIXCC_SYSROOT_PREFIX"] = before
+
+
 results = []
 for t in spec["tools"]:
     if t["get"] == "no" or (wanted and t["name"] not in wanted):
@@ -680,13 +755,19 @@ for t in spec["tools"]:
             make, smoke = build_perl_tree, smoke_file
         elif "tree" in t:
             make, smoke = build_tree, smoke_file
+        elif "sysroot" in t:
+            make, smoke = build_sysroot, smoke_sysroot
         elif "manifest" in t:
             make, smoke = build_webc, smoke_file
         elif "crate" in t:
             make, smoke = build, smoke_build
         else:
             make, smoke = build_c, smoke_file
-        path = make(t)
+        line = t.get("wasixcc_pin")
+        if line not in (None, "azlin1"):
+            raise RuntimeError(f"wasixcc_pin {line!r}: the pins are the release one (no key) and azlin1")
+        with sysroots_of(line):
+            path = make(t)
         r.update(file=f"files/{path.name}", sha256=sha256(path), size=path.stat().st_size)
         if "target" in t:
             r["target"] = t["target"]
