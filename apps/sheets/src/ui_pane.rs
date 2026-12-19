@@ -7,7 +7,7 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, PreviewOnEventCallbackType, RefAny, Update},
     dom::Dom,
     str::String as AzString,
-    widgets::{Preview, PreviewEvent},
+    widgets::{Preview, PreviewEvent, PreviewEventKind},
 };
 use azul_appkit::l10n::label;
 
@@ -36,7 +36,21 @@ pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
     )
 }
 
-/// The pane was dragged or let go: its size is kept (the pane owns nothing).
+/// The pane was dragged or let go: its size is kept (the pane owns nothing). Its foot row "Collapse" closes it as the cross does.
 extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
-    crate::with_app(&mut data, &mut info, |_, _, s| s.pane_size = event.size)
+    crate::with_app(&mut data, &mut info, |_, _, s| {
+        if event.kind == PreviewEventKind::Collapsed {
+            collapse(s);
+        } else {
+            s.pane_size = event.size;
+        }
+    })
+}
+
+/// Closes the pane: the chart's view as its cross closes it, any other panel by leaving it.
+pub(crate) fn collapse(s: &mut AppState) {
+    match s.chart_open.filter(|_| s.panel == Panel::Chart) {
+        Some(id) => ui_chart::apply(s, id, ui_chart::Change::Close),
+        None => s.panel = Panel::None,
+    }
 }

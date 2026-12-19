@@ -266,3 +266,16 @@ fn the_title_stands_over_the_chart_and_in_the_view_as_a_line_to_edit() {
     let said = text_of(&body(&s, &RefAny::new(())).unwrap());
     assert!(said.iter().any(|t| t == "Chart 1"), "{said:?}");
 }
+
+#[test]
+fn the_drawers_collapse_row_closes_the_chart_as_its_cross_does_and_any_other_panel_too() {
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    crate::show_chart(&mut s, id);
+    assert_eq!(s.panel, crate::Panel::Chart);
+    crate::ui_pane::collapse(&mut s);
+    assert_eq!((s.panel, s.chart_open), (crate::Panel::None, None));
+    s.panel = crate::Panel::Functions;
+    crate::ui_pane::collapse(&mut s);
+    assert_eq!(s.panel, crate::Panel::None);
+}

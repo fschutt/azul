@@ -7,7 +7,7 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, PreviewOnEventCallbackType, RefAny, Update},
     dom::Dom,
     str::String as AzString,
-    widgets::{Preview, PreviewEvent},
+    widgets::{Preview, PreviewEvent, PreviewEventKind},
 };
 use azul_appkit::l10n::{label, t};
 
@@ -91,9 +91,15 @@ extern "C" fn on_close(mut data: RefAny, _info: CallbackInfo) -> Update {
 
 /// The pane was dragged or let go: its size is kept (the pane owns nothing).
 extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
-    if let Some(mut st) = data.downcast_mut::<AppState>() {
-        st.words_size = event.size;
+    let Some(mut st) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    // the foot row "Collapse" closes the pane as its cross does
+    if event.kind == PreviewEventKind::Collapsed {
+        st.words_open = false;
+        return Update::RefreshDom;
     }
+    st.words_size = event.size;
     Update::DoNothing
 }
 
