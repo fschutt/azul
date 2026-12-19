@@ -113,7 +113,7 @@ pub const COMPONENTS: &[ComponentRow] = &[
     ("azsetup-comp-apps", 0, 0, true, false, ""),
     ("AzWriter", 120, 1, true, false, "azsetup-comp-writer-text"),
     ("AzSheets", 90, 1, true, false, "azsetup-comp-sheets-text"),
-    ("AzSlides", 70, 1, true, false, "azsetup-comp-slides-text"),
+    ("AzShow", 70, 1, true, false, "azsetup-comp-slides-text"),
     ("azsetup-comp-templates", 45, 0, true, false, "azsetup-comp-templates-text"),
     ("azsetup-comp-proofing", 30, 0, true, false, ""),
     ("English", 12, 1, true, false, ""),
@@ -404,14 +404,14 @@ mod model_tests {
             &[
                 ("AzWriter".to_string(), 25 * MB),
                 ("Groups".to_string(), 0),
-                ("AzSlides".to_string(), 5 * MB),
+                ("AzShow".to_string(), 5 * MB),
             ],
         );
         assert_eq!(c.total_bytes, 30 * MB);
         assert_eq!(
             c.queue.len(),
             4,
-            "3 parts of AzWriter, 1 of AzSlides; a group copies nothing"
+            "3 parts of AzWriter, 1 of AzShow; a group copies nothing"
         );
         assert_eq!(c.queue[0].0, "/opt/AzOffice/azwriter/part-01.bin");
         assert_eq!(c.percent(), 0.0);

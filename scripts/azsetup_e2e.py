@@ -10,7 +10,7 @@
     4. Destination: Browse answers from the e2e mock store with a folder under the temp dir
        (`AZSETUP_PATH`), the required and the available space show; Next;
     5. Components: the wizard's button row lies inside the window although the list is longer
-       than the page (the list scrolls); clearing "AzSlides" lowers the total from 547 MB to
+       than the page (the list scrolls); clearing "AzShow" lowers the total from 547 MB to
        477 MB (on screen and in `AZSETUP_TOTAL`); Next; Options; Next;
     6. Ready: Install; the copying reaches 100 % (`AZSETUP_DONE`, "100 %" on screen), "Show
        details" shows the log; Next;
@@ -124,10 +124,10 @@ def walk_wizard(app, out, tmp):
     buttons_in_the_window(app, "Destination")
     next_to(app, 3)
 
-    # Components: the list scrolls, the buttons stay; clearing AzSlides lowers the total.
+    # Components: the list scrolls, the buttons stay; clearing AzShow lowers the total.
     app.until("the total", lambda: app.shows("Space required: 547 MB"))
     buttons_in_the_window(app, "Components")
-    app.click(text="AzSlides")
+    app.click(text="AzShow")
     app.until("the new total", lambda: str(477 * MB) in app.printed("AZSETUP_TOTAL", r"\d+"))
     app.until("the total on screen", lambda: app.shows("Space required: 477 MB"))
     app.screenshot(os.path.join(out, "4-components.png"))
@@ -140,7 +140,7 @@ def walk_wizard(app, out, tmp):
     # Ready, then the copying.
     app.until("the summary", lambda: app.shows(folder))
     components_row = [t for t in app.texts() if "AzWriter" in t]
-    if not components_row or "AzSlides" in components_row[0]:
+    if not components_row or "AzShow" in components_row[0]:
         raise Failure("the summary lists the components wrongly: %s" % components_row)
     app.screenshot(os.path.join(out, "5-ready.png"))
     next_to(app, 6, label="Install")
