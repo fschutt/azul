@@ -77,6 +77,48 @@ pub const RUN_FONT_COLOR_CLASS_PREFIX: &str = "__azul-rte-font-color-";
 /// (`__azul-rte-font-highlight-ffff00ff`).
 pub const RUN_FONT_HIGHLIGHT_CLASS_PREFIX: &str = "__azul-rte-font-highlight-";
 
+/// The prefix of the class naming a table's column widths in px, left to right, joined by dashes
+/// (`__azul-rte-table-columns-120-80-200`).
+pub const TABLE_COLUMNS_CLASS_PREFIX: &str = "__azul-rte-table-columns-";
+/// The prefix of the class naming a table's row heights in px, top to bottom, joined by dashes, 0 for a row
+/// as high as its text (`__azul-rte-table-rows-0-48-0`).
+pub const TABLE_ROWS_CLASS_PREFIX: &str = "__azul-rte-table-rows-";
+
+/// The classes that carry a table's widths and heights on its element (none for a table without them).
+#[must_use]
+pub fn table_classes(table: &RichTable) -> Vec<String> {
+    let join = |sizes: &[u32]| {
+        sizes
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<String>>()
+            .join("-")
+    };
+    let mut classes = Vec::new();
+    if let Some(widths) = table.column_widths_px() {
+        classes.push(format!("{TABLE_COLUMNS_CLASS_PREFIX}{}", join(widths)));
+    }
+    let heights: &[u32] = table.row_heights.as_ref();
+    if heights.iter().any(|height| *height > 0) {
+        classes.push(format!("{TABLE_ROWS_CLASS_PREFIX}{}", join(heights)));
+    }
+    classes
+}
+
+/// The numbers the class of `prefix` on `dom` carries (`__azul-rte-table-columns-120-80` -> `[120, 80]`).
+fn class_sizes(dom: &Dom, prefix: &str) -> Vec<u32> {
+    dom.root
+        .attributes()
+        .as_ref()
+        .iter()
+        .find_map(|attr| match attr {
+            AttributeType::Class(c) => c.as_str().strip_prefix(prefix),
+            _ => None,
+        })
+        .map(|digits| digits.split('-').filter_map(|part| part.parse().ok()).collect())
+        .unwrap_or_default()
+}
+
 /// `color` as the value of a CSS colour property: `#rrggbb` when it is opaque, else `rgba(r, g, b, a)`.
 #[must_use]
 pub fn css_color(color: ColorU) -> String {
@@ -769,11 +811,12 @@ impl Collector {
                 let mut rows: Vec<RichTableRow> = Vec::new();
                 let mut has_header = false;
                 table_rows(dom, &mut rows, &mut has_header);
+                // The widths and heights the editor's own element carries.
+                let table = RichTable::create(RichTableRowVec::from_vec(rows), has_header)
+                    .with_column_widths(&class_sizes(dom, TABLE_COLUMNS_CLASS_PREFIX))
+                    .with_row_heights(&class_sizes(dom, TABLE_ROWS_CLASS_PREFIX));
                 self.out.push(PastedBlock {
-                    kind: Some(RichBlockKind::Table(RichTable::create(
-                        RichTableRowVec::from_vec(rows),
-                        has_header,
-                    ))),
+                    kind: Some(RichBlockKind::Table(table)),
                     quote_depth: self.depth,
                     runs: Vec::new(),
                 });

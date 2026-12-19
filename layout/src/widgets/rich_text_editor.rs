@@ -10,7 +10,8 @@
 //! `[block]` from the host, `[block, run]` below it (`[block, row, cell]` in a
 //! table). A check item's box is the one extra child, an island AFTER the
 //! runs (`contenteditable=false`, absolutely placed), so the runs keep their
-//! indices.
+//! indices; so are the handles of a table's cells (`table_handles`): the
+//! borders to drag and the `+` that add a row or a column.
 //!
 //! The engine edits, the editor follows (the engine's "Path 2" contract):
 //! - typing: `TextChanged` -> `get_unsynced_text_edits` (each block's text as
@@ -1008,6 +1009,7 @@ impl RichTextEditor {
                 on_change: self.on_change.clone(),
                 on_link: self.on_link.clone(),
                 markdown_shortcuts: self.markdown_shortcuts,
+                table_drag: None,
             })
         })
     }
@@ -1131,6 +1133,10 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
                 data.clone(),
                 Callback::from_ptr(on_key_down),
             );
+        // The drag of a table's border follows the pointer wherever it goes.
+        if ctx.doc.blocks().iter().any(|block| block.table().is_some()) {
+            host = table_handles::with_drag_callbacks(host, data);
+        }
     }
     host
 }
@@ -1540,7 +1546,7 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
         RichBlockKind::PageBreak => Dom::create_page_break()
             .with_attribute(AttributeType::ContentEditable(false))
             .with_css("margin: 10px 0px; border-top: 1px dashed system:separator; height: 0px;"),
-        RichBlockKind::Table(table) => table_dom(table, quote_left),
+        RichBlockKind::Table(table) => table_dom(ctx, index, table, quote_left),
     };
     finish_block(ctx, index, node, classes, continued)
 }
@@ -1560,29 +1566,45 @@ fn finish_block(ctx: &RenderCtx<'_>, index: usize, node: Dom, classes: Vec<Strin
     node
 }
 
-/// A table block: `table > tr > th|td`, each cell's text one text node.
-fn table_dom(table: &RichTable, quote_left: f32) -> Dom {
+/// A table block: `table > tr > th|td`, each cell's text one text node. A cell takes the width of its column and the
+/// height of its row when the table has them; an editable table has its handles in its cells, after their text
+/// (`table_handles`). The element carries the widths and heights as classes, to be read back from a clone.
+fn table_dom(ctx: &RenderCtx<'_>, index: usize, table: &RichTable, quote_left: f32) -> Dom {
     let mut node = Dom::create_table_no_a11y().with_css(&format!(
         "border-collapse: collapse; margin: 6px 0px 10px {quote_left}px;"
     ));
+    for class in rich_html::table_classes(table) {
+        node = node.with_class(AzString::from(class));
+    }
+    let widths = table.column_widths_px();
     for (r, row) in table.rows.as_ref().iter().enumerate() {
         let header = table.has_header && r == 0;
         let mut tr = Dom::create_tr();
-        for cell in row.cells.as_ref() {
+        for (c, cell) in row.cells.as_ref().iter().enumerate() {
             let cell_node = if header {
                 Dom::create_th()
             } else {
                 Dom::create_td()
             };
+            let width = widths
+                .and_then(|widths| widths.get(c))
+                .map_or_else(String::new, |width| format!(" width: {width}px;"));
+            let height = table
+                .row_height_px(r)
+                .map_or_else(String::new, |height| format!(" height: {height}px;"));
             let mut cell_node = cell_node.with_css(&format!(
                 "border: 1px solid system:separator; padding: 4px 8px; white-space: pre-wrap; \
-                 min-width: 40px;{} @media (max-width: 600px) {{ padding: 4px 4px; }}",
+                 min-width: 40px; box-sizing: border-box; position: relative;{width}{height}{} \
+                 @media (max-width: 600px) {{ padding: 4px 4px; }}",
                 if header { " font-weight: bold;" } else { "" }
             ));
             if !cell.as_str().is_empty() {
                 cell_node.add_child(Dom::create_text_do_not_use_without_block_level_wrapper(
                     cell.clone(),
                 ));
+            }
+            for handle in table_handles::cell_handles(ctx, index, table, r, c) {
+                cell_node.add_child(handle);
             }
             tr.add_child(cell_node);
         }
@@ -2851,6 +2873,8 @@ struct EditorData {
     on_change: OptionRichTextEditorOnChange,
     on_link: OptionRichTextEditorOnLink,
     markdown_shortcuts: bool,
+    /// The drag of a table's border in flight (none at rest).
+    table_drag: Option<table_handles::TableDrag>,
 }
 
 impl EditorData {
@@ -3879,6 +3903,9 @@ mod tests {
         }
     }
 }
+
+#[path = "rich_text_table_handles.rs"]
+mod table_handles;
 
 #[cfg(test)]
 #[path = "rich_text_editor_a11y_test.rs"]
