@@ -163,6 +163,42 @@
           "sha384": "07790b05b8b0d8a84b53b39640d1b2328af643e1229dec47684ae472cb856b6f7726b531e3d033382b2f101ff1af5f48",
           "upstream": null,
           "why": "wasmer run mapped every --volume directory as writable. The flag --volume-ro [HOST_DIR:]GUEST_DIR maps a host directory that the guest only reads (the seeded files of a job); every change fails with a permission error."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/seek-pipe-espipe.patch",
+          "sha384": "7c8150e5cca521410f5393a2532666caa8e29f8a876484b0f68f25af6e3f49732fa70b333ac8911db19a90809e85ae47",
+          "upstream": null,
+          "why": "A pipe on fd 0 (a shell's here-document) answered as the stdio tty and seeked, so bash's read took a line of the first here-document for the second. fd_seek and fd_tell on a pipe, socket or event fd now fail with ESPIPE, and fds 0-2 answer fd_fdstat_get for the fd they hold."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/stdio-isatty.patch",
+          "sha384": "983cbc67713502b8606073ab7873e3b16cf0399153f81144922e766c7a03c2096ab63636fa8ae5f6218d9fb212b3e332",
+          "upstream": null,
+          "why": "isatty(1) was true when the host's stdout was a pipe or a file, so ruff wrote ANSI colours into files. fd_fdstat_get asks the TTY bridge which stdio fds are terminals; the others answer as a pipe."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/argv-bytes.patch",
+          "sha384": "18eb30009de2512737795df28789a6255da6345c564030d2737fd31264ec1607e0d75ef02b837dcda229231ff275af43",
+          "upstream": null,
+          "why": "An argument that is not valid UTF-8 made exec and spawn fail with EINVAL (bash's array9 test). Arguments are bytes end to end, as environment variables are."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exit-keeps-trap-code.patch",
+          "sha384": "f3394f5e5591b70e88312bd641fbb69f73fe1b67ecae596e6f02728c1940b0c21bfaf3a05844d9de7f023c8c266335c8",
+          "upstream": null,
+          "why": "After exit() a woken worker's trap lost its code, and the CLI printed \"RuntimeError: lib\" after a rayon program had ended. The trap code is kept; only the trace is dropped."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/join-exit-code.patch",
+          "sha384": "bbdbd8d15389939f8ea77ddec5fc3a0324f1b14ba72c21213dc7bf8d508b2f12d1c10aadab02b4317eb14007f25f8afa",
+          "upstream": null,
+          "why": "proc_join turned every exit code from 80 to 255 into 79, so bash saw 79 for a child's exit 127 (command not found). The parent now gets the code unchanged."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/host-fs-set-times.patch",
+          "sha384": "19fa83fd813e65d11dfbde07a769050e9c2706b3f48071fa6e2f8995b9d8ed8ef89a4b81e0d872abb6994b050d9c9cd7",
+          "upstream": null,
+          "why": "touch -d @86400 on a host folder wrote the year 2446 (nanoseconds taken for seconds), and utimensat with a path changed the directory instead of the file. Both now set the file's times as given."
         }
       ],
       "wasixcc": true,

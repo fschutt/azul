@@ -1,0 +1,707 @@
+WASIX: a guest that spawns or execs a program with an argument that is not valid UTF-8 got EINVAL (proc_exec4: failed to execve as the args could not be read). Arguments are now bytes end to end, as environment variables already are: WasiState.args and the builder hold Vec<Vec<u8>>, and proc_exec4 and proc_spawn3 read argv with read_bytes_array.
+fschutt/wasmer fix/wasix-argv-bytes at 7768ab8cbe8a (draft PR #19 of the fork). Tested: WASMERARGV (argv_bytes tests, red control). Engine-14 tickets: WASMERBUILD14 (tests) and WASMERSMOKE14 (smokes), fork branch ci-wip/azci-engine-14 at 6f37119486.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after stdio-isatty.patch.
+
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index 10f5a48..0010d06 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -136,7 +136,7 @@ impl BinFactory {
+             // `proc_exec4`'s non-vfork path this state is shared with a caller
+             // that keeps running when the spawn fails, and a shebang rewrite
+             // adds arguments that were never in its argv.
+-            let mut rewritten_args: Option<Vec<String>> = None;
++            let mut rewritten_args: Option<Vec<Vec<u8>>> = None;
+ 
+             // A shebang is handled by the kernel on Unix. WASIX's binary factory
+             // fills that role for virtual filesystems, so resolve scripts here
+@@ -432,7 +432,7 @@ fn parse_shebang(bytes: &[u8]) -> ShebangLine {
+ 
+ /// Applies the argv a shebang rewrote, once the executable it named has been
+ /// found. Nothing before this point may disturb the caller's argv.
+-fn commit_script_args(env: &WasiEnv, args: Option<Vec<String>>) {
++fn commit_script_args(env: &WasiEnv, args: Option<Vec<Vec<u8>>>) {
+     if let Some(args) = args {
+         *env.state.args.lock().unwrap() = args;
+     }
+@@ -441,17 +441,18 @@ fn commit_script_args(env: &WasiEnv, args: Option<Vec<String>>) {
+ fn script_command(
+     script_name: &str,
+     script: Shebang,
+-    original_args: &[String],
+-) -> (String, Vec<String>) {
++    original_args: &[Vec<u8>],
++) -> (String, Vec<Vec<u8>>) {
+     let user_args = original_args.iter().skip(1).cloned();
+ 
+     // As on Unix, whatever follows the interpreter on the shebang line is a
+     // single argument. `/usr/bin/env` needs no special case: it resolves like
+     // any other interpreter, and the `env` shipped by `wasmer/coreutils` does
+     // its own `-S` splitting.
+-    let args = std::iter::once(script.interpreter.clone())
+-        .chain(script.argument)
+-        .chain(std::iter::once(script_name.to_string()))
++    // The caller's own arguments are bytes and pass through unchanged.
++    let args = std::iter::once(script.interpreter.clone().into_bytes())
++        .chain(script.argument.map(String::into_bytes))
++        .chain(std::iter::once(script_name.as_bytes().to_vec()))
+         .chain(user_args)
+         .collect();
+ 
+@@ -760,22 +761,22 @@ mod tests {
+         // execv("./tool", ...) on Linux hands the interpreter "./tool", not the
+         // path the kernel resolved it to.
+         let script = expect_parsed(parse_shebang(b"#!/bin/interp\n"));
+-        let original = vec!["./tool".to_string(), "arg".to_string()];
++        let original = vec![b"./tool".to_vec(), b"arg".to_vec()];
+         let (interpreter, args) = script_command("./tool", script, &original);
+ 
+         assert_eq!(interpreter, "/bin/interp");
+-        assert_eq!(args, ["/bin/interp", "./tool", "arg"]);
++        assert_eq!(as_strs(&args), ["/bin/interp", "./tool", "arg"]);
+     }
+ 
+     #[test]
+     fn env_shebang_execs_env_itself() {
+         let script = expect_parsed(parse_shebang(b"#!/usr/bin/env node\n"));
+-        let original = vec!["next".to_string(), "dev".to_string()];
++        let original = vec![b"next".to_vec(), b"dev".to_vec()];
+         let (interpreter, args) = script_command("/workspace/.bin/next", script, &original);
+ 
+         assert_eq!(interpreter, "/usr/bin/env");
+         assert_eq!(
+-            args,
++            as_strs(&args),
+             ["/usr/bin/env", "node", "/workspace/.bin/next", "dev"]
+         );
+     }
+@@ -783,12 +784,12 @@ mod tests {
+     #[test]
+     fn env_split_string_stays_one_argument() {
+         let script = expect_parsed(parse_shebang(b"#!/usr/bin/env -S node --no-warnings\n"));
+-        let original = vec!["tool".to_string(), "input.js".to_string()];
++        let original = vec![b"tool".to_vec(), b"input.js".to_vec()];
+         let (interpreter, args) = script_command("/workspace/tool", script, &original);
+ 
+         assert_eq!(interpreter, "/usr/bin/env");
+         assert_eq!(
+-            args,
++            as_strs(&args),
+             [
+                 "/usr/bin/env",
+                 "-S node --no-warnings",
+@@ -801,11 +802,37 @@ mod tests {
+     #[test]
+     fn direct_shebang_inserts_optional_argument_before_script() {
+         let script = expect_parsed(parse_shebang(b"#!/bin/bash -e\n"));
+-        let original = vec!["script".to_string(), "hello".to_string()];
++        let original = vec![b"script".to_vec(), b"hello".to_vec()];
+         let (interpreter, args) = script_command("/workspace/script", script, &original);
+ 
+         assert_eq!(interpreter, "/bin/bash");
+-        assert_eq!(args, ["/bin/bash", "-e", "/workspace/script", "hello"]);
++        assert_eq!(
++            as_strs(&args),
++            ["/bin/bash", "-e", "/workspace/script", "hello"]
++        );
++    }
++
++    #[test]
++    fn script_passes_non_utf8_arguments_through() {
++        // Linux hands argv bytes to the interpreter unchanged.
++        let script = expect_parsed(parse_shebang(b"#!/bin/bash\n"));
++        let original = vec![b"script".to_vec(), vec![0x61, 0x80, 0x62]];
++        let (_, args) = script_command("/workspace/script", script, &original);
++
++        assert_eq!(
++            args,
++            vec![
++                b"/bin/bash".to_vec(),
++                b"/workspace/script".to_vec(),
++                vec![0x61, 0x80, 0x62],
++            ]
++        );
++    }
++
++    fn as_strs(args: &[Vec<u8>]) -> Vec<&str> {
++        args.iter()
++            .map(|arg| std::str::from_utf8(arg).unwrap())
++            .collect()
+     }
+ 
+     #[tokio::test]
+diff --git a/lib/wasix/src/os/command/builtins/cmd_wasmer.rs b/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
+index 96aab60..901666b 100644
+--- a/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
++++ b/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
+@@ -97,10 +97,10 @@ impl CmdWasmer {
+         name: &str,
+         config: &mut Option<WasiEnv>,
+         what: Option<String>,
+-        mut args: Vec<String>,
++        mut args: Vec<Vec<u8>>,
+     ) -> Result<TaskJoinHandle, SpawnError> {
+         // If the first argument is a '--' then skip it
+-        if args.first().map(|a| a.as_str()) == Some("--") {
++        if args.first().map(|a| a.as_slice()) == Some(b"--".as_slice()) {
+             args = args.into_iter().skip(1).collect();
+         }
+ 
+@@ -109,7 +109,7 @@ impl CmdWasmer {
+ 
+             // Set the arguments of the environment by replacing the state
+             let mut state = env.state.fork();
+-            args.insert(0, what.clone());
++            args.insert(0, what.clone().into_bytes());
+             state.args = std::sync::Mutex::new(args);
+             env.state = Arc::new(state);
+ 
+@@ -222,17 +222,23 @@ impl VirtualCommand for CmdWasmer {
+     ) -> Result<TaskJoinHandle, SpawnError> {
+         // Read the command we want to run
+         let env_inner = env.as_ref().ok_or(SpawnError::UnknownError)?;
++        // The arguments are bytes. Only the sub-command and the program name
++        // are read as text; the program's own arguments pass through unchanged.
+         let args = env_inner.state.args.lock().unwrap().clone();
+-        let mut args = args.iter().map(|s| s.as_str());
++        let mut args = args.into_iter();
+         let _alias = args.next();
+-        let cmd = args.next();
++        let cmd = args
++            .next()
++            .map(|cmd| String::from_utf8_lossy(&cmd).into_owned());
+ 
+         // Check the command
+         let fut = async {
+-            match cmd {
++            match cmd.as_deref() {
+                 Some("run") => {
+-                    let what = args.next().map(|a| a.to_string());
+-                    let args = args.map(|a| a.to_string()).collect();
++                    let what = args
++                        .next()
++                        .map(|a| String::from_utf8_lossy(&a).into_owned());
++                    let args = args.collect();
+                     self.run(parent_ctx, name, env, what, args).await
+                 }
+                 Some("--help") | None => {
+@@ -254,7 +260,7 @@ impl VirtualCommand for CmdWasmer {
+                 }
+                 Some(what) => {
+                     let what = Some(what.to_string());
+-                    let args = args.map(|a| a.to_string()).collect();
++                    let args = args.collect();
+                     self.run(parent_ctx, name, env, what, args).await
+                 }
+             }
+diff --git a/lib/wasix/src/runners/wasi_common.rs b/lib/wasix/src/runners/wasi_common.rs
+index d11bedb..cb3fbb7 100644
+--- a/lib/wasix/src/runners/wasi_common.rs
++++ b/lib/wasix/src/runners/wasi_common.rs
+@@ -589,8 +589,13 @@ mod tests {
+         args.prepare_webc_env(&mut builder, None, &annotations, None)
+             .unwrap();
+ 
++        let args = builder
++            .get_args()
++            .iter()
++            .map(|arg| String::from_utf8_lossy(arg).into_owned())
++            .collect::<Vec<_>>();
+         assert_eq!(
+-            builder.get_args(),
++            args,
+             [
+                 // the program name from
+                 "program-name",
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index f2f79f7..864fda2 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -51,8 +51,8 @@ use super::env::WasiEnvInit;
+ pub struct WasiEnvBuilder {
+     /// Name of entry function. Defaults to running `_start` if not specified.
+     pub(super) entry_function: Option<String>,
+-    /// Command line arguments.
+-    pub(super) args: Vec<String>,
++    /// Command line arguments, as raw bytes. They need not be valid UTF-8.
++    pub(super) args: Vec<Vec<u8>>,
+     /// Environment variables.
+     pub(super) envs: Vec<(String, Vec<u8>)>,
+     /// Signals that should get their handler overridden.
+@@ -176,8 +176,9 @@ pub type SetupFsFn = Box<dyn Fn(&WasiInodes, &mut WasiFs) -> Result<(), String>
+ impl WasiEnvBuilder {
+     /// Creates an empty [`WasiEnvBuilder`].
+     pub fn new(program_name: impl Into<String>) -> Self {
++        let program_name: String = program_name.into();
+         WasiEnvBuilder {
+-            args: vec![program_name.into()],
++            args: vec![program_name.into_bytes()],
+             ..WasiEnvBuilder::default()
+         }
+     }
+@@ -345,8 +346,9 @@ impl WasiEnvBuilder {
+     where
+         V: AsRef<[u8]>,
+     {
+-        self.args
+-            .push(String::from_utf8_lossy(arg.as_ref()).to_string());
++        // Arguments are bytes, as on a native exec: they are kept unchanged
++        // even when they are not valid UTF-8.
++        self.args.push(arg.as_ref().to_vec());
+     }
+ 
+     /// Add multiple arguments.
+@@ -375,13 +377,13 @@ impl WasiEnvBuilder {
+         }
+     }
+ 
+-    /// Get a reference to the configured arguments.
+-    pub fn get_args(&self) -> &[String] {
++    /// Get a reference to the configured arguments, as raw bytes.
++    pub fn get_args(&self) -> &[Vec<u8>] {
+         &self.args
+     }
+ 
+-    /// Get a mutable reference to the configured arguments.
+-    pub fn get_args_mut(&mut self) -> &mut Vec<String> {
++    /// Get a mutable reference to the configured arguments, as raw bytes.
++    pub fn get_args_mut(&mut self) -> &mut Vec<Vec<u8>> {
+         &mut self.args
+     }
+ 
+@@ -883,10 +885,10 @@ impl WasiEnvBuilder {
+     /// to ensure proper invocation of WASI modules.
+     pub fn build_init(mut self) -> Result<WasiEnvInit, WasiStateCreationError> {
+         for arg in self.args.iter() {
+-            for b in arg.as_bytes().iter() {
+-                if *b == 0 {
+-                    return Err(WasiStateCreationError::ArgumentContainsNulByte(arg.clone()));
+-                }
++            if arg.contains(&0) {
++                return Err(WasiStateCreationError::ArgumentContainsNulByte(
++                    String::from_utf8_lossy(arg).into_owned(),
++                ));
+             }
+         }
+ 
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 4556c64..7f68609 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -1398,14 +1398,14 @@ impl WasiEnv {
+             }
+ 
+             if let Some(main_args) = main_args {
+-                let mut args: std::sync::MutexGuard<'_, Vec<String>> =
++                let mut args: std::sync::MutexGuard<'_, Vec<Vec<u8>>> =
+                     self.state.args.lock().unwrap();
+                 // Insert main-args before user args
+-                args.splice(1..1, main_args);
++                args.splice(1..1, main_args.into_iter().map(String::into_bytes));
+             }
+ 
+             if let Some(exec_name) = exec_name {
+-                self.state.args.lock().unwrap()[0] = exec_name;
++                self.state.args.lock().unwrap()[0] = exec_name.into_bytes();
+             }
+         }
+     }
+@@ -1494,10 +1494,15 @@ mod tests {
+             }
+             // `prepare_spawn` mutates the env's args, so apply it only once.
+             env.prepare_spawn(installed[0].get_entrypoint_command().unwrap());
+-            assert_eq!(
+-                *env.state.args.lock().unwrap(),
+-                ["pi", "/opt/pi/cli.js", "--provider", "openai"]
+-            );
++            let args = env
++                .state
++                .args
++                .lock()
++                .unwrap()
++                .iter()
++                .map(|arg| String::from_utf8_lossy(arg).into_owned())
++                .collect::<Vec<_>>();
++            assert_eq!(args, ["pi", "/opt/pi/cli.js", "--provider", "openai"]);
+         }
+     }
+ 
+diff --git a/lib/wasix/src/state/mod.rs b/lib/wasix/src/state/mod.rs
+index 1f263e8..d40c302 100644
+--- a/lib/wasix/src/state/mod.rs
++++ b/lib/wasix/src/state/mod.rs
+@@ -132,7 +132,9 @@ pub(crate) struct WasiState {
+     pub inodes: WasiInodes,
+     pub futexs: Mutex<WasiFutexState>,
+     pub clock_offset: Mutex<HashMap<Snapshot0Clockid, i64>>,
+-    pub args: Mutex<Vec<String>>,
++    /// The program arguments, as raw bytes: like `envs`, they need not be
++    /// valid UTF-8.
++    pub args: Mutex<Vec<Vec<u8>>>,
+     pub envs: Mutex<Vec<Vec<u8>>>,
+     pub signals: Mutex<HashMap<Signal, Disposition>>,
+     /// Whether this *process* has registered a signal handler callback.
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index a35a17f..64c35a2 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -904,6 +904,30 @@ pub(crate) fn read_string_array<M: MemorySize>(
+     Ok(result)
+ }
+ 
++/// Reads an array of nul-terminated byte strings (such as `argv`) from guest
++/// memory. The bytes are returned unchanged: unlike [`read_string_array`],
++/// entries that are not valid UTF-8 are not rejected, as on a native exec.
++pub(crate) fn read_bytes_array<M: MemorySize>(
++    memory: &MemoryView,
++    ptrs: WasmPtr<WasmPtr<u8, M>, M>,
++    count: M::Offset,
++) -> Result<Vec<Vec<u8>>, Errno> {
++    if ptrs.is_null() || count == M::ZERO {
++        return Ok(vec![]);
++    }
++
++    let ptr_slice = ptrs.slice(memory, count).map_err(mem_error_to_wasi)?;
++    let capacity = from_offset::<M>(count)?;
++    let mut result = Vec::with_capacity(capacity);
++    for ptr in ptr_slice.access().map_err(mem_error_to_wasi)?.iter() {
++        let bytes = ptr
++            .read_until(memory, |&byte| byte == 0)
++            .map_err(mem_error_to_wasi)?;
++        result.push(bytes);
++    }
++    Ok(result)
++}
++
+ pub(crate) fn parse_env_entries(envs: Vec<String>) -> Result<Vec<(String, String)>, Errno> {
+     envs.into_iter()
+         .map(|env| {
+@@ -1527,7 +1551,7 @@ where
+ // Function to prepare the WASI environment
+ pub(crate) fn _prepare_wasi(
+     wasi_env: &mut WasiEnv,
+-    args: Option<Vec<String>>,
++    args: Option<Vec<Vec<u8>>>,
+     envs: Option<Vec<(String, String)>>,
+     signals: Option<Vec<SignalDisposition>>,
+ ) {
+diff --git a/lib/wasix/src/syscalls/wasi/args_get.rs b/lib/wasix/src/syscalls/wasi/args_get.rs
+index 7db6118..39aeabd 100644
+--- a/lib/wasix/src/syscalls/wasi/args_get.rs
++++ b/lib/wasix/src/syscalls/wasi/args_get.rs
+@@ -19,24 +19,16 @@ pub fn args_get<M: MemorySize>(
+     let env = ctx.data();
+     let (memory, mut state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
+ 
+-    let args = state
+-        .args
+-        .lock()
+-        .unwrap()
+-        .iter()
+-        .map(|a| a.as_bytes().to_vec())
+-        .collect::<Vec<_>>();
++    // Arguments are raw bytes, as on a native exec: they reach the guest
++    // unchanged, whether or not they are valid UTF-8.
++    let args = state.args.lock().unwrap().clone();
+     let result = write_buffer_array(&memory, &args, argv, argv_buf);
+ 
+     debug!(
+         "args:\n{}",
+-        state
+-            .args
+-            .lock()
+-            .unwrap()
+-            .iter()
++        args.iter()
+             .enumerate()
+-            .map(|(i, v)| format!("{i:>20}: {v}"))
++            .map(|(i, v)| format!("{i:>20}: {}", String::from_utf8_lossy(v)))
+             .collect::<Vec<String>>()
+             .join("\n")
+     );
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec3.rs b/lib/wasix/src/syscalls/wasix/proc_exec3.rs
+index 39fad1f..9430635 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec3.rs
+@@ -52,10 +52,13 @@ pub fn proc_exec3<M: MemorySize>(
+         warn!("failed to execve as the args could not be read - {}", err);
+         WasiError::Exit(Errno::Inval.into())
+     })?;
+-    let mut args = parse_delimited_exec_args(&args);
++    let mut args = parse_delimited_exec_args(&args)
++        .into_iter()
++        .map(String::into_bytes)
++        .collect::<Vec<_>>();
+     if args.is_empty() {
+         // POSIX expects argv[0] to be present even if caller passed empty argv.
+-        args.push(name.clone());
++        args.push(name.clone().into_bytes());
+     }
+ 
+     let envs = if !envs.is_null() {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+index 348dfc3..27eb460 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+@@ -44,13 +44,15 @@ pub fn proc_exec4<M: MemorySize>(
+     })?;
+     Span::current().record("name", name.as_str());
+ 
+-    let mut args = read_string_array(&memory, args, args_len).map_err(|err| {
++    // argv is passed on as raw bytes, as on a native execve: bytes that are
++    // not valid UTF-8 are not an error.
++    let mut args = read_bytes_array(&memory, args, args_len).map_err(|err| {
+         warn!("failed to execve as the args could not be read - {}", err);
+         WasiError::Exit(err.into())
+     })?;
+     if args.is_empty() {
+         // POSIX expects argv[0] to be present even if caller passed empty argv.
+-        args.push(name.clone());
++        args.push(name.clone().into_bytes());
+     }
+ 
+     let envs = if !envs.is_null() {
+@@ -78,7 +80,7 @@ pub fn proc_exec4<M: MemorySize>(
+ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     name: &mut String,
+-    args: Vec<String>,
++    args: Vec<Vec<u8>>,
+     envs: Option<Vec<(String, String)>>,
+     search_path: Bool,
+     path: Option<&str>,
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn.rs b/lib/wasix/src/syscalls/wasix/proc_spawn.rs
+index f742f88..0b321a9 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn.rs
+@@ -122,7 +122,8 @@ pub fn proc_spawn_internal(
+     let tasks = child_env.tasks().clone();
+     if let Some(args) = args {
+         let mut child_state = env.state.fork();
+-        child_state.args = std::sync::Mutex::new(args);
++        child_state.args =
++            std::sync::Mutex::new(args.into_iter().map(String::into_bytes).collect());
+         child_env.state = Arc::new(child_state);
+     }
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
+index 8d5d09b..c56e36c 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
+@@ -45,7 +45,10 @@ pub fn proc_spawn2<M: MemorySize>(
+     let mut name = unsafe { get_input_str_ok!(&memory, name, name_len) };
+     Span::current().record("name", name.as_str());
+     let args = unsafe { get_input_str_ok!(&memory, args, args_len) };
+-    let args = parse_delimited_string_list(&args);
++    let args = parse_delimited_string_list(&args)
++        .into_iter()
++        .map(String::into_bytes)
++        .collect::<Vec<_>>();
+ 
+     let envs = if !envs.is_null() {
+         let envs = unsafe { get_input_str_ok!(&memory, envs, envs_len) };
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+index 3f824be..c934d66 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+@@ -36,7 +36,9 @@ pub fn proc_spawn3<M: MemorySize>(
+     let memory = unsafe { ctx.data().memory_view(&ctx) };
+     let mut name = unsafe { get_input_str_ok!(&memory, name, name_len) };
+     Span::current().record("name", name.as_str());
+-    let args = wasi_try_ok!(read_string_array(&memory, args, args_len));
++    // argv is passed on as raw bytes: bytes that are not valid UTF-8 are not
++    // an error, as on a native posix_spawn.
++    let args = wasi_try_ok!(read_bytes_array(&memory, args, args_len));
+ 
+     let envs = if !envs.is_null() {
+         let envs = wasi_try_ok!(read_string_array(&memory, envs, envs_len));
+@@ -89,7 +91,7 @@ pub fn proc_spawn3<M: MemorySize>(
+ pub(crate) fn proc_spawn3_impl<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     name: &mut String,
+-    args: Vec<String>,
++    args: Vec<Vec<u8>>,
+     envs: Option<Vec<(String, String)>>,
+     fd_ops: Vec<ProcSpawnFdOp<M>>,
+     signals: Option<Vec<SignalDisposition>>,
+diff --git a/lib/wasix/tests/argv_bytes.rs b/lib/wasix/tests/argv_bytes.rs
+new file mode 100644
+index 0000000..88bb55a
+--- /dev/null
++++ b/lib/wasix/tests/argv_bytes.rs
+@@ -0,0 +1,175 @@
++//! Program arguments are bytes, as on a native exec: an argument that is not
++//! valid UTF-8 must reach the guest unchanged, and a guest must be able to
++//! hand such an argument to `proc_exec4`.
++#![cfg(not(target_family = "wasm"))]
++
++use wasmer::{Instance, Memory, Module, Store, Value};
++use wasmer_wasix::WasiEnvBuilder;
++use wasmer_wasix::wasmer_wasix_types::wasi::Errno;
++
++/// `a`, a lone continuation byte, `b`: not valid UTF-8.
++const NON_UTF8: &[u8] = &[0x61, 0x80, 0x62];
++const PROGRAM: &str = "argv-bytes";
++
++const ARGC: u32 = 1024;
++const ARGV_BUF_SIZE: u32 = 1028;
++const ARGV: u32 = 2048;
++const ARGV_BUF: u32 = 4096;
++
++const NAME: u32 = 1024;
++const EXEC_ARGV: u32 = 2048;
++const EXEC_ARG0: u32 = 3072;
++const EXEC_ARG1: u32 = 3584;
++
++const ARGS_GUEST: &str = r#"
++(module
++  (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
++  (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
++  (memory (export "memory") 1)
++  (export "args_sizes_get" (func $args_sizes_get))
++  (export "args_get" (func $args_get))
++)
++"#;
++
++const EXEC_GUEST: &str = r#"
++(module
++  (import "wasix_32v1" "proc_exec4" (func $proc_exec4 (param i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
++  (memory (export "memory") 1)
++  (export "proc_exec4" (func $proc_exec4))
++)
++"#;
++
++struct Guest {
++    runtime: tokio::runtime::Runtime,
++    store: Store,
++    instance: Instance,
++    memory: Memory,
++}
++
++impl Guest {
++    fn new(wat: &str, builder: impl FnOnce(WasiEnvBuilder) -> WasiEnvBuilder) -> Self {
++        let runtime = tokio::runtime::Builder::new_multi_thread()
++            .enable_all()
++            .build()
++            .unwrap();
++        let _guard = runtime.enter();
++
++        let mut store = Store::default();
++        let module = Module::new(&store, wat).unwrap();
++        let builder = builder(WasiEnvBuilder::new(PROGRAM).engine(store.engine().clone()));
++        let (instance, _env) = builder.instantiate(module, &mut store).unwrap();
++        let memory = instance.exports.get_memory("memory").unwrap().clone();
++
++        Self {
++            runtime,
++            store,
++            instance,
++            memory,
++        }
++    }
++
++    fn call(&mut self, name: &str, args: &[Value]) -> Errno {
++        let _guard = self.runtime.enter();
++        let func = self.instance.exports.get_function(name).unwrap().clone();
++        let result = func.call(&mut self.store, args).unwrap();
++        Errno::try_from(result[0].unwrap_i32() as u16).unwrap()
++    }
++
++    fn write(&self, offset: u32, bytes: &[u8]) {
++        self.memory
++            .view(&self.store)
++            .write(offset as u64, bytes)
++            .unwrap();
++    }
++
++    fn read(&self, offset: u32, len: usize) -> Vec<u8> {
++        let mut bytes = vec![0u8; len];
++        self.memory
++            .view(&self.store)
++            .read(offset as u64, &mut bytes)
++            .unwrap();
++        bytes
++    }
++
++    fn read_u32(&self, offset: u32) -> u32 {
++        u32::from_le_bytes(self.read(offset, 4).try_into().unwrap())
++    }
++}
++
++#[test]
++fn a_non_utf8_argument_reaches_the_guest_unchanged() {
++    let mut guest = Guest::new(ARGS_GUEST, |builder| builder.arg(NON_UTF8));
++
++    assert_eq!(
++        guest.call(
++            "args_sizes_get",
++            &[Value::I32(ARGC as i32), Value::I32(ARGV_BUF_SIZE as i32)]
++        ),
++        Errno::Success
++    );
++    assert_eq!(guest.read_u32(ARGC), 2);
++    let buf_size = guest.read_u32(ARGV_BUF_SIZE) as usize;
++    assert_eq!(buf_size, PROGRAM.len() + 1 + NON_UTF8.len() + 1);
++
++    assert_eq!(
++        guest.call(
++            "args_get",
++            &[Value::I32(ARGV as i32), Value::I32(ARGV_BUF as i32)]
++        ),
++        Errno::Success
++    );
++    let argv0 = guest.read_u32(ARGV);
++    let argv1 = guest.read_u32(ARGV + 4);
++    assert_eq!(argv0, ARGV_BUF);
++
++    let mut expected_arg0 = PROGRAM.as_bytes().to_vec();
++    expected_arg0.push(0);
++    assert_eq!(guest.read(argv0, expected_arg0.len()), expected_arg0);
++
++    let mut expected_arg1 = NON_UTF8.to_vec();
++    expected_arg1.push(0);
++    assert_eq!(guest.read(argv1, expected_arg1.len()), expected_arg1);
++
++    // The whole buffer is exactly the two arguments, nothing more.
++    let mut expected_buf = expected_arg0;
++    expected_buf.extend_from_slice(&expected_arg1);
++    assert_eq!(guest.read(ARGV_BUF, buf_size), expected_buf);
++}
++
++#[test]
++fn proc_exec4_reads_a_non_utf8_argv() {
++    // Before arguments were bytes, reading this argv failed with EINVAL and
++    // the guest was terminated. Now the argv is read and the exec gets as far
++    // as looking up the program, which does not exist.
++    let mut guest = Guest::new(EXEC_GUEST, |builder| builder);
++
++    let name = b"/no-such-program";
++    guest.write(NAME, name);
++    guest.write(EXEC_ARG0, b"/no-such-program\0");
++    let mut arg1 = NON_UTF8.to_vec();
++    arg1.push(0);
++    guest.write(EXEC_ARG1, &arg1);
++    let mut argv = Vec::new();
++    argv.extend_from_slice(&EXEC_ARG0.to_le_bytes());
++    argv.extend_from_slice(&EXEC_ARG1.to_le_bytes());
++    guest.write(EXEC_ARGV, &argv);
++
++    let errno = guest.call(
++        "proc_exec4",
++        &[
++            Value::I32(NAME as i32),
++            Value::I32(name.len() as i32),
++            Value::I32(EXEC_ARGV as i32),
++            Value::I32(2),
++            // A null envs pointer inherits the current environment.
++            Value::I32(0),
++            Value::I32(0),
++            // search_path = false
++            Value::I32(0),
++            // no PATH
++            Value::I32(0),
++            Value::I32(0),
++        ],
++    );
++    assert_eq!(errno, Errno::Noent);
++}

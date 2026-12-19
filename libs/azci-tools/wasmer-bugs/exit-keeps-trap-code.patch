@@ -1,0 +1,65 @@
+Compiler: after exit() a woken worker's libcall trap lost its trap code, so the CLI printed "Thread 7 of process 1 failed with runtime error: RuntimeError: lib" after a rayon program ended. The trap code is now kept after exit; only the trace is dropped.
+fschutt/wasmer fix/exit-keeps-trap-code at 8c17f638efcd (draft PR #21 of the fork). Tested: WASMERFIX2 (unit test trap_code_survives_exit, red control). Engine-14 tickets: WASMERBUILD14 (tests) and WASMERSMOKE14 (smokes), fork branch ci-wip/azci-engine-14 at 6f37119486.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after argv-bytes.patch.
+
+diff --git a/lib/compiler/src/engine/trap/stack.rs b/lib/compiler/src/engine/trap/stack.rs
+index 95b95d8..0846942 100644
+--- a/lib/compiler/src/engine/trap/stack.rs
++++ b/lib/compiler/src/engine/trap/stack.rs
+@@ -11,9 +11,12 @@ use wasmer_vm::Trap;
+ /// Given a `Trap`, this function returns the Wasm trace and the trap code.
+ pub fn get_trace_and_trapcode(trap: &Trap) -> (Vec<FrameInfo>, Option<TrapCode>) {
+     #[cfg(unix)]
+-    // If the exit is called, we can't access the back-trace information any longer (#5877)
++    // If the exit is called, we can't access the back-trace information any longer (#5877).
++    // The trap code is kept where the trap carries it: a thread that the end of its process
++    // interrupts (a libcall trap with `HostInterrupt`) must still read as interrupted, or the
++    // caller reports it as a failed thread ("RuntimeError: lib").
+     if EXIT_CALLED.load(Ordering::SeqCst) {
+-        return (Vec::new(), None);
++        return (Vec::new(), trap_code_without_frame_info(trap));
+     }
+ 
+     let info = FRAME_INFO.read().unwrap();
+@@ -49,6 +52,18 @@ pub fn get_trace_and_trapcode(trap: &Trap) -> (Vec<FrameInfo>, Option<TrapCode>)
+     }
+ }
+ 
++/// The trap code of a trap that carries one, read without the frame info (which may be gone
++/// at exit). A Wasm trap at a code address needs the frame info and gives its signal trap only.
++#[cfg(unix)]
++fn trap_code_without_frame_info(trap: &Trap) -> Option<TrapCode> {
++    match trap {
++        Trap::Lib { trap_code, .. } => Some(*trap_code),
++        Trap::UncaughtException { .. } => Some(TrapCode::UncaughtException),
++        Trap::Wasm { signal_trap, .. } => *signal_trap,
++        Trap::User(_) | Trap::OOM { .. } => None,
++    }
++}
++
+ /// Captures the current Wasm stack trace. Only useful when
+ /// there are active Wasm frames on the stack, such as in
+ /// libcalls or imported functions.
+@@ -89,3 +104,22 @@ fn wasm_trace(
+         .filter_map(|pc| info.lookup_frame_info(pc))
+         .collect::<Vec<_>>()
+ }
++
++#[cfg(all(test, unix))]
++mod tests {
++    use super::*;
++
++    /// After exit() started, a libcall trap still gives its trap code, so a thread that the end
++    /// of its process interrupts is not reported as a failure. The flag is global; the test sets
++    /// it back.
++    #[test]
++    fn trap_code_survives_exit() {
++        EXIT_CALLED.store(true, Ordering::SeqCst);
++        let (trace, code) = get_trace_and_trapcode(&Trap::lib(TrapCode::HostInterrupt));
++        let (_, unreachable) = get_trace_and_trapcode(&Trap::lib(TrapCode::UnreachableCodeReached));
++        EXIT_CALLED.store(false, Ordering::SeqCst);
++        assert!(trace.is_empty());
++        assert_eq!(code, Some(TrapCode::HostInterrupt));
++        assert_eq!(unreachable, Some(TrapCode::UnreachableCodeReached));
++    }
++}

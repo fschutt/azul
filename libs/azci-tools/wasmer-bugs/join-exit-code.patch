@@ -1,0 +1,74 @@
+WASIX: proc_join turned every exit code from 80 to 255 into 79 (Errno::Unknown), so bash saw 79 for a child's exit 127 (command not found). JoinStatusUnion::exit_normal is now the u16 exit code; the guest reads the same two bytes, so the layout does not change.
+fschutt/wasmer fix/wasix-join-exit-code at ef61d708cd55 (draft PR #23 of the fork). Tested: WASMERJT2 (join_status_tests, exit codes 0..255 match native, red control). Engine-14 tickets: WASMERBUILD14 (tests) and WASMERSMOKE14 (smokes), fork branch ci-wip/azci-engine-14 at 6f37119486.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after exit-keeps-trap-code.patch.
+
+diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
+index c91eaae..6368816 100644
+--- a/lib/wasi-types/src/wasi/wasix_manual.rs
++++ b/lib/wasi-types/src/wasi/wasix_manual.rs
+@@ -212,7 +212,9 @@ unsafe impl ValueType for StackSnapshot {
+ #[derive(Clone, Copy)]
+ pub union JoinStatusUnion {
+     pub nothing: u8,
+-    pub exit_normal: Errno,
++    /// The exit code of the process, 0 to 255. The guest reads it as a `__wasi_errno_t` (a u16),
++    /// but it is an exit status, not an errno: a code that is no errno must pass unchanged.
++    pub exit_normal: u16,
+     pub exit_signal: ErrnoSignal,
+     pub stopped: Signal,
+ }
+@@ -241,6 +243,17 @@ unsafe impl ValueType for JoinStatus {
+     #[inline]
+     fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
+ }
++impl JoinStatus {
++    /// The status of a process that exited with `code`, as the parent's `proc_join` reads it.
++    pub fn exit_normal(code: ExitCode) -> Self {
++        JoinStatus {
++            tag: JoinStatusType::ExitNormal,
++            u: JoinStatusUnion {
++                exit_normal: code.raw() as u16,
++            },
++        }
++    }
++}
+ 
+ #[doc = " Represents the thread start object"]
+ #[repr(C)]
+@@ -518,3 +531,18 @@ unsafe impl<M: MemorySize> ValueType for ProcSpawnFdOp<M> {
+     #[inline]
+     fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
+ }
++
++#[cfg(test)]
++mod join_status_tests {
++    use super::*;
++
++    #[test]
++    fn an_exit_code_that_is_no_errno_reaches_the_parent_unchanged() {
++        // 79 is the last errno (Unknown); a shell's 127 for "command not found" is above it
++        for code in [0u16, 1, 2, 79, 80, 100, 126, 127, 128, 200, 255] {
++            let status = JoinStatus::exit_normal(ExitCode::from(code));
++            assert!(matches!(status.tag, JoinStatusType::ExitNormal));
++            assert_eq!(unsafe { status.u.exit_normal }, code, "exit code {code}");
++        }
++    }
++}
+diff --git a/lib/wasix/src/syscalls/wasix/proc_join.rs b/lib/wasix/src/syscalls/wasix/proc_join.rs
+index 67e2add..b719fb7 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_join.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_join.rs
+@@ -59,12 +59,7 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+                     };
+                     pid_ptr.write(&view, option_pid).ok();
+ 
+-                    JoinStatus {
+-                        tag: JoinStatusType::ExitNormal,
+-                        u: JoinStatusUnion {
+-                            exit_normal: exit_code.into(),
+-                        },
+-                    }
++                    JoinStatus::exit_normal(exit_code)
+                 }
+                 JoinStatusResult::Err(err) => {
+                     ret = err;

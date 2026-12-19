@@ -1,0 +1,134 @@
+virtual-fs and WASIX: host_fs::File::set_times took WASI nanoseconds for seconds, so touch -d @86400 on a host folder wrote the year 2446; the timestamp is now split into seconds and nanoseconds. path_filestat_set_times (utimensat with a path) wrote the times into the inode of the directory fd and never reached the file; it now sets the times of the file the path names.
+fschutt/wasmer fix/host-fs-set-times-nanoseconds at 161e005facda (draft PR #24 of the fork). Tested: WASMERJT2 (set_times tests, touch -d, -m -d and -h -d match the host, red control). Engine-14 tickets: WASMERBUILD14 (tests) and WASMERSMOKE14 (smokes), fork branch ci-wip/azci-engine-14 at 6f37119486.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after join-exit-code.patch.
+
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index e2794bb..8cd963e 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -491,8 +491,12 @@ impl VirtualFile for File {
+     }
+ 
+     fn set_times(&mut self, atime: Option<u64>, mtime: Option<u64>) -> crate::Result<()> {
+-        let atime = atime.map(|t| filetime::FileTime::from_unix_time(t as i64, 0));
+-        let mtime = mtime.map(|t| filetime::FileTime::from_unix_time(t as i64, 0));
++        // the times are WASI timestamps: nanoseconds since the epoch
++        let to_file_time = |t: u64| {
++            filetime::FileTime::from_unix_time((t / 1_000_000_000) as i64, (t % 1_000_000_000) as u32)
++        };
++        let atime = atime.map(to_file_time);
++        let mtime = mtime.map(to_file_time);
+ 
+         filetime::set_file_handle_times(&self.inner_std, atime, mtime)
+             .map_err(|_| crate::FsError::IOError)
+@@ -1062,6 +1066,28 @@ mod tests {
+     use crate::FsError;
+     use std::path::Path;
+ 
++    #[tokio::test]
++    async fn set_times_reads_nanoseconds() {
++        use crate::VirtualFile;
++        let temp = TempDir::new().unwrap();
++        std::fs::write(temp.path().join("t.txt"), b"x").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let mut file = fs
++            .new_open_options()
++            .write(true)
++            .open(Path::new("/t.txt"))
++            .unwrap();
++        // one day and 5 ns after the epoch, as a WASI timestamp
++        let t = 86_400 * 1_000_000_000 + 5;
++        file.set_times(Some(t), Some(t)).unwrap();
++        let modified = std::fs::metadata(temp.path().join("t.txt"))
++            .unwrap()
++            .modified()
++            .unwrap();
++        let since = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
++        assert_eq!(since.as_secs(), 86_400);
++    }
++
+     #[tokio::test]
+     async fn test_new_filesystem() {
+         let temp = TempDir::new().unwrap();
+diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs b/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
+index bbcf343..c43b9bd 100644
+--- a/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
++++ b/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
+@@ -80,7 +80,6 @@ pub(crate) fn path_filestat_set_times_internal(
+     let env = ctx.data();
+     let (memory, mut state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+     let fd_entry = state.fs.get_fd(fd)?;
+-    let fd_inode = fd_entry.inode.clone();
+     if (fst_flags.contains(Fstflags::SET_ATIM) && fst_flags.contains(Fstflags::SET_ATIM_NOW))
+         || (fst_flags.contains(Fstflags::SET_MTIM) && fst_flags.contains(Fstflags::SET_MTIM_NOW))
+     {
+@@ -101,13 +100,17 @@ pub(crate) fn path_filestat_set_times_internal(
+         state.fs.get_stat_for_kind(guard.deref())?
+     };
+ 
++    // the times belong to the file at the path, not to the directory fd it is looked up from
++    let mut atime = None;
++    let mut mtime = None;
+     if fst_flags.contains(Fstflags::SET_ATIM) || fst_flags.contains(Fstflags::SET_ATIM_NOW) {
+         let time_to_set = if fst_flags.contains(Fstflags::SET_ATIM) {
+             st_atim
+         } else {
+             get_current_time_in_nanos()?
+         };
+-        fd_inode.stat.write().unwrap().st_atim = time_to_set;
++        file_inode.stat.write().unwrap().st_atim = time_to_set;
++        atime = Some(time_to_set);
+     }
+     if fst_flags.contains(Fstflags::SET_MTIM) || fst_flags.contains(Fstflags::SET_MTIM_NOW) {
+         let time_to_set = if fst_flags.contains(Fstflags::SET_MTIM) {
+@@ -115,7 +118,24 @@ pub(crate) fn path_filestat_set_times_internal(
+         } else {
+             get_current_time_in_nanos()?
+         };
+-        fd_inode.stat.write().unwrap().st_mtim = time_to_set;
++        file_inode.stat.write().unwrap().st_mtim = time_to_set;
++        mtime = Some(time_to_set);
++    }
++
++    // and they reach the file itself, as in fd_filestat_set_times: through its open handle, or a
++    // handle opened for this call when no fd holds the file open
++    let guard = file_inode.read();
++    if let Kind::File { handle, path, .. } = guard.deref() {
++        match handle {
++            Some(handle) => {
++                let _ = handle.write().unwrap().set_times(atime, mtime);
++            }
++            None => {
++                if let Ok(mut file) = state.fs_new_open_options().read(true).open(path) {
++                    let _ = file.set_times(atime, mtime);
++                }
++            }
++        }
+     }
+ 
+     Ok(())
+diff --git a/lib/wasix/tests/preopen_rights.rs b/lib/wasix/tests/preopen_rights.rs
+index aa99994..e870e7c 100644
+--- a/lib/wasix/tests/preopen_rights.rs
++++ b/lib/wasix/tests/preopen_rights.rs
+@@ -890,3 +890,20 @@ fn fd_fdstat_get_on_stdin_replaced_by_a_pipe() {
+         Errno::Spipe
+     );
+ }
++
++#[test]
++fn path_filestat_set_times_reaches_the_host_file() {
++    let mut guest = Guest::new();
++    let output = guest.preopen("output");
++    // one day after the epoch, as a WASI timestamp (nanoseconds); no fd holds the file open
++    assert_eq!(
++        guest.path_filestat_set_mtime(output, "mine.txt", 86_400 * 1_000_000_000),
++        Errno::Success
++    );
++    let modified = std::fs::metadata(guest.host("output/mine.txt"))
++        .unwrap()
++        .modified()
++        .unwrap();
++    let since = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
++    assert_eq!(since.as_secs(), 86_400);
++}
