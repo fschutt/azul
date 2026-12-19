@@ -126,3 +126,11 @@ fn the_tools_table_can_require_a_list_and_name_the_days_of_its_tool_lines() {
     let rules = crate::tools_list::Rules::of(&settings);
     assert_eq!((rules.list_days, rules.tool_days, rules.require), (30, Some(14), true));
 }
+
+#[test]
+fn a_node_takes_third_party_jobs_only_when_its_file_says_so() {
+    assert_eq!(parse("", "ci.toml").jobs_third_party, None);
+    assert_eq!(parse("[jobs]\nthird_party = true\n", "ci.toml").jobs_third_party, Some(true));
+    assert_eq!(parse("[jobs]\nthird_party = false\n", "ci.toml").jobs_third_party, Some(false));
+    assert_eq!(parse("[jobs]\nthird_party = \"yes\"\n", "ci.toml").jobs_third_party, None);
+}

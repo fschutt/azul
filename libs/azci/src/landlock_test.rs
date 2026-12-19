@@ -31,11 +31,15 @@ fn a_key_folder_of_another_user_is_a_mode_of_its_own() {
 }
 
 #[test]
-fn the_jail_is_off_until_third_party_jobs_are_switched_on() {
-    let off = |_: &str| None;
-    assert!(jail_for_jobs(&off).unwrap().is_none());
-    let zero = |name: &str| (name == "AZCI_THIRD_PARTY_JOBS").then(|| "0".to_string());
-    assert!(jail_for_jobs(&zero).unwrap().is_none());
+fn the_jobs_of_the_owner_run_as_before_and_a_third_party_job_needs_the_file_of_the_node() {
+    let none = |_: &str| None;
+    assert!(jail_for_job(JobOwner::Own, false, &none).unwrap().is_none());
+    assert!(jail_for_job(JobOwner::Own, true, &none).unwrap().is_none());
+    // the variables of the environment change nothing: only the file of the node says third parties are taken
+    let said = |name: &str| (name == "AZCI_THIRD_PARTY_JOBS").then(|| "1".to_string());
+    let line = jail_for_job(JobOwner::ThirdParty, false, &said).unwrap_err();
+    assert!(line.starts_with("AzCI: third-party job refused: ") && line.contains("[jobs] third_party = true"), "{line}");
+    assert!(!line.contains('\n'));
 }
 
 #[cfg(target_os = "linux")]

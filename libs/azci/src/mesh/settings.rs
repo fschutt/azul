@@ -58,6 +58,9 @@ pub struct Settings {
     pub jobs_keep_failed: Option<u64>,
     /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
     pub jobs_max_mb: Option<u64>,
+    /// `[jobs] third_party`: true lets this node take jobs of repositories that are not the owner's (they run jailed, apart from the
+    /// cache signing key). Without it the node refuses them.
+    pub jobs_third_party: Option<bool>,
     /// `[tools] compiled_modules`: `signed` or `local` (see `tools_list`).
     pub tools_modules: Option<ModuleSource>,
     /// `[tools] list_days`: how many days after its issue the modules of a signed list are used.
@@ -103,6 +106,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match jobs.get("keep_failed").map(toml::Value::as_integer) {
             Some(Some(n)) if n >= 0 => settings.jobs_keep_failed = Some(n as u64),
             Some(_) => eprintln!("AzCI: {name}: [jobs] keep_failed must be a whole number from 0 to 100, ignored"),
+            None => {}
+        }
+        match jobs.get("third_party").map(toml::Value::as_bool) {
+            Some(Some(on)) => settings.jobs_third_party = Some(on),
+            Some(None) => eprintln!("AzCI: {name}: [jobs] third_party must be true or false, ignored"),
             None => {}
         }
         match jobs.get("max_mb").map(toml::Value::as_integer) {
@@ -198,6 +206,11 @@ pub fn load(store: &Store) -> Settings {
         Ok(text) => parse(&text, &path.display().to_string()),
         Err(_) => Settings::default(),
     }
+}
+
+/// Whether `[jobs] third_party = true` is in the `ci.toml` of this machine. The file only: no variable of a job or of the environment.
+pub fn third_party_jobs_accepted() -> bool {
+    Store::open_default().ok().is_some_and(|store| load(&store).jobs_third_party == Some(true))
 }
 
 /// The total size of the disk `dir` is on, in KB (`df -Pk`).
