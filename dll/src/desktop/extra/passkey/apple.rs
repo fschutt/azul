@@ -4,29 +4,24 @@
 //! (`ASAuthorizationPublicKeyCredentialPRF*`), excluded credentials where the request takes them.
 //!
 //! The framework is opened on the first passkey call, as `auth_session` does. A running request
-//! lives in a main-thread registry until its poll ends it (an answer, `Passkey::cancel`, or the
-//! timeout). The app must be signed with the relying party's `webcredentials:` associated domain;
+//! is owned by its poll in the request queue (no registry of its own): an answer or the timeout
+//! ends it there, and `Passkey::cancel` drops the poll, which closes the sheet. The app must be signed with the relying party's `webcredentials:` associated domain;
 //! without it the system answers `ASAuthorizationErrorFailed` ("not associated with domain"),
 //! which becomes `Security`.
 
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
     ffi::{c_char, c_void, CStr, CString},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex, OnceLock, PoisonError,
-    },
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
-use azul_core::{refany::RefAny, task::RequestId};
-use azul_layout::request::PollFn;
+use azul_core::refany::RefAny;
+use azul_layout::request::{CancelFn, PollFn};
 use objc2::{
     define_class, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, AnyProtocol, Bool},
-    sel, AllocAnyThread, ClassType, DefinedClass,
+    sel, AllocAnyThread, ClassType, DefinedClass, MainThreadMarker,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
@@ -172,18 +167,15 @@ enum Outcome {
 
 type Slot = Arc<Mutex<Option<Outcome>>>;
 
-fn fill(slot: &Slot, outcome: Outcome) -> bool {
-    let filled = {
+/// The delegate's answer for the poll; the first one counts. Wakes the loop so the pump asks.
+fn fill(slot: &Slot, outcome: Outcome) {
+    {
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
             *slot = Some(outcome);
-            true
-        } else {
-            false
         }
-    };
+    }
     crate::desktop::loop_waker::wake();
-    filled
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -350,25 +342,50 @@ fn key_window() -> Option<Retained<AnyObject>> {
 }
 
 /// A running request and what has to live as long as it (the controller holds its delegate
-/// weakly).
+/// weakly). The poll owns it: when the request queue drops the poll before an answer came
+/// (`Passkey::cancel`), the sheet is closed.
 struct Running {
     controller: Retained<AnyObject>,
     _delegate: Retained<Delegate>,
-    slot: Slot,
-    request: Option<RequestId>,
+    /// The sheet is gone (answered, or cancelled here): nothing to close on drop.
+    ended: bool,
 }
 
-std::thread_local! {
-    /// The requests of the main thread, by key, until their poll ends them.
-    static RUNNING: RefCell<BTreeMap<u64, Running>> = const { RefCell::new(BTreeMap::new()) };
+impl Running {
+    fn close(&mut self) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        // `cancel` is a main-thread call; off it the sheet stays to its own timeout
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let ptr = Retained::as_ptr(&self.controller).cast_mut();
+        if responds(ptr, sel!(cancel)) {
+            let _: () = unsafe { msg_send![ptr, cancel] };
+        }
+    }
 }
 
-static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
 
-/// A request the controller is showing: the poll for the queue and the key to bind its id to.
+/// [`Running`] carried in the request queue's poll, which must be `Send`.
+struct OnMainThread(Running);
+
+// SAFETY: a `Running` is made on the main thread (`perform` refuses any other) and lives in the
+// poll of a request; the request pump runs on the main thread and asks and drops the poll there.
+// Its only call that needs the main thread, `cancel`, checks for it (`Running::close`).
+unsafe impl Send for OnMainThread {}
+
+/// A request the controller is showing: its poll and what it resumes with when cancelled.
 pub(super) struct Started {
     pub poll: PollFn,
-    pub key: u64,
+    pub on_cancel: CancelFn,
 }
 
 /// What the platform offers: passkeys where the provider class exists (macOS 12), PRF where its
@@ -411,8 +428,11 @@ unsafe fn provider(rp_id: &str) -> Result<Retained<AnyObject>, (PasskeyStatus, S
     }
 }
 
-/// Shows the controller for `request` and registers it; the poll ends it.
+/// Shows the controller for `request`; the poll owns it until an answer, the timeout or a cancel.
 unsafe fn perform(request: *mut AnyObject, kind: Kind, timeout_ms: u32) -> Result<Started, (PasskeyStatus, String)> {
+    if MainThreadMarker::new().is_none() {
+        return Err((PasskeyStatus::Unknown, String::from("a passkey request must start on the main thread")));
+    }
     let Some(controller_cls) = class("ASAuthorizationController") else {
         return Err((PasskeyStatus::NotAvailable, String::from("this system has no ASAuthorizationController")));
     };
@@ -430,74 +450,37 @@ unsafe fn perform(request: *mut AnyObject, kind: Kind, timeout_ms: u32) -> Resul
         let _: () = msg_send![&*controller, performRequests];
         controller
     };
-    let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
-    RUNNING.with(|running| {
-        running.borrow_mut().insert(key, Running { controller, _delegate: delegate, slot: Arc::clone(&slot), request: None });
-    });
+    let mut running = OnMainThread(Running { controller, _delegate: delegate, ended: false });
     let wait = if timeout_ms == 0 { DEFAULT_TIMEOUT } else { Duration::from_millis(u64::from(timeout_ms)).min(MAX_TIMEOUT) };
     let deadline = Instant::now() + wait;
     let poll: PollFn = Box::new(move || {
         let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
         let outcome = match taken {
             Some(outcome) => {
-                end(key, false);
+                // the delegate answered: the sheet is gone
+                running.0.ended = true;
                 outcome
             }
             None if Instant::now() < deadline => return None,
             None => {
-                end(key, true);
+                running.0.close();
                 Outcome::Ended(PasskeyStatus::NotAllowed, String::from("the passkey request timed out"))
             }
         };
-        Some(match (kind, outcome) {
-            (_, Outcome::Registration(raw)) => RefAny::new(answer::registration(raw)),
-            (_, Outcome::Assertion(raw)) => RefAny::new(answer::assertion(raw)),
-            (Kind::Create, Outcome::Ended(status, why)) => RefAny::new(PasskeyRegistration::ended(status, &why)),
-            (Kind::Get, Outcome::Ended(status, why)) => RefAny::new(PasskeyAssertion::ended(status, &why)),
-        })
+        Some(result_of(kind, outcome))
     });
-    Ok(Started { poll, key })
+    let on_cancel: CancelFn = Box::new(move || result_of(kind, Outcome::Ended(PasskeyStatus::Abort, String::from("cancelled by the app"))));
+    Ok(Started { poll, on_cancel })
 }
 
-/// A request's end: out of the registry, its controller cancelled when it still shows.
-fn end(key: u64, cancel: bool) {
-    let running = RUNNING.with(|running| running.borrow_mut().remove(&key));
-    if let (Some(running), true) = (running, cancel) {
-        cancel_controller(&running.controller);
+/// The result an outcome resumes the request with.
+fn result_of(kind: Kind, outcome: Outcome) -> RefAny {
+    match (kind, outcome) {
+        (_, Outcome::Registration(raw)) => RefAny::new(answer::registration(raw)),
+        (_, Outcome::Assertion(raw)) => RefAny::new(answer::assertion(raw)),
+        (Kind::Create, Outcome::Ended(status, why)) => RefAny::new(PasskeyRegistration::ended(status, &why)),
+        (Kind::Get, Outcome::Ended(status, why)) => RefAny::new(PasskeyAssertion::ended(status, &why)),
     }
-}
-
-fn cancel_controller(controller: &Retained<AnyObject>) {
-    let ptr = Retained::as_ptr(controller).cast_mut();
-    if responds(ptr, sel!(cancel)) {
-        let _: () = unsafe { msg_send![ptr, cancel] };
-    }
-}
-
-/// Names the queue's id of the request started under `key`, for `cancel`.
-pub(super) fn bind(key: u64, request: RequestId) {
-    RUNNING.with(|running| {
-        if let Some(entry) = running.borrow_mut().get_mut(&key) {
-            entry.request = Some(request);
-        }
-    });
-}
-
-/// `Passkey::cancel`: the request resumes with `Abort` on the next pump.
-pub(super) fn cancel(request: RequestId) -> bool {
-    let found = RUNNING.with(|running| {
-        running
-            .borrow()
-            .values()
-            .find(|entry| entry.request == Some(request))
-            .map(|entry| (Arc::clone(&entry.slot), entry.controller.clone()))
-    });
-    let Some((slot, controller)) = found else {
-        return false;
-    };
-    let aborted = fill(&slot, Outcome::Ended(PasskeyStatus::Abort, String::from("cancelled by the app")));
-    cancel_controller(&controller);
-    aborted
 }
 
 /// `Passkey::create` on macOS.
