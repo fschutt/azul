@@ -1,0 +1,32 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): libarchive.
+
+archive_read_disk_posix.c requires fchdir(), which the WASIX libc neither
+declares nor defines.  Under __wasi__ a static fchdir() fails with ENOSYS.
+Only the directory walk of archive_read_disk_open() uses it; CMake calls
+archive_read_disk_entry_from_file() only.  archive_write_disk_posix.c already
+copes with a missing HAVE_FCHDIR.
+
+--- a/Utilities/cmlibarchive/libarchive/archive_read_disk_posix.c
++++ b/Utilities/cmlibarchive/libarchive/archive_read_disk_posix.c
+@@ -102,8 +102,21 @@
+ #include "archive_read_disk_private.h"
+ 
+ #ifndef HAVE_FCHDIR
++#if defined(__wasi__)
++/* WASIX has no fchdir().  Only the directory tree walk of
++ * archive_read_disk_open() needs it, and CMake does not use that walk:
++ * there, fail with ENOSYS at run time. */
++static int
++fchdir(int fd)
++{
++	(void)fd;
++	errno = ENOSYS;
++	return (-1);
++}
++#else
+ #error fchdir function required.
+ #endif
++#endif
+ #ifndef O_BINARY
+ #define O_BINARY	0
+ #endif

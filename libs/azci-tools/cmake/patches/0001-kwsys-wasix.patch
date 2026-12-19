@@ -1,0 +1,86 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): kwsys.
+
+All changes are gated on __wasi__.
+- ProcessUNIX.c: WASIX under wasm exception handling declares no fork();
+  vfork() is a setjmp-based macro that needs _GNU_SOURCE and must be called
+  in the function that runs the child.  kwsysProcessCreate() calls vfork()
+  directly (like the VMS branch).  Detached processes need a double fork and
+  fail with ENOTSUP.
+- DynamicLoader.cxx: WASIX has no <dlfcn.h>; use the existing
+  "no dynamic libs" implementation (OpenLibrary always fails).
+
+--- a/Source/kwsys/ProcessUNIX.c
++++ b/Source/kwsys/ProcessUNIX.c
+@@ -4,6 +4,10 @@
+ /* NOLINTNEXTLINE(bugprone-reserved-identifier) */
+ #  define _XOPEN_SOURCE 600
+ #endif
++#if defined(__wasi__) && !defined(_GNU_SOURCE)
++/* WASIX declares vfork() only with _GNU_SOURCE or _BSD_SOURCE.  */
++#  define _GNU_SOURCE
++#endif
+ #include "kwsysPrivate.h"
+ #include KWSYS_HEADER(Process.h)
+ #include KWSYS_HEADER(System.h)
+@@ -184,8 +188,10 @@
+                                                 int idx);
+ static void kwsysProcessChildErrorExit(int errorPipe);
+ static void kwsysProcessRestoreDefaultSignalHandlers(void);
++#if !defined(__wasi__)
+ static pid_t kwsysProcessFork(kwsysProcess* cp,
+                               kwsysProcessCreateInformation* si);
++#endif
+ static void kwsysProcessKill(pid_t process_id);
+ #if defined(__VMS)
+ static int kwsysProcessSetVMSFeature(char const* name, int value);
+@@ -1716,6 +1722,16 @@
+   char tmp;
+   ssize_t readRes;
+ 
++#if defined(__wasi__)
++  /* WASIX has no fork().  Its vfork() returns in the parent only after
++     the child has called exec or _exit, so the double fork that detaches
++     a child cannot be done.  */
++  if (cp->OptionDetach) {
++    errno = ENOTSUP;
++    return 0;
++  }
++#endif
++
+   /* Create the error reporting pipe.  */
+   if (pipe(si->ErrorPipe) < 0) {
+     return 0;
+@@ -1754,7 +1770,12 @@
+   }
+ 
+ /* Fork off a child process.  */
+-#if defined(__VMS)
++#if defined(__wasi__)
++  /* WASIX has no fork().  Its vfork() is a setjmp-based macro, so it must
++     be called here, in the function that also runs the child code up to
++     execvp() or _exit().  */
++  cp->ForkPIDs[prIndex] = vfork();
++#elif defined(__VMS)
+   /* VMS needs vfork and execvp to be in the same function because
+      they use setjmp/longjmp to run the child startup code in the
+      parent!  TODO: OptionDetach.  Also
+@@ -2456,7 +2477,7 @@
+   _exit(0);
+ }
+ 
+-#if !defined(__VMS)
++#if !defined(__VMS) && !defined(__wasi__)
+ static pid_t kwsysProcessFork(kwsysProcess* cp,
+                               kwsysProcessCreateInformation* si)
+ {
+--- a/Source/kwsys/DynamicLoader.cxx
++++ b/Source/kwsys/DynamicLoader.cxx
+@@ -52,7 +52,7 @@
+ }
+ }
+ 
+-#if !KWSYS_SUPPORTS_SHARED_LIBS
++#if !KWSYS_SUPPORTS_SHARED_LIBS || defined(__wasi__)
+ // Implementation for environments without dynamic libs
+ #  include <string.h> // for strerror()
+ 

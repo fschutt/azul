@@ -1,0 +1,44 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): file(LOCK).
+
+Source/cmFileLockUnix.cxx uses fcntl() record locks (F_SETLK, F_SETLKW,
+F_WRLCK, F_UNLCK), which WASIX does not have.  Under __wasi__ the constants
+get local values and cmFileLock::LockFile() fails with ENOSYS, so file(LOCK)
+reports an error.  No module shipped with CMake uses file(LOCK).
+
+--- a/Source/cmFileLockUnix.cxx
++++ b/Source/cmFileLockUnix.cxx
+@@ -6,6 +6,15 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
++#if defined(__wasi__) && !defined(F_SETLK)
++// WASIX has no POSIX record locks.  LockFile() fails with ENOSYS.
++#  define CM_FILE_LOCK_UNSUPPORTED
++#  define F_SETLK 6
++#  define F_SETLKW 7
++#  define F_WRLCK 1
++#  define F_UNLCK 2
++#endif
++
+ #include "cmFileLock.h"
+ #include "cmSystemTools.h"
+ 
+@@ -66,6 +75,12 @@
+ 
+ int cmFileLock::LockFile(int cmd, int type) const
+ {
++#ifdef CM_FILE_LOCK_UNSUPPORTED
++  static_cast<void>(cmd);
++  static_cast<void>(type);
++  errno = ENOSYS;
++  return -1;
++#else
+   struct ::flock lock;
+   lock.l_start = 0;
+   lock.l_len = 0;                         // lock all bytes
+@@ -73,4 +88,5 @@
+   lock.l_type = static_cast<short>(type); // exclusive lock
+   lock.l_whence = SEEK_SET;
+   return ::fcntl(this->File, cmd, &lock);
++#endif
+ }
