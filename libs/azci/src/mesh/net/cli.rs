@@ -322,7 +322,7 @@ pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
     let result = home.requests_dir().join(format!("{handle}.result"));
     let _ = std::fs::remove_file(&result);
     // the window shows the code of the request and the person pressed the button next to it
-    let code = open_requests(&home).iter().find(|r| text_of(r, "handle") == handle).map(|r| text_of(r, "code")).unwrap_or_default();
+    let code = open_requests(&home).iter().find(|r| text_of(r, "handle") == handle).map(|r| text_of(r, "code").to_string()).unwrap_or_default();
     serve::write_decision(&home, handle, verb, "window", &code)
 }
 
