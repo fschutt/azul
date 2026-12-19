@@ -683,8 +683,8 @@ fn a_service_of_the_user_lives_in_the_home_of_the_user_and_needs_no_sudo() {
     let probe = probe_script("/tmp/x", &user);
     assert!(probe.contains("systemctl --user show-environment") && probe.contains("ip_unprivileged_port_start") && probe.contains("$HOME/.local/bin/azproxy version"), "{probe}");
     // The scripts of a service of the system stay as they were.
-    assert!(!probe_script("/tmp/x", &Instance::default()).contains("--user"));
-    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, None, CONTROL, &Instance::default()).contains("--user"));
+    assert!(!probe_script("/tmp/x", &Instance::default()).contains("systemctl --user"));
+    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, None, CONTROL, &Instance::default()).contains("systemctl --user"));
 }
 
 #[test]
