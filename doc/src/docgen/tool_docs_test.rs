@@ -85,11 +85,15 @@ fn the_docs_of_the_program_name_every_command_and_each_group_is_what_a_person_do
 
 #[test]
 fn the_docs_of_the_program_have_the_commands_of_the_real_outputs_and_no_command_that_is_not_built() {
-    for gone in ["azci workflow", "azci mesh", "azci setup", "azci repos", "azci enable", "azci install git-hook", "azci install mcp", "--os "] {
+    for gone in ["azci workflow", "azci setup", "azci repos", "azci enable", "azci install git-hook", "azci install mcp", "--os "] {
         assert!(!CI_MD.contains(gone), "{gone}");
     }
     assert!(CI_MD.contains("`azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh."));
     assert!(CI_MD.contains("`azci node ls`: List the nodes and their addresses."));
+    // the commands of the network of your own machines, of the forge nodes and of the credits
+    for start in ["- `azci mesh ls`", "- `azci node accept ", "- `azci forge add ", "- `azci credits topup ", "- `azci advise "] {
+        assert!(CI_MD.lines().any(|l| l.starts_with(start)), "no line for {start}");
+    }
 }
 
 #[test]

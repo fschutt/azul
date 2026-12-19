@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="250" viewBox="0 0 860 250" role="img" aria-labelledby="t d">
+<title id="t">How a machine joins a network</title>
+<desc id="d">The new machine asks to join, both screens show the same code and fingerprint, and a person accepts on the machine with the owner key.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="730.0" y1="110" x2="730.0" y2="158" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="738.0" y="138.0" text-anchor="start" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">shows</text>
+<line x1="610" y1="195.0" x2="552" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="581.0" y="188.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">asks</text>
+<line x1="310" y1="195.0" x2="252" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="281.0" y="188.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">compare</text>
+<line x1="130.0" y1="160" x2="130.0" y2="112" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="138.0" y="140.0" text-anchor="start" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">member</text>
+<rect x="10" y="40" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="130.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Machine with owner key</text>
+<text x="130.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azci network create home</text>
+<rect x="610" y="40" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="730.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">New machine</text>
+<text x="730.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azci join home --lan</text>
+<rect x="610" y="160" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="730.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Code and fingerprint</text>
+<text x="730.0" y="209.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">6 digits on its screen</text>
+<rect x="310" y="160" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="430.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Request</text>
+<text x="430.0" y="209.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azci node requests</text>
+<rect x="10" y="160" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="130.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Accept</text>
+<text x="130.0" y="209.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azci node accept NAME CODE</text>
+</svg>

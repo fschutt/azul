@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="250" viewBox="0 0 860 250" role="img" aria-labelledby="t d">
+<title id="t">How a job runs</title>
+<desc id="d">azci run copies the git checkout, the plan picks a machine, the job runs in WebAssembly there, and the logs and files come back.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
+<line x1="160" y1="75.0" x2="208" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="184.0" y="68.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">copy</text>
+<line x1="360" y1="75.0" x2="408" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="560" y1="75.0" x2="608" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="584.0" y="68.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">submit</text>
+<line x1="730.0" y1="110" x2="730.0" y2="158" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="738.0" y="138.0" text-anchor="start" font-family="Georgia, 'Times New Roman', serif" font-size="12" font-style="italic" fill="#66645C">stream</text>
+<line x1="410" y1="195.0" x2="362" y2="195.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="10" y="40" width="150" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="85.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Git checkout</text>
+<text x="85.0" y="89.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">files git tracks</text>
+<rect x="210" y="40" width="150" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="285.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">azci run</text>
+<text x="285.0" y="80.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">abc-defg-hij</text>
+<text x="285.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">job code</text>
+<rect x="410" y="40" width="150" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="485.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Plan</text>
+<text x="485.0" y="89.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">picks a machine</text>
+<rect x="610" y="40" width="240" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="730.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Machine</text>
+<text x="730.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">runs the job in WASM</text>
+<text x="730.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">this one, a node or a forge</text>
+<rect x="410" y="160" width="440" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="630.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Logs and files</text>
+<text x="630.0" y="200.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azci logs  azci files  azci get</text>
+<text x="630.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">--logs-to / --artifacts-to: folder or drive</text>
+<rect x="10" y="160" width="350" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
+<text x="185.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Result</text>
+<text x="185.0" y="200.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azci wait CODE</text>
+<text x="185.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">exit code of the job</text>
+</svg>

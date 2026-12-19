@@ -393,6 +393,8 @@ pub fn write_site(
     }
     docgen::storage_pages::write_assets(project_root, root_dir)?;
     docgen::product_page::write_assets(project_root, root_dir)?;
+    // The flow diagrams of the docs pages (doc/*/flow/*.svg at /docs-flow/<group>/).
+    docgen::docs_flow::write_assets(project_root, root_dir)?;
     // The apps of the demo list: /apps and a page, a releases page and a
     // docs page for each app. The screenshots come from the screenshot
     // job (doc/target/site-screens), and the pages leave the strip out

@@ -12,6 +12,7 @@ pub mod favicon;
 pub mod notify;
 pub mod orb;
 pub mod docs_chrome;
+pub mod docs_flow;
 pub mod donate;
 pub mod dropcap;
 pub mod guide;
