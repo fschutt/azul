@@ -220,12 +220,9 @@ extern "C" fn on_value(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
 extern "C" fn on_apply(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| match s.cond.rule() {
         Ok(rule) => {
+            // the cells take the look at once: that is the answer, no line at the foot says it again
             let area = s.current_area();
             let look = s.cond.look();
-            s.message = t_args(
-                "azsheets-cond-applied",
-                &[("rule", Arg::from(t_text(&rule.describe()))), ("area", Arg::from(a1_area(area)))],
-            );
             run(info, app, s, Command::AddConditional { area, rule, look });
         }
         Err(why) => s.message = l10n::t(why),

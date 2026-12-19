@@ -313,7 +313,6 @@ azsheets-apply = Anwenden
 azsheets-clear-rules = Regeln löschen
 azsheets-cond-rules-sheet = Regeln auf diesem Blatt
 azsheets-cond-none = Noch keine.
-azsheets-cond-applied = { $rule } für { $area }.
 azsheets-border = Rahmen
 azsheets-fill = Ausfüllen
 azsheets-percentage = Prozent
