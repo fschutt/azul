@@ -16,6 +16,7 @@
 pub mod app;
 pub mod appdesc;
 pub mod appdesc_write;
+pub mod browser_check;
 pub mod builds;
 pub mod convert;
 pub mod custody;

@@ -189,7 +189,7 @@ fn the_static_example_of_the_design_is_read() {
     let meta = ok(STATIC_EXAMPLE);
     assert_eq!(meta.site.kind, Kind::Static);
     assert_eq!(meta.site.hosts, ["docs.example.org"]);
-    assert_eq!(meta.package, Package { root: ".".to_string(), exclude: vec!["*.map".to_string()], allow: Vec::new() });
+    assert_eq!(meta.package, Package { root: ".".to_string(), exclude: vec!["*.map".to_string()], allow: Vec::new(), browser_check: true, browser_baseline: None });
     assert_eq!(meta.redirects, [Redirect { from: "/guide/*".to_string(), to: "/docs/*".to_string(), status: 301 }]);
     assert_eq!(meta.headers[0].set, [("X-Content-Type-Options".to_string(), "nosniff".to_string()), ("Referrer-Policy".to_string(), "same-origin".to_string())]);
     assert_eq!(meta.caches.iter().map(|rule| rule.ttl).collect::<Vec<_>>(), [YEAR_SECONDS, 0, 3600]);
@@ -574,4 +574,30 @@ fn the_duration_and_the_rate_have_their_forms() {
     assert_eq!(version_of("0.2.0"), Some((0, 2, 0)));
     assert_eq!(version_of("0.2"), None);
     assert_eq!(version_of("0.2.0.1"), None);
+}
+
+#[test]
+fn the_browser_check_keys_are_read_in_the_folder_and_refused_in_a_built_file() {
+    let on = ok(&site("", "[package]\nroot = \".\"\n"));
+    assert!(on.package.browser_check);
+    assert_eq!(on.package.browser_baseline, None);
+    let off = ok(&site("", "[package]\nbrowser_check = false\nbrowser_baseline = [\"es2020\", \"wasm-simd\"]\n"));
+    assert!(!off.package.browser_check);
+    assert_eq!(off.package.browser_baseline, Some(vec!["es2020".to_string(), "wasm-simd".to_string()]));
+    refused(&site("", "[package]\nbrowser_check = \"no\"\n"), "sdt-toml-type", "browser_check");
+    refused(&site("", "[package]\nbrowser_baseline = [\"webgpu\"]\n"), "sdt-toml-value", "none of es2020");
+    // A built file never holds them: the packager takes them out. A reader of a .sdt refuses them like any unknown key, as an
+    // older reader without the browser check does.
+    let publisher = "9f2c41d8aa07e5b1c3d94f6e20b8a7155d3c9e04b6f1a2c87d5e3b90a41f6c28";
+    let digest = "sha256-7d1a09c2e3b4f5a6c4e8a1f07b2d9e537d1a09c2e3b4f5a6c4e8a1f07b2d9e53";
+    let tail = format!("\n{MARKER}\n[build]\nversion = 3\nbuilt_at = 1797400000\ngenerator = \"azproxy 0.2.0\"\nsite_id = \"4f1c0a9e7b2d4c18a3e65d90b1f7c2aa\"\n\n[sign]\nfile = \"sdt.sig\"\nsuite = 3\npublisher = \"{publisher}\"\n\n[files]\n\"files/index.html\" = \"{digest}\"\n");
+    let built_options = Options { mode: Mode::Built, program_version: "0.2.0".to_string() };
+    let authored = STATIC_EXAMPLE.replace("exclude = [\"*.map\"]\n", "exclude = [\"*.map\"]\nbrowser_check = false\nbrowser_baseline = [\n  \"es2020\",\n]\n");
+    assert!(!ok(&authored).package.browser_check);
+    let error = parse(&format!("{authored}{tail}"), &built_options, &Limits::default()).unwrap_err();
+    assert_eq!(error.code, "sdt-toml-key", "{error}");
+    let stripped = crate::browser_check::strip_author_keys(&authored);
+    assert_eq!(stripped, STATIC_EXAMPLE);
+    let meta = parse(&format!("{stripped}{tail}"), &built_options, &Limits::default()).unwrap();
+    assert!(meta.package.browser_check, "a built file has the default, and the pages already hold the check or not");
 }

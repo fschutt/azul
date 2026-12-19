@@ -14,6 +14,7 @@ use std::{
 use azul_crypto::rng::Rng;
 
 use crate::{
+    browser_check,
     error::{Result, SdtError},
     keys::OwnerKeys,
     limits::{bytes_text, raise_text, Limits},
@@ -224,25 +225,33 @@ struct Made {
     bytes: Vec<u8>,
 }
 
-fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], wanted: &[Variant], warnings: &mut Vec<String>) -> Result<Vec<Made>> {
+fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Changed, wanted: &[Variant], warnings: &mut Vec<String>) -> Result<Vec<Made>> {
     let mut made: Vec<Made> = Vec::new();
     if wanted.is_empty() {
         return Ok(made);
     }
     let mut held: u64 = 0;
     let mut skipped = 0usize;
-    for file in files {
-        if file.len < VARIANT_MIN_BYTES || file.len > VARIANT_MAX_BYTES || !compressible(meta, &file.path) {
+    let mut sources: Vec<(&str, Option<&crate::pack_walk::Walked>, u64)> = files.iter().map(|file| (file.path.as_str(), Some(file), changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64))).collect();
+    if let Some((path, bytes)) = &changed.script {
+        sources.push((path.as_str(), None, bytes.len() as u64));
+    }
+    for (path, walked, len) in sources {
+        if len < VARIANT_MIN_BYTES || len > VARIANT_MAX_BYTES || !compressible(meta, path) {
             continue;
         }
-        let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
+        let bytes = match (changed.page(path), walked) {
+            (Some(bytes), _) => bytes.clone(),
+            (None, Some(file)) => read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?,
+            (None, None) => changed.script.as_ref().map(|(_, bytes)| bytes.clone()).unwrap_or_default(),
+        };
         for variant in wanted {
             let packed = match variant {
                 Variant::Br => brotli_bytes(&bytes)?,
                 Variant::Gzip => gzip_bytes(&bytes)?,
                 Variant::Zstd => continue,
             };
-            if (packed.len() as u64).saturating_mul(100) > file.len.saturating_mul(100 - VARIANT_GAIN_PERCENT) {
+            if (packed.len() as u64).saturating_mul(100) > len.saturating_mul(100 - VARIANT_GAIN_PERCENT) {
                 continue;
             }
             if held.saturating_add(packed.len() as u64) > VARIANT_MEMORY {
@@ -250,13 +259,93 @@ fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], wanted: &[
                 continue;
             }
             held += packed.len() as u64;
-            made.push(Made { name: format!("variants/{}{}", variant.dir(), file.path), bytes: packed });
+            made.push(Made { name: format!("variants/{}{}", variant.dir(), path), bytes: packed });
         }
     }
     if skipped > 0 {
         warnings.push(format!("{skipped} variants are left out: the variants of one file together stay under {} while the file is written", bytes_text(VARIANT_MEMORY)));
     }
     Ok(made)
+}
+
+/// What the packager changes or adds: the pages with the browser check and the script of the check.
+#[derive(Default)]
+struct Changed {
+    pages: Vec<(String, Vec<u8>)>,
+    /// The path in the site and the bytes.
+    script: Option<(String, Vec<u8>)>,
+    /// The hash of the script (`sha256-...`), for the CSP.
+    hash: Option<String>,
+}
+
+impl Changed {
+    fn page(&self, path: &str) -> Option<&Vec<u8>> {
+        self.pages.binary_search_by(|(have, _)| have.as_str().cmp(path)).ok().map(|at| &self.pages[at].1)
+    }
+}
+
+/// The browser check (DESIGN 5.10): the script, and every HTML page with its tag before `</head>`. A page of more than
+/// [`VARIANT_MAX_BYTES`] and a page without a head or a body are left as they are. The script goes in at the top of the site,
+/// unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it into the docroot).
+fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], warnings: &mut Vec<String>) -> Result<Changed> {
+    let Some(names) = meta.package.browser_baseline.as_ref().filter(|names| meta.package.browser_check && !names.is_empty()) else { return Ok(Changed::default()) };
+    let baseline: Vec<&str> = names.iter().map(String::as_str).collect();
+    let script = browser_check::script(&baseline);
+    let name = browser_check::file_name(&script);
+    let path = format!("/{name}");
+    let mut there = false;
+    for file in files.iter().filter(|file| file.path.rsplit('/').next() == Some(name.as_str())) {
+        let same = file.len == script.len() as u64 && read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)? == script.as_bytes();
+        if !same && file.path == path {
+            return Err(SdtError::input("sdt-pack-browser-check", format!("{path} is a file of the site and the name of the browser check: rename the file, or write [package] browser_check = false")));
+        }
+        there |= same;
+    }
+    let tag = browser_check::tag(&script, "/");
+    let mut pages = Vec::new();
+    let mut left = 0usize;
+    for file in files.iter().filter(|file| browser_check::is_page(&file.path)) {
+        if file.len > VARIANT_MAX_BYTES {
+            left += 1;
+            continue;
+        }
+        let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
+        match browser_check::inject(&bytes, &tag) {
+            Some(with) => pages.push((file.path.clone(), with)),
+            None => left += 1,
+        }
+    }
+    if left > 0 {
+        warnings.push(format!("{left} HTML pages have no browser check: they have no </head> or <body>, hold one already or are over {}", bytes_text(VARIANT_MAX_BYTES)));
+    }
+    pages.sort_by(|a, b| a.0.cmp(&b.0));
+    let hash = browser_check::hash_source(&script);
+    if pages.is_empty() && !there {
+        return Ok(Changed::default());
+    }
+    Ok(Changed { pages, script: (!there).then(|| (path, script.into_bytes())), hash: Some(hash) })
+}
+
+/// The `sdt.toml` that goes into the file: without the keys of the browser check, and with the hash of its script in each
+/// Content-Security-Policy that restricts scripts. A policy written with an escape in it is left as it is, with a warning.
+fn built_text(authored: &str, meta: &SiteMeta, changed: &Changed, warnings: &mut Vec<String>) -> String {
+    let mut text = browser_check::strip_author_keys(authored);
+    let Some(hash) = &changed.hash else { return text };
+    for rule in &meta.headers {
+        for (name, value) in &rule.set {
+            if name != "Content-Security-Policy" {
+                continue;
+            }
+            let Some(with) = browser_check::csp_with_hash(value, hash) else { continue };
+            let quoted = format!("\"{value}\"");
+            if value.contains(['"', '\\']) || !text.contains(&quoted) {
+                warnings.push(format!("the Content-Security-Policy of {} is written with an escape: add '{hash}' to its script-src for the browser check", rule.pattern));
+                continue;
+            }
+            text = text.replace(&quoted, &format!("\"{with}\""));
+        }
+    }
+    text
 }
 
 fn normalized_allow(meta: &SiteMeta, request: &Request<'_>) -> Vec<String> {
@@ -338,17 +427,25 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
         return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number sdt.toml carries")));
     }
     let site_id = ledger.site_id(&meta)?;
-    let variants = make_variants(&meta, &found.files, &wanted, &mut warnings)?;
+    let changed = browser_check_of(&meta, &found.files, &mut warnings)?;
+    let built = built_text(&authored, &meta, &changed, &mut warnings);
+    let variants = make_variants(&meta, &found.files, &changed, &wanted, &mut warnings)?;
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
     for (file, plain) in found.files.iter().zip(&plains) {
         let compress = if already_compressed(&file.path) { Compress::Stored } else { Compress::Smallest };
-        inputs.push(FileInput { name: format!("files{}", file.path), content: plain, compress });
+        match changed.page(&file.path) {
+            Some(bytes) => inputs.push(FileInput { name: format!("files{}", file.path), content: bytes, compress }),
+            None => inputs.push(FileInput { name: format!("files{}", file.path), content: plain, compress }),
+        }
+    }
+    if let Some((path, bytes)) = &changed.script {
+        inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
     }
     for variant in &variants {
         inputs.push(FileInput { name: variant.name.clone(), content: &variant.bytes, compress: Compress::Stored });
     }
-    let build = Build { authored: &authored, version, built_at: request.now, until: request.until, generator: request.generator, site_id, program_version: request.program_version };
+    let build = Build { authored: &built, version, built_at: request.now, until: request.until, generator: request.generator, site_id, program_version: request.program_version };
     let part = PartFile::create(request.out, rng)?;
     let (writer, written) = sdtfile::write(BufWriter::new(part), &build, &inputs, owner, limits, rng)?;
     let part = writer.into_inner().map_err(|error| SdtError::io(format!("{} cannot be written: {}", request.out.display(), error.error())))?;
@@ -362,7 +459,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
         kind: meta.site.kind,
         version,
         site_id,
-        files: found.files.len(),
+        files: found.files.len() + usize::from(changed.script.is_some()),
         variants: variants.len(),
         unpacked_bytes: found.total,
         size: written.size,
