@@ -1,0 +1,440 @@
+From cec59b49a23306c4eb5a924bf569d5cde8d00858 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 14:13:18 +0100
+Subject: [PATCH] time: read TZ strings and zoneinfo files in tzset
+
+tzset was a stub, so localtime, mktime and strftime always used UTC and
+ignored TZ. musl's time zone code now runs on WASIX: POSIX TZ strings with
+DST rules, zoneinfo files by name under /usr/share/zoneinfo,
+/share/zoneinfo and /etc/zoneinfo, by an absolute path, and
+/etc/localtime when TZ is unset.
+
+Two choices follow glibc rather than musl, so that programs and their tests
+give what they give on Linux: a TZ without ':', '/' or ',' (EST5EDT) is
+looked up as a zoneinfo file first and read as a POSIX string if there is
+none, and DST without rules follows the US rules (M3.2.0,M11.1.0).
+
+WASIX has no mmap of files, so a zoneinfo file is read into memory (at
+most 1 MiB). Because the buffer has the size of the file, its counts are
+checked against that size before they are followed. The local-time lookup
+before the first transition read index[-1]; it now takes the lowest
+non-DST type, as newer musl does. time.h declares tzname, daylight and
+timezone, which libc already defines.
+
+Test: test/wasix/c_tz_posix_and_zoneinfo.
+---
+ libc-top-half/musl/include/time.h             |   4 -
+ libc-top-half/musl/src/time/__tz.c            | 132 +++++++++++++++---
+ .../c_tz_posix_and_zoneinfo/CMakeLists.txt    |   4 +
+ test/wasix/c_tz_posix_and_zoneinfo/main.c     | 123 ++++++++++++++++
+ test/wasix/c_tz_posix_and_zoneinfo/test.sh    |  15 ++
+ 5 files changed, 253 insertions(+), 25 deletions(-)
+ create mode 100644 test/wasix/c_tz_posix_and_zoneinfo/CMakeLists.txt
+ create mode 100644 test/wasix/c_tz_posix_and_zoneinfo/main.c
+ create mode 100755 test/wasix/c_tz_posix_and_zoneinfo/test.sh
+
+diff --git a/libc-top-half/musl/include/time.h b/libc-top-half/musl/include/time.h
+index a8a4071..fe96f18 100644
+--- a/libc-top-half/musl/include/time.h
++++ b/libc-top-half/musl/include/time.h
+@@ -139,19 +139,15 @@ int timer_gettime (timer_t, struct itimerspec *);
+ int timer_getoverrun (timer_t);
+ #endif
+ 
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no timezone tables */
+ extern char *tzname[2];
+-#endif
+ 
+ #endif
+ 
+ 
+ #if defined(_XOPEN_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
+ char *strptime (const char *__restrict, const char *__restrict, struct tm *__restrict);
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no timezone tables */
+ extern int daylight;
+ extern long timezone;
+-#endif
+ extern int getdate_err;
+ struct tm *getdate (const char *);
+ #endif
+diff --git a/libc-top-half/musl/src/time/__tz.c b/libc-top-half/musl/src/time/__tz.c
+index dff9162..b6dcc79 100644
+--- a/libc-top-half/musl/src/time/__tz.c
++++ b/libc-top-half/musl/src/time/__tz.c
+@@ -7,6 +7,13 @@
+ #include "libc.h"
+ #include "lock.h"
+ #include "fork_impl.h"
++#ifndef __wasilibc_unmodified_upstream // WASI has no mmap of files
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/stat.h>
++/* <string.h> declares index() here, as strings.h is part of it */
++#define index zi_index
++#endif
+ 
+ #define malloc __libc_malloc
+ #define calloc undef
+@@ -28,7 +35,6 @@ const char __utc[] = "UTC";
+ static volatile int lock[1];
+ volatile int *const __timezone_lockptr = lock;
+ 
+-#ifdef __wasilibc_unmodified_upstream // timezone data
+ static int dst_off;
+ static int r0[5], r1[5];
+ 
+@@ -123,6 +129,70 @@ static size_t zi_dotprod(const unsigned char *z, const unsigned char *v, size_t
+ 	return y;
+ }
+ 
++#ifndef __wasilibc_unmodified_upstream // WASI has no mmap of files
++/* A zoneinfo file is read into memory in place of __map_file. A file larger
++ * than TZ_FILE_MAX is not a zoneinfo file, and is taken as none. */
++#define TZ_FILE_MAX (1 << 20)
++
++static const unsigned char *tz_read_file(const char *pathname, size_t *size)
++{
++	struct stat st;
++	unsigned char *buf;
++	size_t got = 0;
++	ssize_t n;
++	int fd = open(pathname, O_RDONLY|O_CLOEXEC);
++	if (fd < 0) return 0;
++	if (fstat(fd, &st) || st.st_size <= 0 || st.st_size > TZ_FILE_MAX
++	    || !(buf = __libc_malloc(st.st_size))) {
++		close(fd);
++		return 0;
++	}
++	while (got < (size_t)st.st_size) {
++		n = read(fd, buf+got, st.st_size-got);
++		if (n <= 0) break;
++		got += n;
++	}
++	close(fd);
++	if (got != (size_t)st.st_size) {
++		__libc_free(buf);
++		return 0;
++	}
++	*size = got;
++	return buf;
++}
++
++#define __map_file(pathname, size) tz_read_file(pathname, size)
++#define __munmap(map, size) __libc_free(map)
++
++/* The counts of a zoneinfo file must fit in its size before the code below
++ * follows them: the file is in a buffer of its size, not in mapped pages.
++ * Each type's name starts inside the names, which end with a NUL, each
++ * transition names a type, and a file that ends with a newline has a second
++ * one before it (the start of the footer). */
++static int tz_fits(const unsigned char *z, size_t size)
++{
++	uint64_t at = 44, timecnt, typecnt, charcnt, i;
++	int scale = 2;
++	if (z[4] != '1') {
++		at += (uint64_t)zi_read32(z+20) + zi_read32(z+24) + 8*(uint64_t)zi_read32(z+28)
++			+ 5*(uint64_t)zi_read32(z+32) + 6*(uint64_t)zi_read32(z+36) + zi_read32(z+40) + 44;
++		scale = 3;
++		if (at > size) return 0;
++	}
++	timecnt = zi_read32(z+at-12);
++	typecnt = zi_read32(z+at-8);
++	charcnt = zi_read32(z+at-4);
++	if (!typecnt || !charcnt || at + (timecnt<<scale) + timecnt + 6*typecnt + charcnt > size) return 0;
++	for (i=0; i<timecnt; i++)
++		if (z[at + (timecnt<<scale) + i] >= typecnt) return 0;
++	for (i=0; i<typecnt; i++)
++		if (z[at + (timecnt<<scale) + timecnt + 6*i + 5] >= charcnt) return 0;
++	if (z[at + (timecnt<<scale) + timecnt + 6*typecnt + charcnt - 1]) return 0;
++	if (z[size-1] == '\n' && !memchr(z, '\n', size-1)) return 0;
++	return 1;
++}
++#endif
++
+ static void do_tzset()
+ {
+ 	char buf[NAME_MAX+25], *pathname=buf+24;
+@@ -158,10 +228,19 @@ static void do_tzset()
+ 	/* Non-suid can use an absolute tzfile pathname or a relative
+ 	 * pathame beginning with "."; in secure mode, only the
+ 	 * standard path will be searched. */
++#ifdef __wasilibc_unmodified_upstream // a bare name is also a zoneinfo file
+ 	if (*s == ':' || ((p=strchr(s, '/')) && !memchr(s, ',', p-s))) {
++#else
++	/* As in glibc, a TZ without ':', '/' or ',' (EST5EDT, UTC) is looked up
++	 * as a zoneinfo file first and read as a POSIX string if there is none. */
++	int bare = *s != ':' && !strchr(s, '/') && !strchr(s, ',');
++	if (bare || *s == ':' || ((p=strchr(s, '/')) && !memchr(s, ',', p-s))) {
++#endif
+ 		if (*s == ':') s++;
+ 		if (*s == '/' || *s == '.') {
++#ifdef __wasilibc_unmodified_upstream // WASI has no secure mode
+ 			if (!libc.secure || !strcmp(s, "/etc/localtime"))
++#endif
+ 				map = __map_file(s, &map_size);
+ 		} else {
+ 			size_t l = strlen(s);
+@@ -175,9 +254,17 @@ static void do_tzset()
+ 				}
+ 			}
+ 		}
++#ifdef __wasilibc_unmodified_upstream // a bare name is also a zoneinfo file
+ 		if (!map) s = __utc;
++#else
++		if (!map && !bare) s = __utc;
++#endif
+ 	}
++#ifdef __wasilibc_unmodified_upstream // the file is in memory: its counts must fit in it
+ 	if (map && (map_size < 44 || memcmp(map, "TZif", 4))) {
++#else
++	if (map && (map_size < 44 || memcmp(map, "TZif", 4) || !tz_fits(map, map_size))) {
++#endif
+ 		__munmap((void *)map, map_size);
+ 		map = 0;
+ 		s = __utc;
+@@ -242,6 +329,14 @@ static void do_tzset()
+ 		dst_off = __timezone;
+ 	}
+ 
++#ifndef __wasilibc_unmodified_upstream // DST without rules
++	/* As in glibc, DST without rules (EST5EDT) follows the US rules. */
++	if (__daylight && *s != ',') {
++		static const int us0[5] = { 'M', 3, 2, 0, 7200 }, us1[5] = { 'M', 11, 1, 0, 7200 };
++		memcpy(r0, us0, sizeof us0);
++		memcpy(r1, us1, sizeof us1);
++	}
++#endif
+ 	if (*s == ',') s++, getrule(&s, r0);
+ 	if (*s == ',') s++, getrule(&s, r1);
+ }
+@@ -285,7 +380,18 @@ static size_t scan_trans(long long t, int local, size_t *alt)
+ 		x = zi_read32(trans + (a<<scale));
+ 		if (scale == 3) x = x<<32 | zi_read32(trans + (a<<scale) + 4);
+ 		else x = (int32_t)x;
++#ifdef __wasilibc_unmodified_upstream // index[a-1] is before the table when a is 0
+ 		if (local) off = (int32_t)zi_read32(types + 6 * index[a-1]);
++#else
++		/* the offset of the lowest non-DST type, or of type 0 if none, as
++		 * newer musl does */
++		if (local) {
++			size_t j = 0, k;
++			for (k=abbrevs-types; k; k-=6)
++				if (!types[k-6+4]) j = k-6;
++			off = (int32_t)zi_read32(types + j);
++		}
++#endif
+ 		if (t - off < (int64_t)x) {
+ 			for (a=0; a<(abbrevs-types)/6; a++) {
+ 				if (types[6*a+4] != types[4]) break;
+@@ -353,7 +459,11 @@ static long long rule_to_secs(const int *rule, int year)
+  * enables a caller to efficiently adjust for the case where an explicit
+  * DST specification mismatches what would be in effect at the time. */
+ 
++#ifdef __wasilibc_unmodified_upstream // type of __tm_gmtoff
+ void __secs_to_zone(long long t, int local, int *isdst, long *offset, long *oppoff, const char **zonename)
++#else
++void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
++#endif
+ {
+ 	LOCK(lock);
+ 
+@@ -415,36 +525,16 @@ static void __tzset()
+ 	UNLOCK(lock);
+ }
+ 
+-weak_alias(__tzset, tzset);
+-#else
+-static void __tzset()
+-{
+-	LOCK(lock);
+-	UNLOCK(lock);
+-}
+-
+ weak_alias(__tzset, tzset);
+ 
+-void __secs_to_zone(long long t, int local, int *isdst, int *offset, long *oppoff, const char **zonename)
+-{
+-	// Minimalist implementation for now.
+-	*isdst = 0;
+-	*offset = 0;
+-	*oppoff = 0;
+-	*zonename = __utc;
+-}
+-#endif
+-
+ const char *__tm_to_tzname(const struct tm *tm)
+ {
+ 	const void *p = tm->__tm_zone;
+-#ifdef __wasilibc_unmodified_upstream // timezone data
+ 	LOCK(lock);
+ 	do_tzset();
+ 	if (p != __utc && p != __tzname[0] && p != __tzname[1] &&
+ 	    (!zi || (uintptr_t)p-(uintptr_t)abbrevs >= abbrevs_end - abbrevs))
+ 		p = "";
+ 	UNLOCK(lock);
+-#endif
+ 	return p;
+ }
+diff --git a/test/wasix/c_tz_posix_and_zoneinfo/CMakeLists.txt b/test/wasix/c_tz_posix_and_zoneinfo/CMakeLists.txt
+new file mode 100644
+index 0000000..2a6904e
+--- /dev/null
++++ b/test/wasix/c_tz_posix_and_zoneinfo/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_tz_posix_and_zoneinfo)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_tz_posix_and_zoneinfo/main.c b/test/wasix/c_tz_posix_and_zoneinfo/main.c
+new file mode 100644
+index 0000000..d003ec8
+--- /dev/null
++++ b/test/wasix/c_tz_posix_and_zoneinfo/main.c
+@@ -0,0 +1,123 @@
++// localtime, mktime and strftime follow TZ: a POSIX TZ string with or
++// without DST rules (without them, the US rules, as in glibc), a zoneinfo
++// file found under /usr/share/zoneinfo by a path or a bare name, and a
++// zoneinfo file named by an absolute path. Without TZ and /etc/localtime the
++// time is UTC.
++#define _GNU_SOURCE
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++
++static int failures;
++
++// check <TZ or NULL> <time> <hour> <isdst> <offset> <zone name>
++static void check(const char *tz, time_t t, int hour, int isdst, long offset, const char *zone)
++{
++    struct tm tm;
++    char name[16];
++    if (tz) setenv("TZ", tz, 1); else unsetenv("TZ");
++    tzset();
++    if (!localtime_r(&t, &tm)) {
++        printf("TZ=%s: localtime_r failed\n", tz ? tz : "(unset)");
++        failures++;
++        return;
++    }
++    strftime(name, sizeof name, "%Z", &tm);
++    if (tm.tm_hour != hour || tm.tm_isdst != isdst || tm.tm_gmtoff != offset || strcmp(name, zone)) {
++        printf("TZ=%s at %lld: hour %d isdst %d offset %ld zone %s, want %d %d %ld %s\n", tz ? tz : "(unset)",
++               (long long)t, tm.tm_hour, tm.tm_isdst, (long)tm.tm_gmtoff, name, hour, isdst, offset, zone);
++        failures++;
++        return;
++    }
++    tm.tm_isdst = -1;
++    if (mktime(&tm) != t) {
++        printf("TZ=%s: mktime does not give %lld back\n", tz ? tz : "(unset)", (long long)t);
++        failures++;
++    }
++}
++
++static unsigned char *put32(unsigned char *p, uint32_t x)
++{
++    p[0] = x >> 24; p[1] = x >> 16; p[2] = x >> 8; p[3] = x;
++    return p + 4;
++}
++
++static unsigned char *header(unsigned char *p, uint32_t timecnt, uint32_t typecnt, uint32_t charcnt)
++{
++    memcpy(p, "TZif2", 5);
++    memset(p + 5, 0, 15);
++    p += 20;
++    p = put32(p, 0); // isutcnt
++    p = put32(p, 0); // isstdcnt
++    p = put32(p, 0); // leapcnt
++    p = put32(p, timecnt);
++    p = put32(p, typecnt);
++    return put32(p, charcnt);
++}
++
++// A version 2 zoneinfo file: AAA (+1h) until 2026-01-01, BBB (+2h) until
++// 2030-01-01, then AAA by the footer. The version 1 block is empty.
++static int write_zone(const char *path)
++{
++    unsigned char buf[256], *p = buf;
++    p = header(p, 0, 0, 0);
++    p = header(p, 2, 2, 8);
++    p = put32(p, 0); p = put32(p, 1767225600); // 2026-01-01T00:00Z
++    p = put32(p, 0); p = put32(p, 1893456000); // 2030-01-01T00:00Z
++    *p++ = 1; *p++ = 0;                        // the type of each
++    p = put32(p, 3600); *p++ = 0; *p++ = 0;    // type 0: AAA
++    p = put32(p, 7200); *p++ = 0; *p++ = 4;    // type 1: BBB
++    memcpy(p, "AAA\0BBB\0", 8); p += 8;
++    memcpy(p, "\nAAA-1\n", 7); p += 7;
++    FILE *f = fopen(path, "wb");
++    if (!f || fwrite(buf, 1, p - buf, f) != (size_t)(p - buf) || fclose(f)) {
++        printf("cannot write %s\n", path);
++        return 1;
++    }
++    return 0;
++}
++
++int main(void)
++{
++    // no TZ and no /etc/localtime: UTC
++    check(NULL, 1768478400, 12, 0, 0, "UTC");
++
++    // a POSIX TZ string: US Eastern with its DST rules
++    const char *est = "EST5EDT,M3.2.0,M11.1.0";
++    check(est, 1768478400, 7, 0, -18000, "EST"); // 2026-01-15T12:00Z
++    check(est, 1784116800, 8, 1, -14400, "EDT"); // 2026-07-15T12:00Z
++    if (timezone != 18000 || daylight != 1 || strcmp(tzname[0], "EST") || strcmp(tzname[1], "EDT")) {
++        printf("timezone %ld daylight %d tzname %s %s\n", timezone, daylight, tzname[0], tzname[1]);
++        failures++;
++    }
++    check("<+0530>-5:30", 1768478400, 17, 0, 19800, "+0530");
++
++    // DST without rules follows the US rules, as in glibc
++    check("EST5EDT", 1768478400, 7, 0, -18000, "EST");
++    check("EST5EDT", 1784116800, 8, 1, -14400, "EDT");
++
++    // a zoneinfo file by name, under /usr/share/zoneinfo
++    mkdir("/usr/share/zoneinfo/Test", 0755);
++    if (write_zone("/usr/share/zoneinfo/Test/Zone") || write_zone("/usr/share/zoneinfo/TestZone") || write_zone("/work/zone"))
++        return 1;
++    check("Test/Zone", 1748779200, 13, 0, 3600, "AAA"); // 2025-06-01, before the first transition
++    check("Test/Zone", 1780315200, 14, 0, 7200, "BBB"); // 2026-06-01, from the table
++    check("Test/Zone", 1938081600, 13, 0, 3600, "AAA"); // 2031-06-01, from the footer
++
++    // a bare name is a zoneinfo file first, as in glibc
++    check("TestZone", 1780315200, 14, 0, 7200, "BBB");
++
++    // a zoneinfo file by an absolute path, then back to a POSIX string
++    check(":/work/zone", 1780315200, 14, 0, 7200, "BBB");
++    check(est, 1784116800, 8, 1, -14400, "EDT");
++
++    // a missing zoneinfo file is UTC
++    check("Test/Missing", 1768478400, 12, 0, 0, "UTC");
++
++    if (failures) return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_tz_posix_and_zoneinfo/test.sh b/test/wasix/c_tz_posix_and_zoneinfo/test.sh
+new file mode 100755
+index 0000000..09f92a0
+--- /dev/null
++++ b/test/wasix/c_tz_posix_and_zoneinfo/test.sh
+@@ -0,0 +1,15 @@
++#!/usr/bin/env bash
++
++# The program writes its zoneinfo files into the folder mounted at
++# /usr/share/zoneinfo and into /work, then reads them back through TZ.
++dir=$(mktemp -d)
++mkdir -p "$dir/zoneinfo" "$dir/work"
++wasmer run --volume "$dir/zoneinfo:/usr/share/zoneinfo" --volume "$dir/work:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_tz_posix_and_zoneinfo test passed"
+-- 
+2.39.5 (Apple Git-154)
+
