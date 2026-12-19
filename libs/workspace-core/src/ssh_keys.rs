@@ -19,7 +19,9 @@ use base64::{
     Engine as _,
 };
 use azul_crypto::{
-    compat::ed25519_generate,
+    compat::{ed25519_generate, ssh_mldsa44_ed25519_generate, ssh_sig_name, ssh_sig_suite},
+    ids::SuiteId,
+    registry::{SUITE_COMPAT_SSH_ED25519, SUITE_COMPAT_SSH_MLDSA44_ED25519},
     hash::{hash, sha384, HashAlg},
     rng::{OsRng, Rng},
 };
@@ -139,35 +141,62 @@ fn push_string(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// Makes an Ed25519 key pair in the OpenSSH format, without a passphrase.
+/// Makes an Ed25519 key pair in the OpenSSH format, without a passphrase: the key a provider's page
+/// takes, and the one a server that is older than OpenSSH 10.6 signs in with.
 ///
 /// # Errors
 ///
 /// `azworkspace-ssh-random-failed` when the system has no random numbers.
 pub fn generate(comment: &str) -> Outcome<KeyPair> {
+    generate_as(comment, SUITE_COMPAT_SSH_ED25519)
+}
+
+/// Makes a key pair of the SSH key type of `suite` (a row of [`azul_crypto::compat::SSH_SIG`]) in the
+/// OpenSSH format, without a passphrase. No call names an algorithm: the suite does.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-random-failed` when the system has no random numbers,
+/// `azworkspace-ssh-key-type-unknown` for a suite that is no SSH key type of this build.
+pub fn generate_as(comment: &str, suite: SuiteId) -> Outcome<KeyPair> {
     let random = || Words::new("azworkspace-ssh-random-failed");
-    // the key pair itself is fixed by the SSH protocol (Ed25519); azlin-crypto makes it
+    let unknown = || Words::new("azworkspace-ssh-key-type-unknown").arg("suite", suite.0);
+    let name = ssh_sig_name(suite).ok_or_else(unknown)?;
     let mut rng = OsRng;
-    let pair = ed25519_generate(&mut rng).map_err(|_| random())?;
-    let seed = pair.seed();
-    let public = pair.public();
+    // the public key and the private key as the type's own fields hold them
+    let (public, secret): (Vec<u8>, Zeroizing<Vec<u8>>) = if suite == SUITE_COMPAT_SSH_ED25519 {
+        let pair = ed25519_generate(&mut rng).map_err(|_| random())?;
+        let public = pair.public();
+        let mut secret = Zeroizing::new(Vec::with_capacity(64));
+        secret.extend_from_slice(pair.seed().as_slice());
+        secret.extend_from_slice(&public);
+        (public.to_vec(), secret)
+    } else if suite == SUITE_COMPAT_SSH_MLDSA44_ED25519 {
+        let (seeds, public) = ssh_mldsa44_ed25519_generate(&mut rng).map_err(|_| random())?;
+        (public, Zeroizing::new(seeds.to_vec()))
+    } else {
+        return Err(unknown());
+    };
     let mut check = [0u8; 4];
     rng.fill(&mut check).map_err(|_| random())?;
+    Ok(openssh_pair(name.as_bytes(), &public, &secret, comment, check))
+}
 
+/// The OpenSSH text of a key pair without a passphrase (`openssh-key-v1`, cipher `none`), the public
+/// line and the fingerprint. `secret` is the private field of the type; `check` the two check words.
+fn openssh_pair(name: &[u8], public: &[u8], secret: &[u8], comment: &str, check: [u8; 4]) -> KeyPair {
+    let comment = comment.trim();
     let mut blob = Vec::new();
-    push_string(&mut blob, b"ssh-ed25519");
-    push_string(&mut blob, &public);
+    push_string(&mut blob, name);
+    push_string(&mut blob, public);
 
     let mut private = Zeroizing::new(Vec::new());
     private.extend_from_slice(&check);
     private.extend_from_slice(&check);
-    push_string(&mut private, b"ssh-ed25519");
-    push_string(&mut private, &public);
-    let mut secret = Zeroizing::new([0u8; 64]);
-    secret[..32].copy_from_slice(seed.as_slice());
-    secret[32..].copy_from_slice(&public);
-    push_string(&mut private, secret.as_slice());
-    push_string(&mut private, comment.trim().as_bytes());
+    push_string(&mut private, name);
+    push_string(&mut private, public);
+    push_string(&mut private, secret);
+    push_string(&mut private, comment.as_bytes());
     // padded to the cipher's block size (8 for "none") with 1, 2, 3 ...
     let missing = (8 - private.len() % 8) % 8;
     private.extend((1u8..).take(missing));
@@ -187,13 +216,43 @@ pub fn generate(comment: &str) -> Outcome<KeyPair> {
         pem.push('\n');
     }
     pem.push_str("-----END OPENSSH PRIVATE KEY-----\n");
-    let comment = comment.trim();
-    let line = if comment.is_empty() {
-        format!("ssh-ed25519 {}", STANDARD.encode(&blob))
+    let name = String::from_utf8_lossy(name);
+    let line = if comment.is_empty() { format!("{name} {}", STANDARD.encode(&blob)) } else { format!("{name} {} {comment}", STANDARD.encode(&blob)) };
+    KeyPair { private_pem: pem, public_line: line, fingerprint: fingerprint(&blob) }
+}
+
+/// Whether the OpenSSH version a server named (`OpenSSH_10.6p1`, as `sshd -V` or the banner says it)
+/// takes the hybrid `ssh-mldsa44-ed25519` key: 10.6 or newer. An unknown text is no.
+#[must_use]
+pub fn openssh_takes_hybrid(version: &str) -> bool {
+    openssh_version(version).is_some_and(|v| v >= (10, 6))
+}
+
+/// The major and minor number of an OpenSSH version text (`OpenSSH_9.6p1 Ubuntu-3ubuntu13`).
+#[must_use]
+pub fn openssh_version(version: &str) -> Option<(u32, u32)> {
+    let rest = &version[version.find("OpenSSH_")? + "OpenSSH_".len()..];
+    let mut numbers = rest.split(|c: char| !c.is_ascii_digit());
+    let major = numbers.next()?.parse().ok()?;
+    let minor = numbers.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
+/// The suite of the strongest key type a server takes: the hybrid for OpenSSH 10.6 and newer,
+/// Ed25519 for every other server (and for a server whose version is unknown).
+#[must_use]
+pub fn strongest_for(openssh: &str) -> SuiteId {
+    if openssh_takes_hybrid(openssh) {
+        SUITE_COMPAT_SSH_MLDSA44_ED25519
     } else {
-        format!("ssh-ed25519 {} {comment}", STANDARD.encode(&blob))
-    };
-    Ok(KeyPair { private_pem: pem, public_line: line, fingerprint: fingerprint(&blob) })
+        SUITE_COMPAT_SSH_ED25519
+    }
+}
+
+/// Whether a key of this algorithm (an OpenSSH type name) has a post-quantum part.
+#[must_use]
+pub fn is_post_quantum(algorithm: &str) -> bool {
+    ssh_sig_suite(algorithm).and_then(|suite| azul_crypto::registry::suite(suite).ok()).is_some_and(|suite| suite.sig_post_quantum())
 }
 
 /// Reads length-prefixed parts of the OpenSSH key format.
@@ -353,7 +412,7 @@ pub fn generate_and_store(keys_dir: &Path, label: &str) -> Outcome<KeyRef> {
     Ok(KeyRef {
         label,
         path: path.to_string_lossy().into_owned(),
-        algorithm: "ssh-ed25519".to_string(),
+        algorithm: key_type(&pair.public_line),
         key_id: blob_of_line(&pair.public_line).ok().map(|blob| key_id(&blob)),
         public_line: Some(pair.public_line),
         fingerprint: Some(pair.fingerprint),
@@ -361,22 +420,31 @@ pub fn generate_and_store(keys_dir: &Path, label: &str) -> Outcome<KeyRef> {
     })
 }
 
-/// Makes a key pair and keeps the private key in the key store, in no file. The public half is in
-/// the returned [`KeyRef`] (the user puts it on the server).
+/// Makes an Ed25519 key pair and keeps the private key in the key store, in no file. The public half
+/// is in the returned [`KeyRef`] (the user puts it on the server).
 ///
 /// # Errors
 ///
 /// No random numbers, or the key store refuses (`azworkspace-key-store-failed`).
 pub fn generate_in_store(store: &dyn KeyStore, label: &str) -> Outcome<KeyRef> {
+    generate_in_store_as(store, label, SUITE_COMPAT_SSH_ED25519)
+}
+
+/// Makes a key pair of the type of `suite` and keeps the private key in the key store, in no file.
+///
+/// # Errors
+///
+/// As [`generate_as`], or the key store refuses (`azworkspace-key-store-failed`).
+pub fn generate_in_store_as(store: &dyn KeyStore, label: &str, suite: SuiteId) -> Outcome<KeyRef> {
     let label = clean_label(label);
-    let pair = generate("azlin-workspace")?;
+    let pair = generate_as("azlin-workspace", suite)?;
     let KeyPair { private_pem, public_line, fingerprint } = pair;
     let private = Secret::from_string(private_pem);
     let id = blob_of_line(&public_line).ok().map(|blob| key_id(&blob));
     let key = KeyRef {
         label,
         path: String::new(),
-        algorithm: "ssh-ed25519".to_string(),
+        algorithm: key_type(&public_line),
         key_id: id,
         public_line: Some(public_line),
         fingerprint: Some(fingerprint),
@@ -384,6 +452,11 @@ pub fn generate_in_store(store: &dyn KeyStore, label: &str) -> Outcome<KeyRef> {
     };
     store.put(&key.store_name().unwrap_or_default(), &private)?;
     Ok(key)
+}
+
+/// The type name at the start of a public line (`ssh-ed25519 AAAA... comment`).
+fn key_type(line: &str) -> String {
+    line.split_whitespace().next().unwrap_or_default().to_string()
 }
 
 /// A key as the user gives it.

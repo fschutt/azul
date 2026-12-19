@@ -166,6 +166,8 @@ pub mod signer_client;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;
+pub mod ssh_audit;
+pub mod ssh_upgrade;
 #[cfg(feature = "russh")]
 pub mod ssh_russh;
 pub mod stalwart_flow;
@@ -231,6 +233,8 @@ mod ssh_keys_memory_tests;
 mod ssh_russh_tests;
 #[cfg(test)]
 mod ssh_keys_tests;
+#[cfg(test)]
+mod ssh_keys_pq_test;
 #[cfg(test)]
 mod ssh_tests;
 #[cfg(test)]
