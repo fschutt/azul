@@ -392,6 +392,37 @@ pub fn search_glyph() -> Dom {
         .with_child(Dom::create_icon(AzString::from("search")).with_css("font-size: 18px; color: system:secondary-text;"))
 }
 
+/// The width of the search field at the right end of a toolbar, in px.
+pub const TOOLBAR_SEARCH_PX: u32 = 280;
+
+/// The style of the box around a toolbar search: a fixed width at the right end of the row on a desktop, the width of its row on a phone.
+#[must_use]
+pub(crate) fn toolbar_search_css(phone: bool) -> String {
+    let width = if phone {
+        "flex-grow: 1; min-width: 0px;".to_string()
+    } else {
+        format!("flex-grow: 0; flex-shrink: 0; width: {TOOLBAR_SEARCH_PX}px; margin-left: auto;")
+    };
+    format!("display: flex; flex-direction: row; align-items: center; {width}")
+}
+
+/// The search field of an app that has no band: the kit's search line at a fixed width, for the right end of the top toolbar. On a phone
+/// it takes the width of its row.
+#[must_use]
+pub fn toolbar_search(
+    id: &str,
+    text: &str,
+    placeholder: &str,
+    name: &str,
+    on_text: (RefAny, TextInputOnTextInputCallbackType),
+    on_key: (RefAny, TextInputOnVirtualKeyDownCallbackType),
+    phone: bool,
+) -> Dom {
+    Dom::create_div()
+        .with_css(toolbar_search_css(phone))
+        .with_child(search_line(id, text, placeholder, name, on_text, on_key))
+}
+
 /// A small line of words that says where the person is (the page of a document, the slide of a deck, the address of a selection): the
 /// accent color, the small size of the edit line, no box and no pencil. It is text, not a field.
 #[must_use]

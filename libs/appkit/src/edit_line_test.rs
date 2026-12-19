@@ -172,6 +172,18 @@ fn the_pencil_of_a_line_is_named_for_the_line_it_is_for() {
 }
 
 #[test]
+fn the_toolbar_search_is_280_px_wide_on_a_desktop_and_as_wide_as_its_row_on_a_phone() {
+    let desktop = toolbar_search_css(false);
+    assert!(desktop.contains("width: 280px;"), "{desktop}");
+    assert!(desktop.contains("margin-left: auto;") && desktop.contains("flex-grow: 0;"), "it stands at the right end: {desktop}");
+    assert!(desktop.contains(&format!("width: {TOOLBAR_SEARCH_PX}px;")), "{desktop}");
+    let phone = toolbar_search_css(true);
+    assert!(phone.contains("flex-grow: 1;") && phone.contains("min-width: 0px;"), "{phone}");
+    let fixed = phone.split(';').map(str::trim).any(|declaration| declaration.starts_with("width:"));
+    assert!(!fixed, "a phone's search has no width of its own: {phone}");
+}
+
+#[test]
 fn a_swatch_of_a_set_declares_whether_it_is_the_chosen_one() {
     let chosen = plain_toggle("", AzString::from("Colors 2"), Some(true), RefAny::new(0u8), noop, Vec::new());
     let other = plain_toggle("", AzString::from("Colors 3"), Some(false), RefAny::new(0u8), noop, Vec::new());
