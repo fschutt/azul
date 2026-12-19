@@ -91,13 +91,11 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
     Failure::new(exit::FAILED, code, format!("{step}: {why}"))
 }
 
-/// The lines of a script that set `SUDO`, what the steps outside the folder of the proxy run through (the unit, the program, the
-/// settings, the user), and `AS`, what every step inside the folder runs through: the user the proxy runs as, so that a link that
-/// the service user made in its own folder leads to no place that the service user could not reach already; then the folder `/`, so that
-/// no step starts in a folder that the service user cannot enter.
+/// The lines of a script that set `SUDO` and `AS` for a service of the system that runs as `user` (see
+/// [`crate::unit::system_privilege`]; a script for a proxy reads them from [`crate::unit::Instance::privilege`]).
 #[must_use]
 pub fn privilege_line(user: &str) -> String {
-    format!("if [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\ncd /\n")
+    crate::unit::system_privilege(user)
 }
 
 /// The shell functions for what a script does inside the folder of the proxy (`ROOT`); each runs as `AS`.

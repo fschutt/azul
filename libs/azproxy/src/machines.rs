@@ -141,7 +141,7 @@ mod remote_part {
         home::{split_login, Home},
         install::{self, InstallArgs, Installed},
         remote::{pick, Remote, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        unit::{Instance, Mode, BINARY_PATH},
     };
 
     /// How far `remove` goes.
@@ -234,6 +234,9 @@ mod remote_part {
     #[must_use]
     pub fn remove_script(instance: &Instance, uninstall: bool) -> String {
         let (service, user, root, config) = (instance.service(), instance.user(), instance.root(), instance.config_path());
+        if instance.mode() == Mode::User {
+            return remove_user_script(instance, uninstall);
+        }
         let mut script = format!(
             "set -u\n\
              if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n\
@@ -256,6 +259,37 @@ mod remote_part {
             ));
         }
         script
+    }
+
+    /// [`remove_script`] for a service of the user: the same steps with `systemctl --user` and the folders in the home of the user,
+    /// and no user to delete.
+    fn remove_user_script(instance: &Instance, uninstall: bool) -> String {
+        let (service, root, config, config_dir, unit, binary) = (instance.service(), instance.root(), instance.config_path(), instance.config_dir(), instance.unit_path(), instance.binary());
+        let mut script = format!(
+            "set -u\n{privilege}\
+             if systemctl --user cat {service} >/dev/null 2>&1; then\n\
+               if systemctl --user disable --now {service} >/dev/null 2>&1; then echo 'SERVICE=stopped'; else echo 'AZ-ERROR=stop' >&2; exit 42; fi\n\
+             else\n\
+               echo 'SERVICE=none'\n\
+             fi\n",
+            privilege = instance.privilege()
+        );
+        if uninstall {
+            script.push_str(&format!(
+                "rm -f \"{unit}\"\n\
+                 systemctl --user daemon-reload >/dev/null 2>&1 || true\n\
+                 rm -f \"{config}\"\n\
+                 rmdir \"{config_dir}\" >/dev/null 2>&1 || true\n\
+                 case \"{root}\" in \"$HOME\"/.local/share/azproxy|\"$HOME\"/.local/share/azproxy-[a-z]*) rm -rf -- \"{root}\";; esac\n\
+                 if ls \"$HOME\"/.config/systemd/user/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else rm -f \"{binary}\"; echo 'PROGRAM=removed'; fi\n"
+            ));
+        }
+        script
+    }
+
+    /// A path of the server as a person reads it: `~` for the home of the user.
+    fn shown(path: &str) -> String {
+        path.replace("$HOME", "~")
     }
 
     /// Stops the service of the proxy `name` on its server and takes it out of the list of this computer. With [`How::Forget`]
@@ -291,10 +325,15 @@ mod remote_part {
         };
         let moved = home.retire_record(name, now)?;
         let uninstalled = how == How::Uninstall;
+        let program = shown(&instance.binary());
         let left_on_server = if uninstalled {
-            if program_kept { vec![format!("the program {BINARY_PATH} (another proxy of this server uses it)")] } else { Vec::new() }
+            if program_kept { vec![format!("the program {program} (another proxy of this server uses it)")] } else { Vec::new() }
         } else {
-            vec![format!("the user {}", instance.user()), format!("the folder {} (its keys and pages)", instance.root()), format!("the settings {}", instance.config_path()), format!("the program {BINARY_PATH}")]
+            let mut left = vec![format!("the folder {} (its keys and pages)", shown(&instance.root())), format!("the settings {}", shown(&instance.config_path())), format!("the program {program}")];
+            if instance.mode() == Mode::System {
+                left.insert(0, format!("the user {}", instance.user()));
+            }
+            left
         };
         Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled })
     }

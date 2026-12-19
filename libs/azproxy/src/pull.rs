@@ -390,7 +390,7 @@ pub(crate) mod remote_link {
     use crate::{
         home::{split_login, Home},
         remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        unit::Instance,
     };
 
     /// The script that sets (or, with no link, takes away) the control link of the proxy of the instance `instance`, as the
@@ -398,17 +398,18 @@ pub(crate) mod remote_link {
     #[must_use]
     pub fn link_script(instance: &Instance, link: Option<&str>) -> String {
         let what = link.map_or_else(|| "--remove".to_string(), sh_quote);
-        let (root, user) = (instance.root(), instance.user());
         format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then AS='runuser -u {user} --'; else AS='sudo -n -u {user}'; fi\n\
-             ROOT={root}\nBIN={BINARY_PATH}\n\
+            "set -eu\n{as_line}\
+             ROOT={root}\nBIN={binary}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
              OUT=$($AS \"$BIN\" control-link {what} --root \"$ROOT\" </dev/null 2>&1) || RC=$?\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo 'AZ-STATE=changed'\n",
-            root = sh_quote(&root),
+            root = instance.root_word(),
+            as_line = instance.as_line(),
+            binary = instance.binary(),
         )
     }
 

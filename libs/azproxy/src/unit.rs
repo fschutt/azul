@@ -24,17 +24,69 @@ pub static USER: &str = "azproxy";
 /// What an instance name must be, in words: the sentence for a name that is not one.
 pub static INSTANCE_RULE: &str = "an instance name is from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
 
+/// How a proxy is installed on its server: a service of the system, or a service of the user that signs in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// A service of the system with a user of its own (`install` needs root or `sudo` without a password).
+    #[default]
+    System,
+    /// A service of the user that signs in (`systemctl --user`), with every file in the home of that user. It needs no
+    /// `sudo`; it listens on ports from 1024 up unless the server lets every user take a lower one.
+    User,
+}
+
+impl Mode {
+    /// The word of the record and of `--mode`.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::System => "system",
+            Mode::User => "user",
+        }
+    }
+
+    /// The mode of a word, `None` for a word that names none.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Mode> {
+        match word {
+            "system" => Some(Mode::System),
+            "user" => Some(Mode::User),
+            _ => None,
+        }
+    }
+}
+
+/// The folders of a proxy that is a service of the user, under the home of that user (`$HOME` in a script, `%h` in a unit).
+static USER_BIN: &str = ".local/bin/azproxy";
+static USER_ROOT: &str = ".local/share/azproxy";
+static USER_CONFIG_DIR: &str = ".config/azproxy";
+static USER_UNIT_DIR: &str = ".config/systemd/user";
+
+/// The lines of a script for a service of the system that set `SUDO`, what the steps outside the folder of the proxy run through
+/// (the unit, the program, the settings, the user), and `AS`, what every step inside the folder runs through: the user the
+/// proxy runs as, so that a link that the service user made in its own folder leads to no place that the service user could
+/// not reach already; then the folder `/`, so that no step starts in a folder that the service user cannot enter.
+#[must_use]
+pub fn system_privilege(user: &str) -> String {
+    format!("if [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\ncd /\n")
+}
+
 /// One proxy on a server. The default instance has the names above. An instance with a name has names of its own: the
 /// service `azproxy-NAME.service`, the user `azproxy-NAME`, the state folder `/var/lib/azproxy-NAME` and the settings file
 /// `/etc/azproxy/azproxy-NAME.conf`. The name is checked when the instance is made, and no name of a unit, a user or a path
 /// is made from anything that was not checked.
+///
+/// An instance is also the table of the paths of the proxy on its server, for both [`Mode`]s: every script reads its paths
+/// from here. A service of the user keeps the program in `~/.local/bin`, the state in `~/.local/share/azproxy[-NAME]`, the
+/// settings in `~/.config/azproxy` and the unit in `~/.config/systemd/user`; in a script these paths start with `$HOME`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instance {
     name: Option<String>,
+    mode: Mode,
 }
 
 impl Instance {
-    /// The instance of that name, or the default one for `None`.
+    /// The instance of that name, or the default one for `None`, as a service of the system.
     ///
     /// # Errors
     ///
@@ -42,9 +94,15 @@ impl Instance {
     pub fn new(name: Option<&str>) -> Result<Instance, Failure> {
         match name {
             None => Ok(Instance::default()),
-            Some(name) if valid_instance(name) => Ok(Instance { name: Some(name.to_string()) }),
+            Some(name) if valid_instance(name) => Ok(Instance { name: Some(name.to_string()), mode: Mode::System }),
             Some(name) => Err(Failure::usage(format!("{name:?} cannot name an instance: {INSTANCE_RULE}"))),
         }
+    }
+
+    /// The same instance installed in `mode`.
+    #[must_use]
+    pub fn in_mode(self, mode: Mode) -> Instance {
+        Instance { mode, ..self }
     }
 
     /// The name, or `None` for the default instance.
@@ -53,40 +111,139 @@ impl Instance {
         self.name.as_deref()
     }
 
+    /// How the proxy is installed.
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// `-NAME` for an instance with a name, else nothing.
+    fn suffix(&self) -> String {
+        self.name.as_ref().map_or_else(String::new, |name| format!("-{name}"))
+    }
+
     /// The name of the service.
     #[must_use]
     pub fn service(&self) -> String {
-        self.name.as_ref().map_or_else(|| SERVICE.to_string(), |name| format!("azproxy-{name}.service"))
+        format!("azproxy{}.service", self.suffix())
     }
 
-    /// The user and the group of the service.
+    /// The user and the group of a service of the system. A service of the user runs as the user that signs in.
     #[must_use]
     pub fn user(&self) -> String {
         self.name.as_ref().map_or_else(|| USER.to_string(), |name| format!("azproxy-{name}"))
     }
 
+    /// The program.
+    #[must_use]
+    pub fn binary(&self) -> String {
+        match self.mode {
+            Mode::System => BINARY_PATH.to_string(),
+            Mode::User => format!("$HOME/{USER_BIN}"),
+        }
+    }
+
     /// The state folder.
     #[must_use]
     pub fn root(&self) -> String {
-        self.name.as_ref().map_or_else(|| DEFAULT_ROOT.to_string(), |name| format!("{DEFAULT_ROOT}-{name}"))
+        match self.mode {
+            Mode::System => format!("{DEFAULT_ROOT}{}", self.suffix()),
+            Mode::User => format!("$HOME/{USER_ROOT}{}", self.suffix()),
+        }
+    }
+
+    /// The state folder as one word of a script: in single quotes for a service of the system, in double quotes for one of the
+    /// user, so that the shell reads `$HOME`. The folder is made of checked names only, so neither quote is in it.
+    #[must_use]
+    pub fn root_word(&self) -> String {
+        match self.mode {
+            Mode::System => format!("'{}'", self.root()),
+            Mode::User => format!("\"{}\"", self.root()),
+        }
+    }
+
+    /// The line of a script that sets `AS`, what a step inside the folder of the proxy runs through: the user of a service of
+    /// the system, nothing for a service of the user (the script runs as that user already).
+    #[must_use]
+    pub fn as_line(&self) -> String {
+        match self.mode {
+            Mode::System => format!("if [ \"$(id -u)\" = 0 ]; then AS='runuser -u {user} --'; else AS='sudo -n -u {user}'; fi\n", user = self.user()),
+            Mode::User => "AS=''\n".to_string(),
+        }
+    }
+
+    /// The folder of the settings files.
+    #[must_use]
+    pub fn config_dir(&self) -> String {
+        match self.mode {
+            Mode::System => "/etc/azproxy".to_string(),
+            Mode::User => format!("$HOME/{USER_CONFIG_DIR}"),
+        }
     }
 
     /// The settings file.
     #[must_use]
     pub fn config_path(&self) -> String {
-        self.name.as_ref().map_or_else(|| CONFIG_PATH.to_string(), |name| format!("/etc/azproxy/azproxy-{name}.conf"))
+        format!("{}/azproxy{}.conf", self.config_dir(), self.suffix())
     }
 
-    /// What follows the program on the server so that it finds the settings of this instance: nothing for the default one.
+    /// The unit file.
+    #[must_use]
+    pub fn unit_path(&self) -> String {
+        match self.mode {
+            Mode::System => format!("/etc/systemd/system/{}", self.service()),
+            Mode::User => format!("$HOME/{USER_UNIT_DIR}/{}", self.service()),
+        }
+    }
+
+    /// What a script runs `systemctl` as: `$SUDO systemctl` for a service of the system, `systemctl --user` for one of the user.
+    #[must_use]
+    pub fn systemctl(&self) -> &'static str {
+        match self.mode {
+            Mode::System => "$SUDO systemctl",
+            Mode::User => "systemctl --user",
+        }
+    }
+
+    /// What a script runs `journalctl` as for the log of the service.
+    #[must_use]
+    pub fn journal(&self) -> String {
+        match self.mode {
+            Mode::System => format!("$SUDO journalctl -u {}", self.service()),
+            Mode::User => format!("journalctl --user -u {}", self.service()),
+        }
+    }
+
+    /// The first lines of every script for this proxy: `SUDO` and `AS` ([`system_privilege`]); for a service of the user both
+    /// are empty, and `XDG_RUNTIME_DIR` is set so that `systemctl --user` finds the manager of the user over ssh.
+    #[must_use]
+    pub fn privilege(&self) -> String {
+        match self.mode {
+            Mode::System => system_privilege(&self.user()),
+            Mode::User => "SUDO=''; AS=''\nXDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; export XDG_RUNTIME_DIR\ncd /\n".to_string(),
+        }
+    }
+
+    /// What follows the program on the server so that it finds the settings of this instance: nothing for the default one of
+    /// the system.
     #[must_use]
     pub fn config_flag(&self) -> String {
-        self.name.as_ref().map_or_else(String::new, |_| format!(" --config {}", self.config_path()))
+        if self.name.is_none() && self.mode == Mode::System {
+            String::new()
+        } else {
+            format!(" --config {}", self.config_path())
+        }
     }
 
-    /// What follows `print-unit` on the server so that it prints the unit of this instance: nothing for the default one.
+    /// What follows `print-unit` on the server so that it prints the unit of this instance: nothing for the default one of the
+    /// system.
     #[must_use]
     pub fn instance_flag(&self) -> String {
-        self.name.as_ref().map_or_else(String::new, |name| format!(" --instance {name}"))
+        let name = self.name.as_ref().map_or_else(String::new, |name| format!(" --instance {name}"));
+        match self.mode {
+            Mode::System => name,
+            Mode::User => format!("{name} --mode user"),
+        }
     }
 }
 
@@ -101,10 +258,38 @@ pub fn unit_text(root: &str, instance: &Instance) -> Result<String, Failure> {
     if !plain {
         return Err(Failure::usage(format!("print-unit: the root {root:?} must be an absolute path of letters, digits and . _ - /")));
     }
-    let user = instance.user();
-    let config = instance.config_path();
     let which = instance.name().map_or_else(String::new, |name| format!(" (instance {name})"));
     let open_files = crate::limits::UNIT_OPEN_FILES;
+    if instance.mode() == Mode::User {
+        // A unit of the user names the home as %h. The manager of a user cannot make namespaces, so the unit keeps to what
+        // the kernel enforces without them: no new privileges and a filter of the system calls.
+        let suffix = instance.suffix();
+        return Ok(format!(
+            "[Unit]
+Description=azproxy: serves the newest verified .sdt file of a drive as static pages{which}
+Documentation=man:azproxy(1)
+
+[Service]
+Type=simple
+ExecStart=%h/{USER_BIN} serve --config %h/{USER_CONFIG_DIR}/azproxy{suffix}.conf --root {root}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitNOFILE={open_files}
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=default.target
+"
+        ));
+    }
+    let user = instance.user();
+    let config = instance.config_path();
     Ok(format!(
         "[Unit]
 Description=azproxy: serves the newest verified .sdt file of a drive as static pages{which}

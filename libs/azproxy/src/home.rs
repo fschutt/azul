@@ -47,7 +47,7 @@ use crate::{
     position::Position,
     servers::ServerEntry,
     strict::Lines,
-    unit::Instance,
+    unit::{Instance, Mode},
 };
 
 // The names and the folder of the records are the ones AzDrive reads too (`azlin_sdt::proxy`).
@@ -105,6 +105,8 @@ pub struct ProxyRecord {
     pub instance: Option<String>,
     /// The port of the server's redirect listener, where its peers ask for the proxy list and the versions, when it is not 80.
     pub peer_port: Option<u16>,
+    /// How the proxy is installed on its server (`install --mode`); the line `mode user` for a service of the user.
+    pub mode: Mode,
 }
 
 impl ProxyRecord {
@@ -134,6 +136,9 @@ impl ProxyRecord {
         }
         if let Some(port) = self.peer_port {
             text.push_str(&format!("peer-port {port}\n"));
+        }
+        if self.mode != Mode::System {
+            text.push_str(&format!("mode {}\n", self.mode.word()));
         }
         text
     }
@@ -171,17 +176,20 @@ impl ProxyRecord {
         let publisher = lines.optional("publisher")?.map(|text| unhex::<32>(text).ok_or_else(|| bad("publisher"))).transpose()?;
         let instance = lines.optional("instance")?.map(|text| if azlin_sdt::proxy::valid_instance(text) { Ok(text.to_string()) } else { Err(bad("instance")) }).transpose()?;
         let peer_port = lines.optional("peer-port")?.map(|text| text.parse::<u16>().ok().filter(|port| *port != 0 && *port != 80).ok_or_else(|| bad("peer-port"))).transpose()?;
+        // The default mode has no line, so a record of a service of the system reads the same in an older program.
+        let mode = lines.optional("mode")?.map(|text| Mode::parse(text).filter(|mode| *mode != Mode::System).ok_or_else(|| bad("mode"))).transpose()?.unwrap_or_default();
         lines.end()?;
-        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher, instance, peer_port })
+        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher, instance, peer_port, mode })
     }
 
-    /// The instance of the proxy on its server: the names of its service, its user, its folder and its settings.
+    /// The instance of the proxy on its server: the names of its service, its user, its folder and its settings, and the
+    /// paths for its mode.
     ///
     /// # Errors
     ///
     /// A usage failure (64) for an instance name that is none (a record that was changed by hand).
     pub fn server(&self) -> Result<Instance, Failure> {
-        Instance::new(self.instance.as_deref())
+        Instance::new(self.instance.as_deref()).map(|instance| instance.in_mode(self.mode))
     }
 
     /// The address the proxy answers on from outside, as `host:port`.

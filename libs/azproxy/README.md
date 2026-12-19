@@ -136,6 +136,27 @@ installed. The others run the old program until they are installed again.
   (`connect`, `follow`, `deploy`, `accept`, `cert`, `status`, `set`, `site remove`, `control-link`), so `--proxy NAME` is all that is
   typed. Without `--instance` nothing changes: the names are the old ones, and the unit text is the same bytes.
 
+## A service of the user
+
+On a server where the login has no root and no `sudo`, the proxy runs as a service of that user:
+
+```text
+azproxy install --ssh me@pages.example.org --mode user --public --https-port 8443 --redirect-port 8081
+```
+
+Every file is in the home of the user: the program `~/.local/bin/azproxy`, the settings `~/.config/azproxy/azproxy.conf`,
+the state folder `~/.local/share/azproxy` and the unit `~/.config/systemd/user/azproxy.service`. An instance adds
+`-NAME` as above. The table of these paths is `unit::Instance`, and every script reads its paths from there.
+
+* The service is started with `systemctl --user`. The install asks the manager of the user to linger, so the service runs
+  when the user is signed out. Where the server does not allow that, the answer names the command for root:
+  `loginctl enable-linger USER`.
+* A user takes ports from 1024 up on most servers (`net.ipv4.ip_unprivileged_port_start`). The install reads the limit of
+  the server and refuses a lower port with the two ways out: higher ports, or the `sysctl` line for root.
+* The record of the proxy gets the line `mode user`. A proxy that is installed again keeps its mode, and `--mode` with the
+  other mode is refused (`remove NAME --uninstall` first).
+* The app runner (`--runner`) is a service of the system, so `--mode user --runner` is refused.
+
 ## The folder, shared with AzWorkspace
 
 The folder of azproxy is `$AZPROXY_HOME`, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`. AzWorkspace asks this

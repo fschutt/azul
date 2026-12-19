@@ -289,7 +289,7 @@ fn a_file_of_the_old_form_becomes_the_zip_form_with_the_next_version() {
     go(&env, &format!("keygen --root {}", root.display()));
     let bridge = Store::new(&root).bridge_key().unwrap();
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     let site = dir.path().join("site");
     std::fs::create_dir_all(&site).unwrap();
@@ -568,7 +568,7 @@ fn list_says_there_is_nothing_or_one_line_for_each_proxy() {
     assert_eq!(code, 0);
     assert!(out.starts_with("no proxies yet"), "{out}");
     let home = Home::new(env.home.clone().unwrap());
-    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None, peer_port: None }).unwrap();
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (_, out, _) = go(&env, "list");
     assert_eq!(out, "web              u@example.org:22  http://example.org:8080/  follows a.sdt\nNext: azproxy status\n");
     assert_eq!(go(&Env { home: None, ..env.clone() }, "list").0, 78);
@@ -1028,7 +1028,7 @@ fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let home = Home::new(dir.path().join("home"));
-    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (_, public, _) = go(&env, "control-key");
     let file = dir.path().join("records.txt");
     let (code, out, err) = go(&env, &format!("site remove a.example.org --proxy web --out {}", file.display()));
@@ -1058,7 +1058,7 @@ fn valid_days_gives_the_records_an_end_and_says_that_only_proxies_of_this_versio
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let home = Home::new(dir.path().join("home"));
-    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (_, public, _) = go(&env, "control-key");
     let public = public_from_text(&public).unwrap();
     let plain = dir.path().join("plain.txt");
@@ -1288,7 +1288,7 @@ fn list_json_has_a_row_for_each_proxy_and_the_networks_it_is_in() {
     assert_eq!(code, 0);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap(), serde_json::json!({ "machines": [] }));
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     assert_eq!(go(&env, "network create main web").0, 0);
     let json: serde_json::Value = serde_json::from_str(&go(&env, "list --json").1).unwrap();
@@ -1316,7 +1316,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     assert_eq!(go(&env, "remove nope --yes").0, 2);
     assert_eq!(go(&env, "update").0, 2, "no proxy to update");
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     assert_eq!(go(&env, "network create main web").0, 0);
     // Without --yes and without anybody to answer, nothing is changed; the question names the network the server leaves.
@@ -1439,7 +1439,7 @@ fn remove_uninstall_needs_the_server_and_cannot_be_forgotten_at_once() {
     assert_eq!(code, 64);
     assert!(err.contains("--uninstall deletes on the server"), "{err}");
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     // The question names what is deleted, and without an answer nothing happens.
     let parsed = args::parse(help::find("remove").unwrap(), &words("web --uninstall")).unwrap();
@@ -1527,7 +1527,7 @@ fn deploy_bench(dir: &TempDir, env: &Env, networks: &[&str]) -> (Home, PathBuf) 
     go(env, &format!("keygen --root {}", root.display()));
     let bridge = Store::new(&root).bridge_key().unwrap();
     let home = Home::new(env.home.clone().unwrap());
-    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None }).unwrap();
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     for name in networks {
         let mut network = azlin_sdt::network::Network::new(name).unwrap();
         network.add("web").unwrap();
@@ -1904,7 +1904,7 @@ mod deploy_acme {
     }
 
     fn record(name: &str, login: &str) -> ProxyRecord {
-        ProxyRecord { name: name.to_string(), login: login.to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None }
+        ProxyRecord { name: name.to_string(), login: login.to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
     }
 
     /// The deploy of version 7 of `host` to the proxy `web1` (installed on a login that is an address), with the flags `line`.

@@ -31,7 +31,7 @@ use crate::{
     install::{elf_arch, parse_probe, probe_script, Event, Facts, BINARY_MAX},
     random::hex_token,
     remote::{link_guard, pick, privilege_line, Remote, SCRIPT_SECONDS},
-    unit::Instance,
+    unit::{Instance, Mode},
 };
 
 /// Where the engine goes on the server: a folder that only root writes, so the app cannot change the program that starts it.
@@ -263,7 +263,8 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     let Prepared { files, azrun_sha, engine_sha, tools } = prepared;
     let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
-    parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server for a private folder")?)?;
+    // The runner is a service of the system, whatever the proxy is.
+    parse_probe(&remote.run_ok(&probe_script(&stage, &Instance::default()), SCRIPT_SECONDS, "asking the server for a private folder")?, Mode::System)?;
     on(&Event::Note(format!("the app runner: copying azrun, the engine and {} package{} to the server", tools.len(), if tools.len() == 1 { "" } else { "s" })));
     remote.copy(&files.azrun, &format!("{stage}/azrun"))?;
     remote.copy(&files.engine, &format!("{stage}/wasmer"))?;

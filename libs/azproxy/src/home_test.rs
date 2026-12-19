@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 fn record() -> ProxyRecord {
-    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None }
+    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
 }
 
 #[test]
@@ -40,8 +40,16 @@ fn a_record_round_trips_with_and_without_its_optional_lines() {
     full.drive = Some("bucket https://s3.example.org pages".to_string());
     full.publisher = Some([6; 32]);
     full.peer_port = Some(8080);
+    assert!(!full.to_text().contains("mode"), "{}", full.to_text());
+    full.mode = crate::unit::Mode::User;
+    assert!(full.to_text().ends_with("peer-port 8080\nmode user\n"), "{}", full.to_text());
     let back = ProxyRecord::parse("web", &full.to_text()).unwrap();
     assert_eq!(back.peer_port, Some(8080));
+    assert_eq!(back.mode, crate::unit::Mode::User);
+    assert_eq!(back.server().unwrap().root(), "$HOME/.local/share/azproxy");
+    for bad in ["mode system", "mode root", "mode "] {
+        assert!(ProxyRecord::parse("web", &full.to_text().replace("mode user", bad)).is_err(), "{bad}");
+    }
     assert_eq!((back.object.as_deref(), back.drive.as_deref(), back.publisher), (Some("pages/site.sdt"), Some("bucket https://s3.example.org pages"), Some([6; 32])));
     assert_eq!(full.address(), "example.org:8080");
     let good = full.to_text();

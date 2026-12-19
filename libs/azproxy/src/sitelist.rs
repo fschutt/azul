@@ -947,7 +947,7 @@ mod remote_list {
         networks,
         remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
         store::Store,
-        unit::{Instance, BINARY_PATH},
+        unit::Instance,
     };
 
     /// Which proxies to ask.
@@ -1000,12 +1000,11 @@ mod remote_list {
     /// The script that asks the proxy of the instance for its sites, as the user it runs as.
     #[must_use]
     pub fn list_script(instance: &Instance, site: Option<&str>) -> String {
-        let (root, user) = (instance.root(), instance.user());
         let only = site.map_or_else(String::new, |host| format!(" --site {}", sh_quote(host)));
         format!(
             "set -u\n\
-             if [ \"$(id -u)\" = 0 ]; then AS='runuser -u {user} --'; else AS='sudo -n -u {user}'; fi\n\
-             BIN={BINARY_PATH}\nROOT={root}\n\
+             {as_line}\
+             BIN={binary}\nROOT={root}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
              ERRF=$(mktemp) || ERRF=/dev/null\n\
@@ -1014,7 +1013,9 @@ mod remote_list {
              printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n\
              printf 'AZ-ERR=%s\\n' \"$(head -c 2000 \"$ERRF\" | tr '\\n' ' ')\"\n\
              [ \"$ERRF\" = /dev/null ] || rm -f -- \"$ERRF\"\n",
-            root = sh_quote(&root),
+            root = instance.root_word(),
+            as_line = instance.as_line(),
+            binary = instance.binary(),
         )
     }
 

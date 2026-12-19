@@ -17,7 +17,7 @@ fn record(name: &str, login: &str, instance: Option<&str>) -> ProxyRecord {
         drive: None,
         publisher: None,
         instance: instance.map(str::to_string),
-        peer_port: None,
+        peer_port: None, mode: crate::unit::Mode::System,
     }
 }
 
@@ -110,6 +110,22 @@ mod remote {
             assert!(script.contains("case ") && script.contains("/var/lib/azproxy|/var/lib/azproxy-[a-z]*)"), "the folder is deleted only when it is one of azproxy's: {script}");
             assert!(script.contains("ls /etc/systemd/system/azproxy*.service") && script.contains("PROGRAM=kept") && script.contains("PROGRAM=removed"), "{script}");
             assert!(script.find("PROGRAM=kept").unwrap() < script.find("rm -f /usr/local/bin/azproxy").unwrap(), "{script}");
+        }
+    }
+
+    #[test]
+    fn the_scripts_of_a_service_of_the_user_stop_and_delete_in_the_home_and_need_no_sudo() {
+        for instance in [Instance::default().in_mode(crate::unit::Mode::User), Instance::new(Some("two")).unwrap().in_mode(crate::unit::Mode::User)] {
+            let stop = remove_script(&instance, false);
+            parses(&stop);
+            assert!(stop.contains(&format!("systemctl --user disable --now {}", instance.service())) && !stop.contains("rm ") && !stop.contains("sudo"), "{stop}");
+            let gone = remove_script(&instance, true);
+            parses(&gone);
+            for line in [format!("rm -f \"{}\"", instance.unit_path()), format!("rm -f \"{}\"", instance.config_path()), format!("rm -rf -- \"{}\"", instance.root())] {
+                assert!(gone.contains(&line), "{line}: {gone}");
+            }
+            assert!(gone.contains("\"$HOME\"/.local/share/azproxy|\"$HOME\"/.local/share/azproxy-[a-z]*)") && !gone.contains("userdel") && !gone.contains("/etc/"), "{gone}");
+            assert!(gone.find("PROGRAM=kept").unwrap() < gone.find("rm -f \"$HOME/.local/bin/azproxy\"").unwrap(), "{gone}");
         }
     }
 

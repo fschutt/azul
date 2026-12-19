@@ -44,7 +44,7 @@ use crate::{
     status::State,
     store::Store,
     tls::Policy,
-    unit::{Instance, CONFIG_PATH},
+    unit::{Instance, Mode, CONFIG_PATH},
 };
 
 /// What the command line is told about the computer.
@@ -119,6 +119,11 @@ impl std::fmt::Debug for Vars {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(self.0.iter().map(|(name, _)| name)).finish()
     }
+}
+
+/// The mode of `--mode WORD`.
+fn mode_of(word: &str) -> Result<Mode, Failure> {
+    Mode::parse(word).ok_or_else(|| Failure::usage(format!("--mode {word:?}: give system (a service of the system, with root or sudo) or user (a service of the user that signs in)")))
 }
 
 #[cfg(not(feature = "install"))]
@@ -1093,7 +1098,8 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
             format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login)
         } else if how == machines::How::Uninstall {
             let instance = record.server()?;
-            format!("Delete azproxy on {}: {}, its settings, its folder {} with the keys and the pages on it, and its user? This cannot be undone.", record.login, instance.service(), instance.root())
+            let user = if instance.mode() == Mode::System { ", and its user" } else { "" };
+            format!("Delete azproxy on {}: {}, its settings, its folder {} with the keys and the pages on it{user}? This cannot be undone.", record.login, instance.service(), instance.root().replace("$HOME", "~"))
         } else {
             format!("Stop {} on {} and take {name} out of your list? Nothing is deleted on the server or here.", record.server()?.service(), record.login)
         };
@@ -1274,6 +1280,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         instance: parsed.value("instance").map(str::to_string),
         runner: parsed.has("runner"),
         runner_files: parsed.value("runner-files").map(PathBuf::from),
+        mode: parsed.value("mode").map(mode_of).transpose()?,
     };
     if parsed.has("lan") {
         let located = crate::install::locate_on_lan(&args.ssh, &lan::DiscoverSettings::lan(std::time::Duration::from_secs(2)))?;
@@ -2424,7 +2431,8 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
     };
     let home = home_of(env)?;
     let record = home.record(name)?;
-    let config = record.server()?.config_flag();
+    let instance = record.server()?;
+    let config = instance.config_flag();
     let (user, host) = split_login(&record.login)?;
     let ssh = CliSsh::default();
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -2436,7 +2444,11 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
         Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)"))),
         None => String::new(),
     };
-    let answer = remote.run_ok(&format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH} status{config}{only}\n"), SCRIPT_SECONDS, "status")?;
+    let program = match instance.mode() {
+        Mode::System => format!("if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH}"),
+        Mode::User => format!("{}{}", instance.privilege(), instance.binary()),
+    };
+    let answer = remote.run_ok(&format!("set -eu\n{program} status{config}{only}\n"), SCRIPT_SECONDS, "status")?;
     say(out, &answer.stdout)?;
     Ok(exit::OK)
 }
@@ -2511,9 +2523,11 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
             Ok(exit::OK)
         }
         "print-unit" => {
-            let instance = Instance::new(parsed.value("instance"))?;
-            // An instance that is given no folder has the folder of its own, not the one of the first proxy.
-            let root = if parsed.value("root").is_none() && instance.name().is_some() {
+            let mode = parsed.value("mode").map(mode_of).transpose()?.unwrap_or_default();
+            let instance = Instance::new(parsed.value("instance"))?.in_mode(mode);
+            // An instance that is given no folder has the folder of its own, not the one of the first proxy (a service of the
+            // user names its folder with --root: the script that installs it knows the home).
+            let root = if parsed.value("root").is_none() && instance.name().is_some() && mode == Mode::System {
                 PathBuf::from(instance.root())
             } else {
                 let (config, _) = resolve(&parsed)?;

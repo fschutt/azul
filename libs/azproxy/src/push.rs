@@ -142,8 +142,8 @@ pub(crate) mod remote_push {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        unit::Instance,
     };
 
     /// The script that makes the private folder the file is copied to.
@@ -167,10 +167,10 @@ pub(crate) mod remote_push {
         let id: String = stage.chars().rev().take_while(char::is_ascii_alphanumeric).collect::<Vec<char>>().into_iter().rev().collect();
         let incoming = format!("push-{id}.sdt");
         let chosen = site_fragment(site)?;
-        let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
+        let config = instance.config_flag();
         Ok(format!(
             "set -eu\n{privilege}\
-             STAGE={stage}\nROOT={root}\nBIN={BINARY_PATH}\n\
+             STAGE={stage}\nROOT={root}\nBIN={binary}\n\
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {chosen}{FILE_FUNCTIONS}\
@@ -184,8 +184,9 @@ pub(crate) mod remote_push {
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             stage = sh_quote(stage),
-            root = sh_quote(&root),
-            privilege = privilege_line(&user),
+            root = instance.root_word(),
+            privilege = instance.privilege(),
+            binary = instance.binary(),
         ))
     }
 

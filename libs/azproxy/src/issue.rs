@@ -164,8 +164,8 @@ pub(crate) mod remote_issue {
         control::RESTART_HINT,
         home::{split_login, Home},
         random::hex_token,
-        remote::{link_guard, pick, privilege_line, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        remote::{link_guard, pick, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        unit::Instance,
     };
 
     /// The script that puts the bundle in a file of the proxy and hands it to `apply` as the user the proxy runs as. The
@@ -176,7 +176,7 @@ pub(crate) mod remote_issue {
     ///
     /// A usage failure (64) for a bundle that is too big for a script, or the random source failing.
     pub fn apply_script(bundle: &str, instance: &Instance, restart: bool, rng: &mut dyn Rng) -> Result<String, Failure> {
-        let (root, user, service) = (instance.root(), instance.user(), instance.service());
+        let service = instance.service();
         if bundle.len() > crate::records::MAX_BUNDLE_BYTES {
             return Err(Failure::usage(format!("a bundle is at most {} bytes", crate::records::MAX_BUNDLE_BYTES)));
         }
@@ -185,13 +185,13 @@ pub(crate) mod remote_issue {
             word = format!("AZPROXY_END_{}", hex_token(rng, 8)?.to_ascii_uppercase());
         }
         let restart = if restart {
-            format!("if printf '%s' \"$OUT\" | grep -qF {}; then $SUDO systemctl restart {service}; echo 'AZ-RESTARTED=yes'; fi\n", sh_quote(RESTART_HINT))
+            format!("if printf '%s' \"$OUT\" | grep -qF {}; then {} restart {service}; echo 'AZ-RESTARTED=yes'; fi\n", sh_quote(RESTART_HINT), instance.systemctl())
         } else {
             String::new()
         };
         Ok(format!(
             "set -eu\n{privilege}\
-             ROOT={root}\nBIN={BINARY_PATH}\n\
+             ROOT={root}\nBIN={binary}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {guard}{FILE_FUNCTIONS}\
              TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n\
@@ -205,9 +205,10 @@ pub(crate) mod remote_issue {
              printf '%s\\n' \"$OUT\" | while IFS= read -r LINE; do echo \"AZ-LINE=$LINE\"; done\n\
              {restart}\
              echo 'AZ-STATE=changed'\n",
-            root = sh_quote(&root),
+            root = instance.root_word(),
             newline = if bundle.ends_with('\n') { "" } else { "\n" },
-            privilege = privilege_line(&user),
+            privilege = instance.privilege(),
+            binary = instance.binary(),
             guard = link_guard("\"$ROOT\" \"$ROOT/control\""),
         ))
     }
