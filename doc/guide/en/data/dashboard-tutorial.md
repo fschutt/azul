@@ -258,10 +258,7 @@ extern "C" fn on_bar_select(mut data: RefAny, _info: CallbackInfo, picked: Chart
 }
 ```
 
-The app's layout asks `charts.picked_category()` and, when it changed, sets
-the table's filter to that category. The table reports the new shown rows,
-the app bumps the generation, the charts recompute - and the line now shows
-that one region.
+The table filter updates `shown` rows, which bumps `generation()` and updates the line chart to that selected region.
 
 ## 8. Put it on the screen
 

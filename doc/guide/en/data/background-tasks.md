@@ -33,9 +33,7 @@ default-search-keys:
 
 ## Introduction
 
-`Thread` is azul's background-work primitive: an OS thread plus two typed channels back to the main thread, owned and ticked by the event loop. Use it for blocking I/O, long computations, and anything you can't finish inside a single frame budget. The framework polls each registered `Thread` every frame, drains messages, and runs your write-back callbacks on the main thread.
-
-There's no embedded async runtime. The framework gives you threads and [timers](../animations/timers.md). If you want futures, you bring the runtime.
+`Thread` wraps an OS thread plus typed channels back to the UI thread, polled each frame by the event loop for blocking I/O or background compute. Use `Thread` for blocking work and [timers](../animations/timers.md) for UI-thread periodic scheduling.
 
 ## When to use a thread vs. a timer
 
@@ -206,20 +204,16 @@ fn on_cancel(mut data: RefAny, mut event: CallbackInfo) -> Update {
 
 ## Waiting without blocking
 
-The API has no blocking sleep. Blocking the UI thread is wrong on every
-target, and the browser has no such primitive at all, so anything that has to
-happen *later* is expressed as a timer:
+The UI thread must not block; defer delayed main-thread work using a timer:
 
 ```rust,ignore
 let timer = Timer::create(data, on_tick, get_system_time_fn)
-    .with_delay(Duration::from_millis(500))      // first run after 500 ms
-    .with_interval(Duration::from_millis(1000)); // then once a second
+    .with_delay(Duration::System(SystemTimeDiff::from_millis(500)))      // first run after 500 ms
+    .with_interval(Duration::System(SystemTimeDiff::from_millis(1000))); // then once a second
 info.add_timer(TimerId::unique(), timer);
 ```
 
-A worker thread created with `Thread::create` runs on its own OS thread and
-may pace itself with the platform's own sleep (`std::thread::sleep` in Rust,
-`nanosleep` / `Sleep` in C) - that never blocks the UI.
+Worker threads spawned via `Thread::create` run on their own OS threads and may block or sleep (`std::thread::sleep`, OS I/O) without blocking the UI.
 
 ## Instant and Duration
 
@@ -254,5 +248,5 @@ Duration::System(SystemTimeDiff::from_nanos(1_000))
 ## What you can't do today
 
 - Run `async fn` directly. The framework doesn't provide an executor. To use Tokio, futures-rs, or smol, spawn a `Thread`, build a `Runtime` inside it, and use `WriteBackCallback` to surface results.
-- Stream raw socket data through the framework. Networking has its own page; see [networking](networking.md). Until the runtime side lands, use a `Thread` plus `std::net::TcpStream` for the same shape as the example above.
+- Stream raw sockets through framework types: use `HttpRequestConfig`, `HttpClient`, or `IrohEndpoint` (see [networking](networking.md)), or run `std::net::TcpStream` inside a `Thread` for raw TCP sockets.
 - Share `&mut` references between thread and main. Communication is `RefAny` payloads only. Lock-free shared state isn't part of the framework. Wrap a `Mutex` inside `RefAny` if you need it.
