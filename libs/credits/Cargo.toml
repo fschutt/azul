@@ -1,0 +1,23 @@
+[package]
+name = "azlin-credits"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The prepaid credits of AzCI and the Azlin storage: a balance in micro-units of one
+    currency, holds taken before a cloud job starts and settled from the node's receipt,
+    storage charged per GiB-day, and monthly spend limits per account and per project
+    (5.00 by default, switched on). A pure ledger: events in, journal rows out, the day
+    as a parameter. It builds for wasm32, so the token Worker and the top-up page run
+    the same code.
+"""
+publish = false
+
+[lib]
+name = "azlin_credits"
+path = "src/lib.rs"
+
+[dependencies]
+# The currency of an account and the amounts of a checkout (serde only; already in the tree).
+azlin-contract = { path = "../contract" }

@@ -37,6 +37,7 @@ members = [
     "libs/directory", # azlin-directory: the company directory the apps read (people, groups, nested expansion, a version and a feed of changes) behind one read-only trait; std only, no azul types
     "libs/compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azlin-storage seals its output
     "libs/preflate", # azlin-preflate: deflate reconstruction (preflate-rs 0.7.6, Apache-2.0, vendored without its LGPL range coder) for azlin-compress
+    "libs/credits", # azlin-credits: prepaid credits of AzCI minutes and Azlin storage (balance in micro-units, holds before a cloud job, settle from the receipt, storage per GiB-day, monthly spend limits per account and project, 5.00 by default); a pure ledger, builds for wasm32
     "libs/contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "libs/cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
     "libs/groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azlin-crypto

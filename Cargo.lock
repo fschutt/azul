@@ -1203,6 +1203,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-credits"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+]
+
+[[package]]
 name = "azlin-creds"
 version = "0.1.0"
 dependencies = [
