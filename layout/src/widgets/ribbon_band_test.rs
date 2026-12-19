@@ -392,17 +392,9 @@ fn a_phone_never_collapses_a_group_its_band_scrolls_instead() {
         }
         count
     };
-    // eight buttons to a group: their icons alone are still wider than the group's one button
-    let wide = |style: TabStyle| {
-        let mut tab = RibbonTab::new(s("Home"));
-        for i in 0..8 {
-            tab.add_group(group(&format!("Group {i}"), 8));
-        }
-        Ribbon::new(RibbonTabVec::from_vec(vec![tab])).with_tab_style(style).with_theme(UiTheme::Flat)
-    };
-    let desktop = wide(TabStyle::Pills).with_available_width(200.0).dom_desktop();
+    let desktop = crowded(8, TabStyle::Pills).with_available_width(200.0).dom_desktop();
     assert!(collapsed(&desktop) > 0, "a desktop's groups give way at 200 px");
-    let phone = wide(TabStyle::TouchPills).with_available_width(200.0).dom_desktop();
+    let phone = crowded(8, TabStyle::TouchPills).with_available_width(200.0).dom_desktop();
     assert_eq!(collapsed(&phone), 0, "a phone's band scrolls: no group is collapsed");
     assert_eq!(fades_of(child_with(&phone, CONTENT)), 2);
 }

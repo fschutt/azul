@@ -1,10 +1,13 @@
 //! Probe + law: ribbon tab labels with internal whitespace ("PAGE LAYOUT")
-//! must never wrap, at ANY window width (live 2026-08-12: resizing narrower
-//! broke "PAGE LAYOUT" onto a second line).
+//! must never wrap, at ANY window width — and the group captions below must
+//! stay centered (live 2026-08-12: resizing narrower broke "PAGE LAYOUT"
+//! onto a second line and visibly de-centered the Clipboard/Font/Paragraph/
+//! Styles captions).
 //!
 //! Labels are `<p>`-wrapped text (the raw-text convention fix): the text
-//! node itself carries no layout rect, so the detector reads the `<p>` box
-//! and its text3 `UnifiedLayout` — the line count for wrap.
+//! node itself carries no layout rect, so the detectors read the `<p>` box
+//! and its text3 `UnifiedLayout` — line count for wrap, glyph-extent gap
+//! symmetry for centering.
 
 use std::sync::OnceLock;
 
@@ -179,20 +182,37 @@ fn parent_of(lw: &LayoutWindow, i: usize) -> Option<usize> {
 
 #[derive(Debug)]
 struct Rect {
+    x: f32,
+    w: f32,
     h: f32,
 }
 
 fn rect_of(lw: &LayoutWindow, i: usize) -> Option<Rect> {
     let r = lw.get_node_layout_rect(node_id(i))?;
-    Some(Rect { h: r.size.height })
+    Some(Rect {
+        x: r.origin.x,
+        w: r.size.width,
+        h: r.size.height,
+    })
 }
 
 /// The `<p>` label box of a text node. Static screen text retains no
-/// per-node `UnifiedLayout` (§3.2 memory campaign drops it), so a wrap is
-/// detected at the BOX level: a wrapped label doubles the `<p>` height.
+/// per-node `UnifiedLayout` (§3.2 memory campaign drops it), so wrap and
+/// centering are detected at the BOX level: a wrapped label doubles the
+/// `<p>` height; a de-centered caption is a `<p>` that failed to grow onto
+/// its footer (exactly the signature the raw-text bug showed live).
 fn label_box(lw: &LayoutWindow, text_i: usize) -> Option<Rect> {
     let p = parent_of(lw, text_i)?;
     rect_of(lw, p)
+}
+
+/// Caption centering error: the `<p>` box center vs its footer's center.
+fn caption_center_error(lw: &LayoutWindow, text_i: usize) -> Option<f32> {
+    let p = parent_of(lw, text_i)?;
+    let pr = rect_of(lw, p)?;
+    let footer = parent_of(lw, p)?;
+    let fr = rect_of(lw, footer)?;
+    Some((pr.x + pr.w / 2.0) - (fr.x + fr.w / 2.0))
 }
 
 const TAB_LABELS: &[&str] = &[
@@ -205,10 +225,12 @@ const TAB_LABELS: &[&str] = &[
     "REVIEW",
     "VIEW",
 ];
+const GROUP_LABELS: &[&str] = &["Clipboard", "Font", "Paragraph", "Styles"];
 
-/// LAW: at every window width, every ribbon tab label lays out on ONE line.
+/// LAW: at every window width, every ribbon tab label lays out on ONE line
+/// and every group caption sits centered in its grown caption box.
 #[test]
-fn tab_labels_never_wrap() {
+fn tab_labels_never_wrap_and_captions_stay_centered() {
     let wide = layout_dom(azwriter_like_ribbon(), 1400.0, 300.0);
     let base_h: Vec<f32> = TAB_LABELS
         .iter()
@@ -230,6 +252,14 @@ fn tab_labels_never_wrap() {
                  PAGE-LAYOUT symptom",
                 r.h,
                 base_h[k]
+            );
+        }
+        for l in GROUP_LABELS {
+            let i = find_text(&lw, l).unwrap_or_else(|| panic!("caption {l} present @w={w}"));
+            let err = caption_center_error(&lw, i).expect("caption metrics");
+            assert!(
+                err.abs() <= 1.0,
+                "caption '{l}' off-center by {err:.2}px at w={w} — the live de-centering symptom"
             );
         }
         w -= 7.0;
@@ -283,5 +313,47 @@ fn nc_squeezed_label_is_detected_as_wrapped() {
         h > one_line_h * 1.5,
         "the wrap detector failed to see a forced wrap (h {h:.2} vs one-line {one_line_h:.2}) — \
          the one-line law would be vacuous"
+    );
+}
+
+/// NEGATIVE CONTROL for the centering detector: a caption `<p>` that does
+/// NOT grow (flex-grow: 0) beside a grow:1 filler sits left-packed in its
+/// footer — the center-error detector must fire. If it cannot, the
+/// centered-caption law is vacuous.
+#[test]
+fn nc_non_growing_caption_is_detected_off_center() {
+    const NC_CSS: &str = "
+        .row  { display: flex; flex-direction: row; width: 300px; }
+        .cap  { width: 60px; flex-grow: 0; }
+        .fill { flex-grow: 1; }
+    ";
+    let dom = Dom::create_body().with_child(
+        Dom::create_div()
+            .with_ids_and_classes(class("row"))
+            .with_child(
+                Dom::create_p()
+                    .with_ids_and_classes(class("cap"))
+                    .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(
+                        "Clipboard",
+                    )),
+            )
+            .with_child(Dom::create_div().with_ids_and_classes(class("fill"))),
+    );
+    let lw = layout_dom_css(dom, NC_CSS, 800.0, 200.0);
+    let i = find_text(&lw, "Clipboard").expect("caption present");
+    {
+        let pi = parent_of(&lw, i).unwrap();
+        let fi = parent_of(&lw, pi).unwrap();
+        println!(
+            "caption <p>: {:?} footer: {:?}",
+            rect_of(&lw, pi),
+            rect_of(&lw, fi)
+        );
+    }
+    let err = caption_center_error(&lw, i).expect("caption metrics");
+    assert!(
+        err.abs() > 1.0,
+        "the centering detector failed to see a left-packed caption (err {err:.2}px) — the \
+         centered-caption law would be vacuous"
     );
 }
