@@ -2795,30 +2795,29 @@ mod flora_tests {
     }
 
     #[test]
-    fn a_flora_segment_writes_in_soft_ink_and_lifts_under_the_pointer() {
+    fn a_flora_segment_writes_in_soft_ink_and_is_a_flat_wash_under_the_pointer() {
         let dom = bar(UiTheme::Flora);
         let segment = node(&dom, "__azul-native-statusbar-segment");
         let label = &segment.children.as_ref()[0];
-        for (dark, ink, hover) in [
-            (false, flora::LIGHT_SOFT1, flora::HOVER_FACE_LIGHT),
-            (true, flora::DARK_SOFT1, flora::HOVER_FACE_DARK),
+        for (dark, ink, hover, held) in [
+            (false, flora::LIGHT_SOFT1, flora::LIGHT_SEP2, flora::LIGHT_SEP),
+            (true, flora::DARK_SOFT1, flora::DARK_SEP2, flora::DARK_SEP),
         ] {
             assert_eq!(tc::text_color(label, dark), Some(ink), "segment text (dark: {dark})");
             assert_eq!(face(segment, dark, None), fill(ColorU::TRANSPARENT));
-            assert_eq!(face(segment, dark, Some(PseudoStateType::Hover)), vec![hover]);
+            // a line of words at the foot of the window, never the raised face of a button
+            assert_eq!(face(segment, dark, Some(PseudoStateType::Hover)), fill(hover));
+            assert_eq!(face(segment, dark, Some(PseudoStateType::Active)), fill(held));
         }
     }
 
     #[test]
-    fn the_active_flora_view_is_pushed_in_paper_and_every_view_rings_on_focus() {
+    fn the_active_flora_view_is_a_flat_wash_and_every_view_rings_on_focus() {
         let dom = bar(UiTheme::Flora);
         let views = node(&dom, "__azul-native-statusbar-views").children.as_ref();
         assert_eq!(views.len(), 3);
-        for (dark, pressed) in [
-            (false, flora::PRESSED_FACE_LIGHT),
-            (true, flora::PRESSED_FACE_DARK),
-        ] {
-            assert_eq!(face(&views[1], dark, None), vec![pressed], "the active view (dark: {dark})");
+        for (dark, wash) in [(false, flora::LIGHT_SEP), (true, flora::DARK_SEP)] {
+            assert_eq!(face(&views[1], dark, None), fill(wash), "the active view (dark: {dark})");
             for view in [&views[0], &views[2]] {
                 assert_eq!(face(view, dark, None), fill(ColorU::TRANSPARENT));
             }

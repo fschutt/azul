@@ -6729,6 +6729,27 @@ fn chrome_key(v: &mut Vec<CssPropertyWithConditions>) {
     chrome_key_states(v);
 }
 
+/// A flat key of the status bar: bare at rest like [`chrome_key`], and flat in every state - a wash of the separator's paper under
+/// the pointer, a deeper wash while held, the focus ring - never the raised face of a button: the foot of the window is a line
+/// of words, not a row of buttons.
+fn chrome_flat_key(v: &mut Vec<CssPropertyWithConditions>) {
+    use super::decl;
+    v.extend(decl::radius(3));
+    v.push(CssPropertyWithConditions::simple(decl::fill(ColorU::TRANSPARENT)));
+    v.extend(
+        decl::border_colors(ColorU::TRANSPARENT).map(CssPropertyWithConditions::simple),
+    );
+    chrome_flat_states(v);
+}
+
+/// The states of [`chrome_flat_key`], appended again after a resting face a part lays over it (the active view).
+fn chrome_flat_states(v: &mut Vec<CssPropertyWithConditions>) {
+    use super::decl;
+    v.extend(decl::hover_fill(LIGHT_SEP2, DARK_SEP2));
+    v.extend(decl::active_fill(LIGHT_SEP, DARK_SEP));
+    v.extend(decl::focus_ring(LIGHT_ACC, DARK_GLOW));
+}
+
 /// A floating chrome leaf (the gallery's expansion panel, the touch tab
 /// picker): the popover's small leaf - `--fl-sur` in a `--fl-bd2` hairline,
 /// the house radius, the nearer shadow of `--fl-shadow-2`.
@@ -7025,7 +7046,7 @@ pub(crate) fn statusbar_style(
         (&mut s.view_button_style, keys.1),
         (&mut s.zoom_button_style, keys.2),
     ] {
-        chrome_part(slot, &e, chrome_key);
+        chrome_part(slot, &e, chrome_flat_key);
     }
     let glyphs = (
         s.resolved_segment_icon_style(),
@@ -7043,16 +7064,11 @@ pub(crate) fn statusbar_style(
     chrome_part(&mut s.segment_label_style, &e, |v| {
         v.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
     });
-    // APPENDED to the active view's key: pushed-in paper, the key's states
-    // after it again.
+    // APPENDED to the active view's key: the held key's wash at rest, flat, the key's states after it again.
     let e = s.resolved_view_button_active_style();
     chrome_part(&mut s.view_button_active_style, &e, |v| {
-        v.extend(decl::themed_layers(
-            vec![PRESSED_FACE_LIGHT],
-            vec![PRESSED_FACE_DARK],
-        ));
-        v.extend(decl::themed_border_color(LIGHT_BD3, DARK_BD3));
-        chrome_key_states(v);
+        v.extend(decl::themed_fill(LIGHT_SEP, DARK_SEP));
+        chrome_flat_states(v);
     });
     let (rail, tick) = (s.resolved_zoom_rail_style(), s.resolved_zoom_tick_style());
     for (slot, e) in [(&mut s.zoom_rail_style, rail), (&mut s.zoom_tick_style, tick)] {
