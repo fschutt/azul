@@ -25,7 +25,11 @@
 //! `tests/durable_gate.rs` (a file is put in place only through `azul_storage::durable`) and
 //! `tests/names_gate.rs` (the engine's own names are spelled in `names.rs`) today; a later work
 //! order adds its own next to them.
+//!
+//! [`copy`] reads a Fluent catalog instead of Rust: the rules of the apps' words (`apps/DESLOP.md`),
+//! which `tests/copy_gate.rs` runs over every `resources/en.ftl` and `resources/de.ftl`.
 
+pub mod copy;
 pub mod find;
 pub mod gate;
 pub mod lex;

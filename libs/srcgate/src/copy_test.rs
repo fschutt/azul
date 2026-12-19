@@ -1,0 +1,317 @@
+use std::collections::BTreeSet;
+
+use super::*;
+
+/// No rule is broken.
+const NONE: [&str; 0] = [];
+
+/// The rules a text breaks, by name, when its key is `key` and it is a button or not.
+fn broken(key: &str, value: &str, lang: Lang, is_button: bool) -> Vec<&'static str> {
+    let entry = Entry {
+        key: key.to_string(),
+        value: value.to_string(),
+        line: 1,
+    };
+    let mut buttons = BTreeSet::new();
+    if is_button {
+        buttons.insert(key.to_string());
+    }
+    check(&[entry], lang, &buttons)
+        .iter()
+        .map(|f| f.rule)
+        .collect()
+}
+
+#[test]
+fn a_catalog_is_read_as_keys_with_their_values() {
+    let text = "# A comment\nazapp-send = Send\n\nazapp-files =\n    { $n ->\n        [one] One file\n       *[other] { $n } files\n    }\n-brand = Azlin\n## A group\nazapp-empty =\nnot a message\nazapp-last=Last";
+    let read = entries(text);
+    let keys: Vec<&str> = read.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "azapp-send",
+            "azapp-files",
+            "-brand",
+            "azapp-empty",
+            "azapp-last"
+        ]
+    );
+    assert_eq!(read[0].value, "Send");
+    assert_eq!(read[0].line, 2);
+    assert_eq!(read[1].line, 4);
+    assert_eq!(
+        read[1].value,
+        "\n    { $n ->\n        [one] One file\n       *[other] { $n } files\n    }"
+    );
+    assert_eq!(read[2].value, "Azlin");
+    assert_eq!(read[3].value, "");
+    assert_eq!(read[4].value, "Last");
+}
+
+#[test]
+fn an_empty_line_does_not_end_a_message_and_a_comment_does() {
+    let read = entries("a-b = One\n\n    two\n# note\n    three\n");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].value, "One\n    two");
+}
+
+#[test]
+fn filler_phrases_are_found_as_whole_words_in_any_case() {
+    for (value, phrase) in [
+        ("Create New Account", "create new"),
+        ("Create a new drive", "create a new"),
+        ("Add new person", "add new"),
+        (
+            "You stay signed in on this device until you sign out.",
+            "until you sign out",
+        ),
+        ("Simply pick a file", "simply"),
+        ("Welcome to AzMail", "welcome to"),
+        ("Please wait", "please"),
+        ("Don't worry, nothing is lost.", "don't worry"),
+    ] {
+        assert_eq!(banned_phrase(value, Lang::En), Some(phrase), "{value}");
+    }
+    for (value, phrase) in [
+        ("Neues Konto erstellen", "neues konto erstellen"),
+        ("Einfach eine Datei wählen", "einfach"),
+        ("Bitte warten", "bitte"),
+        ("Willkommen zurück", "willkommen zurück"),
+    ] {
+        assert_eq!(banned_phrase(value, Lang::De), Some(phrase), "{value}");
+    }
+}
+
+#[test]
+fn words_that_only_hold_a_phrase_are_none() {
+    for value in [
+        "Create Account",
+        "New key",
+        "Sign out",
+        "Displeased",
+        "Created newly",
+        "Pleased to meet",
+    ] {
+        assert_eq!(banned_phrase(value, Lang::En), None, "{value}");
+    }
+    for value in [
+        "Konto erstellen",
+        "Einfache Linie",
+        "Vereinfachen",
+        "Erbitten",
+    ] {
+        assert_eq!(banned_phrase(value, Lang::De), None, "{value}");
+    }
+    // each language has its own list
+    assert_eq!(banned_phrase("Bitte warten", Lang::En), None);
+}
+
+#[test]
+fn a_key_names_a_label_or_a_line_under_one_by_its_last_part() {
+    for key in [
+        "azapp-send-button",
+        "azapp-list-title",
+        "azapp-name-placeholder",
+        "azapp-copy-tooltip",
+        "azapp-view-menu",
+    ] {
+        assert!(is_label_key(key), "{key}");
+        assert!(!is_explainer_key(key), "{key}");
+    }
+    for key in [
+        "azapp-lobby-intro",
+        "azapp-devices-note",
+        "azapp-login-lead",
+        "azapp-drive-hint",
+        "azapp-card-desc",
+    ] {
+        assert!(is_explainer_key(key), "{key}");
+        assert!(!is_label_key(key), "{key}");
+    }
+    for key in [
+        "azapp-send",
+        "azapp-title-missing",
+        "azapp-notes",
+        "azapp-table",
+    ] {
+        assert!(!is_label_key(key) && !is_explainer_key(key), "{key}");
+    }
+    let read = entries("a-note = One\na-b = Two\na-intro = Three\n");
+    assert_eq!(explainers(&read), 2);
+}
+
+#[test]
+fn a_label_has_no_full_stop() {
+    assert_eq!(
+        broken("azapp-list-title", "Files.", Lang::En, false),
+        [LABEL_STOP]
+    );
+    assert_eq!(
+        broken(
+            "azapp-list-title",
+            "Dateien dieses Laufwerks.",
+            Lang::De,
+            false
+        ),
+        [LABEL_STOP]
+    );
+    assert_eq!(broken("azapp-list-title", "Files", Lang::En, false), NONE);
+    // an ellipsis is no full stop, and a text of several lines is not judged
+    assert_eq!(
+        broken("azapp-busy-label", "Loading...", Lang::En, false),
+        NONE
+    );
+    assert_eq!(
+        broken("azapp-busy-label", "\n    One.\n    Two.", Lang::En, false),
+        NONE
+    );
+}
+
+#[test]
+fn at_most_three_words_are_a_label_too() {
+    for value in [
+        "Not found.",
+        "Signed out.",
+        "Saved { $name }.",
+        "{ $count } files moved.",
+    ] {
+        assert!(is_short_with_stop(value), "{value}");
+        assert_eq!(
+            broken("azapp-state", value, Lang::En, false),
+            [SHORT_STOP],
+            "{value}"
+        );
+    }
+    for value in [
+        "Not found",
+        "The file is not here.",
+        "Done. Saved.",
+        "Saved: { $name }.",
+        "{ $a } { $b } { $c } moved.",
+        ".",
+        "Loading...",
+    ] {
+        assert!(!is_short_with_stop(value), "{value}");
+    }
+    // the German value follows its English one: it is not judged by its own word count
+    assert_eq!(
+        broken("azapp-state", "Nicht gefunden.", Lang::De, false),
+        NONE
+    );
+}
+
+#[test]
+fn a_button_is_short() {
+    assert_eq!(
+        broken("azapp-go", "Pick up a paid drive here", Lang::En, true),
+        [BUTTON_LENGTH]
+    );
+    assert_eq!(
+        broken("azapp-go", "Pick up a paid drive", Lang::En, true),
+        NONE
+    );
+    assert_eq!(
+        broken("azapp-go", "Pick up a paid drive here", Lang::En, false),
+        NONE
+    );
+    // German has more room, and a placeable takes none
+    assert_eq!(
+        broken("azapp-go", "Bezahltes Laufwerk abholen", Lang::De, true),
+        NONE
+    );
+    assert_eq!(
+        broken(
+            "azapp-go",
+            "Fehlgeschlagene Jobs erneut ausführen",
+            Lang::De,
+            true
+        ),
+        [BUTTON_LENGTH]
+    );
+    assert_eq!(shown_len("Open { $name }"), 4);
+    assert_eq!(shown_len("Speichern für später"), 20);
+}
+
+#[test]
+fn a_selector_is_as_long_as_its_longest_variant() {
+    let value = "\n    { $n ->\n        [one] Import one asset\n       *[other] Import { $n } assets\n    }";
+    assert_eq!(shown(value), ["Import one asset", "Import  assets"]);
+    assert_eq!(shown_len(value), 16);
+}
+
+#[test]
+fn the_code_names_the_keys_of_its_buttons() {
+    let source = r#"
+        let a = Button::create(label("azapp-send"));
+        let b = Button::with_type(label("azapp-delete"), ButtonType::Danger);
+        row.push(primary(app, "azapp-create", "app-create-id", act));
+        row.push(idle_button(app, "azapp-sign-in", "app-sign-in", act, "azapp-busy"));
+        row.push(button(app, if on { "azapp-on" } else { "azapp-off" }, id, act));
+    "#;
+    assert_eq!(
+        button_keys(source),
+        [
+            "azapp-send",
+            "azapp-delete",
+            "azapp-create",
+            "azapp-sign-in",
+            "azapp-on"
+        ]
+    );
+}
+
+#[test]
+fn an_id_a_reason_a_method_and_a_definition_name_no_button() {
+    for source in [
+        // the label is a variable: the id and the reason that follow are no label
+        r#"button(app, label, "app-some-id", act);"#,
+        r#"idle_button(app, role_words(role), &id, act(x), "azapp-not-allowed");"#,
+        // the call is over before the key
+        r#"Button::create(text).with_id("app-some-id");"#,
+        r#"let b = button(app, name); let k = "azapp-other";"#,
+        // other names
+        r#"event.button("azapp-left");"#,
+        r#"gbutton(app, "azapp-rename", id, act);"#,
+        r#"fn button(app: &RefAny, label: &str) { t("azapp-x") }"#,
+        // words, not a key
+        r#"Button::create("Send it");"#,
+    ] {
+        assert_eq!(button_keys(source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_key_is_lowercase_words_joined_by_dashes() {
+    for key in ["azapp-send", "kit-month-january", "a-1"] {
+        assert!(is_key(key), "{key}");
+    }
+    for not in [
+        "azapp",
+        "Send",
+        "azapp-Send",
+        "azapp--send",
+        "-azapp-send",
+        "azapp send",
+        "",
+    ] {
+        assert!(!is_key(not), "{not}");
+    }
+}
+
+#[test]
+fn one_value_can_break_more_than_one_rule() {
+    assert_eq!(
+        broken("azapp-new-button", "Create New Account.", Lang::En, true),
+        [PHRASE, LABEL_STOP]
+    );
+    assert_eq!(
+        broken(
+            "azapp-new-button",
+            "Simply create a new account here.",
+            Lang::En,
+            true
+        ),
+        [PHRASE, LABEL_STOP, BUTTON_LENGTH]
+    );
+}
