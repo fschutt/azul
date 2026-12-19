@@ -102,6 +102,18 @@ steps = [
 ]
 
 [[app.scene]]
+platform = "mobile"
+name = "Table"
+key = "table"
+alt = "The itinerary table on a phone with its handles, the grip of the second row under the finger."
+steps = [
+  { op = "click", selector = ".__azul-tab-content-toggle" },
+  { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
+  { op = "wait", ms = 300, real = true },
+  { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
+]
+
+[[app.scene]]
 platform = "desktop"
 name = "Document"
 key = "document"
@@ -155,18 +167,6 @@ name = "Table"
 key = "table"
 alt = "The itinerary table with its handles: the borders to drag, the grip of a row and the two plus buttons."
 steps = [
-  { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
-  { op = "wait", ms = 300, real = true },
-  { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
-]
-
-[[app.scene]]
-platform = "mobile"
-name = "Table"
-key = "table"
-alt = "The itinerary table on a phone with its handles, the grip of the second row under the finger."
-steps = [
-  { op = "click", selector = ".__azul-tab-content-toggle" },
   { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
   { op = "wait", ms = 300, real = true },
   { op = "mouse_move", selector = "#__azwriter_doc-4-rowh-1" },
@@ -277,31 +277,6 @@ steps = [
   { op = "key_up", key = "Right" },
   { op = "click", selector = "#__azbar_input" },
   { op = "text_input", text = "/chart" },
-  { op = "key_down", key = "Return" },
-  { op = "key_up", key = "Return" },
-]
-
-[[app.scene]]
-platform = "desktop"
-name = "Rules"
-key = "rules"
-alt = "A rule for the selected amounts written as a short function in the drawer at the right, with the style it gives."
-steps = [
-  { op = "click", selector = "#__azsheets_grid" },
-  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
-  { op = "key_up", key = "Home" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Right" },
-  { op = "key_up", key = "Right" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "/rules" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
 ]
