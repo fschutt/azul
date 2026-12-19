@@ -726,7 +726,7 @@ box model, semantic restrictions). Now, it might be that some new feature needs 
 
 The overall assumptions is: if a source code marker is in the Rust code, the feature has
 been implemented correctly (since each `claude-exec` agent prompt contains only ~2k tokens, 
-the likelyhood that the patch matches the source code is very high, the hard part is in 
+the likelihood that the patch matches the source code is very high, the hard part is in 
 correctly merging the patches due to the "tunnel vision" problem). For final verification,
 run the `reftest` again and activate more tests from the `xhtml1` source.
 
