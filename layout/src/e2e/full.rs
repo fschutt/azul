@@ -3716,6 +3716,10 @@ pub enum DebugEvent {
     ///   "..."} | {"error": "..."}}`
     /// * `audio_devices`: `{"outputs": [".."], "inputs": [".."]}`
     /// * `video_decode`: `{"none": true}`
+    /// * `passkey`: `{"prf": "<64 hex>", "credential_id": "<hex>"}` or `null` (the person
+    ///   cancels), or an array of those - one answer per `Passkey::register` / `Passkey::prf`, in
+    ///   order. A registration answers `Ok` (`prf_supported` when `prf` is given); an assertion
+    ///   answers `Ok` with the PRF output, or `NoPrf` when `prf` is absent
     /// * `microphone`: `"tone"` (a 440 Hz test tone) or `null`; `camera` / `screen`: `"pattern"`
     ///   or `null`; `audio_sink`: `"count"` (counts frames, plays nothing) or `null` - the
     ///   synthetic stand-in a device opened after this step gets. A device without one opens
@@ -11224,6 +11228,85 @@ fn e2e_mock_string_list(
         .collect()
 }
 
+/// The `mock` op's `passkey` value: one answer (`{"prf": "<64 hex>", "credential_id": "<hex>"}`,
+/// or `null` - the person cancels) or an array of them, one per `Passkey` call.
+fn e2e_mock_passkeys(
+    value: &serde_json::Value,
+) -> Result<Vec<Option<azul_layout::request::mock::MockPasskey>>, String> {
+    match value.as_array() {
+        Some(answers) => answers.iter().map(e2e_mock_passkey).collect(),
+        None => Ok(vec![e2e_mock_passkey(value)?]),
+    }
+}
+
+/// One answer of [`e2e_mock_passkeys`]: `null`, or an object with `prf` (64 hex digits,
+/// optional) and `credential_id` (hex, optional, empty when absent).
+fn e2e_mock_passkey(
+    value: &serde_json::Value,
+) -> Result<Option<azul_layout::request::mock::MockPasskey>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err("mock passkey: expected an object or null".to_string());
+    };
+    if let Some(unknown) = obj
+        .keys()
+        .find(|k| k.as_str() != "prf" && k.as_str() != "credential_id")
+    {
+        return Err(format!(
+            "mock passkey: unknown key `{unknown}` (known: prf, credential_id)"
+        ));
+    }
+    let hex = |key: &str| -> Result<Option<Vec<u8>>, String> {
+        match obj.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => v
+                .as_str()
+                .and_then(e2e_hex_decode)
+                .map(Some)
+                .ok_or_else(|| format!("mock passkey: `{key}` must be a string of hex digits")),
+        }
+    };
+    let prf = match hex("prf")? {
+        None => None,
+        Some(bytes) => Some(<[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
+            format!(
+                "mock passkey: `prf` must be 32 bytes (64 hex digits), not {}",
+                bytes.len()
+            )
+        })?),
+    };
+    Ok(Some(azul_layout::request::mock::MockPasskey {
+        prf,
+        credential_id: hex("credential_id")?.unwrap_or_default(),
+    }))
+}
+
+/// Lower- or upper-case hex digits, two per byte; `None` for an odd count or another character.
+fn e2e_hex_decode(text: &str) -> Option<Vec<u8>> {
+    fn digit(c: u8) -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    bytes
+        .chunks_exact(2)
+        .map(|pair| Some((digit(pair[0])? << 4) | digit(pair[1])?))
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "passkey_mock_test.rs"]
+mod passkey_mock_test;
+
 /// Applies one `{"op": "mock", "set": {...}}` step to the request mock store.
 fn apply_mock_set(set: &serde_json::Value) -> Result<(), String> {
     use azul_layout::request::mock;
@@ -11329,6 +11412,11 @@ fn apply_mock_set(set: &serde_json::Value) -> Result<(), String> {
                 e2e_mock_string_list(value.get("outputs"), "audio_devices.outputs")?,
                 e2e_mock_string_list(value.get("inputs"), "audio_devices.inputs")?,
             ),
+            "passkey" => {
+                for passkey in e2e_mock_passkeys(value)? {
+                    mock::push_passkey(passkey);
+                }
+            }
             "video_decode" => mock::set_video_decode_none(
                 value
                     .get("none")
