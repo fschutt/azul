@@ -1,12 +1,26 @@
 use super::*;
 
+/// The words of a key in a language where a section and its first view may share a name: the last word of the key.
+fn last_word(key: &str) -> String {
+    key.rsplit('-').next().unwrap_or(key).to_string()
+}
+
+fn fine() -> [Level; SECTION_COUNT] {
+    [Level::Ok; SECTION_COUNT]
+}
+
+fn plan(open: (Section, usize), rail: bool) -> Vec<Row> {
+    sidebar_rules::tree(&pages(&fine(), |section| section.views().to_vec(), last_word), (open.0.index(), open.1), rail)
+}
+
 #[test]
-fn every_section_has_a_row_a_tag_and_at_least_one_tab() {
+fn every_section_has_a_row_a_place_and_at_least_one_view() {
     assert_eq!(SECTIONS.len(), SECTION_COUNT);
     assert_eq!(SECTION_COUNT, 9);
     for (i, def) in SECTIONS.iter().enumerate() {
-        assert_eq!(def.section.tag(), i + 1);
-        assert_eq!(Section::from_tag(i + 1), Some(def.section));
+        assert_eq!(def.section.index(), i);
+        assert_eq!(of_tag(sidebar_rules::page_tag(i, None)), Some((def.section, None)));
+        assert_eq!(of_tag(sidebar_rules::page_tag(i, Some(1))), Some((def.section, Some(1))));
         assert!(!def.views.is_empty());
         assert!(def.id.starts_with("workspace-nav-"));
     }
@@ -14,8 +28,70 @@ fn every_section_has_a_row_a_tag_and_at_least_one_tab() {
 
 #[test]
 fn a_tag_of_none_or_out_of_range_is_no_section() {
-    assert_eq!(Section::from_tag(0), None);
-    assert_eq!(Section::from_tag(10), None);
+    assert_eq!(of_tag(0), None);
+    assert_eq!(of_tag(sidebar_rules::page_tag(SECTION_COUNT, None)), None);
+}
+
+#[test]
+fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
+    let rows = plan((Section::Overview, 0), false);
+    let views: usize = SECTIONS.iter().map(|def| def.views.len()).sum();
+    // Overview, Servers, Domains, People, Runners and Pages begin with a view of their own name: their row stands for it
+    assert_eq!(rows.len(), SECTION_COUNT + views - 6);
+    assert!(rows.iter().all(|row| row.disclosure.is_none()));
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
+    for word in ["versions", "keys", "names", "mailboxes", "setup", "groups", "permissions", "secrets", "links", "apps", "channel", "storage", "services", "language"] {
+        assert!(labels.contains(&word), "{word} has a row");
+    }
+}
+
+#[test]
+fn a_first_view_of_another_name_has_a_row_of_its_own() {
+    let rows = plan((Section::Mail, 0), false);
+    let mail = rows.iter().position(|row| row.label == "mail").unwrap_or(usize::MAX);
+    assert_eq!(rows[mail + 1].label, "mailboxes");
+    assert!(rows[mail + 1].selected && !rows[mail].selected);
+    let rows = plan((Section::Servers, 0), false);
+    let servers = rows.iter().position(|row| row.label == "servers").unwrap_or(usize::MAX);
+    assert_eq!(rows[servers + 1].label, "versions", "Servers in Servers is the section's own row");
+    assert!(rows[servers].selected);
+}
+
+#[test]
+fn the_open_view_is_the_one_selected_row_and_on_the_rail_its_section_is() {
+    let rows = plan((Section::Servers, 2), false);
+    let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
+    assert_eq!(selected, ["keys"]);
+    let rows = plan((Section::Servers, 2), true);
+    let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
+    assert_eq!(selected, ["servers"]);
+    assert_eq!(rows.iter().filter(|row| row.in_rail).count(), SECTION_COUNT, "the rail holds the sections and nothing else");
+}
+
+#[test]
+fn a_row_says_which_section_and_view_it_opens() {
+    let rows = plan((Section::Overview, 0), false);
+    let keys = rows.iter().find(|row| row.label == "keys").map(|row| of_tag(row.tag));
+    assert_eq!(keys, Some(Some((Section::Servers, Some(2)))));
+    let mail = rows.iter().find(|row| row.label == "mail").map(|row| of_tag(row.tag));
+    assert_eq!(mail, Some(Some((Section::Mail, None))));
+    let services = rows.iter().find(|row| row.label == "services").map(|row| (of_tag(row.tag), row.dom_id.clone()));
+    assert_eq!(services, Some((Some((Section::Settings, Some(1))), "workspace-nav-settings-1".to_string())));
+}
+
+#[test]
+fn the_networks_of_a_section_have_a_row_while_the_section_has_them() {
+    let with = |section: Section| {
+        let mut views = section.views().to_vec();
+        if section == Section::Pages {
+            views.push(View::Networks);
+        }
+        views
+    };
+    let rows = sidebar_rules::tree(&pages(&fine(), with, last_word), (0, 0), false);
+    assert_eq!(rows.iter().filter(|row| row.label == "networks").count(), 1);
+    assert_eq!(plan((Section::Overview, 0), false).iter().filter(|row| row.label == "networks").count(), 0);
 }
 
 #[test]
@@ -30,14 +106,14 @@ fn a_view_index_past_the_last_tab_is_the_last_tab() {
 }
 
 #[test]
-fn the_plan_marks_the_open_section_and_the_levels() {
-    let levels = [Level::Ok, Level::Warn, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok];
-    let plan = rows(Section::Domains, &levels);
-    assert_eq!(plan.iter().filter(|r| r.selected).count(), 1);
-    assert!(plan[2].selected);
-    assert_eq!(plan[0].state, None);
-    assert_eq!(plan[1].state.map(|s| s.0), Some("warning"));
-    assert_eq!(plan[2].state.map(|s| s.0), Some("error"));
+fn a_section_that_needs_a_look_says_so_at_the_end_of_its_row() {
+    let mut levels = fine();
+    levels[1] = Level::Warn;
+    levels[2] = Level::Fail;
+    let plan = pages(&levels, |section| section.views().to_vec(), last_word);
+    assert_eq!(plan[0].row.glyph, None);
+    assert_eq!(plan[1].row.glyph.as_ref().map(|glyph| glyph.icon), Some("warning"));
+    assert_eq!(plan[2].row.glyph.as_ref().map(|glyph| (glyph.icon, glyph.tip.as_str())), Some(("error", "fail")));
 }
 
 #[test]

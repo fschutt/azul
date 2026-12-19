@@ -24,10 +24,15 @@ pub(crate) fn kind_of(section: Section) -> Option<NetworkKind> {
 }
 
 impl Ws {
-    /// The tabs of the open section: its own, and the networks from the second one of its kind.
+    /// The views of the open section.
     pub(crate) fn views(&self) -> Vec<View> {
-        let mut views = self.section.views().to_vec();
-        if kind_of(self.section).is_some_and(|kind| self.workspace.networks_shown(kind)) {
+        self.views_of(self.section)
+    }
+
+    /// The views of `section`: its own, and the networks from the second one of its kind.
+    pub(crate) fn views_of(&self, section: Section) -> Vec<View> {
+        let mut views = section.views().to_vec();
+        if kind_of(section).is_some_and(|kind| self.workspace.networks_shown(kind)) {
             views.push(View::Networks);
         }
         views

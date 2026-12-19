@@ -250,12 +250,8 @@
         "selector": "#workspace-login"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-account"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-account-sign-out"
       },
       {
         "op": "azworkspace_state"
@@ -272,7 +268,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Signed in: the workspace opens on Settings, the account named with Sign out"
+        "text": "SHOT Signed in: the workspace opens on Settings, the account is in the drawer of the sidebar"
       },
       {
         "op": "take_screenshot"

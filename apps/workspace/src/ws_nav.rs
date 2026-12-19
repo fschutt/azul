@@ -1,9 +1,10 @@
-//! The sections of the window, the views of each (its tabs), and what the sidebar shows for them.
+//! The sections of the window, the views of each (its sub pages), and what the sidebar shows for them.
 //! Plain data: no widgets, nothing to open a window for.
 //!
-//! The sidebar lists the sections, the tabs on top are the views of the section that is open
-//! (the owner's reading of "sidebar plus content", brief section 8.2).
+//! The sidebar is the navigation: it lists every section with its views under it, all of them shown and none folded
+//! (`apps/SIDEBAR.md`). The window has no tabs.
 
+use azul_appkit::sidebar_rules::{self, Glyph, Page, Row, Sub};
 use azworkspace_core::checks::Level;
 
 /// A section of the window: one row of the sidebar.
@@ -156,14 +157,9 @@ impl Section {
         SECTIONS.iter().find(|d| d.section == self).unwrap_or(&SECTIONS[0])
     }
 
-    /// The tag its sidebar row carries (from 1: a tag of 0 is the widget's "none").
-    pub(crate) fn tag(self) -> usize {
-        SECTIONS.iter().position(|d| d.section == self).map_or(1, |i| i + 1)
-    }
-
-    /// The section a row's tag stands for.
-    pub(crate) fn from_tag(tag: usize) -> Option<Section> {
-        tag.checked_sub(1).and_then(|i| SECTIONS.get(i)).map(|d| d.section)
+    /// Its place among the sections, from 0: the page of the sidebar's tree it is.
+    pub(crate) fn index(self) -> usize {
+        SECTIONS.iter().position(|d| d.section == self).unwrap_or(0)
     }
 
     /// The name scripts and `--screen` know it by.
@@ -195,7 +191,7 @@ impl Section {
 }
 
 impl View {
-    /// The key of its tab's name.
+    /// The key of its name.
     pub(crate) fn name(self) -> &'static str {
         match self {
             View::Overview => "azworkspace-view-overview",
@@ -233,57 +229,6 @@ impl View {
             View::Networks => "azworkspace-view-networks",
         }
     }
-
-    /// The icon of its tab on a phone (the tabs are icon squares there).
-    pub(crate) fn icon(self) -> &'static str {
-        match self {
-            View::Overview => "dashboard",
-            View::Servers => "dns",
-            View::Versions => "update",
-            View::Keys => "vpn_key",
-            View::Activity => "history",
-            View::Order => "add_circle",
-            View::Domains => "language",
-            View::Names => "list",
-            View::Mailboxes => "mail",
-            View::Setup => "checklist",
-            View::Health => "monitor_heart",
-            View::Sync => "sync",
-            View::Sending => "send",
-            View::Reputation => "shield",
-            View::Apps => "apps",
-            View::Channel => "tune",
-            View::Storage => "cloud",
-            View::Services => "hub",
-            View::Language => "translate",
-            View::People => "person",
-            View::Groups => "groups",
-            View::Permissions => "lock",
-            View::Runners => "memory",
-            View::Secrets => "password",
-            View::Agents => "smart_toy",
-            View::Compute => "bolt",
-            View::Stores => "key",
-            View::Pages => "web",
-            View::PagesVms => "cloud",
-            View::Links => "link",
-            View::Graphs => "show_chart",
-            View::Alerts => "notifications",
-            View::Networks => "lan",
-        }
-    }
-}
-
-/// One row of the sidebar as the plan says it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NavRow {
-    pub(crate) tag: usize,
-    pub(crate) name: &'static str,
-    pub(crate) icon: &'static str,
-    pub(crate) id: &'static str,
-    pub(crate) selected: bool,
-    /// The glyph at the row's end that says its state; none while all is well.
-    pub(crate) state: Option<(&'static str, &'static str)>,
 }
 
 /// The glyph and the words key of a level: nothing for a row that is fine.
@@ -295,21 +240,34 @@ pub(crate) fn level_glyph(level: Level) -> Option<(&'static str, &'static str)> 
     }
 }
 
-/// The rows of the sidebar: `open` is the selected section, `levels` the worst level of each
-/// section (in the order of [`SECTIONS`]).
-pub(crate) fn rows(open: Section, levels: &[Level; SECTION_COUNT]) -> Vec<NavRow> {
+/// The pages of the sidebar's tree: every section, each with the views that have a row of their own. `levels` is the worst
+/// level of each section (in the order of [`SECTIONS`]), `views` the views a section has now (the networks come and go) and
+/// `say` the words of a key.
+///
+/// A section's first view under the section's own name ("Servers" in Servers) has no row: the section's row stands for it.
+/// A first view of another name ("Mailboxes" in Mail) has one, so that every name a person looks for is in the list.
+pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> Vec<View>, say: impl Fn(&str) -> String) -> Vec<Page> {
     SECTIONS
         .iter()
         .enumerate()
-        .map(|(i, def)| NavRow {
-            tag: def.section.tag(),
-            name: def.name,
-            icon: def.icon,
-            id: def.id,
-            selected: def.section == open,
-            state: level_glyph(levels[i]),
+        .map(|(i, def)| {
+            let label = say(def.name);
+            let subs = views(def.section)
+                .iter()
+                .enumerate()
+                .map(|(number, view)| Sub { number, label: say(view.name()) })
+                .filter(|sub| sub.number != 0 || sub.label != label)
+                .collect();
+            let glyph = level_glyph(levels[i]).map(|(icon, words)| Glyph { icon, tip: say(words) });
+            Page { row: Row { label, icon: def.icon, dom_id: def.id.to_string(), glyph, ..Row::default() }, subs }
         })
         .collect()
+}
+
+/// The section a row's tag stands for, and the number of the view when the row is a sub page's.
+pub(crate) fn of_tag(tag: usize) -> Option<(Section, Option<usize>)> {
+    let (page, view) = sidebar_rules::of_tag(tag)?;
+    SECTIONS.get(page).map(|def| (def.section, view))
 }
 
 #[cfg(test)]

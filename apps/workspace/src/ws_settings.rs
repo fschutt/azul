@@ -3,17 +3,11 @@
 //! page (`storage`): one answer, kept in the shared config.
 
 use azul::prelude::*;
-use azul_appkit::{
-    l10n::{t, t_args, Arg},
-    pieces,
-};
-use azworkspace_core::account;
+use azul_appkit::{l10n::t, pieces};
 
 use crate::{
     storage,
-    ws_actions::Act,
-    ws_login::LoginAct,
-    ws_look::{button, card, heading, muted, frame_page, plain},
+    ws_look::{card, frame_page, heading, muted, plain},
     ws_nav::View,
     Manager,
 };
@@ -32,13 +26,13 @@ fn page_of(id: &str, children: Vec<Dom>) -> Dom {
 }
 
 /// What the workspace talks to: this computer, the servers of the company, the provider's page,
-/// public DNS. Nothing else, and nothing is sent anywhere without a button.
+/// public DNS. Nothing else, and nothing is sent anywhere without a button. The account and Sign out
+/// are in the sidebar's user area, on every page.
 fn services(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let servers = ws.workspace.servers.len();
     let domains = ws.workspace.domains.len();
-    let mut rows = account_rows(m, app);
-    rows.extend([
+    let rows = vec![
         heading(&t("azworkspace-services-title")),
         plain(&t("azworkspace-services-note")),
         card(
@@ -53,25 +47,8 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
         ),
         heading(&t("azworkspace-notify-title")),
         card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app), muted(&t("azworkspace-notify-note"))]),
-    ]);
+    ];
     frame_page("workspace-page-services", rows)
-}
-
-/// The account that signed in and "Sign out", at the top of the page. A sample run has no login and shows none.
-fn account_rows(m: &Manager, app: &RefAny) -> Vec<Dom> {
-    let login = &m.ws.login;
-    let Some(id) = login.signed_in_id().filter(|_| login.required) else { return Vec::new() };
-    vec![
-        heading(&t("azworkspace-account-title")),
-        card(
-            "workspace-account",
-            vec![
-                plain(&t_args("azworkspace-login-account", &[("id", Arg::from(account::short_id(id)))])),
-                muted(&t("azworkspace-account-note")),
-                button(app, "azworkspace-account-sign-out", "workspace-account-sign-out", Act::Login(LoginAct::SignOut)),
-            ],
-        ),
-    ]
 }
 
 /// The language is the system's (or the one `--language` names): the page says so.
