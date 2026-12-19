@@ -748,13 +748,15 @@ struct RowRef {
 /// The list: the search, the heading, the items in letter sections.
 fn list_pane(session: &Session, app: &RefAny) -> Dom {
     let list = session.view();
-    let search = TextInput::create_search()
-        .with_text(session.query.as_str())
-        .with_placeholder(t("azpasswordmanager-search"))
-        .with_accessibility_name(t("azpasswordmanager-search"))
-        .with_on_text_input(app.clone(), on_search as TextInputOnTextInputCallbackType)
-        .dom()
-        .with_id(ids::LIST_SEARCH);
+    let search = azul_appkit::edit_line::toolbar_search(
+        ids::LIST_SEARCH.as_str(),
+        session.query.as_str(),
+        "azpasswordmanager-search",
+        "azpasswordmanager-search",
+        (app.clone(), on_search as TextInputOnTextInputCallbackType),
+        (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
+        true,
+    );
     let heading = block(
         "padding: 6px 8px 2px 8px; font-size: 12px; font-weight: 600;",
         text(format!("{} \u{b7} {}", session.scope.title(), list.len())),
@@ -903,6 +905,29 @@ extern "C" fn on_search(
             println!("AZPASSWORDMANAGER_VIEW {}", session.view().len());
         }
     });
+    OnTextInputReturn {
+        update,
+        valid: TextInputValid::Yes,
+    }
+}
+
+/// Escape empties the search, as typing it away does: the list shows its whole scope again.
+extern "C" fn on_search_key(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+    _state: TextInputState,
+) -> OnTextInputReturn {
+    let mut update = Update::DoNothing;
+    if key_of(&info) == Some(VirtualKeyCode::Escape) {
+        update = with_app(&mut data, &mut info, |s, _info, _| {
+            if let Some(session) = s.session.as_mut() {
+                zeroize::Zeroize::zeroize(&mut session.query);
+                session.keep_selection_in_view();
+                println!("AZPASSWORDMANAGER_VIEW {}", session.view().len());
+            }
+        });
+        azul_appkit::edit_line::clear_field(&mut info, ids::LIST_SEARCH.as_str());
+    }
     OnTextInputReturn {
         update,
         valid: TextInputValid::Yes,
