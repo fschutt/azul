@@ -51,7 +51,8 @@ run() {
 }
 
 packages=()
-for app in $apps; do packages+=(-p "$app"); done
+# the apps are named by their binary (AzSheets); cargo wants the package (azlin-sheets)
+for app in $apps; do packages+=(-p "$(python3 scripts/demo_apps.py cargo-package "$app")"); done
 
 # a stub libazul in a folder of its own: azul-dll's build script refuses a libazul that lies in the cargo profile directory, and a check
 # links nothing

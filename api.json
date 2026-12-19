@@ -146402,6 +146402,19 @@
                                         "The data as a table under the chart."
                                     ]
                                 },
+                                "bar_radius": {
+                                    "type": "f32",
+                                    "doc": [
+                                        "The corner radius in px of a bar's data end; 0 draws square bars."
+                                    ]
+                                },
+                                "bar_gap": {
+                                    "type": "f32",
+                                    "doc": [
+                                        "The gap in px between the bars of a group and between the segments",
+                                        "of a stack."
+                                    ]
+                                },
                                 "x_time": {
                                     "type": "bool",
                                     "doc": [
@@ -146691,6 +146704,36 @@
                                     }
                                 ],
                                 "fn_body": "object.set_show_table(show_table)"
+                            },
+                            "set_bar_radius": {
+                                "doc": [
+                                    "The corner radius in px of a bar's data end (0 for square bars, the",
+                                    "default); a negative or non-finite radius is 0."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "bar_radius": "f32"
+                                    }
+                                ],
+                                "fn_body": "object.set_bar_radius(bar_radius)"
+                            },
+                            "set_bar_gap": {
+                                "doc": [
+                                    "The gap in px between the bars of a group and between the segments of",
+                                    "a stack (2 px by default); a negative or non-finite gap is 0."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "bar_gap": "f32"
+                                    }
+                                ],
+                                "fn_body": "object.set_bar_gap(bar_gap)"
                             },
                             "set_size": {
                                 "doc": [
@@ -147063,6 +147106,40 @@
                                     "type": "Chart"
                                 },
                                 "fn_body": "object.with_show_table(show_table)"
+                            },
+                            "with_bar_radius": {
+                                "doc": [
+                                    "Builder method for `set_bar_radius`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "bar_radius": "f32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Chart"
+                                },
+                                "fn_body": "object.with_bar_radius(bar_radius)"
+                            },
+                            "with_bar_gap": {
+                                "doc": [
+                                    "Builder method for `set_bar_gap`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "bar_gap": "f32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Chart"
+                                },
+                                "fn_body": "object.with_bar_gap(bar_gap)"
                             },
                             "with_size": {
                                 "doc": [
