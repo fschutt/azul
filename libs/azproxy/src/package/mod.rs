@@ -10,7 +10,9 @@
 //!
 //! The files of the repository are read and never run, and never changed: everything goes into `.azproxy/`.
 
+pub mod cleanup;
 pub mod detect;
+pub mod history;
 pub mod htaccess;
 pub mod phpscan;
 pub mod report;
@@ -84,6 +86,12 @@ pub struct Request<'a> {
     pub scan: ScanLimits,
     /// Whether the git history is scanned for secrets.
     pub history: bool,
+    /// A private folder (mode 0700) for the replace files of the clean-up; without one, no clean-up commands are made.
+    pub private_dir: Option<&'a Path>,
+    /// Whether `git-filter-repo` is on this computer (the clean-up names it, or `git filter-branch`).
+    pub filter_repo: bool,
+    /// `--fix-history`: write the clean-up commands into `.azproxy/fix-history.sh` for review.
+    pub fix_history: bool,
 }
 
 /// What [`prepare`] found and wrote.
@@ -102,6 +110,13 @@ pub struct Outcome {
     pub out_dir: PathBuf,
     /// The folder to pack; written only when nothing was refused.
     pub build_dir: PathBuf,
+    /// What the history scan read (its findings are in `secrets`), and how long it took.
+    pub history: Option<history::History>,
+    pub history_millis: u128,
+    /// The clean-up commands of the live secrets.
+    pub cleanup: cleanup::Plan,
+    /// `.azproxy/fix-history.sh`, when `--fix-history` wrote it.
+    pub fix_script: Option<PathBuf>,
 }
 
 /// The marker of a build folder that this program wrote; a build folder without it is never removed.
@@ -133,14 +148,14 @@ fn static_dirs(tree: &Tree, docroot: &str) -> Vec<String> {
     dirs
 }
 
-/// The secrets of the working tree, the overlay and the history.
-fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, warnings: &mut Vec<String>) -> Vec<Finding> {
+/// The secrets of the working tree, the overlay and the history; the history scan with its findings taken out, and its time.
+fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, warnings: &mut Vec<String>) -> (Vec<Finding>, Option<history::History>, u128) {
     let mut found = Vec::new();
     for source in std::iter::once(tree).chain(overlay) {
         for file in &source.files {
             if found.len() >= request.scan.max_findings {
                 warnings.push(format!("more than {} secret findings: the rest were not listed", request.scan.max_findings));
-                return found;
+                return (found, None, 0);
             }
             match source.read(&file.path) {
                 Some(bytes) => found.extend(secrets::scan_file(&file.path, &bytes, request.scan)),
@@ -151,18 +166,30 @@ fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, warn
             }
         }
     }
-    if request.history {
-        match secrets::scan_history(request.repo, request.scan) {
-            Ok(history) => {
-                if history.capped {
-                    warnings.push("the history is larger than the cap of the scan: the older commits were not scanned".to_string());
-                }
-                found.extend(history.findings);
+    if !request.history {
+        return (found, None, 0);
+    }
+    let started = std::time::Instant::now();
+    match history::scan_history(request.repo, request.scan) {
+        Ok(mut history) => {
+            let millis = started.elapsed().as_millis();
+            if history.capped {
+                warnings.push("the history is larger than a cap of the scan: see the History line of the report".to_string());
             }
-            Err(why) => warnings.push(why),
+            found.append(&mut history.findings);
+            (found, Some(history), millis)
+        }
+        Err(why) => {
+            warnings.push(why);
+            (found, None, 0)
         }
     }
-    found
+}
+
+/// Whether `git-filter-repo` is a program in `PATH` (looked up, not run).
+#[must_use]
+pub fn filter_repo_installed() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("git-filter-repo").is_file()))
 }
 
 /// Detects, scans and writes `.azproxy/` (see the module).
@@ -184,7 +211,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     for (path, why) in &tree.skipped {
         warnings.push(format!("{path}: left out, {why}"));
     }
-    let secrets_found = scan_secrets(request, &tree, overlay.as_ref(), &mut warnings);
+    let (secrets_found, history_scan, history_millis) = scan_secrets(request, &tree, overlay.as_ref(), &mut warnings);
     let detection = detect::detect(&tree, &overlay_paths);
     let mut refusals = detection.refusals.clone();
     // A file of a package manager (vendor/, node_modules/) is not the site's own: its findings (test keys of a library) are warnings.
@@ -194,17 +221,28 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     if vendored > 0 {
         warnings.push(format!("{vendored} secret-like findings in files of a package manager (vendor/, node_modules/): listed in the report, not refused"));
     }
+    let mut cleanup_plan = cleanup::Plan::default();
     if !live.is_empty() {
         let in_history = live.iter().any(|finding| finding.commit.is_some());
         let shown: Vec<String> = live.iter().take(8).map(|finding| format!("{} ({})", finding.place(), finding.kind)).collect();
-        let mut fix = format!(
-            "move each value to the secret store of the site (azproxy set --site {} --secret NAME) and read it with getenv(NAME); or, when one is public by design, mark it with --secret-ok PATH:LINE",
-            request.host
-        );
+        let mut fix = "rotate each one, move its value to the secret file of the site on the proxy and read it with getenv(NAME) (the report has the commands); or, when one is public by design, mark it with --secret-ok PATH:LINE".to_string();
         if in_history {
-            fix.push_str("; a value in the history stays readable to everyone with the repository: revoke it, then rewrite the history (git filter-repo --replace-text FILE) or mark it with --secret-ok COMMIT:PATH");
+            fix.push_str("; a value in the history stays readable to everyone with the repository: rotate it, then rewrite the history (the report has the commands), or mark it with --secret-ok COMMIT:PATH");
         }
         refusals.push(Refusal { code: "pkg-secret", text: format!("{} secrets that look live: {}{}", live.len(), shown.join(", "), if live.len() > 8 { ", ..." } else { "" }), fix });
+        if let Some(private_dir) = request.private_dir {
+            let no_values = secrets::Values::default();
+            let input = cleanup::Input {
+                repo: request.repo,
+                host: request.host,
+                findings: &live,
+                values: history_scan.as_ref().map_or(&no_values, |scan| &scan.values),
+                filter_repo: request.filter_repo,
+                private_dir,
+                remote: history::origin_url(request.repo),
+            };
+            cleanup_plan = cleanup::plan(&input)?;
+        }
     }
     let mut rules = Rules::default();
     let mut sites: Vec<(String, Site)> = Vec::new();
@@ -284,6 +322,10 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         warnings,
         out_dir,
         build_dir,
+        history: history_scan,
+        history_millis,
+        cleanup: cleanup_plan,
+        fix_script: None,
     };
     write_out(request, &tree, overlay.as_ref(), &mut outcome)?;
     Ok(outcome)
@@ -293,7 +335,12 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
 fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome: &mut Outcome) -> Result<(), Failure> {
     let out_dir = outcome.out_dir.clone();
     let build_dir = outcome.build_dir.clone();
-    write(&out_dir.join(".gitignore"), b"# Written by azproxy package: the build and the SQL text stay on this computer.\nbuild/\nrelay/statements.text.toml\n")?;
+    write(&out_dir.join(".gitignore"), b"# Written by azproxy package: the build and the SQL text stay on this computer.\nbuild/\nrelay/statements.text.toml\nfix-history.sh\n")?;
+    if request.fix_history && !outcome.cleanup.script.is_empty() {
+        let path = out_dir.join("fix-history.sh");
+        perm::write_file(&path, outcome.cleanup.script.as_bytes(), 0o600, true)?;
+        outcome.fix_script = Some(path);
+    }
     write(&out_dir.join("relay/statements.toml"), manifest_toml(&outcome.planner.entries, false).as_bytes())?;
     write(&out_dir.join("relay/statements.text.toml"), text_store_toml(&outcome.planner.entries).as_bytes())?;
     write(&out_dir.join("relay/mode.toml"), report::mode_toml(outcome.sql).as_bytes())?;
@@ -423,6 +470,8 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
     }
     let secret_ok: Vec<String> = parsed.values("secret-ok").iter().map(|ack| (*ack).to_string()).collect();
     let key = site_key(home, host, &mut OsRng)?;
+    // The replace files of the clean-up hold the values: a private folder of azproxy on this computer, never the repository.
+    let private_dir = home.dir().join("cleanup").join(host);
     let request = Request {
         repo: Path::new(from),
         host,
@@ -433,6 +482,9 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         walk: WalkLimits::default(),
         scan: ScanLimits::default(),
         history: !parsed.has("no-history"),
+        private_dir: Some(&private_dir),
+        filter_repo: filter_repo_installed(),
+        fix_history: parsed.has("fix-history"),
     };
     let outcome = prepare(&request)?;
     say(out, &report::text(&outcome))?;
