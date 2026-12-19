@@ -541,6 +541,10 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             kit::open_settings(&st.kit, None);
             Update::RefreshDom
         }
+        Command::FormatMenu => {
+            st.format_menu = st.doc().is_some();
+            Update::RefreshDom
+        }
     }
 }
 

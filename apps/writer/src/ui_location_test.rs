@@ -50,8 +50,9 @@ fn the_band_names_the_document_and_says_no_count_of_pages_and_words() {
 }
 
 #[test]
-fn the_quadrant_holds_bold_italic_underline_and_bullets() {
-    assert_eq!(BAND_QUICK, [Quick::Bold, Quick::Italic, Quick::Underline, Quick::Bullets]);
+fn the_quadrant_holds_bold_italic_underline_and_more() {
+    assert_eq!(BAND_QUICK, [Quick::Bold, Quick::Italic, Quick::Underline]);
+    assert_eq!(BAND_QUICK.len(), azul_appkit::edit_line_rules::MENU_SLOT, "the fourth cell is the menu");
 }
 
 #[test]

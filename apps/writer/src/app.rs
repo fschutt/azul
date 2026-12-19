@@ -173,6 +173,8 @@ pub struct AppState {
     pub form_seen: Option<bool>,
     /// The open document whose action sheet shows (a phone's long press on its row).
     pub sheet_doc: Option<usize>,
+    /// The phone's formatting menu is open (the "More" of the band's quadrant).
+    pub format_menu: bool,
     /// The last notice for the user ("" = none).
     pub notice: String,
     /// The saves on the way: `(document id, the Markdown it writes)`; a
@@ -263,6 +265,7 @@ impl AppState {
             phone: false,
             form_seen: None,
             sheet_doc: None,
+            format_menu: false,
             notice: String::new(),
             pending_saves: Vec::new(),
             sample_done: false,
@@ -440,8 +443,10 @@ pub enum Command {
     /// Deletes the shown document's file (the document closes).
     DeleteDocument,
     CloseDocument,
-    /// Says how many words, characters and pages the shown document has.
+    /// Opens the word count pane of the shown document.
     WordCount,
+    /// Opens the phone's formatting menu (the "More" of the band's quadrant).
+    FormatMenu,
     /// The zoom by this many percent.
     Zoom(i32),
     View(View),

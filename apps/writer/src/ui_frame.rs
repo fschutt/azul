@@ -62,7 +62,7 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
         body,
         pages::status_bar(app, st, phone),
         ui_words::pane(st, app),
-        ui_sheet::sheet(st, app, phone),
+        ui_sheet::sheet(st, app, phone).or_else(|| ui_sheet::format_sheet(st, app, phone)),
         ids::FRAME,
     );
     // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar

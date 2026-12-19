@@ -76,9 +76,9 @@ fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: Option
     band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, toggled, None, phone)
 }
 
-/// The four buttons of the band's quadrant, the formatting a writer reaches for first: bold, italic, underline and the bullet list. The
-/// rail does not offer them again.
-pub(crate) static BAND_QUICK: [Quick; 4] = [Quick::Bold, Quick::Italic, Quick::Underline, Quick::Bullets];
+/// The first three buttons of the band's quadrant, the formatting a writer reaches for first: bold, italic and underline. The fourth
+/// cell (`MENU_SLOT`) is "More", the menu of the rest of the formatting (`ui_sheet::format_sheet`).
+pub(crate) static BAND_QUICK: [Quick; 3] = [Quick::Bold, Quick::Italic, Quick::Underline];
 
 /// What the first line shows: the page the caret is on, of all the pages (`2:5pp`). Empty with no document open.
 #[must_use]
@@ -202,7 +202,11 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         (Row::Hidden, Row::Text(place(st)))
     };
     let band = HomeBand::create(ids::BAND.as_str(), jump_row, title_row, command_bar::<AppState>(app, st, window_width))
-        .with_buttons(BAND_QUICK.iter().map(|q| quick(*q)).collect())
+        .with_buttons({
+            let mut buttons: Vec<Dom> = BAND_QUICK.iter().map(|q| quick(*q)).collect();
+            buttons.push(band_icon(app, "more_horiz", "azwriter-more-formatting", Command::FormatMenu, None, phone));
+            buttons
+        })
         .with_phone(phone);
     if phone {
         band.dom()

@@ -9,7 +9,10 @@ use azul::{
     dom::Dom,
     widgets::{ActionSheet, ActionSheetEvent, ActionSheetEventKind, ActionSheetItem},
 };
-use azul_appkit::l10n::{label, t};
+use azul_appkit::{
+    flow::Quick,
+    l10n::{label, t},
+};
 
 use crate::{
     app::{AppState, Command, Export},
@@ -83,6 +86,49 @@ extern "C" fn on_sheet(mut data: RefAny, mut info: CallbackInfo, event: ActionSh
     };
     match command {
         Some(command) => commands::run(&mut data, command, &mut info),
+        None => Update::RefreshDom,
+    }
+}
+
+/// The rows of the phone's formatting menu, in order: what the band's quadrant (bold, italic, underline) leaves out.
+pub(crate) static FORMAT_ROWS: [Quick; 10] = [
+    Quick::Bullets,
+    Quick::Numbers,
+    Quick::Checklist,
+    Quick::Quote,
+    Quick::Outdent,
+    Quick::Indent,
+    Quick::Strike,
+    Quick::SizeUp,
+    Quick::Highlight,
+    Quick::FontColor,
+];
+
+/// The formatting menu over the frame, while a phone has it open: a row runs its formatting and closes the menu.
+#[must_use]
+pub(crate) fn format_sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
+    if !phone || !st.format_menu || st.doc().is_none() {
+        return None;
+    }
+    let mut sheet = ActionSheet::create()
+        .with_title(t("azwriter-formatting"), String::new())
+        .with_open(true)
+        .with_on_event(app.clone(), on_format_sheet as ActionSheetOnEventCallbackType);
+    for quick in FORMAT_ROWS {
+        sheet = sheet.with_item(ActionSheetItem::create(label(quick.key()), quick.icon(), quick.tag()));
+    }
+    Some(sheet.dom())
+}
+
+/// A row chosen runs its formatting; any event (a row, the scrim, Escape) closes the menu.
+extern "C" fn on_format_sheet(mut data: RefAny, mut info: CallbackInfo, event: ActionSheetEvent) -> Update {
+    match data.downcast_mut::<AppState>() {
+        Some(mut st) => st.format_menu = false,
+        None => return Update::DoNothing,
+    }
+    let chosen = (event.kind == ActionSheetEventKind::ItemChosen).then(|| Quick::of_tag(event.tag)).flatten();
+    match chosen {
+        Some(quick) => commands::run(&mut data, Command::Quick(quick), &mut info),
         None => Update::RefreshDom,
     }
 }
