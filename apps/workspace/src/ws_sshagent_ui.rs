@@ -12,7 +12,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Server,
     checks::Level,
-    ssh_agent_policy::{Confirm, Verdict},
+    ssh_agent_policy::{AtLogin, Confirm, KeyPolicy, Unanswered, Verdict},
     ssh_audit::{AuditFix, AuditReport, Finding},
     ssh_move::{INCLUDE_LINE, MIN_BACKUP_PASSPHRASE},
     ssh_vault::agent_keys,
@@ -50,6 +50,31 @@ fn confirm_chips(app: &RefAny, fp: &str, index: usize, confirm: Confirm) -> Dom 
     ])
 }
 
+/// The wait of a question (30 s, the default 60 s, 5 min), what silence means, and what the agent
+/// at login does with the key. The defaults: 60 s, a no, held only for programs alone.
+fn wait_chips(app: &RefAny, fp: &str, index: usize, policy: &KeyPolicy) -> Vec<Dom> {
+    let wait = policy.wait_seconds();
+    let secs = |n: u32, key: &str, id: &str| chip(app, &t(key), &format!("workspace-agent-wait-{id}-{index}"), act(AgentAct::SetWait(fp.to_string(), n)), wait == n);
+    let silence = |u: Unanswered, key: &str, id: &str| chip(app, &t(key), &format!("workspace-agent-silence-{id}-{index}"), act(AgentAct::SetUnanswered(fp.to_string(), u)), policy.unanswered == u);
+    let login = |l: AtLogin, key: &str, id: &str| chip(app, &t(key), &format!("workspace-agent-at-login-{id}-{index}"), act(AgentAct::SetAtLogin(fp.to_string(), l)), policy.at_login == l);
+    let allow = silence(Unanswered::AllowOnce, "azworkspace-agent-silence-allow", "allow");
+    vec![
+        muted(&t("azworkspace-agent-wait")),
+        controls(vec![secs(30, "azworkspace-agent-wait-30", "30"), secs(60, "azworkspace-agent-wait-60", "60"), secs(300, "azworkspace-agent-wait-300", "300")]),
+        muted(&t("azworkspace-agent-silence")),
+        controls(vec![
+            silence(Unanswered::Deny, "azworkspace-agent-silence-deny", "deny"),
+            if policy.unanswered == Unanswered::AllowOnce { pieces::block("color: #b3261e;", allow) } else { allow },
+        ]),
+        muted(&t("azworkspace-agent-at-login")),
+        controls(vec![
+            login(AtLogin::Automation, "azworkspace-agent-at-login-automation", "automation"),
+            login(AtLogin::AskInWindow, "azworkspace-agent-at-login-window", "window"),
+            login(AtLogin::Off, "azworkspace-agent-at-login-off", "off"),
+        ]),
+    ]
+}
+
 /// The agent's card on the Keys page (desktop).
 pub(crate) fn agent_card(ws: &Ws, app: &RefAny) -> Dom {
     let agent = &ws.ssh_ui.agent;
@@ -81,6 +106,7 @@ pub(crate) fn agent_card(ws: &Ws, app: &RefAny) -> Dom {
         rows.push(switch(app, &format!("workspace-agent-auto-{i}"), &t("azworkspace-agent-automation"), policy.automation, act(AgentAct::ToggleAutomation(fp.clone())), !policy.hosts.is_empty()));
         let any = switch(app, &format!("workspace-agent-any-{i}"), &t("azworkspace-agent-any"), policy.automation_any_destination, act(AgentAct::ToggleAnyDestination(fp.clone())), true);
         rows.push(if policy.automation_any_destination { pieces::block("color: #b3261e;", any) } else { any });
+        rows.extend(wait_chips(app, &fp, i, policy));
     }
     if !agent.log.is_empty() {
         rows.push(heading(&t("azworkspace-agent-log")));
@@ -192,6 +218,9 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
     match &moving.step {
         MoveStep::Start => {
             rows.push(muted(&t("azworkspace-keymove-start-note")));
+            if cfg!(target_os = "linux") {
+                rows.push(muted(&t("azworkspace-keymove-linux-note")));
+            }
             rows.push(controls(vec![primary(app, "azworkspace-keymove-read", "workspace-move-read", act(AgentAct::MoveRead))]));
         }
         MoveStep::NeedsPassphrase => {

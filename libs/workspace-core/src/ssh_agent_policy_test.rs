@@ -95,3 +95,23 @@ fn the_log_rotates_once_and_reads_newest_first() {
         assert_eq!(std::fs::metadata(&log.path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }
+
+#[test]
+fn the_wait_the_silence_and_the_login_are_per_key() {
+    let plain = KeyPolicy::default();
+    assert_eq!((plain.wait_seconds(), plain.unanswered_answer(), plain.held_at_login()), (ASK_SECONDS, Answer::Deny, false));
+    assert_eq!(KeyPolicy { ask_seconds: 1, ..KeyPolicy::default() }.wait_seconds(), ASK_SECONDS_MIN);
+    assert_eq!(KeyPolicy { ask_seconds: 86_400, ..KeyPolicy::default() }.wait_seconds(), ASK_SECONDS_MAX);
+    assert_eq!(KeyPolicy { ask_seconds: 300, ..KeyPolicy::default() }.wait_seconds(), 300);
+    assert_eq!(KeyPolicy { unanswered: Unanswered::AllowOnce, ..KeyPolicy::default() }.unanswered_answer(), Answer::AllowOnce);
+    // the default at login: held only when a program may use it alone
+    assert!(KeyPolicy { automation: true, ..KeyPolicy::default() }.held_at_login());
+    assert!(KeyPolicy { automation_any_destination: true, ..KeyPolicy::default() }.held_at_login());
+    assert!(!KeyPolicy { automation: true, at_login: AtLogin::Off, ..KeyPolicy::default() }.held_at_login());
+    assert!(KeyPolicy { at_login: AtLogin::AskInWindow, ..KeyPolicy::default() }.held_at_login());
+    // the defaults are not written: an old workspace file reads the same
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("ask_seconds"), "{json}");
+    let read: KeyPolicy = serde_json::from_str(r#"{"confirm":"always","automation":false,"automation_any_destination":false}"#).unwrap();
+    assert_eq!(read, plain);
+}
