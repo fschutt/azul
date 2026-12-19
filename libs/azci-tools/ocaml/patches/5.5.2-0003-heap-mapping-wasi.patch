@@ -1,0 +1,46 @@
+OCaml 5.5.2 for WASIX (wasixcc 0.4.7, wasm EH): heap mappings.
+
+The OCaml 5 runtime reserves address space for the minor heaps of all
+domains with mmap(PROT_NONE) and commits parts of it with
+mmap(MAP_FIXED).  In the engine the runtime stopped at startup with "Not
+enough heap memory to reserve minor heaps" (OCAML run 5).  Wasm linear
+memory has no page protection; under __wasi__ a reservation is a plain
+read-write anonymous mapping, and commit/decommit leave it unchanged.
+
+--- a/runtime/unix.c
++++ b/runtime/unix.c
+@@ -468,10 +468,33 @@
+   return;
+ }
+ 
+-#ifndef __CYGWIN__
++#if defined(__wasi__)
+ 
++/* WASIX: linear memory has no page protection, and mmap has neither
++   PROT_NONE reservations nor MAP_FIXED.  A reservation is a plain
++   read-write mapping, so commit and decommit leave it as it is. */
+ void *caml_plat_mem_map(uintnat size, int reserve_only)
+ {
++  void* mem;
++  (void) reserve_only;
++  mem = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
++             -1, 0);
++  if (mem == MAP_FAILED)
++    return 0;
++  return mem;
++}
++
++static void* map_fixed(void* mem, uintnat size, int prot)
++{
++  (void) size;
++  (void) prot;
++  return mem;
++}
++
++#elif !defined(__CYGWIN__)
++
++void *caml_plat_mem_map(uintnat size, int reserve_only)
++{
+   uintnat alloc_sz = size;
+   void* mem;
+ 
