@@ -196,6 +196,9 @@ pub struct RusshSsh {
     pub kex: KexList,
     /// The caps (the output of a command, the host and user names).
     pub limits: Limits,
+    /// The server's password for the one first sign-in of a server that has no key yet
+    /// ([`RusshSsh::with_password`]): then the password signs in, not the key.
+    password: Option<Arc<Secret>>,
 }
 
 impl fmt::Debug for RusshSsh {
@@ -229,7 +232,16 @@ impl RusshSsh {
         if decoded.is_encrypted() || !USER_KEYS.contains(&decoded.algorithm()) {
             return Err(unusable());
         }
-        Ok(RusshSsh { key: Arc::new(decoded), kex, limits: Limits::default() })
+        Ok(RusshSsh { key: Arc::new(decoded), kex, limits: Limits::default(), password: None })
+    }
+
+    /// The same transport signing in with `password` instead of the key: for the first sign-in to
+    /// a server that has only a password, to put the key there. A password method and then the
+    /// keyboard-interactive one are tried (a server may offer either).
+    #[must_use]
+    pub fn with_password(mut self, password: Secret) -> RusshSsh {
+        self.password = Some(Arc::new(password));
+        self
     }
 
     /// The public half of the key as one line (`ssh-ed25519 AAAA...`): what the server's
@@ -293,11 +305,38 @@ impl RusshSsh {
         if !signing_in {
             return Ok(session);
         }
+        if let Some(password) = &self.password {
+            return match RusshSsh::password_sign_in(&mut session, &target.user, password.expose()).await {
+                Ok(true) => Ok(session),
+                Ok(false) => Err(Fail("Permission denied (password).".to_string())),
+                Err(error) => Err(fail_of(&error)),
+            };
+        }
         match session.authenticate_publickey(target.user.clone(), PrivateKeyWithHashAlg::new(self.key.clone(), None)).await {
             Ok(result) if result.success() => Ok(session),
             Ok(_) => Err(Fail("Permission denied (publickey).".to_string())),
             Err(error) => Err(fail_of(&error)),
         }
+    }
+
+    /// Signs in with a password: the `password` method, then `keyboard-interactive` answering each
+    /// prompt that hides what is typed with the password (at most 3 rounds).
+    async fn password_sign_in(session: &mut client::Handle<HostCheck>, user: &str, password: &str) -> Result<bool, russh::Error> {
+        if session.authenticate_password(user, password).await?.success() {
+            return Ok(true);
+        }
+        let mut answer = session.authenticate_keyboard_interactive_start(user, None).await?;
+        for _ in 0..3 {
+            match answer {
+                client::KeyboardInteractiveAuthResponse::Success => return Ok(true),
+                client::KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+                client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                    let replies = prompts.iter().map(|p| if p.echo { String::new() } else { password.to_string() }).collect();
+                    answer = session.authenticate_keyboard_interactive_respond(replies).await?;
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Opens a session channel, runs `command` with `input` on its standard input and reads what it

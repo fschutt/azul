@@ -535,6 +535,9 @@ pub struct Workspace {
     /// What the monitor keeps: settings, the user's dashboards, the alert state. Left out of the file while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::metrics::saved::Monitor::is_default")]
     pub monitor: crate::metrics::saved::Monitor,
+    /// The keys moved into the keyring and the agent's policies. Left out while it holds nothing.
+    #[serde(default, skip_serializing_if = "crate::ssh_vault::SshVault::is_empty")]
+    pub ssh: crate::ssh_vault::SshVault,
 }
 
 /// The header of the saved workspace: a plain file, nothing secret in it.
@@ -545,7 +548,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default() }
     }
 }
 

@@ -46,9 +46,18 @@ zeroize = "1"
 # as host keys and as the user's key, on the ml-dsa crate the suites of azlin-crypto use.
 russh = { version = "0.66.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup", "key-mldsa"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"], optional = true }
+# The same ssh-key russh reads keys with, with two features more for the move of a key file into
+# the keyring (`ssh_move`): `encryption` opens a file that has a passphrase (bcrypt-pbkdf, approved
+# by the owner on 2026-12-19) and `p256` signs with an ECDSA P-256 key in the agent.
+ssh-key = { version = "=0.7.0-rc.13", default-features = false, features = ["std", "encryption", "p256"], optional = true }
+
+# The agent's socket asks the kernel which program is at the other end (LOCAL_PEERPID on macOS,
+# SO_PEERCRED on Linux) and reads its program file (`ssh_agent_peer`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
-russh = ["dep:russh", "dep:tokio"]
+russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).

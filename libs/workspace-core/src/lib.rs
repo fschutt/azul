@@ -162,7 +162,17 @@ pub mod signer_client;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;
+pub mod ssh_agent_policy;
+pub mod ssh_agent_proto;
+#[cfg(unix)]
+pub mod ssh_agent_peer;
+#[cfg(all(unix, feature = "russh"))]
+pub mod ssh_agent_server;
 pub mod ssh_audit;
+pub mod ssh_move;
+pub mod ssh_password;
+pub mod ssh_rotate;
+pub mod ssh_vault;
 pub mod ssh_upgrade;
 #[cfg(feature = "russh")]
 pub mod ssh_russh;

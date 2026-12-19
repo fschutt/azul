@@ -19,7 +19,7 @@ use base64::{
     Engine as _,
 };
 use azul_crypto::{
-    compat::{ed25519_generate, ssh_mldsa44_ed25519_generate, ssh_sig_name, ssh_sig_suite},
+    compat::{ed25519_from_seed, ed25519_generate, ssh_mldsa44_ed25519_generate, ssh_mldsa44_ed25519_public, ssh_sig_name, ssh_sig_suite, SSH_MLDSA44_ED25519_SEED_BYTES},
     ids::SuiteId,
     registry::{SUITE_COMPAT_SSH_ED25519, SUITE_COMPAT_SSH_MLDSA44_ED25519},
     hash::{hash, sha384, HashAlg},
@@ -297,6 +297,70 @@ fn parse_openssh(body: &[u8]) -> Outcome<ParsedKey> {
         fingerprint: Some(fingerprint(blob)),
         algorithm,
     })
+}
+
+/// The type name and the private field of an OpenSSH key without a passphrase (for Ed25519 the
+/// seed and the public key, for the hybrid the two seeds). A secret: for the paper backup only.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-invalid`, or `azworkspace-ssh-key-passphrase` for a key with one.
+pub fn private_field(text: &str) -> Outcome<(String, Zeroizing<Vec<u8>>)> {
+    let invalid = || Words::new("azworkspace-ssh-key-invalid");
+    let body: Zeroizing<String> = Zeroizing::new(text.trim().lines().map(str::trim).filter(|l| !l.starts_with("-----")).collect());
+    let bytes = Zeroizing::new(STANDARD.decode(body.as_bytes()).map_err(|_| invalid())?);
+    let rest = bytes.strip_prefix(b"openssh-key-v1\0".as_slice()).ok_or_else(invalid)?;
+    let mut cursor = Cursor { buf: rest };
+    if cursor.string().ok_or_else(invalid)? != b"none" {
+        return Err(Words::new("azworkspace-ssh-key-passphrase"));
+    }
+    let (_kdf, _options) = (cursor.string().ok_or_else(invalid)?, cursor.string().ok_or_else(invalid)?);
+    if cursor.u32().ok_or_else(invalid)? != 1 {
+        return Err(invalid());
+    }
+    let _public = cursor.string().ok_or_else(invalid)?;
+    let mut private = Cursor { buf: cursor.string().ok_or_else(invalid)? };
+    let (one, two) = (private.u32().ok_or_else(invalid)?, private.u32().ok_or_else(invalid)?);
+    if one != two {
+        return Err(invalid());
+    }
+    let name = String::from_utf8_lossy(private.string().ok_or_else(invalid)?).into_owned();
+    let _pub = private.string().ok_or_else(invalid)?;
+    let field = Zeroizing::new(private.string().ok_or_else(invalid)?.to_vec());
+    Ok((name, field))
+}
+
+/// The seed of a key for the paper backup: 32 bytes for Ed25519, 64 for the hybrid. `None` for a
+/// type without one here.
+#[must_use]
+pub fn seed_of(name: &str, field: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let suite = ssh_sig_suite(name)?;
+    let len = if suite == SUITE_COMPAT_SSH_ED25519 { 32 } else { SSH_MLDSA44_ED25519_SEED_BYTES };
+    field.get(..len).map(|s| Zeroizing::new(s.to_vec()))
+}
+
+/// The key pair of the type of `suite` made again from its seed ([`seed_of`]).
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-type-unknown`, `azworkspace-ssh-key-invalid` for a seed of the wrong length,
+/// `azworkspace-ssh-random-failed`.
+pub fn pair_from_seed(suite: SuiteId, seed: &[u8], comment: &str) -> Outcome<KeyPair> {
+    let name = ssh_sig_name(suite).ok_or_else(|| Words::new("azworkspace-ssh-key-type-unknown").arg("suite", suite.0))?;
+    let invalid = || Words::new("azworkspace-ssh-key-invalid");
+    let (public, secret): (Vec<u8>, Zeroizing<Vec<u8>>) = if suite == SUITE_COMPAT_SSH_ED25519 {
+        let seed: &[u8; 32] = seed.try_into().map_err(|_| invalid())?;
+        let public = ed25519_from_seed(seed).public();
+        let mut secret = Zeroizing::new(seed.to_vec());
+        secret.extend_from_slice(&public);
+        (public.to_vec(), secret)
+    } else {
+        let seeds: &[u8; SSH_MLDSA44_ED25519_SEED_BYTES] = seed.try_into().map_err(|_| invalid())?;
+        (ssh_mldsa44_ed25519_public(seeds), Zeroizing::new(seeds.to_vec()))
+    };
+    let mut check = [0u8; 4];
+    OsRng.fill(&mut check).map_err(|_| Words::new("azworkspace-ssh-random-failed"))?;
+    Ok(openssh_pair(name.as_bytes(), &public, &secret, comment, check))
 }
 
 /// Reads the text of a private key: its algorithm and, when it can be told, its public half.
