@@ -531,6 +531,7 @@ echo "BIND=$(sed -n 's/^bind //p' {config} | head -n 1)"
 echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
+echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
 if $SUDO find {root} -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
@@ -725,7 +726,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         let log: Vec<&str> = checked.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
         return Err(Failure::new(exit::FAILED, "not-running", format!("{service} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
     }
-    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string) };
+    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked) };
     home.save_record(&configured)?;
     if let Some(prepared) = &runner_files {
         crate::app_install::run(&remote, &instance, prepared, rng, on)?;
@@ -750,6 +751,13 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), version, changed, port: listening_on, http, control, wants_certificate, follows, firewall, next };
     let _ = out.write_all(report.to_text().as_bytes());
     Ok(report)
+}
+
+/// The port the peers of a network ask this server on (its redirect listener), when it is not 80: what the server said its settings
+/// hold. `None` for 80, and for a server without HTTPS or without a redirect listener (its peers then ask port 80 and find nothing).
+fn peer_port_of(checked: &Output) -> Option<u16> {
+    let https_on = pick(checked, "HTTPS").is_some_and(|word| word == "on");
+    pick(checked, "REDIRECT").and_then(|port| port.parse::<u16>().ok()).filter(|port| https_on && *port != 80 && *port != 0)
 }
 
 #[cfg(test)]

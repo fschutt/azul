@@ -160,7 +160,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
@@ -624,4 +624,14 @@ fn the_script_keeps_the_proxy_from_line_and_replaces_or_takes_it_out_when_it_is_
     assert!(parsed.https.is_some() && parsed.proxy_from.contains("10.1.1.1".parse().unwrap()), "{fresh}");
     let plain = rewritten(None, None, None).unwrap();
     assert!(!plain.contains("proxy-from") && Config::parse(&plain).unwrap().proxy_from.is_empty(), "{plain}");
+}
+
+#[test]
+fn the_peers_of_a_server_ask_it_on_its_redirect_port_when_that_is_not_80() {
+    let said = |text: &str| output(0, text, "").unwrap();
+    assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=8080\n")), Some(8080));
+    assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=80\n")), None);
+    assert_eq!(peer_port_of(&said("HTTPS=off\nREDIRECT=8080\n")), None);
+    assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=\n")), None);
+    assert!(check_script(&Instance::default()).contains("REDIRECT="));
 }

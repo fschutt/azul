@@ -17,6 +17,7 @@ fn record(name: &str, login: &str, instance: Option<&str>) -> ProxyRecord {
         drive: None,
         publisher: None,
         instance: instance.map(str::to_string),
+        peer_port: None,
     }
 }
 

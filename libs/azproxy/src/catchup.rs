@@ -222,18 +222,14 @@ fn signed_file(proxy: &Store, host: &str, version: u64) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
-/// The address of a question to a peer at `address`.
+/// The address of a question to a peer at `address` and `port` (its redirect listener).
 #[must_use]
-pub fn peer_url(address: IpAddr, question: &Question) -> String {
+pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> String {
     let what = match &question.what {
         What::Live => "live".to_string(),
         What::File { host, version } => format!("file/{host}/{version}"),
     };
-    let base = match address {
-        IpAddr::V4(v4) => format!("http://{v4}"),
-        IpAddr::V6(v6) => format!("http://[{v6}]"),
-    };
-    format!("{base}{PREFIX}{}/{}/{what}", question.network, hex(&question.key))
+    format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
 }
 
 /// The catch-up of one server: asks its peers and takes what is newer.
@@ -244,10 +240,11 @@ pub struct CatchUp<'a> {
 }
 
 impl CatchUp<'_> {
-    fn ask(&self, address: IpAddr, question: &Question, secret: &[u8; azlin_sdt::suite::KEY_BYTES], max: u64, seconds: u64) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    #[allow(clippy::too_many_arguments)]
+    fn ask(&self, address: IpAddr, port: Option<u16>, question: &Question, secret: &[u8; azlin_sdt::suite::KEY_BYTES], max: u64, seconds: u64) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         let call = HttpCall {
             method: Method::Get,
-            url: peer_url(address, question),
+            url: peer_url(address, port, question),
             headers: Vec::new(),
             body: Vec::new(),
             content_type: String::new(),
@@ -276,7 +273,7 @@ impl CatchUp<'_> {
             let Ok(Some(list)) = proxylist::held(self.store.root(), &network) else { continue };
             for peer in list.members.iter().filter(|member| member.id != own) {
                 let live = Question { network: network.clone(), key: public.clone(), what: What::Live };
-                let Some((address, text)) = peer.addresses.iter().find_map(|address| self.ask(*address, &live, &key.slot_secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS).map(|text| (*address, text))) else { continue };
+                let Some((address, text)) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &live, &key.slot_secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS).map(|text| (*address, text))) else { continue };
                 let text = String::from_utf8_lossy(&text).to_string();
                 for line in text.lines() {
                     let Some((host, version)) = line.split_once(' ') else { continue };
@@ -290,7 +287,7 @@ impl CatchUp<'_> {
                     }
                     let file = Question { network: network.clone(), key: public.clone(), what: What::File { host: host.to_string(), version } };
                     let max = MOST_FILE_BYTES.min(self.limits.sdt.container_bytes);
-                    let Some(bytes) = self.ask(address, &file, &key.slot_secret, max, FILE_SECONDS) else {
+                    let Some(bytes) = self.ask(address, peer.port, &file, &key.slot_secret, max, FILE_SECONDS) else {
                         lines.push(format!("{host}: version {version} of {} did not come", peer.name));
                         continue;
                     };

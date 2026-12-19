@@ -59,7 +59,7 @@ impl Transport for Net {
 fn two(dir: &TempDir) -> (Store, Store) {
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let (a, b) = (server(dir, "a", &public), server(dir, "b", &public));
-    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None };
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
     let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B)] };
     let signed = sign(&list, &secret, NOW, &mut OsRng).unwrap();
     take_list(&a, &signed, NOW).unwrap();

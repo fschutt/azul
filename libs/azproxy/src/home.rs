@@ -103,6 +103,8 @@ pub struct ProxyRecord {
     pub publisher: Option<[u8; 32]>,
     /// The instance of the proxy on its server, when it is not the first one there (`install --instance`).
     pub instance: Option<String>,
+    /// The port of the server's redirect listener, where its peers ask for the proxy list and the versions, when it is not 80.
+    pub peer_port: Option<u16>,
 }
 
 impl ProxyRecord {
@@ -129,6 +131,9 @@ impl ProxyRecord {
         }
         if let Some(instance) = &self.instance {
             text.push_str(&format!("instance {instance}\n"));
+        }
+        if let Some(port) = self.peer_port {
+            text.push_str(&format!("peer-port {port}\n"));
         }
         text
     }
@@ -165,8 +170,9 @@ impl ProxyRecord {
         let drive = lines.optional("drive")?.map(|text| if azlin_sdt::proxy::valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
         let publisher = lines.optional("publisher")?.map(|text| unhex::<32>(text).ok_or_else(|| bad("publisher"))).transpose()?;
         let instance = lines.optional("instance")?.map(|text| if azlin_sdt::proxy::valid_instance(text) { Ok(text.to_string()) } else { Err(bad("instance")) }).transpose()?;
+        let peer_port = lines.optional("peer-port")?.map(|text| text.parse::<u16>().ok().filter(|port| *port != 0 && *port != 80).ok_or_else(|| bad("peer-port"))).transpose()?;
         lines.end()?;
-        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher, instance })
+        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher, instance, peer_port })
     }
 
     /// The instance of the proxy on its server: the names of its service, its user, its folder and its settings.
