@@ -100,6 +100,7 @@ mod nodejs;
 mod nodes;
 mod offload;
 mod pack;
+mod landlock;
 mod private;
 #[cfg(feature = "gui")]
 mod password_vault;

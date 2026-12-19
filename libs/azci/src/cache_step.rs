@@ -1092,7 +1092,7 @@ impl NodeSigner {
 
     /// The key file of this machine; `None` when the machine has none.
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<NodeSigner>, String> {
-        let Some(path) = cache_trust::node_key_path(get) else { return Ok(None) };
+        let Some(path) = cache_trust::sign_key_path(get) else { return Ok(None) };
         Ok(cache_trust::load_signing(&path)?.map(NodeSigner::new))
     }
 }
@@ -1129,7 +1129,7 @@ impl ListTrust {
 
     /// The key file of this machine and the pool list of the cache folder (`AZCI_CACHE_POOL_LIST`, else `pool-list` in `dir`).
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> ListTrust {
-        let own = cache_trust::node_key_path(get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.verify_keys());
+        let own = cache_trust::sign_key_path(get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.verify_keys());
         ListTrust::new(own, Trust::from_get(get, dir).pool())
     }
 
@@ -1722,7 +1722,7 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
         return Ok(refused(record, "the restore of this step made no key (its line says why), so the step ran without the cache"));
     }
     let Some(signer) = signer else {
-        return Ok(refused(record, "this machine has no node key to sign with (azci cache pool-key --create makes one)"));
+        return Ok(refused(record, "this machine has no cache signing key to sign with (azci cache pool-key --create makes one)"));
     };
     let now = match dep_hashes(&run.root, &record.patterns, &record.outputs) {
         Ok(now) => now,
