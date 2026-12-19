@@ -19,6 +19,11 @@ const HEADER_FILL: &str = "#DDEBF7";
 const RULE: &str = "#5B7DB1";
 const MONEY: &str = "#,##0.00";
 
+/// The size of the title in points (IronCalc's unit): 20 pt are 26.7 px, the 26 px the title is set in.
+const TITLE_SIZE: i32 = 20;
+/// The title row, in px: 16 above the line, the line of the title's type (about 33 px) and 8 below it.
+const TITLE_ROW_HEIGHT: f64 = 57.0;
+
 const CATEGORIES: &[(&str, [f64; 3])] = &[
     ("Rent", [1250.0, 1250.0, 1250.0]),
     ("Food", [412.30, 389.10, 401.75]),
@@ -114,8 +119,9 @@ pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
     engine.set_inputs(CellAddr::new(SUMMARY, 1, 1), &rows)?;
 
     let title = CellArea::cell(CellAddr::new(SUMMARY, 1, 1));
-    engine.update_style(title, &StylePatch::Bold(true))?;
-    engine.update_style(title, &StylePatch::FontSize(16))?;
+    // The title is set in the app face at its regular weight, on the bottom of a row that stands clear of the grid.
+    engine.update_style(title, &StylePatch::FontSize(TITLE_SIZE))?;
+    engine.set_row_height(SUMMARY, 1, 1, TITLE_ROW_HEIGHT)?;
     header(engine, CellArea::spanning(SUMMARY, 2, 1, 2, 6))?;
     let total_area = CellArea::spanning(SUMMARY, total_row as i32, 1, total_row as i32, 6);
     engine.update_style(total_area, &StylePatch::Bold(true))?;
@@ -211,7 +217,9 @@ mod tests {
         );
         assert_eq!(e.cell_formatted(at(3, 5)), "3,750.00");
         assert!(e.cell_style(at(2, 1)).bold);
-        assert_eq!(e.cell_style(at(1, 1)).font_size, 16);
+        assert_eq!(e.cell_style(at(1, 1)).font_size, TITLE_SIZE);
+        assert!(!e.cell_style(at(1, 1)).bold, "the title is set at the regular weight");
+        assert_eq!(e.row_height(SUMMARY, 1), TITLE_ROW_HEIGHT);
     }
 
     #[test]
