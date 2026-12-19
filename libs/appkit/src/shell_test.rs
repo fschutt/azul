@@ -49,16 +49,16 @@ fn a_window_the_engine_insets_keeps_clear_of_nothing_but_the_keyboard() {
 }
 
 #[test]
-fn a_phone_that_draws_under_its_bars_keeps_clear_of_the_gesture_bar_and_rises_by_the_keyboard() {
-    // a Pixel 8 held upright: the status bar is the tab strip's (top: not padded), the gesture bar at the bottom
+fn a_phone_that_draws_under_its_bars_runs_under_the_gesture_bar_and_rises_by_the_keyboard() {
+    // a Pixel 8 held upright: the status bar is the tab strip's (top: not padded), the content runs under the gesture bar
     let portrait = Insets::new(48.0, 0.0, 24.0, 0.0, 0.0);
-    assert_eq!(pads(&portrait, true), (0.0, 0.0, 24.0));
+    assert_eq!(pads(&portrait, true), (0.0, 0.0, 0.0));
     // the keyboard stands on the gesture bar's place: nothing of the bar, all of the keyboard
     let typing = Insets::new(48.0, 0.0, 24.0, 0.0, 324.0);
     assert_eq!(pads(&typing, true), (0.0, 0.0, 324.0));
     // an iPhone on its side: the notch at the left, the home indicator at the bottom
     let landscape = Insets::new(0.0, 0.0, 21.0, 47.0, 0.0);
-    assert_eq!(pads(&landscape, true), (47.0, 0.0, 21.0));
+    assert_eq!(pads(&landscape, true), (47.0, 0.0, 0.0));
 }
 
 #[test]

@@ -166,12 +166,12 @@ pub fn status_band(info: &LayoutCallbackInfo) -> Option<StatusBarBand> {
 
 /// How far the frame keeps from the window's left edge, its right edge and its bottom edge, px. A window the engine insets itself (a
 /// desktop, anything that does not draw under the bars) needs only the keyboard's lift; one that draws under the bars (a phone's) keeps
-/// clear of the cutout at the sides, of the gesture bar or the home indicator at the bottom (nothing of it while the keyboard stands on
-/// it) and rises by the keyboard.
+/// clear of the cutout at the sides and rises by the keyboard. Its content runs on under the gesture bar or the home indicator, edge to
+/// edge as Android 15 and iOS draw it: a strip of the window's ground kept free under the content was an empty band (the owner's mark).
 #[must_use]
 pub fn pads(insets: &Insets, draws_under_the_bars: bool) -> (f32, f32, f32) {
     if draws_under_the_bars {
-        (insets.left, insets.right, insets.bottom_clear() + insets.lift())
+        (insets.left, insets.right, insets.lift())
     } else {
         (0.0, 0.0, insets.inside_root().lift())
     }
