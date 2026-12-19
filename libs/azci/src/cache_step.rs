@@ -1579,12 +1579,9 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
             real_folders_below(into, &f.path)?;
         }
         let mut files = Vec::new();
+        // the move goes through open folders: a link made after the check above is refused there as well
         for f in &entry.files {
-            let target = into.join(&f.path);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-            }
-            fs::rename(temp.join(&f.path), &target).map_err(|e| io_err(&target, e))?;
+            crate::step_place::place_below(into, &f.path, &temp.join(&f.path))?;
             files.push(f.path.clone());
         }
         Ok(files)

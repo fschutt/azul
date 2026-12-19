@@ -142,6 +142,7 @@ mod verdict;
 mod static_reading;
 mod step_class;
 mod step_adapter;
+mod step_place;
 mod step_plan;
 mod stepwise;
 mod tool_use;
