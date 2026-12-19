@@ -23,16 +23,16 @@ fn a_link_is_a_stripe_payment_link_or_empty() {
 }
 
 #[test]
-fn an_empty_link_gives_a_greyed_out_button_and_a_set_link_a_real_one() {
+fn an_empty_link_leads_to_the_page_that_says_how_to_pay_and_a_set_link_to_the_checkout() {
     let html = buy_html(&Links::default());
-    assert_eq!(html.matches("sdk-buy-off").count(), 2, "{html}");
-    assert_eq!(html.matches("aria-disabled=\"true\"").count(), 2, "{html}");
-    assert_eq!(html.matches("coming soon").count(), 2, "{html}");
+    assert!(html.contains(&format!("href=\"{STORAGE_PAY_HREF}\">Buy storage</a>")), "{html}");
+    assert!(html.contains(&format!("href=\"{CI_PRICES_HREF}\">Buy CI credits</a>")), "{html}");
+    assert!(!html.contains("aria-disabled") && !html.contains("coming soon"), "{html}");
     assert!(!html.contains("buy.stripe.com"), "{html}");
 
     let links = Links { storage: "https://buy.stripe.com/test_s".into(), ci_credits: "https://buy.stripe.com/test_c".into() };
     let html = buy_html(&links);
-    assert!(!html.contains("sdk-buy-off") && !html.contains("coming soon"), "{html}");
+    assert!(!html.contains(STORAGE_PAY_HREF), "{html}");
     assert!(html.contains("href=\"https://buy.stripe.com/test_s\" rel=\"noopener\">Buy storage</a>"), "{html}");
     assert!(html.contains("href=\"https://buy.stripe.com/test_c\" rel=\"noopener\">Buy CI credits</a>"), "{html}");
 }

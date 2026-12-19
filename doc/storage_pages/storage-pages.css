@@ -194,19 +194,6 @@
     gap: 8px;
 }
 
-/* A button whose Payment Link is not set yet: greyed out, with "coming soon". */
-.sdk-buy-off {
-    opacity: 0.55;
-    cursor: not-allowed;
-    pointer-events: none;
-}
-
-.sdk-buy-soon {
-    font-size: 12px;
-    font-style: italic;
-    font-weight: 400;
-}
-
 .sdk-buy-more {
     font-size: 14px;
 }

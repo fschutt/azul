@@ -73,7 +73,6 @@ pp-sdk-price-note = { "*" } nutzt zu 80 % Bandspeicher, nur auf Anfrage
 pp-sdk-use-cases = Anwendungsfälle
 pp-sdk-buy-storage = Speicher kaufen
 pp-sdk-buy-ci = CI-Guthaben kaufen
-pp-sdk-buy-soon = demnächst
 pp-sdk-buy-ci-prices = Preise auf der CI-Seite
 pp-sdk-pay-methods = Akzeptierte Zahlungsarten
 pp-ci-price-title = Preise

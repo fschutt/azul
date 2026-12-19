@@ -73,7 +73,6 @@ pp-sdk-price-note = { "*" } uses 80% tape storage, on request only
 pp-sdk-use-cases = Use cases
 pp-sdk-buy-storage = Buy storage
 pp-sdk-buy-ci = Buy CI credits
-pp-sdk-buy-soon = coming soon
 pp-sdk-buy-ci-prices = Prices on the CI page
 pp-sdk-pay-methods = Accepted payment methods
 pp-ci-price-title = Prices

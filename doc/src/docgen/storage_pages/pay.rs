@@ -2,7 +2,8 @@
 //! under them.
 //!
 //! A button links to a Stripe Payment Link, a checkout page that Stripe hosts: the site holds no key and no server code. The
-//! links are in `doc/payment_links.toml`. A link that is empty gives a greyed-out button that says "coming soon".
+//! links are in `doc/payment_links.toml`. A button whose link is empty leads to the page that says how to pay: the payment
+//! section of the docs of the SDK, or the prices of CI.
 
 use serde_derive::Deserialize;
 
@@ -40,12 +41,14 @@ pub const SEPA: &str = "SEPA";
 
 const BUY_STORAGE: &str = "Buy storage";
 const BUY_CI: &str = "Buy CI credits";
-const BUY_SOON: &str = "coming soon";
 const BUY_CI_PRICES: &str = "Prices on the CI page";
 const PAY_METHODS: &str = "Accepted payment methods";
 
 /// The address of the prices of CI.
 pub const CI_PRICES_HREF: &str = "/ci#prices";
+
+/// Where the button `Buy storage` leads while `doc/payment_links.toml` has no link for it: the payment section of the docs.
+pub const STORAGE_PAY_HREF: &str = "/sdk/docs#payment";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +95,6 @@ pub fn mirror_entries() -> Vec<(String, String)> {
     [
         ("buy-storage", BUY_STORAGE),
         ("buy-ci", BUY_CI),
-        ("buy-soon", BUY_SOON),
         ("buy-ci-prices", BUY_CI_PRICES),
         ("pay-methods", PAY_METHODS),
     ]
@@ -101,16 +103,12 @@ pub fn mirror_entries() -> Vec<(String, String)> {
     .collect()
 }
 
-/// One buy button: a link to the Payment Link, or a greyed-out button with "coming soon" when the link is empty.
-fn button_html(link: &str, label_key: &str, label: &str, primary: bool) -> String {
+/// One buy button: a link to the Payment Link, or to `fallback` (a page of the site) when the link is empty.
+fn button_html(link: &str, fallback: &str, label_key: &str, label: &str, primary: bool) -> String {
     let label = l10n::mirror(&key(label_key), label);
     let kind = if primary { "btn-primary" } else { "btn-secondary" };
     if link.is_empty() {
-        format!(
-            "<span class=\"btn {kind} sdk-buy-btn sdk-buy-off\" role=\"link\" aria-disabled=\"true\">{label}\
-             <small class=\"sdk-buy-soon\">{soon}</small></span>",
-            soon = l10n::mirror(&key("buy-soon"), BUY_SOON),
-        )
+        format!("<a class=\"btn {kind} sdk-buy-btn\" href=\"{}\">{label}</a>", esc(fallback))
     } else {
         format!("<a class=\"btn {kind} sdk-buy-btn\" href=\"{}\" rel=\"noopener\">{label}</a>", esc(link))
     }
@@ -135,8 +133,8 @@ pub fn buy_html(links: &Links) -> String {
          <div class=\"sdk-buy-row\">{ci}<a class=\"sdk-buy-more\" href=\"{CI_PRICES_HREF}\">{more}</a></div>\n\
          <div class=\"sdk-pay\" role=\"group\" aria-label=\"{methods}\"><ul class=\"sdk-pay-marks\" data-i18n-en>{marks}</ul></div>\n\
          </div>\n",
-        storage = button_html(&links.storage, "buy-storage", BUY_STORAGE, true),
-        ci = button_html(&links.ci_credits, "buy-ci", BUY_CI, false),
+        storage = button_html(&links.storage, STORAGE_PAY_HREF, "buy-storage", BUY_STORAGE, true),
+        ci = button_html(&links.ci_credits, CI_PRICES_HREF, "buy-ci", BUY_CI, false),
         more = l10n::mirror(&key("buy-ci-prices"), BUY_CI_PRICES),
         methods = l10n::mirror(&key("pay-methods"), PAY_METHODS),
     )

@@ -14,7 +14,10 @@
 # `js_keys` are the keys that only a script asks for (`AzulI18n.t`) or that the runtime writes itself, as the
 # name of the switcher. They are on no page, so the check "every key is used by a page" skips them.
 
-js_keys = ["shell-copy", "shell-copied", "shell-language"]
+#
+# The four keys of the beta banner and the Beta marker are listed too: a page shows them only when a product of
+# doc/site_map.toml has `beta = true`, and no product has.
+js_keys = ["shell-copy", "shell-copied", "shell-language", "shell-beta-notice", "shell-beta-text", "shell-dismiss", "apps-beta"]
 
 [[language]]
 code = "en"
