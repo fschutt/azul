@@ -62,6 +62,11 @@ for t in tools["tools"]:
         names.add(p.get("name") or f.stem)
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
+# cargo.rustflags (optional): a list of strings, appended to the WASIX rustflags of build_cargo
+for t in tools["tools"]:
+    rf = t.get("cargo", {}).get("rustflags")
+    if rf is not None and (not isinstance(rf, list) or not all(isinstance(f, str) and f and " " not in f for f in rf)):
+        fail(f"tools.json {t['name']}: cargo.rustflags is a list of flags without spaces")
 # crate_patches (a cargo row): one crates.io crate per entry, at the version of the program's Cargo.lock (ingest checks the lock and the .crate
 # checksum), changed by a patch file known by its sha384.
 for t in tools["tools"]:

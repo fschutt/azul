@@ -376,7 +376,9 @@ def patch_crates(t, src, env):
 def build_cargo(t):
     """A Rust program for WASIX: the pinned commit, our patches, then plain cargo with the
     WASIX rustc. (cargo wasix would swap crates.io for a registry of older crates.)
-    "cargo": {"args": [cargo arguments], "bin": the program}; "crate_patches" (optional): see patch_crates."""
+    "cargo": {"args": [cargo arguments], "bin": the program, "rustflags": [more flags for rustc] (optional)}; "crate_patches" (optional): see
+    patch_crates. A program with a dependency of crate-type cdylib (ruff: pep440_rs) needs "rustflags": ["-C", "link-arg=-lc"]: cargo builds that
+    dependency as a cdylib too, and a cdylib finds the libc of the sysroot only through this flag (as in build_wasix_program)."""
     # outside our repository, or cargo takes the folder for a member of our workspace
     base, src = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "cargo" / t["name"]
     if not src.exists():
@@ -401,7 +403,8 @@ def build_cargo(t):
     env = dict(os.environ, RUSTC=rustc, RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
                CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar",
                CARGO_TARGET_DIR=str(REPO / "target" / f"azci-{t['name']}"),
-               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}')
+               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}'
+               + "".join(" " + f for f in t["cargo"].get("rustflags", [])))
     env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
     env.pop("GITHUB_TOKEN", None)
     patched = patch_crates(t, src, env)

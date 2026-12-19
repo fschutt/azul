@@ -1836,7 +1836,11 @@
           "--bin",
           "ruff"
         ],
-        "bin": "ruff"
+        "bin": "ruff",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
       },
       "smoke": {
         "flags": [
