@@ -53,7 +53,7 @@ fn a_paid_top_up_redeems_once_into_the_balance() {
     top_up(&mut fake, 20_000_000);
     let (_, s) = send(&mut fake, "GET", "/v1/credits/status?account=net1", Value::Null, None);
     assert_eq!(s["balance_micros"], 20_000_000);
-    // the same code again changes nothing
+    // the same code again keeps the balance as it was
     let id = fake.topups.keys().next().expect("topup").clone();
     let (_, s) = send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net1", "code": format!("AZKT-{id}")}), Some("d1"));
     assert_eq!(s["balance_micros"], 20_000_000);
@@ -116,7 +116,7 @@ fn a_charged_run_shows_in_the_status_and_a_full_limit_refuses_with_402() {
 #[test]
 fn unknown_routes_and_bad_bodies_are_answered() {
     let mut fake = FakeCredits::default();
-    assert_eq!(send(&mut fake, "GET", "/v1/credits/nothing", Value::Null, None).0, 404);
+    assert_eq!(send(&mut fake, "GET", "/v1/credits/unknown", Value::Null, None).0, 404);
     assert_eq!(send(&mut fake, "GET", "/v1/credits/status", Value::Null, None).0, 400);
     assert_eq!(send(&mut fake, "POST", "/v1/credits/topup", json!({"x": 1}), Some("d1")).0, 400);
     assert_eq!(send(&mut fake, "POST", "/v1/credits/topup", json!({"account": "net1", "amount_micros": 10}), Some("d1")).0, 400);
