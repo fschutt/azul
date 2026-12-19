@@ -959,6 +959,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
         Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
+        Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
         _ => None,
     };

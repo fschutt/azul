@@ -1032,24 +1032,30 @@ The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups ta
 
 ## workspace_desktop_page_connect
 
-Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, and the same rows green after Try again.
+Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
 
 1. The shop's page: Connect next to Rename, Pause and Remove
 2. shop.example.com typed: its DNS is at Cloudflare
 3. The token for the zone example.com, pasted (shown as dots)
-4. The network main of two servers, and the folder of the shop
-5. Token, Records, Resolves, Registered, Certificate: all green
-6. Registered is red: a server did not answer; the fix line and Try again
-7. After Try again: Registered and Certificate are green
+4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
+5. The network main of two servers, and the folder of the shop
+6. Token, Records, Resolves, Registered, Certificate: all green
+7. Registered is red: a server did not answer; the fix line and Try again
+8. After Try again: Registered and Certificate are green
+9. Registered: Already served (the network main has the site); every row green
+10. Registered is red: No owner key on this computer; the key field and Import key
 
 ## workspace_phone_page_connect
 
-Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, and the same rows green after Try again.
+Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
 
 1. The shop's page: Connect next to Rename, Pause and Remove
 2. shop.example.com typed: its DNS is at Cloudflare
 3. The token for the zone example.com, pasted (shown as dots)
-4. The network main of two servers, and the folder of the shop
-5. Token, Records, Resolves, Registered, Certificate: all green
-6. Registered is red: a server did not answer; the fix line and Try again
-7. After Try again: Registered and Certificate are green
+4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
+5. The network main of two servers, and the folder of the shop
+6. Token, Records, Resolves, Registered, Certificate: all green
+7. Registered is red: a server did not answer; the fix line and Try again
+8. After Try again: Registered and Certificate are green
+9. Registered: Already served (the network main has the site); every row green
+10. Registered is red: No owner key on this computer; the key field and Import key

@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    connect::{ConnectBackend, Points, Proof, Serve},
+    connect::{ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -20,6 +20,7 @@ struct State {
     fail_register: u32,
     fail_http: bool,
     fail_dns: bool,
+    no_owner_key: bool,
     registered: Vec<String>,
     certified: Vec<(String, Proof)>,
     calls: Vec<String>,
@@ -54,6 +55,17 @@ impl FakeConnect {
     /// Every DNS proof fails.
     pub fn fail_dns_proof(&self) {
         self.state().fail_dns = true;
+    }
+
+    /// This computer has no owner key: registration and certificate stop with [`NO_OWNER_KEY`] until a key is imported.
+    pub fn lose_owner_key(&self) {
+        self.state().no_owner_key = true;
+    }
+
+    /// Whether there is an owner key (the stand-in starts with one).
+    #[must_use]
+    pub fn has_owner_key(&self) -> bool {
+        !self.state().no_owner_key
     }
 
     /// The machines already serve `host`: the next registration of it is skipped.
@@ -103,8 +115,11 @@ impl ConnectBackend for FakeConnect {
     fn register(&self, serve: &Serve, host: &str, points: &Points) -> Result<(), Words> {
         let mut state = self.state();
         let [flag, name] = serve.flag();
-        log(&mut state, format!("register {host} {flag} {name}"));
         let _ = points;
+        if state.no_owner_key {
+            return Err(Words::new(NO_OWNER_KEY));
+        }
+        log(&mut state, format!("register {host} {flag} {name}"));
         if state.fail_register > 0 {
             state.fail_register -= 1;
             return Err(Words::new("azworkspace-connect-register-failed").arg("host", host).arg("why", "a server did not answer"));
@@ -118,6 +133,9 @@ impl ConnectBackend for FakeConnect {
     fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words> {
         let mut state = self.state();
         let _ = serve;
+        if state.no_owner_key {
+            return Err(Words::new(NO_OWNER_KEY));
+        }
         let line = match (proof, token.is_some()) {
             (Proof::Http, _) => format!("certificate {host} http"),
             (Proof::Dns, true) => format!("certificate {host} dns token"),
@@ -135,6 +153,14 @@ impl ConnectBackend for FakeConnect {
         if state.certified.len() < MAX_CALLS {
             state.certified.push((host.to_string(), proof));
         }
+        Ok(())
+    }
+
+    fn import_owner_key(&self, text: &Secret) -> Result<(), Words> {
+        if !text.expose().trim_start().starts_with("azproxy-owner-key ") {
+            return Err(Words::new("azworkspace-connect-owner-key-invalid"));
+        }
+        self.state().no_owner_key = false;
         Ok(())
     }
 }

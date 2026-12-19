@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_page_connect",
-    "description": "Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, and the same rows green after Try again.",
+    "description": "Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.",
     "only_on": [
       "linux",
       "windows",
@@ -166,6 +166,58 @@
       {
         "op": "print",
         "text": "SHOT The token for the zone example.com, pasted (shown as dots)"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-page-connect-provider-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-way-provider"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-provider-key-field"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-save-key"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-next"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-connect-token"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "page-connect-credentials"
+      },
+      {
+        "op": "print",
+        "text": "SHOT shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save"
       },
       {
         "op": "take_screenshot"
@@ -354,6 +406,98 @@
       {
         "op": "print",
         "text": "SHOT After Try again: Registered and Certificate are green"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-page-connect-served"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-row-registered"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-row-certificate"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-connect-fix-registered"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "page-connect-progress"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Registered: Already served (the network main has the site); every row green"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-page-connect-no-owner-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-fix-registered"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-owner-key"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-import-key"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-connect-again-registered"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "page-connect-progress"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Registered is red: No owner key on this computer; the key field and Import key"
       },
       {
         "op": "take_screenshot"

@@ -63,6 +63,9 @@ pub(crate) struct Services {
     pub(crate) timer_keyring: Arc<dyn KeyringStore>,
     /// The gate of both: closed until the person's first action that reaches for a credential.
     pub(crate) gate: KeyringGate,
+    /// The keyring of azproxy's keys (service `io.azlin.azproxy`: the owner key and the control key, shared with the command
+    /// line), behind the same gate. Only a job of "Connect" hands it to azproxy.
+    pub(crate) owner_keyring: Arc<dyn KeyringStore>,
     /// What the move of a domain's DNS to Cloudflare touches besides the web: the name servers, the clock, the saved state.
     pub(crate) mover: crate::ws_move_fakes::MoveServices,
     /// The stores of secrets and the question to the person before a value is shown.
@@ -98,6 +101,7 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action")),
             timer_keyring: Arc::new(azlin_keyring(&gate, Asking::Never)),
+            owner_keyring: Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")),
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
@@ -128,6 +132,11 @@ impl Services {
         self.sample_dns.is_none().then(|| self.keyring.clone())
     }
 
+    /// The keyring of azproxy's keys for a job of "Connect": none in a sample run.
+    pub(crate) fn owner_keyring_for_jobs(&self) -> Option<Arc<dyn KeyringStore>> {
+        self.sample_dns.is_none().then(|| self.owner_keyring.clone())
+    }
+
     /// Whether a credential may be read: the person's action opened the gate (a sample run has none).
     pub(crate) fn keys_ready(&self) -> bool {
         self.gate.is_open()
@@ -148,6 +157,7 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::sample(buy_world),
             timer_keyring: keyring.clone(),
             keyring,
+            owner_keyring: Arc::new(ws_fakes::SampleKeyring::default()),
             gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),

@@ -18,12 +18,13 @@ use crate::{
 };
 
 /// The world of a step, from the services of the window. The keychain is the one of jobs: none in a sample run. The real
-/// azproxy gets that keychain for the owner key; it is only read when the job runs.
+/// azproxy gets the keyring of its own keys (`io.azlin.azproxy`, shared with its command line); it is only read when the job
+/// runs.
 fn world(ws: &Ws) -> World {
     let keyring = ws.services.keyring_for_jobs();
     let held = ws.services.backends.connect.clone();
     let backend: Arc<dyn ConnectBackend> =
-        if held.is_sample() { held } else { Arc::new(AzproxyConnect::of_this_computer().with_keyring(keyring.clone())) };
+        if held.is_sample() { held } else { Arc::new(AzproxyConnect::of_this_computer().with_keyring(ws.services.owner_keyring_for_jobs())) };
     World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, limits: ws.limits.clone() }
 }
 

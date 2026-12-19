@@ -91,6 +91,8 @@ pub enum ConnectFix {
     UseDnsProof,
     /// Cloudflare or a server did not answer: try again.
     TryAgain,
+    /// This computer has no owner key: import it (into the keychain).
+    ImportKey,
 }
 
 impl ConnectFix {
@@ -105,6 +107,7 @@ impl ConnectFix {
             ConnectFix::WaitForDns => "azworkspace-connect-fix-wait-dns",
             ConnectFix::UseDnsProof => "azworkspace-connect-fix-dns-proof",
             ConnectFix::TryAgain => "azworkspace-connect-fix-try-again",
+            ConnectFix::ImportKey => "azworkspace-connect-fix-import-key",
         })
     }
 }
@@ -117,9 +120,20 @@ pub struct Stop {
     pub fix: ConnectFix,
 }
 
+/// The key of the words a backend answers with when this computer has no owner key: the flow stops and offers the import.
+pub const NO_OWNER_KEY: &str = "azworkspace-connect-no-owner-key";
+
 impl Stop {
     fn new(step: Step, words: Words, fix: ConnectFix) -> Stop {
         Stop { step, words, fix }
+    }
+
+    /// A refusal of the backend on `step`: no owner key stops with [`ConnectFix::ImportKey`], anything else with
+    /// [`ConnectFix::TryAgain`].
+    #[must_use]
+    pub fn of_backend(step: Step, words: Words) -> Stop {
+        let fix = if words.key == NO_OWNER_KEY { ConnectFix::ImportKey } else { ConnectFix::TryAgain };
+        Stop::new(step, words, fix)
     }
 
     /// A refusal of Cloudflare, in the words of the client, with its fix. A refusal of the token stops on the Token row,
@@ -557,6 +571,14 @@ pub trait ConnectBackend: Send + Sync {
     ///
     /// The words of what failed.
     fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words>;
+
+    /// Keeps the owner key `text` (the text of a key file, as pasted) in the keychain: never a file. Answers [`NO_OWNER_KEY`]
+    /// no more once it worked.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed (no key, another key is kept already, the keychain refused).
+    fn import_owner_key(&self, text: &Secret) -> Result<(), Words>;
 }
 
 /// What step 4 did.
@@ -573,12 +595,12 @@ pub enum Registration {
 ///
 /// # Errors
 ///
-/// A [`Stop`] on the Registered row with [`ConnectFix::TryAgain`].
+/// A [`Stop`] on the Registered row ([`Stop::of_backend`]).
 pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points: &Points) -> Result<Registration, Stop> {
     if matches!(backend.serves(serve, host), Ok(true)) {
         return Ok(Registration::AlreadyServed);
     }
-    backend.register(serve, host, points).map(|()| Registration::New).map_err(|words| Stop::new(Step::Registered, words, ConnectFix::TryAgain))
+    backend.register(serve, host, points).map(|()| Registration::New).map_err(|words| Stop::of_backend(Step::Registered, words))
 }
 
 /// Step 5 through the backend: the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS
@@ -586,12 +608,13 @@ pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points:
 ///
 /// # Errors
 ///
-/// A [`Stop`] on the Certificate row: [`ConnectFix::UseDnsProof`] when the DNS proof is needed and there is no token, else
-/// [`ConnectFix::TryAgain`].
+/// A [`Stop`] on the Certificate row: [`ConnectFix::ImportKey`] when there is no owner key, [`ConnectFix::UseDnsProof`] when the
+/// DNS proof is needed and there is no token, else [`ConnectFix::TryAgain`].
 pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>) -> Result<Proof, Stop> {
     let http_failed = if proof_for(port_80_reached) == Proof::Http {
         match backend.certificate(serve, host, Proof::Http, None) {
             Ok(()) => return Ok(Proof::Http),
+            Err(words) if words.key == NO_OWNER_KEY => return Err(Stop::of_backend(Step::Certificate, words)),
             Err(words) => Some(words),
         }
     } else {
@@ -601,7 +624,7 @@ pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_
         let words = http_failed.unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
         return Err(Stop::new(Step::Certificate, words, ConnectFix::UseDnsProof));
     };
-    backend.certificate(serve, host, Proof::Dns, Some(token)).map(|()| Proof::Dns).map_err(|words| Stop::new(Step::Certificate, words, ConnectFix::TryAgain))
+    backend.certificate(serve, host, Proof::Dns, Some(token)).map(|()| Proof::Dns).map_err(|words| Stop::of_backend(Step::Certificate, words))
 }
 
 #[cfg(test)]

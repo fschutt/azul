@@ -3473,6 +3473,12 @@ azworkspace-connect-fix-replace = Ersetzen Sie die Einträge, die im Weg sind.
 azworkspace-connect-fix-wait-dns = Warten Sie einige Minuten und versuchen Sie es dann erneut.
 azworkspace-connect-fix-dns-proof = Öffnen Sie Port 80 der Server, oder verbinden Sie mit einem Cloudflare-Token.
 azworkspace-connect-fix-try-again = Versuchen Sie es erneut.
+azworkspace-connect-fix-import-key = Fügen Sie den Eigentümerschlüssel ein.
+azworkspace-connect-no-owner-key = Kein Eigentümerschlüssel auf diesem Computer.
+azworkspace-connect-no-keychain = Kein Schlüsselspeicher auf diesem Computer.
+azworkspace-connect-owner-key-invalid = Das ist kein Eigentümerschlüssel.
+azworkspace-connect-owner-key-other = Ein anderer Eigentümerschlüssel ist bereits gespeichert.
+azworkspace-connect-import-failed = Schlüssel nicht importiert: { $why }
 azworkspace-connect-host-invalid = { $host } ist kein Hostname.
 azworkspace-connect-addresses-count = Ein Host zeigt auf 1 bis { $most } Server.
 azworkspace-connect-no-zone = Das Token sieht keine Zone für { $host }.
@@ -3508,6 +3514,10 @@ azworkspace-pageconnect-provider-key-field = Schlüssel
 azworkspace-pageconnect-provider-key-placeholder = Schlüssel einfügen
 azworkspace-pageconnect-save-key = Speichern
 azworkspace-pageconnect-provider-key-empty = Fügen Sie zuerst den Schlüssel ein.
+azworkspace-pageconnect-owner-key = Eigentümerschlüssel
+azworkspace-pageconnect-owner-key-placeholder = Schlüssel einfügen
+azworkspace-pageconnect-import-key = Schlüssel importieren
+azworkspace-pageconnect-owner-key-empty = Fügen Sie zuerst den Schlüssel ein.
 azworkspace-pageconnect-network = { $name } ({ $count ->
     [one] 1 Server
    *[other] { $count } Server

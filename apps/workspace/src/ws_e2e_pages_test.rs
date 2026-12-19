@@ -112,6 +112,9 @@ fn the_connect_scenes_walk_the_shop_through_the_sheets() {
         ("sheet-page-connect-progress", "page-connect-progress"),
         ("sheet-page-connect-red", "page-connect-progress"),
         ("sheet-page-connect-again", "page-connect-progress"),
+        ("sheet-page-connect-provider-key", "page-connect-credentials"),
+        ("sheet-page-connect-served", "page-connect-progress"),
+        ("sheet-page-connect-no-owner-key", "page-connect-progress"),
     ] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
@@ -128,4 +131,13 @@ fn the_connect_scenes_walk_the_shop_through_the_sheets() {
     assert!(matches!(ws.connect_ui.rows[3], crate::ws_connect::Row::Failed(_)));
     scene(&mut ws, "sheet-page-connect-again").expect("a scene");
     assert_eq!(done(&ws), 5);
+    scene(&mut ws, "sheet-page-connect-provider-key").expect("a scene");
+    assert_eq!(ws.connect_ui.way(), Some(azworkspace_core::connect::Way::Provider(azworkspace_core::providers::ProviderId::Hetzner)));
+    assert!(!ws.connect_ui.key_saved);
+    scene(&mut ws, "sheet-page-connect-served").expect("a scene");
+    assert_eq!(done(&ws), 5);
+    assert!(ws.connect_ui.served);
+    scene(&mut ws, "sheet-page-connect-no-owner-key").expect("a scene");
+    assert_eq!(done(&ws), 3);
+    assert!(matches!(&ws.connect_ui.rows[3], crate::ws_connect::Row::Failed(stop) if stop.fix == azworkspace_core::connect::ConnectFix::ImportKey));
 }

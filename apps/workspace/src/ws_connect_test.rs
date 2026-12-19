@@ -446,3 +446,28 @@ fn the_page_takes_the_connected_host_as_its_address() {
     assert_eq!(ws.workspace.page(&page).map(|p| p.address.clone()).as_deref(), Some(www));
     assert!(ws.workspace.pages.rev > rev, "changed through the setter of the Address sheet");
 }
+
+#[test]
+fn without_an_owner_key_registered_stops_and_the_imported_key_lets_it_go_on() {
+    let (mut ws, page, _, fake) = shop();
+    fake.lose_owner_key();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done", "done", "done", "failed", "waiting"]);
+    let stop = stop_at(&ws, Step::Registered);
+    assert_eq!((stop.fix, stop.words.key.as_str()), (ConnectFix::ImportKey, azworkspace_core::connect::NO_OWNER_KEY));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-owner-key") && has_id(&dom, "workspace-connect-import-key"));
+    assert!(!has_id(&dom, "workspace-connect-again-registered"));
+    // nothing pasted: nothing happens
+    go(&mut ws, ConnectAct::ImportKey);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-owner-key-empty"));
+    assert!(!fake.has_owner_key());
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::OwnerKey), "azproxy-owner-key 1 suite 3 root 00");
+    go(&mut ws, ConnectAct::ImportKey);
+    assert!(fake.has_owner_key());
+    assert!(ws.connect_ui.drafts.owner_key.is_empty(), "the pasted key is wiped");
+    assert_eq!(rows(&ws), ["done"; 5], "Registered ran again by itself");
+    assert!(!format!("{:?}", ws.connect_ui).contains("root 00"), "no Debug output holds the key");
+}
+

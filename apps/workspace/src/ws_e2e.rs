@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 259] = [
+pub(crate) static SCENES: [&str; 262] = [
     "overview",
     "servers",
     "server-detail",
@@ -185,6 +185,9 @@ pub(crate) static SCENES: [&str; 259] = [
     "sheet-page-connect-progress",
     "sheet-page-connect-red",
     "sheet-page-connect-again",
+    "sheet-page-connect-provider-key",
+    "sheet-page-connect-served",
+    "sheet-page-connect-no-owner-key",
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",

@@ -48,6 +48,9 @@ pub(crate) const MAX_SOURCE_CHARS: usize = 2048;
 /// The longest pasted key of a provider (all its parts, with the spaces between them).
 pub(crate) const MAX_PROVIDER_KEY_CHARS: usize = 4 * (providers::MAX_KEY_CHARS + 1);
 
+/// The longest pasted owner key (a key file is a few hundred characters).
+pub(crate) const MAX_OWNER_KEY_CHARS: usize = 4096;
+
 /// The most rows of the records to type by hand that are shown.
 pub(crate) const MAX_MANUAL_ROWS: usize = 32;
 
@@ -74,6 +77,8 @@ pub(crate) enum ConnectField {
     Source,
     /// The pasted key of the provider: in memory until Save keeps it in the keychain.
     ProviderKey,
+    /// The pasted owner key of azproxy: in memory until "Import key" keeps it in the keychain.
+    OwnerKey,
 }
 
 /// What the fields hold. The token is wiped when it is replaced or dropped and has no `Debug` output.
@@ -83,11 +88,12 @@ pub(crate) struct ConnectDrafts {
     pub(crate) token: Zeroizing<String>,
     pub(crate) source: String,
     pub(crate) provider_key: Zeroizing<String>,
+    pub(crate) owner_key: Zeroizing<String>,
 }
 
 impl Default for ConnectDrafts {
     fn default() -> ConnectDrafts {
-        ConnectDrafts { host: String::new(), token: Zeroizing::new(String::new()), source: String::new(), provider_key: Zeroizing::new(String::new()) }
+        ConnectDrafts { host: String::new(), token: Zeroizing::new(String::new()), source: String::new(), provider_key: Zeroizing::new(String::new()), owner_key: Zeroizing::new(String::new()) }
     }
 }
 
@@ -95,6 +101,7 @@ impl fmt::Debug for ConnectDrafts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectDrafts").field("host", &self.host).field("token", &if self.token.is_empty() { "" } else { "***" }).field("source", &self.source)
             .field("provider_key", &if self.provider_key.is_empty() { "" } else { "***" })
+            .field("owner_key", &if self.owner_key.is_empty() { "" } else { "***" })
             .finish()
     }
 }
@@ -107,6 +114,7 @@ impl ConnectDrafts {
             ConnectField::Token => self.token.as_str(),
             ConnectField::Source => &self.source,
             ConnectField::ProviderKey => self.provider_key.as_str(),
+            ConnectField::OwnerKey => self.owner_key.as_str(),
         }
     }
 
@@ -117,6 +125,7 @@ impl ConnectDrafts {
             ConnectField::Token => self.token = Zeroizing::new(text.chars().take(MAX_TOKEN_CHARS + 1).collect()),
             ConnectField::Source => self.source = text.chars().take(MAX_SOURCE_CHARS).collect(),
             ConnectField::ProviderKey => self.provider_key = Zeroizing::new(text.chars().take(MAX_PROVIDER_KEY_CHARS + 1).collect()),
+            ConnectField::OwnerKey => self.owner_key = Zeroizing::new(text.chars().take(MAX_OWNER_KEY_CHARS + 1).collect()),
         }
     }
 }
@@ -214,6 +223,9 @@ pub(crate) enum ConnectAct {
     Poll,
     /// Save under the pasted key of the provider: it goes into the keychain.
     SaveKey,
+    /// "Import key" under a row that stopped for want of an owner key: the pasted key goes into the keychain, then the row
+    /// runs again.
+    ImportKey,
     /// Enter in a field.
     Enter,
 }
@@ -230,6 +242,7 @@ pub(crate) enum Work {
     Registered { serve: Serve, host: String, points: Points },
     Certificate { serve: Serve, plan: Plan, token: Option<Secret> },
     SaveKey { id: ProviderId, key: Secret },
+    ImportKey { key: Secret },
 }
 
 /// What a job reaches: the web, DNS, the keychain (none in a sample run), port 80 of the servers, azproxy.
@@ -262,6 +275,7 @@ pub(crate) enum Answer {
     Registered(Result<Registration, Stop>),
     Certificate(Result<Proof, Stop>),
     KeySaved(Result<(), Words>),
+    KeyImported(Result<(), Words>),
 }
 
 fn token_stop(words: Words) -> Stop {
@@ -370,6 +384,7 @@ pub(crate) fn run(job: Job) -> Answer {
             Answer::Found { host, result, key_saved }
         }
         Work::SaveKey { id, key } => Answer::KeySaved(save_key(world, id, &key)),
+        Work::ImportKey { key } => Answer::KeyImported(world.backend.import_owner_key(&key)),
         Work::Token { plan, way, zone, token } => Answer::Token(token_step(world, &plan, way, &zone, token)),
         Work::Records { plan, way, zone, token, keep } => Answer::Records(records_step(world, &plan, way, &zone, token.as_ref(), keep)),
         Work::Resolves { plan, since, now } => Answer::Resolves(resolves(world.dns.as_ref(), &plan, since, now)),
@@ -642,6 +657,18 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
             st.drafts.provider_key = Zeroizing::new(String::new());
             job(st, Work::SaveKey { id, key }, &mut cmds);
         }
+        ConnectAct::ImportKey => {
+            if st.busy {
+                return cmds;
+            }
+            if st.drafts.owner_key.trim().is_empty() {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-owner-key-empty"))));
+                return cmds;
+            }
+            let key = Secret::new(st.drafts.owner_key.trim());
+            st.drafts.owner_key = Zeroizing::new(String::new());
+            job(st, Work::ImportKey { key }, &mut cmds);
+        }
         ConnectAct::Enter => match sheet {
             Some(ConnectSheet::Domain { page }) if st.found.is_some() => {
                 cmds.push(Cmd::Unfocus);
@@ -733,6 +760,18 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
             cmds.push(Cmd::Notice(None));
         }
         Answer::KeySaved(Err(words)) => cmds.push(Cmd::Notice(Some(words))),
+        Answer::KeyImported(Ok(())) => {
+            cmds.push(Cmd::Notice(None));
+            // the row that stopped for want of the key runs again
+            let stopped = st.rows.iter().find_map(|row| match row {
+                Row::Failed(stop) if stop.fix == ConnectFix::ImportKey => Some(stop.step),
+                _ => None,
+            });
+            if let Some(step) = stopped {
+                run_from(st, f, step, &mut cmds);
+            }
+        }
+        Answer::KeyImported(Err(words)) => cmds.push(Cmd::Notice(Some(words))),
         Answer::Token(Err(stop)) | Answer::Records(Err(stop)) | Answer::Resolves(Err(stop)) | Answer::Registered(Err(stop)) | Answer::Certificate(Err(stop)) => fail(st, stop),
     }
     cmds

@@ -8,20 +8,20 @@
 
 use std::sync::Arc;
 
-use azworkspace_core::{admin_model::Workspace, connect::Step, connect_fake::FakeConnect, groups::day_of, networks_sample::sample_with_networks, pages::PageMode, pages_sample::sample_with_pages};
+use azworkspace_core::{admin_model::Workspace, connect::Step, connect_fake::FakeConnect, dns::{Kind, StaticDns}, groups::day_of, networks_sample::sample_with_networks, pages::PageMode, pages_sample::sample_with_pages};
 
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::Act,
     ws_connect::{ConnectAct, ConnectField, ConnectSheet},
     ws_e2e::{press, reset},
-    ws_fakes::{CASE_SHOP_HOST, SAMPLE_ZONE_TOKEN},
+    ws_fakes::{CASE_SHOP_HOST, CASE_SHOP_ZONE, SAMPLE_ZONE_TOKEN, SHOP_ADDRESSES},
     ws_nav::Section,
     ws_pages::{PageSheet, PagesAct},
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 23] = [
+const SCENES: [&str; 26] = [
     "pages",
     "pages-empty",
     "pages-limited",
@@ -45,6 +45,9 @@ const SCENES: [&str; 23] = [
     "sheet-page-connect-progress",
     "sheet-page-connect-red",
     "sheet-page-connect-again",
+    "sheet-page-connect-provider-key",
+    "sheet-page-connect-served",
+    "sheet-page-connect-no-owner-key",
 ];
 
 /// A share link that is made up: the key is the digit 1 sixty-four times.
@@ -244,6 +247,32 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             if name == "sheet-page-connect-again" {
                 press(ws, Act::PageConnect(ConnectAct::Again(Step::Registered)));
             }
+        }
+        "sheet-page-connect-provider-key" => {
+            // the same shop, with its DNS at Hetzner and no Hetzner key saved yet
+            let id = shop(ws);
+            ws.services.connect_dns = Arc::new(
+                StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["hydrogen.ns.hetzner.com", "oxygen.ns.hetzner.com"]).with(CASE_SHOP_HOST, Kind::A, &SHOP_ADDRESSES),
+            );
+            press(ws, Act::PageConnect(ConnectAct::Open { page: id.clone() }));
+            press(ws, Act::PageConnect(ConnectAct::Find));
+            press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Credentials { page: id })));
+        }
+        "sheet-page-connect-served" => {
+            shop_connect(ws, "target");
+            // the network main serves shop.example.com already: Registered sends nothing
+            let fake = FakeConnect::new();
+            fake.serve_already(CASE_SHOP_HOST);
+            ws.services.backends.connect = Arc::new(fake);
+            press(ws, Act::PageConnect(ConnectAct::Start));
+        }
+        "sheet-page-connect-no-owner-key" => {
+            shop_connect(ws, "target");
+            // this computer has no owner key of azproxy: Registered stops and offers the import
+            let fake = FakeConnect::new();
+            fake.lose_owner_key();
+            ws.services.backends.connect = Arc::new(fake);
+            press(ws, Act::PageConnect(ConnectAct::Start));
         }
         other => return Err(format!("no scene named {other} in the Pages section")),
     }

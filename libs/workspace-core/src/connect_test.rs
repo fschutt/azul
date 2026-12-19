@@ -170,3 +170,19 @@ fn a_dns_certificate_warns_before_it_ends() {
     assert_eq!(renew_warning(Proof::Dns, HOST, RENEW_WARN_DAYS + 1), None);
     assert_eq!(renew_warning(Proof::Dns, HOST, 3).map(|words| words.key), Some("azworkspace-connect-renew-soon".to_string()));
 }
+
+#[test]
+fn no_owner_key_stops_with_the_import_and_never_falls_back() {
+    let fake = FakeConnect::new();
+    fake.lose_owner_key();
+    let folder = Points::Folder("site".to_string());
+    let stop = register(&fake, &network(), HOST, &folder).unwrap_err();
+    assert_eq!((stop.step, stop.fix, stop.words.key.as_str()), (Step::Registered, ConnectFix::ImportKey, NO_OWNER_KEY));
+    // the certificate stops too, and does not try the DNS proof instead
+    let stop = certify(&fake, &network(), HOST, true, Some(&Secret::new("t"))).unwrap_err();
+    assert_eq!((stop.step, stop.fix), (Step::Certificate, ConnectFix::ImportKey));
+    assert!(fake.calls().is_empty(), "nothing was sent");
+    assert!(fake.import_owner_key(&Secret::new("not a key")).is_err());
+    fake.import_owner_key(&Secret::new("azproxy-owner-key 1\nsuite 3\n")).expect("imported");
+    assert_eq!(register(&fake, &network(), HOST, &folder), Ok(Registration::New));
+}

@@ -225,7 +225,20 @@ fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
         if matches!(stop.fix, ConnectFix::NewToken | ConnectFix::TokenPermission | ConnectFix::AddZone) && st.way() == Some(Way::Cloudflare) {
             buttons.push(button(app, "azworkspace-pageconnect-new-token", "workspace-connect-new-token", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }))));
         }
-        buttons.push(button(app, "azworkspace-pageconnect-again", &format!("workspace-connect-again-{slug}"), act(ConnectAct::Again(step))));
+        if stop.fix == ConnectFix::ImportKey {
+            parts.push(ws_look::secret_field(
+                app,
+                key(ConnectField::OwnerKey),
+                st.drafts.owner_key.as_str(),
+                "azworkspace-pageconnect-owner-key",
+                "azworkspace-pageconnect-owner-key-placeholder",
+                "workspace-connect-owner-key",
+                "gap: 3px;",
+            ));
+            buttons.push(primary(app, "azworkspace-pageconnect-import-key", "workspace-connect-import-key", act(ConnectAct::ImportKey)));
+        } else {
+            buttons.push(button(app, "azworkspace-pageconnect-again", &format!("workspace-connect-again-{slug}"), act(ConnectAct::Again(step))));
+        }
         parts.push(controls(buttons));
     }
     pieces::column("gap: 6px; padding: 8px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; min-width: 0px;", parts)
