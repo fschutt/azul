@@ -1599,3 +1599,5 @@ mod a_box_that_scrolls_its_own_text_shows_the_text_it_scrolled_to;
 mod a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says;
 #[path = "a_list_cell_runs_the_height_of_its_row_and_stands_under_its_title.rs"]
 mod a_list_cell_runs_the_height_of_its_row_and_stands_under_its_title;
+#[path = "a_stepper_connector_meets_the_next_one_at_the_cell_edge.rs"]
+mod a_stepper_connector_meets_the_next_one_at_the_cell_edge;

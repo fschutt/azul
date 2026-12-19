@@ -4921,12 +4921,13 @@ pub(crate) fn stepper_skin() -> crate::widgets::stepper::StepperSkin {
 fn stepper_cell() -> CssPropertyWithConditionsVec {
     use super::decl;
     let mut v = crate::widgets::stepper::STEPPER_STEP_STYLE.to_vec();
-    v.extend(decl::padding(2, 2, 4, 2));
+    // No room at the cell's sides (no padding, no border): the connectors of two cells meet at the
+    // boundary in one line; the ring is an inset halo, which takes no room.
+    v.extend(decl::padding(2, 0, 4, 0));
     v.extend(decl::radius(3));
-    v.extend(decl::ring_slot());
     // States last.
     v.extend(decl::hover_fill(RADIO_GROUP_HOVER_LIGHT, RADIO_GROUP_HOVER_DARK));
-    v.extend(decl::focus_ring(LIGHT_ACC, DARK_GLOW));
+    v.extend(decl::focus_halo_inset_stacked(LIGHT_ACC, DARK_GLOW));
     CssPropertyWithConditionsVec::from_vec(v)
 }
 
